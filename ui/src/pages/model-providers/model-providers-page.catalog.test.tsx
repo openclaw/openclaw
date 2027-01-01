@@ -545,6 +545,7 @@ it.each([
   "open early",
   "replace early",
   "submit early",
+  "retry early",
   "confirm early",
   "disconnect early",
 ] as const)("distinguishes saving a key from cancellable verification: %s", async (scenario) => {
@@ -553,6 +554,7 @@ it.each([
   const replace = scenario === "replace early";
   const saved = early && scenario !== "open early";
   let answers = 0;
+  let attempts = 0;
   const scan = Promise.withResolvers<void>();
   onTestFinished(() => scan.resolve());
   if (!early) {
@@ -569,6 +571,13 @@ it.each([
   const original = harness.request.getMockImplementation()!;
   harness.request.mockImplementation(async (method, ...args) => {
     if (method === "openclaw.setup.activate.start") {
+      if (scenario === "retry early" && ++attempts === 2) {
+        return {
+          done: true,
+          status: "done",
+          modelActivation: { modelRef: "ollama-cloud/test-model" },
+        };
+      }
       return verification.promise;
     }
     if (method === "wizard.next" && scenario === "confirm early") {
@@ -711,6 +720,28 @@ it.each([
     const cancel = () =>
       page.querySelector<HTMLButtonElement>('.model-provider-flow__close[aria-label="Cancel"]');
     await waitForSolid(() => expect(cancel()?.disabled).toBe(false));
+    if (scenario === "retry early") {
+      verification.resolve({ done: true, status: "error", error: "The check timed out." });
+      await waitForSolid(() => expect(page.view.props.messages.add?.kind).toBe("warning"));
+      const active = () => page.querySelector("[data-models-key-dialog]");
+      expect(active()?.textContent).toContain("API key saved, but the check didn’t finish.");
+      expect(active()?.textContent).toContain("The check timed out.");
+      expect(input()?.value).toBeFalsy();
+      expect(submit()?.textContent?.trim()).toBe("Test access");
+      expect(submit()?.disabled).toBe(false);
+      submit()!.click();
+      await waitForSolid(() => expect(submit()?.textContent).toContain("Start a new chat"));
+      expect(calls("models.authSetApiKey")).toHaveLength(1);
+      expect(calls("openclaw.setup.activate.start")).toHaveLength(2);
+      expect(calls("openclaw.setup.activate.start")[1]?.at(1)).toMatchObject({
+        agentId: "main",
+        kind: "saved-auth:ollama-cloud%3Amanual",
+        sessionId: expect.any(String),
+      });
+      expect(calls("openclaw.setup.activate.start")[1]?.at(1)).not.toEqual(params);
+      expect(calls("openclaw.setup.activate")).toHaveLength(0);
+      return;
+    }
     if (scenario === "confirm early") {
       verification.resolve({ done: false, status: "running" });
       await waitForSolid(() => expect(page.renderRoot.textContent).toContain("Confirm this model"));

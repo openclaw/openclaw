@@ -51,76 +51,126 @@ const detection = setup.makeDetection({
 });
 
 suite.define(() => {
-  it("cancels first-model verification while the local scan is held", async () => {
-    await suite.withPage(
-      { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
-      async ({ page }) => {
-        const { detect, activate, cancel } = setup.setupRpc;
-        const gateway = await installSetupGateway(page, {
-          featureMethods: [detect, activate, cancel, "models.authSetApiKey"],
-          deferredMethods: [detect, activate],
-          methodResponses: {
-            "config.get": sourceConfigSnapshot({}, "first-key"),
-            "models.authStatus": {
-              ts: 1,
-              providers: [],
-              providerCapabilities: [
-                capability("ollama-cloud", {
-                  groupId: "ollama",
-                  quickApiKeySetup: true,
-                  apiKeySupported: true,
-                }),
-              ],
+  it.each([false, true])(
+    "cancels first-model verification while the local scan is held (retry: %s)",
+    async (retry) => {
+      await suite.withPage(
+        { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
+        async ({ page }) => {
+          const { detect, activate, cancel } = setup.setupRpc;
+          const gateway = await installSetupGateway(page, {
+            featureMethods: [detect, activate, cancel, "models.authSetApiKey"],
+            deferredMethods: [detect, activate],
+            methodResponses: {
+              "config.get": sourceConfigSnapshot({}, "first-key"),
+              "models.authStatus": {
+                ts: 1,
+                providers: [],
+                providerCapabilities: [
+                  capability("ollama-cloud", {
+                    groupId: "ollama",
+                    quickApiKeySetup: true,
+                    apiKeySupported: true,
+                  }),
+                ],
+              },
+              "models.authSetApiKey": {
+                provider: "ollama-cloud",
+                profileId: "ollama-cloud:manual",
+              },
+              "openclaw.setup.options": setup.makeDetection({}),
+              [detect]: setup.makeDetection({}),
+              [activate]: { done: true, status: "cancelled" },
+              [cancel]: { status: "cancelled" },
             },
-            "models.authSetApiKey": { provider: "ollama-cloud", profileId: "ollama-cloud:manual" },
-            "openclaw.setup.options": setup.makeDetection({}),
-            [detect]: setup.makeDetection({}),
-            [activate]: { done: true, status: "cancelled" },
-            [cancel]: { status: "cancelled" },
-          },
-        });
-        await page.goto(suite.server.baseUrl + "settings/model-providers");
-        await page.locator("[data-models-add-provider]").click();
-        await gateway.waitForRequest(detect);
-        const search = page.getByRole("searchbox");
-        await search.fill("ollama");
-        await page.getByRole("button", { name: "Test & use: Ollama Cloud", exact: true }).click();
-        await page
-          .locator('[data-models-key-dialog] input[type="password"]')
-          .fill("synthetic-test-value");
-        await page.getByRole("button", { name: "Save provider", exact: true }).click();
-        const started = await gateway.waitForRequest(activate);
-        const params = started.params;
-        if (!params || typeof params !== "object" || !("sessionId" in params)) {
-          throw new Error("First-model verification must have a session");
-        }
-        const dialog = page.getByRole("dialog");
-        await dialog
-          .getByText("API key saved. Cancel stops verification without removing the key.", {
-            exact: true,
-          })
-          .waitFor();
-        await writeFile(
-          path.join(suite.artifactDir, "cancel-check.png"),
-          await page.screenshot({ animations: "disabled", caret: "hide" }),
-        );
-        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-        expect((await gateway.waitForRequest(cancel)).params).toEqual({
-          sessionId: params.sessionId,
-        });
-        await search.waitFor();
-        expect(await search.inputValue()).toBe("ollama");
-        await gateway.resolveDeferred(activate);
-        await gateway.resolveDeferred(detect);
-        await setup.expectRequestCounts(gateway, {
-          [activate]: 1,
-          [cancel]: 1,
-          "openclaw.setup.activate": 0,
-          "models.authSetApiKey": 1,
-        });
-      },
-    );
-  });
+          });
+          await page.goto(suite.server.baseUrl + "settings/model-providers");
+          await page.locator("[data-models-add-provider]").click();
+          await gateway.waitForRequest(detect);
+          const search = page.getByRole("searchbox");
+          await search.fill("ollama");
+          await page.getByRole("button", { name: "Test & use: Ollama Cloud", exact: true }).click();
+          await page
+            .locator('[data-models-key-dialog] input[type="password"]')
+            .fill("synthetic-test-value");
+          await page.getByRole("button", { name: "Save provider", exact: true }).click();
+          const started = await gateway.waitForRequest(activate);
+          const params = started.params;
+          if (!params || typeof params !== "object" || !("sessionId" in params)) {
+            throw new Error("First-model verification must have a session");
+          }
+          const dialog = page.getByRole("dialog");
+          await dialog
+            .getByText("API key saved. Cancel stops verification without removing the key.", {
+              exact: true,
+            })
+            .waitFor();
+          if (retry) {
+            await gateway.resolveDeferred(activate, {
+              done: true,
+              status: "error",
+              error: "The check timed out.",
+            });
+            await dialog
+              .getByText("API key saved. Cancel stops verification without removing the key.", {
+                exact: true,
+              })
+              .waitFor({ state: "hidden" });
+            await writeFile(
+              path.join(suite.artifactDir, "saved-check-timeout.png"),
+              await page.screenshot({ animations: "disabled", caret: "hide" }),
+            );
+            expect(
+              await dialog
+                .getByText("API key saved, but the check didn’t finish.", { exact: false })
+                .isVisible(),
+            ).toBe(true);
+            const after = await gateway.deferNext(activate);
+            await dialog.getByRole("button", { name: "Test access", exact: true }).click();
+            const next = (await gateway.waitForRequest(activate, { after })).params;
+            if (!next || typeof next !== "object" || !("sessionId" in next)) {
+              throw new Error("Retried verification must have a session");
+            }
+            expect(next.sessionId).not.toBe(params.sessionId);
+            expect(next).toMatchObject({ kind: "saved-auth:ollama-cloud%3Amanual" });
+            await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+            expect((await gateway.waitForRequest(cancel)).params).toEqual({
+              sessionId: next.sessionId,
+            });
+            await search.waitFor();
+            expect(await search.inputValue()).toBe("ollama");
+            await gateway.resolveDeferred(activate);
+            await gateway.resolveDeferred(detect);
+            await setup.expectRequestCounts(gateway, {
+              [activate]: 2,
+              [cancel]: 1,
+              "openclaw.setup.activate": 0,
+              "models.authSetApiKey": 1,
+            });
+            return;
+          }
+          await writeFile(
+            path.join(suite.artifactDir, "cancel-check.png"),
+            await page.screenshot({ animations: "disabled", caret: "hide" }),
+          );
+          await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+          expect((await gateway.waitForRequest(cancel)).params).toEqual({
+            sessionId: params.sessionId,
+          });
+          await search.waitFor();
+          expect(await search.inputValue()).toBe("ollama");
+          await gateway.resolveDeferred(activate);
+          await gateway.resolveDeferred(detect);
+          await setup.expectRequestCounts(gateway, {
+            [activate]: 1,
+            [cancel]: 1,
+            "openclaw.setup.activate": 0,
+            "models.authSetApiKey": 1,
+          });
+        },
+      );
+    },
+  );
 
   it("lets a read-only operator search account capabilities without local discovery", async () => {
     await suite.withPage(
@@ -415,6 +465,28 @@ suite.define(() => {
             animations: "disabled",
           });
           await writeFile(path.join(suite.artifactDir, `after-search-${width}.png`), frame.png);
+          if (width === 400) {
+            const copy = catalog.locator(
+              "[data-models-catalog-provider] .model-provider-login__copy",
+            );
+            expect(await copy.count()).toBe(5);
+            expect(
+              await copy.evaluateAll((rows) =>
+                rows.flatMap((row) =>
+                  [...row.querySelectorAll<HTMLElement>("h3, span")]
+                    .filter(
+                      (text) =>
+                        text.scrollWidth > text.clientWidth ||
+                        text.scrollHeight > text.clientHeight,
+                    )
+                    .map((text) => text.textContent),
+                ),
+              ),
+            ).toEqual([]);
+            expect(
+              await catalog.evaluate((element) => element.scrollWidth <= element.clientWidth),
+            ).toBe(true);
+          }
         }
         await catalog.getByRole("tab", { name: "All providers", exact: true }).focus();
         await page.keyboard.press("ArrowRight");
