@@ -1,5 +1,6 @@
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { ServedRoute } from "../prompt-cache-keep-warm-candidates.js";
 import { type BilledReply, recordBilledReplies } from "../sessions/agent-session-compaction.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 import { isBilledUsage } from "../usage.js";
@@ -15,7 +16,7 @@ export async function takePreparedSummary(
     | false
     | {
         authProfileId: string | undefined;
-        previous?: true;
+        previous?: ServedRoute;
         openForUsage: () => Promise<SessionManager>;
       },
 ) {

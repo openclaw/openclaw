@@ -142,17 +142,15 @@ export async function retireStandaloneGitWrapper(params: {
 
 const WINDOWS_WRAPPER_EXIT = "@exit /b %errorlevel%";
 
-const shellQuote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
+export const shellQuote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
 
-export async function resolveGitReleaseCheckout(
-  release: string,
-  fallback: string,
-  timeoutMs: number,
-) {
-  const res = await runCommandWithTimeout(
-    ["git", "-C", release, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs },
-  ).catch(() => null);
-  const commonDir = res?.code === 0 ? res.stdout.trim() : "";
+export async function readGitCommonDir(root: string, timeoutMs: number) {
+  const argv = ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"];
+  const result = await runCommandWithTimeout(argv, { timeoutMs });
+  return result.code === 0 ? result.stdout.trim() : undefined;
+}
+
+export async function resolveGitReleaseCheckout(dir: string, fallback: string, timeoutMs: number) {
+  const commonDir = (await readGitCommonDir(dir, timeoutMs).catch(() => "")) ?? "";
   return path.basename(commonDir) === ".git" ? path.dirname(commonDir) : fallback;
 }

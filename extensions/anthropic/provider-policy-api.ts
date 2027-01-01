@@ -13,7 +13,7 @@ import type {
 } from "openclaw/plugin-sdk/provider-model-types";
 import { CLAUDE_CLI_OFF_THINKING_PROFILE, CLAUDE_CLI_PROFILE_ID } from "./cli-constants.js";
 import { normalizeAnthropicProviderConfigForProvider } from "./config-defaults.js";
-import { resolveClaudeReleaseProfileName } from "./model-profile-policy.js";
+import { resolveClaudeReleaseBinding } from "./model-profile-policy.js";
 export { applyAnthropicConfigDefaults as applyConfigDefaults } from "./config-defaults.js";
 export { resolveAnthropicProactiveCadenceMs as resolveProactiveCadenceMs } from "./config-defaults.js";
 
@@ -33,11 +33,15 @@ export function isResponseModelEquivalent({
 export const deprecatedProfileIds = [CLAUDE_CLI_PROFILE_ID] as const;
 
 function matchesReleaseProfile(
-  ref: Parameters<typeof resolveClaudeReleaseProfileName>[0],
+  ref: Parameters<typeof resolveClaudeReleaseBinding>[0],
   profileId: string | undefined,
 ) {
-  const name = resolveClaudeReleaseProfileName(ref);
-  return name !== undefined && profileId === `openclaw/${name}`;
+  const binding = resolveClaudeReleaseBinding(ref);
+  return (
+    binding !== undefined &&
+    (profileId === `openclaw/${binding.name}` ||
+      (binding.legacyName !== undefined && profileId === `openclaw/${binding.legacyName}`))
+  );
 }
 
 export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyContext) {

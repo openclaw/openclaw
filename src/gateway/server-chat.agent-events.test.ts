@@ -966,6 +966,283 @@ describe("agent event handler", () => {
     h.nowSpy?.mockRestore();
   });
 
+  it("advances a pending flush for a burst without speeding up sparse text or losing the tail", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("burst");
+    const runId = "run-burst";
+    const chunk = "x".repeat(96);
+    const text = `start${chunk}${chunk}`;
+    await h.emit(runId, "assistant", { text: "start", delta: "start" });
+    await h.emit(runId, "assistant", { text: `start${chunk}`, delta: chunk }, { seq: 2 });
+    vi.advanceTimersByTime(12);
+    await h.emit(runId, "assistant", { text, delta: chunk }, { seq: 3 });
+    vi.advanceTimersByTime(27);
+    expect(h.deltas()).toEqual(["start"]);
+    expect(h.agent()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(h.deltas()).toEqual(["start", chunk + chunk]);
+    expect(h.deltas().join("")).toBe(text);
+    expect(h.agent()).toHaveLength(2);
+    await h.emit(runId, "assistant", { text: `${text}!`, delta: "!" }, { seq: 4 });
+    vi.advanceTimersByTime(74);
+    expect(h.deltas()).toHaveLength(2);
+    expect(h.agent()).toHaveLength(2);
+    await h.end(runId, 5);
+    vi.advanceTimersByTime(100);
+    expect(
+      h
+        .agent()
+        .filter(([, payload]) => payload.stream === "assistant")
+        .map(([, payload]) => payload.data.delta),
+    ).toEqual(["start", chunk + chunk, "!"]);
+    expect(h.deltas()).toEqual(["start", chunk + chunk, "!"]);
+    expect(h.deltas().join("")).toBe(`${text}!`);
+    expect(h.chat().at(-1)?.[1]).toMatchObject({
+      state: "final",
+      message: { content: [{ text: `${text}!` }] },
+    });
+  });
+
+  it.each([
+    ["assistant", "thinking", 1, 105],
+    ["assistant", "thinking", 192, 105],
+    ["thinking", "assistant", 192, 75],
+  ] as const)(
+    "preserves a mixed %s then %s batch with %i assistant chars",
+    async (first, second, size, due) => {
+      vi.useFakeTimers();
+      const h = createHarness();
+      h.registerNamed("mixed");
+      const runId = "run-mixed";
+      await h.emit(runId, "thinking", { text: "T", delta: "T" });
+      vi.advanceTimersByTime(30);
+      await h.emit(runId, "assistant", { text: "A", delta: "A" }, { seq: 2 });
+      for (const [index, stream] of [first, second].entries()) {
+        vi.advanceTimersByTime(10);
+        const delta = stream === "assistant" ? "x".repeat(size) : "y";
+        await h.emit(
+          runId,
+          stream,
+          { text: (stream === "assistant" ? "A" : "T") + delta, delta },
+          { seq: index + 3 },
+        );
+      }
+      vi.advanceTimersByTime(due - 51);
+      expect(h.agent()).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(h.agent().map(([, event]) => event.seq)).toEqual([1, 2, 3, 4]);
+      await h.end(runId, 5);
+    },
+  );
+
+  it("keeps later assistant items at the steady cadence", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("later");
+    const runId = "run-later";
+    const first = "a".repeat(300);
+    await h.emit(runId, "assistant", { itemId: "a", text: first, delta: first });
+    await h.emit(runId, "assistant", { itemId: "b", text: "start", delta: "start" }, { seq: 2 });
+    vi.advanceTimersByTime(75);
+    const delta = "x".repeat(192);
+    await h.emit(runId, "assistant", { itemId: "b", text: "start" + delta, delta }, { seq: 3 });
+    vi.advanceTimersByTime(74);
+    expect(h.agent()).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(h.agent()).toHaveLength(3);
+    await h.end(runId, 4);
+  });
+
+  it("batches both appends to a later item after a short opening on both streams", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("short-first");
+    const runId = "run-short-first";
+    const first = "a".repeat(20);
+    await h.emit(runId, "assistant", { itemId: "a", text: first, delta: first });
+    await h.emit(runId, "assistant", { itemId: "b", text: "start", delta: "start" }, { seq: 2 });
+    vi.advanceTimersByTime(75);
+    const delta = "x".repeat(192);
+    const text = "start" + delta;
+    await h.emit(runId, "assistant", { itemId: "b", text, delta }, { seq: 3 });
+    vi.advanceTimersByTime(55);
+    await h.emit(runId, "assistant", { itemId: "b", text: text + "!", delta: "!" }, { seq: 4 });
+    expect(h.agent()).toHaveLength(2);
+    expect(h.deltas()).toHaveLength(2);
+    vi.advanceTimersByTime(20);
+    expect(h.agent()).toHaveLength(3);
+    expect(h.deltas()).toHaveLength(3);
+    expect(h.deltas().at(-1)).toBe(delta + "!");
+    expect(h.agent().at(-1)?.[1].data.delta).toBe(delta + "!");
+    await h.end(runId, 5);
+  });
+
+  it("keeps a later replacement item on the ordinary chat deadline", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("replacement");
+    const runId = "run-replacement";
+    const delta = "x".repeat(192);
+    const text = "Next" + delta;
+    await h.emit(runId, "assistant", { itemId: "a", text: "start", delta: "start" });
+    await h.emit(
+      runId,
+      "assistant",
+      { itemId: "b", text: "Next", replace: true, replaceable: true },
+      { seq: 2 },
+    );
+    expect(h.chat()).toHaveLength(2);
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { itemId: "b", text, delta }, { seq: 3 });
+    vi.advanceTimersByTime(50);
+    await h.emit(runId, "assistant", { itemId: "b", text: text + "!", delta: "!" }, { seq: 4 });
+    vi.advanceTimersByTime(14);
+    expect(h.chat()).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(h.chat()).toHaveLength(3);
+    expect(h.deltas().at(-1)).toBe(delta + "!");
+    await h.end(runId, 5);
+  });
+
+  it("restores the ordinary chat deadline if a second item joins an accelerated batch", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("joined");
+    const runId = "run-joined";
+    const delta = "x".repeat(192);
+    await h.emit(runId, "assistant", { itemId: "a", text: "start", delta: "start" });
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { itemId: "a", text: "start" + delta, delta }, { seq: 2 });
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { itemId: "b", text: "Next", delta: "Next" }, { seq: 3 });
+    vi.advanceTimersByTime(40);
+    await h.emit(runId, "assistant", { itemId: "b", text: "Next!", delta: "!" }, { seq: 4 });
+    vi.advanceTimersByTime(14);
+    expect(h.deltas()).toEqual(["start"]);
+    vi.advanceTimersByTime(1);
+    expect(h.deltas()).toEqual(["start", delta + "\n\nNext!"]);
+    await h.end(runId, 5);
+    vi.advanceTimersByTime(75);
+    expect(h.deltas()).toHaveLength(2);
+  });
+
+  it("ends opening eligibility when an assistant item starts a new occurrence", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("occurrence");
+    const runId = "run-occurrence";
+    const delta = "x".repeat(192);
+    const text = "start" + delta;
+    const item = { itemId: "same", occurrenceId: "second" };
+    await h.emit(runId, "assistant", {
+      ...item,
+      occurrenceId: "first",
+      text: "start",
+      delta: "start",
+    });
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { ...item, text, delta }, { seq: 2 });
+    vi.advanceTimersByTime(50);
+    await h.emit(runId, "assistant", { ...item, text: text + "!", delta: "!" }, { seq: 3 });
+    vi.advanceTimersByTime(14);
+    expect(h.agent()).toHaveLength(1);
+    expect(h.deltas()).toEqual(["start"]);
+    vi.advanceTimersByTime(1);
+    expect(h.agent()).toHaveLength(2);
+    expect(h.deltas()).toEqual(["start", delta + "!"]);
+    await h.end(runId, 4);
+    vi.advanceTimersByTime(100);
+    expect(
+      h
+        .agent()
+        .filter(([, payload]) => payload.stream === "assistant")
+        .map(([, payload]) => payload.data.delta),
+    ).toEqual(["start", delta + "!"]);
+    expect(h.deltas()).toEqual(["start", delta + "!"]);
+  });
+
+  it.each([
+    ["sparse tail", false, "!", 115],
+    ["replacement", true, "y".repeat(192), 125],
+    ["paused dense stream", false, "y".repeat(192), 150],
+  ] as const)(
+    "paces a %s after an early send through settlement",
+    async (_, replace, tail, due) => {
+      vi.useFakeTimers();
+      const h = createHarness();
+      h.registerNamed("post-burst");
+      const runId = "run-post-burst";
+      const burst = "x".repeat(192);
+      const initial = "start" + burst;
+      await h.emit(runId, "assistant", { itemId: "a", text: "start", delta: "start" });
+      await h.emit(runId, "assistant", { itemId: "a", text: initial, delta: burst }, { seq: 2 });
+      vi.advanceTimersByTime(40);
+      expect(h.deltas()).toEqual(["start", burst]);
+      expect(h.agent()).toHaveLength(2);
+      vi.advanceTimersByTime(10);
+      if (replace) {
+        await h.emit(
+          runId,
+          "assistant",
+          { itemId: "b", text: "Next", replace: true, replaceable: true },
+          { seq: 3 },
+        );
+      }
+      vi.advanceTimersByTime(10);
+      const before = h.deltas();
+      const count = replace ? 3 : 2;
+      expect(h.chat()).toHaveLength(count);
+      expect(h.agent()).toHaveLength(count);
+      await h.emit(
+        runId,
+        "assistant",
+        { itemId: replace ? "b" : "a", text: (replace ? "Next" : initial) + tail, delta: tail },
+        { seq: count + 1 },
+      );
+      vi.advanceTimersByTime(due - 61);
+      expect(h.chat()).toHaveLength(count);
+      expect(h.agent()).toHaveLength(count);
+      vi.advanceTimersByTime(1);
+      expect(h.deltas()).toEqual([...before, tail]);
+      expect(h.agent().at(-1)?.[1].data.delta).toBe(tail);
+      await h.end(runId, count + 2);
+      vi.advanceTimersByTime(100);
+      expect(h.deltas()).toEqual([...before, tail]);
+      expect(h.agent().filter(([, payload]) => payload.stream === "assistant")).toHaveLength(
+        count + 1,
+      );
+    },
+  );
+
+  it("keeps the normal frame budget after an opening burst", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("frame-budget");
+    const runId = "run-frame-budget";
+    let text = "start";
+    await h.emit(runId, "assistant", { text, delta: text });
+    const delta = "y".repeat(300);
+    for (let seq = 2; seq <= 5; seq++) {
+      text += delta;
+      await h.emit(runId, "assistant", { text, delta }, { seq });
+      vi.advanceTimersByTime(40);
+    }
+    const frames = ["start", delta, delta.repeat(3)];
+    expect(h.deltas()).toEqual(frames);
+    expect(h.agent()).toHaveLength(3);
+    await h.end(runId, 6);
+    vi.advanceTimersByTime(100);
+    expect(
+      h
+        .agent()
+        .filter(([, payload]) => payload.stream === "assistant")
+        .map(([, payload]) => payload.data.delta),
+    ).toEqual(frames);
+    expect(h.deltas()).toEqual(frames);
+    expect(h.deltas().join("")).toBe(text);
+  });
+
   it("cancels trailing deltas when gateway chat state is cleared", async () => {
     vi.useFakeTimers();
     let now = 14_000;

@@ -31,6 +31,7 @@ import { findModelByNativeAlias, findModelInCatalog } from "../../agents/model-c
 import { assertParticipationRuntime } from "../../agents/participation-ceiling.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { resolveCronSavedSubscription } from "../../cron/inference-binding.js";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
@@ -132,12 +133,11 @@ export async function runCliFallbackCandidate(
           storePath: turn.storePath,
         }
       : undefined;
-  const cliLifecycleStartedAt = Date.now();
   const lifecycleBackstop = createAgentLifecycleTerminalBackstop({
     runId: params.runId,
     sessionKey: turn.sessionKey,
     onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
-    startedAt: cliLifecycleStartedAt,
+    startedAt: null,
     getLifecycleGeneration: () => params.lifecycleGeneration,
     resolveTerminationFields: (error) =>
       resolveReplyOperationTerminationFields(error, params.runAbortSignal, turn.replyOperation),
@@ -252,10 +252,18 @@ export async function runCliFallbackCandidate(
           resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
         const authProfileId = allowCliAuthProfileForwarding
           ? await resolveCliExecutionAuthProfileId({
+              signal: params.runAbortSignal,
+              assertRefreshAdmission: assertSettlementCurrent,
+              modelId: params.model,
               cliExecutionProvider: params.cliExecutionProvider,
               authProfileProvider: params.provider,
               config: params.runtimeConfig,
               agentDir: params.candidateRun.agentDir,
+              savedSubscription: resolveCronSavedSubscription(
+                params.candidateRun.scheduledAutomation?.job,
+                params.provider,
+                params,
+              ),
               selected: sessionPinned
                 ? params.candidateRun
                 : resolveRunAuthProfile(params.candidateRun, params.provider, {
@@ -321,12 +329,10 @@ export async function runCliFallbackCandidate(
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
-          startedAt: cliLifecycleStartedAt,
+          onExecutionTime: (startedAt) =>
+            lifecycleBackstop.note({ stream: "lifecycle", data: { phase: "start", startedAt } }),
           onAgentRunStart: params.notifyAgentRunStart,
           onCliLaunch: turn.followupRun.run.internalEventExecution?.onCliLaunch,
-          deferLifecycleStartUntilExecution: turn.followupRun.run.scheduledAutomation
-            ? true
-            : undefined,
           suppressAssistantBridge: turn.followupRun.run.silentExpected,
           onActivity: () => turn.replyOperation?.recordActivity(),
           onErrorBeforeLifecycle:
@@ -472,7 +478,13 @@ export async function runCliFallbackCandidate(
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
-            beforePrompt: scheduledNoticePrompt(params.runId),
+            beforePrompt:
+              scheduledNoticePrompt(params.runId) ??
+              (async () => {
+                params.runAbortSignal?.throwIfAborted();
+                assertSettlementCurrent();
+                turn.followupRun.run.internalEventExecution?.onStarted(params.runId);
+              }),
             execCompletion: eventExecution?.execCompletion,
             privateExecWake: eventExecution?.privateExecWake,
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
@@ -554,6 +566,11 @@ export async function runCliFallbackCandidate(
             toolAuthorityFingerprint,
             onBlockReply: onNativeBlockReply,
             onPartialReply: turn.opts?.onPartialReply,
+            onToolResult:
+              turn.opts?.onToolResult &&
+              (async (payload) => {
+                await turn.opts?.onToolResult?.(payload);
+              }),
             omitPreToolText:
               !turn.blockStreamingEnabled &&
               !turn.opts?.onPartialReply &&

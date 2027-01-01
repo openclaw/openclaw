@@ -105,8 +105,6 @@ const CHAT_STATE_BY_TERMINAL_CLASSIFICATION = {
 const MAX_LIVE_CANVAS_BLOCKS = 32;
 const MAX_LIVE_CANVAS_BYTES = 64 * 1024;
 
-const LIVE_TEXT_PACING_MS = 75;
-
 export type NodeSendToSession = (
   sessionKey: string,
   event: string,
@@ -883,7 +881,6 @@ export function createAgentEventHandler({
   const { sendAgentPayload, flushBufferedAgentDeltaIfNeeded, sendOrBufferAgentTextEvent } =
     createAgentTextDelivery({
       chatRunState,
-      pacingMs: LIVE_TEXT_PACING_MS,
       send: (sessionKey, payload, opts) => sendLivePayload("agent", sessionKey, payload, opts),
     });
 
@@ -1192,19 +1189,18 @@ export function createAgentEventHandler({
       if (!hasRawText) {
         broadcastChatDelta(chatDelivery, "");
       } else if (run.deltaSentAt !== undefined && !input.replace) {
-        scheduleLiveTextFlush(
-          run,
-          "chat",
-          LIVE_TEXT_PACING_MS - (Date.now() - run.deltaSentAt),
-          () => {
-            if (run.bufferIsCurrent?.() === false) {
-              chatRunState.clearRun(clientRunId);
-              agentRunSeq.delete(chatDelivery.sourceRunId);
-              return;
-            }
-            broadcastBufferedChatDelta(chatDelivery);
-          },
-        );
+        const growth =
+          input.delta && run.assistantItems?.size === 1 && !run.assistantScopeOffset
+            ? { deltaChars: input.delta.length, textChars: run.rawBuffer?.length ?? 0 }
+            : undefined;
+        scheduleLiveTextFlush(run, "chat", run.deltaSentAt, growth, () => {
+          if (run.bufferIsCurrent?.() === false) {
+            chatRunState.clearRun(clientRunId);
+            agentRunSeq.delete(chatDelivery.sourceRunId);
+            return;
+          }
+          broadcastBufferedChatDelta(chatDelivery);
+        });
       } else {
         broadcastBufferedChatDelta(chatDelivery);
       }

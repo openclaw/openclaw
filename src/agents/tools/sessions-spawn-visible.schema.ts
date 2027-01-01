@@ -22,13 +22,13 @@ export const SESSIONS_SPAWN_SESSION_SCHEMA = {
   visible: Type.Optional(
     Type.Boolean({
       description:
-        "Persistent sidebar session only when the user requests a separate session or needs to revisit and steer it independently. Internal QA/coding/review/test workers: omit or false. Subagent runtime only; default run mode and empty attachments accepted; no thread/lightContext or attachment staging.",
+        "Unavailable to restricted senders or for tasks in one-shot CLI runs. Otherwise, a persistent sidebar child for requested sub-threads or work the user needs to revisit or steer. Omit group and thread for a nested child. Home children appear at the top level. Internal helpers: omit visible or set false. Subagent runtime only; default run mode and empty attachments accepted; no thread/lightContext or attachment staging.",
     }),
   ),
   group: Type.Optional(
     Type.String({
       description:
-        "Custom sidebar group; requires visible=true when nonempty. A new name creates the group. Omit or pass an empty string to leave it ungrouped.",
+        "In Custom groups, a name requests top-level placement in that sidebar group, not nesting. Omit or leave blank for normal placement (nested except under Home). A nonempty name requires visible=true and creates the group if needed.",
     }),
   ),
   projectId: Type.Optional(

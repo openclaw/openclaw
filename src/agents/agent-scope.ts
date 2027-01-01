@@ -38,6 +38,7 @@ export {
   listAgentEntriesWithSource,
   listAgentIds,
   resolveConfiguredAgentId,
+  resolveConfiguredAgentIdSelector,
   resolveMutableAgentEntry,
   toAgentEntriesRecord,
   resolveAgentConfig,

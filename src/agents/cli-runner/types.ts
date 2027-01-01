@@ -84,6 +84,7 @@ export type RunCliAgentParams = Pick<
   | "disableTrajectory"
   | "progressCardVisibleInChat"
   | "toolBindings"
+  | "onToolResult"
 > & {
   /** The provisional choice travels with the route until the final backend and wire model are known. */
   preparedModelProfile?: import("../model-profile.types.js").PreparedCandidateModelProfile;
@@ -147,6 +148,8 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
+  onCommandStart?: () => Promise<void>;
+  getFallbackQueueDeadlineAtMs?: () => number | undefined;
   execCompletion?: true;
   privateExecWake?: "withheld" | "unmarked";
   beforePrompt?: () => Promise<void>;

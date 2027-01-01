@@ -86,6 +86,15 @@ export function isGatewayToolAllowedWithoutAction(
   return !policy || (toolAllowed(policy, name) && policyActions(policy, name) === undefined);
 }
 
+export function isGatewayToolAllowedWithActions(
+  toolName: string,
+  config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
+): boolean {
+  const policy = config?.tools?.gatewayPolicy;
+  const name = normalizeToolPolicyName(toolName);
+  return !policy || (toolAllowed(policy, name) && Boolean(policyActions(policy, name)?.length));
+}
+
 function gatewayPolicyDenial(reason: string): ToolAuthorizationError {
   return markToolExecutionRefused(new ToolAuthorizationError(reason), { kind: "blocked", reason });
 }

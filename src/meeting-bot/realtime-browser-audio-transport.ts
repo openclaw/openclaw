@@ -127,6 +127,7 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
       }
       inputStarted = true;
       params.nativeTransport.startInput(() => {});
+      let consecutiveInputErrors = 0;
       const pull = async () => {
         if (stopped) {
           return;
@@ -153,11 +154,20 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
               onAudio(audio);
             }
           }
+          consecutiveInputErrors = 0;
           if (!stopped) {
             timer = setTimeout(() => void pull(), 50);
           }
         } catch (error) {
-          fail(error);
+          consecutiveInputErrors += 1;
+          if (stopped || consecutiveInputErrors >= 2) {
+            fail(error);
+            return;
+          }
+          params.logger.warn(
+            `Meeting browser audio input failed (${consecutiveInputErrors}/2): ${formatErrorMessage(error)}`,
+          );
+          timer = setTimeout(() => void pull(), 50);
         }
       };
       void pull();

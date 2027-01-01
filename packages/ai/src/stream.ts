@@ -12,6 +12,7 @@ import type {
 import {
   bindAssistantMessageEventStream,
   getEventStreamCompletion,
+  observeCompletionStream,
 } from "@openclaw/llm-core/event-stream";
 import { createApiRegistry, type ApiRegistry } from "./api-registry.js";
 import {
@@ -21,6 +22,7 @@ import {
   supportsScopedAiTransportHosts,
   type AiTransportHost,
 } from "./host.js";
+import { providerRequestObservation } from "./provider-options.js";
 import { cleanupSessionResources as cleanupRegisteredSessionResources } from "./session-resources.js";
 
 function retainUnscopedStreamLifetime(
@@ -207,7 +209,22 @@ function createRuntime(registry: ApiRegistry, transportHost?: Partial<AiTranspor
     context: Context,
     options?: SimpleStreamOptions,
   ): Promise<AssistantMessage> {
-    return streamSimple(model, context, options).result();
+    const observation = providerRequestObservation.get(options);
+    const observe = observation?.onCompletionChunk;
+    if (!observe) {
+      return streamSimple(model, context, options).result();
+    }
+    let finish: ReturnType<typeof observeCompletionStream>;
+    try {
+      const response = startStream(() => {
+        const source = resolveApiProvider(model.api).streamSimple(model, context, options);
+        finish = observeCompletionStream(source, observe);
+        return source;
+      });
+      return await response.result();
+    } finally {
+      observation.completionEndAt = finish?.();
+    }
   }
 
   function cleanupSessionResources(sessionId?: string): void {

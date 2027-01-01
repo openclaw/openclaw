@@ -136,11 +136,12 @@ struct ChatAssistantRunGroup: Identifiable {
             var joins = runID != nil && groups.last?.runID == runID
             // Overlapping runs retain their own input even after another turn
             // begins. Metadata-free inputs never establish guessed ownership.
-            if case let .row(.message(message)) = part, part.boundaryID != nil,
-               let owner = message.workRunID
-            {
-                joins = joins && boundaries[owner] == message.id
-                boundaries[owner] = message.id
+            if case let .row(.message(message)) = part, part.boundaryID != nil {
+                if let owner = message.workRunID {
+                    joins = joins && boundaries[owner] == message.id
+                    boundaries[owner] = message.id
+                }
+                if let steered = message.steerTargetRunID { boundaries[steered] = message.id }
             }
             if joins {
                 groups[groups.count - 1].parts.append(part)
@@ -215,6 +216,7 @@ extension ChatTranscriptRow {
             return first
         #if os(iOS)
         case let .pluginViews(views): return views.runID
+        case let .sentMessages(sent): return sent.runID
         #endif
         case let .delegatedActivity(activity):
             return activity.runID

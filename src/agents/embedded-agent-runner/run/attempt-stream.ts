@@ -20,6 +20,7 @@ import { resolveModelCallUrgency } from "../../run-trigger.js";
 import { calculateContextTokens, type StreamFn } from "../../runtime/index.js";
 import { SessionForkContextLimitError } from "../../session-fork-result.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { NormalizedUsage } from "../../usage.js";
@@ -282,11 +283,13 @@ export function installEmbeddedAttemptStreamGuards(
     },
   };
   let lastReplyScrubbedEndingToolName: string | undefined;
+  let lastReplyOpenToolNames: string[] = [];
   installStreamWrapper(
     wrapStreamFnPromoteStandaloneTextToolCalls,
     liveAllowedToolNames,
-    (value) => {
-      lastReplyScrubbedEndingToolName = value;
+    (scrubbed, open) => {
+      lastReplyScrubbedEndingToolName = scrubbed;
+      lastReplyOpenToolNames = open;
     },
     toolCallGuard,
   );
@@ -369,8 +372,7 @@ export function installEmbeddedAttemptStreamGuards(
     input.setup.prepStages.mark("model-dispatch");
     input.setup.emitPrepStageSummary("model-dispatch");
   };
-  const providerRetry =
-    input.prepared.sessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
+  const { providerRetry } = input.prepared;
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
     config: attempt.config,
     runId: attempt.runId,
@@ -451,6 +453,35 @@ export function installEmbeddedAttemptStreamGuards(
     );
     return messages.findLastIndex(({ timestamp }) => timestamp <= changedAt) + 1;
   };
+  const restoreRecordedUsage = (messages: Parameters<StreamFn>[1]["messages"], from: number) => {
+    const unmeasured = new Set(
+      messages
+        .slice(from)
+        .filter((message) => message.role === "assistant" && !message.usage?.contextUsage),
+    );
+    if (unmeasured.size === 0) {
+      return messages;
+    }
+    const replyKey = (reply: {
+      responseId?: string;
+      timestamp: number;
+      usage?: { totalTokens?: number };
+    }) => `${reply.responseId}:${reply.timestamp}:${reply.usage?.totalTokens}`;
+    const recorded = new Map(
+      sessionManager[sessionManagerReadTranscriptBranch]().flatMap((entry) =>
+        entry.type === "message" && entry.message.role === "assistant"
+          ? [[replyKey(entry.message), entry.message.usage] as const]
+          : [],
+      ),
+    );
+    return messages.map((message) => {
+      const usage =
+        message.role === "assistant" && unmeasured.has(message)
+          ? recorded.get(replyKey(message))
+          : undefined;
+      return usage ? Object.assign({}, message, { usage }) : message;
+    });
+  };
   const hasImage = ({ content }: Parameters<StreamFn>[1]["messages"][number]) =>
     Array.isArray(content) && content.some(({ type }) => type === "image");
   const historyKey = attempt.sandboxSessionKey ?? attempt.sessionKey;
@@ -529,7 +560,8 @@ export function installEmbeddedAttemptStreamGuards(
           return rejected ?? `system-prompt:${request.systemPromptSeries}`;
         }
         const from = kept ? request.minimumAnchorIndex : outdatedPrefixLength(context);
-        const usable = resolvePersistedRequestAnchor(context.messages, model, from);
+        const messages = kept ? restoreRecordedUsage(context.messages, from) : context.messages;
+        const usable = resolvePersistedRequestAnchor(messages, model, from);
         return usable ?? `no-usable-reply-from:${from}`;
       };
       const anchor =
@@ -599,5 +631,6 @@ export function installEmbeddedAttemptStreamGuards(
     getPromptCacheObservation: cacheObserver.getObservation,
     isModelCallActive: () => activeModelCallId !== undefined,
     lastReplyScrubbedEndingToolName: () => lastReplyScrubbedEndingToolName,
+    lastReplyOpenToolNames: () => lastReplyOpenToolNames,
   };
 }

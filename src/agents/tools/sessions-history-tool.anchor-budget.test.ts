@@ -1,4 +1,6 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import { expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
@@ -881,6 +883,67 @@ it("bounds uncheckpointed from-today history reads to start of day and does not 
   });
 });
 
+it("only removes reader-confirmed empty chats from this plan, not later runs", async () => {
+  const queued = "agent:main:queued",
+    missing = "agent:main:missing";
+  const pending = ["agent:main:new", "agent:main:busy", queued, missing];
+  for (const arrived of [false, true]) {
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\n- Each run: learn up to 4 pending conversations.\nUse knowledge_plan_conversations.",
+    )!;
+    const sessions = pending.map((key) => ({ key, updatedAt: arrived ? 300 : 200 }));
+    work.observe("sessions_list", { details: { sessions, hasMore: false } }, false);
+    work.inventory();
+    const { tool } = historyFixture(
+      ({ params }) => {
+        if (asOptionalRecord(params)?.sessionKey === queued) {
+          return {
+            messages: [],
+            totalMessages: 0,
+            hasMore: false,
+            offset: 0,
+            pendingInputs: { items: [], total: 0, queuedCount: 1 },
+          };
+        }
+        const messages =
+          !arrived && asOptionalRecord(params)?.sessionKey === pending[0]
+            ? []
+            : [{ role: "user", timestamp: 100, content: "new" }];
+        return { messages, totalMessages: messages.length, hasMore: false, offset: 0 };
+      },
+      { historyAfter: (key, result) => work.historyAfter(key, result) },
+    );
+    const plan = { pending, covered: [], coveredCount: 0, remaining: 0 };
+    const empty = await work.confirmedEmpty(plan, {
+      ...tool,
+      execute: async (...args) => {
+        const result =
+          asOptionalRecord(args[1])?.sessionKey === missing
+            ? { content: [], details: { status: "error", error: `No session found: ${missing}` } }
+            : await tool.execute(...args);
+        work.observe("sessions_history", result, false);
+        return result;
+      },
+    });
+    expect.soft(empty).toEqual(arrived ? [] : [pending[0]]);
+    work.observe(
+      "knowledge_plan_conversations",
+      { details: { ...plan, pending: pending.filter((key) => !empty.includes(key)) } },
+      false,
+    );
+    expect.soft(work.inventory()?.batchLimit).toBe(arrived ? 0 : 1);
+    expect(() => work.publicationWindow("agent:main:busy", 100)).toThrow();
+    const retry = await tool.execute("retry", {
+      sessionKey: missing,
+      offset: 0,
+      conversationOnly: true,
+    });
+    work.observe("sessions_history", retry, false);
+    expect(() => work.publicationWindow(missing, 100)).not.toThrow();
+  }
+});
+
 it("resumes a long uncheckpointed conversation from a partial checkpoint without skipping older or newer messages", async () => {
   const key = "agent:main:long-chat";
   const prompt =
@@ -905,6 +968,38 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     { details: { pending: [key], covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
+  const decision = { role: "user", timestamp: 300, content: "keep this decision" };
+  const speaker = { senderName: "Kai", senderId: "42", senderUsername: "kai" };
+  const media = [{ kind: "image", url: "media://inbound/sketch" }];
+  const compact = historyFixture(
+    {
+      offset: 0,
+      nextOffset: 3,
+      hasMore: true,
+      totalMessages: 4,
+      messages: [
+        { role: "user", timestamp: 250, content: [], __openclaw: { media } },
+        { ...decision, __openclaw: { ...speaker, id: "wire-id" }, idempotencyKey: "wire-key" },
+        { role: "assistant", timestamp: 400, content: [{ type: "toolCall", name: "read" }] },
+      ],
+    },
+    { historyAfter: (session, result) => run1.historyAfter(session, result) },
+  );
+  const first = await compact.tool.execute("compact", {
+    sessionKey: key,
+    conversationOnly: true,
+    offset: 0,
+  });
+  expect.soft(Value.Check(compact.tool.outputSchema!, first.details)).toBe(true);
+  expect(readHistoryDetails(first).messages).toEqual([
+    { role: "user", timestamp: 250, content: [], media },
+    { ...decision, ...speaker },
+  ]);
+  expect(first.details).toMatchObject({ through: 400, nextOffset: 3 });
+  expect(JSON.stringify(first.content)).not.toMatch(/wire-id|wire-key|toolCall/);
+  run1.observe("sessions_history", first, false);
+  expect(() => run1.publicationWindow(key, 400)).toThrow("No complete read");
+  expect(run1.publicationWindow(key, 400, true)).toEqual({ listedAt: 450, partialBefore: 250 });
   const { tool: tool1 } = resumedHistory(run1, messages);
   const page0 = await tool1.execute("p0", {
     sessionKey: key,
@@ -985,7 +1080,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     }
     if (!checkedGapRejection && details.hasMore) {
       checkedGapRejection = true;
-      expect(() => run2.publicationWindow(key, 600, true)).toThrow("No additional unread pages");
+      expect(() => run2.publicationWindow(key, 600, true)).toThrow("offset: 2");
     }
     offset = details.hasMore ? (details.nextOffset as number) : undefined;
   }
@@ -1075,6 +1170,21 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     listedAt: now,
     coveredFrom: thirtyDaysAgo - 1,
   });
+  const corrected = { through: now - 1_000, coveredFrom: thirtyDaysAgo - 1 };
+  expect(scopedRun.publicationWindow(key, now - 100)).toMatchObject(corrected);
+  scopedRun.observe(
+    "knowledge_finish_conversation",
+    {
+      details: {
+        sessionKey: key,
+        through: corrected.through,
+        state: "published",
+        items: [{ key: "checkpoint" }],
+      },
+    },
+    false,
+  );
+  expect(scopedRun.publicationWindow(key, now - 100)).toEqual({ ...corrected, recoverOnly: true });
 
   const widenedRun = ConversationScribeWork.fromPrompt("agent:main:scribe", prompt, "UTC", now)!;
   widenedRun.observe(

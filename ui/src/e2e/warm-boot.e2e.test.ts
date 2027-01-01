@@ -4,7 +4,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
-import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "../pages/chat/session-snapshot-record.ts";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "../pages/chat/session-snapshot-projection.ts";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { captureUiProofEnabled, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
@@ -884,8 +884,9 @@ suite.define(() => {
               .locator(".chat-pane-cache__pane--active")
               .evaluate((element) => Reflect.get(element, "state").chatMessages.length);
           const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+          const openChatHistory = () => gateway.getRequests("chat.history", { sessionKey });
           if (!shortTail) {
-            expect(await gateway.getRequests("chat.history")).toEqual([]);
+            expect(await openChatHistory()).toEqual([]);
             await thread.hover();
             await page.mouse.wheel(0, -100_000);
           }
@@ -897,7 +898,7 @@ suite.define(() => {
           await gateway.waitForRequest("chat.history", { match: { cursor: "warm-before-held" } });
           await expect.poll(messageCount).toBe(firstPage.length + 80);
           if (shortTail) {
-            expect(await gateway.getRequests("chat.history")).toHaveLength(2);
+            expect(await openChatHistory()).toHaveLength(2);
           }
           await page
             .getByText(`Older history ${heldStart}`, { exact: true })
@@ -915,7 +916,7 @@ suite.define(() => {
           const finalBoundary = Math.max(1, firstStart);
           if (!firstStart) {
             await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
-            expect(await gateway.getRequests("chat.history")).toHaveLength(2);
+            expect(await openChatHistory()).toHaveLength(2);
           }
           await page
             .getByText(`Older history ${finalBoundary}`, { exact: true })
