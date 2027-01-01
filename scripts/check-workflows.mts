@@ -139,23 +139,51 @@ const unicodeWord = "\\p{L}\\p{N}_";
 const word = `[${unicodeWord}]`;
 const boundary = `(?:(?<!${word})(?=${word})|(?<=${word})(?!${word}))`;
 
-async function hookPattern(source: string, files: string[]) {
+function hookPattern(source: string) {
   const flags = /^\(\?([imsx]+)\)/u.exec(source);
   const mode = flags?.[1] ?? "";
   const pattern = source.slice(flags?.[0].length ?? 0);
   const verbose = mode.includes("x");
   let compact = "";
   let inClass = false;
-  const names = new Set<string>();
-  let backreferences = false;
+  const hasReferences = /\\[1-9]|\(\?P=/u.test(pattern);
+  const names = new Map<string, number>();
+  const groups: number[] = [];
+  let captures = 0;
+  const capture = (name?: string) => {
+    const id = ++captures;
+    if (name) {
+      if (names.has(name)) {
+        throw new Error("Duplicate Python group name");
+      }
+      names.set(name, id);
+    }
+    if (!hasReferences) {
+      groups.push(0);
+      return "(";
+    }
+    groups.push(id);
+    return "(?:(?<g" + id + ">";
+  };
+  const reference = (id: number | undefined) => {
+    if (!id || id > captures || groups.includes(id)) {
+      throw new Error("Invalid Python group reference");
+    }
+    // JS lets a skipped group match empty. A capture on a nonempty workflow
+    // path always sees a neighbor, even if the capture itself was empty.
+    // Only a skipped group can replay both markers at the end of the path.
+    const neighbors = "\\k<prev" + id + ">\\k<next" + id + ">";
+    const participated = "(?=[\\s\\S]*$(?!" + neighbors + "))";
+    return "(?:" + participated + "\\k<g" + id + ">)";
+  };
   for (let i = 0; i < pattern.length; i++) {
     const char = pattern[i]!;
     if (char === "\\" && i + 1 < pattern.length) {
       const next = pattern[++i]!;
       if (!inClass && /[1-9]/u.test(next)) {
-        backreferences = true;
-      }
-      if (!inClass && next === "A") {
+        const digits = /[0-9]/u.test(pattern[i + 1] ?? "") ? next + pattern[++i] : next;
+        compact += reference(Number(digits));
+      } else if (!inClass && next === "A") {
         compact += "(?<![\\s\\S])";
       } else if (!inClass && (next === "Z" || next === "z")) {
         compact += "(?![\\s\\S])";
@@ -182,21 +210,21 @@ async function hookPattern(source: string, files: string[]) {
       if (!group) {
         throw new Error("Invalid Python group name");
       }
-      const name = group[1] ?? group[2]!;
-      if (group[1]) {
-        if (names.has(name)) {
-          throw new Error("Duplicate Python group name");
-        }
-        names.add(name);
-        compact += "(?<" + name + ">";
-      } else {
-        backreferences = true;
-        if (!names.has(name)) {
-          throw new Error("Unknown Python group name");
-        }
-        compact += "\\k<" + name + ">";
-      }
+      compact += group[1] ? capture(group[1]) : reference(names.get(group[2]!));
       i += group[0].length - 1;
+    } else if (!inClass && char === "(") {
+      if (pattern[i + 1] === "?") {
+        groups.push(0);
+        compact += char;
+      } else {
+        compact += capture();
+      }
+    } else if (!inClass && char === ")") {
+      const id = groups.pop();
+      compact += ")";
+      if (id) {
+        compact += "(?<=(?<prev" + id + ">[\\s\\S]?))(?=(?<next" + id + ">[\\s\\S]?)))";
+      }
     } else if (verbose && !inClass && char === "#") {
       const end = pattern.indexOf("\n", i);
       if (end < 0) {
@@ -210,29 +238,7 @@ async function hookPattern(source: string, files: string[]) {
       compact += char;
     }
   }
-  const validated = new RegExp(compact, mode.replace("x", "") + "u");
-  if (!backreferences) {
-    return validated;
-  }
-  const [{ createOnigurumaEngine }, { default: wasm }] = await Promise.all([
-    import("@shikijs/engine-oniguruma"),
-    import("@shikijs/engine-oniguruma/wasm-inlined"),
-  ]);
-  const engine = await createOnigurumaEngine(wasm);
-  const options = (mode.includes("i") ? "i" : "") + (mode.includes("s") ? "m" : "");
-  const scanner = engine.createScanner([
-    (options ? "(?" + options + ")" : "") + compact.replaceAll("\\u{10ffff}", "\\x{10ffff}"),
-  ]);
-  try {
-    const hits = new Set(
-      files.filter(
-        (name) => validated.test(name) && scanner.findNextMatchSync(name, 0, 0) !== null,
-      ),
-    );
-    return { test: (name: string) => hits.has(name) };
-  } finally {
-    scanner.dispose?.();
-  }
+  return new RegExp(compact, mode.replace("x", "") + "u");
 }
 
 function workflowType(file: string, type: string) {
@@ -256,7 +262,7 @@ function workflowType(file: string, type: string) {
   }
 }
 
-async function selectPinnedHook(
+function selectPinnedHook(
   config: z.infer<typeof workflowConfig>,
   repo: string,
   revision: string,
@@ -268,12 +274,12 @@ async function selectPinnedHook(
   if (!hook || definition?.rev !== revision) {
     throw new Error(`Update the pinned ${id} runtime to match ${configPath}`);
   }
-  const patterns = async (key: "files" | "exclude") => {
+  const patterns = (key: "files" | "exclude") => {
     const result = [];
     for (const pattern of [config[key], hook[key]]) {
       if (pattern !== undefined) {
         try {
-          result.push(await hookPattern(pattern, files));
+          result.push(hookPattern(pattern));
         } catch (error) {
           throw new Error(`Invalid ${key} pattern for ${id} in ${configPath}`, { cause: error });
         }
@@ -281,8 +287,8 @@ async function selectPinnedHook(
     }
     return result;
   };
-  const include = await patterns("files");
-  const exclude = await patterns("exclude");
+  const include = patterns("files");
+  const exclude = patterns("exclude");
   const skipped = process.env.SKIP?.split(",").some((value) => value.trim() === id);
   const selected = skipped
     ? []
@@ -318,7 +324,7 @@ async function selectPinnedHook(
   };
 }
 
-type SelectedHook = Awaited<ReturnType<typeof selectPinnedHook>>;
+type SelectedHook = ReturnType<typeof selectPinnedHook>;
 
 function zizmorGroupLimit() {
   if (process.platform === "win32") {
@@ -539,14 +545,14 @@ try {
     .toSorted()
     .map((file) => `${WORKFLOW_DIR}/${file}`)
     .filter((file) => lstatSync(file).isFile());
-  const actionlint = await selectPinnedHook(
+  const actionlint = selectPinnedHook(
     config,
     ACTIONLINT_REPO,
     ACTIONLINT_REVISION,
     "actionlint",
     workflows,
   );
-  const zizmor = await selectPinnedHook(config, ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", workflows);
+  const zizmor = selectPinnedHook(config, ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", workflows);
   runActionlint(actionlint);
   await runZizmor(zizmor);
 

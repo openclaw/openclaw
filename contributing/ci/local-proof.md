@@ -354,7 +354,9 @@ If no matching installation is available, pnpm runs the pinned package on
 platforms where it supplies a binary.
 
 The checker applies file filters once, including Python named groups and
-backreferences. It gives prek a config with the pinned Go hook, its arguments,
+backreferences. A reference to a skipped optional group fails to match.
+A group that matched an empty string can match again, even inside a lookahead.
+The checker gives prek a config with the pinned Go hook, its arguments,
 dependencies, language version and filename setting. This keeps a second
 regular expression engine from dropping selected workflows.
 

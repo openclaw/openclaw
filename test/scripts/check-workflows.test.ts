@@ -603,6 +603,14 @@ describe("check-workflows", () => {
       ],
       ["files: '/(?:([a-z]+)?\\1run|run)\\.yml$'", ["run.yml"]],
       ["files: '(?i)/(release)-\\1-groß\\.yml$'", ["release-Release-groß.yml"]],
+      ["files: '/(?:(release)|nightly)-(?!\\1)[a-z]+-checks\\.yml$'", ["nightly-build-checks.yml"]],
+      [
+        "files: '(?i)/(?:(?P<stem>release)|nightly)-(?!(?P=stem))[a-z]+-checks\\.yml$'",
+        ["nightly-build-checks.yml"],
+      ],
+      ["files: '/run\\.yml()\\1$'", ["run.yml"]],
+      ["files: '^()\\1\\.github/workflows/run\\.yml$'", ["run.yml"]],
+      ["files: '/(nightly|release)-\\1-checks\\.yml$'", ["release-release-checks.yml"]],
       ["files: '/(?:(?P<tag>x)?(?P=tag)run|run)\\.yml$'", ["run.yml"]],
       ["files: '(?x)/(?P<release>run)\\.yml$ # (?P=ignored)'", ["run.yml"]],
       ["files: '/\\(\\?P<raw>\\)\\.yml$'", ["(?P<raw>).yml"]],
@@ -640,6 +648,8 @@ describe("check-workflows", () => {
         "release-build-release-checks.yml",
         "release-Release-groß.yml",
         "release-release-gross.yml",
+        "nightly-build-checks.yml",
+        "release-release-checks.yml",
         "(?P<raw>).yml",
         "(?)?.yml",
       ]) {
