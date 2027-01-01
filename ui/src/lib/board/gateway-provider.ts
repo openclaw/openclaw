@@ -481,6 +481,12 @@ export class GatewayBoardProvider implements BoardProvider {
         if (client !== this.client) {
           continue;
         }
+        if (stateGeneration !== this.stateGeneration) {
+          for (const name of changedWidgets) {
+            this.changedWidgets.add(name);
+          }
+          continue;
+        }
         this.setLoadError(formatUiError(error));
         for (const name of changedWidgets) {
           this.changedWidgets.add(name);

@@ -5,6 +5,7 @@ import {
 } from "./exec-approval-policy-snapshot.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import {
+  matchesWindowsDispatchScript,
   trustedCwdSegmentCount,
   resolveAllowAlwaysPatternEntries,
 } from "./exec-approvals-allowlist.js";
@@ -191,13 +192,16 @@ export async function resolveAllowAlwaysPatternCoverage(
     }
     if (
       !isShellWrapperInvocation(segment.argv) ||
-      canUsePowerShellScriptRule(
-        resolvePowerShellFileOperand(
-          segment.resolution?.effectiveArgv ?? segment.argv,
-          params.platform,
-        ),
-        params.cwd,
-      )
+      (segment.resolution?.dispatch && params.platform === "win32" && params.transportArgv
+        ? params.cwd &&
+          matchesWindowsDispatchScript(segment, params.transportArgv, params.cwd, segmentPatterns)
+        : canUsePowerShellScriptRule(
+            resolvePowerShellFileOperand(
+              segment.resolution?.effectiveArgv ?? segment.argv,
+              params.platform,
+            ),
+            params.cwd,
+          ))
     ) {
       representedSegmentCount += 1;
     }

@@ -171,6 +171,7 @@ changes generally require a repository admin or an active member of
 
 - `/allow-security-sensitive-change` for sensitive product changes.
 - `/allow-dependencies-change` from a repository admin or SecOps member for dependency changes that require approval.
+- `/allow-schema-floor-change` for database changes that can stop people from going back to an older release. Only a user with the `maintain` or `admin` role who did not work on the PR can approve, and no author is exempt. Make the change additive instead whenever you can. See [schema floor review](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#schema-floor-review).
 
 Maintain authors also qualify when all dependency-sensitive edits update, remove,
 or reuse existing direct dependencies, update existing workspace override

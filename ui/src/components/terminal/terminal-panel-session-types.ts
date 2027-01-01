@@ -2,6 +2,7 @@ import type {
   createTerminalDefaultColorQueryResponder,
   GhosttyTerminalController,
 } from "@openclaw/libterminal/browser";
+import type { NativeTerminalToolbar } from "../../app/native-terminal-toolbar.ts";
 import { parseCatalogSessionKey, type CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
 import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
@@ -26,6 +27,8 @@ export type TerminalPanelSessionTab = TerminalPanelTab &
     shell: string;
     host: HTMLDivElement;
     stagedInput?: TerminalStagedInput;
+    inputSent?: number;
+    inputConfirmed?: number;
     pendingOpen?: TerminalPanelOpenAction;
     cancelPendingIntent?: () => void;
     cancelled?: "close" | "lifecycle";
@@ -50,6 +53,8 @@ export type TerminalInputs = {
   tabsInHeader: boolean;
   page: boolean;
   routeTarget: TerminalRouteTarget;
+  toolbar: NativeTerminalToolbar | undefined;
+  onReconnect: (() => void) | undefined;
 };
 
 export type TerminalOperation = {
@@ -114,6 +119,29 @@ export const TERMINAL_OUTPUT_ENCODER = new TextEncoder();
 
 export function shellBasename(shell: string): string {
   return shell.split(/[\\/]/).pop()?.trim() || "shell";
+}
+
+export function hasUnconfirmedTerminalInput(tab: TerminalPanelSessionTab): boolean {
+  return Boolean(tab.inputUncertain) || (tab.inputSent ?? 0) > (tab.inputConfirmed ?? 0);
+}
+
+export function terminalFolderName(
+  tab: TerminalPanelSessionTab,
+  tabs: readonly TerminalPanelSessionTab[],
+  title: string | undefined,
+): string {
+  const folder = tab.cwd?.split(/[\\/]/).findLast(Boolean);
+  const name = title?.trim() || folder || tab.cwd || shellBasename(tab.shell);
+  const taken = (candidate: string) =>
+    tabs.some((entry) => entry !== tab && entry.folderName === candidate);
+  if (!taken(name)) {
+    return name;
+  }
+  let number = tab.sequence;
+  while (taken(`${name} · ${number}`)) {
+    number += 1;
+  }
+  return `${name} · ${number}`;
 }
 
 export function forceTerminalRender(controller: GhosttyTerminalController): void {

@@ -42,7 +42,7 @@ export const execSchema = Type.Object({
   background: Type.Optional(
     Type.Boolean({
       description:
-        "Start a service that survives this turn, request Stop and one-shot CLI exit. Without pty on a Gateway with systemd user manager or macOS login, it also survives restart but accepts no input. Session reset, new, deletion, archive, subagent exit or process kill stops it. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
+        "Start a service that survives this turn, request Stop and one-shot CLI exit. Without pty or OpenClaw's secret proxy, on a Gateway with systemd user manager or macOS login, it also survives restart but accepts no input. Session reset, new, deletion, archive, subagent exit or process kill stops it. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
     }),
   ),
   replyOnExit: Type.Optional(

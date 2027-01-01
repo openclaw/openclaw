@@ -53,6 +53,7 @@ const repositoryScriptEntries = [
   "scripts/swift-build-cache-metadata.mjs!",
   "apps/android/scripts/capture-session-snooze.mjs!",
   "apps/android/scripts/verify-snooze-emulator-exit.mjs!",
+  "apps/macos/scripts/audit-async-sleep-frames.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
@@ -656,6 +657,15 @@ function compileWorkflowConsumers(source: string, filePath: string): string {
     ]
       .filter((match) => match[2] === stagedToolingRoot)
       .map((match) => `import {${match[1]}} from ${JSON.stringify(`../../${match[3]}`)};`)
+      .join("\n");
+  }
+  if (path.resolve(filePath) === path.resolve(".github/workflows/ci-planner-benchmark.yml")) {
+    return [
+      ...source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*["']\.\/(scripts\/[^"'\r\n]+)["']/gu),
+    ]
+      .map(
+        ([, names, specifier]) => `import {${names}} from ${JSON.stringify(`../../${specifier}`)};`,
+      )
       .join("\n");
   }
   if (path.resolve(filePath) === path.resolve(".github/workflows/labeler.yml")) {

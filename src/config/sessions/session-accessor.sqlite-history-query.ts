@@ -62,7 +62,6 @@ import {
 } from "./session-accessor.sqlite-reset-window.js";
 import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
-import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { createTranscriptRawDeltaCursor } from "./session-transcript-raw-cursor.js";
 import { TRANSCRIPT_PAYLOAD_SLICE_BYTES } from "./session-transcript-read-bytes.js";
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
@@ -531,20 +530,24 @@ export function prepareExactHistoryRead(
   options: SessionTranscriptMessageByIdOptions = {},
   needsPreceding?: (event: SessionTranscriptMessageEvent) => boolean,
 ): ExactHistoryRead {
-  const history = resolveVisibleHistoryProjection(projection);
-  const visible = resolveVisibleMessagePositions(projection);
-  const ids = eventIds.filter((id) => !history.boundariesById.has(id));
-  const selected = ids.length
-    ? readDisplayableActiveEventsById(projection, ids, options.maxBytes)
-    : undefined;
-  const version = projection.version;
+  const prepare = (current: CurrentTranscriptProjection, start: number) => {
+    const history = resolveVisibleHistoryProjection(current);
+    const ids = eventIds.slice(start).filter((id) => !history.boundariesById.has(id));
+    return {
+      version: current.version,
+      history,
+      visible: resolveVisibleMessagePositions(current),
+      selected: ids.length
+        ? readDisplayableActiveEventsById(current, ids, options.maxBytes)
+        : undefined,
+    };
+  };
+  let prepared = prepare(projection, 0);
   return (snapshot, start) => {
-    if (!sameSessionTranscriptContextVersion(snapshot.version, version)) {
-      throw new SessionTranscriptProjectionUnavailableError(
-        snapshot.resolved.sessionId,
-        "window-changed",
-      );
+    if (!sameSessionTranscriptContextVersion(snapshot.version, prepared.version)) {
+      prepared = prepare(snapshot, start);
     }
+    const { history, visible, selected } = prepared;
     const boundaries: VisibleHistoryBoundary[] = [];
     let end = start;
     let bytes = 0;

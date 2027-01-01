@@ -7,7 +7,8 @@ import Testing
 
 struct WatchReplyCoordinatorRecoveryTests {
     enum Interruption: CaseIterable {
-        case appClosed, commandCutOff, appClosedOnOlderGateway, appClosedWithoutRouting, connectionLost, targetChanged
+        case none, appClosed, commandCutOff, appClosedOnOlderGateway, appClosedWithoutRouting, connectionLost
+        case targetChanged
     }
 
     @MainActor
@@ -15,12 +16,15 @@ struct WatchReplyCoordinatorRecoveryTests {
     func `an interrupted Watch message is sent again with its own ID`(_ interruption: Interruption) async throws {
         let fixture = try await WatchDeliveryFixture()
         do {
-            let command = fixture.command(body: interruption == .commandCutOff
-                ? .chat(text: " ! date")
-                : .quickReply(promptId: "issued-prompt", actionId: "done", actionLabel: nil, note: nil))
+            let body: OpenClawWatchChatDeliveryBody = switch interruption {
+            case .none: .chat(text: "Hello")
+            case .commandCutOff: .chat(text: " ! date")
+            default: .quickReply(promptId: "issued-prompt", actionId: "done", actionLabel: nil, note: nil)
+            }
+            let command = fixture.command(body: body)
             let now = WatchMessagingPayloadCodec.nowMs()
             _ = try await fixture.journal.admit(command, nowMs: now, destination: .phone)
-            if ![.connectionLost, .targetChanged].contains(interruption) {
+            if ![.none, .connectionLost, .targetChanged].contains(interruption) {
                 _ = try #require(try await fixture.journal.claim(command, nowMs: now))
             }
             let sent = Mutex([String]())
@@ -60,7 +64,8 @@ struct WatchReplyCoordinatorRecoveryTests {
                         try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: refusal)))
                         return
                     }
-                    payload = ["runId": id, "status": "ok"]
+                    let replay: [Interruption: String] = [.connectionLost: "accepted", .appClosed: "completed"]
+                    payload = ["runId": id, "status": replay[interruption] ?? "ok"]
                 default:
                     return
                 }
@@ -97,19 +102,20 @@ struct WatchReplyCoordinatorRecoveryTests {
             var entry: OpenClawWatchMessageEntry?
             for _ in 0..<1000 {
                 entry = try await fixture.journal.entries().first
-                if entry?.receipt?.terminal != nil { break }
+                if entry?.receipt?.terminal != nil || interruption == .none && !fixture.chatChanges.isEmpty { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
             let sends = switch interruption {
-            case .appClosed, .targetChanged: 1
+            case .none, .appClosed, .targetChanged: 1
             case .commandCutOff, .appClosedOnOlderGateway, .appClosedWithoutRouting: 0
             case .connectionLost: 2
             }
             #expect(sent.withLock { $0 } == Array(repeating: command.commandId, count: sends))
             #expect(catalogReads.withLock { $0 } == (interruption == .appClosedOnOlderGateway ? 1 : 0))
             switch (sends, entry?.receipt?.terminal?.outcome) {
+            case (1, nil) where interruption == .none: #expect(fixture.chatChanges == [fixture.context])
             case (1, .failed("routing_changed", _)) where interruption == .targetChanged: break
-            case (1..., .forwarded) where interruption != .targetChanged: break
+            case (1..., .forwarded) where ![.none, .targetChanged].contains(interruption): break
             case (0, .uncertain): break
             default: Issue.record("unexpected outcome")
             }

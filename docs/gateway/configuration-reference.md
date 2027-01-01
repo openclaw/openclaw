@@ -128,7 +128,9 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | Operation key                     | Default  | What it controls                                                                                                                           |
 | --------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `agent.cli-session-slot`          | 10000 ms | How long an internal turn waits for a busy Claude CLI session slot before reporting that none opened. User messages do not use this limit. |
+| `agent.cli-session-slot-user`     | No limit | How long a user message waits for a busy Claude CLI session slot before reporting that none opened. Use positive whole milliseconds.       |
 | `cli-state-read`                  | 5000 ms  | How long a one-shot CLI command waits for a schema lease before a fresh shared SQLite read.                                                |
+| `doctor.backup-folder`            | 5000 ms  | On macOS, Doctor reports and skips slow backup folders after this wait. During updates, it skips scanning recorded backup folders.         |
 | `gateway.chat-history-wait`       | 3000 ms  | How long a send tied to a chat branch waits for history to rebuild before asking you to try again.                                         |
 | `gateway.cron-add-naming`         | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                                                 |
 | `gateway.discussion-title-wait`   | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                                            |
