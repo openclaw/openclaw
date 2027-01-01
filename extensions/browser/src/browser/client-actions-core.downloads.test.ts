@@ -34,6 +34,29 @@ describe("browser download client actions", () => {
   });
 
   it.each([
+    ["download", browserDownload],
+    ["wait", browserWaitForDownload],
+  ] as const)(
+    "preserves the requested %s budget for workers with independent settings",
+    async (_kind, download) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.wait.max": 10_000 }));
+      const dispatch = vi.fn(async () => ({ ok: true }));
+      const options = { ref: "e1", path: "report.pdf", timeoutMs: 180_000 };
+      await download(dispatch, options);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          timeoutMs: 185_000,
+          body: expect.objectContaining({ timeoutMs: 180_000 }),
+        }),
+      );
+      await download("https://bridge.example.test", options);
+      expect(lastFetchCall(clientFetchMocks.fetchBrowserJson.mock.calls).options.timeoutMs).toBe(
+        185_000,
+      );
+    },
+  );
+
+  it.each([
     [undefined, 30_000, undefined, 35_000],
     [1_000, undefined, 700, 1_700],
     [1_000, 30_000, undefined, 35_000],

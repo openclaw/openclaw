@@ -501,6 +501,64 @@ describe("Agents API native session receipts", () => {
     },
   );
 
+  it.each(["idle", "in_progress"])(
+    "does not count queued %s as progress on a pending message",
+    async (status) => {
+      const previous = createTurn({ id: "prior" });
+      savedTurns = [previous];
+      const persist = deferred<void>();
+      const persisted = deferred<void>();
+      const posted = deferred<void>();
+      const receipt = deferred<Response>();
+      post = (type) => {
+        if (type === "agent.session.input.message") {
+          posted.resolve();
+          return receipt.promise;
+        }
+        return Response.json({});
+      };
+      const onFirstEvent = vi.fn();
+      const session = createSession({ onFirstEvent });
+      const result = session.run(
+        "Continue",
+        async () => {
+          persist.resolve();
+          await persisted.promise;
+        },
+        () => submitted.resolve(),
+      );
+      void result.catch(() => {});
+      try {
+        await persist.promise;
+        void stream.send({ type: "agent.session.turn.completed", turn: previous });
+        void stream.send({ type: "agent.session." + status });
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        persisted.resolve();
+        await posted.promise;
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(onFirstEvent).not.toHaveBeenCalled();
+        completeSavedState();
+        savedTurns.unshift(previous);
+        void stream.send({ type: "agent.session.turn.in_progress", turn_id: "turn-fixture" });
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+      } finally {
+        persisted.resolve();
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
   it("preserves a pending message acknowledgement before cancellation and waits for native idle", async () => {
     const messageRequested = deferred<void>();
     const messageAcknowledgement = deferred<Response>();

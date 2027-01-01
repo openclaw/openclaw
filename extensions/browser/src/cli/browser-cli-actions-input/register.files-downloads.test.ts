@@ -72,6 +72,8 @@ describe("browser action input file/download commands", () => {
     [["upload", "a.pdf", "--timeout-ms=90000"], 95_000],
     [["dialog", "--accept"], 125_000],
     [["dialog", "--accept", "--timeout-ms=3000"], 8_000],
+    [["waitfordownload", "--timeout-ms=180000"], 185_000],
+    [["download", "ref-1", "file.txt", "--timeout-ms=180000"], 185_000],
     [["waitfordownload"], 6_000],
     [["download", "ref-1", "file.txt"], 6_000],
   ] as const)("isolates the download allowance for %j", async (args, expected) => {

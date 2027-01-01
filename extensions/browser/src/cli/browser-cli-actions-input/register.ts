@@ -303,7 +303,7 @@ export function registerBrowserActionInputCommands(
         targetId: normalizeOptionalString(opts.targetId),
         timeoutMs,
       },
-      timeoutMs: resolveBrowserHookRequestTimeoutMs(request.path, timeoutMs),
+      timeoutMs: resolveBrowserHookRequestTimeoutMs(request.path, timeoutMs, "unknown"),
       errorPolicy: "inline",
     });
   };

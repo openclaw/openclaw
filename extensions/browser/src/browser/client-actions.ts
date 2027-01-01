@@ -80,7 +80,11 @@ function createBrowserOperation<Options extends BrowserTimedActionOptions, Resul
   timeoutScope: "local" | "all",
 ) {
   return async (baseUrl: BrowserClientTarget, opts: Options): Promise<Result> => {
-    const requestTimeoutMs = resolveBrowserHookRequestTimeoutMs(path, opts.timeoutMs);
+    const requestTimeoutMs = resolveBrowserHookRequestTimeoutMs(
+      path,
+      opts.timeoutMs,
+      baseUrl ? "unknown" : "local",
+    );
     return await postBrowserJson(
       baseUrl,
       path,

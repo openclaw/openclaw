@@ -54,7 +54,8 @@ export type BrowserHookPath =
 
 export function resolveBrowserHookRequestTimeoutMs(
   path: BrowserHookPath,
-  timeoutMs?: number,
+  timeoutMs: number | undefined,
+  worker: "local" | "unknown",
 ): number {
   const download = path === "/download" || path === "/wait/download";
   const defaultTimeoutMs = download
@@ -66,7 +67,7 @@ export function resolveBrowserHookRequestTimeoutMs(
     defaultTimeoutMs,
   });
   return resolveBrowserOperationRequestTimeoutMs(
-    download ? playwrightMs : Math.max(requestedMs, playwrightMs),
+    download && worker === "local" ? playwrightMs : Math.max(requestedMs, playwrightMs),
   );
 }
 

@@ -307,16 +307,6 @@ export function createAgentsApiSession(options: {
         sessionId,
         AbortSignal.any([signal, streamController.signal]),
       );
-      let beforeSubmission: AgentsApiEvent | undefined;
-      let nextEvent = events.next();
-      void nextEvent.then(
-        (chunk) => {
-          if (!submitted && !chunk.done) {
-            beforeSubmission = chunk.value;
-          }
-        },
-        () => {},
-      );
       let onFirstEvent = options.onFirstEvent;
       const markFirstEvent = () => {
         assertCurrent();
@@ -327,6 +317,17 @@ export function createAgentsApiSession(options: {
         event: AgentsApiEvent;
         admission?: ReturnType<typeof admitEvent>;
       }> = [];
+      const readUntilSubmission = async () => {
+        while (true) {
+          const chunk = await events.next();
+          if (chunk.done || submitted) {
+            return chunk;
+          }
+          bufferedEvents.push({ event: chunk.value });
+        }
+      };
+      let nextEvent = readUntilSubmission();
+      void nextEvent.catch(() => {});
       let missedEvents = Boolean(options.initialInputSubmitted) || joinsRunningTurn;
       const reconnectEvents = async () => {
         reconciliationPending = true;
@@ -392,7 +393,7 @@ export function createAgentsApiSession(options: {
           }
           const event = chunk.value;
           const admission =
-            submitted && event !== beforeSubmission && onFirstEvent
+            submitted && onFirstEvent && event.type !== "agent.session.idle"
               ? admitEvent(event, true)
               : undefined;
           bufferedEvents.push({ event, admission });
