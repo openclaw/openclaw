@@ -1265,7 +1265,11 @@ describe("check-workflows", () => {
         symlinkSync(python, path.join(bin, "python"));
         symlinkSync("python", path.join(bin, "python3"));
         expect(run()).toBe("warmed " + realpathSync(home));
-        for (const helper of [python, path.join(bin, "alternate")]) {
+        for (const helper of [
+          python,
+          path.join(bin, "alternate"),
+          path.join(checkout, "pyproject.toml"),
+        ]) {
           writeFileSync(helper, "");
           chmodSync(helper, 0o770);
           expect(run()).toMatch(/^private /u);

@@ -795,7 +795,7 @@ function protectedVenvLink(checkout: string, file: string) {
   const env = dirname(bin);
   if (
     process.platform === "win32" ||
-    (env !== checkout && dirname(env) !== checkout) ||
+    dirname(env) !== checkout ||
     !basename(env).startsWith("py_env-") ||
     basename(bin) !== "bin" ||
     !pythonLauncher.test(basename(file))
@@ -827,12 +827,19 @@ function protectedVenvLink(checkout: string, file: string) {
   return false;
 }
 
-function protectedCacheTree(dir: string, virtualenvs = false) {
+function hookEnvironment({ tool, languageVersion }: HookCache) {
+  const prefix = tool === "actionlint" ? "golangenv-" : "py_env-";
+  const name =
+    languageVersion && languageVersion !== "default" ? prefix + languageVersion : undefined;
+  return { prefix, name };
+}
+
+function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnvironment>) {
   const pending = [dir];
   while (pending.length > 0) {
     const file = pending.pop()!;
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (virtualenvs && stat?.isSymbolicLink() && protectedVenvLink(dir, file)) {
+    if (environment && stat?.isSymbolicLink() && protectedVenvLink(dir, file)) {
       continue;
     }
     if (!stat || !cacheEntryAllowed(file, stat, "execute")) {
@@ -840,7 +847,17 @@ function protectedCacheTree(dir: string, virtualenvs = false) {
     }
     if (stat.isDirectory()) {
       for (const name of readdirSync(file)) {
-        pending.push(join(file, name));
+        const child = join(file, name);
+        if (
+          file === dir &&
+          environment?.name &&
+          name !== environment.name &&
+          name.startsWith(environment.prefix) &&
+          lstatSync(child).isDirectory()
+        ) {
+          continue;
+        }
+        pending.push(child);
       }
     } else if (!stat.isFile()) {
       return false;
@@ -1359,15 +1376,15 @@ function completedHook(
   }
 }
 
-function hookEnvironments(checkout: string, { tool, languageVersion }: HookCache) {
-  const prefix = tool === "actionlint" ? "golangenv-" : "py_env-";
+function hookEnvironments(checkout: string, hook: HookCache) {
+  const { prefix, name: selected } = hookEnvironment(hook);
   const entries = readdirSync(checkout, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
     .map((entry) => entry.name);
-  if (languageVersion && languageVersion !== "default") {
-    return entries.filter((name) => name === prefix + languageVersion);
+  if (selected) {
+    return entries.filter((name) => name === selected);
   }
-  const releasedRunner = tool === "actionlint" ? "system" : "python3.14";
+  const releasedRunner = hook.tool === "actionlint" ? "system" : "python3.14";
   const preferred = prefix + releasedRunner;
   return entries.toSorted(
     (a, b) =>
@@ -1499,19 +1516,17 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
       if (hook.requirement === "checkout") {
         continue;
       }
-      let tree = row.checkout;
-      if (hook.requirement === "environment") {
-        const cached = readCachedHook(row, root, hook, "execute", () => true);
-        if (cached?.command) {
-          if (hook.languageVersion && hook.languageVersion !== "default") {
-            tree = dirname(dirname(cached.command));
-          }
-        } else if (!home || hookEnvironments(row.checkout, hook).length) {
-          return undefined;
-        }
+      const environment = hook.requirement === "environment" ? hookEnvironment(hook) : undefined;
+      if (
+        environment &&
+        !readCachedHook(row, root, hook, "execute", () => true)?.command &&
+        (!home || hookEnvironments(row.checkout, hook).length)
+      ) {
+        return undefined;
       }
+      const tree = JSON.stringify([row.checkout, environment]);
       if (!checkedTrees.has(tree)) {
-        if (!protectedCacheTree(tree, true)) {
+        if (!protectedCacheTree(row.checkout, environment)) {
           return undefined;
         }
         checkedTrees.add(tree);
