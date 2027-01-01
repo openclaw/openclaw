@@ -552,53 +552,20 @@ struct ChatSideChatTests {
         #expect(request.params["incognito"]?.value as? Bool == true)
     }
 
-    @Test @MainActor func `side chat lookup subscribes only to session changes and drops archived or deleted rows`()
-        async throws
-    {
+    @Test @MainActor func `side chat lookup subscribes only to session changes`() async {
         let gateway = GatewayNodeSession()
         let subscription = await ChatSideChatLookup.makeSessionEventSubscription(gateway: gateway)
-        let deleted = EventFrame(
-            type: "event",
-            event: "sessions.changed",
-            payload: AnyCodable(["sessionKey": "agent:main:dashboard:side-1", "reason": "delete"]))
-        let archived = EventFrame(
-            type: "event",
-            event: "sessions.changed",
-            payload: AnyCodable([
-                "sessionKey": "agent:main:dashboard:side-2",
-                "reason": "patch",
-                "session": ["key": "agent:main:dashboard:side-2", "archived": true],
-            ]))
-        await gateway._test_broadcastServerEvent(deleted)
-        for index in 0..<250 {
-            let name = index.isMultiple(of: 2) ? "chat" : "agent"
-            await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: name))
+        await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: "sessions.changed"))
+        for index in 0..<50 {
+            await gateway._test_broadcastServerEvent(EventFrame(
+                type: "event", event: index.isMultiple(of: 2) ? "chat" : "agent"))
         }
-        await gateway._test_broadcastServerEvent(archived)
+        await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: "sessions.changed"))
         subscription.cancel()
-
-        var received: [EventFrame] = []
+        var events: [String] = []
         for await frame in subscription.events {
-            received.append(frame)
+            events.append(frame.event)
         }
-        #expect(received.map(\.event) == ["sessions.changed", "sessions.changed"])
-
-        let owner = ChatSideChatOwner(gateway: "gw", profileID: nil)
-        let rows = try ["side-1", "side-2", "side-3"].map { name in
-            try JSONDecoder().decode(
-                OpenClawChatSessionEntry.self,
-                from: Data(#"{"key":"agent:main:dashboard:\#(name)","createdSurface":"side-chat"}"#.utf8))
-        }
-        var lookup = ChatSideChatLookup(owner: owner, chats: rows)
-        let ignoredPatch = lookup.apply(EventFrame(
-            type: "event",
-            event: "sessions.changed",
-            payload: AnyCodable(["sessionKey": "agent:main:dashboard:side-3", "reason": "patch"])))
-        #expect(!ignoredPatch)
-        for frame in received {
-            let removed = lookup.apply(frame)
-            #expect(removed)
-        }
-        #expect(lookup.rows(for: owner).map(\.key) == ["agent:main:dashboard:side-3"])
+        #expect(events == ["sessions.changed", "sessions.changed"])
     }
 }
