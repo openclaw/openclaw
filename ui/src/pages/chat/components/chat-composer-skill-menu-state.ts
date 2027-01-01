@@ -13,6 +13,7 @@ import {
   isEscapedReference,
 } from "../../../lib/chat/skill-reference-token.ts";
 import {
+  captureComposerPick,
   composerInputHasFocus,
   focusComposerInput,
   readComposerEditor,
@@ -235,6 +236,7 @@ export function createSkillMenu() {
     const retainedBeforeCaret = Math.max(0, currentCaret - target.end);
     const nextCaret = target.start + replacement.length + retainedBeforeCaret;
     resetSkillMenuState(state);
+    captureComposerPick(textarea, next);
     host.commitDraft(next);
     queueMicrotask(() => {
       const currentTextarea = host.getTextarea();

@@ -1911,6 +1911,51 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
+    it("undoes and redoes a skill picker edit that opens the editor", async () => {
+      const { f, input } = withSkill("");
+      focusComposerInput(input);
+      await userEvent.keyboard("Use $cla");
+      await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+      expect(readComposerEditor(input)).toBeUndefined();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      f.expectValue("Use $clawhub ");
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue("Use $cla");
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.expectValue("Use $clawhub ");
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("undoes and redoes a person picked after a native paste", async () => {
+      const f = composerFixture(kind, "");
+      vi.useRealTimers();
+      f.request.mockResolvedValue({
+        users: [{ profileId: "bob", displayName: "Bob", online: true }],
+        truncated: false,
+      });
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      f.edit("Ask ", { inputType: "insertFromPaste", data: "Ask " });
+      await userEvent.keyboard("@Bo");
+      f.refresh();
+      await expect
+        .poll(() => document.querySelector('[role="option"]')?.textContent)
+        .toContain("Bob");
+      expect(readComposerEditor(input)).toBeUndefined();
+      await userEvent.keyboard("{Enter}");
+      f.refresh();
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      const picked = { draft: "Ask @Bob ", mentions: [mention("bob", 4, 8)] };
+      expect(f.value()).toEqual(picked);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual({ draft: "Ask @Bo", mentions: [] });
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual(picked);
+    });
+
     it("does not undo a recalled URL draft over an empty focus snapshot", async () => {
       const f = composerFixture(kind, "");
       vi.useRealTimers();

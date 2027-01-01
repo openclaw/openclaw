@@ -52,6 +52,7 @@ export function createReferenceComposerBinding(
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
+    let pick: { next: string; before: ReturnType<typeof snapshot> } | undefined;
     let startsGroup = false;
     const journal: NativeComposerStep[] = [];
     const loader = createIdleImport(
@@ -75,7 +76,7 @@ export function createReferenceComposerBinding(
           node,
           getMentions,
           application,
-          entryHistory,
+          pick?.next === node.value ? pick.before : entryHistory,
           avatarUrls,
           reason,
           editing,
@@ -83,6 +84,7 @@ export function createReferenceComposerBinding(
           webScheme.test(node.value) ? journal : undefined,
         );
         if (editor) {
+          pick = undefined;
           entryHistory = previousInput = undefined;
           journal.length = 0;
           editing = undefined;
@@ -125,6 +127,7 @@ export function createReferenceComposerBinding(
       );
     }
     function recordInput(inputType: string) {
+      pick = undefined;
       previousInput = entryHistory;
       const prior = editing;
       const continues = prior && prior.inputType === inputType && !startsGroup;
@@ -200,14 +203,18 @@ export function createReferenceComposerBinding(
       }
     }
     const stopActivation = registerComposerActivation(node, {
+      capturePick(next) {
+        pick = { next, before: snapshot() };
+      },
       request: () => {
+        if (pick?.next !== node.value) {
+          pick = undefined;
+        }
         if (entryHistory?.value !== node.value) {
           editing = undefined;
           startsGroup = false;
-          if (journal.length || !mentions().length) {
-            journal.length = 0;
-            entryHistory = previousInput = undefined;
-          }
+          journal.length = 0;
+          entryHistory = previousInput = undefined;
         }
         requestActivation();
       },
