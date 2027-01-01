@@ -99,7 +99,9 @@ describe("account-scoped conversation binding expiry", () => {
       ),
       { code: "DEP_PLUGIN_SDK", type: "DeprecationWarning" },
     );
-    expect(warning.mock.calls[0]?.[0]).toContain("first January 2027 stable release");
+    expect(warning.mock.calls[0]?.[0]).toContain(
+      "removal is pending until published plugins have migrated",
+    );
   });
 
   it.each(["agent", "plugin"] as const)(

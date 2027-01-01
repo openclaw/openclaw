@@ -557,10 +557,14 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
 
   #onScroll(event: Event): void {
     const viewport = this.#viewport;
-    if (!viewport?.clientHeight || event.target !== viewport) {
+    if (!viewport || event.target !== viewport) {
       return;
     }
-    const { delta, programmatic, leavesEnd } = this.position.scrolled();
+    const offset = this.position.scrolled();
+    if (!offset) {
+      return;
+    }
+    const { delta, programmatic, leavesEnd } = offset;
     if (leavesEnd) {
       this.position.readerInput();
       this.callbacks.onReaderScroll?.(false);
