@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import type { UsersListResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   bytesToBase64url,
@@ -12,6 +12,11 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import {
+  clearCronJobActive,
+  markCronJobActive,
+  noteActiveCronJobOperator,
+} from "../../cron/active-jobs.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
@@ -881,9 +886,12 @@ it("settles first-membership reductions even when the existing role name is unch
   }
 });
 
-it("settles a first-membership reduction after durable store publication is lost", async ({
-  state,
-}) => {
+const recoveredRoles = [
+  ["viewer", "requested"],
+  ["admin", undefined],
+] as const;
+
+it.for(recoveredRoles)("settles recovered membership as %s", async ([role, stop], { state }) => {
   state.applyEnv();
   const previous = getRuntimeConfigSnapshot();
   setRuntimeConfigSnapshot({ gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } } });
@@ -911,14 +919,14 @@ it("settles a first-membership reduction after durable store publication is lost
       if (!armed) {
         return writeStoredClaw(record, assertCurrent, roles, onCommitted);
       }
-      expect(record.authority?.members[accountId]?.role).toBe("viewer");
+      expect(record.authority?.members[accountId]?.role).toBe(role);
       await writeStoredClaw(
         record,
         assertCurrent,
-        roles.map((role) => ({
-          assignment: role.assignment,
-          assertCurrent: role.assertCurrent,
-          settle: role.settle,
+        roles.map((prepared) => ({
+          assignment: prepared.assignment,
+          assertCurrent: prepared.assertCurrent,
+          settle: prepared.settle,
           onRoleCommitted(change: UserProfileRoleChange) {
             roleCommits.push(change);
           },
@@ -950,9 +958,9 @@ it("settles a first-membership reduction after durable store publication is lost
       async (id) => {
         expect(reconciledPostimage).toBe(true);
         expect(nativeCommits).toBe(1);
-        expect(roleCommits).toEqual([{ profileId: id, previousRole: "viewer", role: "viewer" }]);
-        expect(authority?.current()?.authority?.members[accountId]?.role).toBe("viewer");
-        expect((await prepareUserProfileRoleAuthority(id))?.role).toBe("viewer");
+        expect(roleCommits).toEqual([{ profileId: id, previousRole: "viewer", role }]);
+        expect(authority?.current()?.authority?.members[accountId]?.role).toBe(role);
+        expect((await prepareUserProfileRoleAuthority(id))?.role).toBe(role);
         stopped.push(id);
       },
     );
@@ -961,24 +969,26 @@ it("settles a first-membership reduction after durable store publication is lost
     releaseInvalidations = onOperatorRolePolicyChanged((change) => {
       if (armed && change.kind === "assignment") {
         expect(reconciledPostimage).toBe(true);
-        expect(authority?.current()?.authority?.members[accountId]?.role).toBe("viewer");
+        expect(authority?.current()?.authority?.members[accountId]?.role).toBe(role);
         invalidated.push(change.profileId);
       }
     });
-    const statement = await signCurrent(claw, authority, directMember(accountId, "viewer"));
+    const statement = await signCurrent(claw, authority, directMember(accountId, role));
     armed = true;
+    const automation = markCronJobActive("automation");
+    onTestFinished(() => clearCronJobActive("automation", automation));
+    noteActiveCronJobOperator("automation", profile.id);
     expect(await authority.submit(statement, "local_operator")).toMatchObject({
       ok: true,
       status: "applied",
     });
     expect(nativeCommits).toBe(1);
-    expect(roleCommits).toEqual([
-      { profileId: profile.id, previousRole: "viewer", role: "viewer" },
-    ]);
+    expect(roleCommits).toEqual([{ profileId: profile.id, previousRole: "viewer", role }]);
     expect(reconciledPostimage).toBe(true);
     expect(invalidated).toEqual([profile.id]);
+    expect(automation?.cancellation?.kind).toBe(stop);
     expect(stopped).toEqual([profile.id]);
-    expect((await readStoredClaw())?.authority?.members[accountId]?.role).toBe("viewer");
+    expect((await readStoredClaw())?.authority?.members[accountId]?.role).toBe(role);
     armed = false;
     expectedPostimage = undefined;
     await closeOpenClawStateDatabaseByPathAsync(databasePath);
@@ -990,10 +1000,11 @@ it("settles a first-membership reduction after durable store publication is lost
       },
     );
     await reopened.load();
-    expect(reopened.current()?.authority?.members[accountId]?.role).toBe("viewer");
-    expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("viewer");
+    expect(reopened.current()?.authority?.members[accountId]?.role).toBe(role);
+    expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe(role);
     expect(stopped).toEqual([profile.id]);
   } finally {
+    clearCronJobActive("automation");
     releaseInvalidations?.();
     setRuntimeConfigSnapshot(previous ?? {});
   }

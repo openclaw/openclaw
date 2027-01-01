@@ -33,6 +33,7 @@ export function readSelectedSessionEntryRows(
     includeBoardPresence?: boolean;
     includeMembership?: boolean;
     includeWindowFacts?: true;
+    includeMetadataColumns?: boolean;
     includeRowTranscriptProjection?: true;
     projectParticipants?: false;
   },
@@ -45,6 +46,7 @@ export function readSelectedSessionEntryRows(
     !options?.includeBoardPresence &&
     !options?.includeMembership &&
     !options?.includeWindowFacts &&
+    !options?.includeMetadataColumns &&
     !options?.includeRowTranscriptProjection
   ) {
     const queries = getExactSessionEntryQueries(database.db);
@@ -65,7 +67,16 @@ export function readSelectedSessionEntryRows(
             ),
           )
       : selectReadableSessionEntryRows(database, projection);
-  const windowQuery = baseQuery.$if(options?.includeWindowFacts === true, (builder) =>
+  const metadataQuery = baseQuery.$if(
+    validation !== "canonical" && options?.includeMetadataColumns === true,
+    (builder) =>
+      builder.select([
+        "session_nodes.last_read_at",
+        "session_nodes.pinned_at",
+        "session_nodes.icon",
+      ]),
+  );
+  const windowQuery = metadataQuery.$if(options?.includeWindowFacts === true, (builder) =>
     builder
       .leftJoin(
         selectSessionEntryWindowFacts(database),

@@ -1,6 +1,5 @@
 import { For, Show, createMemo } from "solid-js";
 import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
-import type { NavigationRouteId } from "../app-navigation.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../app/exec-approval.ts";
@@ -33,7 +32,7 @@ registerEnglishCatalog(registerSidebarAttentionEnglish);
 type SidebarIssueItemHandlers = {
   basePath: string;
   onDismiss?: () => void;
-  onNavigate: (routeId: NavigationRouteId, options?: { search: string }) => void;
+  onNavigate: ApplicationContext["navigate"];
   onOpen: (item: SidebarAttentionItem) => void;
 };
 
@@ -288,7 +287,7 @@ export function SidebarIssueItem(props: {
       ? action.alert.facts.filter((fact) => fact !== props.item.label)
       : action.kind === "openClawIdBrowserApproval"
         ? props.item.detail.split("\n")
-        : action.kind === "openClawIdRecovery"
+        : action.kind === "openClawIdRecovery" || action.kind === "guide"
           ? [props.item.detail]
           : action.kind === "openClawIdStandby"
             ? props.item.detail.split("\n")
@@ -322,9 +321,25 @@ export function SidebarIssueItem(props: {
                 <For each={visibleFacts()}>{(fact) => <li>{fact}</li>}</For>
               </ul>
             ) : null}
+            <Show when={props.item.action.kind === "guide" ? props.item.action : null}>
+              {(guide) => (
+                <div class="sidebar-issues-panel__actions">
+                  <a
+                    ref={sidebarAttentionFocusRef()}
+                    class="sidebar-issues-panel__action sidebar-issues-panel__action--primary"
+                    href={guide().href}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {guide().label}
+                  </a>
+                </div>
+              )}
+            </Show>
             <Show
               when={
                 props.item.action.kind !== "openClawIdStandby" &&
+                props.item.action.kind !== "guide" &&
                 (props.item.action.kind !== "gatewayHealth" || props.item.action.canOpenChat)
               }
             >
@@ -392,12 +407,12 @@ export function SidebarIssueItem(props: {
             <a
               ref={sidebarAttentionFocusRef("row")}
               class="sidebar-issues-panel__navigation-link"
-              href={`${pathForRoute(action().routeId, props.handlers.basePath)}${action().search ?? ""}`}
+              href={`${pathForRoute(action().routeId, props.handlers.basePath)}${action().search ?? ""}${action().hash ?? ""}`}
               data-issue-row-focus
               onClick={(event) =>
                 handleNavigationClick(event, () => {
-                  const search = action().search;
-                  props.handlers.onNavigate(action().routeId, search ? { search } : undefined);
+                  const { routeId, search, hash } = action();
+                  props.handlers.onNavigate(routeId, search || hash ? { search, hash } : undefined);
                 })
               }
             >

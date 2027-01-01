@@ -90,9 +90,7 @@ describe("People error copy", () => {
       "unsupported",
     ]) {
       const error = { code, message: "internal failure", retryable: true };
-      expect(peopleError(error, "load", unchanged).message).toBe(
-        "Could not load people. Refresh this page to try again.",
-      );
+      expect(peopleError(error, "load", unchanged).message).toBe("Could not load remote access.");
       expect(peopleError(error, "update", unchanged).message).toBe(
         "Could not confirm the access update. Refresh this page and check who has access before making another change.",
       );

@@ -8,7 +8,7 @@ import {
   applyExtraParamsToAgent,
   resolvePreparedExtraParams,
 } from "../../src/agents/embedded-agent-runner/extra-params.js";
-import { mapThinkingLevelForProvider } from "../../src/agents/embedded-agent-runner/utils.js";
+import { prepareEmbeddedThinking } from "../../src/agents/embedded-agent-runner/utils.js";
 import { configuredModelCatalogEntry } from "../../src/agents/model-catalog-entry.js";
 import { overlayCatalogMetadata } from "../../src/agents/model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
@@ -120,7 +120,7 @@ async function expectMoonshotRequest(
     { provider: entry.provider, modelId: entry.id, plugin: { ...provider, wrapStreamFn } },
   );
   const agent = { streamFn: createOpenAICompletionsTransportStreamFn() };
-  const thinkingLevel = mapThinkingLevelForProvider(level, model);
+  const { providerThinkingLevel: thinkingLevel } = prepareEmbeddedThinking(level, model);
   const preparedExtraParams = resolvePreparedExtraParams({
     cfg: undefined,
     provider: model.provider,

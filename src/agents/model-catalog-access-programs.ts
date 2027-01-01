@@ -5,15 +5,17 @@ import {
   accessProgramLabels,
   resolveCompatibleCyberAccessProgram,
 } from "../shared/model-access-program.js";
-import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { resolveConfiguredCyberAccessProgram } from "./model-extra-params.js";
-import { resolvePermittedOperatorCyberAccessPrograms } from "./operator-access-program.js";
+import {
+  resolvePermittedOperatorCyberAccessPrograms,
+  type OperatorAccessProgramPolicy,
+} from "./operator-access-program.js";
 import { modelMatchesProviderModelRoute } from "./provider-model-route.js";
 
 export function resolveOperatorCompatibleCyberAccessProgram(
-  authority: AdmittedRunOperatorAuthority | undefined,
+  authority: OperatorAccessProgramPolicy | undefined,
   programs: readonly CyberAccessProgram[] | undefined,
   selected: CyberAccessProgram | undefined,
 ): CyberAccessProgram | undefined {

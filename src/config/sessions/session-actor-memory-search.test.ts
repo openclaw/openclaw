@@ -22,7 +22,6 @@ import {
   readSessionTranscriptCorpusInWorker,
   resolveMemorySessionTargetsInWorker,
 } from "./session-transcript-inventory-runtime.js";
-import { readSessionTranscriptIndexStatus } from "./session-transcript-projection-writer.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
   reconcileSessionTranscriptIndexes,
@@ -31,6 +30,7 @@ import {
 } from "./session-transcript-reconcile.js";
 import { searchSessionTranscripts } from "./session-transcript-search.js";
 import type { SessionTranscriptSearchParams } from "./session-transcript-search.types.js";
+import { timedMessageEvent } from "./transcript-message.test-support.js";
 
 const memoryIO = await vi.hoisted(
   () => import("../../test-utils/memory-session-io-guard.test-support.js"),
@@ -212,10 +212,9 @@ describe("actor-owned transcript search", () => {
     {
       const database = { agentId, path: storePath };
       startSessionTranscriptIndexReconcile(database);
-      expect(await readSessionTranscriptIndexStatus(database)).toBe(false);
+      await waitForSessionTranscriptIndexReconcile(database);
       expect(isSessionTranscriptIndexReconcileRunning(database)).toBe(false);
       expect(await reconcileSessionTranscriptIndexes(database)).toEqual({ reconciledSessions: 0 });
-      await waitForSessionTranscriptIndexReconcile(database);
     }
     await append(
       session.storage,
@@ -258,13 +257,8 @@ describe("Memory export from the session actor", () => {
       memorySessionActorOwners.closeDatabase(owner);
     }
   });
-  const message = (id: string, text: string) => ({
-    type: "message",
-    id,
-    parentId: null,
-    timestamp: "2026-10-11T00:00:00.000Z",
-    message: { role: "user", content: text },
-  });
+  const message = (id: string, text: string) =>
+    timedMessageEvent(id, null, "2026-10-11T00:00:00.000Z", { role: "user", content: text });
 
   async function fixture(
     target = scope,

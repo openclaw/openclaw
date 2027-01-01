@@ -170,6 +170,7 @@ export type TelegramIngressMonitorOptions = {
   telegramTransport?: TelegramTransport;
   adoptionStallTimeoutMs?: number;
   pollIntervalMs?: number;
+  textFragmentGapMs?: number;
   onRuntimeError?: (error: unknown) => void;
 };
 
@@ -191,7 +192,7 @@ export async function createIngressMonitor(
     telegramTransport,
     fetchAbortSignal: abortController.signal,
     mediaAbortSignal: abortController.signal,
-    testTimings: { mediaGroupFlushMs: 40, textFragmentGapMs: 20 },
+    testTimings: { mediaGroupFlushMs: 40, textFragmentGapMs: options.textFragmentGapMs ?? 20 },
     runtime: {
       log: () => {},
       error:

@@ -49,6 +49,7 @@ export function forwardChatWheelToTranscript(
     deltaX: event.deltaX,
     deltaY: event.deltaY,
     deltaMode: event.deltaMode,
+    buttons: event.buttons,
     cancelable: true,
   });
   if (!transcript.dispatchEvent(forwarded)) {
@@ -196,8 +197,10 @@ export class TranscriptHistoryInput {
     let upward =
       (event instanceof WheelEvent &&
         event.deltaY < 0 &&
+        (event.buttons & 1) === 0 &&
         isTranscriptScrollWheel(event, transcript)) ||
       (event instanceof KeyboardEvent &&
+        (!event.shiftKey || event.key === " ") &&
         isUpwardScrollKey(event) &&
         isTranscriptScrollKey(event, transcript));
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {

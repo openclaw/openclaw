@@ -12,7 +12,12 @@ public final class ChatDownloadedFile: Identifiable, Sendable {
     public let url: URL
     private let directory: URL
 
-    public init(data: Data, fileName: String) throws {
+    public convenience init(data: Data, fileName: String) throws {
+        try self.init(destinationFor: fileName)
+        try data.write(to: self.url, options: .atomic)
+    }
+
+    public init(destinationFor fileName: String) throws {
         let name = (fileName.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
         let safeName = name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
             .map(String.init).joined()
@@ -23,12 +28,6 @@ public final class ChatDownloadedFile: Identifiable, Sendable {
             safeName.isEmpty || safeName == "." || safeName == ".." ? "Attachment" : safeName,
             isDirectory: false)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        do {
-            try data.write(to: self.url, options: .atomic)
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw error
-        }
     }
 
     deinit {

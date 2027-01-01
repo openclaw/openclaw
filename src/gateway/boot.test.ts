@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withAgentDatabasePreparationContext } from "../state/agent-database-preparation-context.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 
 const agentCommand = vi.fn();
 const localAgentCommand = vi.fn();
@@ -30,7 +31,12 @@ const { replaceTranscriptEvents } =
 const { getBootEchoContextForSession } = await import("./boot-echo-guard.js");
 
 describe("runBootOnce", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      await closeOpenClawAgentDatabasesAsync();
+      cleanup();
+    }),
+  );
   let workspaceDir: string;
   const bootPath = () => path.join(workspaceDir, "BOOT.md");
   const writeBoot = (content: string | Buffer) => fs.writeFile(bootPath(), content);

@@ -3,13 +3,19 @@ import { createHash } from "node:crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { ModelRequestHeaders } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  createOpenAITextVerbosityWrapper,
+  resolveOpenAITextVerbosity,
+} from "openclaw/plugin-sdk/provider-stream";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   createAnthropicHostedWebSearchWrapper,
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
   inlineOpenAIResponsesAudio,
+  mapAssistantMessageStream,
   streamWithPayloadPatch,
+  transformProviderStreamMessages,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -24,7 +30,11 @@ import {
   wrapOpenCodeProxyStream,
 } from "./opencode-session.js";
 import { prepareClawRouterRequestModel } from "./provider-catalog.js";
-import { resolveClawRouterServiceTiers, resolveNativeWebSearch } from "./provider-policy-api.js";
+import {
+  resolveClawRouterServiceTiers,
+  resolveNativeWebSearch,
+  supportsTextVerbosity,
+} from "./provider-policy-api.js";
 
 export { resolveOpenCodeProxyTurnState } from "./opencode-session.js";
 
@@ -128,6 +138,12 @@ export function wrapClawRouterStream(
       `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because Anthropic extended thinking requires conversations to end with a user turn`,
     );
   });
+  const textVerbosity = supportsTextVerbosity(ctx.modelId)
+    ? resolveOpenAITextVerbosity(ctx.extraParams)
+    : undefined;
+  const defaultStream = textVerbosity
+    ? createOpenAITextVerbosityWrapper(streamFn, textVerbosity)
+    : streamFn;
   const routedStream: StreamFn = (model, context, options) => {
     const underlying =
       model.api === "anthropic-messages"
@@ -136,7 +152,7 @@ export function wrapClawRouterStream(
           ? (cohereCompatibility.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn)
           : model.api === "openai-responses" && model.id.startsWith("xai/")
             ? (xaiReasoning.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn)
-            : streamFn;
+            : defaultStream;
     const decorated = wrapOpenCodeProxyStream(ctx, model, underlying);
     const apiKey = options?.apiKey?.trim();
     const dispatchKey = apiKey && apiKey !== ENV_API_KEY_MARKER ? apiKey : undefined;
@@ -270,10 +286,34 @@ export function wrapClawRouterStream(
     routedStream,
     (input) => ctx.nativeWebSearchAllowedByToolPolicy !== false && canSearch(input),
   );
-  return (model, context, options) =>
-    (model.api === "anthropic-messages" ? messagesSearch : responsesSearch)(
-      model,
-      context,
-      options,
+  return (model, context, options) => {
+    if (model.api !== "anthropic-messages") {
+      return responsesSearch(model, context, options);
+    }
+    let denial: { status: string; code: string } | undefined;
+    const response = messagesSearch(model, context, {
+      ...options,
+      onResponse(received, requestModel) {
+        const { status, headers } = received;
+        const code = headers["x-clawrouter-error-code"];
+        denial =
+          (status === 402 && code === "provider_budget_exhausted") ||
+          (status === 403 && code === "model_not_allowed")
+            ? { status: String(status), code }
+            : undefined;
+        return options?.onResponse?.(received, requestModel);
+      },
+    });
+    return mapAssistantMessageStream(response, (output) =>
+      transformProviderStreamMessages(
+        output,
+        (message) => {
+          if (denial && message.stopReason === "error" && message.errorCode === denial.status) {
+            message.errorCode = denial.code;
+          }
+        },
+        { includeError: true },
+      ),
     );
+  };
 }

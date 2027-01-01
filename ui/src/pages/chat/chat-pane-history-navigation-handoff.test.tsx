@@ -130,6 +130,7 @@ it("follows an upward successor when the deep link itself starts the retired sta
     expect(state.chatMessages.map(nativeHistorySeq)).toEqual([2_003, 2_004]);
     checkTarget(true);
     successor.resolve(page([target]));
+    await vi.advanceTimersByTimeAsync(20);
     await navigation;
     checkTarget(false);
     expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2_003, 2_004]);

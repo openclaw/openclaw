@@ -80,7 +80,11 @@ it.each(["absent", "workspace", "environment", "partial"] as const)(
       rootDir: root,
       pluginId: "cold-usage",
       providerId: "cold-provider",
-      manifest: { contracts: { usageProviders: ["cold-provider", "cold-provider"] } },
+      manifest: {
+        contracts: { usageProviders: ["cold-provider", "cold-provider"] },
+        providerUsageProfileTypes: { "cold-provider": ["token"] },
+        providerRequest: { providers: { "cold-provider": { appliesToUsage: true } } },
+      },
     });
     const config = createColdPluginConfig(root, fixture.pluginId);
     const env = {
@@ -105,8 +109,29 @@ it.each(["absent", "workspace", "environment", "partial"] as const)(
 
     const request = { config, env, workspaceDir };
     expect(resolveUsage(request)).toEqual([
-      { pluginId: "cold-usage", providerIds: ["cold-provider"] },
+      {
+        pluginId: "cold-usage",
+        providerIds: ["cold-provider"],
+        profileTypes: { "cold-provider": ["token"] },
+      },
     ]);
+    const routed = resolveUsage({
+      ...request,
+      config: {
+        ...config,
+        models: {
+          providers: {
+            "cold-provider": {
+              baseUrl: "https://proxy.example.invalid",
+              models: [],
+              request: { auth: { mode: "authorization-bearer", token: "proxy-key" } },
+            },
+          },
+        },
+      },
+    });
+    expect(routed[0]?.providerIds).toEqual(["cold-provider"]);
+    expect(routed[0]?.profileTypes?.["cold-provider"]).toBeUndefined();
     expect(
       resolveUsage({
         ...request,

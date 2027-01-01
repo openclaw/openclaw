@@ -1,5 +1,9 @@
 import { FAST_MODE_AUTO_PROGRESS_KIND } from "../../../auto-reply/reply-payload.js";
 import {
+  takeFastModeAutoOff,
+  takeFastModeAutoReset,
+} from "../../../auto-reply/reply/fast-mode-auto-progress.js";
+import {
   emitAgentActivityEvent,
   type AgentItemEventData,
 } from "../../../infra/agent-activity-events.js";
@@ -96,15 +100,14 @@ export function createEmbeddedRunProgressController(params: {
       fastAutoOnSeconds: fastModeAutoOnSeconds,
     });
   const maybeAnnounceFastModeAutoOff = async () => {
-    if (params.attempt.fastMode !== "auto" || fastModeAutoProgressState.offAnnounced) {
-      return;
+    const next = takeFastModeAutoOff(
+      params.attempt.fastMode,
+      fastModeAutoProgressState,
+      resolveCurrentFastMode,
+    );
+    if (next) {
+      await emitFastModeAutoProgress(next);
     }
-    const next = resolveCurrentFastMode();
-    if (next.enabled) {
-      return;
-    }
-    fastModeAutoProgressState.offAnnounced = true;
-    await emitFastModeAutoProgress(next);
   };
   const resolveAttemptFastMode = (): boolean | undefined => {
     const resolved = resolveCurrentFastMode();
@@ -118,19 +121,14 @@ export function createEmbeddedRunProgressController(params: {
   };
   const maybeEmitFastModeAutoResetBestEffort = async () => {
     try {
-      if (
-        params.attempt.fastMode !== "auto" ||
-        !fastModeAutoProgressState.offAnnounced ||
-        fastModeAutoProgressState.resetAnnounced
-      ) {
-        return;
+      const reset = takeFastModeAutoReset(
+        params.attempt.fastMode,
+        fastModeAutoProgressState,
+        fastModeAutoOnSeconds,
+      );
+      if (reset) {
+        await emitFastModeAutoProgress(reset);
       }
-      fastModeAutoProgressState.resetAnnounced = true;
-      await emitFastModeAutoProgress({
-        enabled: true,
-        elapsedSeconds: 0,
-        fastAutoOnSeconds: fastModeAutoOnSeconds,
-      });
     } catch (error) {
       log.warn(`embedded run fast mode auto reset progress failed: ${formatErrorMessage(error)}`);
     }
