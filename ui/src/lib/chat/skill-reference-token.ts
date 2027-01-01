@@ -12,6 +12,33 @@ let matchLinks:
   | undefined;
 const markdown = createIdleImport(() => import("../../components/markdown-web-links.ts"));
 
+function bareAddressLength(address: string) {
+  const scheme = address.indexOf(":") + 1;
+  const github = githubLinkLengthBeforeCjk(address.slice(scheme));
+  if (github !== undefined) {
+    return scheme + github;
+  }
+  let open = "";
+  let close = "";
+  let depth = 0;
+  for (const { 0: delimiter, index } of address.matchAll(/[()[\]{}']/gu)) {
+    if (depth) {
+      if (delimiter === close) {
+        depth--;
+      } else if (delimiter === open) {
+        depth++;
+      }
+    } else if (")]}".includes(delimiter)) {
+      return index;
+    } else {
+      open = delimiter;
+      close = delimiter === "(" ? ")" : delimiter === "[" ? "]" : delimiter === "{" ? "}" : "'";
+      depth = 1;
+    }
+  }
+  return address.length;
+}
+
 function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
   const bare = /https?:\/\/[^\s"]*/giu;
   const destinations = mayHaveMarkdownWebLinks(value)
@@ -20,10 +47,8 @@ function hasSeparateSkill(value: string, candidates: readonly { start: number }[
   function nextBare() {
     const address = bare.exec(value);
     if (address) {
-      const scheme = address[0].indexOf(":") + 1;
-      const github = githubLinkLengthBeforeCjk(address[0].slice(scheme));
-      const length = github === undefined ? address[0].length : scheme + github;
-      bare.lastIndex = destinations?.get(address.index) ?? address.index + length;
+      bare.lastIndex =
+        destinations?.get(address.index) ?? address.index + bareAddressLength(address[0]);
     }
     return address;
   }

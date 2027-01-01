@@ -117,6 +117,7 @@ describe.each(["chat", "new-session"] as const)(
     }
 
     const separateSkillPrefixes = [
+      "(https://example.org)",
       "https://example.org/\u00a0",
       "Review <https://example.org/guide ",
       "[docs](https://example.org/guide)",
@@ -585,6 +586,8 @@ describe.each(["chat", "new-session"] as const)(
           await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
         }
         f.expectValue(`Review ${raw} today`);
+        const caret = edit === "space" ? at : 0;
+        expect([input.selectionStart, input.selectionEnd]).toEqual([caret, caret]);
         await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
         f.refresh();
         f.expectValue(initial);

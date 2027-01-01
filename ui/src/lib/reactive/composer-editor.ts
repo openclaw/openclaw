@@ -97,7 +97,7 @@ export function createReferenceComposerBinding(
           editing,
           previousInput,
           pasteOrigin?.hasUrl ? pasteOrigin : undefined,
-          group?.inputType === "insertText" ? group.origin : undefined,
+          group?.origin,
         );
         if (editor) {
           entryHistory = previousInput = group = undefined;

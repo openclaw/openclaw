@@ -9,6 +9,10 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     "[a](<https://example.org/a b>)",
   ];
   const separate = [
+    "(https://example.org)",
+    "(https://example.org/a(b))",
+    "[https://example.org/a]",
+    "{https://example.org/a}",
     "https://example.org/\u00a0",
     "Review <https://example.org/guide ",
     "[docs](https://example.org/guide)",
@@ -24,6 +28,10 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     '"https://example.org/"',
   ].map((prefix) => `${prefix}$cla`);
   const literal = [
+    "https://example.org/a(b)$cla",
+    "https://example.org/a[b]$cla",
+    "https://example.org/a{b}$cla",
+    "https://example.org/a[b)]$cla",
     "[docs](<https://example.org/a\u00a0$cla>)",
     "[docs](<https://example.org/a $cla>)",
     "[docs](<https://example.org/a\\> $cla>)",

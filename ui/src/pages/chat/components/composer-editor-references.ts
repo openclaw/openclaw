@@ -28,7 +28,7 @@ function pastedLinkHistory(
   paste: NativeComposerHistory,
   value: string,
   links: ReturnType<typeof webLinkDecorations>,
-  typingOrigin: ComposerMentionSnapshot | undefined,
+  editOrigin: ComposerMentionSnapshot | undefined,
   previousInput: ComposerMentionSnapshot | undefined,
 ) {
   const origin = paste.applied[0];
@@ -62,8 +62,11 @@ function pastedLinkHistory(
     }
     steps.push(next.before, next.after);
   }
-  if (typingOrigin && !pastedLink && !paste.redo.length) {
-    for (const snapshot of [typingOrigin, previousInput]) {
+  if (editOrigin && editOrigin.value === steps.at(-1)?.value) {
+    steps[steps.length - 1] = editOrigin;
+  }
+  if (editOrigin && !pastedLink && !paste.redo.length) {
+    for (const snapshot of [editOrigin, previousInput]) {
       if (snapshot && snapshot.value !== steps.at(-1)?.value) {
         steps.push(snapshot);
       }
@@ -82,7 +85,7 @@ export function mountReferenceComposerEditor(
   editing?: NativeComposerEdit,
   previousInput?: ComposerMentionSnapshot,
   paste?: NativeComposerHistory,
-  typingOrigin?: ComposerMentionSnapshot,
+  editOrigin?: ComposerMentionSnapshot,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
   const editingAt = editing?.value === input.value ? input.selectionStart : undefined;
@@ -104,7 +107,8 @@ export function mountReferenceComposerEditor(
     return undefined;
   }
   const pasteHistory =
-    paste && pastedLinkHistory(paste, input.value, links, typingOrigin, previousInput);
+    paste && pastedLinkHistory(paste, input.value, links, editOrigin, previousInput);
+  const typingOrigin = editing?.kind === "type" ? editOrigin : undefined;
   const typingHistory =
     links?.ranges.size &&
     typingOrigin &&
