@@ -1882,7 +1882,9 @@ class GatewaySession(
             answered.complete(false)
           }
         }
-      val fresh = webSocketFactory?.invoke(client, request, listener) ?: client.newWebSocket(request, listener)
+      val authorized = ingressAuthorization?.authorizeUpgrade(request) ?: request
+      check(authorized.url == request.url) { "Ingress authorization cannot change the Gateway route" }
+      val fresh = webSocketFactory?.invoke(client, authorized, listener) ?: client.newWebSocket(authorized, listener)
       try {
         return answered.await()
       } finally {

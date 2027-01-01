@@ -169,6 +169,7 @@ class BrowserPrincipalRuntimeTest {
 internal val GatewayWireRequest.deviceId: String get() = params["device"]!!.jsonObject["id"]!!.jsonPrimitive.content
 
 internal class BrowserTestGateway(
+  private val onHealthPing: ((GatewayWireRequest) -> Unit)? = null,
   onConnect: (GatewayWireRequest) -> Unit,
 ) : AutoCloseable {
   private val server: GatewayWireTestServer
@@ -190,6 +191,7 @@ internal class BrowserTestGateway(
         {
           when (request.method) {
             "connect" -> onConnect(request)
+            "health.ping" -> onHealthPing?.invoke(request) ?: request.reply("{}")
             "agents.list" -> request.reply("""{"agents":[{"id":"main","name":"Synthetic"}],"defaultId":"main"}""")
             else -> request.reply("{}")
           }

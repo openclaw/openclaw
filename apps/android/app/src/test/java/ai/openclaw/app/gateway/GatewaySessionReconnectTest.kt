@@ -65,6 +65,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.IOException
 import java.lang.management.ManagementFactory
+import java.security.KeyStore
 import java.time.Duration
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -74,6 +75,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.CoroutineContext
 
 private const val LIFECYCLE_TEST_TIMEOUT_MS = 8_000L
@@ -174,7 +178,7 @@ private data class ReconnectHarness(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, InternalCoroutinesApi::class)
-private class ReconnectTestDispatcher :
+internal class ReconnectTestDispatcher :
   CoroutineDispatcher(),
   Delay {
   private val scheduler = TestCoroutineScheduler()
@@ -224,6 +228,12 @@ private class ReconnectTestDispatcher :
       val (delayMs, continuation) = scheduledDelays.receive()
       if (continuation.isActive) return delayMs
     }
+  }
+
+  suspend fun advanceNextDelay() {
+    val delayMs = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { awaitNextDelayRegistration() }
+    ShadowSystemClock.advanceBy(Duration.ofMillis(delayMs))
+    advanceRegisteredTimeBy(delayMs)
   }
 
   override fun invokeOnTimeout(
@@ -503,6 +513,100 @@ class GatewaySessionReconnectTest {
         } finally {
           shutdownReconnectHarness(harness, server)
         }
+      }
+    }
+
+  @Test
+  @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
+  fun quietRecoveryUsesRotatedBrowserCookieWithoutClearingTheSession() =
+    runBlocking {
+      val tls = gatewayTlsTestFixture()
+      val roots =
+        KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+          load(null, null)
+          setCertificateEntry("localhost", tls.leaf)
+        }
+      val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(roots) }
+      FixtureGatewayTls.defaultTrust = trust.trustManagers.filterIsInstance<X509TrustManager>().single()
+      val dispatcher = ReconnectTestDispatcher()
+      val connected = Channel<Unit>(Channel.UNLIMITED)
+      val upgrades = Channel<String>(Channel.UNLIMITED)
+      val activity = CompletableDeferred<Unit>()
+      val quietSent = CompletableDeferred<Unit>()
+      val cookie = AtomicReference<String?>("session=initial")
+      val rotated = AtomicBoolean()
+      var monitor: Job? = null
+      val server =
+        startGatewayServer(json = Json, socketFactory = tls.socketFactory) { socket, id, method ->
+          when (method) {
+            "connect" -> socket.send(connectResponseFrame(id, methods = setOf("health.ping")))
+            "health.ping" -> quietSent.complete(Unit)
+          }
+        }
+      val normal = server.server.dispatcher
+      server.server.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse {
+            val supplied = request.getHeader("Cookie").orEmpty()
+            upgrades.trySend(supplied).getOrThrow()
+            if (rotated.get() && supplied != "session=rotated") {
+              return MockResponse()
+                .setResponseCode(401)
+                .addHeader("Content-Type", "text/html")
+                .addHeader("Set-Cookie", "session=; Max-Age=0; Secure")
+            }
+            return normal.dispatch(request)
+          }
+        }
+      val authorization =
+        BrowserSessionAuthorization(
+          server.server.url("/"),
+          { cookie.get() },
+          { true },
+          { _, values -> if (values.any { "Max-Age=0" in it }) cookie.set(null) },
+        )
+      val harness =
+        createReconnectHarness(
+          lifecycleDispatcher = dispatcher,
+          onConnected = { connected.trySend(Unit) },
+          onEvent = { event, _ -> if (event == "activity-observed") activity.complete(Unit) },
+          ingressAuthorizationProvider = { authorization },
+        )
+
+      suspend fun advanceDelay() {
+        val delay = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextDelayRegistration() }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(delay))
+        dispatcher.advanceRegisteredTimeBy(delay)
+      }
+      try {
+        connectSession(harness.session, server.port, role = "operator", scopes = listOf("operator.read"), tls = GatewayTlsParams(expectedFingerprint = tls.fingerprint))
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
+        assertEquals("session=initial", withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { upgrades.receive() })
+        server.sockets.first().send("""{"type":"event","event":"activity-observed","payload":{}}""")
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { activity.await() }
+        cookie.set("session=rotated")
+        rotated.set(true)
+        monitor = launch(dispatcher) { harness.session.monitorActiveReplyConnection() }
+        advanceDelay()
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { quietSent.await() }
+        advanceDelay()
+        assertEquals("The comparison must use the live browser cookie", "session=rotated", withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { upgrades.receive() })
+        val probe = readField<Job>(readField<Any>(harness.session, "currentConnection"), "networkRestoreProbe")
+        advanceDelay()
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) {
+          probe.join()
+          dispatcher.advanceNextTimeout()
+          connected.receive()
+        }
+        assertEquals("session=rotated", withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { upgrades.receive() })
+        assertEquals("session=rotated", cookie.get())
+        assertTrue(harness.session.isReady())
+      } finally {
+        monitor?.cancelAndJoin()
+        shutdownReconnectHarness(harness, server)
+        connected.close()
+        upgrades.close()
+        FixtureGatewayTls.defaultTrust = null
       }
     }
 
@@ -3720,6 +3824,7 @@ class GatewaySessionReconnectTest {
     webSocketFactory: ((OkHttpClient, Request, WebSocketListener) -> WebSocket)? = null,
     lifecycleDispatcher: CoroutineDispatcher = Dispatchers.IO,
     isForeground: () -> Boolean = { false },
+    ingressAuthorizationProvider: ((GatewayEndpoint) -> GatewayIngressAuthorization?)? = null,
     onConnectFailure: (ErrorShape, Boolean) -> Unit = { _, _ -> },
   ): ReconnectHarness {
     val app = RuntimeEnvironment.getApplication()
@@ -3741,6 +3846,7 @@ class GatewaySessionReconnectTest {
         webSocketFactory = webSocketFactory,
         lifecycleDispatcher = lifecycleDispatcher,
         isForeground = isForeground,
+        ingressAuthorizationProvider = ingressAuthorizationProvider,
       )
     return ReconnectHarness(session = session, sessionJob = sessionJob)
   }
@@ -3753,15 +3859,17 @@ class GatewaySessionReconnectTest {
     role: String = "node",
     scopes: List<String> = listOf("node:invoke"),
     caps: List<String> = emptyList(),
+    tls: GatewayTlsParams? = null,
   ) {
+    val host = if (tls == null) "127.0.0.1" else "localhost"
     session.connect(
       endpoint =
         GatewayEndpoint(
-          stableId = "manual|127.0.0.1|$port",
+          stableId = "manual|$host|$port",
           name = "test",
-          host = "127.0.0.1",
+          host = host,
           port = port,
-          tlsEnabled = false,
+          tlsEnabled = tls != null,
         ),
       token = token,
       bootstrapToken = null,
@@ -3785,7 +3893,7 @@ class GatewaySessionReconnectTest {
               modelIdentifier = "test",
             ),
         ),
-      tls = null,
+      tls = tls,
       onReady = onReady,
     )
   }
@@ -3829,12 +3937,14 @@ class GatewaySessionReconnectTest {
     json: Json,
     onClosed: () -> Unit = {},
     challengeFrame: String = LIFECYCLE_CONNECT_CHALLENGE_FRAME,
+    socketFactory: SSLSocketFactory? = null,
     onRequestFrame: (webSocket: WebSocket, id: String, method: String) -> Unit,
   ): ReconnectServer {
     val sockets = ConcurrentLinkedQueue<WebSocket>()
     val requestFrames = ConcurrentLinkedQueue<JsonObject>()
     val server =
       MockWebServer().apply {
+        if (socketFactory != null) useHttps(socketFactory, false)
         dispatcher =
           object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
