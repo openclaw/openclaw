@@ -63,6 +63,7 @@ type SessionChange = {
   payload: SessionChangedPayload;
   scope: SessionEventAgentScope | null;
   incognito: IncognitoEventOwner;
+  lifecycleRevision?: number;
   superseded?: () => boolean;
 };
 
@@ -438,7 +439,7 @@ function takePendingSessionChange(pending: PendingSessionChange): SessionChange 
   const { settlement, latest } = pending;
   pending.settlement = undefined;
   if (settlement && latest && !SESSION_TRANSCRIPT_CHANGE_REASONS.has(latest.payload.reason)) {
-    const revision = pending.lifecycleRevision;
+    const revision = settlement.lifecycleRevision;
     return { ...settlement, superseded: () => pending.lifecycleRevision !== revision };
   }
   pending.latest = undefined;
@@ -578,10 +579,18 @@ export function emitSessionsChanged(
     if (SESSION_LIFECYCLE_REASONS.has(payload.reason)) {
       pending.settlement = undefined;
       pending.lifecycleRevision += 1;
-    } else if (pending.latest?.payload.reason === "agent.input.settled") {
+    } else if (
+      pending.latest?.payload.reason === "agent.input.settled" &&
+      pending.latest.lifecycleRevision === pending.lifecycleRevision
+    ) {
       pending.settlement = pending.latest;
     }
-    pending.latest = { payload: latestPayload, scope, incognito };
+    pending.latest = {
+      payload: latestPayload,
+      scope,
+      incognito,
+      lifecycleRevision: pending.lifecycleRevision,
+    };
     if (pending.due) {
       startPendingSessionChange(pending);
       return;

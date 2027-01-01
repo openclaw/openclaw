@@ -853,6 +853,36 @@ describe("sessions.changed settlement notices", () => {
     expect(reasons()).toContain("reset");
   });
 
+  it("drops a waiting settlement when a reset commits before a row update arrives", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionIdentityMutation({
+      databaseIdentity: "sessions",
+      agentId: "main",
+      kind: "reset",
+      previous: { sessionId: "before", sessionKeys: [sessionKey] },
+      current: { sessionId: "before", sessionKeys: [sessionKey] },
+    });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+    const reasons = () =>
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason);
+    const beforeNotice = reasons();
+    emitSessionsChanged(context, { ...target, reason: "reset" });
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(beforeNotice).not.toContain("agent.input.settled");
+    expect(beforeNotice).toContain("patch");
+    expect(reasons()).not.toContain("agent.input.settled");
+    expect(reasons()).toContain("reset");
+  });
+
   it("lets a newer row update replace a waiting row update as before", async () => {
     const published = await publish(createContext(), "create", "patch", "patch");
 
