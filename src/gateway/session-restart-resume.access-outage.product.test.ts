@@ -218,6 +218,7 @@ it.for([true, false])(
       const admitted = createDeferred();
       const release = createDeferred();
       const completed = createDeferred();
+      const restartRequests: string[] = [];
       let restarting = false;
       const fixture = createChatFixture("restart-stop-admission", {
         configure: (cfg) => ({
@@ -227,8 +228,16 @@ it.for([true, false])(
           tools: { profile: "minimal" },
         }),
         async respond(body) {
+          // The title of a saved follow-up can quote the interrupted turn's first message.
+          if (body.includes("conversationLabelSource")) {
+            return "Restart stop test";
+          }
+          if (restarting) {
+            restartRequests.push(body);
+            return "Done.";
+          }
           const index = markers.findIndex((marker) => body.includes(marker));
-          if (!restarting && index >= 0) {
+          if (index >= 0) {
             reached[index]?.resolve();
             return undefined;
           }
@@ -293,13 +302,12 @@ it.for([true, false])(
                 completed.resolve();
               }
             });
-          const before = fixture.requests.length;
+          using handoff = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
           restarting = true;
           try {
             await fixture.restart();
             await withinTest(admitted.promise, signal);
             expect(queue).toHaveBeenCalled();
-            using handoff = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
             const result = await fixture.client.request("sessions.abort", {
               key: stopped.sessionKey,
               agentId: stopped.agentId,
@@ -312,23 +320,18 @@ it.for([true, false])(
             if (!clearQueued) {
               // The stopped admission is gone. Replay must take a new permit.
               await vi.waitFor(() => expect(requests).toBe(3), { timeout: 5_000 });
-              expect(fixture.requests.slice(before).some((body) => body.includes(FOLLOW_UP))).toBe(
-                false,
-              );
+              expect(restartRequests.some((body) => body.includes(FOLLOW_UP))).toBe(false);
             }
             expect.soft(await pendingState()).toBe(clearQueued ? "cancelled" : "queued");
             release.resolve();
             await withinTest(completed.promise, signal);
             await vi.waitFor(
               () => {
-                expect(
-                  fixture.requests.slice(before).some((body) => body.includes(markers[1])),
-                ).toBe(true);
+                expect(restartRequests.some((body) => body.includes(markers[1]))).toBe(true);
               },
               { timeout: 30_000 },
             );
-            const replayed = () =>
-              fixture.requests.slice(before).some((body) => body.includes(FOLLOW_UP));
+            const replayed = () => restartRequests.some((body) => body.includes(FOLLOW_UP));
             if (!clearQueued) {
               await vi.waitFor(() => expect(replayed()).toBe(true), { timeout: 30_000 });
             }
@@ -337,7 +340,7 @@ it.for([true, false])(
             expect(keys).toContain(unaffected.sessionKey);
             expect(keys).not.toContain(stopped.sessionKey);
             // A legitimate follow-up includes the stopped message in its conversation history.
-            for (const body of fixture.requests.slice(before)) {
+            for (const body of restartRequests) {
               if (body.includes(markers[0])) {
                 expect(body.includes(FOLLOW_UP)).toBe(true);
                 expect(body.includes(NOTICE)).toBe(false);
