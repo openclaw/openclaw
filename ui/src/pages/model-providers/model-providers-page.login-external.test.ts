@@ -298,9 +298,9 @@ describe("Models provider login", () => {
     });
     const page = appendPage(context);
     await openPicker(page);
-    const card = page.querySelector('[data-models-catalog-provider="ollama"]');
+    const card = page.querySelector('[data-models-catalog-provider="account:ollama"]');
     expect(card?.querySelector("h3")?.textContent).toBe("Ollama Cloud");
-    expect(card?.querySelector("p")?.textContent).toBe("API key");
+    expect(card?.querySelector(".model-provider-login__copy > span")?.textContent).toBe("API key");
   });
 
   it("labels a setup key as an API key in the catalog", async () => {
@@ -318,8 +318,8 @@ describe("Models provider login", () => {
     });
     const page = appendPage(context);
     await openPicker(page);
-    const card = page.querySelector('[data-models-catalog-provider="example"]');
-    expect(card?.querySelector("p")?.textContent).toBe("API key");
+    const card = page.querySelector('[data-models-catalog-provider="account:example"]');
+    expect(card?.querySelector(".model-provider-login__copy > span")?.textContent).toBe("API key");
   });
 
   it("connects either member of a combined provider card through its own auth owner", async () => {
@@ -399,7 +399,7 @@ describe("Models provider login", () => {
     const page = appendPage(context);
     try {
       await openPicker(page);
-      expect(page.querySelector('[data-models-catalog-provider="opencode-go"]')).toBeNull();
+      expect(page.querySelector('[data-models-catalog-provider="account:opencode-go"]')).toBeNull();
       const search = page.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
       search.value = "OpenCode Go";
       search.dispatchEvent(new Event("input", { bubbles: true }));

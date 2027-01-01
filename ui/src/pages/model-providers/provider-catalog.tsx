@@ -100,7 +100,11 @@ export function ProviderCatalog(props: {
         )
           ? [t("modelProviders.catalog.connected")]
           : []),
-        ...provider.choices.map((choice) => choice.label),
+        ...provider.choices.map((choice) =>
+          choice.kind === "secret" && choice.requiresSetup
+            ? t("modelProviders.status.apiKey")
+            : choice.label,
+        ),
         ...(provider.apiKeyProviders.length ? [t("modelProviders.status.apiKey")] : []),
       ].join(" · "),
       action: t("modelProviders.catalog.connect"),
