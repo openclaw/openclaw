@@ -14,7 +14,6 @@ import {
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
-import { restoreAttachmentSources } from "./transcript-attachment-sources.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import {
   TRANSCRIPT_INSERT_BATCH_SIZE,
@@ -134,7 +133,7 @@ function readTranscriptMessageByIdentity(
     const event = actor.transcript.payloads.get(identity.seq)?.event;
     return {
       messageId: identity.eventId,
-      message: isRecord(event) ? restoreAttachmentSources(event, event.message) : undefined,
+      message: isRecord(event) ? event.message : undefined,
       ...readEventTimestamp(event),
     };
   }
@@ -152,11 +151,7 @@ function readTranscriptMessageByIdentity(
   }
   // SAFETY: Identity rows are created only for canonical object events; message stays unknown.
   const event = JSON.parse(eventRow.event_json) as { message?: unknown };
-  return {
-    messageId: identity.eventId,
-    message: restoreAttachmentSources(event, event.message),
-    ...readEventTimestamp(event),
-  };
+  return { messageId: identity.eventId, message: event.message, ...readEventTimestamp(event) };
 }
 
 function readEventTimestamp(event: unknown): { timestamp?: string } {

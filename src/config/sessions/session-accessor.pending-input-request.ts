@@ -3,7 +3,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { formatAudioTranscriptForDisplay } from "../../../packages/media-understanding-common/src/format.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
-import { resolveMediaFactKind } from "../../media/media-facts.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   prepareUserTurnTranscriptAnnotation,
@@ -22,32 +21,16 @@ function resolvePendingInputRequestHash(
   if (requestFingerprint) {
     return `request:${requestFingerprint}`;
   }
-  // Keep the released receipt identity. Source tracking and sender aliases are derived metadata.
+  // Aliases are derived sender identity, not request content; redelivery must hash the same.
   const metadata = asOptionalRecord(message["__openclaw"]);
   const origin = asOptionalRecord(metadata?.requesterOrigin);
-  const media = Array.isArray(metadata?.media) ? metadata.media : undefined;
-  const aliases = origin && Object.hasOwn(origin, "senderAliases");
-  if (!media && metadata?.mediaSourceRecorded !== true && !aliases) {
+  if (!origin || !Object.hasOwn(origin, "senderAliases")) {
     return sha256Hex(stableStringify(message));
   }
-  const stable = { ...metadata };
-  delete stable.mediaSourceRecorded;
-  if (media) {
-    stable.media = media.map((value) => {
-      const item = asOptionalRecord(value);
-      if (item && ("metadata" in item || "exact" in item)) {
-        const key = "exact" in item ? "exact" : "metadata";
-        const fact = legacyAttachmentIdentity(item[key]);
-        return fact === item[key] ? item : Object.assign({}, item, { [key]: fact });
-      }
-      return legacyAttachmentIdentity(value);
-    });
-  }
-  if (aliases) {
-    const { senderAliases: _senderAliases, ...hashedOrigin } = origin;
-    stable.requesterOrigin = hashedOrigin;
-  }
-  return sha256Hex(stableStringify({ ...message, __openclaw: stable }));
+  const { senderAliases: _senderAliases, ...hashedOrigin } = origin;
+  return sha256Hex(
+    stableStringify({ ...message, __openclaw: { ...metadata, requesterOrigin: hashedOrigin } }),
+  );
 }
 
 function preparePendingInputMessage(
@@ -225,55 +208,6 @@ export function resolvePendingInputReplayRequest(
   return original;
 }
 
-function legacyAttachmentIdentity(item: unknown) {
-  const fact = asOptionalRecord(item);
-  if (!fact) {
-    return item;
-  }
-  const kind = resolveMediaFactKind(fact);
-  if (
-    fact.source === "quote" ||
-    (fact.source === "unknown" && (kind === "audio" || kind === "video"))
-  ) {
-    const { source: _source, ...legacy } = fact;
-    return legacy;
-  }
-  return item;
-}
-
-// Old transcripts did not record attachment sources. Compare without the new
-// fields only for those records; never grant a source to the stored message.
-function matchesLegacyCommittedMedia(
-  prepared: Record<string, unknown>,
-  committed: Record<string, unknown>,
-  expected: string,
-) {
-  const old = asOptionalRecord(committed["__openclaw"]);
-  const next = asOptionalRecord(prepared["__openclaw"]);
-  if (
-    !old ||
-    !next ||
-    "mediaSourceRecorded" in old ||
-    !Array.isArray(old.media) ||
-    !old.media.length ||
-    !Array.isArray(next.media)
-  ) {
-    return false;
-  }
-  const metadata = { ...next };
-  if (metadata.mediaSourceRecorded === true) {
-    delete metadata.mediaSourceRecorded;
-  }
-  const accepted = old.media;
-  metadata.media = next.media.map((item, index) => {
-    const prior = asOptionalRecord(accepted[index]);
-    return prior && !Object.hasOwn(prior, "source") && !Object.hasOwn(prior, "directUpload")
-      ? legacyAttachmentIdentity(item)
-      : item;
-  });
-  return stableStringify({ ...prepared, __openclaw: metadata }) === expected;
-}
-
 export function resolveCommittedPendingInputRequestHash(
   options: PendingInputRequest,
   committedMessage: PersistedUserTurnMessage,
@@ -317,11 +251,7 @@ export function resolveCommittedPendingInputRequestHash(
     ? prepareUserTurnTranscriptAnnotation(storedPrepared, annotation, options.runId)
     : storedPrepared;
   const { timestamp: _committedTimestamp, ...stableCommitted } = committedMessage;
-  const expected = stableStringify(stableCommitted);
-  if (
-    stableStringify(stablePrepared) !== expected &&
-    !matchesLegacyCommittedMedia(stablePrepared, stableCommitted, expected)
-  ) {
+  if (stableStringify(stablePrepared) !== stableStringify(stableCommitted)) {
     throw new Error("Input completion retry conflicts with the committed input");
   }
   return candidate.requestHash;

@@ -120,7 +120,6 @@ export function toTelegramInboundMediaRef(
   media: NonNullable<Awaited<ReturnType<typeof resolveMedia>>>,
 ): TelegramMediaRef {
   return {
-    ...(msg.forward_origin ? { forwardedMedia: true as const } : {}),
     path: media.path,
     contentType: media.contentType,
     ...(media.fileName ? { fileName: media.fileName } : {}),

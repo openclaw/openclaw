@@ -226,20 +226,3 @@ it.each([
     }
   },
 );
-it("retains voice duration and forwarding evidence on the same download", () => {
-  const msg = { chat: directChat, message_id: 1, date: 1, voice: { ...file, duration: 9 } };
-  const download = {
-    id: "note",
-    kind: "audio" as const,
-    size: 4,
-    path: "/tmp/note.ogg",
-    savedAt: 1,
-    fileUniqueId: file.file_unique_id,
-  };
-  const forward_origin = { type: "hidden_user" as const, date: 1, sender_user_name: "Sender" };
-  expect(toTelegramInboundMediaRef(msg, download)).not.toHaveProperty("forwardedMedia");
-  expect(toTelegramInboundMediaRef({ ...msg, forward_origin }, download)).toMatchObject({
-    durationMs: 9000,
-    forwardedMedia: true,
-  });
-});

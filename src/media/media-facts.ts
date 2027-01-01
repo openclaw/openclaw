@@ -30,9 +30,7 @@ export type MediaFact = {
   audioCaption?: string;
   transcribed?: boolean;
   messageId?: string;
-  source?: "quote" | "unknown";
-  forwardedMedia?: true;
-  directUpload?: true;
+  source?: "quote";
   workspaceDir?: string;
   staged?: boolean;
   hydrationSuppressed?: boolean;
@@ -247,7 +245,6 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),
       ...(fact.messageId ? { messageId: fact.messageId } : {}),
-      ...(fact.source ? { source: fact.source } : {}),
       ...(fact.workspaceDir ? { workspaceDir: fact.workspaceDir } : {}),
       ...(fact.staged || stagedMedia?.[index]?.staged ? { staged: true } : {}),
       ...(fact.hydrationSuppressed ? { hydrationSuppressed: true } : {}),
@@ -381,14 +378,12 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(durationMs ? { durationMs } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
-    ...(input.directUpload === true ? { directUpload: true as const } : {}),
-    ...(input.forwardedMedia === true ? { forwardedMedia: true as const } : {}),
     ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
     ...(input.audioUpload === true ? { audioUpload: true as const } : {}),
     ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),
     transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
-    ...(input.source === "quote" || input.source === "unknown" ? { source: input.source } : {}),
+    ...(input.source === "quote" ? { source: "quote" } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(input.staged === true ? { staged: true } : {}),
     ...(input.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),

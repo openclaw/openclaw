@@ -313,17 +313,7 @@ export async function executePreparedReplyRun(
     (replyRoute.chatType === "direct" &&
       ctx.InboundAccessAuthorized === true &&
       ctx.SenderIsSelf !== true);
-  const inbound = ctx.media ?? [];
-  const ctxMediaForPersistence =
-    ctx.ForwardedFrom || ctx.ForwardedFromId || ctx.ForwardedDate
-      ? inbound.map((fact) =>
-          fact.source ||
-          fact.directUpload === true ||
-          !(fact.kind === "audio" || fact.contentType?.startsWith("audio/"))
-            ? fact
-            : Object.assign({}, fact, { source: "unknown" as const }),
-        )
-      : inbound;
+  const ctxMediaForPersistence = ctx.media ?? [];
   const unresolvedSourceIndexes = new Set(currentTurnImages.unresolvedSourceIndexes ?? []);
   const userTurnMediaForPersistence = [...ctxMediaForPersistence, ...(opts?.media ?? [])];
   const promptMediaForRun = suppressUnresolvedPromptMedia({
@@ -782,7 +772,7 @@ export async function executePreparedReplyRun(
     },
   };
   if (opts?.turnAdoptionLifecycle?.queuedMessage) {
-    bindQueuedMessageRefresh(followupRun, ctx);
+    bindQueuedMessageRefresh(followupRun, ctx, params.selectPreparedLinks);
   }
   const { readEditedBodies } = state.promptBodies;
   if (userTurnTranscriptRecorder?.replaceTextBeforePersistence && readEditedBodies) {

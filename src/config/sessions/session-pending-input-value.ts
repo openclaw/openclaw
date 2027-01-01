@@ -24,16 +24,6 @@ export function withoutPolicy(messageJson: string): string {
   return message ? JSON.stringify(message) : messageJson;
 }
 
-export function encodePendingMedia(message: PersistedUserTurnMessage): string {
-  const meta = message["__openclaw"];
-  if (meta?.mediaSourceRecorded !== true || !Array.isArray(meta.media) || !meta.media.length) {
-    return JSON.stringify(message);
-  }
-  const { mediaSourceRecorded: _marker, media, ...other } = meta;
-  const items = media.map((entry) => Object.assign({}, entry, { sourceRecorded: true }));
-  return JSON.stringify({ ...message, __openclaw: { ...other, media: items } });
-}
-
 export function parseSessionPendingInputMessage(
   messageJson: string,
   locations?: SessionPendingInputWorkerFacts["redeliveredMedia"],
@@ -41,18 +31,6 @@ export function parseSessionPendingInputMessage(
   const value: unknown = JSON.parse(messageJson);
   if (asOptionalRecord(value)?.role !== "user") {
     throw new Error("Pending input has an invalid persisted user message");
-  }
-  const meta = asOptionalRecord(asOptionalRecord(value)?.["__openclaw"]);
-  if (
-    meta &&
-    Array.isArray(meta.media) &&
-    meta.media.length &&
-    meta.media.every((item) => asOptionalRecord(item)?.sourceRecorded === true)
-  ) {
-    for (const item of meta.media) {
-      delete item.sourceRecorded;
-    }
-    meta.mediaSourceRecorded = true;
   }
   if (locations) {
     const media = asOptionalRecord(asOptionalRecord(value)?.["__openclaw"])?.media;
@@ -64,14 +42,8 @@ export function parseSessionPendingInputMessage(
         continue;
       }
       const fact = asOptionalRecord(media[index]);
-      if (!fact || ("path" in location && typeof fact.path !== "string")) {
+      if (!fact || typeof fact.path !== "string") {
         throw new Error("Pending input media is missing before redelivery");
-      }
-      if (location.source === "quote") {
-        fact.source = "quote";
-      }
-      if (!("path" in location)) {
-        continue;
       }
       fact.path = location.path;
       if (location.url === undefined) {

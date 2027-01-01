@@ -5,7 +5,7 @@ import {
   MAX_VIDEO_BYTES,
   isNativeAudioMime,
 } from "@openclaw/media-core/constants";
-import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -592,6 +592,7 @@ type PromptMediaOptions = {
   provider?: boolean;
   supportsNativeAudio?: boolean;
   sendOggVoiceNotes?: boolean;
+  readableNotes?: Set<string>;
   admittedInputs?: readonly UserTranscriptContext[];
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
@@ -671,7 +672,7 @@ async function materializeAudioFact(
 }
 
 async function voiceNoteUri(fact: MediaFact, options: PromptMediaOptions) {
-  if (fact.source || options.sandbox || normalizeMimeType(fact.contentType) !== "audio/ogg") {
+  if (options.sandbox || normalizeMimeType(fact.contentType) !== "audio/ogg") {
     return undefined;
   }
   const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
@@ -703,8 +704,11 @@ async function loadOggVoiceNote(
     true,
   );
   options.signal?.throwIfAborted();
-  const sniffed = normalizeMimeType(await detectMime({ buffer: loaded?.buffer }));
-  if (!loaded || loaded.buffer.length > budget.remaining || sniffed !== "audio/ogg") {
+  if (!loaded || loaded.buffer.length > budget.remaining) {
+    return [];
+  }
+  const { hasAudioSamples } = await import("../../sessions/tools/read-audio.js");
+  if (!(await hasAudioSamples(loaded.buffer, "audio/ogg"))) {
     return [];
   }
   budget.remaining -= loaded.buffer.length;
@@ -778,6 +782,29 @@ async function materializePromptMediaMessages(
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
   const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
+  const historyNotes = new Map<number, string[]>();
+  if (options.readableNotes) {
+    for (let index = 0; index < activeUserIndex; index++) {
+      const message = messages[index];
+      if (!message || !isMediaUserMessage(message)) {
+        continue;
+      }
+      const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message) ?? [];
+      for (const fact of media) {
+        if (fact.unresolvedThisTurn) {
+          continue;
+        }
+        const uri = await voiceNoteUri(fact, options);
+        if (!uri) {
+          continue;
+        }
+        options.readableNotes.add(uri);
+        const refs = historyNotes.get(index) ?? [];
+        refs.push(uri);
+        historyNotes.set(index, refs);
+      }
+    }
+  }
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
@@ -838,6 +865,15 @@ async function materializePromptMediaMessages(
         resolvedMedia.some(isRecordedAudioFact)
       ) {
         projected.push(unsupportedAudio);
+      }
+      const references = historyNotes.get(index);
+      if (references) {
+        for (const uri of references) {
+          projected.push({
+            type: "text",
+            text: `Voice note: use read only if you need to listen again. ${uri}`,
+          });
+        }
       }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];
@@ -932,21 +968,9 @@ async function materializePromptMediaMessages(
   if (options.sendOggVoiceNotes && options.admittedInputs?.length) {
     // Reuse the input binding established before sender and timestamp projection.
     const admitted = new Map<unknown, AgentMessage>(
-      // A queued upload was accepted without a durable grant to forward its original audio.
-      options.admittedInputs
-        .filter(({ recorder, transcriptMessage }) => {
-          if (recorder?.recoveredChatUpload) {
-            return false;
-          }
-          // A persisted key identifies a turn but does not prove its attachment source.
-          return (
-            (!recorder?.hasPersisted() && !Reflect.get(transcriptMessage, "idempotencyKey")) ||
-            Reflect.get(transcriptMessage, "__openclaw")?.mediaSourceRecorded === true
-          );
-        })
-        .map(
-          (input) => [input.projectionId ?? input.runtimeMessage, input.transcriptMessage] as const,
-        ),
+      options.admittedInputs.map(
+        (input) => [input.projectionId ?? input.runtimeMessage, input.transcriptMessage] as const,
+      ),
     );
     for (const [index, source] of messages.entries()) {
       const transcript = admitted.get(Reflect.get(source, admittedInput) ?? source);
@@ -987,12 +1011,19 @@ export async function materializeProviderContext(
 ): Promise<ProviderContext> {
   const owner = params.supportsNativeAudio && params.readAudioOwner;
   let insertions: ReturnType<typeof projectReadAudio>;
+  const readableNotes =
+    params.readAudioOwner &&
+    params.sendOggVoiceNotes &&
+    params.context.tools?.some((tool) => tool.name === "read")
+      ? new Set<string>()
+      : undefined;
   const messages = await materializePromptMediaMessages(
     params.context.messages as AgentMessage[],
     {
       ...params,
       model: { input: ["text", "image"] },
       provider: true,
+      readableNotes,
     },
     owner
       ? (budget) => {
@@ -1002,6 +1033,7 @@ export async function materializeProviderContext(
             budget,
             params.inputTransforms,
             params.preserveAudioHistory,
+            readableNotes,
           );
         }
       : undefined,

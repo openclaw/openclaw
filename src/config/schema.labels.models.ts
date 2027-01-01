@@ -67,8 +67,6 @@ export const MODEL_FIELD_LABELS: Record<string, string> = {
   "models.providers.*.models[].agentRuntime": "Model Runtime",
   "models.providers.*.models[].agentRuntime.id": "Model Runtime ID",
   "models.providers.*.models[].mediaInput": "Model Media Input",
-  "models.providers.*.models[].mediaInput.audio": "Model Audio Input",
-  "models.providers.*.models[].mediaInput.audio.ogg": "Original Ogg Voice Notes",
   "models.providers.*.models[].mediaInput.image": "Model Image Input",
   "models.providers.*.models[].mediaInput.image.maxBytes": "Model Image Max Bytes",
   "models.providers.*.models[].mediaInput.image.maxPixels": "Model Image Max Pixels",

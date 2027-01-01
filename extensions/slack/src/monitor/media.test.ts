@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackFile } from "../types.js";
+import type { SlackMediaPreparation } from "./media-types.js";
 import {
   resolveSlackAttachmentContent,
   resolveSlackMedia,
@@ -399,13 +400,19 @@ describe("resolveSlackMedia", () => {
       fileName: "test.jpg",
     });
     const file = privateFile("test.jpg");
+    const preparedMedia: SlackMediaPreparation = new Map();
     try {
-      const result = await resolveAttachments({ files: [file] });
+      const result = await resolveAttachments({ files: [file], preparedMedia });
 
       await expect(fs.stat(savedPath)).rejects.toMatchObject({ code: "ENOENT" });
       expect(result?.media).toEqual([]);
       expect(result?.files).toEqual([{ ...file, reason: "blocked: unexpected HTML content" }]);
       expect(result).toMatchObject({ unavailableMediaCount: 1 });
+      expect(await resolveAttachments({ files: [file], preparedMedia })).toMatchObject({
+        media: [],
+        files: [{ ...file, reason: "blocked: unexpected HTML content" }],
+        unavailableMediaCount: 1,
+      });
       expect(mediaWarnMock).toHaveBeenCalledExactlyOnceWith("slack: file unavailable", {
         fileId: undefined,
         reason: "download-failed",
@@ -452,13 +459,26 @@ describe("resolveSlackMedia", () => {
     );
 
     const unavailableFiles = new Map<SlackFile, string>();
-    const result = await resolveMedia({ files, unavailableFiles });
+    const preparedMedia: SlackMediaPreparation = new Map();
+    const result = await resolveMedia({ files, unavailableFiles, preparedMedia });
 
     const media = expectSlackMediaResult(result);
     expect(media).toHaveLength(8);
     expect(saveMediaBufferMock).toHaveBeenCalledTimes(8);
     expect(mockFetch).toHaveBeenCalledTimes(8);
     expect([...unavailableFiles]).toEqual([[files[8], "omitted: 8-file limit"]]);
+    unavailableFiles.clear();
+    const survivors = await resolveMedia({
+      files: files.slice(1),
+      unavailableFiles,
+      preparedMedia,
+    });
+    expect(survivors).toHaveLength(8);
+    expect(survivors?.slice(0, 7)).toEqual(media.slice(1));
+    expect(survivors?.at(-1)?.placeholder).toContain("file-8.jpg");
+    expect([...unavailableFiles]).toEqual([]);
+    expect(mockFetch).toHaveBeenCalledTimes(9);
+    expect(saveMediaBufferMock).toHaveBeenCalledTimes(9);
   });
 
   it("uses global fetch without a dispatcher even when fetch is mocked", async () => {
@@ -587,84 +607,6 @@ describe("Slack message file intake", () => {
       preloadedMedia: params.preloadedMedia,
     });
   }
-
-  describe.each([true, false])("preloaded %s", (preload) => {
-    it.each(["direct", "shared", "both"])(
-      "voice origin with overlapping file id: %s",
-      async (mode) => {
-        mockFetch.mockImplementation(async () => mediaResponse("OggS", "audio/ogg"));
-        saveMediaBufferMock.mockResolvedValue(createSavedMedia("/tmp/note.ogg", "audio/ogg"));
-        const own = {
-          ...file("FNOTE"),
-          url_private_download: "https://files.slack.com/note.ogg",
-          name: "note.ogg",
-          mimetype: "audio/ogg",
-        };
-        const shared = { ...own, id: " FNOTE " };
-        const note = { ...preloadedFile("note.ogg", "FNOTE"), contentType: "audio/ogg" };
-        const result = await resolveMessageFiles({
-          direct: mode === "shared" ? [] : [own],
-          forwarded: mode === "direct" ? [] : [[shared]],
-          preloadedMedia: preload
-            ? new Map([
-                [own, note],
-                [shared, note],
-              ])
-            : undefined,
-        });
-        expect(mockFetch).toHaveBeenCalledTimes(preload ? 0 : 1);
-        expect(result?.effectiveDirectMedia).toHaveLength(1);
-        const media = result?.effectiveDirectMedia?.[0];
-        expect(media?.contentType).toBe("audio/ogg");
-        if (mode === "direct") {
-          expect(media).not.toHaveProperty("source");
-        } else {
-          expect(media).toMatchObject({ source: "quote", forwardedMedia: true });
-        }
-      },
-    );
-  });
-  it.each([7, 8])("classifies shared audio after %i earlier shares", async (count) => {
-    const own = {
-      ...file("FNOTE"),
-      name: "note.ogg",
-      mimetype: "audio/ogg",
-      url_private_download: "https://files.slack.com/note.ogg",
-    };
-    const note = { ...preloadedFile("note.ogg", "FNOTE"), contentType: "audio/ogg" };
-    const result = await resolveMessageFiles({
-      direct: [own],
-      forwarded: [...Array.from({ length: count }, () => []), [{ ...own }]],
-      preloadedMedia: new Map([[own, note]]),
-    });
-    expect(mockFetch).not.toHaveBeenCalled();
-    expect(result?.effectiveDirectMedia).toHaveLength(1);
-    expect(result?.effectiveDirectMedia?.[0]).toMatchObject({
-      source: "quote",
-      forwardedMedia: true,
-    });
-  });
-  it("distinguishes shared audio from direct recordings in one message", async () => {
-    const direct = { ...file("F1"), id: "F1", name: "own.ogg", mimetype: "audio/ogg" };
-    const shared = { ...file("F2"), id: "F2", name: "shared.ogg", mimetype: "audio/ogg" };
-    const result = await resolveMessageFiles({
-      direct: [direct],
-      forwarded: [[shared]],
-      preloadedMedia: new Map(
-        [direct, shared].map((item) => [
-          item,
-          { ...preloadedFile(item.name, item.id), contentType: item.mimetype },
-        ]),
-      ),
-    });
-    expect(result?.effectiveDirectMedia).toHaveLength(2);
-    expect(result?.effectiveDirectMedia?.[0]).not.toHaveProperty("source");
-    expect(result?.effectiveDirectMedia?.[1]).toMatchObject({
-      forwardedMedia: true,
-      source: "quote",
-      fileName: "shared.ogg",
-    });
-  });
 
   it("names the cap and the key to raise when a file is over the media limit", async () => {
     saveRemoteMediaMock.mockRejectedValueOnce(

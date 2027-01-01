@@ -78,7 +78,6 @@ import {
   isFinalInputCompletion,
   isRetryableSessionPendingInputEndCause,
   parseSessionPendingInputMessage,
-  encodePendingMedia,
 } from "./session-pending-input-value.js";
 import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import type { PreparedSessionMentionInvitation } from "./session-sharing-authority.types.js";
@@ -244,7 +243,7 @@ export function bindSessionPendingInputSources(
       transport: { ...asOptionalRecord(message["__openclaw"]?.transport), clients },
     };
   }
-  const messageJson = encodePendingMedia(sanitizeTranscriptMessageForStorage(collectedMessage));
+  const messageJson = JSON.stringify(sanitizeTranscriptMessageForStorage(collectedMessage));
   if (Buffer.byteLength(messageJson, "utf8") > MAX_PAYLOAD_BYTES) {
     throw new Error("Collected input exceeds the Gateway payload limit");
   }
@@ -546,29 +545,29 @@ async function stagePreparedPendingInput(
         : undefined;
     let redeliveredMedia: SessionPendingInputOwner["redeliveredMedia"];
     let reclaimedVoiceTranscript: string | undefined;
-    const sameRunMedia =
-      options.reclaimCancelledSourceTurn &&
-      !options.requestFingerprint &&
-      !previous &&
-      existing?.run_id === options.runId &&
-      isDeepStrictEqual(
-        parseSessionPendingInputMessage(existing.message_json, reattachMedia)["__openclaw"]?.media,
-        message["__openclaw"]?.media,
-      );
     if (
       options.reclaimCancelledSourceTurn &&
       options.sourceMedia &&
       !options.requestFingerprint &&
       !previous &&
-      (fresh || cancelledSourceTurn || sameRunMedia)
+      (fresh ||
+        cancelledSourceTurn ||
+        (existing?.run_id === options.runId &&
+          isDeepStrictEqual(
+            parseSessionPendingInputMessage(existing.message_json, reattachMedia)["__openclaw"]
+              ?.media,
+            message["__openclaw"]?.media,
+          )))
     ) {
       let sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
-      // Earlier receipts may use exact host paths, omit quote provenance, or both.
-      const { legacyIdentities } = options.sourceMedia;
-      if (!fresh && sourceHash !== existing?.request_hash && legacyIdentities) {
-        const mixed = sourceTurnMediaRequestHash(message, legacyIdentities);
-        if (mixed === existing?.request_hash) {
-          sourceHash = mixed;
+      // Older mixed-media receipts hashed host-staged entries as exact facts.
+      if (!fresh && sourceHash !== existing?.request_hash && options.sourceMedia.legacyIdentities) {
+        const legacyHash = sourceTurnMediaRequestHash(
+          message,
+          options.sourceMedia.legacyIdentities,
+        );
+        if (legacyHash === existing?.request_hash) {
+          sourceHash = legacyHash;
         }
       }
       const voiceSource =
@@ -599,54 +598,6 @@ async function stagePreparedPendingInput(
         if (cancelledSourceTurn || reattachMedia) {
           redeliveredMedia = options.sourceMedia.locations;
         }
-      }
-    }
-    const meta = message["__openclaw"];
-    const media = meta?.media;
-    const replayReceipt =
-      cancelledSourceTurn ??
-      (options.reclaimCancelledSourceTurn &&
-      !previous &&
-      existing &&
-      ((existing.consumed_event_id != null && existing.run_id === options.runId) ||
-        (reattachMedia && sameRunMedia))
-        ? existing
-        : undefined);
-    // Receipt identity must survive rollback. Bind provenance separately to the accepted facts.
-    if (existing && Array.isArray(media) && media.length && !options.requestFingerprint) {
-      const accepted = parseSessionPendingInputMessage(existing.message_json)["__openclaw"];
-      if (
-        Array.isArray(accepted?.media) &&
-        accepted.media.some((fact, index) => {
-          const before = asOptionalRecord(fact);
-          const after = asOptionalRecord(media[index]);
-          return (
-            (accepted.mediaSourceRecorded === true ||
-              before?.source !== undefined ||
-              before?.directUpload === true) &&
-            (before?.source !== after?.source || before?.directUpload !== after?.directUpload)
-          );
-        })
-      ) {
-        throw new Error("Pending input idempotency key conflicts with the accepted input");
-      }
-    }
-    if (replayReceipt && !options.requestFingerprint && Array.isArray(media)) {
-      const source = options.sourceMedia;
-      // An older writer may have accepted an exact path before a digest was available.
-      for (const shape of [source?.identities, source?.legacyIdentities, media]) {
-        if (!shape || sourceTurnMediaRequestHash(message, shape) !== replayReceipt.request_hash) {
-          continue;
-        }
-        requestHash = replayReceipt.request_hash;
-        redeliveredMedia = cancelledSourceTurn
-          ? media.map(
-              (fact, index) =>
-                source?.locations[index] ??
-                (fact.source === "quote" ? { source: "quote" as const } : undefined),
-            )
-          : reattachMedia;
-        break;
       }
     }
     const reclaimsCancelledSourceTurn = cancelledSourceTurn?.request_hash === requestHash;
@@ -900,7 +851,7 @@ async function stagePreparedPendingInput(
         }
         const messageJson =
           (owed ? undefined : existing?.message_json) ??
-          encodePendingMedia(sanitizeTranscriptMessageForStorage(prepared));
+          JSON.stringify(sanitizeTranscriptMessageForStorage(prepared));
         if (Buffer.byteLength(messageJson, "utf8") > MAX_PAYLOAD_BYTES) {
           throw new Error("Approved pending input exceeds the Gateway payload limit");
         }

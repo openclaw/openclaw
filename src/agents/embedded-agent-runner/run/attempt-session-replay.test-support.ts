@@ -125,7 +125,6 @@ export async function withInterruptedTurn(
     selectedOwner?: boolean;
     sharedStore?: boolean;
     admittedReceipt?: boolean;
-    voiceNote?: boolean;
     sourceReply?: { final?: boolean; runId?: string };
     retryInput?: Partial<UserTurnInput>;
     provenance?: UserTurnInput["provenance"];
@@ -161,17 +160,6 @@ export async function withInterruptedTurn(
           timestamp: 1,
           idempotencyKey: `${runId}:user`,
           provenance: options.provenance,
-          ...(options.voiceNote
-            ? {
-                media: [
-                  {
-                    url: "media://inbound/replay.ogg",
-                    contentType: "audio/ogg",
-                    kind: "audio" as const,
-                  },
-                ],
-              }
-            : {}),
           ...(retry ? options.retryInput : {}),
         },
       });

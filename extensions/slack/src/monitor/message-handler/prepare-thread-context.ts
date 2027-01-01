@@ -21,7 +21,7 @@ import type { SlackMessageEvent } from "../../types.js";
 import { resolveSlackUserAllowed } from "../allow-list.js";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
-import { markReferencedSlackAudio, type SlackMediaResult } from "../media-types.js";
+import type { SlackMediaResult } from "../media-types.js";
 import { resolveSlackThreadHistory, type SlackThreadStarter } from "../thread.js";
 import { formatSlackUnavailableMedia, resolveSlackUserMentions } from "./prepare-content.js";
 import { createSlackHistoryMediaResolver } from "./prepare-room-history.js";
@@ -230,9 +230,7 @@ export async function resolveSlackThreadContextData(params: {
         abortSignal: params.abortSignal,
       });
       params.assertHistoryCurrent?.();
-      threadStarterMedia = attachmentContent?.media.length
-        ? attachmentContent.media.map((entry) => markReferencedSlackAudio(entry, "starter"))
-        : null;
+      threadStarterMedia = attachmentContent?.media.length ? attachmentContent.media : null;
       if (attachmentContent) {
         threadStarterBody = formatSlackUnavailableMedia({
           body: threadStarterBody,

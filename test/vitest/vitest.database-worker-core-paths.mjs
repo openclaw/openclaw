@@ -59,7 +59,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/commands/database-migration-capture.quiesced.test.ts",
   "src/infra/database-engine/memory-path-migration.conformance.test.ts",
   "src/auto-reply/reply/get-reply.fallback-transcript.test.ts",
-  "src/auto-reply/reply/get-reply.ogg-audio.integration.test.ts",
   "src/auto-reply/reply/get-reply.memory-flush-compaction.test.ts",
   "src/auto-reply/reply/agent-runner-subagent-conflict.test.ts",
   "src/config/sessions/session-actor-initialization.test.ts",

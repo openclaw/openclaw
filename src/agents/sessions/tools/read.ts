@@ -235,9 +235,13 @@ export interface ReadToolOptions {
   modelHasVision?: boolean;
   onReadAudio?: ((clip: {
     data: Buffer;
-    mimeType: "audio/wav" | "audio/mpeg";
+    mimeType: "audio/wav" | "audio/mpeg" | "audio/ogg";
     path?: string;
-  }) => TextContent) & { available?: () => boolean; remainingBytes?: () => number };
+  }) => TextContent) & {
+    allowsOgg?: (uri: string) => boolean;
+    available?: () => boolean;
+    remainingBytes?: () => number;
+  };
 }
 
 type ReadRenderArgs = {
@@ -632,7 +636,8 @@ function createReadToolDefinitionInternal(
                   text: "Audio omitted: not enough of the 16 MiB turn allowance remains. Read a shorter clip.",
                 };
               } else if (
-                !isNativeAudioMime(attachment.mime) ||
+                (!isNativeAudioMime(attachment.mime) &&
+                  !(attachment.mime === "audio/ogg" && onReadAudio.allowsOgg?.(path))) ||
                 !(await hasAudioSamples(buffer, attachment.mime))
               ) {
                 block = { type: "text", text: "Audio omitted: expected a valid WAV or MP3 file." };

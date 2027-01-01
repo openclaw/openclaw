@@ -15,40 +15,11 @@ When audio understanding is on, OpenClaw transcribes the first audio attachment.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`, keyed by attachment index. The value is `"completed"`, even when the transcript is empty, or `"omitted"`.
 
-## Let the reply model hear voice notes
+## Send the original Ogg voice note
 
-A transcript loses tone and background sound. If your `openai-responses` endpoint accepts Ogg data URLs, set `mediaInput.audio.ogg` on a model that has `audio` in its `input`:
+For an `openai-responses` model that accepts Ogg data URLs, include `audio` in its `input` and set `mediaInput.audio.ogg` to `true` on that model. This lets the reply provider hear tone and background sounds in recordings attached to the current message, including quoted and forwarded recordings. Only enable it for a provider you trust with those recordings.
 
-```json5
-{
-  models: {
-    providers: {
-      myprovider: {
-        baseUrl: "https://api.example.com/v1",
-        api: "openai-responses",
-        models: [
-          {
-            id: "my-model",
-            name: "My model",
-            input: ["text", "audio"],
-            mediaInput: { audio: { ogg: true } },
-          },
-        ],
-      },
-    },
-  },
-}
-```
-
-That model then gets the original Ogg voice note along with the transcript.
-
-Before rolling back to a release without this setting, remove `mediaInput.audio` from each model where you added it. Setting `ogg` to `false` still leaves a field that older releases reject. Keep any existing `mediaInput.image` settings.
-
-- The recording goes only with the message it arrived in. Later messages send the transcript.
-- Models without the setting get the transcript only.
-- The Gateway must still hold the note in its own media store. When a session copies attachments into a sandbox or remote workspace, the model can get the transcript only.
-- To send the recording without a transcript, also set `tools.media.audio.enabled: false`. Models that cannot hear it then get neither.
-- Quoted voice notes and files that are not really Ogg are not sent. If `tools.media.audio.scope` denies anything, no original recordings are sent.
+Transcription stays separate. Later replies do not automatically resend the original recording. To let the model listen again, allow `read` and enable Settings → Labs → Audio recordings. The recording must still be available in the conversation and the Gateway media store. If the provider cannot hear the note, the setting is off, or the recording is unavailable, the usual transcription path still applies. An audio scope with a deny rule prevents sending originals.
 
 ## Auto-detection (default)
 

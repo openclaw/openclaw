@@ -116,6 +116,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
     case "ui/src/pages/chat/chatgpt-usage-limit.tsx":
       return "chat-notices-runtime";
+    case "ui/src/lib/chat/source-previews.ts":
+    case "ui/src/pages/chat/components/chat-source-previews.tsx":
+      return "chat-source-previews-runtime";
     case "ui/src/pages/chat/components/chat-transcript-search-content.tsx":
       return "chat-search-runtime";
     case "ui/src/pages/chat/composer-library-session.ts":
@@ -565,6 +568,7 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/i18n/locales/en-session-people.ts");
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
                 modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
+                modules.add("ui/src/pages/chat/components/chat-composer-content.tsx");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
                 modules.add("ui/src/lib/config-setting-id.ts");
                 modules.add("src/config/patch-replace-paths.ts");
@@ -591,6 +595,8 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 styles.add("ui/src/styles/sidebar-markdown.css");
                 styles.add("ui/src/styles/mcp-app-extensions.css");
                 styles.add("ui/src/styles/session-panel-rail.css");
+                styles.add("ui/src/styles/chat/emoji-menu.css");
+                styles.add("ui/src/styles/chat/mention-menu.css");
               }
               if (route === "new") {
                 styles.delete("ui/src/styles/select-picker.css");

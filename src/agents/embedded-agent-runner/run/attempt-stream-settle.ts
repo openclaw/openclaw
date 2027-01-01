@@ -623,11 +623,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
         context,
         inputTransforms: providerTextTransforms?.input,
         preserveAudioHistory: attempt.thinkLevel === "persistent",
-        readAudioOwner:
-          attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true
-            ? input.abortSignal
-            : undefined,
-        supportsNativeAudio,
         admittedInputs: supportsNativeAudio ? input.getAdmittedInputs?.() : undefined,
         sendOggVoiceNotes:
           supportsNativeAudio &&
@@ -639,6 +634,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
             modelId: attempt.modelId,
             api: attempt.model.api,
           }),
+        readAudioOwner:
+          attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true
+            ? input.abortSignal
+            : undefined,
+        supportsNativeAudio,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,

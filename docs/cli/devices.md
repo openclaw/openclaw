@@ -47,11 +47,15 @@ openclaw devices list --json
 
 If a paired device asks for more access, the list shows both the requested and the approved access. The device keeps its current access until you decide.
 
+A CLI connected with its own device token sees other devices here and in `openclaw devices approve --latest` only when its connection has `operator.admin`: the device already holds it, or an [identity scope grant](/gateway/operator-scopes#identity-scope-grants) adds it. If the administrator read fails, `devices list` prints the entries it has, exits `0` and writes a warning to stderr; `--json` output has no field for it.
+
 Browsers marked `(OpenClaw ID)` (`managedBy: "openclaw-id"` in JSON) sign in through [OpenClaw ID](/concepts/experimental-features#openclaw-id-remote-access). Manage them on the **Access** page. `remove` and `revoke` refuse them, and `clear` keeps them.
 
 ### `openclaw devices approve [requestId] [--latest]`
 
-Approve a request by its exact ID. Without an ID, or with `--latest`, the command only shows the newest request and exits `1`.
+Approve a request by its exact ID. Without an ID, or with `--latest`, the command only shows the newest request and exits `1`. If the administrator read fails, the CLI selects no request. To approve one you already know, rerun the command with its ID.
+
+If the URL you passed with `--url` contains credentials, the printed approve command shows `<original-gateway-url>` in its place: replace it with your URL. In `--json` output, `requiresAuthFlags.url` is then `true`.
 
 ```bash
 openclaw devices approve --latest

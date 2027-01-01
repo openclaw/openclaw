@@ -408,7 +408,7 @@ export async function tryDispatchAcpReplyCore(
     const { persistAcpDispatchTranscript } = await loadDispatchAcpTranscriptRuntime();
     const media = inputRecorder
       ? undefined
-      : params.ctx.media?.filter((fact) => fact.source !== "quote" || fact.forwardedMedia === true);
+      : params.ctx.media?.filter((fact) => fact.source !== "quote");
     assistantTranscript = await persistAcpDispatchTranscript({
       cfg: params.cfg,
       sessionKey: canonicalSessionKey,

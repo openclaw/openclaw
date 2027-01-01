@@ -7,7 +7,6 @@ import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
-import { resolveMediaFactKind, type MediaFactInput } from "../media/media-facts.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
 import { readReplyRecipient } from "./reply-recipient.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
@@ -62,7 +61,7 @@ export function readSuggestedBy(value: unknown): UserTurnInput["suggestedBy"] {
 
 export function buildPersistedUserTurnMetadata(
   input: UserTurnInput,
-  normalizedMedia: readonly MediaFactInput[],
+  normalizedMedia: readonly unknown[],
 ): Record<string, unknown> {
   const senderId = normalizeOptionalString(input.sender?.id);
   const senderName = normalizeOptionalString(input.sender?.name);
@@ -125,12 +124,6 @@ export function buildPersistedUserTurnMetadata(
       : {}),
     ...(input.transport ? { transport: structuredClone(input.transport) } : {}),
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
-    ...(normalizedMedia.some((fact) => {
-      const kind = resolveMediaFactKind(fact);
-      return !fact.source || kind === "audio" || kind === "video";
-    })
-      ? { mediaSourceRecorded: true }
-      : {}),
     ...(input.mediaImageLayout
       ? {
           mediaImageLayout: {
