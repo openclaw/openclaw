@@ -661,42 +661,55 @@ function normalizeChartBlock(
   };
 }
 
-export function presentationTableBlockError(
+export type PresentationTableBlockParseResult =
+  | { block: MessagePresentationTableBlock; error?: undefined }
+  | { block?: undefined; error: string };
+
+export function parsePresentationTableBlock(
   record: Record<string, unknown>,
   blockIndex: number,
-): string | undefined {
+): PresentationTableBlockParseResult {
   const prefix = `presentation.blocks[${blockIndex}]`;
-  if (!normalizeOptionalString(record.caption)) {
-    return `${prefix}.caption required`;
+  const caption = normalizeOptionalString(record.caption);
+  if (!caption) {
+    return { error: `${prefix}.caption required` };
   }
   if (!Array.isArray(record.headers) || record.headers.length === 0) {
-    return `${prefix}.headers must be a non-empty array`;
+    return { error: `${prefix}.headers must be a non-empty array` };
   }
   const headers: string[] = [];
   for (const [index, header] of record.headers.entries()) {
     const normalized = normalizeOptionalString(header);
     if (!normalized) {
-      return `${prefix}.headers[${index}] must not be empty`;
+      return { error: `${prefix}.headers[${index}] must not be empty` };
     }
     if (headers.includes(normalized)) {
-      return `${prefix}.headers[${index}] duplicates an earlier header`;
+      return { error: `${prefix}.headers[${index}] duplicates an earlier header` };
     }
     headers.push(normalized);
   }
   if (!Array.isArray(record.rows) || record.rows.length === 0) {
-    return `${prefix}.rows must be a non-empty array`;
+    return { error: `${prefix}.rows must be a non-empty array` };
   }
+  const rows: MessagePresentationTableCell[][] = [];
   for (const [rowIndex, row] of record.rows.entries()) {
     if (!Array.isArray(row) || row.length !== headers.length) {
-      return `${prefix}.rows[${rowIndex}] must have ${headers.length} cells`;
+      return { error: `${prefix}.rows[${rowIndex}] must have ${headers.length} cells` };
     }
+    const cells: MessagePresentationTableCell[] = [];
     for (const [cellIndex, cell] of row.entries()) {
-      const valid =
-        typeof cell === "number" ? Number.isFinite(cell) : Boolean(normalizeOptionalString(cell));
-      if (!valid) {
-        return `${prefix}.rows[${rowIndex}][${cellIndex}] must not be empty`;
+      const normalized =
+        typeof cell === "number"
+          ? Number.isFinite(cell)
+            ? cell
+            : undefined
+          : normalizeOptionalString(cell);
+      if (normalized === undefined) {
+        return { error: `${prefix}.rows[${rowIndex}][${cellIndex}] must not be empty` };
       }
+      cells.push(normalized);
     }
+    rows.push(cells);
   }
   const rowHeaderColumnIndex = record.rowHeaderColumnIndex;
   if (
@@ -706,53 +719,25 @@ export function presentationTableBlockError(
       rowHeaderColumnIndex < 0 ||
       rowHeaderColumnIndex >= headers.length)
   ) {
-    return `${prefix}.rowHeaderColumnIndex must be an integer between 0 and ${headers.length - 1}`;
+    return {
+      error: `${prefix}.rowHeaderColumnIndex must be an integer between 0 and ${headers.length - 1}`,
+    };
   }
-  return undefined;
+  return {
+    block: {
+      type: "table",
+      caption,
+      headers,
+      rows,
+      ...(typeof rowHeaderColumnIndex === "number" ? { rowHeaderColumnIndex } : {}),
+    },
+  };
 }
 
 function normalizeTableBlock(
   record: Record<string, unknown>,
 ): MessagePresentationTableBlock | undefined {
-  const caption = normalizeOptionalString(record.caption);
-  const headers = normalizeUniqueLabels(record.headers);
-  if (!caption || !headers || !Array.isArray(record.rows) || record.rows.length === 0) {
-    return undefined;
-  }
-  const rows = record.rows.map((row) => {
-    if (!Array.isArray(row) || row.length !== headers.length) {
-      return undefined;
-    }
-    const cells = row.map((cell) => {
-      if (typeof cell === "number") {
-        return Number.isFinite(cell) ? cell : undefined;
-      }
-      return normalizeOptionalString(cell);
-    });
-    return cells.every((cell): cell is MessagePresentationTableCell => cell !== undefined)
-      ? cells
-      : undefined;
-  });
-  if (!rows.every((row): row is MessagePresentationTableCell[] => Boolean(row))) {
-    return undefined;
-  }
-  const rowHeaderColumnIndex = record.rowHeaderColumnIndex;
-  if (
-    rowHeaderColumnIndex !== undefined &&
-    (typeof rowHeaderColumnIndex !== "number" ||
-      !Number.isInteger(rowHeaderColumnIndex) ||
-      rowHeaderColumnIndex < 0 ||
-      rowHeaderColumnIndex >= headers.length)
-  ) {
-    return undefined;
-  }
-  return {
-    type: "table",
-    caption,
-    headers,
-    rows,
-    ...(typeof rowHeaderColumnIndex === "number" ? { rowHeaderColumnIndex } : {}),
-  };
+  return parsePresentationTableBlock(record, 0).block;
 }
 
 export function normalizeLegacyInteractiveReply(raw: unknown): LegacyInteractiveReply | undefined {

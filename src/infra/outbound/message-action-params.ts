@@ -9,6 +9,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { assertMediaNotDataUrl, resolveSandboxedMediaSource } from "../../agents/sandbox-paths.js";
+import { ToolInputError } from "../../agents/tool-input-error.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { extractExecDirective } from "../../auto-reply/reply/exec/directive.js";
@@ -16,7 +17,7 @@ import { resolveChannelMessageToolMediaSourceParamKeysAsync } from "../../channe
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { root } from "../../infra/fs-safe.js";
-import { presentationTableBlockError } from "../../interactive/payload.js";
+import { parsePresentationTableBlock } from "../../interactive/payload.js";
 import { createBoundedOutboundMediaReadFile } from "../../media/bounded-read-file.js";
 import { resolveChannelAccountMediaMaxMb } from "../../media/configured-max-bytes.js";
 import {
@@ -619,9 +620,9 @@ export function validatePresentationTables(params: Record<string, unknown>): voi
   for (const [index, block] of (Array.isArray(blocks) ? blocks : []).entries()) {
     const record = asOptionalRecord(block);
     if (record && normalizeOptionalLowercaseString(record.type) === "table") {
-      const error = presentationTableBlockError(record, index);
+      const { error } = parsePresentationTableBlock(record, index);
       if (error) {
-        throw new Error(error);
+        throw new ToolInputError(error);
       }
     }
   }

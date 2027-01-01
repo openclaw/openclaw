@@ -25,6 +25,10 @@ import {
 } from "../../infra/outbound/message-account-selection.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message-action-execution.js";
+import {
+  parseJsonMessageParam,
+  validatePresentationTables,
+} from "../../infra/outbound/message-action-params.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
@@ -357,6 +361,8 @@ function* createMessageToolSteps(
         action === "send" &&
         !hasSanitizedSendPayloadContent(params)
       ) {
+        parseJsonMessageParam(params, "presentation");
+        validatePresentationTables(params);
         decisions.recordVisibleTextSuppressed(suppressedVisiblePayloadReason);
         return jsonResult({
           status: "suppressed",
@@ -538,6 +544,8 @@ function* createMessageToolSteps(
         preparedMessageToolCatalog,
       });
       if (suppressPollVoteEcho(pollEchoSessionKey, pollVoteEchoRoute, action, params)) {
+        parseJsonMessageParam(params, "presentation");
+        validatePresentationTables(params);
         decisions.recordPollVoteEchoSuppressed();
         return jsonResult({
           status: "suppressed",

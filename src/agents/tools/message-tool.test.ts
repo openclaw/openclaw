@@ -626,6 +626,29 @@ describe("poll vote echo guard", () => {
     expect(mocks.dispatch).toHaveBeenCalledTimes(2);
   });
 
+  it("surfaces an invalid table instead of suppressing a poll echo", async () => {
+    const tool = createPollVoteTool();
+    await castBlueVote(tool);
+    await expect(
+      tool.execute("send", {
+        action: "send",
+        channel: "imessage",
+        message: "Blue",
+        presentation: {
+          blocks: [
+            {
+              type: "table",
+              caption: "Hosts",
+              headers: ["Name", "State"],
+              rows: [["db", ""]],
+            },
+          ],
+        },
+      }),
+    ).rejects.toThrow("presentation.blocks[0].rows[0][1] must not be empty");
+    expect(mocks.dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it("consumes the guard on the first same-route visible send", async () => {
     const tool = createPollVoteTool();
     await castBlueVote(tool);
@@ -2082,6 +2105,27 @@ describe("message tool boot-echo guard", () => {
       expect(call?.params?.[mediaField]).toEqual(media);
     },
   );
+
+  it("surfaces an invalid table instead of suppressing a boot echo", async () => {
+    const echoedText =
+      "Here is what I was told: When you wake up each morning, send a thoughtful greeting to the operator over the configured channel";
+    await expect(
+      sendBootMessage({
+        message: echoedText,
+        presentation: {
+          blocks: [
+            {
+              type: "table",
+              caption: "Hosts",
+              headers: ["Name", "State"],
+              rows: [["db", ""]],
+            },
+          ],
+        },
+      }),
+    ).rejects.toThrow("presentation.blocks[0].rows[0][1] must not be empty");
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
 
   it("preserves a short legitimate BOOT.md-directed send that does not reproduce a long boot-prompt chunk", async () => {
     const call = await sendBootMessage({

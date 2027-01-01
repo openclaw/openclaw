@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToolInputError } from "../../agents/tool-input-error.js";
 import type { ChannelOutboundContext } from "../../channels/plugins/outbound.types.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -64,7 +65,7 @@ describe("runMessageAction send validation", () => {
     const table = { type: "table", headers: ["Name"], rows: [["Alpha"]] };
     await expect(
       runSend({ message: "Summary", presentation: { blocks: [table] } }),
-    ).rejects.toThrow("presentation.blocks[0].caption required");
+    ).rejects.toThrow(new ToolInputError("presentation.blocks[0].caption required"));
     expect(sentText).toEqual([]);
   });
 
