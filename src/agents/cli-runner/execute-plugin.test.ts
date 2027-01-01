@@ -699,6 +699,31 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  it.each([undefined, 3_500])(
+    "keeps an exhausted fallback window from replacing a live process (user limit=%s)",
+    async (bound) => {
+      const { context, first } = await queueBehindTwoBusySessions(bound);
+      const queueDeadline = performance.now() + 200;
+      context.params.getFallbackQueueDeadlineAtMs = () => queueDeadline;
+      const launch = vi.fn();
+      const refusal = { code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE };
+      const pending = expect(runTurn(context, launch, { liveSession: true })).rejects.toMatchObject(
+        refusal,
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      await pending;
+      first.handle.close("abort");
+      await vi.advanceTimersByTimeAsync(0);
+      const owner = await registerOwnerSession(context, "fallback");
+      context.params.getFallbackQueueDeadlineAtMs = undefined;
+      await expect(
+        runTurn(context, launch, { liveSession: true, forceNewSession: true }),
+      ).rejects.toMatchObject(refusal);
+      expect(owner.close).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["release", "fallback", "stop"] as const)(
     "reserves half of the remaining Gateway queue window for fallback and shares expiration: %s",
     async (outcome) => {

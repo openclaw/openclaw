@@ -315,7 +315,7 @@ async function waitForAdmission(
   const { context, signal, foreground } = entry;
   const instance = context.params.admittedRunContext.operationalRunInstance;
   let deadline = slotDeadlines.get(instance);
-  if (!foreground && deadline !== undefined && deadline <= performance.now()) {
+  if (deadline === 0 || (!foreground && deadline !== undefined && deadline <= performance.now())) {
     throw createSessionLimitError(context, signal, entry.cleanupScope);
   }
   const wait = async (operation: () => Promise<void>, queueDeadline?: number) => {
@@ -330,19 +330,19 @@ async function waitForAdmission(
         : resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config);
       deadline = start + timeoutMs;
     }
-    const remaining = Math.min(
-      deadline - start,
-      queueDeadline === undefined ? Infinity : (queueDeadline - start) / 2,
-    );
+    const queueBudget = queueDeadline === undefined ? Infinity : (queueDeadline - start) / 2;
+    const remaining = Math.min(deadline - start, queueBudget);
     if (remaining === Infinity) {
       return racePromiseWithAbortSignal(operation, signal);
     }
     const expire = () => {
-      slotDeadlines.set(instance, 0);
+      if (!foreground || remaining === queueBudget) {
+        slotDeadlines.set(instance, 0);
+      }
       throw createSessionLimitError(context, signal, entry.cleanupScope);
     };
     if (remaining <= 0) {
-      if (foreground && replace && (queueDeadline === undefined || queueDeadline > start)) {
+      if (foreground && replace && queueBudget > 0) {
         admitWaitingStarts(entry);
         if (!waiters.includes(entry)) {
           return entry.ready.promise;
