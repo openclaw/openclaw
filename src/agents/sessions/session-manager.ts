@@ -346,7 +346,6 @@ export class SessionManager extends SessionManagerBranching {
         const { pendingWritableTranscriptEntries: _preparedOwnership, ...detachedView } =
           this.cloneTranscriptView();
         const assertPrepared = () => {
-          // Even without a database writer, staging a leaf yields before adoption.
           assertOwner?.();
           assertNavigation();
           const { pendingWritableTranscriptEntries: _currentOwnership, ...currentView } =
@@ -454,8 +453,6 @@ export class SessionManager extends SessionManagerBranching {
               }
               adopt(committed.version);
             } catch (cause) {
-              // Cancellation after acknowledgement cannot roll back the rewrite.
-              // Retain its receipt so a caller cannot mistake it for a safe retry.
               const error =
                 receipt.failure ??
                 new SessionManagerActorCommittedError(

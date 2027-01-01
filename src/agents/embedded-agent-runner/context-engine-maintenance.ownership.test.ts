@@ -248,7 +248,6 @@ it.each(["abort", "retire", "append"] as const)(
       await Promise.race([staged.promise, outcome]);
       expect(observer).toHaveBeenCalledOnce();
       if (action === "append") {
-        // Start outside the rewrite's async context so this is an independent writer.
         const append = withSessionManagerWrite(other, async () => {
           const first = owner.durable.getBranch()[0];
           await appendSessionTranscriptNote(

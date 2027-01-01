@@ -1,7 +1,7 @@
 import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contract.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import type { SessionSourceValidation } from "./session-source-authority.js";
-import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import { isColdSessionTranscript } from "./session-transcript-cold-error.js";
 import type { SessionColdMetadataWorkerResult } from "./session-transcript-inventory.types.js";
 
 export type SessionColdReadPreparation = {
@@ -58,7 +58,7 @@ export async function readRestoredSessionTranscript<T>(
   try {
     return await read();
   } catch (error) {
-    if (!(error instanceof SessionTranscriptColdError) || error.sessionId !== scope.sessionId) {
+    if (!isColdSessionTranscript(error, scope)) {
       throw error;
     }
     const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");

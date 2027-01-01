@@ -12,16 +12,16 @@ import {
 
 export async function recoverSessionTranscriptProjection(
   scope: SessionTranscriptReadScope,
-  abortSignal: AbortSignal,
+  abortSignal: AbortSignal | undefined,
   assertCurrent: () => void,
 ): Promise<void> {
-  abortSignal.throwIfAborted();
+  abortSignal?.throwIfAborted();
   if (captureSessionActorStorageOwner(scope, { assertCurrent, authorize() {} })) {
     return;
   }
   const resolved = await prepareSqliteTranscriptReadScope(scope, abortSignal);
   assertCurrent();
-  abortSignal.throwIfAborted();
+  abortSignal?.throwIfAborted();
   const prepared = prepareReconcileParams({
     ...toDatabaseOptions(resolved),
     preferredSessionId: resolved.sessionId,

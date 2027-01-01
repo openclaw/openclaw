@@ -143,8 +143,6 @@ export function withSessionManagerWrite<T>(
   return trackAsyncWork(() => withSessionManagerAdmission(manager, { write, afterWriteAdmission }));
 }
 
-// Only a failed suffix read can yield the writer. No staged write or caller
-// callback after publication may be replayed when the writer is reacquired.
 export class TranscriptRewriteReadPending extends Error {
   constructor(
     readonly manager: object,
@@ -266,7 +264,6 @@ async function withSessionManagerAdmission<T>(
               throw acquired.error;
             }
             assertManager();
-            // Navigation is synchronous and may change while the writer queues.
             assertSelection?.();
             return write({ database: acquired.value, options, assertCurrent });
           },
@@ -284,8 +281,6 @@ async function withSessionManagerAdmission<T>(
             written = await admit(selected);
             break;
           } catch (error) {
-            // Only the outer admission can yield this writer. A cold restore
-            // can require projection rebuild, but each prerequisite runs once.
             if (
               !("rewrite" in work) ||
               !(error instanceof TranscriptRewriteReadPending) ||
@@ -307,10 +302,7 @@ async function withSessionManagerAdmission<T>(
                 await import("../../config/sessions/session-cold-storage.js");
               await restoreSessionColdTranscript(identity, check, undefined, undefined, signal);
             } else {
-              const timeout = AbortSignal.timeout(3_000);
-              const recovery = signal ? AbortSignal.any([signal, timeout]) : timeout;
-              await recoverSessionTranscriptProjection(identity, recovery, check);
-              recovery.throwIfAborted();
+              await recoverSessionTranscriptProjection(identity, signal, check);
             }
             check();
           }

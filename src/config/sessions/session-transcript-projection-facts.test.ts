@@ -319,11 +319,12 @@ it("invalidates exact rewrites and dirty/rebuilt projections even when the lates
     assert(rewritten.kind === "value", "Exact rewrite left the projection unavailable");
     expect(rewritten.value.version.generation).not.toBe(retained.facts?.generation);
     const beforeDirty = f.receipt();
+    const unavailable = { kind: "unavailable", version: rewritten.value.version };
     f.write(() => {
       markIndexDirty(f.database.db, f.scope.sessionId);
-      expect(f.read(beforeDirty)).toEqual({ kind: "unavailable" });
+      expect(f.read(beforeDirty)).toEqual(unavailable);
     });
-    expect(f.read(beforeDirty)).toEqual({ kind: "unavailable" });
+    expect(f.read(beforeDirty)).toEqual(unavailable);
     const dirty = f.receipt();
     f.write(() => reconcileIndex(f.database.db, f.scope.sessionId));
     expect(f.read(dirty)).toMatchObject({

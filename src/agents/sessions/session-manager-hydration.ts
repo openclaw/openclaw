@@ -8,7 +8,7 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import type { SessionEntryCohortRequest } from "../../config/sessions/session-entry-read.types.js";
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
-import { SessionTranscriptColdError } from "../../config/sessions/session-transcript-cold-error.js";
+import { isColdSessionTranscript } from "../../config/sessions/session-transcript-cold-error.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import type { SessionTranscriptMaintenanceRead } from "../../config/sessions/session-transcript-hydration.types.js";
 import {
@@ -114,8 +114,7 @@ export class SessionManagerHydration extends SessionManagerCore {
         }),
       };
       const page = await reader.readMaintenance(request).catch((error: unknown) => {
-        const cold =
-          error instanceof SessionTranscriptColdError && error.sessionId === target.sessionId;
+        const cold = isColdSessionTranscript(error, target);
         if (!cold && !isRebuildingSessionTranscript(error, target)) {
           throw error;
         }

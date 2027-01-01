@@ -34,6 +34,7 @@ import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.tes
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
+import { withSessionManagerRewrite } from "../sessions/session-manager-write-admission.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
 import { resolveEmbeddedSessionContextLimits } from "./run/session-context-limits.js";
 import { repairRejectedThinkingReplayInSessionManager } from "./thinking-replay-repair.js";
@@ -661,6 +662,7 @@ it.each([
   "omitted tail",
   "rebuilding tail",
   "navigation after rebuild",
+  "cancel before rebuild",
   "branch before visible",
   "branch before hidden",
   "resident sibling",
@@ -707,7 +709,10 @@ it.each([
       resolveEmbeddedSessionContextLimits({}),
     );
     const pending = scenario === "branch before visible" || scenario === "branch before hidden";
-    const rebuilding = scenario === "rebuilding tail" || scenario === "navigation after rebuild";
+    const rebuilding =
+      scenario === "rebuilding tail" ||
+      scenario === "navigation after rebuild" ||
+      scenario === "cancel before rebuild";
     const selectedTail = scenario === "omitted tail" || rebuilding;
     if (scenario === "resident sibling") {
       const question = expectDefined(questionId, "question");
@@ -736,12 +741,42 @@ it.each([
     if (scenario === "branch before visible") {
       persisted.push("user");
     }
-    expect(roles(await SessionManager.openAsync(target, directory))).toEqual(persisted);
+    const initial = await SessionManager.openAsync(target, directory);
+    expect(roles(initial)).toEqual(persisted);
+    const persistedBranch = initial.getBranch();
     if (rebuilding) {
       runOpenClawAgentWriteTransaction(
         (database) => markSessionTranscriptIndexDirtyInTransaction(database.db, target.sessionId),
         { agentId: target.agentId, path: resolveSessionTranscriptDatabasePath(target) },
       );
+    }
+    if (scenario === "cancel before rebuild") {
+      const controller = new AbortController();
+      const reason = new Error("cancelled before recovery");
+      const recover = projectionRecovery.recoverSessionTranscriptProjection;
+      using recovery = vi
+        .spyOn(projectionRecovery, "recoverSessionTranscriptProjection")
+        .mockImplementation((...args) => {
+          controller.abort(reason);
+          return recover(...args);
+        });
+      await expect(
+        withSessionManagerRewrite(
+          view,
+          () =>
+            repairRejectedThinkingReplayInSessionManager({
+              sessionManager: view,
+              sessionKey: target.sessionKey,
+            }),
+          { abortSignal: controller.signal },
+        ),
+      ).rejects.toBe(reason);
+      expect(recovery).toHaveBeenCalledOnce();
+      expect(recovery.mock.calls[0]?.[1]).toBe(controller.signal);
+      expect((await SessionManager.openAsync(target, directory)).getBranch()).toEqual(
+        persistedBranch,
+      );
+      return;
     }
     if (scenario === "navigation after rebuild") {
       let recovered = false;
@@ -769,9 +804,12 @@ it.each([
         }),
       ).rejects.toThrow("Session transcript navigation changed before publication");
       expect(recovery).toHaveBeenCalledOnce();
+      expect(recovery.mock.calls[0]?.[1]).toBeUndefined();
       expect(writer).toHaveBeenCalled();
       expect(view.getLeafId()).toBeNull();
-      expect(roles(await SessionManager.openAsync(target, directory))).toEqual(persisted);
+      expect((await SessionManager.openAsync(target, directory)).getBranch()).toEqual(
+        persistedBranch,
+      );
       return;
     }
     await expect(

@@ -254,8 +254,6 @@ export function prepareSessionTranscriptHydration(
             owner.assertCurrent();
           };
           try {
-            // A suffix rewrite holds the database writer. The cold archive
-            // queue also needs it, so the rewrite owner must restore outside.
             if (deferColdRestore) {
               return await readInWorker(owner, resolvedScope);
             }
