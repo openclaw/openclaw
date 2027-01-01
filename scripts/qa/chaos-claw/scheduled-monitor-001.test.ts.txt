@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { rename, writeFile } from "node:fs/promises";
+import { it, vi } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
+import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import * as finalize from "../cron/isolated-agent/run-finalize.js";
+import { createCronExecutionId } from "../cron/run-id.js";
+import { loadTranscriptEvents } from "../plugin-sdk/session-store-runtime.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { closeProvider, listenProvider, writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
+import { productModelConfig, productProvider } from "./server.chat-product.test-support.js";
+import { connectGatewayClient, disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
+import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
+
+const TITLE="delivers one progress notification and no quiet notification to the same subscribed receiver";
+const FINAL="The local status card is blue.", MODEL="folio-monitor", TOOL="automations";
+type O=Record<string,unknown>;
+const obj=(v:unknown):O=>{assert.ok(v && typeof v==="object" && !Array.isArray(v));return v as O};
+const id=(v:unknown):string=>{assert.ok(typeof v==="string" && v.trim().length>0);return v};
+const tag=(v:unknown)=>createHash("sha256").update(id(v)).digest("hex");
+type Outcome="no_change"|"progress";
+function recorded(v:unknown):O{
+  if(typeof v==="string")return recorded(JSON.parse(v));
+  if(Array.isArray(v)){assert.equal(v.length,1);assert.ok(["text","input_text"].includes(v[0]?.type));return recorded(v[0].text)}
+  const o=obj(v);if(o.ok===true)return o;return recorded(o.details??o.content);
+}
+const result=(kind:Outcome)=>kind==="no_change"?{outcome:kind}:{outcome:kind,summary:FINAL};
+const spec=(kind:Outcome)=>({kind,args:{action:"record_result",...result(kind)},call:"call_"+randomUUID(),item:"fc_"+randomUUID(),arrivals:0,paired:0,finished:0});
+
+it(TITLE,{timeout:210000,retry:0},async({signal})=>{
+  const bind={validation:process.env.CASE_HEAD,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE};
+  let stage="startup",which="none",done=0,broken=false,monitor=false,closing=false,hellos=0;
+  const pushes:O[]=[],steps:O[]=[],created=new Set<string>();
+  const errors:unknown[]=[];let current:ReturnType<typeof spec>|undefined;
+  const stop=AbortSignal.any([signal,AbortSignal.timeout(180000)]);
+  const bound=<T,>(p:PromiseLike<T>)=>withinTest(p,stop);
+  let key="",physical="",conn="",resolvePush!:()=>void;
+  const firstPush=new Promise<void>(r=>{resolvePush=r});
+  const opts=kernelGatewayTestStateOptions("folio-monitor-pair");
+  const state=await createOpenClawTestState({...opts,env:{...opts.env,OPENCLAW_SKIP_CRON:undefined}});
+  const provider=productProvider(errors,(raw,res,url)=>{
+    const s=current;assert.ok(s && !broken);s.arrivals++;
+    const body=obj(JSON.parse(raw));assert.equal(url,"/v1/responses");assert.equal(body.model,MODEL);assert.equal(body.stream,true);
+    assert.ok(Array.isArray(body.input) && Array.isArray(body.tools));
+    assert.ok(body.tools.some(t=>t.type==="function" && t.name===TOOL));
+    const calls=body.input.filter(i=>i.type==="function_call"),outs=body.input.filter(i=>i.type==="function_call_output");
+    if(s.arrivals===1){
+      assert.equal(calls.length+outs.length,0);
+      writeToolCallResponse(res,{type:"function_call",status:"completed",name:TOOL,call_id:s.call,id:s.item,arguments:JSON.stringify(s.args)} as Parameters<typeof writeToolCallResponse>[1],"resp_"+randomUUID(),10,2);return;
+    }
+    assert.equal(s.arrivals,2);assert.equal(calls.length,1);assert.equal(outs.length,1);
+    assert.equal(calls[0].name,TOOL);assert.equal(calls[0].call_id,s.call);assert.equal(outs[0].call_id,s.call);
+    assert.deepEqual(JSON.parse(calls[0].arguments),s.args);assert.deepEqual(recorded(outs[0].output),{ok:true,...result(s.kind)});s.paired++;
+    res.once("finish",()=>{s.finished++});writeOpenAiResponsesText(res,{text:FINAL,messageId:randomUUID(),responseId:randomUUID()});
+  });
+  let gw:Awaited<ReturnType<typeof startGatewayWithClient>>|undefined,viewer:Awaited<ReturnType<typeof connectGatewayClient>>|undefined;
+  // Observe the original finalizer: do not replace its result or intercept delivery.
+  const finalizer=vi.spyOn(finalize,"finalizeCronRun");
+  try{
+    const model=buildMockOpenAiResponsesProvider(await listenProvider(provider),MODEL);
+    const {defaults,models}=productModelConfig(state.workspaceDir,model),token=randomUUID();
+    gw=await startGatewayWithClient({cfg:{agents:{entries:{main:{}},defaults:{...defaults,utilityModel:""}},models,
+      plugins:{enabled:false,slots:{memory:"none"}},tools:{allow:[TOOL],codeMode:{enabled:false},toolSearch:false},
+      cron:{enabled:true,labelResults:false},gateway:{mode:"local",auth:{mode:"token",token},controlUi:{enabled:false}}},
+      configPath:state.configPath,token,connectSignal:stop});
+    await bound(gw.server.startupSettled);const ctl=gw.client;
+    const dst=await ctl.request<O>("sessions.create",{agentId:"main",label:"Local status cards"});assert.equal(dst.ok,true);
+    key=id(dst.key);physical=id(dst.sessionId);
+    viewer=await connectGatewayClient({url:"ws://127.0.0.1:"+gw.port,token,signal:stop,clientDisplayName:"Local monitor recipient",
+      onHelloOk:h=>{hellos++;conn=id(h.server.connId)},onClose:()=>{if(!closing)broken=true;},
+      onEvent:ev=>{
+        if(!monitor || ev.event!=="session.message")return;
+        try{
+          const p=obj(ev.payload);
+          // The connection subscribes to this single session, not the roster.
+          assert.equal(p.sessionKey,key);assert.ok(pushes.length<4);pushes.push(p);resolvePush();
+        }catch{broken=true}
+      }});
+    const rx=viewer;
+    const subscribed=await rx.request<O>("sessions.messages.subscribe",{key,agentId:"main"});
+    assert.equal(subscribed.subscribed,true);assert.equal(subscribed.key,key);assert.equal(subscribed.agentId,"main");
+    monitor=true;
+    const history=async()=>{
+      const h=await rx.request<O>("chat.history",{sessionKey:key,agentId:"main",limit:32});assert.equal(h.sessionKey,key);assert.equal(h.sessionId,physical);
+      assert.equal(h.hasMore,false);assert.ok(!h.olderCursor && Array.isArray(h.messages));
+      return h.messages.map(obj);
+    };
+    const stored=async()=>(await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:physical})).map(obj).filter(x=>x.type==="message");
+    const empty=async()=>{assert.equal((await history()).length,0);assert.equal((await stored()).length,0);assert.equal(pushes.length,0)};
+    stage="subscribed";await empty();assert.equal(hellos,1);id(conn);
+    let progress: {job:string;deliveryRun:string;message:string}|undefined;
+    async function checkProgress(job:string,deliveryRun:string){
+      const publicRows=await history(),disk=await stored();assert.equal(publicRows.length,1);assert.equal(disk.length,1);assert.equal(pushes.length,1);
+      const p=pushes[0]!,m=obj(p.message),row=publicRows[0]!,d=obj(disk[0]!.message),mid=id(p.messageId);
+      assert.equal(p.sessionKey,key);assert.equal(obj(row.__openclaw).id,mid);assert.equal(disk[0]!.id,mid);
+      for(const v of [m,row,d]){
+        assert.equal(v.role,"assistant");assert.deepEqual(v.content,[{type:"text",text:FINAL}]);
+        const prov=obj(v.openclawAutomation);assert.equal(prov.kind,"cron");assert.equal(prov.jobId,job);assert.equal(prov.runId,deliveryRun);
+      }
+      assert.equal(d.idempotencyKey,"cron-current-completion:"+deliveryRun);
+      return {pushedId:tag(mid),storedId:tag(disk[0]!.id),historyId:tag(obj(row.__openclaw).id),pushJob:tag(obj(m.openclawAutomation).jobId),
+        diskJob:tag(obj(d.openclawAutomation).jobId),pushRun:tag(obj(m.openclawAutomation).runId),diskRun:tag(obj(d.openclawAutomation).runId),body:tag(FINAL)};
+    }
+    let joined:O|undefined;
+    for(const kind of ["no_change","progress"] as const){
+      which=kind;stage="create";const s=spec(kind);
+      const task="Inspect the "+(kind==="progress"?"second":"first")+" local status card.";
+      const added=await ctl.request<O>("cron.add",{name:"Local status card",agentId:"main",enabled:false,deleteAfterRun:false,
+        sessionTarget:"current",sessionKey:key,schedule:{kind:"at",at:new Date(Date.now()+86400000).toISOString()},
+        delivery:{mode:"announce",channel:"last"},payload:{kind:"agentTurn",message:task,toolsAllow:[TOOL],timeoutSeconds:65}});
+      const job=obj(added.job??added),jid=id(job.id);created.add(jid);assert.equal(job.enabled,false);
+      assert.equal(obj(job.delivery).mode,"announce");assert.equal(job.sessionKey,key);
+      assert.equal(pushes.length,0);stage="run";current=s;
+      const ack=await bound(ctl.request<O>("cron.run",{id:jid,mode:"force",waitTimeoutMs:70000},{timeoutMs:75000}));
+      assert.equal(ack.ok,true);assert.equal(ack.enqueued,true);const rid=id(ack.runId);
+      stage="settlement";const page=await ctl.request<O>("cron.runs",{id:jid,view:"full",limit:5});
+      assert.equal(page.total,1);assert.equal(page.hasMore,false);assert.ok(Array.isArray(page.entries));assert.equal(page.entries.length,1);
+      const rr=obj(page.entries[0]);assert.equal(rr.jobId,jid);assert.equal(rr.runId,rid);assert.equal(rr.action,"finished");assert.equal(rr.status,"ok");
+      assert.equal(rr.completionStatus,"succeeded");assert.deepEqual(rr.result,result(kind));assert.ok(!rr.error && !rr.deliveryError);
+      const matches=finalizer.mock.calls.map(([x],i)=>({x,i})).filter(({x})=>x.prepared.input.job.id===jid);assert.equal(matches.length,1);
+      const {x,i}=matches[0]!,prep=x.prepared,run=x.execution.runResult;
+      assert.equal(prep.input.job.payload.kind,"agentTurn");assert.ok(prep.input.job.payload.kind==="agentTurn" && prep.input.job.payload.message===task);
+      assert.equal(prep.input.job.sourceConversation?.sessionKey,key);assert.equal(prep.input.job.sourceConversation?.sessionId,physical);
+      assert.equal(prep.sourceSessionKey,key);assert.equal(prep.sourceSessionGeneration?.sessionId,physical);
+      assert.equal(prep.deliveryPlan.mode,"announce");assert.equal(prep.deliveryRequested,true);
+      assert.equal(prep.resolvedDelivery.ok,false);assert.deepEqual(x.automationResult,result(kind));
+      assert.equal(run.meta?.terminalReply?.disposition,"visible");assert.ok(!run.meta?.error && !run.meta?.aborted && !run.didSendViaMessagingTool);
+      const payloads=(run.payloads??[]).filter(v=>!v.isStatusNotice && !v.isReasoning);
+      assert.equal(payloads.length,1);assert.equal(payloads[0]!.text,FINAL);assert.ok(!payloads[0]!.isError);
+      const actual=await finalizer.mock.results[i]!.value;assert.equal(actual.status,"ok");assert.deepEqual(actual.result,rr.result);
+      assert.equal(id(actual.sessionId),id(rr.sessionId));assert.equal(id(actual.sessionKey),id(rr.sessionKey));assert.notEqual(rr.sessionKey,key);
+      const quiet=kind==="no_change",ds=quiet?"not-delivered":"delivered",reason=quiet?"silent":null;
+      assert.equal(rr.deliveryStatus,ds);assert.equal(rr.delivered,!quiet);assert.equal(rr.deliverySuppressionReason??null,reason);
+      assert.equal(actual.deliveryState?.status,ds);assert.equal(actual.deliverySuppressionReason??null,reason);
+      assert.equal(s.arrivals,2);assert.equal(s.paired,1);assert.equal(s.finished,1);assert.equal(errors.length,0);
+      const deliveryRun=createCronExecutionId(jid,x.execution.runStartedAt);assert.ok(Number.isSafeInteger(x.execution.runStartedAt) && x.execution.runStartedAt>0);
+      stage="recipient";
+      if(quiet){await empty()}else{
+        await bound(firstPush);joined=await checkProgress(jid,deliveryRun);
+        progress={job:jid,deliveryRun,message:id(pushes[0]?.messageId)};
+      }
+      assert.ok(!broken && hellos===1);
+      steps.push({outcome:kind,job:tag(jid),historyJob:tag(rr.jobId),requestRun:tag(rid),historyRun:tag(rr.runId),agentRun:tag(x.runId),
+        session:tag(prep.sourceSessionKey),physical:tag(prep.sourceSessionGeneration?.sessionId),receiver:tag(conn),
+        deliveryRun:tag(deliveryRun),modelSession:tag(rr.sessionId),mode:prep.deliveryPlan.mode,status:rr.status,completion:rr.completionStatus,
+        delivery:rr.deliveryStatus,suppression:rr.deliverySuppressionReason??null,delivered:rr.delivered,final:tag(payloads[0]!.text),
+        tool:tag(s.call),arrivals:s.arrivals,paired:s.paired,finished:s.finished,pushCount:pushes.length});
+      done++;current=undefined;
+    }
+    stage="fence";assert.ok(progress && joined);assert.equal(finalizer.mock.calls.length,2);
+    for(const jid of [...created]){const rm=await ctl.request<O>("cron.remove",{id:jid});assert.equal(rm.removed,true);created.delete(jid)}
+    // Same receiver, after BOTH runs settled and temporary definitions were removed.
+    assert.deepEqual(await checkProgress(progress.job,progress.deliveryRun),joined);assert.equal(id(pushes[0]?.messageId),progress.message);
+    assert.equal(hellos,1);assert.equal(broken,false);assert.equal(errors.length,0);
+    closing=true;await disconnectGatewayClient(rx);viewer=undefined;
+    assert.equal(pushes.length,1);assert.ok(!broken && hellos===1);monitor=false;
+    const data=JSON.stringify({...bind,route:tag(key),physical:tag(physical),receiver:tag(conn),steps,joined,finalCount:pushes.length,connections:hellos});
+    assert.ok(Buffer.byteLength(data)<=6000);await writeFile("/evidence/case.tmp",data,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+  }finally{
+    await writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,which,done,arrivals:Math.min(current?.arrivals??0,3),pushes:Math.min(pushes.length,4),broken}),{flag:"wx"});
+    closing=true;try{
+      if(gw)for(const jid of created)await gw.client.request("cron.remove",{id:jid},{timeoutMs:5000}).catch(()=>{});
+    }finally{
+      try{if(viewer)await disconnectGatewayClient(viewer)}finally{
+        try{if(gw){try{await disconnectGatewayClient(gw.client)}finally{await gw.server.close({reason:"Local monitor check complete"})}}}
+        finally{finalizer.mockRestore();try{if(provider.listening)await closeProvider(provider)}finally{await state.cleanup()}}
+      }
+    }
+  }
+});
