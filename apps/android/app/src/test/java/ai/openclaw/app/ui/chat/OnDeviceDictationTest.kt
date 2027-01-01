@@ -140,8 +140,8 @@ class OnDeviceDictationTest {
     assertEquals("Abre o chat", transcript.text)
     transcript.apply("""[{"type":"commit","words":[{"text":"o","start":1.0,"end":1.1},{"text":"chat","start":1.2,"end":1.5},{"text":".","start":1.5,"end":1.6,"join":true}]},{"type":"eou","at":1.9,"p":0.9}]""")
     assertEquals("Abre o chat.", transcript.text)
-    assertFalse(transcript.speechEnded(4.0))
-    assertTrue(transcript.speechEnded(4.5))
+    assertFalse(transcript.speechEnded(5.0))
+    assertTrue(transcript.speechEnded(6.0))
   }
 
   private class SystemRecognizer : ChatDictationRecognizer {

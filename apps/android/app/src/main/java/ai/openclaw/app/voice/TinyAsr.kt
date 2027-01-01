@@ -127,12 +127,10 @@ internal class TinyAsrTranscript {
     val words: List<Word> = emptyList(),
     val open: List<Word> = emptyList(),
     val tail: List<Word> = emptyList(),
-    val at: Double = 0.0,
   )
 
   private var committed = emptyList<Word>()
   private var open = emptyList<Word>()
-  private var pausedAt = 0.0
 
   val text: String
     get() =
@@ -154,23 +152,17 @@ internal class TinyAsrTranscript {
         "partial" -> {
           open = (event.open + event.tail).ifEmpty { open }
         }
-
-        "eou" -> {
-          pausedAt = event.at
-        }
       }
     }
   }
 
   fun speechEnded(heardSeconds: Double): Boolean {
     val lastWord = (open.lastOrNull() ?: committed.lastOrNull())?.end ?: return heardSeconds >= NO_SPEECH_SECONDS
-    val pausedSinceLastWord = pausedAt >= lastWord && heardSeconds - pausedAt >= PAUSE_SECONDS
-    return pausedSinceLastWord || heardSeconds - lastWord >= SILENCE_SECONDS
+    return heardSeconds - lastWord >= SILENCE_SECONDS
   }
 
   private companion object {
     const val NO_SPEECH_SECONDS = 8.0
-    const val PAUSE_SECONDS = 2.5
     const val SILENCE_SECONDS = 4.0
     val json = Json { ignoreUnknownKeys = true }
   }
