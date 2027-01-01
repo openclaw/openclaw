@@ -371,6 +371,7 @@ export async function runAgentsApiAttempt(
         params.model.contextWindow ??
         128_000,
       admittedMessage,
+      afterRestart,
     );
     assertCurrent();
     const startupTimeoutMs = resolveTimeoutMs("plugin.agentsapi.startup", 120_000, params.config);
