@@ -40,6 +40,7 @@ import {
   extractShellWrapperInlineCommand,
   hasPosixLoginStartup,
   hasSegmentLoginStartup,
+  selectedShellArgv,
   hasPosixShellStartupBeforeInlineCommand,
   POSIX_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
@@ -345,8 +346,13 @@ async function resolveLoginLauncher(argv: string[], cwd: string, env: NodeJS.Pro
   return resolution?.execution.resolvedPath && !resolution.policyBlocked ? resolution : undefined;
 }
 
-async function prepareLoginLauncher(argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
-  const resolution = await resolveLoginLauncher(argv, cwd, env);
+async function prepareLoginLauncher(
+  argv: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  selected?: Awaited<ReturnType<typeof resolveLoginLauncher>>,
+) {
+  const resolution = selected ?? (await resolveLoginLauncher(argv, cwd, env));
   if (!resolution) {
     return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
@@ -389,31 +395,39 @@ export async function prepareLoginOperation(params: {
   let payload = params.payload;
   let inspectionSegments: readonly ExecCommandSegment[] | undefined;
   let preparedOperand: SystemRunApprovalFileOperand | null | undefined;
-  const nestedLogin = params.host === "node" && !hasPosixLoginStartup(argv);
+  const launcherEnv = params.launcherEnv ?? env;
+  const selected =
+    params.host === "node" && argv.length > 1 && !isPosixScriptShell(argv[0] ?? "")
+      ? await resolveLoginLauncher(argv, cwd, launcherEnv)
+      : undefined;
+  const shell = selectedShellArgv(
+    selected?.effectiveArgv ?? argv,
+    selected?.execution.resolvedRealPath,
+  );
+  const nestedLogin = params.host === "node" && !hasPosixLoginStartup(shell);
   if (nestedLogin) {
-    const command = extractShellCommandFromArgv(argv);
-    if (!command || !isPosixScriptShell(unwrapArgvForMutableOperand(argv).argv[0] ?? "")) {
+    const command = extractShellCommandFromArgv(shell);
+    if (!command || !isPosixScriptShell(unwrapArgvForMutableOperand(shell).argv[0] ?? "")) {
       return undefined;
     }
-    const segments = await inspectShellPayload(command, argv, cwd, env);
+    const segments = await inspectShellPayload(command, shell, cwd, env);
     if (!segmentsForInspection(segments).some(hasSegmentLoginStartup)) {
       return undefined;
     }
     payload = { kind: "segments", segments };
   } else if (!payload) {
-    const inline = extractShellWrapperInlineCommand(argv);
+    const inline = extractShellWrapperInlineCommand(shell);
     if (inline === null) {
       payload = { kind: "argv", argv };
     } else if (params.host === "node") {
-      const script = await loginScriptArgv(inline, cwd, env);
+      const script = await resolveLoginScript(inline, cwd, env);
       if (script) {
-        const resolution = await resolveLoginLauncher(script, cwd, env);
-        if (!resolution) {
+        if (!script.resolution) {
           return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
         }
         payload = {
           kind: "segments",
-          segments: [{ argv: script, raw: inline, resolution }],
+          segments: [{ ...script, raw: inline }],
           shellCommand: false,
         };
       } else if (process.platform === "linux" || process.platform === "darwin") {
@@ -431,10 +445,10 @@ export async function prepareLoginOperation(params: {
         }
         const segments = await inspectShellPayload(
           inline,
-          argv,
+          shell,
           cwd,
           env,
-          params.authorizationPlan,
+          shell === argv ? params.authorizationPlan : undefined,
         );
         inspectionSegments = segmentsForInspection(segments);
         if (inspectionSegments.some(hasSegmentLoginStartup)) {
@@ -451,7 +465,7 @@ export async function prepareLoginOperation(params: {
     }
     approvedCwdSnapshot = captured.snapshot;
   }
-  const prepared = await prepareLoginLauncher(argv, cwd, params.launcherEnv ?? env);
+  const prepared = await prepareLoginLauncher(argv, cwd, launcherEnv, selected);
   if (!prepared.ok) {
     return prepared;
   }
@@ -684,15 +698,17 @@ export function toSystemRunApprovalMismatchError(params: {
   };
 }
 
-async function loginScriptArgv(command: string, cwd: string, env: NodeJS.ProcessEnv) {
+async function resolveLoginScript(command: string, cwd: string, env: NodeJS.ProcessEnv) {
   const argv = splitShellArgs(command, { rejectShellSyntax: true });
   if (!argv || argv.length < 2 || !hasLiteralShellWords({ raw: command, argv })) {
     return undefined;
   }
+  const resolution = await resolveLoginLauncher(argv, cwd, env);
   const target = await resolveSystemRunMutableFileOperandTarget({
     argv,
     cwd,
     env,
+    execution: resolution?.envCommand ?? resolution?.execution,
     shellCommand: null,
   });
   if (!target.ok || !target.scriptInterpreter) {
@@ -700,7 +716,13 @@ async function loginScriptArgv(command: string, cwd: string, env: NodeJS.Process
   }
   const name = target.scriptInterpreter;
   const alias = !selectedInterpreter(argv[0]) && selectedInterpreter(name);
-  return isPosixScriptShell(name) || isLuaRuntime(name) || alias ? argv : undefined;
+  return isPosixScriptShell(name) ||
+    isLuaRuntime(name) ||
+    name === "julia" ||
+    name === "jshell" ||
+    alias
+    ? { argv, resolution: resolution ?? null }
+    : undefined;
 }
 
 export async function resolveMutableFileOperandSnapshot(params: {
@@ -1246,7 +1268,8 @@ async function prepareMutableFileBindingsForArgv(params: {
             nestedCommand !== null ||
             file.unboundScript ||
             file.reason !== "unsupported-command-shape" ||
-            (payload.segments && (step.firstExpansion !== undefined || !file.commandTextBound))
+            step.firstExpansion !== undefined ||
+            !file.commandTextBound
           ) {
             return file;
           }

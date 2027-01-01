@@ -77,6 +77,13 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
+  function installConsoleFixtures() {
+    fs.symlinkSync("/bin/sh", path.join(binDir, "console"));
+    for (const interpreter of ["julia", "deno", "jshell"]) {
+      fs.symlinkSync("/bin/echo", path.join(binDir, interpreter));
+    }
+  }
+
   function makeTool(mode: "auto" | "ask" | "full", strictInlineEval = false) {
     return createExecTool({
       agentId: "main",
@@ -306,17 +313,21 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc /usr/bin/pypy3",
     "/bin/sh -lc /usr/bin/luajit",
     "/bin/sh -lc /usr/local/bin/python3.13t",
-    "/bin/sh -lc /usr/bin/jshell",
-    "/bin/sh -lc '/usr/bin/jshell --execution local --no-startup'",
-    "/bin/sh -lc '/usr/bin/jshell -'",
-    "/bin/sh -lc '/usr/bin/jshell -v hello.jsh'",
-    "/bin/sh -lc '/usr/bin/jshell --show-version'",
+    "/bin/sh -lc julia",
+    "/bin/sh -lc 'julia -i -e 1'",
+    "/bin/sh -lc 'deno repl'",
+    "/bin/sh -lc jshell",
+    "/bin/sh -lc 'jshell --execution local --no-startup'",
+    "/bin/sh -lc 'jshell -'",
+    "/bin/sh -lc 'jshell -v hello.jsh'",
+    "/bin/sh -lc 'jshell --show-version'",
     "/bin/sh -lc console",
     "/bin/sh -lc '/usr/bin/env LANG=C console'",
     "/bin/sh -lc '/usr/bin/env python3 -u'",
   ])("offers a writable login shell for one run only: %s", async (command) => {
+    fs.writeFileSync(path.join(root, "hello.jsh"), "1");
     fs.symlinkSync("/bin/sh", path.join(binDir, "tcsh"));
-    fs.symlinkSync("/bin/sh", path.join(binDir, "console"));
+    installConsoleFixtures();
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
     await makeTool("ask").execute("login-terminal", {
       command,
@@ -336,10 +347,14 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   it.each([
     { command: "/bin/sh -lc /usr/bin/python3", pty: false },
-    { command: "/bin/sh -lc /usr/bin/jshell", pty: false },
+    { command: "/bin/sh -lc jshell", pty: false },
+    { command: "/bin/sh -lc julia", pty: false },
+    { command: "/bin/sh -lc 'julia -e 1'", pty: true },
+    { command: "/bin/sh -lc 'deno repl'", pty: false },
+    { command: "/bin/sh -lc 'deno eval 1'", pty: true },
     { command: "/bin/sh -lc console", pty: false },
     { command: "/bin/sh -lc '/usr/bin/env LANG=C console'", pty: false },
-    { command: "/bin/sh -lc '/usr/bin/jshell --version'", pty: true },
+    { command: "/bin/sh -lc 'jshell --version'", pty: true },
     { command: "/bin/sh -lc '/usr/bin/env LANG=C console -c true'", pty: true },
     { command: "/bin/sh -lc '/usr/bin/luajit -e a=1'", pty: true },
     { command: "/bin/sh -lc '/usr/local/bin/python3.13t -c pass'", pty: true },
@@ -370,7 +385,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ? { status: "accepted", id: "fixed-login" }
         : { decision: "allow-always" },
     );
-    fs.symlinkSync("/bin/sh", path.join(binDir, "console"));
+    installConsoleFixtures();
     const tool = makeTool("ask");
     await tool.execute("fixed-save", { command, pty });
     vi.mocked(callGatewayTool).mockClear();
@@ -390,6 +405,11 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ["/bin/echo ok && python3 -u report.py input.txt", "report.py"],
         ["python3 -u report.py input.txt", "report.py"],
         ["node --check report.js", "report.js"],
+        ["perl -w report.pl input.txt", "report.pl"],
+        ["perl -w report.pl input.txt && /bin/echo ok", "report.pl"],
+        ["ruby3.1 report.rb input.txt", "report.rb"],
+        ["jshell -v hello.jsh", "hello.jsh"],
+        ["julia report.jl input.txt", "report.jl"],
       ] as const
     ).flatMap(([payload, script]) =>
       [true, false].map((changed) => ({ payload, script, changed })),
@@ -400,6 +420,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       const node = path.join(binDir, "node");
       fs.writeFileSync(node, "#!/bin/sh\n", { mode: 0o755 });
       fs.symlinkSync(node, path.join(binDir, "runner"));
+      for (const interpreter of ["perl", "ruby3.1", "jshell", "julia"]) {
+        fs.copyFileSync(node, path.join(binDir, interpreter));
+      }
       fs.writeFileSync(path.join(root, script), "original");
       fs.writeFileSync(path.join(root, "input.txt"), "input");
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {

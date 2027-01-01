@@ -192,7 +192,7 @@ export function hasSegmentLoginStartup(segment: {
   return hasPosixLoginStartup(selectedShellArgv(argv, selected));
 }
 
-function selectedShellArgv(argv: string[], selected?: string): string[] {
+export function selectedShellArgv(argv: string[], selected?: string): string[] {
   return selected &&
     POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(selected)) &&
     !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))

@@ -28,7 +28,7 @@ import {
   sanitizeSystemRunEnvOverrides,
 } from "../infra/host-env-security.js";
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
-import { hasPosixLoginStartup } from "../infra/shell-wrapper-resolution.js";
+import { hasSegmentLoginStartup } from "../infra/shell-wrapper-resolution.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   prepareLoginOperation,
@@ -208,7 +208,10 @@ export async function hardenApprovedExecutionPaths(params: {
       message: "SYSTEM_RUN_DENIED: approval requires a stable executable path",
     };
   }
-  if (pinnedExecutable === params.argv[0] || hasPosixLoginStartup(params.argv)) {
+  if (
+    pinnedExecutable === params.argv[0] ||
+    hasSegmentLoginStartup({ argv: params.argv, resolution })
+  ) {
     return hardened;
   }
   const argv = [...params.argv];

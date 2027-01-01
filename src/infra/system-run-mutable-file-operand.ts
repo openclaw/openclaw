@@ -84,7 +84,7 @@ const JSHELL_VALUE_OPTIONS = new Set([
 const LUA_VALUE_OPTIONS = new Set(["-e", "-l"]);
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
-const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [/^perl$/, /^php$/, /^ruby$/] as const;
+const FIRST_ARGUMENT_INTERPRETERS = new Set(["perl", "php", "ruby"]);
 
 const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
   "esno",
@@ -404,8 +404,12 @@ function isCommandTextBound(argv: string[], executable: string): boolean {
   if (POSIX_SHELL_WRAPPERS.has(executable)) {
     return false;
   }
-  if (isNodeRuntime(executable) && hasNodeFileLoadingOption(argv)) {
-    return false;
+  if (isNodeRuntime(executable)) {
+    const { position } = resolveRuntimeScriptPosition(argv, executable);
+    return (
+      !hasNodeFileLoadingOption(argv) &&
+      (typeof position === "number" ? argv[position] === "-" : position.kind === "other")
+    );
   }
   if (
     (executable === "ruby" && hasRubyUnsafeApprovalFlag(argv)) ||
@@ -413,7 +417,20 @@ function isCommandTextBound(argv: string[], executable: string): boolean {
   ) {
     return false;
   }
-  return Boolean(detectInlineEvalArgv(argv.with(0, executable))) || isInformationalInvocation(argv);
+  if (executable === "deno" && (argv[1] === "eval" || argv[1] === "repl")) {
+    return true;
+  }
+  if (PYTHON_EXECUTABLE.test(executable)) {
+    return resolvePythonInvocation(argv).script === null;
+  }
+  if (isLuaRuntime(executable)) {
+    return resolveLuaInvocation(argv).script === null;
+  }
+  return (
+    (argv.length === 1 && isInterpreterLikeSafeBin(executable)) ||
+    Boolean(detectInlineEvalArgv(argv.with(0, executable))) ||
+    isInformationalInvocation(argv)
+  );
 }
 
 function resolvePythonInvocation(argv: string[], pythonInspect = false) {
@@ -469,6 +486,13 @@ export function selectedInterpreter(realPath?: string): string | undefined {
     return undefined;
   }
   const name = normalizeExecutableToken(realPath);
+  const family = interpreterNameVariants(name).find(
+    (variant) =>
+      FIRST_ARGUMENT_INTERPRETERS.has(variant) || variant === "julia" || variant === "deno",
+  );
+  if (family) {
+    return family;
+  }
   return isLuaRuntime(name) ||
     PYTHON_EXECUTABLE.test(name) ||
     name === "jshell" ||
@@ -498,6 +522,34 @@ function resolveLuaInvocation(argv: string[]) {
   };
 }
 
+function resolveJShellInvocation(argv: string[]) {
+  const options: string[] = [];
+  const index = resolveOptionFilteredPositionalIndex({
+    argv,
+    startIndex: 1,
+    options,
+    optionsWithValue: JSHELL_VALUE_OPTIONS,
+  });
+  const terminal = !options.some((option) => JSHELL_EXIT_OPTIONS.has(option));
+  const extra = options.some((option) => option.split("=")[0] === "--startup");
+  const script = index !== null && argv[index] !== "-" ? index : null;
+  return { terminal, script, extra: extra || (index !== null && index + 1 < argv.length) };
+}
+
+function resolveJuliaInvocation(argv: string[]) {
+  const options: string[] = [];
+  const index = resolveOptionFilteredPositionalIndex({ argv, startIndex: 1, options });
+  const inline = detectInlineEvalArgv(["julia", ...options]);
+  const interactive = options.some((arg) => arg === "-i" || arg === "--interactive");
+  const load = options.some((arg) => arg.startsWith("-L") || arg.split("=")[0] === "--load");
+  const script = inline || index === null || argv[index] === "-" ? null : index;
+  return {
+    script,
+    load,
+    terminal: interactive || (!inline && script === null && !isInformationalInvocation(argv)),
+  };
+}
+
 export function interpreterReadsTerminalInput(
   argv: string[],
   executable: string,
@@ -519,14 +571,13 @@ export function interpreterReadsTerminalInput(
     return resolveLuaInvocation(argv).terminal;
   }
   if (executable === "jshell") {
-    const options: string[] = [];
-    resolveOptionFilteredPositionalIndex({
-      argv,
-      startIndex: 1,
-      options,
-      optionsWithValue: JSHELL_VALUE_OPTIONS,
-    });
-    return !options.some((option) => JSHELL_EXIT_OPTIONS.has(option));
+    return resolveJShellInvocation(argv).terminal;
+  }
+  if (executable === "julia") {
+    return resolveJuliaInvocation(argv).terminal;
+  }
+  if (executable === "deno" && argv[1] === "repl") {
+    return true;
   }
   if (!isInterpreterLikeSafeBin(executable)) {
     return false;
@@ -609,7 +660,15 @@ async function resolveMutableFileOperandIndex(
     const { script } = resolveLuaInvocation(unwrapped.argv);
     return script === null ? null : unwrapped.baseIndex + script;
   }
-  if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
+  if (executable === "jshell") {
+    const { script, extra } = resolveJShellInvocation(unwrapped.argv);
+    return extra ? "unbound" : script === null ? null : unwrapped.baseIndex + script;
+  }
+  if (executable === "julia") {
+    const { script, load } = resolveJuliaInvocation(unwrapped.argv);
+    return load ? "unbound" : script === null ? null : unwrapped.baseIndex + script;
+  }
+  if (FIRST_ARGUMENT_INTERPRETERS.has(executable)) {
     const operand = unwrapped.argv[1];
     if (operand !== undefined && !operand.startsWith("-")) {
       return unwrapped.baseIndex + 1;
@@ -636,8 +695,23 @@ async function resolveMutableFileOperandIndex(
   if (executable === "ruby" && hasRubyUnsafeApprovalFlag(unwrapped.argv)) {
     return null;
   }
-  if (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv)) {
-    return null;
+  if (executable === "perl") {
+    if (hasPerlUnsafeApprovalFlag(unwrapped.argv)) {
+      return null;
+    }
+    const options: string[] = [];
+    const index = resolveOptionFilteredPositionalIndex({
+      argv: unwrapped.argv,
+      startIndex: 1,
+      options,
+    });
+    if (
+      index !== null &&
+      unwrapped.argv[index] !== "-" &&
+      options.every((arg) => /^-[cwWtT]+$/u.test(arg))
+    ) {
+      return unwrapped.baseIndex + index;
+    }
   }
   if (!isMutableScriptRunner(executable)) {
     return await resolveDirectScriptExecutableIndex(unwrapped, cwd);
@@ -916,7 +990,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
             env: params.env,
             shellCommand: false,
           });
-    executable = selectedInterpreter(execution.resolvedRealPath) ?? executable;
+    executable =
+      selectedInterpreter(execution.resolvedRealPath) ?? selectedInterpreter(invoked) ?? executable;
   }
   if (hasPosixShellCodeLoadingOption(unwrapped.argv, executable)) {
     return {
@@ -1064,6 +1139,6 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   return {
     ok: true,
     argvIndex,
-    scriptInterpreter: unwrapped.baseIndex === 0 && argvIndex > 0 ? executable : undefined,
+    scriptInterpreter: argvIndex > unwrapped.baseIndex ? executable : undefined,
   };
 }

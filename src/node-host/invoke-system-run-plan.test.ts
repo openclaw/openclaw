@@ -697,6 +697,7 @@ describe("hardenApprovedExecutionPaths", () => {
         ["lua5.4", "lua"],
         ["node", "js"],
         ["perl", "pl"],
+        ["julia", "jl"],
       ] as const) {
         const runtime = path.join(tmp, name);
         writeFakeRuntimeBin(tmp, name);
@@ -729,6 +730,63 @@ describe("hardenApprovedExecutionPaths", () => {
           expect((await prepare(`${executable} ${report} one`))?.active).toBe(false);
         }
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves a login shell alias without classifying its ordinary calls as login",
+    async () => {
+      const { tmp } = makeScriptFixture("login-alias-");
+      const shell = path.join(tmp, "launcher");
+      fs.symlinkSync("/bin/bash", shell);
+      const command = [shell, "-lc", "true"];
+      const direct = await buildSystemRunApprovalPlan({ command, cwd: tmp });
+      requireSuccess(direct);
+      expect(direct.plan.argv).toEqual(command);
+      expect(direct.plan.loginOperation).toBeDefined();
+      const plain = await buildSystemRunApprovalPlan({ command: [shell, "-c", "true"], cwd: tmp });
+      requireSuccess(plain);
+      expect(plain.plan.loginOperation).toBeUndefined();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "binds the script behind env and a Node alias",
+    async () => {
+      const { tmp } = makeScriptFixture("env-node-");
+      writeFakeRuntimeBin(tmp, "node");
+      const alias = path.join(tmp, "runner");
+      fs.symlinkSync(path.join(tmp, "node"), alias);
+      const rawCommand = `/usr/bin/env ${alias} report.js`;
+      const prepare = async (body: string) => {
+        fs.writeFileSync(path.join(tmp, "report.js"), body);
+        const prepared = await buildSystemRunApprovalPlan({
+          command: ["/bin/sh", "-lc", rawCommand],
+          rawCommand,
+          cwd: tmp,
+        });
+        requireSuccess(prepared);
+        return prepared.plan.loginOperation;
+      };
+      const first = await prepare("1");
+      expect(first).toBeDefined();
+      expect(await prepare("2")).not.toBe(first);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses PHP startup options through a versioned target",
+    async () => {
+      const { tmp } = makeScriptFixture("php-link-");
+      writeFakeRuntimeBin(tmp, "php8.2");
+      const php = path.join(tmp, "php");
+      fs.symlinkSync(path.join(tmp, "php8.2"), php);
+      fs.writeFileSync(path.join(tmp, "report.php"), "1");
+      const command = [php, "-d", "auto_prepend_file=init.php", "report.php"];
+      expect(await buildSystemRunApprovalPlan({ command, cwd: tmp })).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("runtime code-loading"),
+      });
     },
   );
 

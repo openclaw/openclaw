@@ -141,6 +141,28 @@ describe("command-analysis risks", () => {
     );
   });
 
+  it("checks selected targets without treating data as another command", () => {
+    const alias = "/opt/runner";
+    const execution = {
+      kind: "executable",
+      rawExecutable: alias,
+      executableName: "runner",
+      resolvedRealPath: "/usr/bin/node",
+    } as const;
+    const inspect = (args: string[]) => {
+      const argv = [alias, ...args];
+      return detectInlineEvalInSegments([
+        {
+          raw: argv.join(" "),
+          argv,
+          resolution: { kind: "command", execution, policy: execution, effectiveArgv: argv },
+        },
+      ]);
+    };
+    expect(inspect(["-e", "0"])?.flag).toBe("-e");
+    expect(inspect(["report.js", "data"])).toBeNull();
+  });
+
   it("checks both effective and original argv for segment inline eval", () => {
     const inlineArgv = ["sudo", "python3", "-c", "print(1)"];
     const scriptArgv = ["sudo", "python3", "script.py"];
