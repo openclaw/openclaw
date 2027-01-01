@@ -434,6 +434,7 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
           "required_deployments",
           "code_quality",
           "code_coverage",
+          "required_signatures",
         ].includes(rule.type),
     )
   ) {
@@ -481,7 +482,7 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   let classic = null;
   if (branchInfo.protection.enabled) {
     const response = await io.graphql(
-      `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresConversationResolution requiresDeployments requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
+      `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresCommitSignatures requiresConversationResolution requiresDeployments requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
       { branch: `refs/heads/${branch}` },
     );
     classic = response.repository?.ref?.branchProtectionRule;
@@ -491,7 +492,8 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   }
   if (
     classic !== null &&
-    (typeof classic?.requiresConversationResolution !== "boolean" ||
+    (typeof classic?.requiresCommitSignatures !== "boolean" ||
+      typeof classic.requiresConversationResolution !== "boolean" ||
       typeof classic.requiresDeployments !== "boolean" ||
       typeof classic.requiresStatusChecks !== "boolean" ||
       (classic.requiresStatusChecks &&
@@ -501,8 +503,8 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
     throw new Error("Incomplete classic branch protection");
   }
   requiresConversationResolution ||= classic?.requiresConversationResolution ?? false;
-  if (classic?.requiresDeployments) {
-    throw new Error("Unsupported classic required-deployment policy");
+  if (classic?.requiresDeployments || classic?.requiresCommitSignatures) {
+    throw new Error("Unsupported classic deployment or commit-signature policy");
   }
   if (classic?.requiresStatusChecks) {
     strict ||= classic.requiresStrictStatusChecks;

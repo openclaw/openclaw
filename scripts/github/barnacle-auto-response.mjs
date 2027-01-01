@@ -1387,6 +1387,10 @@ async function applyCapacityAdmission({ github, checksGithub, context, core, pul
   if (decision.status === "exempt" && !decision.candidate) {
     return;
   }
+  if (securityProtection(decision.candidate.comments, decision.candidate.pr)) {
+    await reconcile("Candidate security protection requires review before admission.");
+    return;
+  }
   const episode = capacityEpisode(decision.candidate);
   const event = context.capacityEvent;
   if (admittedCapacity(decision.candidate)) {

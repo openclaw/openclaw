@@ -755,6 +755,7 @@ describe("protected contributor capacity", () => {
     "required_deployments",
     "code_quality",
     "code_coverage",
+    "required_signatures",
   ]) {
     it(`reconciles unsupported required gate ${rule} without guessing protection`, async () => {
       const h = harness(inventory(21, 1));
@@ -966,6 +967,7 @@ describe("protected contributor capacity", () => {
                 repository: {
                   ref: {
                     branchProtectionRule: {
+                      requiresCommitSignatures: false,
                       requiresDeployments: false,
                       requiresConversationResolution: true,
                       requiresStatusChecks: false,
@@ -2029,12 +2031,15 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), [21]);
     });
   }
-  for (const [mutation, action] of ["deleted", "edited"].flatMap((change) =>
-    ["opened", "reopened"].map((event) => [change, event]),
+  for (const [mutation, action, open] of ["deleted", "edited"].flatMap((change) =>
+    ["opened", "reopened"].flatMap((event) => [20, 21].map((count) => [change, event, count])),
   )) {
-    it(`reconciles ${mutation} authenticated security protection on ${action} without a label`, async () => {
+    it(`reconciles ${mutation} authenticated security protection on ${action} with ${open} open PRs without a label`, async () => {
       const h = harness(inventory(21), 21, action);
       const target = h.state.get(21);
+      if (open === 20) {
+        h.state.get(1).pr.state = "closed";
+      }
       if (action === "reopened") {
         target.pr.updated_at = at(25);
         target.timeline.push({ id: 800, event: "reopened", created_at: at(25), actor: author });
@@ -2051,6 +2056,7 @@ describe("protected contributor capacity", () => {
       });
       await h.run();
       assert.deepEqual(closed(h), []);
+      assert.ok(!target.comments.some((comment) => comment.body.includes(" admitted -->")));
       const writes = h.writes.length;
       if (mutation === "deleted") {
         target.comments = [];
@@ -2065,12 +2071,18 @@ describe("protected contributor capacity", () => {
       }
       await h.run();
       assert.deepEqual(closed(h), []);
-      assert.equal(h.writes.length, writes);
+      assert.equal(h.writes.length, writes + (open === 20 ? 1 : 0));
+      if (open === 20) {
+        assert.ok(target.comments.some((comment) => comment.body.includes(" admitted -->")));
+      }
       target.pr.updated_at = at(40);
       target.timeline.push({ id: 902, event: "reopened", created_at: at(40), actor: author });
       h.context.payload = { action: "reopened", pull_request: structuredClone(target.pr) };
       await h.run();
-      assert.deepEqual(closed(h), [21]);
+      assert.deepEqual(closed(h), open === 21 ? [21] : []);
+      if (open === 20) {
+        assert.ok(target.comments.some((comment) => comment.body.includes(" admitted -->")));
+      }
     });
   }
   for (const [name, identity, blocks] of [
@@ -3633,6 +3645,7 @@ describe("protected contributor capacity", () => {
                   ref: {
                     branchProtectionRule: {
                       requiresConversationResolution: false,
+                      requiresCommitSignatures: false,
                       requiresDeployments: false,
                       requiresStatusChecks: true,
                       requiresStrictStatusChecks: true,
@@ -3746,6 +3759,7 @@ describe("protected contributor capacity", () => {
     const read = h.github.graphql;
     let rule = {
       requiresConversationResolution: false,
+      requiresCommitSignatures: false,
       requiresDeployments: false,
       requiresStatusChecks: true,
       requiresStrictStatusChecks: false,
@@ -3775,15 +3789,22 @@ describe("protected contributor capacity", () => {
     rule.requiresDeployments = true;
     assert.equal((await h.read()).status, "reconcile");
     rule.requiresDeployments = false;
+    rule.requiresCommitSignatures = true;
+    assert.equal((await h.read()).status, "reconcile");
+    rule.requiresCommitSignatures = false;
     const classicRule = rule;
     rule = {
       requiresConversationResolution: false,
+      requiresCommitSignatures: false,
       requiresDeployments: true,
       requiresStatusChecks: false,
       requiredStatusChecks: null,
     };
     assert.equal((await h.read()).status, "reconcile");
     rule.requiresDeployments = false;
+    rule.requiresCommitSignatures = true;
+    assert.equal((await h.read()).status, "reconcile");
+    rule.requiresCommitSignatures = false;
     assert.equal((await h.read()).status, "admit");
     rule = classicRule;
     let reads = 0;
@@ -3820,6 +3841,7 @@ describe("protected contributor capacity", () => {
     },
     {
       branchProtectionRule: {
+        requiresCommitSignatures: false,
         requiresDeployments: false,
         requiresStatusChecks: false,
         requiredStatusChecks: null,
@@ -3828,6 +3850,7 @@ describe("protected contributor capacity", () => {
     {
       branchProtectionRule: {
         requiresConversationResolution: false,
+        requiresCommitSignatures: false,
         requiresDeployments: false,
         requiresStatusChecks: true,
         requiresStrictStatusChecks: false,
