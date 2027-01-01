@@ -127,6 +127,8 @@ async function createStalledRun(
     queuedFollowupReplyDisposition?: FollowupRun["queuedFollowupReplyDisposition"];
     originatingChannel?: string;
     skillLibraryAuthoring?: FollowupRun["run"]["skillLibraryAuthoring"];
+    sourceReplyDeliveryMode?: FollowupRun["run"]["sourceReplyDeliveryMode"];
+    onObservedReplyDelivery?: () => void;
   } = {},
 ): Promise<StalledRun> {
   const followupRun = createTestFollowupRun({
@@ -140,6 +142,7 @@ async function createStalledRun(
   followupRun.operatorAuthority = options.operatorAuthority;
   followupRun.queuedFollowupReplyDisposition = options.queuedFollowupReplyDisposition;
   followupRun.run.skillLibraryAuthoring = options.skillLibraryAuthoring;
+  followupRun.run.sourceReplyDeliveryMode = options.sourceReplyDeliveryMode;
   followupRun.images = [{ type: "image", data: "aW1n", mimeType: "image/png" }];
   followupRun.transcriptPrompt = "what is good at the hotel restaurant?";
   const transcriptTarget = createSqliteTranscriptTarget({
@@ -179,6 +182,7 @@ async function createStalledRun(
       replyOperation: operation,
       opts: {
         [REPLY_OPERATION_RUN_STATE]: runState,
+        onObservedReplyDelivery: options.onObservedReplyDelivery,
       },
       sessionCtx: {
         Provider: "telegram",
@@ -276,6 +280,45 @@ describe("runReplyAgent stalled turn continuation", () => {
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
   });
+
+  it.each([
+    { mode: "automatic", message: "settlement failed", delivered: true },
+    { mode: "automatic", message: "database is locked", delivered: true },
+    { mode: "message_tool_only", message: "settlement failed", delivered: true },
+    { mode: "automatic", message: "settlement failed", delivered: false },
+    { mode: "message_tool_only", message: "settlement failed", delivered: false },
+  ] as const)(
+    "sends a failure notice after a late error only without a delivered answer ($mode, $message, delivered=$delivered)",
+    async ({ mode, message, delivered }) => {
+      const onObservedReplyDelivery = vi.fn();
+      const error = new Error(message);
+      executeAgentTurnMock.mockImplementationOnce(
+        async ({ replyOperation }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+          if (delivered) {
+            replyOperation?.markSourceReplyDelivered();
+          }
+          throw error;
+        },
+      );
+      const stalled = await createStalledRun({
+        sourceReplyDeliveryMode: mode,
+        onObservedReplyDelivery,
+      });
+      const reply = await stalled.run;
+      if (delivered) {
+        expect(reply).toBeUndefined();
+      } else {
+        expect(reply).toMatchObject({ isError: true });
+      }
+      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      expect(stalled.operation.result).toEqual({
+        kind: "failed",
+        code: "run_failed",
+        cause: error,
+      });
+      await settleStalledOwner(stalled);
+    },
+  );
 
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
