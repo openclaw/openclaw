@@ -226,7 +226,6 @@ it("redacts sensitive request and response headers before persistence", async ()
 });
 
 it("masks a short request credential in both bodies and headers only for that exchange", async () => {
-  registerSecretValueForRedaction("mint");
   const body = JSON.stringify({ error: "model 'local-mint' not found" });
   for (const [flowId, headers] of [
     ["credential", { Authorization: "Bearer mint", Accept: "model" }],

@@ -13,6 +13,7 @@ import {
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { isStrictAgenticExecutionContractActive } from "../execution-contract.js";
 import type { FailoverReason } from "../failover/signal.js";
+import { runWithAgentHarnessUserInputContinuation } from "../harness/user-input-continuation.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
@@ -122,9 +123,11 @@ export async function runPreparedEmbeddedLoop(
     abortSignal,
   );
   const runContext = getAgentRunContext(params.runId);
+  const work = params.modelWorkState ?? refresh.providerRetries;
   const admittedRunInput: PreparedEmbeddedRunInput = {
     ...input,
     runParams: params,
+    toolRepeatRecovery: (work.toolRepeatRecovery ??= { recoveriesUsed: 0 }),
     modelCallSequence: runContext?.modelCallSequence ?? { value: 0 },
     projectMemoryBudget: projectMemoryBudgetForRun(runContext),
   };
@@ -175,7 +178,6 @@ export async function runPreparedEmbeddedLoop(
     params.toolBindings?.knowledge_scribe === "conversations" &&
     sessionKey
   ) {
-    const work = params.modelWorkState ?? refresh.providerRetries;
     work.conversationScribe ??= ConversationScribeWork.fromPrompt(
       sessionKey,
       params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
@@ -353,6 +355,7 @@ export async function runPreparedEmbeddedLoop(
         resolvedToolResultFormat: input.resolvedToolResultFormat,
       });
       let dispatch: Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
+      let unconsumedUserInput: readonly string[] | undefined;
       const dispatchHandoff = nextHandoff;
       nextHandoff = undefined;
       try {
@@ -413,7 +416,13 @@ export async function runPreparedEmbeddedLoop(
           );
         dispatch = await withProviderRateLimitRetryDeadline(
           failoverRetryController.sharedTpmRetryDeadline,
-          () => sessionPromptState.withSessionWriterContext(dispatchAttempt),
+          () =>
+            runWithAgentHarnessUserInputContinuation(
+              (acceptedInput) => {
+                unconsumedUserInput = acceptedInput;
+              },
+              () => sessionPromptState.withSessionWriterContext(dispatchAttempt),
+            ),
         );
       } catch (error) {
         accounting.close();
@@ -544,6 +553,7 @@ export async function runPreparedEmbeddedLoop(
         } = normalizedAttempt;
         const recovery = await recoverEmbeddedRunAttempt({
           runInput: admittedRunInput,
+          unconsumedUserInput,
           preparedRuntime,
           runtime,
           normalizedAttempt,
@@ -607,7 +617,10 @@ export async function runPreparedEmbeddedLoop(
           return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
-          if (attempt.requestBoundaryCompacted && attempt.answerSegments?.length) {
+          if (
+            unconsumedUserInput?.length ||
+            (attempt.requestBoundaryCompacted && attempt.answerSegments?.length)
+          ) {
             refresh.retainAttempt(attempt);
           }
           if (recovery.authRetryPending) {

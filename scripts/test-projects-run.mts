@@ -586,6 +586,7 @@ export async function runTestProjects(
     );
     const e2eFromSource =
       e2eRuns.length > 0 &&
+      e2eRuns.length === runnable.length &&
       e2eRuns.every(({ spec, cliArgs }) =>
         canRunE2eFromSource(cliArgs, spec.env, spec.includePatterns),
       );

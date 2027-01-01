@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -331,16 +332,20 @@ internal fun rememberChatReaderScrollController(
     if (index >= 0 || !historyLoading) restoring = false
   }
 
-  // Loading only changes empty-timeline transitions. A populated-history refresh
-  // must not cancel a moving scroll after its content version has been recorded.
-  LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
-    val transition =
-      if (readerState.initialized) {
-        readerState.onTimelineChanged(timeline, historyLoading)
-      } else {
-        initialChatReaderTransition(timeline, ownerSessionKey = sessionKey)
+  if (!readerState.initialized) {
+    val initial = initialChatReaderTransition(timeline, ownerSessionKey = sessionKey)
+    if (!restoring && initial.scrollIndex != null) {
+      SideEffect {
+        listState.requestScrollToItem(initial.scrollIndex + itemIndexOffset)
+        readerState = initial.state
       }
-    applyTransition(transition)
+    }
+  } else {
+    // Loading only changes empty-timeline transitions. A populated-history refresh
+    // must not cancel a moving scroll after its content version has been recorded.
+    LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
+      applyTransition(readerState.onTimelineChanged(timeline, historyLoading))
+    }
   }
 
   LaunchedEffect(sessionKey) {

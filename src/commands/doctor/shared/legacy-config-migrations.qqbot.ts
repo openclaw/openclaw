@@ -66,7 +66,10 @@ export function normalizeLegacyAllowFrom(value: unknown): string[] {
   return uniqueStrings(
     normalizeIds(value).map((id) => {
       const unprefixed = id.replace(/^qqbot:/i, "");
-      if (unprefixed === "*" || unprefixed === APPROVALS_DISABLED_SENTINEL) {
+      if (unprefixed.trim() === "*") {
+        return "*";
+      }
+      if (unprefixed === APPROVALS_DISABLED_SENTINEL) {
         return unprefixed;
       }
       return unprefixed.toUpperCase();

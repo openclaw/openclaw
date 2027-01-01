@@ -551,7 +551,7 @@ it("keeps page styles separate from measured JavaScript boot groups", async () =
   }
 });
 
-it("loads transcript rendering together without pulling in live chat events", async () => {
+it("loads saved messages without the code for live replies", async () => {
   const thread = uiPath("pages/chat/components/chat-thread-view.tsx");
   const markdown = uiPath("components/markdown.ts");
   const streaming = uiPath("components/markdown-live.ts");
@@ -584,11 +584,14 @@ it("loads transcript rendering together without pulling in live chat events", as
   const chunkFor = (id: string) => {
     const chunk = output.find((item) => item.type === "chunk" && Object.hasOwn(item.modules, id));
     assert.ok(chunk?.type === "chunk", `Expected a chunk for ${id}`);
-    return chunk.fileName;
+    return chunk;
   };
+  const saved = chunkFor(thread);
+  expect(chunkFor(markdown)).toBe(saved);
   expect(chunkFor(streaming)).not.toBe(chunkFor(events));
-  expect(chunkFor(markdown)).toBe(chunkFor(thread));
-  expect(chunkFor(streaming)).toBe(chunkFor(thread));
+  for (const live of [chunkFor(streaming), chunkFor(events)]) {
+    expect([saved.fileName, ...saved.imports]).not.toContain(live.fileName);
+  }
 });
 
 it("compresses small route boot modules while leaving deferred modules lazy", async () => {

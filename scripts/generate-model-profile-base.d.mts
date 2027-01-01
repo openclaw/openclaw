@@ -6,7 +6,11 @@ export type ProfileSource = readonly [
   exportStem: string,
   source: string,
   binding?:
-    | { selector: { classId: string } | { canonicalModelId: string | readonly string[] } }
+    | { selector: { classId: string } }
+    | {
+        selector: { canonicalModelId: string };
+        route: { provider: string | readonly string[]; wireModelId: string };
+      }
     | { provider: string; model: string | readonly string[]; scope?: "catalog" }
     | {
         provider: string;
@@ -85,4 +89,5 @@ export type ProfileSource = readonly [
 
 export function generateModelProfileModules(
   sources?: readonly ProfileSource[],
+  options?: { compileHostRegistry?: boolean },
 ): Promise<Map<string, string>>;
