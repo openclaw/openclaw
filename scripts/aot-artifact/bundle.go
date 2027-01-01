@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"errors"
@@ -15,13 +16,12 @@ import (
 )
 
 const (
-	bunCommit    = "fd40ba44187c721ee023062fa153a6a27560e6b1"
-	webkitCommit = "aaa690bfbf34c9d50775716ac2fc3c7d0573e0b8"
-	compilerHash = "d9e1bbfd8e298c8d51bd1c5fe7a106827119355bff2b88528aa69cf823202c95"
-	minimumOS    = "27.0"
+	bunCommit        = "fd40ba44187c721ee023062fa153a6a27560e6b1"
+	webkitCommit     = "aaa690bfbf34c9d50775716ac2fc3c7d0573e0b8"
+	compilerHash     = "d9e1bbfd8e298c8d51bd1c5fe7a106827119355bff2b88528aa69cf823202c95"
+	minimumOS        = "27.0"
+	maxRecordPadding = 1 << 20 // Same bound as archive/tar uses for special records.
 )
-
-var errBundleSize = errors.New("expanded toolchain exceeds 5 GiB")
 
 func digest(file string) (string, error) {
 	in, err := os.Open(file)
@@ -69,14 +69,17 @@ func copyMember(root *os.Root, name string, h *tar.Header, data io.Reader) error
 	return errors.Join(err, out.Close())
 }
 
-// tar stops at its end markers. Read through the gzip checksum but charge
-// any trailing decompressed bytes against the unused payload allowance.
-func finishBundle(compressed io.Reader, remaining int64) error {
-	n, err := io.Copy(io.Discard, io.LimitReader(compressed, remaining+1))
-	if n > remaining {
-		return errBundleSize
+// tar stops at its end markers. Bound the final zero-filled record separately
+// so checking the gzip checksum cannot consume the member payload allowance.
+func finishBundle(compressed io.Reader) error {
+	padding, err := io.ReadAll(io.LimitReader(compressed, maxRecordPadding+1))
+	if err != nil {
+		return err
 	}
-	return err
+	if len(padding) > maxRecordPadding || len(bytes.Trim(padding, "\x00")) != 0 {
+		return errors.New("invalid trailing toolchain archive padding")
+	}
+	return nil
 }
 
 // Check all effective names before creating the destination. Repeat the same
@@ -93,7 +96,7 @@ func readBundle(in io.Reader, root *os.Root) error {
 	for {
 		h, err := archive.Next()
 		if err == io.EOF {
-			return finishBundle(compressed, remaining)
+			return finishBundle(compressed)
 		}
 		if err != nil {
 			return err
@@ -110,7 +113,7 @@ func readBundle(in io.Reader, root *os.Root) error {
 		}
 		names[name] = true
 		if h.Size < 0 || h.Size > remaining {
-			return errBundleSize
+			return errors.New("expanded toolchain exceeds 5 GiB")
 		}
 		remaining -= h.Size
 		if root != nil && name != "toolchain" {
