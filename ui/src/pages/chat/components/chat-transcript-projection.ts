@@ -599,8 +599,7 @@ export function projectChatTranscript(
       overflow: props.typingOverflow,
     });
   }
-  let transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
-  const tail = transcriptRows.at(-1);
+  const tail = rows.at(-1);
   const next = props.queue[0];
   if (
     next &&
@@ -616,23 +615,24 @@ export function projectChatTranscript(
     (tail.item.outcome.kind === "completed" ||
       (tail.item.outcome.kind === "active" && props.runFinalizing))
   ) {
-    if (state.queuedReply?.key !== tail.key || state.queuedReply.sendId !== next.id) {
+    if (state.queuedReply?.key !== tail.key) {
       const indicator = transcript.messageElements.workingIndicators.values().next().value;
       const row = indicator?.closest<HTMLElement>(".chat-virtual-row");
       state.queuedReply =
         row?.dataset.virtualRowKey === tail.key
-          ? { key: tail.key, sendId: next.id, height: row.getBoundingClientRect().height }
+          ? { key: tail.key, height: row.getBoundingClientRect().height }
           : undefined;
-    }
-    if (state.queuedReply) {
-      transcriptRows = transcriptRows.with(transcriptRows.length - 1, {
-        ...tail,
-        minHeight: state.queuedReply.height,
-      });
     }
   } else {
     state.queuedReply = undefined;
   }
+  const transcriptRows = projectTranscriptRows(
+    tail && state.queuedReply
+      ? rows.with(rows.length - 1, { ...tail, minHeight: state.queuedReply.height })
+      : rows,
+    contentRows,
+    !searchFiltering,
+  );
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {

@@ -248,9 +248,13 @@ describe("chat transcript entry lifecycle", () => {
     expect(view.container.querySelector(".chat-bubble.streaming")).toBe(reply);
     expect(reply.querySelector(".chat-text p")).toBe(paragraph);
 
-    view.set({
-      queue: [{ id: "next", text: "Next", createdAt: 3_500, sendState: "waiting-idle" }],
-    });
+    const queue: ChatQueueItem[] = ["A", "B"].map((id, index) => ({
+      id,
+      text: id,
+      createdAt: 3_500 + index,
+      sendState: "waiting-idle",
+    }));
+    view.set({ queue });
     vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 480, 122.5));
     view.set({ runWorking: false, runFinalizing: true });
     expect(getComputedStyle(row).minHeight).toBe("122.5px");
@@ -291,6 +295,13 @@ describe("chat transcript entry lifecycle", () => {
     expect(view.container.querySelector('[data-entry-id="answer"]')).toBe(
       bubbles(view.container).at(-1),
     );
+    view.set({ queue: queue.toReversed() });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ typingActors: [{ id: "peer", label: "Ayaan" }] });
+    expect(view.container.querySelector('[data-virtual-row-key="presence:typing"]')).not.toBeNull();
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ typingActors: [] });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
     view.set({ queue: [] });
     expect(getComputedStyle(row).minHeight).not.toBe("122.5px");
     view.remount();
