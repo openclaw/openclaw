@@ -53,7 +53,6 @@ import {
   resolvePatchedSessionModelRef,
 } from "../session-utils-model-selection.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
-import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
 
 export function createSessionAccessProgramValidation(params: {
@@ -80,28 +79,24 @@ export function createSessionAccessProgramValidation(params: {
   };
 }
 
+export function isSessionOnlyModelPatch(patch: SessionsPatchParams, entry: SessionEntry) {
+  return (
+    isSessionStatusModelPatchOrigin() ||
+    typeof patch.model !== "string" ||
+    patch.sandboxMode !== undefined ||
+    patch.nativeRuntimeConsent !== undefined ||
+    entry.nativeRuntimeConsent !== undefined
+  );
+}
+
 export function persistSessionPatchModelSelection(params: {
-  callerScopes: readonly string[];
+  stickyTarget?: "agent" | "global";
   cfg: OpenClawConfig;
   entry: SessionEntry;
-  patch: SessionsPatchParams;
   sessionKey: string;
   targetAgentId: string;
 }): void {
-  if (
-    isSessionStatusModelPatchOrigin() ||
-    typeof params.patch.model !== "string" ||
-    params.patch.sandboxMode !== undefined ||
-    params.patch.nativeRuntimeConsent !== undefined ||
-    params.entry.nativeRuntimeConsent !== undefined
-  ) {
-    return;
-  }
-  const policy = resolveGatewayModelSelectionPolicy({
-    callerScopes: params.callerScopes,
-    cfg: params.cfg,
-  });
-  if (policy.target === "session") {
+  if (!params.stickyTarget) {
     return;
   }
   const agentId = resolveSessionAgentId({
@@ -116,7 +111,7 @@ export function persistSessionPatchModelSelection(params: {
   persistStickyModelSelectionBestEffort({
     agentId,
     model: `${resolved.provider}/${resolved.model}`,
-    target: policy.target === "agent" ? "agent" : "defaults",
+    target: params.stickyTarget === "agent" ? "agent" : "defaults",
   });
 }
 
@@ -184,12 +179,15 @@ export function resolveSessionPatchModelSelection(params: {
   defaultModel: string | undefined;
   subagentModelHint?: string;
   preparedModelSelection?: ModelRef;
+  literalModel?: ModelRef;
 }):
   | { ok: true; provider: string; model: string; profile?: string; isDefault: boolean }
   | { ok: false; error: string } {
   const { cfg, agentId } = params;
   const defaultProvider = params.defaultProvider ?? DEFAULT_PROVIDER;
-  const { model: modelWithoutProfile, profile } = splitTrailingAuthProfile(params.raw);
+  const raw = params.raw.trim();
+  const parsed = splitTrailingAuthProfile(raw);
+  const profile = params.literalModel ? undefined : parsed.profile;
   const configuredDefault = resolveDefaultModelForAgent({ cfg, agentId });
   const isDefault = (ref: ModelRef) =>
     ref.provider === configuredDefault?.provider && ref.model === configuredDefault.model;
@@ -202,9 +200,9 @@ export function resolveSessionPatchModelSelection(params: {
       params.subagentModelHint ??
       (params.defaultModel && { provider: defaultProvider, model: params.defaultModel }),
   };
-  if (params.preparedModelSelection) {
-    const ref = params.preparedModelSelection;
-    if (modelWithoutProfile !== `${ref.provider}/${ref.model}`) {
+  const ref = params.preparedModelSelection ?? params.literalModel;
+  if (ref) {
+    if ((params.literalModel ? raw : parsed.model) !== `${ref.provider}/${ref.model}`) {
       return { ok: false, error: "Resolved spawn model does not match the requested model." };
     }
     const status = getModelRefStatus({
@@ -217,7 +215,7 @@ export function resolveSessionPatchModelSelection(params: {
   }
   const resolved = resolveAllowedModelRef({
     ...policy,
-    raw: modelWithoutProfile,
+    raw: parsed.model,
   });
   if ("error" in resolved) {
     return { ok: false, error: resolved.error };
@@ -390,7 +388,8 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         })
       : undefined;
     const requestedProfile =
-      typeof params.patch.model === "string"
+      typeof params.patch.model === "string" &&
+      params.patch.model.trim() !== `${model.provider}/${model.model}`
         ? splitTrailingAuthProfile(params.patch.model).profile
         : undefined;
     const preservesRuntimeSelection =

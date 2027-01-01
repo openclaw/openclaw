@@ -24,6 +24,7 @@ import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
   type ModelRef,
   NO_MODEL_CONFIGURED_MESSAGE,
+  normalizeProviderId,
   resolveDefaultModelForAgent,
   resolveSubagentConfiguredModelSelection,
 } from "../agents/model-selection.js";
@@ -61,6 +62,7 @@ import {
 import { normalizeSessionToolOverrides } from "../config/sessions/session-tool-overrides.js";
 import { projectCanonicalSessionEntryShape } from "../config/sessions/store-entry-shape.js";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
+import type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeExecTarget } from "../infra/exec-approvals.js";
 import {
@@ -85,9 +87,11 @@ import { resolveActiveFallbackModel } from "../status/fallback-notice-state.js";
 import type { UserModelAccountSelection } from "./model-account-authority.js";
 import {
   createSessionAccessProgramValidation,
+  isSessionOnlyModelPatch,
   prepareSessionPatchModelSelection,
   resolveSessionPatchModelSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
+import type { SessionPatchCatalog } from "./server-model-catalog-auth.js";
 import { applySessionExecutionSettings } from "./session-execution-settings.js";
 import {
   isAgentSessionModelPatchOrigin,
@@ -109,6 +113,7 @@ import { applySessionsPatchSubagentPolicy } from "./sessions-patch-subagent-poli
 import { resolveSessionPatchThinkingProfile } from "./sessions-patch-thinking.js";
 
 type SessionPatchProjectionParams = {
+  patchModelTarget?: ModelSelectionScope;
   cfg: OpenClawConfig;
   creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
   existingEntry?: SessionEntry;
@@ -129,15 +134,35 @@ type SessionPatchProjectionParams = {
 };
 
 type SessionPatchProjectionResult =
-  | { ok: true; entry: SessionEntry; validateModelSelection?: () => ErrorShape | undefined }
+  | {
+      ok: true;
+      entry: SessionEntry;
+      stickyTarget?: "agent" | "global";
+      validateModelSelection?: () => ErrorShape | undefined;
+    }
   | { ok: false; error: ErrorShape };
+
+type PatchModelPreparation = {
+  recordedProvider?: { provider: string | undefined };
+  literalModel?: ModelRef;
+};
 
 type SessionPatchPreparation =
   | { kind: "complete"; result: SessionPatchProjectionResult }
   | {
       kind: "model-catalog";
-      finish: (catalog: ModelCatalogSnapshot | undefined) => SessionPatchProjectionResult;
+      finish: (catalog: SessionPatchCatalog | undefined) => SessionPatchProjectionResult;
     };
+
+function isExplicitPatchProfile(cfg: OpenClawConfig, provider: string, profile: string) {
+  const separator = profile.indexOf(":");
+  return (
+    isUserModelAuthProfileId(profile) ||
+    Object.hasOwn(cfg.auth?.profiles ?? {}, profile) ||
+    (separator > 0 &&
+      normalizeProviderId(profile.slice(0, separator)) === normalizeProviderId(provider))
+  );
+}
 
 export async function prepareSessionsPatchEntry(
   params: SessionPatchProjectionParams,
@@ -165,14 +190,16 @@ export async function prepareSessionsPatchEntry(
     : undefined;
   const pinnedProfile =
     "model" in params.patch && params.existingEntry?.authProfileOverride?.trim();
-  const recordedProvider =
-    pinnedProfile && !splitTrailingAuthProfile(params.patch.model ?? "").profile
-      ? await prepareAuthProfileProvider({
-          agentDir: resolveAgentDir(params.cfg, sessionAgentId),
-          profileId: pinnedProfile,
-        })
-      : undefined;
-  const projection = projectSessionPatchSteps(params, acpMeta, recordedProvider);
+  const raw = params.patch.model?.trim() ?? "";
+  const { profile } = splitTrailingAuthProfile(raw);
+  const modelPreparation: PatchModelPreparation = {};
+  if (pinnedProfile && !profile) {
+    modelPreparation.recordedProvider = await prepareAuthProfileProvider({
+      agentDir: resolveAgentDir(params.cfg, sessionAgentId),
+      profileId: pinnedProfile,
+    });
+  }
+  const projection = projectSessionPatchSteps(params, acpMeta, modelPreparation);
   const first = projection.next();
   if (first.done) {
     return { kind: "complete", result: first.value };
@@ -180,6 +207,28 @@ export async function prepareSessionsPatchEntry(
   return {
     kind: "model-catalog",
     finish: (catalog) => {
+      const literal =
+        params.patchModelTarget &&
+        profile &&
+        catalog?.entries.find(({ provider, id }) => `${provider}/${id}` === raw);
+      if (
+        literal &&
+        profile &&
+        !isExplicitPatchProfile(params.cfg, literal.provider, profile) &&
+        !catalog?.profileProviders?.has(profile)
+      ) {
+        modelPreparation.literalModel = { provider: literal.provider, model: literal.id };
+        if (pinnedProfile === profile) {
+          return invalid(
+            "The saved auth profile is unavailable and matches this model suffix. Restore the profile to keep using that account, or start a new session and select the listed model there. This session was not changed.",
+          );
+        }
+        if (pinnedProfile) {
+          modelPreparation.recordedProvider = {
+            provider: catalog?.profileProviders?.get(pinnedProfile),
+          };
+        }
+      }
       const completed = projection.next(catalog);
       if (!completed.done) {
         throw new Error("Session patch preparation requested the catalog more than once");
@@ -191,7 +240,7 @@ export async function prepareSessionsPatchEntry(
 
 export async function projectSessionsPatchEntry(
   params: SessionPatchProjectionParams & {
-    loadGatewayModelCatalogSnapshot?: () => Promise<ModelCatalogSnapshot>;
+    loadGatewayModelCatalogSnapshot?: () => Promise<SessionPatchCatalog>;
   },
 ): Promise<SessionPatchProjectionResult> {
   const preparation = await prepareSessionsPatchEntry(params);
@@ -208,7 +257,7 @@ export async function projectSessionsPatchEntry(
 function* projectSessionPatchSteps(
   params: SessionPatchProjectionParams,
   acpMeta: SessionAcpMeta | undefined,
-  recordedProvider: { provider: string | undefined } | undefined,
+  modelPreparation: PatchModelPreparation,
 ): Generator<void, SessionPatchProjectionResult, ModelCatalogSnapshot | undefined> {
   const { cfg, storeKey, patch, creation } = params;
   const now = Date.now();
@@ -572,6 +621,7 @@ function* projectSessionPatchSteps(
         defaultModel: selectionDefault?.model,
         subagentModelHint,
         preparedModelSelection: params.preparedModelSelection,
+        literalModel: modelPreparation.literalModel,
       });
       if (!resolved.ok) {
         return invalid(resolved.error);
@@ -601,7 +651,8 @@ function* projectSessionPatchSteps(
       }
       if (
         typeof patch.agentRuntime === "string" &&
-        splitTrailingAuthProfile(raw ?? "").model !== `${selection.provider}/${selection.model}`
+        (selection.profile ? splitTrailingAuthProfile(raw ?? "").model : raw?.trim()) !==
+          `${selection.provider}/${selection.model}`
       ) {
         return invalid("agentRuntime requires an explicit provider/model selection using full IDs");
       }
@@ -674,7 +725,7 @@ function* projectSessionPatchSteps(
         selection,
         explicitDefaultSelection: selection.isDefault,
         profileOverride: selection.profile,
-        recordedProvider,
+        recordedProvider: modelPreparation.recordedProvider,
         markLiveSwitchPending: statusModelPatch || raw !== null,
       });
       if (raw === null && !statusModelPatch) {
@@ -777,5 +828,21 @@ function* projectSessionPatchSteps(
       return { ok: false, error };
     }
   }
-  return { ok: true, entry: next, ...(validateModelSelection ? { validateModelSelection } : {}) };
+  const stickyTarget =
+    params.patchModelTarget &&
+    params.patchModelTarget !== "session" &&
+    !isSessionOnlyModelPatch(patch, next)
+      ? params.patchModelTarget
+      : undefined;
+  if (stickyTarget && modelPreparation.literalModel) {
+    return invalid(
+      "This model ID contains @ and cannot be saved as a default. Use modelSelectionScope: session to select it for this session only.",
+    );
+  }
+  return {
+    ok: true,
+    entry: next,
+    stickyTarget,
+    ...(validateModelSelection ? { validateModelSelection } : {}),
+  };
 }

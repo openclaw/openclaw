@@ -57,6 +57,35 @@ function modelHost(
   return host;
 }
 
+it.each([false, true])(
+  "warns before switching history across a literal @ suffix (row removed: %s)",
+  async (removed) => {
+    const dialog = await import("../../components/confirm-dialog.ts");
+    using confirm = vi.spyOn(dialog, "showConfirmDialog").mockResolvedValue(false);
+    const sessionsResult = createSessionsListResult({
+      model: removed ? `${model}@test` : model,
+      modelOverrideSource: "user",
+    });
+    const host = modelHost({
+      chatMessages: [{ role: "user", content: "fixture" }],
+      chatModelCatalog: [
+        { provider: "openai", id: model, name: "Base" },
+        ...(removed ? [] : [{ provider: "openai", id: `${model}@test`, name: "Listed model" }]),
+      ],
+      sessionsResult,
+      requestHandlers: {},
+    });
+    await expect(
+      switchChatModel(host, removed ? `openai/${model}` : `openai/${model}@test`),
+    ).resolves.toBe(false);
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining(removed ? "Base" : "Listed model"),
+      }),
+    );
+  },
+);
+
 it.each(["stop", "switch"] as const)(
   "cancels a pending reset retry before the failure card loads on %s",
   async (action) => {

@@ -20,6 +20,7 @@ import { runSessionMutation } from "../../sessions/session-controller.lifecycle.
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
+import { loadSessionPatchCatalog } from "../server-model-catalog-auth.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { recordSessionStatusModelPatchOutcome } from "../session-model-patch-origin.js";
 import { resolvePluginSessionOwnershipError } from "../session-plugin-ownership.js";
@@ -31,6 +32,7 @@ import {
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
+import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import * as sessionUnreadAck from "./session-unread-ack.js";
 import {
   bindArchiveUndoToReplacement,
@@ -94,6 +96,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const creation = { ...operatorCreation, ...(sandbox ? { sandbox } : {}) };
   const archiveActor = gatewayClientSessionCreator(client);
   const callerScopes = client?.connect.scopes ?? [];
+  const patchModelTarget =
+    typeof params.patch.model === "string"
+      ? resolveGatewayModelSelectionPolicy({ callerScopes, cfg }).target
+      : undefined;
   const callerIsAdmin = client === null || callerScopes.includes(ADMIN_SCOPE);
   const directClient = client !== null && !isSyntheticGatewayCaller(client);
   const commandSelection = getGatewayToolCallerIdentity();
@@ -241,7 +247,8 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     );
   const catalogWait = newWait();
   const catalogs = createSessionPatchCatalogPreparation(
-    (agentId) => catalogWait.run(() => params.context.loadGatewayModelCatalogSnapshot({ agentId })),
+    (agentId) =>
+      catalogWait.run(() => loadSessionPatchCatalog(params.context, agentId, params.patch.model)),
     params.diagnostics,
   );
 
@@ -255,6 +262,8 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
       timing?.mark("archive");
       await prepareSessionPatchArchives({
         assertDrainStartAllowed: params.archiveUndo?.assertCurrent,
+        operatorAuthority,
+        patchModelTarget,
         targets: activePrepared,
         mutationTargets,
         outcomes,
@@ -434,6 +443,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           admission === "admitted" || group.length === 1 ? "prepare" : "ordered",
                         catalog: catalogPreparation,
                         projection: {
+                          patchModelTarget,
                           cfg,
                           creation,
                           existingEntry,
@@ -646,6 +656,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           );
                         }
                       }
+                      replacement.outcome.stickyTarget = projected.stickyTarget;
                       projectedOutcomes.push(replacement.outcome);
                     } catch (error) {
                       projectedOutcomes.push({
@@ -759,7 +770,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const effects = await patchEffects.publishSessionPatchEffects({
     cfg,
     context: params.context,
-    callerScopes,
     callerCanManageCron: callerIsAdmin,
     readSessionSharing: params.readSessionSharing,
     requesterProfileId: operatorAuthority?.profileId,
@@ -771,6 +781,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
             {
               target,
               entry: outcome.entry,
+              stickyTarget: outcome.stickyTarget,
               accessChanged: outcome.accessChanged,
               assertCurrent: () =>
                 assertSessionPatchCommitAllowed({

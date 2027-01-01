@@ -1,4 +1,5 @@
 import type { RuntimeAuthMaterialization } from "../agents/auth-profiles/runtime-materializations.js";
+import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import type { LoadPreparedModelCatalogParams } from "../agents/prepared-model-catalog.js";
 import type { ResolvedPublishedModelCatalogOwner } from "../agents/prepared-model-catalog.types.js";
 import type { PreparedModelRuntimeAuthScope } from "../agents/prepared-model-runtime-auth.js";
@@ -50,6 +51,26 @@ export function registerGatewayModelCatalogPrivateAccess(
   access: GatewayModelCatalogPrivateAccess,
 ): void {
   privateAccessByLoader.set(loader, access);
+}
+
+export type SessionPatchCatalog = ModelCatalogSnapshot & {
+  profileProviders?: ReadonlyMap<string, string>;
+};
+
+export async function loadSessionPatchCatalog(
+  context: Pick<GatewayRequestContext, "loadGatewayModelCatalogSnapshot">,
+  agentId: string,
+  model: string | null | undefined,
+): Promise<SessionPatchCatalog> {
+  const access = privateAccessByLoader.get(context.loadGatewayModelCatalogSnapshot);
+  if (!access || !model?.includes("@")) {
+    return context.loadGatewayModelCatalogSnapshot({ agentId });
+  }
+  const { entries, routeVariants, authStore } = await access.loadDeferred({ agentId });
+  const profileProviders = new Map(
+    Object.entries(authStore.profiles).map(([id, credential]) => [id, credential.provider]),
+  );
+  return { entries, routeVariants, profileProviders };
 }
 
 function requirePrivateAccess(

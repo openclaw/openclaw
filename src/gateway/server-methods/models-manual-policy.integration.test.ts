@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import * as authStore from "../../agents/auth-profiles/store-runtime.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "../test-helpers.e2e.js";
 import { MODELS_AUTH_INTEGRATION_ENV } from "../test-helpers.env.js";
@@ -93,3 +94,95 @@ it.each([true, false])(
     }
   },
 );
+
+it("round-trips a listed @ model without inventing an auth profile", async () => {
+  const state = await createOpenClawTestState({
+    label: "literal-model-id",
+    env: { ...MODELS_AUTH_INTEGRATION_ENV },
+  });
+  const token = "literal-model-fixture-token";
+  const cfg = {
+    agents: {
+      defaults: { model: "demo/x", models: { "demo/*": {} } },
+      entries: { main: { workspace: state.workspaceDir } },
+    },
+    models: {
+      catalogRefresh: { enabled: false },
+      providers: {
+        demo: {
+          api: "openai-completions",
+          apiKey: "synthetic-policy-key",
+          baseUrl: "https://demo.invalid/v1",
+          models: ["x", "x@test"].map((id) => ({
+            id,
+            name: id,
+            reasoning: true,
+            compat: { thinkingLevels: [id === "x" ? "low" : "max"] },
+          })),
+        },
+      },
+    },
+    plugins: { enabled: false },
+    gateway: { mode: "local", auth: { mode: "token", token }, reload: { mode: "off" } },
+  };
+  try {
+    const { client, server } = await startGatewayWithClient({
+      cfg,
+      configPath: state.configPath,
+      token,
+      scopes: ["operator.admin"],
+    });
+    try {
+      await server.startupSettled;
+      const catalog = await client.request<ModelsListResult>("models.list", { view: "default" });
+      const row = catalog.models.find(({ id }) => id === "x@test");
+      expect(row).toMatchObject({
+        provider: "demo",
+        thinkingLevels: expect.arrayContaining([expect.objectContaining({ id: "max" })]),
+      });
+      const model = `${row?.provider}/${row?.id}`;
+      const createdKey = "agent:main:profile-create";
+      await client.request("sessions.create", { key: createdKey, agentId: "main", model });
+      await expect(
+        client.request("chat.history", { sessionKey: createdKey }),
+      ).resolves.toMatchObject({ sessionInfo: { model: "x" } });
+      using lookup = vi.spyOn(authStore, "prepareAuthProfileProvider");
+      await expect
+        .soft(client.request("sessions.patch", { key: createdKey, model }))
+        .rejects.toThrow("new session");
+      await expect
+        .soft(client.request("chat.history", { sessionKey: createdKey }))
+        .resolves.toMatchObject({ sessionInfo: { model: "x" } });
+      for (const thinkingLevel of [undefined, "max"]) {
+        const key = `agent:main:literal-${thinkingLevel ?? "auto"}`;
+        const patch = await client.request<{ entry: Record<string, unknown> }>("sessions.patch", {
+          key,
+          model,
+          agentRuntime: thinkingLevel ? "openclaw" : undefined,
+          thinkingLevel,
+        });
+        expect.soft(patch.entry.authProfileOverride).toBeUndefined();
+        expect
+          .soft(patch.entry)
+          .toMatchObject({ providerOverride: "demo", modelOverride: "x@test" });
+        if (thinkingLevel) {
+          expect(patch.entry).toMatchObject({
+            thinkingLevel: "max",
+            agentRuntimeOverride: "openclaw",
+          });
+        }
+        await expect
+          .soft(client.request("chat.history", { sessionKey: key }))
+          .resolves.toMatchObject({
+            sessionInfo: { model: "x@test" },
+          });
+      }
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      await disconnectGatewayClient(client);
+      await server.close({ reason: "Literal model test complete" });
+    }
+  } finally {
+    await state.cleanup();
+  }
+});

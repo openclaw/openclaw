@@ -1,13 +1,13 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
-import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
+import type { SessionPatchCatalog } from "../server-model-catalog-auth.js";
 import { prepareSessionsPatchEntry, projectSessionsPatchEntry } from "../sessions-patch.js";
 import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
 
-export type SessionPatchCatalogResult = Result<ModelCatalogSnapshot, unknown>;
+export type SessionPatchCatalogResult = Result<SessionPatchCatalog, unknown>;
 
 export function createSessionPatchCatalogPreparation(
-  loadCatalog: (agentId: string) => Promise<ModelCatalogSnapshot>,
+  loadCatalog: (agentId: string) => Promise<SessionPatchCatalog>,
   diagnostics?: SessionPatchDiagnostics,
 ) {
   const preparations = new Map<string, Promise<SessionPatchCatalogResult>>();

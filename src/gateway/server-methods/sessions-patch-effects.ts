@@ -25,13 +25,13 @@ import type { GatewayRequestContext, SessionMutationAuthorization } from "./type
 export async function publishSessionPatchEffects(params: {
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
-  callerScopes: readonly string[];
   callerCanManageCron: boolean;
   readSessionSharing?: SessionMutationAuthorization["readTargetSharing"];
   requesterProfileId?: string;
   diagnostics?: SessionPatchDiagnostics;
   targets: Array<{
     accessChanged: boolean;
+    stickyTarget?: "agent" | "global";
     entry: SessionEntry;
     assertCurrent: () => void;
     target: {
@@ -67,9 +67,8 @@ export async function publishSessionPatchEffects(params: {
     }
     persistSessionPatchModelSelection({
       cfg: params.cfg,
-      callerScopes: params.callerScopes,
+      stickyTarget: item.stickyTarget,
       entry,
-      patch: target.fullPatch,
       sessionKey: target.canonicalKey,
       targetAgentId: target.targetAgentId,
     });
