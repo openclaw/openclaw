@@ -144,7 +144,7 @@ async function appendOwnedActorTranscriptMessage(
   prepared: PreparedTranscriptMessage,
   binding: NonNullable<ReturnType<typeof getOwnedSessionTranscriptActor>>,
 ): Promise<SessionTranscriptAppendResult<TranscriptAppendMessage>> {
-  const { actor, database: options, toolUsageRecorder } = binding;
+  const { actor, database: options, toolUsageRecorder, storageWait } = binding;
   const databasePath = options.path;
   const assertCurrent = () => {
     input.assertCurrent();
@@ -159,6 +159,7 @@ async function appendOwnedActorTranscriptMessage(
     const receipt = await appendSessionManagerActor({
       actor,
       toolUsageRecorder,
+      storageWait,
       toolResult: false,
       message: prepared.persistedMessage,
       preparedMessage: prepared.persistedMessage,
