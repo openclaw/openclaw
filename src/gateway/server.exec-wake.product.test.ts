@@ -111,7 +111,9 @@ async function withBackgroundCommands(
     expire: () => Promise<void>;
     /** Starts over with a chat message instead of the button. */
     typeNew: () => Promise<unknown>;
-    shown: () => Promise<unknown[]>;
+    shown: () => Promise<
+      Array<{ role: string; content: unknown; provider?: string; model?: string }>
+    >;
     selectedModel: () => string | undefined;
     completedReply: string;
     pause: () => Promise<() => Promise<unknown>>;
@@ -347,11 +349,20 @@ async function withBackgroundCommands(
           },
           shown: async () =>
             (
-              await fixture.client.request<{ messages: Array<{ role: string; content: unknown }> }>(
-                "chat.history",
-                { sessionKey },
-              )
-            ).messages.map(({ role, content }) => ({ role, content })),
+              await fixture.client.request<{
+                messages: Array<{
+                  role: string;
+                  content: unknown;
+                  provider?: string;
+                  model?: string;
+                }>;
+              }>("chat.history", { sessionKey })
+            ).messages.map(({ role, content, provider, model }) => ({
+              role,
+              content,
+              provider,
+              model,
+            })),
           pause: async () => {
             const target = {
               ...scope,
@@ -402,12 +413,18 @@ it.skipIf(process.platform === "win32").each(["manual", "default"] as const)(
       1,
       async (chat) => {
         const selected = chat.selectedModel();
+        if (selection === "manual") {
+          expect(selected).toBe("rate-limited");
+        }
         chat.finish(1);
         await eventually(async () => {
-          const replies = (await chat.shown()).filter((message) =>
-            JSON.stringify(message).includes(chat.completedReply),
+          const replies = (await chat.shown()).filter(
+            (message) =>
+              message.role === "assistant" &&
+              JSON.stringify(message.content).includes(chat.completedReply),
           );
           expect(replies).toHaveLength(1);
+          expect(replies[0]).toMatchObject({ provider: "backup", model: "ready" });
         }, 45_000);
         expect(await chat.waiting()).toBe(0);
         expect(chat.selectedModel()).toBe(selected);

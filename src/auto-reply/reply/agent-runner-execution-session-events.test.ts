@@ -818,6 +818,7 @@ describe("ordinary session event execution", () => {
     { label: "locked", sessionKey: "agent:main:main", locked: true, expected: [] },
     { label: "visible child", sessionKey: "agent:main:task:child", spawned: true, expected: [] },
     { label: "legacy hidden child", sessionKey: "agent:main:subagent:child", expected: [] },
+    { label: "exec stall", sessionKey: "agent:main:main", stall: true, expected: [] },
     { label: "other event", sessionKey: "agent:main:main", otherEvent: true, expected: [] },
   ])("keeps the selected model policy on completion: $label", async (testCase) => {
     const { resolveModelFallbackOptions } = await import("./agent-runner-run-params.js");
@@ -833,7 +834,10 @@ describe("ordinary session event execution", () => {
         kind: "internal_system",
         sourceTool: "otherEvent" in testCase ? "plugin" : "exec",
       },
-      internalEventExecution: createEventExecution(),
+      internalEventExecution: {
+        ...createEventExecution(),
+        execCompletion: "stall" in testCase || "otherEvent" in testCase ? undefined : true,
+      },
       config: {
         agents: {
           defaults: {

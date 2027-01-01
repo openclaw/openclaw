@@ -110,7 +110,7 @@ export function resolveModelFallbackOptions(
     config,
     (!isHostGeneratedInputProvenance(run.inputProvenance) &&
       resolveReplyRunTrigger({ followupRun: { run } }) === "user") ||
-      (isExecCompletionInputProvenance(run.inputProvenance) &&
+      (run.internalEventExecution?.execCompletion &&
         !run.subagentSpawnLineage &&
         !isSubagentSessionKey(run.sessionKey))
       ? "chat"

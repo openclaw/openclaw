@@ -235,7 +235,11 @@ describe("executeAgentTurn: CLI credential selection", () => {
       const followupRun = createFollowupRun();
       if (completion) {
         followupRun.run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
-        followupRun.run.internalEventExecution = { onStarted: vi.fn(), onTerminal: vi.fn() };
+        followupRun.run.internalEventExecution = {
+          onStarted: vi.fn(),
+          onTerminal: vi.fn(),
+          execCompletion: true,
+        };
       }
       onTestFinished(() => {
         closeOpenClawAgentDatabaseByPath(
