@@ -167,7 +167,9 @@ describe("speech with saved API keys", () => {
               },
             },
           };
-          if (endpoint === "inherited") cfg.tts = { ...cfg.tts, providers: { minimax: {} } };
+          if (endpoint === "inherited") {
+            cfg.tts = { ...cfg.tts, providers: { minimax: {} } };
+          }
           await state.writeConfig(cfg);
           await state.writeAuthProfiles({
             version: 1,
