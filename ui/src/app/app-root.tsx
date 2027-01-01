@@ -273,9 +273,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     }
     const androidHost = isNativeAndroidHost();
     host.ownerDocument.documentElement.classList.toggle("openclaw-native-android", androidHost);
-    if (androidHost) {
-      void import("../styles/native-android.css");
-    }
     void import("../components/session-progress-hovercard-registration.ts");
     if (window) {
       Object.defineProperty(window, "openclawControlUi", {

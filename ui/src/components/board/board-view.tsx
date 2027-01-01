@@ -1,6 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Errored, For, onSettled, Show } from "solid-js";
-import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
+import { isNativeAndroidHost, isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { registerBoardDocumentEnglish } from "../../i18n/locales/en-board-document.ts";
 import { BOARD_GRID_COLUMNS } from "../../lib/board/grid-constants.ts";
 import {
@@ -16,8 +16,9 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { resolveSessionTitleText } from "../../lib/session-display.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
-import "../../styles/board.css";
+import { retainShadowStyles } from "../solid/shadow-styles.ts";
 import { BoardTabs } from "./board-tabs.tsx";
+import "../../styles/board.css";
 import {
   createBoardViewState,
   orderedWidgets,
@@ -27,6 +28,7 @@ import {
 } from "./board-view-state.ts";
 import type { BoardWidgetCellMethods, BoardWidgetCellProps } from "./board-widget-cell-options.ts";
 import { BoardWidgetCell } from "./board-widget-cell.solid.tsx";
+import androidMenuStyles from "./board-widget-menu-android.css?inline";
 
 registerEnglishCatalog(registerBoardDocumentEnglish);
 
@@ -57,6 +59,9 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     },
   );
   views.set(host, owner);
+  onSettled(() =>
+    isNativeAndroidHost() ? retainShadowStyles(host.ownerDocument, [androidMenuStyles]) : undefined,
+  );
   let disposed = false;
   const cellKey = (name: string) =>
     JSON.stringify([

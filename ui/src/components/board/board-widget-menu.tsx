@@ -100,7 +100,7 @@ export function boardWidgetMenuEntries(params: {
         ]),
     {
       id: "remove",
-      label: t("board.widget.deleteWidget"),
+      label: isNativeAndroidHost() ? t("board.widget.deleteWidget") : t("board.widget.remove"),
       class: "board-widget__menu-danger",
       disabled: params.disabled,
       icon: sections ? (
