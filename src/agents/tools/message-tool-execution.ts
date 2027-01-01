@@ -30,10 +30,8 @@ import {
 } from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
-import { EmptyMessageSendError } from "../../infra/outbound/message-action-send-payload.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-reply-mirror.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { sentMediaDigestScope, sentMediaDigestsKey } from "../../media/sent-media-digests.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
@@ -97,9 +95,8 @@ import {
 import { buildMessageToolThreadingContext } from "./message-tool-threading-context.js";
 import { createMessageToolTurnAuthority } from "./message-tool-turn-authority.js";
 import {
+  hasNoReplyControlToken,
   hasSanitizedSendPayloadContent,
-  mayCarrySendContent,
-  removeNoReplyControlToken,
   sanitizeMessageToolVisiblePayload,
   type VisibleTextSuppressionReason,
 } from "./message-tool-visible-content.js";
@@ -108,8 +105,6 @@ import {
   resolvePollVoteEchoRoute,
   suppressPollVoteEcho,
 } from "./poll-vote-echo.js";
-
-const log = createSubsystemLogger("agents/tools/message-tool");
 
 export function createMessageTool(options?: MessageToolOptions): AnyAgentTool {
   const steps = createMessageToolSteps(options, readMessageToolSessionEntry(options));
@@ -376,18 +371,14 @@ function* createMessageToolSteps(
               : "Suppressed outbound message text because it matched internal runtime context.",
         });
       }
-      const removedNoReplyToken = action === "send" && removeNoReplyControlToken(params);
-      const refuseNoReplySend = () => {
-        log.warn("refused send of the NO_REPLY control token");
+      if ((action === "send" || action === "broadcast") && hasNoReplyControlToken(params)) {
+        decisions.recordVisibleTextSuppressed("no_reply_control_token");
         return jsonResult({
           status: "suppressed",
           reason: "no_reply_control_token",
           message:
-            "Nothing was sent: NO_REPLY is a private silent-reply control token, not channel content. If this turn must return a reply or result, finish with that. Only if it may end silently, make NO_REPLY the entire final answer.",
+            "Nothing was sent: NO_REPLY is not message text. To send the rest of this message, call again without NO_REPLY. If this turn owes a reply or result, finish with that. If it may end silently, make NO_REPLY the entire final answer.",
         });
-      };
-      if (removedNoReplyToken && !mayCarrySendContent(params)) {
-        return refuseNoReplySend();
       }
       if (explicitTargetGuard) {
         decisions.runBoundary(() => explicitTargetGuard.require(params, action));
@@ -680,9 +671,6 @@ function* createMessageToolSteps(
               ),
             );
           } catch (error) {
-            if (removedNoReplyToken && error instanceof EmptyMessageSendError) {
-              return refuseNoReplySend();
-            }
             const partialResult = projectScheduledMessageActionPartialResult({
               error,
               action,

@@ -9,10 +9,7 @@ import {
   getBootEchoContextForSession,
   stripBootEchoFromOutboundText,
 } from "../../gateway/boot-echo-guard.js";
-import {
-  parseControlParam,
-  parseJsonMessageParam,
-} from "../../infra/outbound/message-action-params.js";
+import { parseJsonMessageParam } from "../../infra/outbound/message-action-params.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
 import { stripReasoningTagsFromText } from "../../shared/text/reasoning-tags.js";
@@ -201,7 +198,7 @@ function sanitizePresentationTextFields(
 }
 
 function readAttachmentMediaParam(params: Record<string, unknown>): string {
-  for (const key of ["media", "mediaUrl", "path", "filePath", "fileUrl", "image"]) {
+  for (const key of ["media", "mediaUrl", "path", "filePath", "fileUrl"]) {
     const value = readToolStringParam(params, key);
     if (value) {
       return value;
@@ -228,6 +225,18 @@ function readStructuredAttachmentMediaParam(value: unknown): string | undefined 
 
 const SEND_TEXT_FIELDS = ["message", "text", "content", "caption", "SendMessage"] as const;
 
+export function hasNoReplyControlToken(params: Record<string, unknown>): boolean {
+  return SEND_TEXT_FIELDS.some((field) => {
+    const value = params[field];
+    return (
+      typeof value === "string" &&
+      isSilentReplyText(
+        parseInlineDirectives(value, { stripAudioTag: true, stripReplyTags: true }).text,
+      )
+    );
+  });
+}
+
 export function hasSanitizedSendPayloadContent(params: Record<string, unknown>): boolean {
   let text: string | undefined;
   for (const field of SEND_TEXT_FIELDS) {
@@ -247,37 +256,6 @@ export function hasSanitizedSendPayloadContent(params: Record<string, unknown>):
     location: params.location,
   });
   return hasPayload || Boolean(readToolStringParam(params, "buffer"));
-}
-
-export function removeNoReplyControlToken(params: Record<string, unknown>): boolean {
-  let removed = false;
-  for (const field of SEND_TEXT_FIELDS) {
-    const value = params[field];
-    if (
-      typeof value === "string" &&
-      isSilentReplyText(
-        parseInlineDirectives(value, { stripAudioTag: true, stripReplyTags: true }).text,
-      )
-    ) {
-      delete params[field];
-      removed = true;
-    }
-  }
-  if (removed) {
-    params.message ??= "";
-  }
-  return removed;
-}
-
-export function mayCarrySendContent(params: Record<string, unknown>): boolean {
-  return (
-    hasSanitizedSendPayloadContent(params) ||
-    Boolean(readToolStringParam(params, "voiceText")) ||
-    Object.values(params).some((value) => {
-      const parsed = parseControlParam(value);
-      return typeof parsed === "object" && parsed !== null && Object.keys(parsed).length > 0;
-    })
-  );
 }
 
 export function sanitizeMessageToolVisiblePayload(

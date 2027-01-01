@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   projectPluginMessageDeliveryFact,
   type EmbeddedMessageDeliveryFact,
@@ -14,7 +13,6 @@ import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { stampAgentControls } from "../../interactive/agent-control.js";
 import {
-  hasReplyPayloadContent,
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
   renderMessagePresentationFallbackText,
@@ -93,28 +91,6 @@ type SendActionParams = {
   threadId?: string | number;
 };
 
-function requiresCoreSend({ input }: OutboundSendContext): boolean {
-  return input.forceCoreDelivery === true || input.requireQueuePersistence === true;
-}
-
-function resolveSendPayloadPreparer(ctx: OutboundSendContext) {
-  return !requiresCoreSend(ctx) && ctx.channelPlugin.outbound
-    ? ctx.channelPlugin.actions?.prepareSendPayload
-    : undefined;
-}
-
-export async function hasChannelPreparedContent(
-  ctx: OutboundSendContext,
-  to: string,
-): Promise<boolean> {
-  const prepared = await resolveSendPayloadPreparer(ctx)?.({
-    ctx: { ...createChannelActionContext({ ctx, action: "send" }), inboundEventKind: undefined },
-    to,
-    payload: { text: "", channelData: asOptionalRecord(ctx.params.channelData) },
-  });
-  return Boolean(prepared && hasReplyPayloadContent(prepared));
-}
-
 function markAgentControls(payload: ReplyPayload): ReplyPayload {
   if (!payload.presentation && !payload.interactive) {
     return payload;
@@ -191,9 +167,14 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     params.bestEffort === false || params.ctx.input.requireQueuePersistence
       ? "required"
       : "best_effort";
-  const requiresCoreDelivery = requiresCoreSend(params.ctx);
+  const requiresCoreDelivery =
+    params.ctx.input.forceCoreDelivery === true ||
+    params.ctx.input.requireQueuePersistence === true;
   const channelPlugin = params.ctx.channelPlugin;
-  const prepareSendPayload = resolveSendPayloadPreparer(params.ctx);
+  const prepareSendPayload =
+    !requiresCoreDelivery && channelPlugin.outbound
+      ? channelPlugin.actions?.prepareSendPayload
+      : undefined;
   const preparedPayload = prepareSendPayload
     ? await prepareSendPayload({
         ctx: createChannelActionContext({ ctx: params.ctx, action: "send", reply: params.reply }),
