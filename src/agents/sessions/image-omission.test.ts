@@ -77,6 +77,31 @@ it("finds the removed images again at a second compaction without a completed re
 });
 
 it.each([
+  ["failed", "error", ["removed", "latest"]],
+  ["completed", "stop", []],
+] as const)(
+  "reads images removed by the previous checkpoint after a %s reply",
+  (_name, stopReason, expected) => {
+    const entries = [
+      {
+        type: "compaction",
+        id: "checkpoint",
+        parentId: null,
+        timestamp: "",
+        summary: "",
+        firstKeptEntryId: "checkpoint",
+        tokensBefore: 1,
+        details: { unseenImageMessages: ["removed"] },
+      } satisfies SessionEntry,
+      photo("latest"),
+      entry("reply", makeAssistantMessageFixture({ provider: "anthropic", stopReason })),
+      entry("kept", { role: "user", content: "next", timestamp: 3 }),
+    ];
+    expect(findUnseenImageMessages(entries, "kept")).toEqual(expected);
+  },
+);
+
+it.each([
   ["photo", [{ type: "image", data: "A".repeat(100), mimeType: "image/jpeg" }]],
   ["photo saved without its data", [{ type: "image", mimeType: "image/png", omitted: true }]],
   ["plain text among the blocks", ["text", null, { type: "text", text: "ü" }]],

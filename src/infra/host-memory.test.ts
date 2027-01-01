@@ -2,7 +2,10 @@ import * as fs from "node:fs";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
-import { ensureCliLiveSessionMemory } from "../agents/cli-runner/cli-live-session-registry.js";
+import {
+  finishCliLiveSessionTurn,
+  prepareCliLiveSessionStart,
+} from "../agents/cli-runner/cli-live-session-registry.js";
 import {
   captureCgroupV2WorkingSetReader,
   readCgroupV2MemoryLimits,
@@ -137,10 +140,11 @@ it("admits a CLI live session under Bun on macOS unless reclaimable memory is lo
   const signal = new AbortController().signal;
 
   setMachMemory({ free: 512 * MiB, inactive: 16 * GiB, purgeable: 2 * GiB });
-  await expect(ensureCliLiveSessionMemory(context, signal)).resolves.toBeUndefined();
+  await expect(prepareCliLiveSessionStart(context, signal)).resolves.toBeUndefined();
+  finishCliLiveSessionTurn(signal);
 
   setMachMemory({ free: 128 * MiB, inactive: 128 * MiB, purgeable: 0 });
-  await expect(ensureCliLiveSessionMemory(context, signal)).rejects.toMatchObject({
+  await expect(prepareCliLiveSessionStart(context, signal)).rejects.toMatchObject({
     code: "cli_live_session_host_memory",
   });
 });

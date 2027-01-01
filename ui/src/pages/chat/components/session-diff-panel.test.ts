@@ -542,6 +542,60 @@ describe("SessionDiffPanel", () => {
     expect(panel.textContent).toContain("between one");
   });
 
+  it.each(["open", "folded"])(
+    "reveals unchanged lines in a file with %s code regions",
+    async (state) => {
+      const region = (name: string) => [
+        `function ${name}() {`,
+        "  const a = 1;",
+        "  return a;",
+        "}",
+      ];
+      const before = [
+        ...region("first"),
+        ...Array.from({ length: 30 }, (_, index) => `const gap${index} = ${index};`),
+        ...region("second"),
+      ];
+      const after = before.map((line) => line.replace("const a = 1;", "const a = 2;"));
+      const hunk = (start: number) => [
+        `@@ -${start},4 +${start},4 @@`,
+        ` ${before[start - 1]}`,
+        `-${before[start]}`,
+        `+${after[start]}`,
+        ` ${before[start + 1]}`,
+        ` ${before[start + 2]}`,
+      ];
+      const response = fileResult([...hunk(1), ...hunk(35)].join("\n"));
+      const { panel, update } = mountPanel();
+      update({
+        loader: async () => ({
+          ...response,
+          files: [{ ...response.files[0]!, path: "example.ts" }],
+        }),
+        loadFileText: async () => after.join("\n"),
+      });
+      const click = (selector: string) => panel.querySelector<HTMLButtonElement>(selector)!.click();
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      if (state === "folded") {
+        click(".session-diff__code-toggle");
+        await waitForSolid(() =>
+          expect(panel.querySelector(".session-diff__code-placeholder")).not.toBeNull(),
+        );
+      }
+
+      click(".session-diff__gap-count");
+
+      await waitForSolid(() => expect(panel.textContent).toContain("const gap15 = 15;"));
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      click(".session-diff__file-toggle");
+      await waitForSolid(() => expect(panel.querySelector(".session-diff__file-body")).toBeNull());
+    },
+  );
+
   it("refreshes the diff instead of expanding file text from a stale gap snapshot", async () => {
     const loader = vi
       .fn<NonNullable<SessionDiffProps["loader"]>>()

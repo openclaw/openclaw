@@ -136,6 +136,15 @@ export function wakeSessionControllerMailboxes(key: string) {
   }
 }
 
+export function resumeSessionControllerMailboxes(target: SessionTarget) {
+  for (const { mailbox } of findSessionControllerEntries(target.sessionKey, target)) {
+    for (const input of mailbox?.entries ?? []) {
+      input.paused = undefined;
+    }
+    mailbox?.wake();
+  }
+}
+
 export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
   const mailbox = getExistingSessionControllerMailbox(key, target);
   return (
@@ -261,6 +270,7 @@ export function submitSessionControllerTask(
     signal?: AbortSignal;
     target?: SessionTarget;
     projectSessionActive?: false;
+    optionalMaintenance?: true;
     requester?: SessionControllerSourceAdapter["requester"];
     onCancelled?: (reason?: unknown) => void;
     onSettled?: () => Promise<void>;
@@ -274,6 +284,7 @@ export function submitSessionControllerTask(
       signal: params.signal,
       requester: params.requester,
       projectSessionActive: params.projectSessionActive,
+      optionalMaintenance: params.optionalMaintenance,
       cancel: params.onCancelled,
       onSettled: params.onSettled,
     },
