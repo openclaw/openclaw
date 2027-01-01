@@ -42,8 +42,7 @@ extension OpenClawChatViewModel {
             target.canonicalSessionKey,
             target.agentID ?? "",
             target.sessionRoutingContract ?? "",
-            sessionID ?? "",
-            self.isLocalComposerDraft ? "draft" : "session",
+            self.isLocalComposerDraft ? "" : sessionID ?? "",
         ].joined(separator: "\u{1f}")
     }
 
@@ -68,7 +67,7 @@ extension OpenClawChatViewModel {
     }
 
     var composerCapabilityControlsAvailable: Bool {
-        self.composerCapabilityCatalog.sessionSettingsAvailable
+        !self.isAwaitingSessionOpen && self.composerCapabilityCatalog.sessionSettingsAvailable
     }
 
     var composerAccessRefreshing: Bool {
@@ -76,6 +75,7 @@ extension OpenClawChatViewModel {
     }
 
     private func composerMutationAllowed(_ granted: Bool) -> Bool {
+        guard !self.isAwaitingSessionOpen else { return false }
         guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
         return !self.supportsComposerCapabilities || granted
     }
@@ -341,7 +341,7 @@ extension OpenClawChatViewModel {
     }
 
     func loadComposerCapabilities(force: Bool = false) async {
-        guard self.supportsComposerCapabilities else { return }
+        guard self.supportsComposerCapabilities, !self.isAwaitingSessionOpen else { return }
         let ownerID = self.composerCapabilityOwnerID
         if !force,
            self.composerCapabilityState.ownerID == ownerID,
@@ -493,6 +493,12 @@ extension OpenClawChatViewModel {
 
     static var toolOverridesClearedNextRunNotice: String {
         String(localized: "Tool overrides will be cleared for the next reply.")
+    }
+
+    var composerPermissionAppliesNextReply: Bool {
+        guard let session = self.activeSessionEntry(), session.hasActiveRun == true,
+              let runtime = session.agentRuntime?.id else { return false }
+        return runtime != "openclaw"
     }
 
     static var permissionsNextRunNotice: String {

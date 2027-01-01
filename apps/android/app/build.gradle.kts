@@ -304,6 +304,7 @@ val generateNativeI18n =
         "packages/normalization-core/src/expect.ts",
         "apps/.i18n/native-source.json",
         "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
+        "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-operations.json",
       ).map(repositoryRoot::resolve),
       fileTree(repositoryRoot.resolve("apps/android")) {
         include(

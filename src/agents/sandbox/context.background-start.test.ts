@@ -14,7 +14,7 @@ import { createConfig } from "./context-custody.test-support.js";
 import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { createSandboxFsBridge, resolveSandboxReferencePath } from "./fs-bridge.js";
 import { isSandboxProvisioningError } from "./provisioning-error.js";
-import { getSandboxStart } from "./starting-context.js";
+import { createStartingSandboxContext, getSandboxStart } from "./starting-context.js";
 import type { SandboxContext } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -28,7 +28,11 @@ vi.mock("./docker-backend.js", async (importOriginal) => ({
   createPodmanSandboxBackend: createBackend,
 }));
 
-const { resolveSandboxContext, resolveSandboxContextBeforeStart } = await import("./context.js");
+const {
+  ensureSandboxWorkspaceForSession,
+  resolveSandboxContext,
+  resolveSandboxContextBeforeStart,
+} = await import("./context.js");
 let start = Promise.withResolvers<SandboxBackendHandle>();
 let requested = Promise.withResolvers<void>();
 const openSandboxes: SandboxContext[] = [];
@@ -130,6 +134,88 @@ it("returns before the container runs, and commands wait for it", async () => {
   await getSandboxStart(backend)!();
   expect(backend.prepareProcessCleanup!({}).env).toEqual({ MARK: "1" });
   expect(() => bridge.resolvePath({ filePath: "masked/a" })).toThrow("container-only");
+});
+
+it("keeps an empty prompt bound while a previously used sandbox starts in the background", async () => {
+  const root = await fs.realpath(tempDirs.make("sandbox-empty-selection-"));
+  const params = {
+    config: createConfig({
+      backend: "podman",
+      scope: "session",
+      workspaceAccess: "ro",
+      workspaceRoot: path.join(root, "sandboxes"),
+    }),
+    sessionKey: "agent:main:empty",
+    workspaceDir: root,
+    skillsSnapshot: { prompt: "", skills: [], skillFilter: [] },
+  };
+  const info = await ensureSandboxWorkspaceForSession(params);
+  if (!info?.skillsWorkspaceDir) {
+    throw new Error("Missing sandbox skills directory");
+  }
+  const manifest = path.join(info.skillsWorkspaceDir, "skills", ".openclaw-sync.json");
+  await fs.writeFile(
+    manifest,
+    JSON.stringify({
+      ...JSON.parse(await fs.readFile(manifest, "utf8")),
+      runtime: {
+        generations: [],
+        selections: [
+          {
+            contextKey: "a".repeat(64),
+            identity: '["demo","demo"]',
+            skillName: "demo",
+            destination: null,
+          },
+        ],
+      },
+    }),
+  );
+  const opened = resolveSandboxContextBeforeStart(params);
+  await requested.promise;
+  expect(await pending(opened)).toBe(false);
+  const sandbox = await opened;
+  if (!sandbox?.backend) {
+    throw new Error("Expected a starting sandbox");
+  }
+  openSandboxes.push(sandbox);
+  expect(sandbox.skillsSelectionBound).toBe(true);
+  expect(sandbox.skillUsagePaths).toEqual([]);
+  expect(sandbox.skillsPending).toBeUndefined();
+  const command = sandbox.backend.runShellCommand({ script: "true" });
+  expect(await pending(command)).toBe(true);
+  start.resolve(startedBackend());
+  expect((await command).code).toBe(0);
+});
+
+it("holds project folder readers until the earlier changes are checked", async () => {
+  const { sandbox, backend, bridge } = await open();
+  const checked = Promise.withResolvers<boolean>();
+  const starting = createStartingSandboxContext(
+    { ...sandbox, backend, fsBridge: bridge },
+    new Promise(() => {}),
+    () => checked.promise,
+  );
+  const reader = starting.workspaceSync!.settle();
+  expect(await pending(reader)).toBe(true);
+  checked.resolve(false);
+  await reader;
+
+  const settle = vi.fn(async () => {});
+  const container = Promise.withResolvers<Parameters<typeof createStartingSandboxContext>[0]>();
+  const planned = { ...sandbox, backend, fsBridge: bridge };
+  const blocked = createStartingSandboxContext(
+    planned,
+    container.promise,
+    async () => true,
+  ).workspaceSync!.settle();
+  expect(await pending(blocked)).toBe(true);
+  container.resolve({
+    ...planned,
+    workspaceSync: { defer: () => {}, settle, finish: async () => {} },
+  });
+  await blocked;
+  expect(settle).toHaveBeenCalledOnce();
 });
 
 it("checks file operations against the mounts of the started container", async () => {

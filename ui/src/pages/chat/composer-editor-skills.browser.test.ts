@@ -16,6 +16,7 @@ import {
 } from "../../lib/composer-input.ts";
 import { createReferenceComposerBinding } from "../../lib/reactive/composer-editor.ts";
 import "../../test-helpers/load-styles.ts";
+import "./components/composer-editor-references.ts";
 import { composerSkillExtension } from "./components/composer-editor-skills.ts";
 
 function fixture(value: string, person = false) {

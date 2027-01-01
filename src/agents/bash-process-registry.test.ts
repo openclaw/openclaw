@@ -6,6 +6,7 @@ import {
   acknowledgeNotifyOnExitFrom,
   addSession,
   appendOutput,
+  beginNotifyOnExit,
   clearFinishedSessionsForScopes,
   deleteSession,
   getFinishedSession,
@@ -13,10 +14,12 @@ import {
   listFinishedSessions,
   markBackgrounded,
   markExited,
+  markProcessAwaitedByYield,
   onBackgroundProcessesChanged,
   prepareSessionPoll,
   recordNotifyOnExitRemoval,
   setDurableProcessObserver,
+  settleNotifyOnExit,
   tail,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
@@ -117,6 +120,30 @@ it("coalesces output without serializing a target for every chunk and preserves 
     });
     expect(observed).toHaveLength(3);
     expect(serializations).toBe(0);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it("announces the start and end of a wait without the output delay", () => {
+  vi.useFakeTimers();
+  const session = makeSession({ id: "awaited" });
+  session.scopeKey = "chat";
+  const changed = vi.fn();
+  const unsubscribe = onBackgroundProcessesChanged(changed);
+  try {
+    appendOutput(session, "stdout", "progress");
+    vi.advanceTimersByTime(1);
+    expect(changed).not.toHaveBeenCalled();
+    void markProcessAwaitedByYield(session, "yielded-run");
+    vi.advanceTimersByTime(1);
+    expect(changed).toHaveBeenCalledTimes(1);
+    beginNotifyOnExit(session);
+    markExited(session, 0, null, "completed");
+    vi.advanceTimersByTime(1);
+    settleNotifyOnExit(session);
+    vi.advanceTimersByTime(1);
+    expect(changed).toHaveBeenCalledTimes(2);
   } finally {
     unsubscribe();
   }

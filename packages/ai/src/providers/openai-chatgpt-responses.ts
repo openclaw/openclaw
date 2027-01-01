@@ -1,4 +1,3 @@
-import type * as NodeZlib from "node:zlib";
 import { consumeResponseBytes } from "@openclaw/normalization-core";
 import {
   extractErrorCodeOrErrno,
@@ -12,6 +11,7 @@ import {
   resolveAiTransportHeaderSentinels,
   type AiTransportHost,
 } from "../host.js";
+import { providerRequestObservation, providerSnapshotText } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
@@ -29,7 +29,6 @@ import {
 import { buildManagedResponsesFetch } from "../transports/openai-responses-request-fetch.js";
 import { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
 import { processResponsesStream } from "../transports/openai-responses-stream-internal.js";
-import type { CompletedResponse } from "../transports/openai-responses-stream-types-internal.js";
 import {
   createOpenAIProviderAcceptanceHook,
   createOpenAIResponseHook,
@@ -60,6 +59,7 @@ import {
 } from "../utils/diagnostics.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord } from "../utils/headers.js";
+import { getNodeZstd } from "../utils/node-zstd.js";
 import { resolveOpenAICodexAccountId } from "../utils/oauth/openai-chatgpt-jwt.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import { WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE } from "../utils/retryable-network-errors.js";
@@ -177,16 +177,9 @@ function formatRequestTimeoutError(timeoutMs: number, cause: unknown): Error {
   });
 }
 
-type ProcessWithZlibBuiltinModule = typeof process & {
-  getBuiltinModule?: (id: "node:zlib") => typeof NodeZlib;
-};
-
 function compressRequestBodyZstd(bodyJson: string): Uint8Array<ArrayBuffer> | null {
-  if (typeof process === "undefined" || !(process.versions?.node || process.versions?.bun)) {
-    return null;
-  }
-  const zlib = (process as ProcessWithZlibBuiltinModule).getBuiltinModule?.("node:zlib");
-  if (!zlib || typeof zlib.zstdCompressSync !== "function") {
+  const zlib = getNodeZstd();
+  if (!zlib) {
     return null;
   }
   try {
@@ -217,6 +210,8 @@ export const streamOpenAICodexResponses: StreamFunction<
 
     try {
       const unresolvedApiKey = requireApiKey(model.provider, options?.apiKey);
+      const requestObservation = providerRequestObservation.get(options);
+      requestObservation?.onEndpoint?.(resolveCodexUrl(model.baseUrl));
       const transportHost = getAiTransportHost();
       const websocketState = getOpenAICodexWebSocketRuntimeState(transportHost);
       const apiKey = transportHost.resolveSecretSentinel(unresolvedApiKey);
@@ -250,6 +245,8 @@ export const streamOpenAICodexResponses: StreamFunction<
         activitySignal,
       ) =>
         processResponsesStream(events, output, stream, model, {
+          requestObservation,
+          projectSnapshotText: providerSnapshotText.get(options),
           serviceTier: resolveOpenAIResponsesNativePricing(model)
             ? normalizeOpenAIWireServiceTier(requestServiceTier)
             : streamOptions?.serviceTier,
@@ -265,18 +262,21 @@ export const streamOpenAICodexResponses: StreamFunction<
           applyServiceTierPricing: (usage, serviceTier) =>
             applyResponsesServiceTierPricing(usage, serviceTier, model),
         });
-      const completeStream = (ErrorType: new (message: string) => Error) => {
+      const completeStream = (ErrorType: new (message: string) => Error, terminalAt: number) => {
         if (activeSignal?.aborted) {
           throw transportAbortError(activeSignal);
         }
         if (output.stopReason === "aborted" || output.stopReason === "error") {
           throw new ErrorType(output.errorMessage ?? "An unknown error occurred");
         }
-        stream.push({
-          type: "done",
-          reason: output.stopReason as "stop" | "length" | "toolUse",
-          message: output,
-        });
+        stream.push(
+          {
+            type: "done",
+            reason: output.stopReason as "stop" | "length" | "toolUse",
+            message: output,
+          },
+          terminalAt,
+        );
         stream.end();
       };
       const transport = options?.transport || "auto";
@@ -320,7 +320,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           const dispatch: { request?: RequestBody } = {};
           websocketStarted = false;
           try {
-            await processWebSocketStream(
+            const { terminalAt } = await processWebSocketStream(
               websocketState,
               websocketAuthority,
               activeAttempt.request,
@@ -339,7 +339,7 @@ export const streamOpenAICodexResponses: StreamFunction<
               },
               options?.signal,
             );
-            completeStream(CodexApiError);
+            completeStream(CodexApiError, terminalAt);
             return;
           } catch (error) {
             const aborted = activeSignal?.aborted;
@@ -522,8 +522,12 @@ export const streamOpenAICodexResponses: StreamFunction<
         hook: createOpenAIProviderAcceptanceHook(options, response, model),
         onReady: () => stream.push({ type: "start", partial: output }),
       });
-      await processStream(hookedResponseStream, dispatchedServiceTier, options);
-      completeStream(Error);
+      const { terminalAt } = await processStream(
+        hookedResponseStream,
+        dispatchedServiceTier,
+        options,
+      );
+      completeStream(Error, terminalAt);
     } catch (error) {
       await responsesRequestLifecycle
         .get(options)
@@ -1049,7 +1053,7 @@ async function processWebSocketStream(
   payloadVariant: ResponsesEncryptedContentAttempt<RequestBody>["kind"] = "initial",
   onRequestSent?: (request: RequestBody) => void,
   activitySignal?: AbortSignal,
-): Promise<CompletedResponse | null | undefined> {
+): ReturnType<typeof processResponsesStream> {
   const { socket, entry, release } = await acquireWebSocket(
     state,
     authority,

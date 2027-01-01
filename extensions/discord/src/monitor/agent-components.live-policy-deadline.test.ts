@@ -22,12 +22,12 @@ import {
   modalFixture,
   modalReply,
 } from "./agent-components.modal.test-support.js";
-import type { DiscordLivePolicy, DiscordLivePolicyReader } from "./live-policy.js";
+import type { DiscordLivePolicyReader } from "./live-policy.js";
 
 const cfg: OpenClawConfig = {
   channels: { discord: { dmPolicy: "allowlist", allowFrom: ["123456789"] } },
 };
-const policy: DiscordLivePolicy = {
+const policy: Awaited<ReturnType<DiscordLivePolicyReader>> = {
   isCurrent: () => true,
   accountId: "default",
   cfg,
@@ -75,7 +75,7 @@ describe("Discord component policy deadlines", () => {
   it.each(["resolve", "reject"] as const)(
     "rejects a slow modal interaction without consuming it when policy later $0s",
     async (outcome) => {
-      const pendingPolicy = createDeferred<DiscordLivePolicy>();
+      const pendingPolicy = createDeferred<Awaited<ReturnType<DiscordLivePolicyReader>>>();
       const button = await createModalScenario(() => pendingPolicy.promise);
       const { interaction, post, patch } = createButtonInteraction("interaction-1");
       const data: ComponentData = { cid: "btn_1", mid: "mdl_1" };

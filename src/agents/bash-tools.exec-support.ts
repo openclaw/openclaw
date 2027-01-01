@@ -7,6 +7,7 @@ import {
   buildBackgroundExecFollowUp,
   type ExecDroppedOutputFacts,
   type ExecProcessOutcome,
+  EXEC_EARLIER_OUTPUT_OMITTED,
   renderExecDroppedOutputNote,
   renderExecOutputText,
 } from "./bash-tools.exec-output.js";
@@ -80,6 +81,9 @@ export function buildExecForegroundResult(params: {
   const warning = params.warningText?.trim();
   const warningText = warning ? `${params.warningText}\n\n` : "";
   const retentionCapNote = params.session ? renderExecDroppedOutputNote(params.session) : "";
+  const detailWarning = [warning, retentionCapNote && EXEC_EARLIER_OUTPUT_OMITTED]
+    .filter(Boolean)
+    .join("\n\n");
   const file = params.session?.outputFile;
   const spillPath = file?.path ?? params.session?.logPath;
   const spillTruncated = file?.limitReached === true;
@@ -98,7 +102,7 @@ export function buildExecForegroundResult(params: {
     ...(outcome.status === "failed" ? { timedOut: outcome.timedOut } : {}),
     noOutputTimedOut: outcome.noOutputTimedOut,
     cwd: params.cwd,
-    ...(warning ? { warningText: warning } : {}),
+    ...(detailWarning ? { warningText: detailWarning } : {}),
     ...(spillPath
       ? { spill: { path: spillPath, ...(spillTruncated ? { truncated: true } : {}) } }
       : {}),

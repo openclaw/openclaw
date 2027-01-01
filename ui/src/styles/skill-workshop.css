@@ -1070,6 +1070,14 @@
     justify-content: space-between;
   }
 
+  .sw-hub-header .sw-learning__state {
+    min-width: 0;
+    height: auto;
+    min-height: 28px;
+    border-radius: 14px;
+    white-space: normal;
+  }
+
   .sw-hub-header .sw-learning__gear {
     margin-inline-start: auto;
   }

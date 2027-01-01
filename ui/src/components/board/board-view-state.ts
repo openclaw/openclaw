@@ -20,6 +20,7 @@ import type { BoardViewCallbacks, BoardWidgetFrameUrl } from "../../lib/board/vi
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import { showConfirmDialog } from "../confirm-dialog.ts";
 import { orderedBoardTabs } from "./board-tabs.tsx";
 import type {
   BoardWidgetCellCallbacks,
@@ -81,6 +82,7 @@ export function createBoardViewState(
   props: BoardViewProps,
   host: BoardViewElement,
   cells: () => SolidBridgeElement<BoardWidgetCellProps, BoardWidgetCellMethods>[],
+  boardName: () => string | undefined,
 ) {
   let gesture: BoardPointerGesture | null = null;
   let gestureListeners: (() => void)[] = [];
@@ -88,6 +90,7 @@ export function createBoardViewState(
   let mutationPending = false;
   let mutationRequestId = 0;
   let previous: BoardViewProps | undefined;
+  let removal: { request: AbortController; name: string; title: string } | undefined;
   const visitedTabs = new Set<string>();
   const tabs = createMemo(() => orderedBoardTabs(props.snapshot?.tabs ?? []));
   const activeTab = createMemo(
@@ -135,7 +138,19 @@ export function createBoardViewState(
   });
   const contentHeights = { get: (name: string) => presentation.contentHeights[name]?.height };
   const fitAutoContent = () => props.fitAutoContent || boardChromeRowPx() > 0;
-  onSettled(() => stopGesture);
+  onSettled(() => {
+    const stopBack = listen(window, "openclaw:native-file-back", (event) => {
+      if (removal) {
+        event.preventDefault();
+        removal.request.abort();
+      }
+    });
+    return () => {
+      stopBack();
+      stopGesture();
+      removal?.request.abort();
+    };
+  });
 
   function sync(local: Presentation): void {
     const before = previous;
@@ -184,6 +199,13 @@ export function createBoardViewState(
         if (!tabIds.has(tabId)) {
           visitedTabs.delete(tabId);
         }
+      }
+    }
+    const pendingRemoval = removal;
+    if (pendingRemoval && (ownerChanged || snapshotChanged)) {
+      const target = props.snapshot?.widgets.find((widget) => widget.name === pendingRemoval.name);
+      if (ownerChanged || !target || (target.title || target.name) !== pendingRemoval.title) {
+        queueMicrotask(() => pendingRemoval.request.abort());
       }
     }
     if (ownerChanged || before?.activeTabId !== props.activeTabId) {
@@ -397,11 +419,35 @@ export function createBoardViewState(
         }
       });
     },
-    remove: async (widget) =>
-      applyOps(
+    remove: async (widget) => {
+      const title = widget.title || widget.name;
+      const board = boardName();
+      const request = new AbortController();
+      const pending = { request, name: widget.name, title };
+      removal?.request.abort();
+      removal = pending;
+      const confirmed = await showConfirmDialog({
+        title: t("board.widget.deleteTitle", { title }),
+        message: board
+          ? t("board.widget.deleteMessage", { board })
+          : t("board.widget.deleteMessageUntitled"),
+        confirmLabel: t("board.widget.deleteWidget"),
+        danger: true,
+        compact: true,
+        signal: request.signal,
+      }).finally(() => {
+        if (removal === pending) {
+          removal = undefined;
+        }
+      });
+      if (!confirmed || request.signal.aborted || !props.canMutate) {
+        return;
+      }
+      await applyOps(
         [{ kind: "widget_remove", name: widget.name }],
-        t("board.announcement.removed", { title: widget.title || widget.name }),
-      ),
+        t("board.announcement.removed", { title }),
+      );
+    },
     nudge: async (widget, direction) => {
       const widgets = orderedWidgets(layoutWidgets(), activeTab()?.tabId ?? widget.tabId);
       const current = widgets.find((entry) => entry.name === widget.name);

@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import type { UsersListResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   bytesToBase64url,
@@ -152,12 +152,12 @@ it("retains approved member display in canonical profiles after invite sweep and
       mail.message.from,
     ),
   ).toMatchObject({ ok: true });
+  vi.useFakeTimers({ toFake: ["Date"] });
   const approvedAt = Math.floor(Date.now() / 1000);
-  expect(
-    await claw.authority.submit(await claw.sign(bobOperator(mail, invite.inviteId)), "tunnel"),
-  ).toMatchObject({ ok: true });
   try {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    expect(
+      await claw.authority.submit(await claw.sign(bobOperator(mail, invite.inviteId)), "tunnel"),
+    ).toMatchObject({ ok: true });
     vi.setSystemTime(Date.now() + 361_000);
     const next = await ownerInvite(claw, { email: "carol@example.test" });
     expect(
@@ -976,6 +976,7 @@ it.for(recoveredRoles)("settles recovered membership as %s", async ([role, stop]
     const statement = await signCurrent(claw, authority, directMember(accountId, role));
     armed = true;
     const automation = markCronJobActive("automation");
+    onTestFinished(() => clearCronJobActive("automation", automation));
     noteActiveCronJobOperator("automation", profile.id);
     expect(await authority.submit(statement, "local_operator")).toMatchObject({
       ok: true,

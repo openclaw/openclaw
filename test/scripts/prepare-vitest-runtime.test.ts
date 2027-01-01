@@ -156,7 +156,7 @@ it.each(["warm", "postbuild", "locked recheck"])(
     if (preparation === "locked recheck") {
       resolvePreparation.mockReturnValueOnce({ build: true, runtime: true, immutable: false });
     }
-    vi.spyOn(postbuild, "runRuntimePostBuild").mockImplementation(() => {});
+    vi.spyOn(postbuild, "runRuntimePostBuild").mockResolvedValue();
     const build = vi.spyOn(buildAll, "runBuildAllSteps");
     commands.prepare.mockImplementation(async ({ env: commandEnv, signal }) => {
       expect(commandEnv).toBe(env);
@@ -285,22 +285,27 @@ it.each(["current artifacts", "immutable deployment"])("does not rebuild %s", as
 it.each(["success", "failure", "unverified service"])(
   "does not compile when only postbuild is stale: %s",
   async (outcome) => {
+    const controller = new AbortController();
     mockPreparation(true);
     const build = vi.spyOn(buildAll, "runBuildAllSteps");
     const sync = vi.spyOn(postbuild, "runRuntimePostBuild");
     if (outcome === "unverified service") {
       vi.mocked(gatewayService.readGatewayServiceState).mockRejectedValue(new Error("unavailable"));
     } else {
-      sync.mockImplementation(() => {
+      sync.mockImplementation(async () => {
         if (outcome === "failure") {
           throw new Error("postbuild failed");
         }
       });
     }
     if (outcome === "failure") {
-      await expect(prepareTestRuntime(root, env)).rejects.toThrow("postbuild failed");
+      await expect(prepareTestRuntime(root, env, controller.signal)).rejects.toThrow(
+        "postbuild failed",
+      );
     } else {
-      expect(await prepareTestRuntime(root, env)).toBe(outcome === "unverified service" ? 1 : 0);
+      expect(await prepareTestRuntime(root, env, controller.signal)).toBe(
+        outcome === "unverified service" ? 1 : 0,
+      );
     }
     if (outcome !== "success") {
       await expect(
@@ -312,6 +317,7 @@ it.each(["success", "failure", "unverified service"])(
       expect(await readEntry()).toBe("original\n");
     } else {
       expect(sync).toHaveBeenCalledOnce();
+      expect(sync).toHaveBeenCalledWith({ cwd: root, env, signal: controller.signal });
     }
     expect(build).not.toHaveBeenCalled();
   },

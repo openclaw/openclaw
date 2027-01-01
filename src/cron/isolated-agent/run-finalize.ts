@@ -1,6 +1,9 @@
 import { asPositiveFiniteNumber as resolvePositiveContextTokens } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { hasOwedSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import {
+  hasAcceptedSessionSpawn,
+  hasOwedSessionSpawn,
+} from "../../agents/accepted-session-spawn.js";
 import { listChatRunningSessions } from "../../agents/bash-tools.exec-notify.js";
 import {
   formatMcpCatalogMissMessage,
@@ -90,6 +93,14 @@ export async function finalizeCronRun(params: {
   recoveryError?: string;
 }): Promise<RunCronAgentTurnResult> {
   const { prepared, execution, recoveryClassification, recoveryError } = params;
+  const onResultReady = () =>
+    prepared.input.onExecutionPhase?.({ jobId: prepared.input.job.id, phase: "result_ready" });
+  if (
+    prepared.deliveryRequested &&
+    !hasAcceptedSessionSpawn(execution.runResult.acceptedSessionSpawns)
+  ) {
+    onResultReady();
+  }
   const finalRunResult = execution.runResult;
   // A denial from another attempt belongs in diagnostics, not ahead of the selected failure.
   const failureSignal = finalRunResult.meta?.failureSignal ?? execution.carriedExecDenial;
@@ -473,6 +484,7 @@ export async function finalizeCronRun(params: {
     deps: prepared.input.deps,
     job: prepared.input.job,
     deliveryAttemptFence: prepared.input.deliveryAttemptFence,
+    onResultReady,
     agentId: prepared.agentId,
     workspaceDir: prepared.workspaceDir,
     agentSessionKey: prepared.agentSessionKey,

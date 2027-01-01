@@ -2,26 +2,25 @@ import { sql } from "kysely";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import type { SqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { listTranscriptArchiveIdentitiesFromDatabase } from "../config/sessions/session-accessor.sqlite-archive-metadata.js";
-import type { SessionTranscriptStats } from "../config/sessions/session-accessor.sqlite-contract.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
   assertCanonicalSqliteSessionKeysCurrent,
   readWithCanonicalSessionAdmission,
 } from "../config/sessions/session-canonical-key.js";
 import { transcriptEventHeaderReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
+import { createTranscriptQueryCache } from "../config/sessions/transcript-v2-reads.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseReadOnlyResult } from "../state/openclaw-agent-db-readonly-open.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { SessionMetadataUnavailableError } from "../state/session-metadata-unavailable-error.js";
 import { chunkItems } from "../utils/chunk-items.js";
-import {
-  createSqliteQueryCache,
-  executeSqliteQuerySync,
-  prepareSqliteQueryTakeFirstSync,
-} from "./kysely-sync.js";
+import { executeSqliteQuerySync, prepareSqliteQueryTakeFirstSync } from "./kysely-sync.js";
 import { LruCache } from "./lru-cache.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
-import type { UsageCostCollectionAccess } from "./session-cost-usage-collection.js";
+import type {
+  UsageCostCollectionAccess,
+  UsageCostSqliteStats,
+} from "./session-cost-usage-collection.js";
 import {
   isInheritedHistoryHeader,
   liveForkHeadersQuery,
@@ -37,7 +36,7 @@ import type {
 } from "./session-cost-usage-worker.types.js";
 import { readSqliteDatabaseScopedWriteTokenForPath } from "./sqlite-database-admission.js";
 
-type TranscriptStats = SessionTranscriptStats & {
+type TranscriptStats = UsageCostSqliteStats & {
   generation: string | null;
   cold: boolean;
   rewriteUpdatedAtMs?: number;
@@ -79,7 +78,7 @@ const rollups = new LruCache<{ receipt: string; value: RollupInput }>(64, {
 });
 const transcriptStatsCache = new LruCache<CachedTranscriptStats>(8_192);
 
-const transcriptStatsQueries = createSqliteQueryCache((database) => ({
+const transcriptStatsQueries = createTranscriptQueryCache((database) => ({
   header: prepareSqliteQueryTakeFirstSync<
     string,
     {
@@ -241,22 +240,25 @@ export function createUsageCostCollectionAccess(params: {
     const database = target(marker.agentId, marker.storePath);
     return JSON.stringify([database.path, database.agentId, marker.sessionId]);
   };
+  const readStats = <T>(
+    marker: SqliteSessionFileMarker,
+    query: (queries: ReturnType<typeof transcriptStatsQueries>) => T,
+  ) =>
+    readStore(marker.agentId, marker.storePath, () => {
+      const opened = withOpenClawAgentDatabaseReadOnly(
+        ({ db }) => [query(transcriptStatsQueries(db))],
+        { ...target(marker.agentId, marker.storePath), env },
+      );
+      return sourceRows(opened)[0];
+    });
+  const readHeader = (marker: SqliteSessionFileMarker) =>
+    readStats(marker, (queries) => queries.header(marker.sessionId));
   const scanTranscriptStats = async (
     marker: SqliteSessionFileMarker,
     checkpoint?: StatsCheckpoint,
     cached?: CachedTranscriptStats,
-  ) => {
-    const database = target(marker.agentId, marker.storePath);
-    const read = async <T>(query: (queries: ReturnType<typeof transcriptStatsQueries>) => T) =>
-      readStore(marker.agentId, marker.storePath, () => {
-        const opened = withOpenClawAgentDatabaseReadOnly(
-          ({ db }) => [query(transcriptStatsQueries(db))],
-          { ...database, env },
-        );
-        return sourceRows(opened)[0];
-      });
-    const readHeader = () => read((queries) => queries.header(marker.sessionId));
-    let header = await readHeader();
+  ): Promise<TranscriptStats | undefined> => {
+    let header = await readHeader(marker);
     if (!header) {
       return undefined;
     }
@@ -284,20 +286,20 @@ export function createUsageCostCollectionAccess(params: {
         (candidate.appliedSeq ?? candidate.maxSeq) <= currentHeader.maxSeq &&
         candidate.maxSeq < currentHeader.maxSeq,
       );
-    // When a persisted checkpoint already exists for a live (non-cold) transcript, skip
-    // pageSummary recounting: freshness and append-vs-replay are decided from header facts,
-    // and scanSqliteUsageRollup computes exact eventCount and sizeBytes from the rows it reads.
-    if (header.coldCount === null && checkpoint !== undefined) {
-      const empty = header.maxSeq === null;
-      return {
-        eventCount: empty ? 0 : Math.max(1, checkpoint.eventCount),
-        sizeBytes: empty ? 0 : checkpoint.size,
+    if (operation.kind === "refresh" && header.coldCount === null) {
+      const facts = {
         maxSeq: header.maxSeq ?? 0,
         lastMutationAtMs: header.mtimeMs ?? 0,
         generation: header.generation,
         rewriteUpdatedAtMs: header.rewriteUpdatedAtMs ?? undefined,
         cold: false,
       };
+      if (header.maxSeq === null) {
+        return { ...facts, eventCount: 0, sizeBytes: 0 };
+      }
+      return checkpoint
+        ? { ...facts, eventCount: Math.max(1, checkpoint.eventCount), sizeBytes: checkpoint.size }
+        : { ...facts, eventCount: undefined, sizeBytes: undefined };
     }
     // A rewrite or archival can invalidate pages between reads. Restart only this transcript once.
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -314,7 +316,7 @@ export function createUsageCostCollectionAccess(params: {
       if (!cold && header.maxSeq !== null) {
         while (afterSeq < maxSeq) {
           const startedAt = performance.now();
-          const page = await read((queries) =>
+          const page = await readStats(marker, (queries) =>
             queries.pageSummary({ sessionId: marker.sessionId, afterSeq, maxSeq }),
           );
           if (!page || page.count === 0 || page.lastSeq === null || page.lastSeq <= afterSeq) {
@@ -327,7 +329,7 @@ export function createUsageCostCollectionAccess(params: {
         }
       }
       if (!cold) {
-        const latest = await readHeader();
+        const latest = await readHeader(marker);
         if (!latest) {
           break;
         }
@@ -493,7 +495,12 @@ export function createUsageCostCollectionAccess(params: {
           }
           scanned.set(key, facts);
           transcriptFacts.set(key, facts);
-          if (facts.lastMutationAtMs > 0 && (facts.cold || checkpoint === undefined)) {
+          if (
+            facts.sizeBytes !== undefined &&
+            facts.lastMutationAtMs !== undefined &&
+            facts.lastMutationAtMs > 0 &&
+            (facts.cold || checkpoint === undefined)
+          ) {
             transcriptStatsCache.set(key, {
               eventCount: facts.eventCount,
               maxSeq: facts.maxSeq,
@@ -637,6 +644,49 @@ export function createUsageCostCollectionAccess(params: {
     access,
     readFreshness,
     readLiveForks,
+    async verifyReplay(
+      marker: SqliteSessionFileMarker,
+      maxSeq: number,
+      rewrite: TranscriptRewrite,
+      options?: { empty?: boolean; cold?: boolean },
+    ): Promise<boolean> {
+      const latest = await readHeader(marker);
+      if (!latest) {
+        return false;
+      }
+      const latestCold = latest.coldCount !== null;
+      const latestMaxSeq = latestCold ? latest.coldLastSeq : latest.maxSeq;
+      const expectCold = options?.cold ?? false;
+      const expectEmpty = options?.empty ?? false;
+      return (
+        latestCold === expectCold &&
+        (expectEmpty
+          ? latestCold
+            ? latest.coldCount === 0
+            : latest.maxSeq === null
+          : latestMaxSeq !== null && latestMaxSeq >= maxSeq) &&
+        sameTranscriptRewrite(rewrite, latest)
+      );
+    },
+    async refreshReplay(marker: SqliteSessionFileMarker) {
+      const latest = await readHeader(marker);
+      if (!latest) {
+        return undefined;
+      }
+      const cold = latest.coldCount !== null;
+      transcriptFacts.set(transcriptKey(marker), {
+        generation: latest.generation,
+        cold,
+      });
+      return {
+        maxSeq: (cold ? latest.coldLastSeq : latest.maxSeq) ?? 0,
+        mtimeMs: latest.mtimeMs ?? 0,
+        generation: latest.generation,
+        rewriteUpdatedAtMs: latest.rewriteUpdatedAtMs ?? undefined,
+        empty: cold ? latest.coldCount === 0 : latest.maxSeq === null,
+        cold,
+      };
+    },
     readFacts: (marker: SqliteSessionFileMarker) => transcriptFacts.get(transcriptKey(marker)),
   };
 }

@@ -75,7 +75,7 @@ class SidebarGatewayTouchTest {
       val runtime = checkNotNull(app.peekRuntime())
       val focused = runtime.gatewayConnectionHandoff.value.focusedStableId
       assertEquals(entries.first().stableId, focused)
-      val manage = device.findObject(By.text("Manage Gateways"))
+      val manage = device.findObject(By.text("Manage"))
       val x = search.visibleCenter.x
       val top = search.visibleBounds.bottom + 60
       val bottom = manage.visibleBounds.top - 40
@@ -83,7 +83,7 @@ class SidebarGatewayTouchTest {
       assertTrue(device.swipe(x, top, x, bottom, 25))
       device.waitForIdle()
       capture("after-down")
-      assertTrue("A finger swipe down at the list start must not dismiss", device.hasObject(By.text("Manage Gateways")))
+      assertTrue("A finger swipe down at the list start must not dismiss", device.hasObject(By.text("Manage")))
       repeat(2) {
         assertTrue(device.swipe(x, bottom, x, top, 35))
         device.waitForIdle()
@@ -92,13 +92,13 @@ class SidebarGatewayTouchTest {
       capture("middle")
       assertTrue(device.swipe(x, top, x, bottom, 35))
       device.waitForIdle()
-      assertTrue(device.hasObject(By.text("Manage Gateways")))
+      assertTrue(device.hasObject(By.text("Manage")))
       assertTrue(device.swipe(x, bottom, x, top, 35))
       device.waitForIdle()
-      assertTrue(device.hasObject(By.text("Manage Gateways")))
+      assertTrue(device.hasObject(By.text("Manage")))
       assertEquals("Swiping must not select a Gateway", focused, runtime.gatewayConnectionHandoff.value.focusedStableId)
       device.pressBack()
-      assertTrue("Back must still dismiss the native sheet", device.wait(Until.gone(By.text("Manage Gateways")), 5000))
+      assertTrue("Back must still dismiss the native sheet", device.wait(Until.gone(By.text("Manage")), 5000))
       assertTrue(device.hasObject(By.text("30 gateways")))
       capture("explicit-dismiss")
       device.findObject(By.text("30 gateways")).click()

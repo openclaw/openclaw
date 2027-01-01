@@ -109,9 +109,7 @@ class ChatAttachmentImportTest {
         model.chatComposerState.clearAttachmentOmission(owner)
         val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
         requireNotNull(
-          model.importChatComposerAttachments(owner, authorization, "main", uris) { uri ->
-            loadPickedMediaOrDocumentAttachment(app.contentResolver, uri)
-          },
+          model.importChatComposerAttachments(owner, authorization, "main", uris.map { pickedAttachmentSource(app.contentResolver, it) }),
         ).join()
       }
 

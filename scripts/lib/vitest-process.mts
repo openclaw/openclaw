@@ -23,6 +23,7 @@ import {
 import { writeFailedTrailer } from "./failed-trailer.mts";
 import { signalExitCode } from "./managed-child-process.mts";
 import { resolveRepoRoot } from "./repo-root.mjs";
+import { createVitestChildEnv } from "./vitest-child-env.mts";
 import { VitestUsageError, vitestInfrastructureExitCode } from "./vitest-outcome.mts";
 import {
   createVitestResourceOwner,
@@ -68,10 +69,10 @@ export function spawnOwnedVitestProcess(spec: {
     tempRoot = tempDirs.make("oc-vt-", allocationRoot);
     fs.writeFileSync(path.join(tempRoot, "package.json"), "{}\n");
     owner = createVitestResourceOwner(tempRoot);
-    const childEnv: NodeJS.ProcessEnv = { ...env, TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot };
-    if (process.platform === "linux") {
-      childEnv.MIMALLOC_ALLOW_THP ??= "0";
-    }
+    const childEnv = createVitestChildEnv(env);
+    childEnv.TMPDIR = tempRoot;
+    childEnv.TMP = tempRoot;
+    childEnv.TEMP = tempRoot;
     if (mode !== "tooling") {
       delete childEnv.TSX_DISABLE_CACHE;
     }

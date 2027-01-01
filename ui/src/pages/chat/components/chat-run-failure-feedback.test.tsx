@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type {
   ControlUiReplacement,
   ControlUiSurfaceProps,
@@ -10,6 +10,8 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
+
+beforeAll(() => import("./chat-failed-reply.tsx"));
 
 type Feedback = ControlUiViewContext<ControlUiSurfaceProps["run-failure-feedback"]>;
 
