@@ -65,7 +65,7 @@ enum SessionListGrouping {
     /// The session's own run, or a hidden subagent run it owns (the Control UI's Home and rows read
     /// `hasActiveSubagentRun` as the parent working: `app-sidebar-session-tree.ts:192`).
     static func isWorking(_ session: OpenClawChatSessionEntry) -> Bool {
-        session.hasActiveRun == true || session.hasActiveSubagentRun == true
+        session.isWorkingInSessionList
     }
 
     /// Runs that ended badly and are not yet read: `status` from the session row, cleared by `unread`.

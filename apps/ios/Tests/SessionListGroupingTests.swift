@@ -4,6 +4,32 @@ import Testing
 @testable import OpenClaw
 
 struct SessionListGroupingTests {
+    @MainActor
+    @Test func `Working filter grouping and row marks use the same run state`() {
+        var queued = Self.session("queued", at: 1, status: "queued")
+        queued.hasActiveRun = nil
+        let finished = Self.session("finished", at: 2, running: true, status: "done")
+        let inactive = Self.session("inactive", at: 3, status: "running")
+        var parent = Self.session("parent", at: 4, status: "done")
+        parent.hasActiveSubagentRun = true
+        let sessions = [queued, finished, inactive, parent]
+        let snapshot = CommandSessionActivitySnapshot(
+            sessions: sessions,
+            requests: [],
+            mainSessionKey: "main",
+            activeAgentID: "main",
+            sessionRoutingContract: nil,
+            isConnected: true,
+            isComplete: true,
+            now: Date(timeIntervalSince1970: 1000))
+        let selected = snapshot.sessions(matching: .working).map(\.key)
+        #expect(selected == ["queued", "parent"])
+        let grouped = sessions.filter { SessionListGrouping.group($0, needsApproval: false) == .working }
+        let marked = sessions.filter { SessionRowActivityMark(session: $0) == .working }
+        #expect(grouped.map(\.key) == selected)
+        #expect(marked.map(\.key) == selected)
+    }
+
     @Test func `sorts families by latest descendant activity`() throws {
         var grandchild = Self.session("grandchild", at: 100, parent: "child")
         grandchild.lastActivityAt = 10
@@ -114,6 +140,8 @@ struct SessionListGroupingTests {
         #expect(SessionListGrouping.stateLine(session, approval: nil) == .subagentsWorking)
         session.hasActiveSubagentRun = false
         session.hasActiveRun = true
+        #expect(SessionRowActivityMark(session: session) == .none)
+        session.status = "running"
         #expect(SessionListGrouping.stateLine(session, approval: nil) == nil)
         #expect(SessionRowActivityMark(session: session) == .working)
     }

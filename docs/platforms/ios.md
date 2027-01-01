@@ -166,16 +166,18 @@ Hold a saved message. Tap an emoji above it to toggle it, or **+** for more. Tap
 
 ## Sessions
 
-The sidebar lists 15 recent chats plus pins. Eligible chats can preload for offline reading.
+The sidebar lists pins and 15 recent chats. Eligible chats can preload for offline reading.
 
-Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat after it stops, choose **Chat actions** (•••) → **Archive**.
+**All Sessions…** groups **Active**, **Snoozed**, **Automations**, and **Archived**. Automated sessions appear only under **Automations** and in search. After a chat stops, choose **Chat actions** (•••) → **Archive**.
 
-Long-press a session for these actions:
+Within each group, **Needs you** shows pending questions and approvals. Tap badges for details. **Working** includes active or queued runs and active child work. Sessions count once per matching filter. **+** indicates partial counts. Offline, choose **All** for cached sessions. Archived sessions show no live activity.
 
-- **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, only when more than one hour away), **Tomorrow** (09:00 next day), or **Next week** (next Monday at 09:00, omitted on Sundays). A session wakes at its deadline, on a real inbound message, when a run completes, or with **Wake session**. Protected main sessions and archived sessions cannot be snoozed. Snooze only hides a session; it never stops runs or automations.
-- **Color**: red, blue, green, yellow, purple, orange, pink, or cyan. **Default** clears it.
+Long-press a session for these actions.
 
-Open **Automations** in the sidebar to create, edit, pause, run, or delete scheduled tasks for the selected agent. **Open in Dashboard** has advanced options such as delivery and event triggers.
+- **Color** offers red, blue, green, yellow, purple, orange, pink, or cyan. **Default** clears it.
+- **Snooze** offers 1 hour, 3 hours, this evening (18:00 local if over an hour away), tomorrow (09:00), or next Monday (09:00 except Sundays). Protected main and archived sessions cannot be snoozed. Snoozing hides sessions without stopping work. Deadlines, incoming messages, completed runs, or **Wake session** restore them.
+
+Sidebar **Automations** manages schedules for the selected agent. **Open in Dashboard** configures delivery and event triggers.
 
 ## Settings
 
