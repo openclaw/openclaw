@@ -183,6 +183,7 @@ describe("update run response races", () => {
       await flushMicrotasks();
       const operation = settleAtCleanup(overlays.runUpdate());
       await flushMicrotasks();
+      await vi.dynamicImportSettled();
       harness.update({ phase: "reconnecting" });
       admission.reject(new Error("socket closed"));
       await operation;
@@ -232,6 +233,7 @@ describe("update run response races", () => {
       await flushMicrotasks();
       const operation = settleAtCleanup(overlays.runUpdate());
       await flushMicrotasks();
+      await vi.dynamicImportSettled();
       harness.update({ phase: "reconnecting" });
       admission.reject(new Error("socket closed"));
       await operation;
@@ -282,6 +284,7 @@ describe("update run response races", () => {
     await flushMicrotasks();
     const operation = settleAtCleanup(overlays.runUpdate());
     await flushMicrotasks();
+    await vi.dynamicImportSettled();
     harness.emitEvent("update.run.changed", updateRunFixture());
     await flushMicrotasks();
     expect(requestCalls(request, "update.runs.get")).toHaveLength(1);
@@ -313,6 +316,7 @@ describe("update run response races", () => {
     await flushMicrotasks();
     const operation = settleAtCleanup(overlays.runUpdate());
     await flushMicrotasks();
+    await vi.dynamicImportSettled();
     harness.update({ phase: "reconnecting" });
     admission.reject(new Error("socket closed"));
     await operation;
@@ -375,6 +379,7 @@ describe("update run response races", () => {
       await flushMicrotasks();
       const operation = settleAtCleanup(overlays.runUpdate());
       await flushMicrotasks();
+      await vi.dynamicImportSettled();
       if (timing === "reconnect") {
         reconnect();
         await flushMicrotasks();
