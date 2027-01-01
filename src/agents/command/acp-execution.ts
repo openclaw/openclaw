@@ -558,7 +558,7 @@ export async function runAcpAgentCommand(params: {
   });
   const outcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
     phase: "end",
-    data: { status: resultStatus, stopReason },
+    data: endFields,
     abortSignal: params.opts.abortSignal,
   });
   return recordAgentRunTerminalOutcome(

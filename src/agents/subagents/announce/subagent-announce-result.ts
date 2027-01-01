@@ -70,12 +70,7 @@ export async function readSubagentRunAnnounceResultUsing(
   const terminalReply = child.completion?.terminalReply;
   const capturedResult = resolveSubagentCompletionResultText(child);
   const joinedResult = readJoinedSubagentReplyText(child.completion);
-  if (
-    !capturedResult ||
-    joinedResult ||
-    terminalReply?.disposition !== "visible" ||
-    child.execution.outcome?.status !== "ok"
-  ) {
+  if (!capturedResult || joinedResult || terminalReply?.disposition !== "visible") {
     const unverified = capturedResult && (!terminalReply || joinedResult);
     return { text: capturedResult, ...(unverified ? { turnTainted: true } : {}), isCurrent };
   }
