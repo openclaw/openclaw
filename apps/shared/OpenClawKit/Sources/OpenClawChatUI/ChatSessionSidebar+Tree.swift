@@ -39,13 +39,13 @@ extension ChatSessionSidebarModel {
         allowedAgentIDs: Set<String>? = nil,
         now: Date = .now) -> [Node]
     {
-        let roots = self.foldingSideChats(roots, from: rows)
+        let listedRoots = self.foldingSideChats(roots, from: rows)
         let rows = self.foldingSideChats(rows, from: rows)
         let (mainKeys, excludesMain) = home
         func inScope(_ row: OpenClawChatSessionEntry) -> Bool {
             allowedAgentIDs.map { Self.sidebarAgentID(row).map($0.contains) == true } ?? true
         }
-        let admittedRoots = roots.filter(inScope)
+        let admittedRoots = listedRoots.filter(inScope)
         func identity(_ row: OpenClawChatSessionEntry) -> String {
             Self.sidebarKey(row.key, agentID: Self.sidebarAgentID(row))
         }
