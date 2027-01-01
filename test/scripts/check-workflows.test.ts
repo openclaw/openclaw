@@ -392,7 +392,7 @@ describe("check-workflows", () => {
         files: "(?u)workflows/",
         exclude: "^vendor/",
         fail_fast: true,
-        default_stages: ["pre-commit"],
+        default_stages: runner === "prek" ? null : ["pre-commit"],
       };
       const hooks = [
         {
@@ -404,6 +404,7 @@ describe("check-workflows", () => {
         },
         {
           id: tool,
+          ...(runner === "prek" ? { alias: null, stages: null } : {}),
           exclude: "/cafe\\.yml$",
           types_or: ["symlink", "directory", "executable"],
           exclude_types: ["binary"],
@@ -412,7 +413,7 @@ describe("check-workflows", () => {
           args: ["--second"],
         },
       ];
-      repo.hooks = [hooks[0]!, { id: "unrelated" }, hooks[1]!];
+      repo.hooks = [hooks[0]!, { id: "unrelated", stages: null }, hooks[1]!];
       const inherited = stringify({ ...settings, ...selectors }).replace(
         "alias: ignored",
         "alias: ignored\n        <<: {always_run: true}",

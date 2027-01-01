@@ -109,8 +109,9 @@ const skipped = new Set(
 );
 const hookSettings = z.looseObject({
   id: z.string(),
-  alias: z.string().optional(),
-  stages: z.array(z.string()).optional(),
+  // prek accepts blank selectors as unset. Preserve null so each runner validates its own config.
+  alias: z.string().nullish(),
+  stages: z.array(z.string()).nullish(),
   args: z.array(z.string()).optional(),
   language: z.string().optional(),
   language_version: z.string().optional(),
@@ -118,7 +119,7 @@ const hookSettings = z.looseObject({
 });
 
 const workflowConfig = z.looseObject({
-  default_stages: z.array(z.string()).optional(),
+  default_stages: z.array(z.string()).nullish(),
   default_language_version: z.record(z.string(), z.string()).optional(),
   repos: z.array(
     z.looseObject({
