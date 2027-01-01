@@ -5,7 +5,7 @@ import {
   finalizeCliMcpGrant,
 } from "../agents/cli-runner/mcp-grant-context.js";
 import { buildThreadingToolContext } from "../auto-reply/reply/agent-runner-utils.js";
-import type { ChannelPlugin } from "../channels/plugins/types.public.js";
+import type { ChannelOutboundAdapter, ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -47,7 +47,10 @@ const identity = {
   sessionKey: "agent:main:test:threading",
   sessionId: "cli-message-threading-session",
 };
-const sendText = vi.fn(async () => ({ channel: "zulip" as const, messageId: "sent" }));
+const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>(async () => ({
+  channel: "zulip",
+  messageId: "sent",
+}));
 const plugin: ChannelPlugin = {
   ...createChannelTestPluginBase({
     id: "zulip",
@@ -228,6 +231,19 @@ it("uses the named topic once when the CLI omits the destination", async () => {
   expect(sendText).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ to: `stream:team:${topic}`, threadId: undefined }),
   );
+});
+
+it("shows accepted message ids when a CLI send fails partway", async () => {
+  sendText.mockImplementationOnce(async ({ onDeliveryResult }) => {
+    await onDeliveryResult?.({ channel: "zulip", messageId: "accepted-1" });
+    throw new Error("attachment rejected");
+  });
+  const payload = await sendMessage({ channel: "zulip", target: "stream:18" });
+  expect(payload.result?.isError).toBe(true);
+  expect(payload.result?.content?.[0]?.text).toContain(
+    "Delivered some content before the send failed (accepted message ids, may be incomplete: accepted-1)",
+  );
+  expect(sendText).toHaveBeenCalledOnce();
 });
 
 it("rejects a revoked capability instead of using the projected fallback", async () => {

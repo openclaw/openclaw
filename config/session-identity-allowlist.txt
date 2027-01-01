@@ -105,7 +105,7 @@ extensions/codex/src/session-catalog-adoption.ts	2
 extensions/codex/src/session-catalog-control.ts	1
 extensions/codex/src/session-catalog-node-adoption.ts	2
 extensions/copilot/harness.ts	17
-extensions/copilot/src/attempt-transcript-journal.ts	2
+extensions/copilot/src/attempt-transcript-journal.ts	1
 extensions/crabbox/src/crabbox-worker-desktop-windows.ts	4
 extensions/crabbox/src/crabbox-worker-lifetime.ts	1
 extensions/crabbox/src/crabbox-worker-node-process.ts	4
@@ -764,7 +764,7 @@ src/gateway/github-publication-shared-read.kernel.ts	10
 src/gateway/github-publication-shared-read.ts	10
 src/gateway/github-publication-store.worker.ts	4
 src/gateway/github-publication-task-workspace.ts	1
-src/gateway/github-publication-transcript.ts	6
+src/gateway/github-publication-transcript.ts	4
 src/gateway/github-publication-worktree-owner.ts	3
 src/gateway/github-publication.ts	2
 src/gateway/github-repository-publication-workspace.ts	1
@@ -1025,7 +1025,6 @@ src/gateway/session-sharing.ts	5
 src/gateway/session-subagent-reactivation.ts	4
 src/gateway/session-subagent-resume.ts	14
 src/gateway/session-transcript-files.fs.ts	4
-src/gateway/session-transcript-memory-reader.ts	3
 src/gateway/session-transcript-read-kernel.ts	2
 src/gateway/session-transcript-title-reader.worker.ts	4
 src/gateway/session-utils-read-lifetime.ts	4

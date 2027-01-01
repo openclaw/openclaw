@@ -245,7 +245,7 @@ agent()
     if (generationError && state.history.length === 1) {
       const sendUpdate = (update) =>
         client.notify(methods.client.session.update, { sessionId, update });
-      if (generationError === "failed" || generationError === "quota") {
+      if (["failed", "quota", "unknown-model"].includes(generationError)) {
         await sendUpdate({
           sessionUpdate: "tool_call",
           toolCallId: "tool-1",
@@ -271,6 +271,14 @@ agent()
           "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 53m20s.\n",
           "step-2",
         );
+        return { stopReason: "end_turn" };
+      }
+      if (generationError === "unknown-model") {
+        await sendText(
+          "\n⚠ agent executor error: generating and executing: unknown model key ",
+          "step-2",
+        );
+        await sendText("MODEL_PLACEHOLDER_M123: model not found\n", "step-2");
         return { stopReason: "end_turn" };
       }
       const prose = generationError === "quoted" ? "```text" : "Partial answer.";

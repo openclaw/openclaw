@@ -19,7 +19,10 @@ const APPROVAL_WAIT_DETAIL =
   "while waiting for command approval — have a reviewer available to respond to the new request on the next run";
 
 function formatCronTimeoutMessage(message: string, execution?: CronAgentExecutionStarted): string {
-  const phase = formatEmbeddedAgentExecutionPhase(execution?.phase);
+  const phase =
+    execution?.phase === "result_ready"
+      ? "result-ready"
+      : formatEmbeddedAgentExecutionPhase(execution?.phase);
   return phase ? `${message} (last phase: ${phase})` : message;
 }
 

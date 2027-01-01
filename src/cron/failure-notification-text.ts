@@ -1,6 +1,11 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
 import { operatorRefusalGuidance, type OperatorRefusalCause } from "../gateway/operator-refusal.js";
-import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
+import type {
+  CronFailureNotificationDetail,
+  CronJob,
+  CronStoredJob,
+  CronTriggerFailureCode,
+} from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
 const CHECK_WHERE_RUN_STOPPED = "Check automation history to see where it stopped.";
@@ -220,6 +225,25 @@ const OWNER_REFUSAL_DETAIL: Partial<Record<OperatorRefusalCause, string>> = {
   "sign-in-ended": OWNER_ACCESS_ENDED,
 };
 
-export function cronRefusalDetail(cause: OperatorRefusalCause): string {
-  return OWNER_REFUSAL_DETAIL[cause] ?? operatorRefusalGuidance(cause);
+const ENDED_ACCESS_RECREATE =
+  "The owner no longer has access. Restore their access, or create this automation again from your own chat.";
+
+const RECREATE_REFUSAL_DETAIL: Partial<Record<OperatorRefusalCause, string>> = {
+  "role-denies":
+    "The owner's role no longer allows this automation. Ask a Gateway administrator to change the role, or create this automation again from your own chat.",
+  "requester-access-ended": ENDED_ACCESS_RECREATE,
+  "sign-in-ended": ENDED_ACCESS_RECREATE,
+  "automation-owner-removed":
+    "The automation's human owner no longer exists. Create this automation again from your own chat.",
+  "automation-owner-unrecorded":
+    "The automation's human owner is not recorded. Create this automation again from your own chat.",
+};
+
+export function cronRefusalDetail(
+  cause: OperatorRefusalCause,
+  job: CronJob & Partial<Pick<CronStoredJob, "runtimeAuthority" | "streamSandbox">>,
+): string {
+  const details =
+    job.runtimeAuthority || job.streamSandbox ? RECREATE_REFUSAL_DETAIL : OWNER_REFUSAL_DETAIL;
+  return details[cause] ?? operatorRefusalGuidance(cause);
 }
