@@ -6,7 +6,7 @@ import {
   readProviderJsonResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  nativeWebSearchCodecs,
+  plainWebSearchCodecs,
   readPositiveIntegerParam,
   readStringParam,
   type WebSearchProviderPlugin,
@@ -169,9 +169,9 @@ export async function searchClawRouter(
 }
 
 function searchCodec(format: string) {
-  if (Object.hasOwn(nativeWebSearchCodecs, format)) {
+  if (Object.hasOwn(plainWebSearchCodecs, format)) {
     // SAFETY: The own-property check restricts the wire format to a declared codec key.
-    return nativeWebSearchCodecs[format as keyof typeof nativeWebSearchCodecs];
+    return plainWebSearchCodecs[format as keyof typeof plainWebSearchCodecs];
   }
   return format === "tavily.search" ? tavilySearchCodec : undefined;
 }

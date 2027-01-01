@@ -1,6 +1,7 @@
 import {
   sanitizeModelSpecialTokens,
   truncateSanitizedExternalContent,
+  wrapWebContent,
 } from "../security/external-content.js";
 import { isRecord, truncateUtf16Safe } from "./string-coerce-runtime.js";
 
@@ -226,7 +227,7 @@ export function requireResponsesSearchTextCitationsAndInline(
   };
 }
 
-export function buildResponsesSearchPayload(params: {
+type ResponsesSearchPayloadParams = {
   query: string;
   provider: string;
   model: string;
@@ -235,15 +236,38 @@ export function buildResponsesSearchPayload(params: {
   citations: string[];
   inlineCitations?: ResponsesSearchResponse["inline_citations"];
   truncated?: boolean;
-  /** @deprecated Ignored. Removal: after 2027-01-15. */
-  source?: "web_search" | "x_search";
-}): Record<string, unknown> {
+};
+
+export function buildResponsesSearchPayload(
+  params: ResponsesSearchPayloadParams & { source?: "web_search" | "x_search" },
+): Record<string, unknown> {
+  return responsesSearchPayload(params, {
+    externalContent: {
+      untrusted: true,
+      source: params.source ?? "web_search",
+      provider: params.provider,
+      wrapped: true,
+    },
+    content: wrapWebContent(params.content),
+  });
+}
+
+export function buildPlainResponsesSearchPayload(
+  params: ResponsesSearchPayloadParams,
+): Record<string, unknown> {
+  return responsesSearchPayload(params, { content: sanitizeModelSpecialTokens(params.content) });
+}
+
+function responsesSearchPayload(
+  params: ResponsesSearchPayloadParams,
+  result: { content: string; externalContent?: Record<string, unknown> },
+) {
   return {
     query: params.query,
     provider: params.provider,
     model: params.model,
     tookMs: params.tookMs,
-    content: sanitizeModelSpecialTokens(params.content),
+    ...result,
     citations: params.citations,
     ...(params.inlineCitations ? { inlineCitations: params.inlineCitations } : {}),
     ...(params.truncated ? { truncated: true } : {}),

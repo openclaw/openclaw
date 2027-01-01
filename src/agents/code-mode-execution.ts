@@ -113,7 +113,9 @@ export async function runCodeModeExec(params: {
   owner.handoffRow.toolCallId = params.toolCallId;
   const { approvalWait } = owner;
   const signal = owner.bindCall(params.signal);
-  const output = new CodeModeOutputState(config.maxOutputBytes, params.resultBudget);
+  const output = new CodeModeOutputState(config.maxOutputBytes, params.resultBudget, () =>
+    runtime.hasNetworkContent(),
+  );
   const pending: PendingBridgeState[] = [];
   let releaseReservation: (() => void) | undefined;
   const context = {

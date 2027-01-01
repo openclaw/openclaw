@@ -242,69 +242,109 @@ it("validates selector-only chat routes against their complete ancestry scope", 
   }
 });
 
-it("generates config-only cache policy without adding a selectable model profile", async () => {
-  put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
-  const outputs = await generateModelProfileModules([
-    [cache[0], cacheSource, { ...cache[2], pluginOnly: true }],
-  ]);
-  expect(outputs.get("extensions/synthetic/model-profiles/cache.generated.ts")).toContain(
-    'export const FAST_CACHE_RETENTION = "none" as const;',
-  );
-  expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(false);
-  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
-    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
-  );
-});
+const anthropicConfigProfile = [
+  "ANTHROPIC_API_KEY",
+  "extensions/anthropic/model-profiles/api-key-cache.yml",
+  { consumer: "anthropic-api-key-config" },
+] as const satisfies ProfileSource;
+const anthropicCatalogProfile = [
+  "ANTHROPIC_MODERN",
+  "extensions/anthropic/model-profiles/modern-output-limit.yml",
+  { consumer: "anthropic-modern-catalog" },
+] as const satisfies ProfileSource;
 
-it("generates a catalog-only model output limit without publishing a chat binding", async () => {
-  const path = "extensions/synthetic/model-profiles/output-limit.yml";
-  const classId = "openclaw:synthetic-output-limit";
-  const source = [
-    "OUTPUT",
-    path,
-    { provider, classId, fallback: "defaultMaxOutputTokens", pluginOnly: true },
-  ] as const satisfies ProfileSource;
-  put(path, leaf("synthetic-output-limit", classId, { generation: { maxOutputTokens: 32_000 } }));
-  const outputs = await generateModelProfileModules([source]);
-  expect(outputs.get("extensions/synthetic/model-profiles/output-limit.generated.ts")).toContain(
-    "export const OUTPUT_MAX_OUTPUT_TOKENS = 32000 as const;",
+it.each([
+  {
+    recipe: anthropicConfigProfile,
+    classId: "openclaw:anthropic-api-key-config",
+    supported: { cache: { retention: "none" } },
+    unsupported: { cache: { retention: "none" }, tools: { parallelCalls: false } },
+  },
+  {
+    recipe: anthropicCatalogProfile,
+    classId: "openclaw:anthropic-modern-output-limit",
+    supported: { generation: { maxOutputTokens: 32_000 } },
+    unsupported: { generation: { maxOutputTokens: 32_000, temperature: 1 } },
+  },
+])("validates the dedicated bootstrap fields for $recipe.0", async (scenario) => {
+  const { recipe, classId, supported, unsupported } = scenario;
+  const setDefaults = (defaults: Record<string, unknown>) => {
+    const profile = leaf("anthropic-fixture", classId, defaults);
+    put(recipe[1], { ...profile, appliesTo: { ...profile.appliesTo, providers: ["anthropic"] } });
+  };
+  const target = recipe[1].replace(/\.yml$/u, ".generated.ts");
+  setDefaults(supported);
+  const outputs = await generateModelProfileModules([recipe]);
+  expect([...outputs.keys()].toSorted()).toEqual(
+    [
+      target,
+      "src/agents/model-profiles/base.generated.ts",
+      "src/plugins/provider-manifest-defaults.generated.ts",
+    ].toSorted(),
   );
-  expect(outputs.has("src/agents/model-profiles/synthetic-output-limit.generated.ts")).toBe(false);
-
-  put(path, {
-    ...leaf("synthetic-output-limit", classId, {
-      generation: { maxOutputTokens: 32_000, temperature: 1 },
-    }),
+  const { code } = await transform(expectDefined(outputs.get(target), target), {
+    loader: "ts",
+    format: "esm",
   });
-  await expect(generateModelProfileModules([source])).rejects.toThrow(
+  const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+  const compiled = (await import(/* @vite-ignore */ specifier)) as Record<string, unknown>;
+  expect({ ...compiled }).toEqual({
+    [recipe[0] + "_PROFILE_DEFAULTS"]: supported,
+  });
+
+  setDefaults(unsupported);
+  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
     "Unsupported profile fallback or non-leaf origin",
   );
 });
 
-it("checks transport-only effort without installing a host binding", async () => {
+it("requires a single owner source for a pre-selection consumer", async () => {
+  const profile = leaf("anthropic-config", "openclaw:anthropic-api-key-config", {
+    cache: { retention: "short" },
+  });
+  const owned = {
+    ...profile,
+    appliesTo: { ...profile.appliesTo, providers: ["anthropic"] },
+  };
+  const duplicatePath = "extensions/anthropic/model-profiles/second-config.yml";
+  put(anthropicConfigProfile[1], owned);
+  put(duplicatePath, { ...owned, ...resource("second-config") });
+  await expect(
+    generateModelProfileModules([
+      anthropicConfigProfile,
+      ["SECOND_CONFIG", duplicatePath, anthropicConfigProfile[2]],
+    ]),
+  ).rejects.toThrow("Duplicate pre-selection profile consumer");
+
+  put(manifestSource, { id: "synthetic", providers: ["anthropic"] });
+  put(cacheSource, owned);
+  await expect(
+    generateModelProfileModules([["FOREIGN_CONFIG", cacheSource, anthropicConfigProfile[2]]]),
+  ).rejects.toThrow("Invalid plugin profile fallback owner");
+});
+
+it("keeps the standalone Mantle transport effort outside the host registry", async () => {
+  const path = "extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml";
   const source = [
-    thinking[0],
-    thinkingSource,
-    {
-      provider,
-      classId: thinkingClass,
-      defaultThinkingLevels: ["low", "medium", "high"],
-      pluginOnly: true,
-    },
+    "MANTLE_CLAUDE",
+    path,
+    { consumer: "mantle-claude-transport" },
   ] as const satisfies ProfileSource;
-  put(
-    thinkingSource,
-    leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "medium" } }),
-  );
+  const profile = leaf("mantle-claude-effort", "openclaw:mantle-claude-effort", {
+    reasoning: { level: "medium" },
+  });
+  const appliesTo = { ...profile.appliesTo, providers: ["amazon-bedrock-mantle"] };
+  put(path, { ...profile, appliesTo });
   const outputs = await generateModelProfileModules([source]);
-  expect(outputs.get("extensions/synthetic/model-profiles/thinking.generated.ts")).toContain(
-    'export const DEEP_DEFAULT_THINKING_LEVEL = "medium" as const;',
+  expect(outputs.get(path.replace(/\.yml$/u, ".generated.ts"))).toContain(
+    'export const MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL = "medium" as const;',
   );
-  expect(outputs.has("src/agents/model-profiles/synthetic-thinking.generated.ts")).toBe(false);
+  expect(outputs.has("src/agents/model-profiles/mantle-claude-effort.generated.ts")).toBe(false);
   expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
     "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
   );
-  put(thinkingSource, leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "max" } }));
+
+  put(path, { ...profile, appliesTo, spec: { common: common({ reasoning: { level: "max" } }) } });
   await expect(generateModelProfileModules([source])).rejects.toThrow(
     "Unsupported default thinking level",
   );

@@ -1,4 +1,4 @@
-import { buildChannelMetadata } from "openclaw/plugin-sdk/security-runtime";
+import { buildPlainChannelMetadata } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export function resolveSlackRoomContextHints(params: {
@@ -6,11 +6,11 @@ export function resolveSlackRoomContextHints(params: {
   channelInfo?: { topic?: string; purpose?: string };
   channelConfig?: { systemPrompt?: string | null } | null;
 }): {
-  channelMetadata?: ReturnType<typeof buildChannelMetadata>;
+  channelMetadata?: ReturnType<typeof buildPlainChannelMetadata>;
   groupSystemPrompt?: string;
 } {
   const channelMetadata = params.isRoomish
-    ? buildChannelMetadata({
+    ? buildPlainChannelMetadata({
         source: "slack",
         label: "Slack channel description",
         entries: [params.channelInfo?.topic, params.channelInfo?.purpose],

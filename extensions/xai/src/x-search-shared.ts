@@ -1,5 +1,5 @@
 import {
-  buildResponsesSearchPayload,
+  buildPlainResponsesSearchPayload,
   requireResponsesSearchTextCitationsAndInline,
   type ResponsesSearchResponse,
 } from "openclaw/plugin-sdk/provider-web-search";
@@ -51,7 +51,7 @@ export function buildXaiXSearchPayload(params: {
   options?: XaiXSearchOptions;
 }): Record<string, unknown> {
   return {
-    ...buildResponsesSearchPayload({ ...params, provider: "xai" }),
+    ...buildPlainResponsesSearchPayload({ ...params, provider: "xai" }),
     ...(params.options?.allowedXHandles?.length
       ? { allowedXHandles: params.options.allowedXHandles }
       : {}),

@@ -6,7 +6,7 @@ import {
   redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  nativeWebSearchCodecs,
+  plainWebSearchCodecs,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
   mergeScopedSearchConfig,
@@ -260,7 +260,7 @@ export async function executeExaWebSearchProviderTool(
   const start = Date.now();
   const timeoutSeconds = resolveSearchTimeoutSeconds(searchConfig);
   const body: Record<string, unknown> = {
-    ...nativeWebSearchCodecs["exa.search"].request(endpoint, query, resolvedCount).body,
+    ...plainWebSearchCodecs["exa.search"].request(endpoint, query, resolvedCount).body,
     type,
     contents: contents ?? { highlights: true },
   };
@@ -326,7 +326,7 @@ export async function executeExaWebSearchProviderTool(
         const payload: unknown = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(bytes),
         );
-        return nativeWebSearchCodecs["exa.search"].results(payload, resolvedCount);
+        return plainWebSearchCodecs["exa.search"].results(payload, resolvedCount);
       } catch (cause) {
         throw new Error("Exa API returned malformed JSON", { cause });
       }

@@ -662,7 +662,10 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       installDocker,
     ],
   ],
-  [/^scripts\/lib\/plistbuddy\.sh$/u, ["create-dmg", "package-mac-app", "package-mac-dist"]],
+  [
+    /^scripts\/lib\/(?:mac-disk-image|plistbuddy)\.sh$/u,
+    ["create-dmg", "package-mac-app", "package-mac-dist"],
+  ],
   [
     /^scripts\/lib\/swift-toolchain\.sh$/u,
     ["package-mac-app", "package-mac-dist", "xcode-test-logs"],

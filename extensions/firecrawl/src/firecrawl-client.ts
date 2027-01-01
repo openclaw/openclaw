@@ -29,7 +29,7 @@ import {
 import { resolveProviderWebSearchPluginConfig } from "openclaw/plugin-sdk/provider-web-search-config-contract";
 import { normalizeSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { resolveReadOnlyEnvSecretRef } from "openclaw/plugin-sdk/secret-ref-readonly";
-import { truncateSanitizedExternalContent } from "openclaw/plugin-sdk/security-runtime";
+import { truncateModelText } from "openclaw/plugin-sdk/security-runtime";
 import {
   SsrFBlockedError,
   isBlockedHostnameOrIp,
@@ -245,7 +245,7 @@ async function postFirecrawlJson<T>(
         } else if (errorBody.text) {
           detail = errorBody.text;
         }
-        const safeDetail = truncateSanitizedExternalContent(detail, 1_000).text;
+        const safeDetail = truncateModelText(detail, 1_000).text;
         throw new ProviderHttpError(
           `${params.errorLabel} API error (${response.status}): ${safeDetail}`,
           { status: response.status },
@@ -452,7 +452,7 @@ export async function runFirecrawlSearch(params: {
       );
       if (payloadValue.success === false) {
         const error = readFirecrawlErrorDetail(payloadValue, "unknown error");
-        const safeError = truncateSanitizedExternalContent(error, 1_000).text;
+        const safeError = truncateModelText(error, 1_000).text;
         throw new Error(`Firecrawl Search API error: ${safeError}`);
       }
       return payloadValue;
@@ -463,7 +463,7 @@ export async function runFirecrawlSearch(params: {
   let remainingContentChars = FIRECRAWL_SEARCH_MAX_CONTENT_CHARS;
   let truncated = false;
   const boundContent = (value: string): string => {
-    const bounded = truncateSanitizedExternalContent(value, remainingContentChars);
+    const bounded = truncateModelText(value, remainingContentChars);
     truncated ||= bounded.truncated;
     remainingContentChars -= bounded.text.length;
     return bounded.text;
@@ -559,7 +559,7 @@ export async function runFirecrawlScrape(params: {
         const detail = readFirecrawlErrorDetail(data, response.statusText);
         throw new Error(
           `Firecrawl fetch failed (${response.status}): ${
-            truncateSanitizedExternalContent(detail, FIRECRAWL_SCRAPE_METADATA_MAX_CHARS).text
+            truncateModelText(detail, FIRECRAWL_SCRAPE_METADATA_MAX_CHARS).text
           }`.trim(),
         );
       }
@@ -600,11 +600,11 @@ export async function runFirecrawlScrape(params: {
   if (params.sourceMaxChars !== undefined) {
     return { ...page, title, warning, ...truncateText(rawText, params.sourceMaxChars) };
   }
-  const boundedText = truncateSanitizedExternalContent(rawText, maxChars);
+  const boundedText = truncateModelText(rawText, maxChars);
   let truncated = boundedText.truncated;
   let remainingMetadataChars = FIRECRAWL_SCRAPE_METADATA_MAX_CHARS;
   const boundMetadata = (value: string): string => {
-    const bounded = truncateSanitizedExternalContent(value, remainingMetadataChars);
+    const bounded = truncateModelText(value, remainingMetadataChars);
     truncated ||= bounded.truncated;
     remainingMetadataChars -= bounded.text.length;
     return bounded.text;
