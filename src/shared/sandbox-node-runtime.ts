@@ -23,3 +23,7 @@ export type SandboxSkillRuntimeInvocation = {
 export function sandboxNodeGeneration(arch: LinuxNodeRuntimeArch): string {
   return `node-${NODE_RUNTIME_VERSION}-${arch}-${LINUX_NODE_RUNTIME_TARGETS[arch].executableSha256}`;
 }
+
+export function sandboxNodeExecutable(arch: LinuxNodeRuntimeArch): string {
+  return `${SANDBOX_NODE_DIRECTORY}/${sandboxNodeGeneration(arch)}/bin/node`;
+}

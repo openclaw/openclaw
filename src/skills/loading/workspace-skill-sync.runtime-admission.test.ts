@@ -14,7 +14,7 @@ import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import * as packageRoots from "../../infra/openclaw-root.js";
-import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
+import { SANDBOX_NODE_ASSETS, sandboxNodeExecutable } from "../../shared/sandbox-node-runtime.js";
 import { recordExplicitSkillSelectionFileHost } from "../discovery/skill-command-provenance.js";
 import { prepareSkillBundle, readSkillBundleTree } from "../library/bundle.js";
 import { bumpSkillsSnapshotVersion, getSkillsSnapshotVersion } from "../runtime/refresh-state.js";
@@ -612,11 +612,19 @@ it("keeps the last committed selection of each stopped context through idle reti
   await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("context B update");\n');
   await f.publish();
   const [latestB] = await f.sync();
-  await retireWorkspaceSkillGenerations({
-    targetWorkspaceDir: f.target,
-    assertCurrent: () => {},
-    retire: async (run) => run(() => {}),
-  });
+  const retire = () =>
+    retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+  const helper = path.join(path.dirname(latestB!.readPath), "helper.mjs");
+  const content = await fs.readFile(helper);
+  await fs.rm(helper);
+  await retire();
+  expect(await fs.readFile(contextB!.readPath, "utf8")).toContain("Packaged helper");
+  await fs.writeFile(helper, content);
+  await retire();
   await expect(fs.access(contextB!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
   expect(await fs.readFile(latestB!.readPath, "utf8")).toContain("Packaged helper");
   f.selection.contextKey = "a".repeat(64);
@@ -1641,6 +1649,27 @@ it("maps explicit bundled selections through ready and retained source identitie
     expect(selected).not.toBe(explicit.path);
     expect(selected).toContain(path.basename(path.dirname(usage[0]!.readPath)));
   }
+});
+
+it("does not advertise missing packaged Node during a prompt-only sync", async () => {
+  const f = await createFixture();
+  const executable = path.posix.join("/workspace/skills", sandboxNodeExecutable("arm64"));
+  f.admission.mockResolvedValueOnce({
+    kind: "bundled",
+    image: "image",
+    container: "container",
+    arch: "arm64",
+    version: "24.24.0",
+    executable,
+  });
+  const [original] = await f.sync();
+  expect(original?.sourceRevision).toBe(f.revision);
+  const operations = vi.spyOn(refresh, "syncSkillsFilesystem");
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
+  expect(operations.mock.calls.map(([request]) => request.operation)).toContain("verify-node");
+  expect(operations.mock.calls.map(([request]) => request.operation)).not.toContain("stage-node");
+  expect(await fs.readFile(original!.readPath, "utf8")).toContain(executable);
 });
 
 it.each(["bundled", "installed"] as const)(
