@@ -196,7 +196,7 @@ export async function resolveExecutableRealPath(
   return filePath ? realpathForExec(filePath).catch(() => undefined) : undefined;
 }
 
-async function isSystemLauncherTarget(invoked: string, target: string): Promise<boolean> {
+export async function isSystemLauncherTarget(invoked: string, target: string): Promise<boolean> {
   return path.basename(invoked) === path.basename(target) && isRootOwnedExecutable(invoked, target);
 }
 
