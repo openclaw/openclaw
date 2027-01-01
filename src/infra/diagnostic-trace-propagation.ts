@@ -185,7 +185,11 @@ export function captureCronNoticeTrace(
     if (parent && resolveExportedTraceContext(bridge, parent)?.spanId) {
       return runWithChildDiagnosticTraceContext(parent, run);
     }
-    if (occurrence.kind === "run" && attempt?.root) {
+    if (
+      occurrence.kind === "run" &&
+      attempt?.root &&
+      resolveExportedTraceContext(bridge, attempt.root)?.spanId
+    ) {
       return runWithChildDiagnosticTraceContext(attempt.root, run);
     }
     if (!bridge.recordCronFailure) {
