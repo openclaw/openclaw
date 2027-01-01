@@ -60,7 +60,7 @@ WHERE state = 'active' AND query LIKE '/*traceparent=%';
 
 ### Agent and model spans
 
-For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.run` by `openclaw.cron.job_id`. If the job has an explicit `displayName`, you can also filter by `openclaw.cron.job_name`. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
+To find an automation attempt, filter `openclaw.cron.run` by `openclaw.cron.job_id`. Follow its trace to the command, script tools, or scheduled turn. For isolated, main, and named sessions, you can also filter `openclaw.message.processed` and `openclaw.harness.run` by job ID. If the job has an explicit `displayName`, filter by `openclaw.cron.job_name` too. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
 
 When a failed automation starts a notice or repair turn, follow its `openclaw.message.processed` span back to the failed attempt. If no message or harness span is available, filter by `openclaw.cron.job_id` on `openclaw.cron.run` for a failed attempt or `openclaw.cron.check` for a check requesting repair. A schedule warning does not mark a previous run as failed. The connection lasts for the current Gateway process.
 
@@ -129,6 +129,7 @@ When a failed automation starts a notice or repair turn, follow its `openclaw.me
   - `openclaw.channel`, `openclaw.webhook`, `openclaw.error`
 - `openclaw.message.delivery`
   - `openclaw.channel`, `openclaw.delivery.kind`, `openclaw.outcome`, `openclaw.errorCategory`, `openclaw.delivery.result_count`
+  - Channel replies use the exported turn or run as their parent. Group participants share the upstream trace or an `openclaw.message.group` parent when no upstream span exists. Delivery status is `ERROR` on send failure, `OK` on reported success, and unset when the outcome is unknown.
 - `openclaw.session.stuck`
   - `openclaw.state`, `openclaw.ageMs`, `openclaw.queueDepth`
 - `openclaw.memory.pressure`

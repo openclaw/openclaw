@@ -341,9 +341,15 @@ describe("resolveRequesterToolPolicies", () => {
     },
     {
       chat: "a group's helper with saved limits",
-      entry: { spawnedBy: parentRoom, inheritedToolPolicyVersion: 1 },
+      entry: {
+        spawnedBy: parentRoom,
+        spawnDepth: 1,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolDeny: ["exec"],
+      },
       person: "bob",
-      denied: false,
+      denied: true,
+      saved: ["exec"],
     },
     {
       chat: "a direct chat's helper",
@@ -354,7 +360,7 @@ describe("resolveRequesterToolPolicies", () => {
     { chat: "a chat without a parent", entry: {}, person: "bob", denied: false },
   ])(
     "applies the parent room's tool rules to web chat in $chat (person=$person)",
-    async ({ entry, person, denied }) => {
+    async ({ entry, person, denied, saved }) => {
       const sessionKey = "agent:main:subagent:older";
       const policies = await resolvePolicy({
         config: config({
@@ -371,6 +377,7 @@ describe("resolveRequesterToolPolicies", () => {
         },
       });
       expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+      expect(policies.inheritedToolPolicy?.deny).toEqual(saved);
     },
   );
 
