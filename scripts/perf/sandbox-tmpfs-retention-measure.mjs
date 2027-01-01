@@ -17,13 +17,13 @@ import { join, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { resolveFixturePath } from "./fixture-path.mts";
-import { createPodmanMeasurement, measurementFailed } from "./sandbox-podman-measure.mjs";
 import {
   freshTrials,
   persistentTrials,
   summarizeFresh,
   summarizePersistent,
-} from "./sandbox-tmpfs-samples.mts";
+} from "./sandbox-measure-samples.mts";
+import { createPodmanMeasurement, measurementFailed } from "./sandbox-podman-measure.mjs";
 
 const read = (file) => readFileSync(file, "utf8");
 const json = (file) => JSON.parse(read(file));

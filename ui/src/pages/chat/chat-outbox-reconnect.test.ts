@@ -1991,6 +1991,41 @@ it.each(["idle", "active"] as const)(
   },
 );
 
+it("holds an unconfirmed follow-up after an offline Stop until Resume", async () => {
+  const host = makeChatHost({
+    connected: false,
+    currentSessionId: "original-physical-session",
+    chatQueue: [
+      {
+        id: "unconfirmed",
+        text: "Wait for Resume",
+        createdAt: 1,
+        queueMode: "followup",
+        sendState: "waiting-reconnect",
+        sendRunId: "run-unconfirmed",
+        sessionId: "original-physical-session",
+        sendAttempts: 1,
+        sendRequestStartedAtMs: 1,
+      },
+    ],
+    requestHandlers: { "chat.send": ack("in_flight") },
+  });
+  admitAndSubscribe(host);
+  onTestFinished(() => setChatQueuePaused(host, false));
+  setChatQueuePaused(host, true);
+
+  host.connected = true;
+  host.connectionEpoch += 1;
+  await resumeStoredChatOutboxes(host);
+  expect(requestCalls(host.request, "chat.send")).toEqual([]);
+
+  setChatQueuePaused(host, false);
+  await resumeStoredChatOutboxes(host);
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { message: "Wait for Resume", idempotencyKey: "run-unconfirmed", queueMode: "followup" },
+  ]);
+});
+
 it("replays attempted durable and memory-only sends FIFO with their original keys", async () => {
   const attempted = (id: string, createdAt: number, text = `Attempted ${id}`): ChatQueueItem => ({
     id,

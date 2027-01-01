@@ -1,4 +1,7 @@
-import { createChannelInboundEnvelopeBuilderAsync } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  createChannelInboundEnvelopeBuilderAsync,
+  readAgentRunTerminalOutcome,
+} from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
@@ -211,9 +214,11 @@ export async function dispatchA2aInbound(params: {
           }
           if (outcome === "completed") {
             runCompleted = true;
-          } else if (outcome === "failed") {
-            runFailed = true;
-            void params.store.fail(params.taskId, "Agent run failed").catch(reportPersistenceError);
+          } else {
+            runFailed ||= outcome === "failed";
+            void params.store
+              .fail(params.taskId, `Agent run ${outcome}`)
+              .catch(reportPersistenceError);
           }
         },
       },
@@ -248,7 +253,11 @@ export async function dispatchA2aInbound(params: {
         activeRuns.delete(route.sessionKey);
       }
     } else if (!dispatch.dispatchResult.deferredToActiveRun) {
-      await params.store.complete(params.taskId, undefined);
+      if (readAgentRunTerminalOutcome(dispatch.dispatchResult) === "aborted") {
+        await params.store.fail(params.taskId, "Agent run aborted");
+      } else {
+        await params.store.complete(params.taskId, undefined);
+      }
     }
   } catch (error) {
     if (!completionRetained) {
