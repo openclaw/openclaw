@@ -1,3 +1,4 @@
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -144,7 +145,7 @@ it("binds requester access to one active call in a running manager", async () =>
       },
     }),
   );
-  const [[isCurrent]] = bindCall.mock.calls;
+  const [isCurrent] = expectDefined(bindCall.mock.calls[0], "requester lifetime binding");
   expect(isCurrent()).toBe(true);
   ctx.isStopping = () => true;
   expect(isCurrent()).toBe(false);
