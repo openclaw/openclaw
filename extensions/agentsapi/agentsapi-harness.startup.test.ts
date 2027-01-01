@@ -162,3 +162,106 @@ it.each([
     });
   },
 );
+
+it.each(["session", "current turn", "prior turn only"])(
+  "counts only admitted progress while earlier history is pending: %s",
+  async (progress) => {
+    await withPersistenceFixture("session-fixture", async (fixture) => {
+      await fixture.run();
+      const binding = await fixture.openStore().lookup(fixture.params.sessionId);
+      await fixture.restart();
+      fixture.message.mockClear();
+      const actual =
+        await vi.importActual<typeof import("./agentsapi-session.js")>("./agentsapi-session.js");
+      createSession.mockImplementation(actual.createAgentsApiSession);
+      const previous = createTurn({ id: "previous" });
+      const current = createTurn({
+        usage: {
+          input_tokens: 1,
+          output_tokens: 1,
+          total_tokens: 2,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens_details: { reasoning_tokens: 0 },
+        },
+      });
+      const history = createDeferred<void>();
+      const sent = createDeferred<void>();
+      const stream = createDeferred<AbortSignal>();
+      const client = AgentsApiClient.prototype;
+      const cancel = vi.spyOn(client, "cancel").mockResolvedValue();
+      vi.spyOn(client, "turns").mockImplementation(async (_id, signal, after, latest) => {
+        if (after) {
+          return [current];
+        }
+        if (!latest) {
+          await history.promise;
+          signal.throwIfAborted();
+        }
+        return [previous];
+      });
+      vi.spyOn(client, "items").mockResolvedValue([
+        { id: "input", type: "message", role: "user", turn_id: current.id },
+        {
+          id: "answer",
+          type: "message",
+          role: "assistant",
+          turn_id: current.id,
+          status: "completed",
+          phase: "final_answer",
+          content: [{ type: "output_text", text: "Completed" }],
+        },
+      ]);
+      fixture.message.mockImplementation(async () => sent.resolve());
+      vi.spyOn(client, "subscribe").mockImplementation(async (_id, signal) =>
+        (async function* () {
+          await sent.promise;
+          stream.resolve(signal);
+          yield { type: "agent.session.turn.completed", turn_id: previous.id };
+          if (progress === "session") {
+            yield { type: "agent.session.in_progress" };
+          } else if (progress === "current turn") {
+            yield { type: "agent.session.turn.in_progress", turn_id: current.id };
+          }
+          await history.promise;
+          signal.throwIfAborted();
+          yield { type: "agent.session.idle" };
+        })(),
+      );
+      const onRunProgress = vi.fn();
+      const result = fixture.harness.runAttempt({
+        ...fixture.params,
+        runId: "resumed-with-history",
+        timeoutMs: 60_000,
+        config: { timeouts: { "plugin.agentsapi.startup": 10_000 } },
+        onRunProgress,
+      });
+      try {
+        const signal = await stream.promise;
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        const stalled = progress === "prior turn only";
+        expect(signal.aborted).toBe(stalled);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(onRunProgress).not.toHaveBeenCalled();
+        history.resolve();
+        const outcome = await result;
+        expect(outcome).toMatchObject({ terminal: { kind: stalled ? "failed" : "ok" } });
+        if (!stalled) {
+          expect(outcome.assistantTexts).toEqual(["Completed"]);
+        }
+        expect(outcome.replayMetadata).toEqual({
+          hadPotentialSideEffects: true,
+          replaySafe: false,
+        });
+        expect(cancel).toHaveBeenCalledTimes(stalled ? 1 : 0);
+        expect(fixture.message).toHaveBeenCalledOnce();
+        expect(fixture.create).toHaveBeenCalledOnce();
+        expect(await fixture.openStore().lookup(fixture.params.sessionId)).toEqual(binding);
+      } finally {
+        history.resolve();
+        await result;
+      }
+    });
+  },
+);

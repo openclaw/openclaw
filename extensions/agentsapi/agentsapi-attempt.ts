@@ -445,6 +445,7 @@ export async function runAgentsApiAttempt(
       sessionId: remoteSessionId,
       signal: controller.signal,
       assertCurrent,
+      onFirstEvent: stopStartupTimer,
       onSettled: beginSettlement,
       onReconcile: (turn, items) =>
         projection!.reconcile(turn, items, { presentation: !finalizingProjection }),
@@ -501,7 +502,6 @@ export async function runAgentsApiAttempt(
       onEvent: async (event) => {
         await projection!.observe(event);
         assertCurrent();
-        stopStartupTimer();
         params.onRunProgress?.({
           reason: event.type,
           provider: "openai",

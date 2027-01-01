@@ -25,6 +25,7 @@ export function createAgentsApiSession(options: {
   signal: AbortSignal;
   assertCurrent: () => void;
   initialInputSubmitted?: true;
+  onFirstEvent?: () => void;
   onEvent: (event: AgentsApiEvent) => void | Promise<void>;
   onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void>;
   onReconcileHistory?: (entries: Array<{ turn: Turn; items: AgentsApiItem[] }>) => Promise<void>;
@@ -412,7 +413,7 @@ export function createAgentsApiSession(options: {
           assertCurrent();
         }
       };
-      const belongsToAttempt = async (event: AgentsApiEvent) => {
+      const admitEvent = async (event: AgentsApiEvent) => {
         if (event.item && event.item_id && event.item.id !== event.item_id) {
           throw new Error("Agents API event contains different item identities");
         }
@@ -440,9 +441,7 @@ export function createAgentsApiSession(options: {
               excludedItemIds.add(itemId);
               return false;
             }
-            await history.projectSavedState(snapshot.entries, signal);
-            assertCurrent();
-            return true;
+            return snapshot;
           }
           if (event.item || event.type === "agent.output.command_execution_output.delta") {
             throw new Error("Agents API output event is missing its turn ID");
@@ -484,16 +483,18 @@ export function createAgentsApiSession(options: {
           await awaitReceipt(submit(prompt));
         }
         onSubmitted();
-        await priorHistory.catch((error: unknown) => {
-          signal.throwIfAborted();
-          options.onPriorHistoryError?.(error);
+        let pendingHistory: Promise<void> | undefined = priorHistory.catch((error: unknown) => {
+          if (!signal.aborted) {
+            options.onPriorHistoryError?.(error);
+          }
         });
+        let onFirstEvent = options.onFirstEvent;
         assertCurrent();
         while (true) {
           if (settled) {
             break;
           }
-          if (missedEvents) {
+          if (missedEvents && !pendingHistory) {
             missedEvents = false;
             await settleFromSavedState(true);
             continue;
@@ -505,6 +506,15 @@ export function createAgentsApiSession(options: {
             if (buffered) {
               consumedBufferedEvent = true;
               chunk = { done: false, value: buffered };
+            } else if (pendingHistory) {
+              const next = await Promise.race([pendingHistory, nextEvent]);
+              if (!next) {
+                pendingHistory = undefined;
+                signal.throwIfAborted();
+                assertCurrent();
+                continue;
+              }
+              chunk = next;
             } else if (reconciliationPending) {
               chunk = await waitForAgentsApiEventOrRecovery(nextEvent, signal);
             } else {
@@ -527,10 +537,27 @@ export function createAgentsApiSession(options: {
             void nextEvent.catch(() => {});
           }
           assertCurrent();
-          if (!(await belongsToAttempt(event))) {
+          const admission = await admitEvent(event);
+          if (!admission) {
             continue;
           }
           assertCurrent();
+          onFirstEvent?.();
+          onFirstEvent = undefined;
+          if (pendingHistory) {
+            await pendingHistory;
+            pendingHistory = undefined;
+            signal.throwIfAborted();
+            assertCurrent();
+            if (missedEvents) {
+              bufferedEvents.unshift(event);
+              continue;
+            }
+          }
+          if (admission !== true) {
+            await history.projectSavedState(admission.entries, signal);
+            assertCurrent();
+          }
           await options.onEvent(event);
           assertCurrent();
           if (
