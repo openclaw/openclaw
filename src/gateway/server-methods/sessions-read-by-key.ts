@@ -405,7 +405,13 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
           { context, client, agentId: current.agentId },
           {
             messages,
-            ...(inputReceipts ? { inputReceipts, sessionCreatedAt: current.entry.createdAt } : {}),
+            ...(inputReceipts
+              ? {
+                  inputReceipts,
+                  sessionId: target.sessionId,
+                  sessionCreatedAt: current.entry.createdAt,
+                }
+              : {}),
           },
         ),
         undefined,

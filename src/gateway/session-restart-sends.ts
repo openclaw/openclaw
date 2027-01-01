@@ -6,7 +6,7 @@ import { appendTranscriptMessage } from "../config/sessions/session-accessor.sql
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { buildAgentMainSessionKey } from "../routing/session-key.js";
+import { buildAgentMainSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.js";
 import {
@@ -58,7 +58,7 @@ export async function settleInterruptedSends(params: {
           ? buildAgentMainSessionKey({ agentId, mainKey: cfg.session?.mainKey })
           : undefined);
       const sendRunId = resolveSessionsSendRunId(runId, toolCallId, args);
-      if (send.name !== "sessions_send" || !key || !sendRunId) {
+      if (send.name !== "sessions_send" || !key || !parseAgentSessionKey(key) || !sendRunId) {
         continue;
       }
       const target = await resolveGatewaySessionStoreTargetInWorker({ cfg, env, key });
@@ -93,9 +93,11 @@ export async function settleInterruptedSends(params: {
           recent.length >= totalMessages
             ? entry?.sessionStartedAt
             : asOptionalRecord(recent[0])?.timestamp;
-        const stored = JSON.stringify([recent, (await listSessionPendingInputs(receiver)).items]);
+        const { items, total } = await listSessionPendingInputs(receiver);
+        const stored = JSON.stringify([recent, items]);
         if (
           !(Number(knownSince) <= Number(message.timestamp)) ||
+          total > items.length ||
           stored.includes(sendRunId.split(".")[0]!) ||
           stored.includes(JSON.stringify(args?.message ?? "").slice(1, -1))
         ) {

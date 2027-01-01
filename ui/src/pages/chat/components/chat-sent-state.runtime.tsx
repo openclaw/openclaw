@@ -9,6 +9,7 @@ import { showToast } from "../../../lib/toast.ts";
 
 type Settled = {
   runId: string;
+  sessionId?: string;
   state?: "sent" | "queued" | "failed" | "deleted";
   resent: boolean;
 };
@@ -48,6 +49,7 @@ export function watchSentMessage(
       ?.request<{
         inputReceipts?: { runId: string; state: string; cancelled?: true }[];
         sessionCreatedAt?: number | null;
+        sessionId?: string;
       }>("sessions.get", {
         key: send.recipient.sessionKey,
         limit: 1,
@@ -65,6 +67,7 @@ export function watchSentMessage(
       createdAt === null || Number(createdAt) > Number(asNullableRecord(message())?.timestamp);
     const next: Settled = {
       runId,
+      sessionId: reply.sessionId,
       resent: Boolean(second),
       state: deleted
         ? "deleted"
@@ -94,6 +97,7 @@ export function watchSentMessage(
       if (!current.resent && (current.state ?? send.state) === "failed") {
         await client.request("chat.send", {
           sessionKey: send.recipient.sessionKey,
+          expectedSessionId: current.sessionId,
           message: text(),
           deliver: false,
           widgetPrompt: true,
