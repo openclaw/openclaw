@@ -359,10 +359,17 @@ export class PluginInstance {
     );
   }
 
+  hasIdleWork(): boolean {
+    return [...this.calls.values()].some(blocksServiceStop) || this.retainedWorkCount > 0;
+  }
+
   waitForIdle(signal: AbortSignal): Promise<void> {
-    const settled = () =>
-      ![...this.calls.values()].some(blocksServiceStop) && this.retainedWorkCount === 0;
-    return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
+    return waitForPluginInstanceSettlement(
+      this.pluginId,
+      this.waiters,
+      () => !this.hasIdleWork(),
+      signal,
+    );
   }
 
   waitForCurrentWork(signal: AbortSignal, { beforeReservation = false } = {}): Promise<void> {

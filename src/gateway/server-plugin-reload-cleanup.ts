@@ -420,7 +420,9 @@ export function createPluginReloadCleanup({
           error,
           admittedWorkTimeoutMs,
           observedInstances.filter((instance) =>
-            instance.hasRetainedWork({ includeConsumers, includeCalls }),
+            includeConsumers
+              ? instance.hasIdleWork()
+              : instance.hasRetainedWork({ includeConsumers, includeCalls }),
           ),
         );
       }

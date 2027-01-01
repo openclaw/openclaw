@@ -31,6 +31,7 @@ import {
 import { TranscriptNotContinuableError } from "./errors.js";
 import {
   getInternalBeforeRequest,
+  getInternalBeforeNextModel,
   getInternalToolTurnInputScope,
   getInternalSteeringQueueObserver,
   type InternalBeforeRequestHook,
@@ -116,6 +117,7 @@ export async function runAgentLoop(
     runtime,
     promptContext,
     getInternalBeforeRequest(config),
+    getInternalBeforeNextModel(config),
   );
 }
 
@@ -147,6 +149,7 @@ async function runLoop(
   runtime?: AgentCoreStreamRuntimeDeps,
   initialPromptContext: AgentMessage[] = [],
   beforeRequest?: InternalBeforeRequestHook,
+  beforeNextModel?: () => boolean,
 ): Promise<AgentMessage[]> {
   let config = initialConfig;
   let promptContext = initialPromptContext;
@@ -434,7 +437,10 @@ async function runLoop(
       if (await stopIfAborted()) {
         return newMessages;
       }
-      if (nextTurnSnapshot?.stop) {
+      if (
+        nextTurnSnapshot?.stop ||
+        ((hasMoreToolCalls || pendingMessages.length > 0) && beforeNextModel?.())
+      ) {
         await commitPendingMessages();
         await emit({ type: "agent_end", messages: newMessages });
         return newMessages;
@@ -447,6 +453,10 @@ async function runLoop(
       pendingMessages = Array.isArray(finalSteering) ? finalSteering : await finalSteering;
     }
     if (pendingMessages.length === 0) {
+      break;
+    }
+    if (beforeNextModel?.()) {
+      await commitPendingMessages();
       break;
     }
   }
