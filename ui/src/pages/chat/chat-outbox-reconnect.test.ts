@@ -2105,11 +2105,58 @@ it.each(["Retry", "Remove", "Steer"] as const)(
     expect(messages()).toEqual([]);
     if (action === "Remove") {
       expect(removeQueuedMessage(host, "first", { discard: true })).toBe("removed");
-    } else if (action === "Steer") {
-      await steerQueuedChatMessage(host, "first");
-      expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({ queueMode: "steer" });
     } else {
-      await retryQueuedChatMessage(host, "first", { source: "user" });
+      if (action === "Retry") {
+        expect(
+          updateQueuedMessage(host, "first", (entry) => ({ ...entry, sendState: "held" })),
+        ).not.toBeNull();
+      }
+      const act = () =>
+        action === "Steer"
+          ? steerQueuedChatMessage(host, "first")
+          : retryQueuedChatMessage(host, "first", { source: "user" });
+      const key = storageTargetForComposer(host).key;
+      const before = structuredClone(listStoredChatOutboxes(host));
+      const set = sessionStorage.setItem.bind(sessionStorage);
+      let refused = false;
+      const fault = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+        if (target === key) {
+          const sessions = requireRecord(
+            requireRecord(JSON.parse(value), "store").sessions,
+            "sessions",
+          );
+          const releasesFirst = Object.values(sessions).some((session) => {
+            const queue = requireRecord(session, "session").queue;
+            return (
+              Array.isArray(queue) &&
+              queue.some((queuedValue: unknown) => {
+                const row = requireRecord(queuedValue, "row");
+                return row.id === "first" && row.sendPaused !== true;
+              })
+            );
+          });
+          if (releasesFirst) {
+            refused = true;
+            throw new DOMException("Storage full", "QuotaExceededError");
+          }
+        }
+        set(target, value);
+      });
+      try {
+        await act();
+        expect(refused).toBe(true);
+        expect(messages()).toEqual([]);
+        expect(listStoredChatOutboxes(host)).toEqual(before);
+        expect(host.chatError).not.toBeNull();
+      } finally {
+        fault.mockRestore();
+      }
+      await act();
+      if (action === "Steer") {
+        expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+          queueMode: "steer",
+        });
+      }
     }
     await flushChatQueueForEvent(host);
     expect(messages()).toEqual(action === "Remove" ? [] : ["First follow-up"]);

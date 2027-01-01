@@ -284,7 +284,7 @@ export async function retryChatDelivery(
   const retry = updateQueuedMessage(host, id, (entry) =>
     resetRetryState(
       host,
-      entry,
+      userInitiated ? { ...entry, sendPaused: undefined } : entry,
       reviewPaused ? "failed" : reconnectSafeQueuedSendState(host),
       reviewedSessionId,
       reviewed,
