@@ -23,6 +23,7 @@ function createDispatchingFlowSend(afterDispatch: () => string) {
 const message = { cfg: {}, to: "reef:Alice", text: "hello" };
 const messageId = "01JZ0000000000000000000200";
 const replyToId = "01JZ0000000000000000000199";
+const threadId = "01JZ0000000000000000000198";
 
 afterEach(resetFlowStoresForTests);
 
@@ -37,6 +38,21 @@ describe("reefOutboundAdapter", () => {
     expect(sanitize(fenced)).toBe(fenced);
   });
 
+  it("keeps a quoted envelope at the top level when the root is absent", async () => {
+    const send = createDispatchingFlowSend(() => messageId);
+    createReefRuntimeAuthority().activate({ flow: { send }, friends: {}, reviews: {} } as never);
+    const result = await reefMessageAdapter.send.text({
+      ...message,
+      accountId: "default",
+      replyToId,
+      preparedMessageId: messageId,
+    });
+    expect(result).toMatchObject({ receipt: { replyToId } });
+    expect(result).not.toHaveProperty("receipt.threadId");
+    expect(send.mock.calls[0]?.[2]).toMatchObject({ replyTo: replyToId });
+    expect(send.mock.calls[0]?.[2]).not.toHaveProperty("thread");
+  });
+
   it.each(["outbound", "message"] as const)(
     "normalizes and marks %s dispatch before I/O",
     async (adapter) => {
@@ -49,7 +65,7 @@ describe("reefOutboundAdapter", () => {
       const params = {
         ...message,
         accountId: "default",
-        threadId: 42,
+        threadId,
         replyToId,
         preparedMessageId: messageId,
         onPlatformSendDispatch: async () => {
@@ -65,13 +81,21 @@ describe("reefOutboundAdapter", () => {
           messageId,
           target: { kind: "chat", id: "alice" },
           toJid: "reef:alice",
+          receipt: expect.any(Object),
         });
-      } else {
-        expect(result).toMatchObject({ messageId });
       }
+      expect(result).toMatchObject({
+        messageId,
+        receipt: {
+          platformMessageIds: [messageId],
+          threadId,
+          replyToId,
+          parts: [{ platformMessageId: messageId, threadId, replyToId, kind: "text" }],
+        },
+      });
       expect(order).toEqual(["dispatch", "send"]);
       expect(send).toHaveBeenCalledWith("alice", "hello", {
-        thread: "42",
+        thread: threadId,
         replyTo: replyToId,
         messageId,
         onPlatformSendDispatch: expect.any(Function),
@@ -175,6 +199,18 @@ describe("reefOutboundAdapter", () => {
     expect(onPlatformSendDispatch).toHaveBeenCalledOnce();
     expect(error).toBe(cause);
   });
+
+  it.each([42, "", "thread:123"])(
+    "rejects an invalid thread root %j before preparation or dispatch",
+    async (invalid) => {
+      const input = { ...message, accountId: "default", threadId: invalid };
+      expect(() => reefOutboundAdapter.prepareConversationTurnMessageId!(input)).toThrow(/ULIDs/);
+      await expect(reefOutboundAdapter.sendText!(input)).rejects.toMatchObject({
+        message: expect.stringContaining("ULIDs"),
+        retryable: false,
+      });
+    },
+  );
 
   it("prepares a protocol-valid id without requiring an active Gateway runtime", () => {
     expect(reefOutboundAdapter.prepareConversationTurnMessageId!(message)).toMatch(
