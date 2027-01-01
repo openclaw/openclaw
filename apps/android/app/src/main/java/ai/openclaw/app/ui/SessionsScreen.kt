@@ -18,10 +18,12 @@ import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import android.text.format.DateFormat
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,7 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Search
@@ -89,7 +91,9 @@ internal fun SessionsScreen(
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
   sessionActions: SessionActions,
-  onOpenChat: () -> Unit,
+  boardOpen: Boolean,
+  onBoardOpenChange: (Boolean) -> Unit,
+  onOpenSession: (ChatSessionEntry) -> Unit,
   onNewChat: () -> Unit,
   onOpenSearch: () -> Unit,
   onOpenAutomations: () -> Unit,
@@ -194,7 +198,13 @@ internal fun SessionsScreen(
     }
   }
 
-  Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).windowInsetsPadding(WindowInsets.safeDrawing)) {
+  BoxWithConstraints(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    val boardFits = maxWidth >= sessionBoardMinWidth
+    if (boardOpen && boardFits) {
+      BackHandler { onBoardOpenChange(false) }
+      SessionBoard(visibleSessions, requests, needsDecision, onBack = { onBoardOpenChange(false) }, onOpenSession = onOpenSession)
+      return@BoxWithConstraints
+    }
     LazyColumn(
       modifier =
         Modifier
@@ -247,9 +257,10 @@ internal fun SessionsScreen(
             ClawSectionLabel(nativeString("Recent"), Modifier.padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 4.dp))
           }
         }
-        items(section.entries, key = { it.session.key }) { treeEntry ->
+        itemsIndexed(section.entries, key = { _, entry -> entry.session.key }) { index, treeEntry ->
           val session = treeEntry.session
           SessionRow(
+            endsFamily = (section.entries.getOrNull(index + 1)?.depth ?: 0) == 0,
             entry = treeEntry,
             request = requests.of(session),
             needsDecision = needsDecision(session),
@@ -266,10 +277,7 @@ internal fun SessionsScreen(
                 collapsedDecisionKeys = collapsedDecisionKeys - session.key
               }
             },
-            onClick = {
-              viewModel.switchChatSession(session.key, session.ownerAgentId)
-              onOpenChat()
-            },
+            onClick = { onOpenSession(session) },
             onOpenActions = { sessionActions.openMenu(session) },
           )
         }
@@ -289,6 +297,11 @@ internal fun SessionsScreen(
         onDismiss = { filterMenuExpanded = false },
         onFilterChange = onFilterChange,
         onOpenAutomations = onOpenAutomations,
+        onOpenBoard =
+          {
+            onFilterChange(SessionFilter.Recent)
+            onBoardOpenChange(true)
+          }.takeIf { boardFits },
       )
     }
     SessionsBottomBar(
@@ -440,6 +453,7 @@ private fun SessionFilterMenu(
   onDismiss: () -> Unit,
   onFilterChange: (SessionFilter) -> Unit,
   onOpenAutomations: () -> Unit,
+  onOpenBoard: (() -> Unit)?,
 ) {
   AppDropdownMenu(
     expanded = expanded,
@@ -457,6 +471,12 @@ private fun SessionFilterMenu(
     SessionFilterRow(nativeString("Automations"), selected = false, icon = R.drawable.ic_symbol_arrow_forward) {
       onDismiss()
       onOpenAutomations()
+    }
+    onOpenBoard?.let { openBoard ->
+      SessionFilterRow(nativeString("Session board"), selected = false, icon = R.drawable.ic_symbol_arrow_forward) {
+        onDismiss()
+        openBoard()
+      }
     }
   }
 }

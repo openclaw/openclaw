@@ -139,6 +139,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
@@ -3145,7 +3146,7 @@ class ChatComposerLayoutTest {
       for ((features, pane) in cases) {
         composeRule.runOnIdle { runBlocking { sheetFeatures.publish(features) } }
         composeRule.waitForIdle()
-        val surface = effortSheetSurfaceBounds(dialog)
+        val surface = effortSheetSurfaceBounds(dialog, renderedPopoverColor)
         assertTrue("Actual Branch Material Surface $surface must fit Activity pane $pane", pane.contains(surface))
         assertTrue("Safe remaps keep the native branch window", dialog === ShadowDialog.getLatestDialog())
         val list = branchList()
@@ -3675,8 +3676,8 @@ class ChatComposerLayoutTest {
       val original = branchRow(1)
       val alternative = branchRow(2)
       original.assertIsDisplayed()
-      original.assertIsNotEnabled()
       original.assertIsSelected()
+      original.assertHasNoClickAction()
       alternative.assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
       alternative.assertIsEnabled()
       alternative.performClick()
@@ -3690,7 +3691,7 @@ class ChatComposerLayoutTest {
       branchRow(1).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
       branchRow(1).assertIsEnabled()
       branchRow(2).assertIsSelected()
-      branchRow(2).assertIsNotEnabled()
+      branchRow(2).assertHasNoClickAction()
       assertEquals(1, calls.count { it.method == "sessions.branches.switch" })
     }
   }
@@ -3708,7 +3709,7 @@ class ChatComposerLayoutTest {
       val dialog = openBranchSheet(calls)
       val original = branchRow(1)
       val alternative = branchRow(2)
-      original.assertIsNotEnabled()
+      original.assertHasNoClickAction()
       alternative.assertIsNotEnabled()
       alternative.assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
       original.assertIsSelected()
@@ -3719,7 +3720,7 @@ class ChatComposerLayoutTest {
     }
   }
 
-  private fun branchRow(index: Int) = composeRule.onNode(hasText("Release plan ${index.toString().padStart(2, '0')}") and hasClickAction() and hasAnyAncestor(isDialog()))
+  private fun branchRow(index: Int) = composeRule.onNode(hasText("Release plan ${index.toString().padStart(2, '0')}") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected) and hasAnyAncestor(isDialog()))
 
   private fun branchList() = composeRule.onNode(hasScrollAction() and hasAnyAncestor(isDialog()))
 
