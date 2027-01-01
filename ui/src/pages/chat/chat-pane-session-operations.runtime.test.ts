@@ -319,21 +319,33 @@ describe("createCapturedChatSession on a chat without a board", () => {
       text: handoff.send.text,
       submittedAttachments: handoff.send.attachments,
     });
+    const originalScope = destination.client!.recoveryScope;
+    const scope = vi.spyOn(destination.client!, "recoveryScope", "get");
+    let pendingId = "";
     try {
       await saving.promise;
-      const item = expectDefined(destination.chatQueue[0], "pending first message");
+      pendingId = expectDefined(destination.chatQueue[0], "pending first message").id;
       const ready = vi.spyOn(destination.client!, "recoveryScopeReady", "get");
       ready.mockReturnValue(false);
       chatOutboxOwner(destination).syncHost(destination);
       expect(destination.chatQueue).toEqual([]);
       ready.mockReturnValue(true);
       chatOutboxOwner(destination).syncHost(destination);
-      await retryQueuedChatMessage(destination, item.id, { source: "user" });
+      expect(destination.chatQueue).toMatchObject([{ id: pendingId, sendState: "submitting" }]);
+      await retryQueuedChatMessage(destination, pendingId, { source: "user" });
       expect(listStoredChatOutboxes(destination)).toEqual([]);
+      scope.mockReturnValue("another-owner");
+      chatOutboxOwner(destination).syncHost(destination);
+      expect(destination.chatQueue).toEqual([]);
     } finally {
       saved.resolve();
       await delivery;
     }
+    expect(requestCalls(destination.request, "chat.send")).toHaveLength(0);
+    scope.mockReturnValue(originalScope);
+    chatOutboxOwner(destination).syncHost(destination);
+    expect(destination.chatQueue).toMatchObject([{ id: pendingId, sendState: "held" }]);
+    await retryQueuedChatMessage(destination, pendingId, { source: "user" });
     expect(destination.chatMessage).toBe("Keep this newer draft");
     expect(destination.chatAttachments).toEqual([
       expect.objectContaining({

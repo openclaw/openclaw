@@ -171,8 +171,13 @@ export async function sendCapturedChatSessionMessage({
       storageMode = "memory";
     }
   } finally {
-    if (owner.locate(state, queued.id)?.item.sendState === "submitting") {
-      owner.change(state, queued.id, (item) => ({ ...item, sendState: "held" }), true);
+    if (queued.sendState === "submitting") {
+      owner.change(
+        state,
+        queued.id,
+        (item) => (item.sendState === "submitting" ? { ...item, sendState: "held" } : item),
+        true,
+      );
     }
     owner.admissions.release(queued.id);
   }
