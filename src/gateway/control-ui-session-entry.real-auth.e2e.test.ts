@@ -366,6 +366,21 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
     const ordinaryRoot = await request(basePath + "/", headers);
     expect(ordinaryRoot.status).toBe(200);
     expect(ordinaryRoot.body).not.toContain('data-openclaw-proxy-session-entry="true"');
+
+    const anonymousHeaders: Record<string, string> = {
+      ...proxyHeaders,
+      "x-forwarded-for": "100.64.0.10",
+      "x-forwarded-host": "threads.example.test",
+      "sec-fetch-site": "none",
+    };
+    const anonymousRoot = await request(basePath + "/", anonymousHeaders, listeners[1]!.claim.port);
+    expect(anonymousRoot.status).toBe(200);
+    expect(anonymousRoot.body).not.toContain('data-openclaw-proxy-session-entry="true"');
+
+    whois.mockResolvedValue({ login: "someone-else@example.test", name: "Other" });
+    const unconfirmedRoot = await request(basePath + "/", headers, listeners[1]!.claim.port);
+    expect(unconfirmedRoot.status).toBe(200);
+    expect(unconfirmedRoot.body).not.toContain('data-openclaw-proxy-session-entry="true"');
   });
 
   it("ignores spoofed identity on anonymous canonical documents while protecting the handoff", async () => {

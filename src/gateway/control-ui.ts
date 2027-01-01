@@ -462,6 +462,11 @@ export async function handleControlUiHttpRequest(
           )
         : undefined;
       using _ = diagnostics?.scope("render");
+      const ingress = readPreparedGatewayIngressAttribution(req);
+      const verifiedTailscaleViewer =
+        opts?.auth?.allowTailscale === true &&
+        ingress?.kind === "tailscale-serve" &&
+        Boolean(await ingress.verifyIdentity());
       await serveControlUiIndexHtml(
         req,
         res,
@@ -473,9 +478,7 @@ export async function handleControlUiHttpRequest(
         publicAssetBuildId,
         opts?.sessionEntryPath,
         () => opts?.isSessionEntryCurrent?.() !== false,
-        opts?.auth?.mode === "trusted-proxy" ||
-          (opts?.auth?.allowTailscale === true &&
-            readPreparedGatewayIngressAttribution(req)?.kind === "tailscale-serve"),
+        opts?.auth?.mode === "trusted-proxy" || verifiedTailscaleViewer,
         bootstrap?.config,
       );
       return true;
