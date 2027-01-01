@@ -761,6 +761,7 @@ private func waitForMainActorWork(
 @MainActor
 @Observable
 private final class MockWatchMessagingService: @preconcurrency WatchMessagingServicing, @unchecked Sendable {
+    var chatChanges = 0
     var currentStatus = WatchMessagingStatus(
         supported: true,
         paired: true,
@@ -1014,6 +1015,10 @@ final class WatchDeliveryFixture {
     let context: OpenClawWatchChatDeliveryContext
     let gateway = GatewayNodeSession()
     fileprivate let messaging = MockWatchMessagingService()
+    var chatChanges: Int {
+        self.messaging.chatChanges
+    }
+
     let coordinator: WatchReplyCoordinator
 
     init(legacy: OpenClawWatchMessageLegacyImport = .init(messages: [], recentMessageIDs: [])) async throws {
@@ -1043,7 +1048,8 @@ final class WatchDeliveryFixture {
             messaging: self.messaging,
             reportStorageWarning: { message in
                 if message != nil { Issue.record("unexpected journal failure") }
-            })
+            },
+            chatChanged: { [messaging = self.messaging] in messaging.chatChanges += 1 })
     }
 
     func command(
@@ -8121,7 +8127,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                         storageWarnings.append(message)
                         warningEvents.continuation.yield(message)
                     }
-                })
+                },
+                chatChanged: {})
             @MainActor func stopCoordinator() async {
                 gate.release()
                 await coordinator.stopAndWait()
@@ -8563,6 +8570,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
             #expect(stored.receipt?.terminal?.outcome == expected)
             #expect(stored.receipt?.terminal?.isSideAnswer == (scenario == "side"))
+            #expect(fixture.chatChanges == 1)
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }
@@ -8593,7 +8601,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 messaging: fixture.messaging,
                 reportStorageWarning: { message in
                     if message != nil { Issue.record("unexpected recovery storage failure") }
-                })
+                },
+                chatChanged: {})
 
             let socket = GatewayTestWebSocketTask(sendHook: { _, _, index in
                 if index > 0 { throw URLError(.unsupportedURL) }

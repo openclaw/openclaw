@@ -7406,6 +7406,9 @@ extension NodeAppModel {
             messaging: self.watchMessagingService,
             reportStorageWarning: { [weak self] message in
                 self?.updateWatchChatStorageWarning(message, for: journal)
+            },
+            chatChanged: { [weak self] in
+                Task { await self?.syncWatchAppSnapshot(reason: "watch_chat", includeChat: true) }
             })
         self.watchReplyCoordinator = coordinator
         return coordinator
