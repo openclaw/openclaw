@@ -108,6 +108,7 @@ suite.define(() => {
         async ({ page }) => {
           const dispatches: unknown[] = [];
           const sends: string[] = [];
+          const accepted: boolean[] = [];
           const replies: string[] = [];
           let failing = true;
           let connections = 0;
@@ -149,6 +150,9 @@ suite.define(() => {
             server.onMessage((message) => {
               const observed = frames.received(message);
               const method = observed?.responseId && watched.get(observed.responseId);
+              if (method === "chat.send") {
+                accepted.push((JSON.parse(String(message)) as { ok: boolean }).ok);
+              }
               if (method) {
                 replies.push(`${method} ${String(message).slice(0, 400)}`);
               }
@@ -178,7 +182,8 @@ suite.define(() => {
           try {
             await expect.poll(() => dispatches.length, { timeout: 30_000 }).toBeGreaterThan(0);
             await expect.poll(() => connections, { timeout: 60_000 }).toBeGreaterThan(1);
-            await expect.poll(() => sends, { timeout: 30_000 }).toEqual([message]);
+            await expect.poll(() => accepted, { timeout: 30_000 }).toEqual([true]);
+            expect(sends).toEqual([message]);
           } finally {
             await shot("end");
             console.log(
