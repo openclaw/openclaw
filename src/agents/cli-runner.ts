@@ -536,7 +536,7 @@ async function runPreparedCliAgentOwned(
       : nativeOutput;
     const usedHistoryPrompt =
       cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined;
-    let restart = false;
+    const restart = isAgentRunRestartAbortReason(params.abortSignal?.reason);
     async function persistTurn(usage?: Usage, reply = prepareCliRunTerminalReply(context, output)) {
       const parts = (reply.text && output.streamedTextParts) || reply.textParts;
       const delivery = !params.privateCompletion && output.preToolText?.length;
@@ -572,9 +572,9 @@ async function runPreparedCliAgentOwned(
     }
     try {
       params.assertCurrent?.();
+      (restart ? params.abortSignal : undefined)?.throwIfAborted();
     } catch (error) {
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
-      restart = isAgentRunRestartAbortReason(params.abortSignal?.reason ?? error);
       if (restart && !turnSideEffectsDisabled) {
         await persistTurn().catch((e: unknown) => log.warn(`CLI save: ${formatErrorMessage(e)}`));
       }

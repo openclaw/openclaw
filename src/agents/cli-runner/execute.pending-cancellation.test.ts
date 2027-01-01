@@ -220,6 +220,7 @@ describe("CLI execution cancellation", () => {
     transport = "plugin",
     reason: unknown = createAgentRunRestartAbortError(),
     provider = "claude-cli",
+    assertCurrent = () => controller.signal.throwIfAborted(),
   ) {
     const dir = tempDirs.make("cli-restart-");
     const { sessionId } = context.params;
@@ -230,7 +231,7 @@ describe("CLI execution cancellation", () => {
       sessionTarget: target,
       provider,
       persistAssistantTranscript: true,
-      assertCurrent: () => controller.signal.throwIfAborted(),
+      assertCurrent,
     });
     context.workspaceDir = dir;
     context.backendResolved.id = provider;
@@ -360,6 +361,18 @@ describe("CLI execution cancellation", () => {
       expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
     },
   );
+  it("guards a process restart even when the current-owner assertion returns", async () => {
+    const current = vi.fn();
+    const rows = await interrupt(
+      [note, delta("<think>private")],
+      "process",
+      undefined,
+      undefined,
+      current,
+    );
+    expect(current).toHaveBeenCalled();
+    expect(rows).toMatchObject([{ content: [{ text: "Checking" }] }]);
+  });
   it.each(["process", "node"])(
     "preserves the native reply on an alternate %s backend",
     async (via) => {
