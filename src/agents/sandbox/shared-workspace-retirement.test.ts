@@ -1118,7 +1118,10 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
     }
     return original(engine, args, options);
   });
-  await expectSandboxWorkspaceRecovery(prepare(), /owned-stream.*no matching registry owner/u);
+  await expectSandboxWorkspaceRecovery(
+    prepare(),
+    /owned-stream.*no matching registry owner.*Until recovery finishes, an older sandbox/su,
+  );
   const calls = vi.mocked(execContainer).mock.calls;
   expect(calls.some(([, args]) => args[0] === "inspect" && args.at(-1) === id)).toBe(true);
   expect(calls.some(([, args]) => args.includes(privateId))).toBe(false);
@@ -1613,7 +1616,7 @@ it.each([
     });
     await expectSandboxWorkspaceRecovery(
       prepare(),
-      /old-shared.*original (?:Docker|Podman).*connection refused/u,
+      /old-shared.*original (?:Docker|Podman).*connection refused.*Until recovery finishes, an older sandbox/su,
     );
     expect(await fs.readdir(root)).toEqual([]);
     reachable = true;
@@ -1795,6 +1798,7 @@ it("retires a recorded runtime independently of a previous browser with no recor
   const scope = createSandboxPersistentExecStore().custodyScope;
   let ownedStream = true;
   let podmanInspectionFailure = false;
+  let podmanNameConflict = false;
   let recordedDockerUnavailable = false;
   const administratorMessage = (error: unknown) => {
     if (!(error instanceof SandboxWorkspaceRecoveryError)) {
@@ -1810,8 +1814,18 @@ it("retires a recorded runtime independently of a previous browser with no recor
         args[0] === "inspect" &&
         (containerName === "previous-podman" || containerName === "second-previous-podman")
       ) {
-        if (podmanInspectionFailure) {
+        if (containerName === "previous-podman" && podmanInspectionFailure) {
           throw new Error("Podman inspection unavailable");
+        }
+        if (containerName === "previous-podman" && podmanNameConflict) {
+          return result(
+            JSON.stringify({
+              Id: "9".repeat(64),
+              State: { Running: true, Paused: false },
+              Labels: {},
+              Mounts: [],
+            }),
+          );
         }
         return { stdout: "", stderr: `No such container: ${containerName}`, code: 1 };
       }
@@ -1911,6 +1925,23 @@ it("retires a recorded runtime independently of a previous browser with no recor
     return message;
   };
   await expectAllPodmanRecovery(/previous-podman --original-podman-store <path>/u);
+  podmanNameConflict = true;
+  await expect(expectAllPodmanRecovery(/previous-podman needs recovery/u)).resolves.toContain(
+    "Resolve the name conflict on the original engine before retrying.",
+  );
+  podmanNameConflict = false;
+  podmanInspectionFailure = true;
+  const unavailable = await expectSandboxWorkspaceRecovery(
+    prepare(),
+    /Podman inspection unavailable/u,
+  );
+  expect(administratorMessage(unavailable)).toContain(
+    "--runtime second-previous-podman --original-podman-store <path>",
+  );
+  expect(
+    administratorMessage(unavailable).split("Until recovery finishes, an older sandbox"),
+  ).toHaveLength(2);
+  podmanInspectionFailure = false;
   recordedDockerUnavailable = true;
   await expect(expectAllPodmanRecovery(/Original Docker inventory unavailable/u)).resolves.toMatch(
     /^Could not check registered shared sandboxes.*Original Docker inventory unavailable/u,

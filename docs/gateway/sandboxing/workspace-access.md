@@ -115,7 +115,7 @@ runtime still missing there, confirm the graph-root path from
 `podman info --format '{{.Store.GraphRoot}}'` with `--original-podman-store <path>` on the named
 recovery command. If the runtime is present and can be retained, restart the Gateway. If the connection
 changed, follow the [Podman connection recovery steps](/gateway/sandboxing/podman-backend#changing-connections-and-upgrading-existing-sandboxes).
-If a newer runtime has the same name, follow the [named recovery steps](/cli/sandbox#openclaw-sandbox-recreate).
+If another runtime has the same name, follow the [named recovery steps](/cli/sandbox#openclaw-sandbox-recreate).
 Use separate, nonoverlapping directories for managed sandboxes and agent workspaces, including
 the default workspace selected by `agents.defaults.workspace` or `OPENCLAW_WORKSPACE_DIR`
 when individual agents use other directories. Files inside an

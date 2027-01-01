@@ -85,9 +85,9 @@ If restoring the original store makes the runtime visible, restart the Gateway t
 The confirmation option refuses to remove a present runtime. Bulk recreation leaves missing
 previous shared local Podman runtimes for named recovery.
 
-If only a newer runtime has the registered name in the confirmed original store, stop the Gateway
+If a different runtime has the registered name in the confirmed original store, stop the Gateway
 and use `podman rename <name> <temporary-name>` to free the name. Run the named recovery command
-with `--original-podman-store`, then rename the newer runtime back before restarting the Gateway.
+with `--original-podman-store`, then restore the other runtime's name before restarting the Gateway.
 
 #### Recreate while the Gateway runs
 

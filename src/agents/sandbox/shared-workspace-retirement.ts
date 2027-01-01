@@ -148,9 +148,8 @@ function unresolvedStream(runtime: Runtime, child: { name: string; id: string })
 }
 
 function missingRegistryOwner(runtime: { name: string; id: string }): Error {
-  return new Error(
-    `Previous shared sandbox ${runtime.name} (${runtime.id}) has no matching registry owner. Preserve needed runtime files and retire it through its original Gateway or engine before retrying.`,
-  );
+  const detail = `Previous shared sandbox ${runtime.name} (${runtime.id}) has no matching registry owner. Preserve needed runtime files and retire it through its original Gateway or engine before retrying.`;
+  return new Error(`${detail}\n\n${previousWorkspaceWarning}`, { cause: new Error(detail) });
 }
 
 function missingLocalPodman(runtime: Runtime): Error {
@@ -648,7 +647,7 @@ export async function retireLegacySharedSandboxes(
         ? "Docker daemon"
         : "Podman connection, account, and storage configuration";
     return new Error(
-      `Could not check registered shared sandboxes (${names.join(", ")}). Restore the original ${original} and retry. ${cause instanceof Error ? cause.message : String(cause)}`,
+      `Could not check registered shared sandboxes (${names.join(", ")}). Restore the original ${original} and retry. ${cause instanceof Error ? cause.message : String(cause)}\n\n${previousWorkspaceWarning}`,
       { cause },
     );
   };
@@ -834,7 +833,7 @@ export async function retireLegacySharedSandboxes(
       } catch (error) {
         retainFailure(
           new Error(
-            `Previous shared sandbox ${stream.name} (${stream.id}) needs recovery. Stop the Gateway and restore the original Docker daemon. Preserve needed runtime files and retire this stream before retrying. ${String(error)}`,
+            `Previous shared sandbox ${stream.name} (${stream.id}) needs recovery. Stop the Gateway and restore the original Docker daemon. Preserve needed runtime files and retire this stream before retrying. ${String(error)}\n\n${previousWorkspaceWarning}`,
             { cause: error },
           ),
         );
@@ -871,18 +870,31 @@ export async function retireLegacySharedSandboxes(
         }
         continue;
       }
-      const state = await containerState(selected.engine, owner.entry.containerName, {
-        strict: true,
-        signal: deadline(signal),
-      }).catch((error: unknown) => {
-        throw inventoryError(selected.engine.id, [owner], error);
-      });
+      let state: Awaited<ReturnType<typeof containerState>>;
+      try {
+        state = await containerState(selected.engine, owner.entry.containerName, {
+          strict: true,
+          signal: deadline(signal),
+        });
+      } catch (error) {
+        retainFailure(inventoryError(selected.engine.id, [owner], error));
+        continue;
+      }
       if (state.exists) {
         const detail =
           selected.engine.id === "podman"
             ? "Check the original Podman account and storage configuration."
             : "The original shared runtime cannot be verified.";
-        throw recovery(owner, new Error(detail));
+        retainFailure(
+          recovery(
+            owner,
+            new Error(
+              `${detail} Resolve the name conflict on the original engine before retrying.`,
+            ),
+            previousPodman && selected.target.key === "local",
+          ),
+        );
+        continue;
       }
       if (previousPodman) {
         failures.push(
