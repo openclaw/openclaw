@@ -1025,15 +1025,18 @@ async function revalidateCapacityApprovals(snapshot, io, github, checksGithub, c
       throw new Error("Unknown security clearance decision");
     }
     if (decision.requiresApproval) {
-      const approval = await findMaintainerApproval({
-        ...contract,
-        ...context.repo,
-        pullRequest: pr,
-        pullPath: `${repoPath}/pulls/${pr.number}`,
-        issuePath,
-        api,
-        membershipApi,
-      });
+      const approval = await findMaintainerApproval(
+        {
+          ...contract,
+          ...context.repo,
+          pullRequest: pr,
+          pullPath: `${repoPath}/pulls/${pr.number}`,
+          issuePath,
+          api,
+          membershipApi,
+        },
+        { oldestFirst: true },
+      );
       if (!approval) {
         throw new Error("Security approval authority is no longer current");
       }

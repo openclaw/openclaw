@@ -137,6 +137,19 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
   };
 }
 
+it("preserves newest valid approval selection for published-clearance revalidation", async () => {
+  const f = fixture(true);
+  const url = "https://example.test/newer-approval";
+  f.comments.push({
+    ...f.approval,
+    html_url: url,
+    created_at: "2026-09-27T11:45:00Z",
+    updated_at: "2026-09-27T11:45:00Z",
+  });
+  const result = await f.run();
+  expect(result.approvals).toMatchObject([{ url }, { url }]);
+});
+
 type Targets = ReturnType<typeof fixture>["targets"];
 type Mutation = [string, keyof Targets, Partial<Targets[keyof Targets]>, string?, boolean?];
 type Projection = [string, string, boolean];

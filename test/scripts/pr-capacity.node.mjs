@@ -876,6 +876,19 @@ describe("protected contributor capacity", () => {
       assert.equal(result.status, "admit");
       assert.equal(result.protected, 1);
       assert.ok(reads > 0);
+      for (let number = 2; number <= 11; number++) {
+        h.state.set(number, entry(number, true));
+      }
+      s.comments.push({
+        ...s.comments.at(-1),
+        id: 9004,
+        node_id: "repeated-approval",
+        html_url: "https://example.test/repeated-approval",
+        created_at: "2026-12-21T00:00:00Z",
+        updated_at: "2026-12-21T00:00:00Z",
+      });
+      assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      s.comments.pop();
       for (authority of ["revoked", "unavailable"]) {
         assert.equal((await h.read()).status, "reconcile");
         await h.run();

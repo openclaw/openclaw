@@ -564,7 +564,7 @@ export function withApprovalRequest(guard, body) {
   return `${guard.commentMarker}\n${requestMarker}${record} -->${body.slice(guard.commentMarker.length)}`;
 }
 
-export async function findMaintainerApproval(guard) {
+export async function findMaintainerApproval(guard, { oldestFirst = false } = {}) {
   const { pullRequest } = guard;
   const sha = pullRequest.head.sha;
   const authorRole = await approverRole(guard, pullRequest.user, { author: true });
@@ -577,7 +577,7 @@ export async function findMaintainerApproval(guard) {
   if (!Number.isFinite(since)) {
     return null;
   }
-  for (const comment of comments.toReversed()) {
+  for (const comment of oldestFirst ? comments : comments.toReversed()) {
     if (
       !parseApprovalCommands(comment.body).includes(guard.approvalCommand) ||
       !(Date.parse(comment.created_at) > since) ||
