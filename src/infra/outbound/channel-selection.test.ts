@@ -202,6 +202,15 @@ describe("resolveMessageChannelSelection", () => {
     mocks.missingOfficialExternalChannels.clear();
   });
 
+  it("keeps both no-channel recovery commands on the selected profile", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "sweep");
+    await expect(
+      resolveMessageChannelSelection({ cfg: {}, accountResolution: "read_only" }),
+    ).rejects.toThrow(
+      /openclaw --profile sweep channels add.*openclaw --profile sweep channels list --all/,
+    );
+  });
+
   it("excludes a disabled channel without redirecting explicit or fallback sends", async () => {
     const { NoConfiguredMessageChannelError } = await import("./channel-selection.js");
     const cfg = { channels: { muted: { enabled: false } } };

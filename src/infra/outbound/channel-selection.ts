@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import { formatCliCommand } from "../../cli/command-format.js";
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -216,10 +217,12 @@ export async function resolveMessageChannelSelection(params: {
         `Channel is required (no available channels detected). ${formatMissingOfficialExternalChannelsMessage(repairHints)}`,
       );
     }
+    const add = formatCliCommand("openclaw channels add");
+    const list = formatCliCommand("openclaw channels list --all");
     throw new NoConfiguredMessageChannelError(
       "Channel is required (no configured channels detected). " +
-        "Run openclaw channels add to configure one, or pass --channel <channel> after enabling a channel. " +
-        "Use openclaw channels list --all to see available channel ids.",
+        `Run ${add} to configure one, or pass --channel <channel> after enabling a channel. ` +
+        `Use ${list} to see available channel ids.`,
     );
   }
   throw new Error(
