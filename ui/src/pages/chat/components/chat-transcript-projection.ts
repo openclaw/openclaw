@@ -357,6 +357,11 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
+  const standaloneSubagentCount =
+    subagents.running > 0 &&
+    !subagents.wait &&
+    !searchFiltering &&
+    (props.chatBubbleMode === true || !workingIndicator);
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
@@ -371,7 +376,7 @@ export function projectChatTranscript(
           startedAt: workingIndicator?.request?.askedAt ?? subagents.wait.startedAt,
         }
       : undefined,
-    runningSubagents: subagents.running,
+    runningSubagents: standaloneSubagentCount ? 0 : subagents.running,
     onOpenSubagents: subagents.listed ? actions.onOpenSubagents : undefined,
     runOutputTokens,
     questionPrompts,
@@ -565,6 +570,14 @@ export function projectChatTranscript(
       sessionKey: props.sessionKey,
       wait: subagents.wait,
       options: streamGroupOptions,
+    });
+  }
+  if (standaloneSubagentCount) {
+    appendContent("running-subagents", {
+      kind: "status",
+      reason: "subagents",
+      count: subagents.running,
+      onOpen: subagents.listed ? actions.onOpenSubagents : undefined,
     });
   }
   if (yieldWaitReasons?.includes("background-command")) {

@@ -45,6 +45,27 @@ type WorkingProps = { part: ReadingIndicator; options: ChatWorkingIndicatorOptio
 const CONTINUED_CLAW_WINDOW_MS = 400;
 let clawRetiredAt = Number.NEGATIVE_INFINITY;
 
+function RunningSubagents(props: { count: number; onOpen?: () => void }) {
+  const label = () =>
+    props.count === 1
+      ? t("chat.subagentsRunningOne")
+      : t("chat.subagentsRunning", { count: String(props.count) });
+  return (
+    <Show
+      when={props.onOpen}
+      fallback={<span class="chat-working-indicator__subagents">{label()}</span>}
+    >
+      <button
+        class="chat-working-indicator__subagents"
+        type="button"
+        onClick={() => props.onOpen?.()}
+      >
+        {label()}
+      </button>
+    </Show>
+  );
+}
+
 function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
   const messageElements = useContext(TranscriptMessageElementsContext);
   const continued = performance.now() - clawRetiredAt < CONTINUED_CLAW_WINDOW_MS;
@@ -63,10 +84,6 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
         : "claw"
       : props.branding.workingIndicator);
   const runningSubagents = () => props.options.runningSubagents ?? 0;
-  const runningLabel = () =>
-    runningSubagents() === 1
-      ? t("chat.subagentsRunningOne")
-      : t("chat.subagentsRunning", { count: String(runningSubagents()) });
   const statusLabel = () =>
     waitingApproval()
       ? t("chat.waitingForApproval")
@@ -166,18 +183,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
           </Show>
           <Show when={runningSubagents() > 0}>
             <span aria-hidden="true">·</span>
-            <Show
-              when={props.options.onOpenSubagents}
-              fallback={<span class="chat-working-indicator__subagents">{runningLabel()}</span>}
-            >
-              <button
-                class="chat-working-indicator__subagents"
-                type="button"
-                onClick={() => props.options.onOpenSubagents?.()}
-              >
-                {runningLabel()}
-              </button>
-            </Show>
+            <RunningSubagents count={runningSubagents()} onOpen={props.options.onOpenSubagents} />
           </Show>
         </span>
       </Show>
@@ -185,22 +191,32 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
   );
 }
 
-export function ChatTranscriptStatus(props: { reason: "background-command" | "message" }) {
+export function ChatTranscriptStatus(props: {
+  reason: "background-command" | "message" | "subagents";
+  count?: number;
+  onOpen?: () => void;
+}) {
   const command = () => props.reason === "background-command";
+  const subagents = () => props.reason === "subagents";
   function Status() {
     return (
       <div class="chat-working-indicator" role="status" aria-live="off">
         <span class="chat-working-indicator__status">
-          <Show when={command()} fallback={t("chat.waitingForMessage")}>
-            <Icon name="terminal" class="chat-working-indicator__icon" />
-            {t("sessionsView.waitingForBackgroundProcess")}
+          <Show
+            when={!subagents()}
+            fallback={<RunningSubagents count={props.count ?? 0} onOpen={props.onOpen} />}
+          >
+            <Show when={command()} fallback={t("chat.waitingForMessage")}>
+              <Icon name="terminal" class="chat-working-indicator__icon" />
+              {t("sessionsView.waitingForBackgroundProcess")}
+            </Show>
           </Show>
         </span>
       </div>
     );
   }
   return (
-    <Show when={command()} fallback={<Status />}>
+    <Show when={command() || subagents()} fallback={<Status />}>
       <div class="chat-group assistant chat-group--working">
         <div class="chat-group-messages">
           <Status />
