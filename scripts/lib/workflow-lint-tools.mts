@@ -1149,11 +1149,15 @@ export function withConfiguredHook<T>(
     if (home && file && onCheckoutDrive(file)) {
       return run({ home, file });
     }
-    const temp = process.platform === "win32" ? realpathSync(tmpdir()) : tmpdir();
-    const stage = toolStage(onCheckoutDrive(temp) ? temp : process.cwd(), "prek");
-    if (stage) {
+    const parents = process.platform === "win32" ? [tmpdir(), process.cwd()] : [tmpdir()];
+    for (const parent of parents) {
+      const stage = onCheckoutDrive(parent) && tryToolInstall(() => toolStage(parent, "prek"));
+      if (!stage) {
+        continue;
+      }
       try {
-        const copy = cachePathAllowed(stage, stage) && writeHookConfig(stage, bytes);
+        const copy =
+          onCheckoutDrive(stage) && cachePathAllowed(stage, stage) && writeHookConfig(stage, bytes);
         if (copy) {
           return run({ home: home ?? stage, file: copy });
         }
