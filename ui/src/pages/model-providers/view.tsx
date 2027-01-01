@@ -316,7 +316,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     <HowToStart
       freeProvider={props.freeProvider?.label ?? ""}
       freeDisabled={connectDisabled()}
-      discoverDisabled={props.discoverDisabled}
+      discoverDisabled={props.discoverDisabled || !props.canMutate}
       onAnswer={(answer) => props.onBrowseProviders(answer)}
       onStartFree={() => props.onStartFree?.()}
       onDiscover={() => props.onBrowseProviders("local")}
@@ -434,7 +434,11 @@ function ProviderAccess(props: ModelProvidersViewProps) {
             disabled={props.discoverDisabled}
             onClick={() => props.onDiscover()}
           >
-            {t("modelProviders.catalog.add")}
+            {t(
+              props.canViewProfiles
+                ? "modelProviders.catalog.add"
+                : "modelProviders.catalog.browse",
+            )}
           </button>
         </>
       }

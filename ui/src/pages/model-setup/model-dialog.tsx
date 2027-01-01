@@ -65,6 +65,7 @@ export function ModelDialog(props: Surface) {
 export function ModelDialogHost(props: {
   open: boolean;
   catalogOpen?: boolean;
+  catalogLabel?: string;
   catalogFocus?: () => HTMLElement | undefined;
   onClose: () => void;
   children: JSX.Element;
@@ -115,7 +116,7 @@ export function ModelDialogHost(props: {
             dialog = element;
           }}
           class={["model-provider-flow", { "model-provider-flow--step": surface() !== null }]}
-          label={surface()?.label ?? t("modelProviders.catalog.title")}
+          label={surface()?.label ?? props.catalogLabel ?? t("modelProviders.catalog.title")}
           initialFocus={() =>
             (surface() ? surface()?.initialFocus?.() : props.catalogFocus?.()) ?? null
           }

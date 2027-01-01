@@ -23,7 +23,7 @@ import { manualProviderName } from "../model-setup/provider-picker.tsx";
 import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
 import { ActivationNotices, ManualModelProvider } from "../model-setup/view.tsx";
 import type { HowToStartAnswer } from "./how-to-start.tsx";
-import { filterLoginProviders, type LoginProvider } from "./login-providers.ts";
+import { directEntry, filterLoginProviders, type LoginProvider } from "./login-providers.ts";
 import {
   isLocalProviderCategory,
   localAccountProviders,
@@ -69,7 +69,16 @@ export function ProviderCatalog(props: {
   onConnect: (provider: LoginProvider, trigger: HTMLButtonElement) => void;
   connected?: ReadonlySet<string>;
   method?: HowToStartAnswer | "local";
-  inventory: Pick<ModelProvidersViewProps, "error" | "refreshing" | "onRefresh" | "modelRequired">;
+  inventory: Pick<
+    ModelProvidersViewProps,
+    | "error"
+    | "refreshing"
+    | "onRefresh"
+    | "modelRequired"
+    | "authStatus"
+    | "canViewProfiles"
+    | "cards"
+  >;
   onBack?: () => void;
   agentLabel: string;
   onClose: () => void;
@@ -126,35 +135,57 @@ export function ProviderCatalog(props: {
           )
         : props.providers;
     const matchingAccounts = filterLoginProviders(accounts, query());
-    const rows: CatalogEntry[] = matchingAccounts.map((provider) => ({
-      id: `account:${provider.id}`,
-      label: provider.label,
-      brandId: provider.id,
-      hint: [
-        ...(provider.authProviders.some((id) =>
-          props.connected?.has(canonicalModelAuthProviderId(id)),
-        )
-          ? [t("modelProviders.catalog.connected")]
-          : []),
-        ...provider.choices.map((choice) =>
-          choice.kind === "secret" && choice.requiresSetup
-            ? t("modelProviders.status.apiKey")
-            : choice.label,
-        ),
-        ...(provider.apiKeyProviders.length ? [t("modelProviders.status.apiKey")] : []),
-      ].join(" · "),
-      action: t(
-        !provider.choices.length && provider.apiKeyProviders.length === 1
-          ? props.inventory.modelRequired
-            ? "modelSetup.candidates.testAndUse"
-            : "modelProviders.catalog.saveKey"
-          : "modelProviders.catalog.connect",
-      ),
-      featured: provider.featured,
-      disabled,
-      select: (trigger) => props.onConnect(provider, trigger),
-    }));
     const detected = result();
+    const combinedKeys = new Set<string>();
+    const rows: CatalogEntry[] = matchingAccounts.map((provider) => {
+      const entry =
+        props.inventory.modelRequired && detected && provider.apiKeyProviders.length
+          ? directEntry(provider, props.inventory.authStatus, props.inventory.cards)
+          : null;
+      const manual =
+        entry && "apiKeyProvider" in entry
+          ? detected?.manualProviders.find(
+              (option) =>
+                option.id === entry.apiKeyProvider &&
+                option.modelTarget !== "utility" &&
+                !setup?.credentialChoices?.includes(option.id),
+            )
+          : undefined;
+      if (manual) {
+        combinedKeys.add(manual.id);
+      }
+      return {
+        id: `account:${provider.id}`,
+        label: provider.label,
+        brandId: provider.id,
+        hint: [
+          ...(provider.authProviders.some((id) =>
+            props.connected?.has(canonicalModelAuthProviderId(id)),
+          )
+            ? [t("modelProviders.catalog.connected")]
+            : []),
+          ...provider.choices.map((choice) =>
+            choice.kind === "secret" && choice.requiresSetup
+              ? t("modelProviders.status.apiKey")
+              : choice.label,
+          ),
+          ...(provider.apiKeyProviders.length ? [t("modelProviders.status.apiKey")] : []),
+        ].join(" · "),
+        action: t(
+          !provider.choices.length && provider.apiKeyProviders.length === 1
+            ? props.inventory.modelRequired
+              ? "modelSetup.candidates.testAndUse"
+              : "modelProviders.catalog.saveKey"
+            : "modelProviders.catalog.connect",
+        ),
+        featured: provider.featured,
+        disabled,
+        select: (trigger) =>
+          manual && setup
+            ? setup.onManualProviderChange(manual.id)
+            : props.onConnect(provider, trigger),
+      };
+    });
     if (!setup || !detected || accountsOnly()) {
       return rows;
     }
@@ -206,9 +237,7 @@ export function ProviderCatalog(props: {
       if (
         setup.credentialChoices?.includes(option.id) ||
         !include(option) ||
-        (props.inventory.modelRequired &&
-          option.modelTarget !== "utility" &&
-          matchingAccounts.some((account) => account.apiKeyProviders.includes(option.id)))
+        combinedKeys.has(option.id)
       ) {
         continue;
       }
@@ -470,7 +499,13 @@ export function ProviderCatalog(props: {
         data-models-catalog
       >
         <div class="oc-dialog__header">
-          <h2 class="oc-dialog__title">{t("modelProviders.catalog.title")}</h2>
+          <h2 class="oc-dialog__title">
+            {t(
+              props.inventory.canViewProfiles
+                ? "modelProviders.catalog.title"
+                : "modelProviders.catalog.browse",
+            )}
+          </h2>
           <Show when={props.onBack}>
             <button
               type="button"
@@ -482,19 +517,23 @@ export function ProviderCatalog(props: {
             </button>
           </Show>
           <p class="oc-dialog__description">
-            {accountsOnly() && props.method === "subscription"
-              ? t("modelProviders.start.subscriptionDescription")
-              : t("modelSetup.discovery.description", { agent: props.agentLabel })}
+            {!props.inventory.canViewProfiles
+              ? t("modelProviders.readOnly.adminRequired")
+              : accountsOnly() && props.method === "subscription"
+                ? t("modelProviders.start.subscriptionDescription")
+                : t("modelSetup.discovery.description", { agent: props.agentLabel })}
           </p>
-          <IconButton
-            size={28}
-            icon="refresh"
-            label={t("modelSetup.checkAgain")}
-            tooltip={false}
-            class="model-provider-catalog__refresh"
-            disabled={refreshDisabled()}
-            onClick={() => (props.retrySetup ?? props.setup?.onDetect)?.()}
-          />
+          <Show when={props.inventory.canViewProfiles}>
+            <IconButton
+              size={28}
+              icon="refresh"
+              label={t("modelSetup.checkAgain")}
+              tooltip={false}
+              class="model-provider-catalog__refresh"
+              disabled={refreshDisabled()}
+              onClick={() => (props.retrySetup ?? props.setup?.onDetect)?.()}
+            />
+          </Show>
           <IconButton
             size={28}
             class="oc-dialog__close"
@@ -528,27 +567,36 @@ export function ProviderCatalog(props: {
               }}
             />
           </CatalogDiscoverySearch>
-          <Tabs
-            class={["hub-tabs", "hub-tabs--sub"]}
-            ariaLabel={t("modelProviders.catalog.navigation")}
-            active={localOnly() ? "local" : "all"}
-            items={[
-              {
-                value: "all",
-                label: t("modelProviders.catalog.allProviders"),
-                className: "hub-tab",
-              },
-              {
-                value: "local",
-                label: t("modelProviders.catalog.localModels"),
-                className: "hub-tab",
-              },
-            ]}
-            onSelect={(value) => {
-              setLocalOnly(value === "local");
-            }}
-          />
-          <Show when={props.setup}>{(setup) => <ActivationNotices {...setup()} />}</Show>
+          <Show when={props.inventory.canViewProfiles}>
+            <Tabs
+              class={["hub-tabs", "hub-tabs--sub"]}
+              ariaLabel={t("modelProviders.catalog.navigation")}
+              active={localOnly() ? "local" : "all"}
+              items={[
+                {
+                  value: "all",
+                  label: t("modelProviders.catalog.allProviders"),
+                  className: "hub-tab",
+                },
+                {
+                  value: "local",
+                  label: t("modelProviders.catalog.localModels"),
+                  className: "hub-tab",
+                },
+              ]}
+              onSelect={(value) => {
+                setLocalOnly(value === "local");
+              }}
+            />
+          </Show>
+          <Show
+            when={!props.inventory.canViewProfiles && !entries().length && !props.inventory.error}
+          >
+            <SettingsEmpty message={t("modelProviders.noMatches")} />
+          </Show>
+          <Show when={props.inventory.canViewProfiles && props.setup}>
+            {(setup) => <ActivationNotices {...setup()} />}
+          </Show>
           <Show when={popular().length}>
             <h3>
               {t("modelProviders.catalog.popular")} ({popular().filter((row) => !row.absent).length}
@@ -575,7 +623,7 @@ export function ProviderCatalog(props: {
               </For>
             </div>
           </Show>
-          <Show when={props.setup}>
+          <Show when={props.inventory.canViewProfiles && props.setup}>
             {(setup) => (
               <>
                 <Show when={!accountsOnly() && result()}>

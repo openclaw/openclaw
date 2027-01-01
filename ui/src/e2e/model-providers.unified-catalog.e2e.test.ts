@@ -51,6 +51,52 @@ const detection = setup.makeDetection({
 });
 
 suite.define(() => {
+  it("lets a read-only operator search account capabilities without local discovery", async () => {
+    await suite.withPage(
+      { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const gateway = await installSetupGateway(page, {
+          operatorScopes: ["operator.read"],
+          featureMethods: [setup.setupRpc.detect, setup.setupRpc.activate, "models.authSetApiKey"],
+          methodResponses: {
+            "config.get": sourceConfigSnapshot(
+              { agents: { defaults: { model: "example/existing" } } },
+              "configured",
+            ),
+            "models.authStatus": {
+              ts: 1,
+              providers: [],
+              providerCapabilities: ["openai", "anthropic"].map((id) =>
+                capability(id, { quickApiKeySetup: true }),
+              ),
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        const browse = page.getByRole("button", { name: "Browse providers", exact: true });
+        await browse.click();
+        const dialog = page.getByRole("dialog", { name: "Browse providers", exact: true });
+        await dialog.getByRole("searchbox").fill("anthropic");
+        await expect.poll(() => dialog.locator("[data-models-catalog-provider]").count()).toBe(1);
+        const account = dialog.locator('[data-models-catalog-provider="account:anthropic"] button');
+        await account.waitFor();
+        expect(await account.isDisabled()).toBe(true);
+        await writeFile(
+          path.join(suite.artifactDir, "browse-only.png"),
+          await page.screenshot({ animations: "disabled", caret: "hide" }),
+        );
+        await page.keyboard.press("Escape");
+        await setup.expectFocused(browse);
+        await setup.expectRequestCounts(gateway, {
+          [setup.setupRpc.detect]: 0,
+          [setup.setupRpc.activate]: 0,
+          "models.authSetApiKey": 0,
+          "models.authLogin": 0,
+        });
+      },
+    );
+  });
+
   it("shows pending detection, retryable failure and empty search without hiding account choices", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" },

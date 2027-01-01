@@ -114,7 +114,7 @@ export function ModelProvidersContent(props: {
       onBack={catalogMethod() ? () => props.controller.discovery.close() : undefined}
       agentLabel={discoveryData().agentLabel}
       setup={data.setup}
-      retrySetup={data.retrySetup}
+      retrySetup={current().discovery.browseOnly ? undefined : data.retrySetup}
       active={!props.controller.login.busy && !current().props.addProviderOpen}
       disabled={!current().props.canMutate || firstRunState().unresolved}
       providerQuery={current().props.providerQuery}
@@ -251,12 +251,15 @@ export function ModelProvidersContent(props: {
             setCatalogMethod(undefined);
             current().props.onDiscover();
           }}
-          discoverDisabled={!current().props.canMutate}
+          discoverDisabled={!current().discovery.canBrowse}
         />
       }
       loginMessage={current().loginMessage}
       login={
         <ModelDialogHost
+          catalogLabel={
+            current().discovery.browseOnly ? t("modelProviders.catalog.browse") : undefined
+          }
           catalogFocus={() => catalogSearch}
           catalogOpen={props.controller.discovery.busy}
           open={

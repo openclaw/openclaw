@@ -1312,6 +1312,7 @@ const enSettings = {
     },
     catalog: {
       add: "+ Add provider",
+      browse: "Browse providers",
       saveKey: "Save API key",
       firstKey: "Saving this key will test and select a model for this agent.",
       close: "Close provider setup",

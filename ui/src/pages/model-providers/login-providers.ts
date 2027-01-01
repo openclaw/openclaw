@@ -14,7 +14,7 @@ import {
   hasDirectAccountRecovery,
   needsAccountReconnect,
 } from "../../lib/model-auth.ts";
-import { buildModelProviderCards } from "./data.ts";
+import { buildModelProviderCards, type ModelProviderCard } from "./data.ts";
 import { hasProviderAccounts } from "./profiles-view.tsx";
 
 registerModelSetupEnglish();
@@ -213,12 +213,19 @@ export function connectAction(
   return openCatalog;
 }
 
-export function providerAccounts(group: LoginProvider, authStatus?: ModelAuthStatusResult | null) {
-  return authStatus
-    ? buildModelProviderCards({ authStatus, models: null, providerUsage: null }).filter((card) =>
-        group.authProviders.some((owner) => card.id === canonicalModelAuthProviderId(owner)),
-      )
-    : [];
+export function providerAccounts(
+  group: LoginProvider,
+  authStatus?: ModelAuthStatusResult | null,
+  cards?: readonly ModelProviderCard[],
+) {
+  if (!authStatus) {
+    return [];
+  }
+  return (
+    cards ?? buildModelProviderCards({ authStatus, models: null, providerUsage: null })
+  ).filter((card) =>
+    group.authProviders.some((owner) => card.id === canonicalModelAuthProviderId(owner)),
+  );
 }
 
 export function filterLoginProviders(groups: LoginProvider[], query: string): LoginProvider[] {
@@ -237,8 +244,9 @@ export function filterLoginProviders(groups: LoginProvider[], query: string): Lo
 export function directEntry(
   group: LoginProvider,
   authStatus?: ModelAuthStatusResult | null,
+  cards?: readonly ModelProviderCard[],
 ): { apiKeyProvider: string } | { choice: LoginChoice } | null {
-  if (authStatus?.unavailable || hasProviderAccounts(providerAccounts(group, authStatus))) {
+  if (authStatus?.unavailable || hasProviderAccounts(providerAccounts(group, authStatus, cards))) {
     return null;
   }
   const [apiKeyProvider, ...otherKeys] = group.apiKeyProviders;

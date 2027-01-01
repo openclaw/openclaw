@@ -61,7 +61,12 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
   }
 
   function render(
-    getData: () => { agentLabel: string; credentialChoices: readonly string[]; firstRun?: boolean },
+    getData: () => {
+      agentLabel: string;
+      credentialChoices: readonly string[];
+      firstRun?: boolean;
+      browseOnly?: boolean;
+    },
     renderCatalog?: (
       setup: () => ModelSetupViewProps | undefined,
       retrySetup: () => (() => void) | undefined,
@@ -76,6 +81,10 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
     return (
       <Show when={opened()} keyed>
         {(target) => {
+          const openedForBrowsing = getData().browseOnly;
+          if (openedForBrowsing) {
+            loading = false;
+          }
           const [setup, setSetup] = createSignal<(() => ModelSetupViewProps) | undefined>();
           const [retrySetup, setRetrySetup] = createSignal<(() => void) | undefined>();
           const ModelSetup = lazy(
@@ -91,65 +100,70 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
           return (
             <>
               {renderCatalog?.(() => setup()?.(), retrySetup)}
-              <Errored
-                fallback={(error, retry) => {
-                  onSettled(() => {
-                    if (owner === target) {
-                      const phase = loading ? "loading" : "setup";
-                      if (!renderCatalog) {
-                        reset();
-                      } else {
-                        setRetrySetup(() => retry);
+              <Show when={!openedForBrowsing || !getData().browseOnly}>
+                <Errored
+                  fallback={(error, retry) => {
+                    onSettled(() => {
+                      if (owner === target) {
+                        const phase = loading ? "loading" : "setup";
+                        if (!renderCatalog) {
+                          reset();
+                        } else {
+                          setRetrySetup(() => retry);
+                        }
+                        options.onError(error(), phase);
                       }
-                      options.onError(error(), phase);
-                    }
-                    return () => setRetrySetup(undefined);
-                  });
-                  return undefined;
-                }}
-              >
-                <Loading
-                  fallback={
-                    renderCatalog ? (
-                      <p role="status">{t("common.loading")}</p>
-                    ) : (
-                      <ModelDialog label={t("modelSetup.discovery.title")} onCancel={() => close()}>
-                        <div class="oc-dialog model-setup-wizard">
-                          <div class="oc-dialog__header">
-                            <h2 class="oc-dialog__title">{t("modelSetup.discovery.title")}</h2>
-                            <IconButton
-                              size={28}
-                              class="oc-dialog__close"
-                              icon="x"
-                              label={t("common.cancel")}
-                              tooltip={false}
-                              onClick={() => close()}
-                            />
-                          </div>
-                          <div class="oc-dialog__body model-setup-wizard__body" role="status">
-                            {t("common.loading")}
-                          </div>
-                        </div>
-                      </ModelDialog>
-                    )
-                  }
+                      return () => setRetrySetup(undefined);
+                    });
+                    return undefined;
+                  }}
                 >
-                  <ModelSetup
-                    routeData={{ firstRun: getData().firstRun === true }}
-                    onSetup={
-                      renderCatalog
-                        ? (view) => {
-                            setSetup(() => view);
-                            return () => setSetup(undefined);
-                          }
-                        : undefined
+                  <Loading
+                    fallback={
+                      renderCatalog ? (
+                        <p role="status">{t("common.loading")}</p>
+                      ) : (
+                        <ModelDialog
+                          label={t("modelSetup.discovery.title")}
+                          onCancel={() => close()}
+                        >
+                          <div class="oc-dialog model-setup-wizard">
+                            <div class="oc-dialog__header">
+                              <h2 class="oc-dialog__title">{t("modelSetup.discovery.title")}</h2>
+                              <IconButton
+                                size={28}
+                                class="oc-dialog__close"
+                                icon="x"
+                                label={t("common.cancel")}
+                                tooltip={false}
+                                onClick={() => close()}
+                              />
+                            </div>
+                            <div class="oc-dialog__body model-setup-wizard__body" role="status">
+                              {t("common.loading")}
+                            </div>
+                          </div>
+                        </ModelDialog>
+                      )
                     }
-                    credentialChoices={getData().credentialChoices}
-                    agentLabel={getData().agentLabel}
-                    onClose={() => close(true)}
-                  />
-                </Loading>
-              </Errored>
+                  >
+                    <ModelSetup
+                      routeData={{ firstRun: getData().firstRun === true }}
+                      onSetup={
+                        renderCatalog
+                          ? (view) => {
+                              setSetup(() => view);
+                              return () => setSetup(undefined);
+                            }
+                          : undefined
+                      }
+                      credentialChoices={getData().credentialChoices}
+                      agentLabel={getData().agentLabel}
+                      onClose={() => close(true)}
+                    />
+                  </Loading>
+                </Errored>
+              </Show>
             </>
           );
         }}
@@ -166,6 +180,7 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
       options.onClose();
     },
     cancelLoading,
+    reset,
     synchronize,
     open,
     render,

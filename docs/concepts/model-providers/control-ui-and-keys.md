@@ -9,6 +9,7 @@ title: "Control UI and API keys"
 ## Configure providers in the Control UI
 
 Open **Settings → Models**. Only admins can change model settings; other people can view them.
+With read-only access, choose **Browse providers** to search accounts without running local discovery.
 
 Choose **+ Add provider** beside Refresh to search provider accounts, runtime setup,
 detected models, and manual connections in one dialog. Eight popular choices appear

@@ -159,6 +159,9 @@ export function createModelProviders(
         if ((profilesVisible && !allowed) || (readAccess && !canRead)) {
           gateway.invalidate();
           invalidateRequests();
+          if (!canRead) {
+            discovery.reset();
+          }
           resetConnectionState();
         }
         profilesVisible = allowed;
@@ -234,8 +237,11 @@ export function createModelProviders(
     setProbeResult,
     getConfig: () => context.runtimeConfig,
   });
+  const canBrowse = () =>
+    canMutate() ||
+    (gateway.connected && readAccess && !profilesVisible && Boolean(state.selectedAgentId));
   const discovery = createModelProviderDiscovery({
-    canOpen: canMutate,
+    canOpen: canBrowse,
     getOwner: () => ({
       client: context.gateway.snapshot.client,
       agentId: context.settingsAgentSelection.state.selectedId,
@@ -786,6 +792,8 @@ export function createModelProviders(
       installedAgentsAvailable: installedAgents.available(),
       loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
+        canBrowse: canBrowse(),
+        browseOnly: !profilesVisible,
         agentLabel,
         credentialChoices:
           data.authStatus?.providerCapabilities?.flatMap(

@@ -462,9 +462,84 @@ async function openDetectedCatalog(options: Partial<typeof detection> = {}, fail
   return { page, ...harness };
 }
 
+it("allows read-only provider search without starting setup and closes it on access loss", async () => {
+  onTestFinished(installDialogPolyfill());
+  const { context, snapshot, gatewaySource, request } = createHarness("main");
+  snapshot.hello!.auth = { role: "operator", scopes: ["operator.read"] };
+  snapshot.hello!.features!.methods!.push("openclaw.setup.detect", "openclaw.setup.activate.start");
+  gatewaySource.publish({ ...snapshot });
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (method, ...args) => {
+    if (method === "config.get") {
+      return {
+        config: { agents: { defaults: { model: "example/existing" } } },
+        hash: "configured",
+        valid: true,
+      };
+    }
+    if (method === "models.authStatus") {
+      return {
+        ts: 1,
+        providers: [],
+        providerCapabilities: ["anthropic", "openai"].map((id) =>
+          capability(id, { quickApiKeySetup: true, apiKeySupported: true }),
+        ),
+      };
+    }
+    return original(method, ...args);
+  });
+  const page = appendPage(context);
+  const open = () => page.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+  await waitForSolid(() =>
+    expect(page.view.props.authStatus?.providerCapabilities).toHaveLength(2),
+  );
+  await waitForSolid(() => expect(open()?.disabled).toBe(false));
+  expect(page.view.props.canMutate).toBe(false);
+  expect(open()?.textContent).toBe("Browse providers");
+  open()!.click();
+  const catalog = () => page.querySelector<HTMLElement>("[data-models-catalog]");
+  await waitForSolid(() =>
+    expect(catalog()?.querySelectorAll("[data-models-catalog-provider]")).toHaveLength(2),
+  );
+  const search = catalog()!.querySelector<HTMLInputElement>("input[type=search]")!;
+  expect(catalog()!.textContent).toContain("only admins can change them");
+  expect(catalog()!.querySelector(".model-provider-catalog__refresh")).toBeNull();
+  search.value = "anthropic";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitForSolid(() =>
+    expect(catalog()?.querySelectorAll("[data-models-catalog-provider]")).toHaveLength(1),
+  );
+  const action = catalog()!.querySelector<HTMLButtonElement>(
+    '[data-models-catalog-provider="account:anthropic"] button',
+  )!;
+  expect(action.disabled).toBe(true);
+  action.click();
+  await page.updateComplete;
+  expect(page.querySelector("[data-models-key-dialog]")).toBeNull();
+  expect(
+    request.mock.calls
+      .map(([method]) => method)
+      .filter(
+        (method) =>
+          method.startsWith("openclaw.setup.") ||
+          method === "models.authSetApiKey" ||
+          method === "models.authLogin",
+      ),
+  ).toEqual([]);
+  gatewaySource.publish({
+    ...snapshot,
+    hello: { ...snapshot.hello!, auth: { role: "operator", scopes: [] } },
+  });
+  await waitForSolid(() => expect(catalog()).toBeNull());
+  expect(page.view.props.authStatus).toBeNull();
+});
+
 it.each([true, false])(
   "distinguishes saving a key from choosing a model (configured: %s)",
   async (configured) => {
+    onTestFinished(installDialogPolyfill());
+    const verification = Promise.withResolvers<unknown>();
+    onTestFinished(() => verification.resolve({ done: true, status: "cancelled" }));
     const harness = createHarness("main");
     harness.snapshot.hello!.features!.methods!.push(
       "openclaw.setup.detect",
@@ -472,6 +547,12 @@ it.each([true, false])(
     );
     const original = harness.request.getMockImplementation()!;
     harness.request.mockImplementation(async (method, ...args) => {
+      if (method === "openclaw.setup.activate.start") {
+        return verification.promise;
+      }
+      if (method === "wizard.cancel") {
+        return { status: "cancelled" };
+      }
       if (method === "config.get" && configured) {
         return {
           config: { agents: { defaults: { model: "example/existing" } } },
@@ -519,11 +600,38 @@ it.each([true, false])(
       expect(account.getAttribute("aria-label")).toBe("Test & use: Ollama Cloud");
       expect(account.disabled).toBe(false);
       account.click();
+      const input = () =>
+        page.querySelector<HTMLInputElement>('.model-setup__manual input[type="password"]');
+      await waitForSolid(() => expect(input()?.disabled).toBe(false));
+      input()!.value = "synthetic-test-value";
+      input()!.dispatchEvent(new Event("input", { bubbles: true }));
+      page.querySelector<HTMLButtonElement>(".model-setup__manual .btn.primary")!.click();
+      const calls = (name: string) =>
+        harness.request.mock.calls.filter(([method]) => method === name);
+      await waitForSolid(() => expect(calls("openclaw.setup.activate.start")).toHaveLength(1));
+      const params: unknown = calls("openclaw.setup.activate.start")[0]?.at(1);
+      expect(params).toMatchObject({
+        kind: "api-key",
+        authChoice: "ollama-cloud",
+        agentId: "main",
+        sessionId: expect.any(String),
+      });
+      const cancel = () =>
+        page.querySelector<HTMLButtonElement>('.model-provider-flow__close[aria-label="Cancel"]');
+      await waitForSolid(() => expect(cancel()?.disabled).toBe(false));
+      cancel()!.click();
+      await waitForSolid(() => expect(calls("wizard.cancel")).toHaveLength(1));
+      if (!params || typeof params !== "object" || !("sessionId" in params)) {
+        throw new Error("Verification did not start a wizard session");
+      }
+      expect(calls("wizard.cancel")[0]!.at(1)).toEqual({ sessionId: params.sessionId });
+      verification.resolve({ done: true, status: "cancelled" });
       await waitForSolid(() =>
-        expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
-          "Saving this key will test and select a model for this agent.",
-        ),
+        expect(page.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(false),
       );
+      expect(calls("models.authSetApiKey")).toHaveLength(0);
+      expect(calls("openclaw.setup.activate")).toHaveLength(0);
+      expect(page.querySelector(".model-setup-success")).toBeNull();
       return;
     }
     expect(account.textContent).toBe("Save API key");
