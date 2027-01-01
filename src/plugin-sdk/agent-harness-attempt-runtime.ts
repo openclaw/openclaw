@@ -35,6 +35,7 @@ export {
 } from "../agents/model-catalog-access-programs.js";
 
 export { AgentHarnessRuntimeUpdateRequiredError };
+export { checkPluginRuntimeRefreshPending } from "../agents/plugin-runtime-refresh.js";
 
 export function createAgentHarnessAttemptCancellation(params: {
   upstreamSignal?: AbortSignal;

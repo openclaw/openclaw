@@ -368,7 +368,11 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
       note(sanitizeDoctorNote(text), "QQBot");
     }
     if (groupPolicy === "disabled" && Object.keys(getRecord(entry.groups) ?? {}).length > 0) {
-      const text = `The bot answers in no group, because ${entryPath}.groupPolicy is "disabled". If you didn't set that, an update may have, because QQBot 2 can't apply some older limits, such as commandLevel. To turn groups on again: 1. List the people who may use the bot in groups in ${entryPath}.groupSenderAllowFrom. Without that list, everyone in a group can use it. 2. Remove ${entryPath}.groupPolicy. Everyone in the group can then read the bot's answers, including answers to commands.`;
+      const remove =
+        groups.length > 0
+          ? `Remove people from ${entryPath}.groupAllowFrom, because QQBot 2 reads that list as group IDs. Then remove`
+          : "Remove";
+      const text = `The bot answers in no group, because ${entryPath}.groupPolicy is "disabled". If you didn't set that, an update may have, because QQBot 2 can't apply some older limits, such as commandLevel. To turn groups on again: 1. List the people who may use the bot in groups in ${entryPath}.groupSenderAllowFrom. Without that list, everyone in a group can use it. 2. ${remove} ${entryPath}.groupPolicy. Everyone in the group can then read the bot's answers, including answers to commands.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
     const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
