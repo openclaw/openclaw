@@ -134,6 +134,23 @@ async function nextTurn() {
   });
 }
 
+it("does not start a collector when the queued abort response beats the kill claim", async () => {
+  const f = claimFixture();
+  f.release();
+  const { launch, callbacks } = callbackFixture(f);
+  const response = {
+    runId: "original",
+    status: "timeout",
+    summary: "aborted",
+    stopReason: "rpc",
+    timeoutPhase: "queue",
+    providerStarted: false,
+  };
+  launch.mockResolvedValueOnce({ response });
+  await expect(callbacks.start()).rejects.toThrow("Collector stopped before launch");
+  expect(startQueuedRun).not.toHaveBeenCalled();
+});
+
 it("keeps one collector launch pending through reversible Gateway suspension", async () => {
   const f = claimFixture();
   f.release();
