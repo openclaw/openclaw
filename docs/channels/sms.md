@@ -206,6 +206,8 @@ Anyone with a media URL can open it for 10 minutes. Configure reverse-proxy and 
 
 `mediaMaxMb` applies on top of these. Carriers may enforce smaller limits. Inbound media is downloaded only after the sender is authorized, and only from Twilio hosts.
 
+In replies that the queue can't send, the text goes out first and each attachment follows as its own MMS. If an attachment fails, the person gets a short note and the Gateway log gives the reason. An attachment that takes longer than 60 seconds to load is dropped; change that with [`timeouts["sms.reply-attachment"]`](/gateway/configuration-reference#operation-timeouts).
+
 ### Delivery status
 
 OpenClaw records each outbound message's Twilio status, and updates it from delivery callbacks when `publicWebhookUrl` is valid. Records hold no message bodies or phone numbers and are kept for up to 30 days or 5,000 messages.
@@ -294,6 +296,10 @@ Run `openclaw channels status --channel sms --probe`. It reports mismatched Twil
 - Twilio **Messaging > A message comes in** points at `publicWebhookUrl` with `POST`.
 - The tunnel or reverse proxy exposes the exact `webhookPath`.
 - If the Gateway log shows a permanent invalid-payload failure, the callback's `AccountSid` and `To` (or `MessagingServiceSid`) match your config.
+
+### The log says to set `publicWebhookUrl`
+
+Twilio couldn't be given a link to the attachment. Set that account's `publicWebhookUrl` to a public HTTPS URL without a username or password.
 
 ### Outbound sends fail
 

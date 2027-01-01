@@ -134,6 +134,7 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | `gateway.discussion-title-wait`   | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                                            |
 | `gateway.session-file-stat-probe` | 2000 ms  | Shared budget for passive `sessions.files.stat` file-availability probes in one request. A probe that cannot finish returns `unknown`.     |
 | `projects.project-checkout-wait`  | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out.                          |
+| `sms.reply-attachment`            | 60000 ms | How long an SMS reply waits for each attachment. Its text goes out first. `OPENCLAW_TIMEOUTS` doesn't change this one; use the config.     |
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
 

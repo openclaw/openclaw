@@ -139,14 +139,20 @@ export function resolveSmsHostedMediaRoute(params: {
   publicWebhookUrl: string;
 }) {
   if (!params.publicWebhookUrl.trim()) {
-    throw new Error("MMS send requires channels.sms.publicWebhookUrl.");
+    throw refuseMedia("no-public-url", "MMS send requires channels.sms.publicWebhookUrl.");
   }
-  const publicWebhookUrl = new URL(params.publicWebhookUrl);
-  if (publicWebhookUrl.protocol !== "https:" || !publicWebhookUrl.hostname) {
-    throw new Error("MMS send requires an HTTPS publicWebhookUrl with a hostname.");
+  const publicWebhookUrl = URL.parse(params.publicWebhookUrl);
+  if (publicWebhookUrl?.protocol !== "https:" || !publicWebhookUrl.hostname) {
+    throw refuseMedia(
+      "no-public-url",
+      "MMS send requires an HTTPS publicWebhookUrl with a hostname.",
+    );
   }
   if (publicWebhookUrl.username || publicWebhookUrl.password) {
-    throw new Error("MMS send requires a publicWebhookUrl without embedded HTTP authentication.");
+    throw refuseMedia(
+      "no-public-url",
+      "MMS send requires a publicWebhookUrl without embedded HTTP authentication.",
+    );
   }
   return {
     localRoutePath: toHostedStoreRoutePath(params.webhookPath),

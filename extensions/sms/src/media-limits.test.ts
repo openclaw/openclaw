@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import {
+  buildChannelInboundEventContext,
   runChannelInboundEvent,
   type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
@@ -15,6 +16,7 @@ import {
   setActivePluginRegistry,
   type PluginHookRegistration,
 } from "openclaw/plugin-sdk/channel-test-helpers";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { saveResponseMedia } from "openclaw/plugin-sdk/media-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -166,13 +168,16 @@ describe("SMS configured media limits", () => {
 describe("SMS replies with attachments", () => {
   const from = "+15555550101";
   const sessionKey = "agent:main:sms:direct:+15555550101";
-  const note = "⚠️ An attachment may not have arrived.";
+  const unclearNote = "⚠️ A file may not have arrived. If not, ask for it as text.";
+  const notSentNote = "⚠️ A file couldn't be sent. Ask for the details as text.";
   const tooBigNote = "⚠️ A file was too big to text. Ask for a smaller one.";
   const formatNote = "⚠️ A file type can't be texted. Ask for another format.";
   const text = "Here it is";
-  const cfg = {
-    channels: { sms: { ...baseAccount, dmPolicy: "allowlist" as const, allowFrom: [from] } },
+  const cfg: OpenClawConfig = {
+    channels: { sms: { ...baseAccount, dmPolicy: "allowlist", allowFrom: [from] } },
   };
+  const stored: Array<() => Promise<unknown[]>> = [];
+  let onStore: () => void;
   const warn = vi.fn();
   let messageSid: string;
   let state: OpenClawTestState;
@@ -181,8 +186,20 @@ describe("SMS replies with attachments", () => {
   beforeEach(async () => {
     state = await createOpenClawTestState({ label: "sms-reply-media" });
     const runtime = createPluginRuntimeMock();
-    runtime.state.openKeyedStore = (options) =>
-      createPluginStateKeyedStoreForTests("sms", { ...options, env: state.env });
+    stored.length = 0;
+    onStore = () => undefined;
+    runtime.state.openKeyedStore = <T>(
+      options: Parameters<typeof runtime.state.openKeyedStore>[0],
+    ) => {
+      const store = createPluginStateKeyedStoreForTests<T>("sms", { ...options, env: state.env });
+      const register = store.register.bind(store);
+      store.register = async (...args) => {
+        await register(...args);
+        onStore();
+      };
+      stored.push(() => store.entries());
+      return store;
+    };
     setSmsRuntime(runtime);
     setActivePluginRegistry(
       createTestRegistry([{ pluginId: "sms", plugin: smsPlugin, source: "test" }]),
@@ -203,6 +220,7 @@ describe("SMS replies with attachments", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     clearRuntimeConfigSnapshot();
     resetGlobalHookRunner();
     resetPluginRuntimeStateForTest();
@@ -263,23 +281,20 @@ describe("SMS replies with attachments", () => {
       account: resolveSmsAccount(cfg),
       channelRuntime: {
         ...channel,
-        inbound: {
-          ...channel.inbound,
-          run,
-          buildContext: () => ({
-            Body: "send it",
-            From: `sms:${from}`,
-            To: baseAccount.fromNumber,
-            SessionKey: sessionKey,
-            Provider: "sms",
-            Surface: "sms",
-            ChatType: "direct",
-            MessageSid: messageSid,
-            CommandAuthorized: false,
+        inbound: { ...channel.inbound, run, buildContext: buildChannelInboundEventContext },
+        routing: {
+          ...channel.routing,
+          resolveAgentRoute: () => ({
+            agentId: "main",
+            channel: "sms",
+            accountId: "default",
+            sessionKey,
+            mainSessionKey: "agent:main:main",
+            lastRoutePolicy: "session",
+            matchedBy: "default",
           }),
         },
-        routing: { resolveAgentRoute: () => ({ agentId: "main", sessionKey }) },
-      } as unknown as SmsChannelRuntime,
+      },
       receivedAt: 1_700_000_000_000,
       msg: {
         from,
@@ -293,11 +308,15 @@ describe("SMS replies with attachments", () => {
     });
   }
 
-  const reply = (mediaUrl: string, overrides: SmsChannelConfig = {}) =>
+  const reply = (
+    mediaUrl: string,
+    overrides: SmsChannelConfig = {},
+    timeouts?: OpenClawConfig["timeouts"],
+  ) =>
     sendSmsReply(
       { account: accountFor(overrides), to: from },
       { mediaUrls: [mediaUrl] },
-      { cfg, agentId: "main", sessionKey },
+      { cfg: { ...cfg, timeouts }, agentId: "main", sessionKey },
       warn,
     );
 
@@ -328,6 +347,13 @@ describe("SMS replies with attachments", () => {
       ]);
     });
 
+    it("sends the picture when the text renders to nothing", async () => {
+      onMessageSending(() => ({ content: "---" }));
+      await receiveText(kind, { text, mediaUrl: files.fits });
+
+      expect(sent()).toEqual([[undefined, 1]]);
+    });
+
     it("sends the other attachments and one note when some are refused", async () => {
       await receiveText(kind, { text, mediaUrls: [files.tooBig, files.fits, files.tooBig] });
 
@@ -351,12 +377,16 @@ describe("SMS replies with attachments", () => {
     });
   });
 
-  it("keeps the text when Twilio refuses the MMS", async () => {
+  it.each([
+    ["refuses", Object.assign(new Error("no"), { httpStatus: 400 }), notSentNote, "HTTP 400"],
+    ["fails on", Object.assign(new Error("no"), { httpStatus: 503 }), unclearNote, "unknown"],
+    ["does not answer", new Error("https://files.example/a?token=t"), unclearNote, "unknown"],
+  ])("keeps the text when Twilio %s the MMS", async (_name, failure, note, reason) => {
     const send = sendSmsViaTwilio.getMockImplementation()!;
     sendSmsViaTwilio.mockImplementation(async (params) => {
       const result = await send(params);
       if (params.mediaUrls) {
-        throw new Error("MMS is not supported");
+        throw failure;
       }
       return result;
     });
@@ -367,6 +397,47 @@ describe("SMS replies with attachments", () => {
       [undefined, 1],
       [note, 0],
     ]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("token"));
+  });
+
+  it.each(["", "http://gateway.example.com/sms", "https://user:secret@gateway.example.com/sms"])(
+    "says what to set up when the public address is %j",
+    async (publicWebhookUrl) => {
+      await reply(files.fits, { publicWebhookUrl });
+
+      expect(sent()).toEqual([[notSentNote, 0]]);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/set publicWebhookUrl .* public HTTPS URL/),
+      );
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("secret"));
+    },
+  );
+
+  it("sends nothing and keeps no copy when a file is staged after the deadline", async () => {
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    onStore = () => deadline.abort(new DOMException("late", "TimeoutError"));
+    await reply(files.fits);
+
+    expect(sendSmsViaTwilio.mock.settledResults.map(({ type }) => type)).toEqual([
+      "rejected",
+      "fulfilled",
+    ]);
+    expect(sent().at(-1)).toEqual([notSentNote, 0]);
+    expect(await Promise.all(Array.from(stored, (entries) => entries()))).toEqual([[], []]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("sms.reply-attachment"));
+  });
+
+  it.each([
+    [undefined, 60_000],
+    [{ "sms.reply-attachment": 5_000 }, 5_000],
+    [{ "sms.reply-attachment": 180_000 }, 180_000],
+  ])("with timeouts %j waits %d ms for a file", async (timeouts, expected) => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await reply(files.fits, {}, timeouts);
+
+    expect(timeout).toHaveBeenCalledWith(expected);
   });
 
   it("tells the person what to ask for when files can never be texted", async () => {
@@ -386,9 +457,13 @@ describe("SMS replies with attachments", () => {
     sendSmsViaTwilio.mockResolvedValueOnce({ sid: "SM1", to: from });
     sendSmsViaTwilio.mockRejectedValueOnce(new Error("second part refused"));
 
-    expect(await reply(files.tooBig, { textChunkLimit: 24 })).toEqual({
+    expect(await reply(files.tooBig, { textChunkLimit: 40 })).toEqual({
       visibleReplySent: true,
     });
+    expect(sent()).toEqual([
+      ["⚠️ A file was too big to text. Ask for ", 0],
+      ["a smaller one.", 0],
+    ]);
   });
 
   it("does not count an attachment-only reply as sent when nothing went out", async () => {

@@ -100,6 +100,8 @@ export function resolveTwilioWebhookSignatureUrl(params: {
 }
 
 class TwilioSmsApiError extends Error {
+  readonly httpStatus: number;
+
   constructor(httpStatus: number, responseText: string, operation = "send") {
     const redactedResponseText = redactToolPayloadText(responseText);
     const record = asNullableObjectRecord(safeParseJson<unknown>(redactedResponseText));
@@ -107,6 +109,7 @@ class TwilioSmsApiError extends Error {
       typeof record?.message === "string" ? record.message : redactedResponseText || "unknown";
     super(`Twilio SMS ${operation} failed (${httpStatus}): ${detail}`);
     this.name = "TwilioSmsApiError";
+    this.httpStatus = httpStatus;
   }
 }
 
