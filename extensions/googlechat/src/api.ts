@@ -1,5 +1,8 @@
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import {
   MediaFetchError,
@@ -12,6 +15,7 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import { shouldSuppressGoogleChatManualExecApprovalFollowupText } from "./approval-card-actions.js";
 import { getGoogleChatAccessToken } from "./auth.js";
+import { resolveGoogleChatThread } from "./thread-target.js";
 import type { GoogleChatCardV2, GoogleChatSpace } from "./types.js";
 
 const CHAT_API_BASE = "https://chat.googleapis.com/v1";
@@ -27,6 +31,8 @@ type GoogleChatRequestHooks = Pick<
   ChannelMessageActionContext,
   "assertDirectAdapterHandoff" | "onPlatformSendDispatch"
 >;
+
+type GoogleChatJsonHooks = GoogleChatRequestHooks & { strictThread?: boolean };
 
 export class GoogleChatApiError extends Error {
   constructor(
@@ -56,7 +62,7 @@ async function readGoogleChatErrorResponse(response: Response): Promise<string> 
 }
 
 async function withGoogleChatResponse<T>(
-  params: GoogleChatRequestHooks & {
+  params: GoogleChatJsonHooks & {
     account: ResolvedGoogleChatAccount;
     url: string;
     init?: Pick<RequestInit, "method" | "body"> & { headers?: Record<string, string> };
@@ -97,10 +103,19 @@ async function withGoogleChatResponse<T>(
   try {
     if (!response.ok) {
       const text = await readGoogleChatErrorResponse(response);
-      throw new GoogleChatApiError(
+      const error = new GoogleChatApiError(
         response.status,
         `Google Chat API ${response.status}: ${text || response.statusText}`,
       );
+      // Only the strict create response proves the reply was refused. A lookup
+      // failure or a lost response says nothing about an attempted delivery.
+      if (params.strictThread && response.status === 404) {
+        error.cause = new PlatformMessageNotDispatchedError(
+          "Google Chat could not find the requested thread. Check the space and --thread-id.",
+          { cause: undefined, retryable: false },
+        );
+      }
+      throw error;
     }
     return await handleResponse(response);
   } finally {
@@ -115,7 +130,7 @@ async function fetchJson<T>(
   account: ResolvedGoogleChatAccount,
   url: string,
   init: Pick<RequestInit, "method" | "body">,
-  hooks?: GoogleChatRequestHooks,
+  hooks?: GoogleChatJsonHooks,
 ): Promise<T> {
   return await withGoogleChatResponse({
     ...hooks,
@@ -174,21 +189,17 @@ export async function downloadGoogleChatMedia(params: {
   });
 }
 
-function isUsableGoogleChatThreadName(thread: string, space: string): boolean {
-  return /^spaces\/[^/]+\/threads\/[^/]+$/.test(thread) && thread.startsWith(`${space}/threads/`);
-}
-
 export async function sendGoogleChatMessage(
   params: GoogleChatRequestHooks & {
     account: ResolvedGoogleChatAccount;
     space: string;
     text?: string;
     thread?: string;
+    allowThreadFallback?: boolean;
     cardsV2?: GoogleChatCardV2[];
   },
 ): Promise<{ messageName?: string; threadName?: string } | null> {
-  const { account, space, text, thread, cardsV2 } = params;
-  const usableThread = thread && isUsableGoogleChatThreadName(thread, space) ? thread : undefined;
+  const { account, space, text, cardsV2, allowThreadFallback } = params;
   if (
     text &&
     (!cardsV2 || cardsV2.length === 0) &&
@@ -197,8 +208,16 @@ export async function sendGoogleChatMessage(
     return null;
   }
   const urlObj = new URL(`${CHAT_API_BASE}/${space}/messages`);
-  if (usableThread) {
-    urlObj.searchParams.set("messageReplyOption", "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD");
+  // A requested destination must never turn into a new thread. Automatic
+  // replies and approval cards can still reach their space if the hint expires.
+  const thread = allowThreadFallback
+    ? resolveGoogleChatThread(space, undefined, params.thread)
+    : resolveGoogleChatThread(space, params.thread);
+  if (thread) {
+    urlObj.searchParams.set(
+      "messageReplyOption",
+      allowThreadFallback ? "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD" : "REPLY_MESSAGE_OR_FAIL",
+    );
   }
   const url = urlObj.toString();
   const result = await fetchJson<{ name?: string; thread?: { name?: string } }>(
@@ -209,10 +228,11 @@ export async function sendGoogleChatMessage(
       body: JSON.stringify({
         text: text || undefined,
         cardsV2: cardsV2?.length ? cardsV2 : undefined,
-        thread: usableThread ? { name: usableThread } : undefined,
+        thread: thread ? { name: thread } : undefined,
       }),
     },
     {
+      strictThread: Boolean(thread && !allowThreadFallback),
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       onPlatformSendDispatch: params.onPlatformSendDispatch,
     },

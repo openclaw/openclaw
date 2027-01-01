@@ -299,6 +299,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
           space: spaceName,
           cardsV2: pendingPayload.cardsV2,
           thread: preparedTarget.threadName,
+          allowThreadFallback: true,
         });
       } catch (error) {
         unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
@@ -312,7 +313,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         accountId: account.accountId,
         spaceName,
         messageName: sent.messageName,
-        ...(preparedTarget.threadName ? { threadName: preparedTarget.threadName } : {}),
+        ...(sent.threadName ? { threadName: sent.threadName } : {}),
         actionTokens: pendingPayload.actionTokens,
       };
     },

@@ -141,6 +141,7 @@ const sent = (account: ResolvedGoogleChatAccount, text: string, thread?: string)
   space: SPACE,
   text,
   thread,
+  allowThreadFallback: true,
 });
 const updated = (account: ResolvedGoogleChatAccount, text: string) => ({
   account,
@@ -221,7 +222,7 @@ describe("Google Chat automatic reply target reconciliation", () => {
     failTyping?: boolean;
   }>([
     { label: "threaded after typing fails", thread: THREAD, failTyping: true },
-    { label: "unknown source message", event: createEvent({ messageName: null }), thread: SOURCE },
+    { label: "unknown source message", event: createEvent({ messageName: null }) },
     { label: "direct message", event: createEvent({ spaceType: "DIRECT_MESSAGE" }) },
   ])("reconciles delivery and durable metadata: $label", async ({ event, thread, failTyping }) => {
     const account = createAccount({

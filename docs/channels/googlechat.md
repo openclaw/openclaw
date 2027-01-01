@@ -138,7 +138,7 @@ Configure the tunnel ingress rules to route only the webhook path:
    - `audienceType: "project-number"` → audience is the Cloud project number.
    - Add-on tokens under `app-url` additionally require `appPrincipal` set to the app's numeric OAuth 2.0 client ID (21 digits, not an email). Otherwise verification fails with a logged warning.
 4. Messages route by space:
-   - Spaces get per-space sessions `agent:<agentId>:googlechat:group:<spaceId>`. With `replyToMode: "first"` or `"all"`, automatic replies stay in the inbound thread. The default and explicit `"off"` modes keep replies top-level, whether typing indicators are enabled or disabled.
+   - Spaces get per-space sessions `agent:<agentId>:googlechat:group:<spaceId>`. With `replyToMode: "first"` or `"all"`, automatic replies prefer the inbound thread. Google Chat can start a new thread if that reply fails. The default and explicit `"off"` modes keep replies top-level, whether typing indicators are enabled or disabled.
    - DMs collapse into the agent's main session by default. Set `session.dmScope` for per-peer DM sessions (see [Session](/concepts/session)).
    - To send one person's DMs to a specific agent, bind their user id: `peer: { kind: "direct", id: "users/<userId>" }`, the id shown in the pairing message. Use the `users/` form; a bare numeric id does not match. A binding on the DM's own `spaces/<spaceId>` takes precedence. Sender bindings do not apply in group spaces.
 5. DM access is pairing by default. Unknown senders receive a pairing code. Approve with:
@@ -161,6 +161,22 @@ Use these identifiers for delivery and allowlists:
 - Raw email `name@example.com` is mutable and only used for allowlist matching when `channels.googlechat.dangerouslyAllowNameMatching: true`.
 - Deprecated: `users/<email>` is treated as a user id, not an email allowlist entry.
 - Prefixes `googlechat:`, `google-chat:`, and `gchat:` are accepted and stripped.
+
+### Reply in a thread
+
+Target a named space and copy the full thread resource name, including case.
+The space in both arguments must match. Google Chat receives
+[`REPLY_MESSAGE_OR_FAIL`](https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/create#messagereplyoption)
+so a missing thread fails the request without starting a new one.
+The send receipt includes the message ID and the thread name returned by
+Google Chat. Sessions stay scoped to the space. For a normal send to
+a user, OpenClaw checks the thread against the direct message space
+returned for that user before posting.
+
+```bash
+openclaw message thread reply --channel googlechat --target spaces/AAA \
+  --thread-id spaces/AAA/threads/Root --message "I can take this"
+```
 
 ## Config highlights
 
