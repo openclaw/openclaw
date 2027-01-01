@@ -698,27 +698,34 @@ exit 1
       const local = path.join(root, "local");
       await writeFile(path.join(local, "seed.txt"), "seed");
       const provisioned = vi.fn();
+      let workspaceClaim: string | undefined;
       const cfg = { ...sandboxConfig(path.join(root, "remote")), workspaceAccess: "none" as const };
       const create = (registeredRuntimeIds?: string[]) =>
-        createBackend(local, async () => sessionFor(root), {
-          scopeKey: "shared",
-          registeredRuntimeIds,
-          cfg,
-          skillsWorkspaceDir: undefined,
-          sharedWorkspaceV1: {
-            bind: () => ({ registered: true }),
-            provision: async (publish) => {
-              await publish();
-              provisioned();
+        createBackend(
+          local,
+          async () => sessionFor(root),
+          {
+            scopeKey: "shared",
+            registeredRuntimeIds,
+            cfg,
+            skillsWorkspaceDir: undefined,
+            sharedWorkspaceV1: {
+              bind: () => ({ registered: true }),
+              provision: async (publish) => {
+                workspaceClaim = await publish();
+                provisioned();
+              },
             },
           },
-        });
+          { workspaceClaim },
+        );
       const first = await create();
       const restart = () => create([first.runtimeId]);
       expect(provisioned).toHaveBeenCalledTimes(1);
       await fs.rename(path.dirname(first.workdir), path.join(root, "previous"));
+      const previous = workspaceClaim;
       const fresh = await restart();
-      expect(provisioned).toHaveBeenCalledTimes(1);
+      expect(workspaceClaim).not.toBe(previous);
       await run(fresh);
       expect(provisioned).toHaveBeenCalledTimes(2);
       const edit = path.join(fresh.workdir, "remote.txt");

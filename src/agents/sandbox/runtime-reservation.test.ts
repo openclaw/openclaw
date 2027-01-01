@@ -941,6 +941,67 @@ case "$cmd" in *openclaw-sandbox-publish*) exit 33;; esac
     },
   );
 
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "keeps shared SSH commands and cleanup bound to the established directory",
+    async () => {
+      const root = await fs.realpath(state.root);
+      const command = path.join(root, "ssh");
+      await fs.writeFile(command, '#!/bin/sh\nfor cmd do :; done\nexec /bin/sh -c "$cmd"\n', {
+        mode: 0o700,
+      });
+      const sandbox = config.agents!.defaults!.sandbox!;
+      sandbox.backend = "ssh";
+      sandbox.scope = "shared";
+      sandbox.workspaceAccess = "none";
+      const workspaceRoot = path.join(root, "remote");
+      sandbox.ssh = { target: "user@fixture.invalid", workspaceRoot, command };
+      const { resolveSshRuntimePaths, sshSandboxBackendManager: manager } =
+        await import("./ssh-backend.js");
+      const { runtimeRootDir, remoteWorkspaceDir, runtimeId } = resolveSshRuntimePaths(
+        workspaceRoot,
+        "shared",
+      );
+      const file = path.join(remoteWorkspaceDir, "team.txt");
+      const saved = path.join(root, "saved");
+      {
+        using first = disposeContext(await resolve());
+        expect(first.context?.runtimeId).toBe(runtimeId);
+        await fs.writeFile(file, "owner");
+      }
+      await closeStateDatabaseForTest();
+      {
+        using peer = disposeContext(await resolve("agent:another:peer"));
+        const backend = peer.context!.backend!;
+        const read = () => backend.runShellCommand({ script: 'cat "$1"', args: [file] });
+        expect((await read()).stdout.toString()).toBe("owner");
+        await fs.rename(runtimeRootDir, saved);
+        await fs.mkdir(remoteWorkspaceDir, { recursive: true });
+        await fs.writeFile(file, "other");
+        await expect(read()).rejects.toThrow(/shared SSH workspace/);
+      }
+      const entry = (await readRegistryEntry(runtimeId))!;
+      await expect(resolve()).rejects.toThrow(/shared SSH workspace/);
+      await expect(manager.describeRuntime({ config, entry })).rejects.toThrow(
+        /shared SSH workspace/,
+      );
+      await expect(manager.removeRuntime({ config, entry })).rejects.toThrow(
+        /shared SSH workspace/,
+      );
+      await pruneImmediately();
+      expect(await readRegistryEntry(runtimeId)).toEqual(entry);
+      expect(await fs.readFile(file, "utf8")).toBe("other");
+      await fs.rename(runtimeRootDir, path.join(root, "other"));
+      await fs.rename(saved, runtimeRootDir);
+      await expect(manager.describeRuntime({ config, entry })).resolves.toMatchObject({
+        running: true,
+      });
+      expect(await fs.readFile(file, "utf8")).toBe("owner");
+      await pruneImmediately();
+      await expectAbsent(runtimeId);
+      await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
   it("recovers a verified OpenShell instance after the first upload is interrupted", async () => {
     await fs.mkdir(workspaceDir);
     const sandbox = config.agents!.defaults!.sandbox!;

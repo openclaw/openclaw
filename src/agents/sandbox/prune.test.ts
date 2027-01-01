@@ -488,6 +488,25 @@ describe("maybePruneSandboxes", () => {
   );
 });
 
+it("keeps an expired Podman parent recorded through an alias before the first shared chat", async () => {
+  const root = roots.make("sandbox-prune-parent-");
+  const alias = path.join(roots.make("sandbox-prune-alias-"), "parent");
+  await fs.symlink(root, alias, "junction");
+  const team = path.join(root, "team");
+  await fs.mkdir(team);
+  const shared = { sessionKey: "shared", backendId: "podman", configHash: "original" };
+  registryMocks.readRegistry.mockResolvedValue({
+    entries: [
+      entry("parent", "main", { ...shared, workspaceDir: alias }),
+      entry("ordinary", "main", { ...shared, workspaceDir: team }),
+    ],
+  });
+  await maybePruneSandboxes({
+    agents: { defaults: { sandbox: { workspaceRoot: root, prune: prunePolicy } } },
+  });
+  expect(registryMocks.removeRegistryEntry.mock.calls).toEqual([["ordinary"]]);
+});
+
 it.each([true, false])(
   "keeps expired shared parents before and after the switch (retained=%s)",
   async (retained) => {

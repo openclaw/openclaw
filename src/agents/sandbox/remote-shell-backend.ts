@@ -16,7 +16,7 @@ import {
   type RemoteShellSandboxHandle,
 } from "./remote-fs-bridge.js";
 import {
-  ADMIT_REMOTE_WORKSPACE_ROOT,
+  remoteWorkspaceAdmission,
   PUBLISH_REMOTE_SKILLS,
   PUBLISH_REMOTE_WORKSPACE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
@@ -51,14 +51,14 @@ type ResolvedRemoteRuntimePaths = {
   remoteSkillsWorkspaceDir: string;
 };
 export type RemoteShellSandboxBackendOptions = {
-  createSession: () => Promise<RemoteShellSandboxSession>;
+  createSession: (workspaceClaim?: string) => Promise<RemoteShellSandboxSession>;
   prepareCurrent?: () => Promise<void>;
   backendId?: string;
   runtimeId?: string;
   configLabel?: string;
   configLabelKind?: string;
   preprovisionedWorkdir?: PreprovisionedRemoteWorkdir;
-  pendingClaim?: string;
+  workspaceClaim?: string;
 };
 
 async function createClaimedWorkspaceStage(
@@ -142,10 +142,14 @@ export async function createRemoteShellSandboxBackend(
     handle.id === "ssh" &&
     !options.preprovisionedWorkdir &&
     params.scopeKey === "shared" &&
-    (params.cfg.workspaceAccess !== "rw" || params.sharedWorkspaceV1) &&
-    !params.registeredRuntimeIds?.includes(handle.runtimeId)
+    (params.sharedWorkspaceV1 ||
+      (params.cfg.workspaceAccess !== "rw" &&
+        !params.registeredRuntimeIds?.includes(handle.runtimeId)))
   ) {
-    await backend.ensureRuntime({ requireFresh: true, signal: params.setupSignal });
+    await backend.ensureRuntime({
+      requireFresh: !params.registeredRuntimeIds?.includes(handle.runtimeId),
+      signal: params.setupSignal,
+    });
   }
   if (
     handle.id === "ssh" &&
@@ -184,6 +188,7 @@ export async function createRemoteShellSandboxBackend(
 }
 
 class RemoteShellSandboxBackendImpl {
+  private admittedClaim?: string;
   private ensurePromise: Promise<void> | null = null;
   private refreshedSkillsForNextExecWorkdir: string | null = null;
   private readonly pendingExecs = new WeakMap<object, PendingExec>();
@@ -285,7 +290,7 @@ class RemoteShellSandboxBackendImpl {
 
   private async createSession(): Promise<RemoteShellSandboxSession> {
     this.params.createParams.assertRuntimeCurrent?.();
-    const session = await this.params.createSession();
+    const session = await this.params.createSession(this.admittedClaim);
     try {
       this.params.createParams.assertRuntimeCurrent?.();
       return session;
@@ -324,27 +329,23 @@ class RemoteShellSandboxBackendImpl {
     try {
       signal?.throwIfAborted();
       this.params.createParams.assertRuntimeCurrent?.();
-      const claim = requireFresh ? this.params.pendingClaim : undefined;
-      if (claim && !/^\.claim-[0-9a-f-]{36}$/.test(claim)) {
-        throw new Error("Invalid pending shared SSH workspace registration.");
-      }
+      const shared = this.params.createParams.sharedWorkspaceV1;
+      const claim = this.params.workspaceClaim;
       const exists = await session.runCommand({
         signal,
-        remoteCommand: buildRemoteCommand([
-          "python3",
-          "-c",
-          ADMIT_REMOTE_WORKSPACE_ROOT,
+        remoteCommand: remoteWorkspaceAdmission(
           this.params.runtimePaths.runtimeRootDir,
-          ...(claim ? [claim] : []),
-        ]),
+          shared ? { claim } : undefined,
+        ),
       });
       const presence = exists.stdout.toString("utf8").trim();
       if (claim && presence === "claimed") {
+        this.admittedClaim = claim;
         return;
       }
-      if (requireFresh && presence !== "0") {
+      if ((requireFresh || shared) && presence !== "0") {
         throw new Error(
-          `Cannot verify the shared SSH workspace at ${this.params.runtimePaths.runtimeRootDir}. Save remote files and move the existing runtime directory aside before retrying.`,
+          `Cannot verify the shared SSH workspace at ${this.params.runtimePaths.runtimeRootDir}. Restore the original directory or have its owner save a backup and move the existing directory aside before retrying.`,
         );
       }
       if (presence === "1") {
@@ -355,7 +356,7 @@ class RemoteShellSandboxBackendImpl {
         session,
         this.params.runtimePaths.runtimeRootDir,
         signal,
-        claim,
+        requireFresh ? claim : undefined,
       );
       stagingRoot = stage.directory;
       signal?.throwIfAborted();
@@ -381,7 +382,6 @@ class RemoteShellSandboxBackendImpl {
         });
         signal?.throwIfAborted();
       }
-      const shared = this.params.createParams.sharedWorkspaceV1;
       const sshClaim = shared ? path.posix.basename(stage.claim) : undefined;
       const publish = async () => {
         this.params.createParams.assertRuntimeCurrent?.();
@@ -408,6 +408,7 @@ class RemoteShellSandboxBackendImpl {
       };
       if (shared) {
         await shared.provision(publish, sshClaim);
+        this.admittedClaim = sshClaim;
       } else {
         await publish();
       }

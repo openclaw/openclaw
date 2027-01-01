@@ -107,6 +107,9 @@ async function runSshRuntimeManagement(
   const runtimePaths = resolveSshRuntimePaths(cfg.ssh.workspaceRoot, entry.sessionKey);
   const session = await createSshSandboxSessionFromSettings({ ...cfg.ssh, target: cfg.ssh.target });
   try {
+    if (shared) {
+      session.sharedWorkspace = { root: runtimePaths.runtimeRootDir, claim: entry.instanceId };
+    }
     const result = await runSshSandboxCommand({
       session,
       remoteCommand: buildRemoteCommand([
@@ -156,26 +159,26 @@ async function createSshSandboxBackendInternal(
     throw new Error('Sandbox backend "ssh" requires agents.defaults.sandbox.ssh.target.');
   }
   let prepared = params;
-  let pendingClaim: string | undefined;
+  let workspaceClaim: string | undefined;
   if (params.scopeKey === "shared" && params.sharedWorkspaceV1 && !preprovisionedWorkdir) {
     const name = resolveSshRuntimePaths(params.cfg.ssh.workspaceRoot, params.scopeKey).runtimeId;
     const { registered: verified, instanceId } = params.sharedWorkspaceV1.bind(
       name,
       await sharedSshIdentity(params),
     );
+    workspaceClaim = instanceId;
     if (!verified) {
       prepared = { ...params, registeredRuntimeIds: [] };
-      pendingClaim = instanceId;
     }
   }
   return createRemoteShellSandboxBackend(prepared, {
     backendId: "ssh",
     configLabel: target,
-    pendingClaim,
+    workspaceClaim,
     configLabelKind: "Target",
     preprovisionedWorkdir,
     prepareCurrent: guard?.prepareHost,
-    createSession: async (): Promise<RemoteShellSandboxSession> => {
+    createSession: async (claim): Promise<RemoteShellSandboxSession> => {
       await using resources = new AsyncDisposableStack();
       if (
         !preprovisionedWorkdir &&
@@ -191,6 +194,10 @@ async function createSshSandboxBackendInternal(
         await createSshSandboxSessionFromSettings({ ...params.cfg.ssh, target }),
         disposeSshSandboxSession,
       );
+      if (claim) {
+        const paths = resolveSshRuntimePaths(params.cfg.ssh.workspaceRoot, params.scopeKey);
+        session.sharedWorkspace = { root: paths.runtimeRootDir, claim };
+      }
       session.assertCurrent = params.assertRuntimeCurrent;
       session.prepareCurrent = guard?.prepareHost;
       const lifetime = resources.move();

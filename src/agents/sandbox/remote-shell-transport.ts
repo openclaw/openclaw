@@ -57,7 +57,10 @@ export type RemoteShellSandboxSession = {
   dispose(): Promise<void>;
 };
 export type RemoteShellSessionOptions = {
-  buildCommand(params: { remoteCommand: string; tty?: boolean }): RemoteShellCommandSpec;
+  buildCommand(
+    params: { remoteCommand: string; tty?: boolean },
+    purpose?: "exec-cleanup",
+  ): RemoteShellCommandSpec;
   prepareCurrent?: () => Promise<void>;
   assertCurrent?: () => void;
   dispose?: () => Promise<void>;
@@ -69,9 +72,10 @@ export function createRemoteShellSandboxSession(
 ): RemoteShellSandboxSession {
   const runCommand = async (
     params: RemoteShellRunParams,
-    checkCurrent = true,
+    purpose?: "exec-cleanup",
   ): Promise<SandboxBackendCommandResult> => {
-    const command = options.buildCommand(params);
+    const checkCurrent = purpose !== "exec-cleanup";
+    const command = options.buildCommand(params, purpose);
     if (command.argv.length === 0) {
       throw new Error("Remote shell command argv is empty");
     }
@@ -115,7 +119,7 @@ export function createRemoteShellSandboxSession(
     return { stdout, stderr, code: exitCode };
   };
   return {
-    runCommand,
+    runCommand: (params) => runCommand(params),
     uploadDirectory: (params) => uploadDirectoryToRemoteCommand(params, options),
     prepareExec: async (params) => {
       const env =
@@ -144,7 +148,7 @@ export function createRemoteShellSandboxSession(
             ]),
             allowFailure: true,
           },
-          false,
+          "exec-cleanup",
         );
       };
       try {

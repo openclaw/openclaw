@@ -1,4 +1,5 @@
 import { GUEST_FILESYSTEM_RENAME_NO_REPLACE_PYTHON } from "@openclaw/fs-safe/guest";
+import { buildRemoteCommand } from "./remote-shell-command.js";
 
 const REMOTE_WORKSPACE_CUSTODY = [
   "uid = os.geteuid()",
@@ -7,7 +8,7 @@ const REMOTE_WORKSPACE_CUSTODY = [
   "def check_owner(path, entry):",
   "    if entry.st_uid not in (0, uid):",
   "        refuse(path, 'owned by uid %d instead of root or the sandbox account. Choose a workspaceRoot that only they control.' % entry.st_uid)",
-  "def admit_directory(path, entry, remaining):",
+  "def admit_directory(path, entry, remaining, repair=True):",
   "    check_owner(path, entry)",
   "    if not stat.S_ISDIR(entry.st_mode):",
   "        refuse(path, 'not a real directory')",
@@ -15,14 +16,17 @@ const REMOTE_WORKSPACE_CUSTODY = [
   "        return",
   "    # Older owned workspace/runtime roots followed the login umask. Preserve their contents.",
   "    # Permissions above those two roots belong to the administrator of the remote host.",
-  "    if remaining > 1 or entry.st_uid != uid:",
+  "    if not repair or remaining > 1 or entry.st_uid != uid:",
   "        refuse(path, 'writable by other users. Have its owner run chmod go-w on it.')",
   "    os.chmod(path, stat.S_IMODE(entry.st_mode) & ~0o022)",
 ].join("\n");
 
-export const ADMIT_REMOTE_WORKSPACE_ROOT = [
+const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "import os, stat, sys",
   REMOTE_WORKSPACE_CUSTODY,
+  "verify = sys.argv[3:] == ['verify']",
+  "def unverified():",
+  "    raise SystemExit('Cannot verify the shared SSH workspace. Restore the original directory, including its hidden files, before retrying.')",
   "pending = [part for part in sys.argv[1].split('/') if part]",
   "current, links = '/', 0",
   "admit_directory(current, os.lstat(current), len(pending))",
@@ -37,6 +41,8 @@ export const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "    try:",
   "        entry = os.lstat(path)",
   "    except FileNotFoundError:",
+  "        if verify:",
+  "            unverified()",
   "        if not pending:",
   "            print('0')",
   "            sys.exit(0)",
@@ -57,18 +63,43 @@ export const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "        if target.startswith('/'):",
   "            current = '/'",
   "        continue",
-  "    admit_directory(path, entry, len(pending))",
+  "    admit_directory(path, entry, len(pending), repair=not verify and (bool(pending) or len(sys.argv) == 2))",
   "    current = path",
-  "if len(sys.argv) > 2:",
+  "if len(sys.argv) > 2 and sys.argv[2]:",
   "    try:",
   "        claim = os.lstat(os.path.join(current, sys.argv[2]))",
   "        if stat.S_ISDIR(claim.st_mode) and claim.st_uid == uid and not claim.st_mode & 0o077:",
-  "            print('claimed')",
+  "            if not verify:",
+  "                print('claimed')",
   "            sys.exit(0)",
   "    except FileNotFoundError:",
   "        pass",
+  "if verify:",
+  "    unverified()",
   "print('1')",
 ].join("\n");
+
+export function remoteWorkspaceAdmission(
+  root: string,
+  shared?: { claim?: string; verify?: boolean },
+) {
+  const claim = shared?.claim;
+  if (
+    (shared?.verify || claim !== undefined) &&
+    (!claim || !/^\.claim-[0-9a-f-]{36}$/.test(claim))
+  ) {
+    throw new Error(
+      "Cannot verify the shared SSH workspace. Restore the original registration before retrying.",
+    );
+  }
+  return buildRemoteCommand([
+    "python3",
+    "-c",
+    ADMIT_REMOTE_WORKSPACE_ROOT,
+    root,
+    ...(shared ? [claim ?? "", shared.verify ? "verify" : "setup"] : []),
+  ]);
+}
 
 const REMOVE_OWNED_STAGE = [
   "def remove_owned_stage(staging):",

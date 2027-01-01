@@ -352,7 +352,9 @@ describe("ssh sandbox backend", () => {
       containerName: resolveSshRuntimePaths(cfg.ssh.workspaceRoot, "shared").runtimeId,
       workspaceDir: first,
       configHash: "",
+      instanceId: ".claim-29ae4b83-ef45-4160-ac3b-6a568a4d09ab",
     };
+    sshMocks.runSshSandboxCommand.mockResolvedValueOnce(commandResult("claimed"));
     await createSshSandboxBackend({
       agentWorkspaceDir: first,
       workspaceDir: first,
@@ -363,11 +365,12 @@ describe("ssh sandbox backend", () => {
       sharedWorkspaceV1: {
         bind(_name, identity) {
           entry.configHash = identity;
-          return { registered: true };
+          return { registered: true, instanceId: entry.instanceId };
         },
         provision: vi.fn(),
       },
     });
+    sshMocks.createSshSandboxSessionFromSettings.mockClear();
     sandbox.backend = "docker";
     config.agents!.entries = {
       peer: { workspace: peer, sandbox: { backend: "ssh", scope: "shared" } },
@@ -403,7 +406,9 @@ describe("ssh sandbox backend", () => {
       containerName: resolveSshRuntimePaths(cfg.ssh.workspaceRoot, "shared").runtimeId,
       workspaceDir,
       configHash: "",
+      instanceId: ".claim-29ae4b83-ef45-4160-ac3b-6a568a4d09ab",
     };
+    sshMocks.runSshSandboxCommand.mockResolvedValueOnce(commandResult("claimed"));
     await createSshSandboxBackend({
       agentWorkspaceDir,
       scopeKey,
@@ -414,11 +419,12 @@ describe("ssh sandbox backend", () => {
       sharedWorkspaceV1: {
         bind(_name, identity) {
           entry.configHash = identity;
-          return { registered: true };
+          return { registered: true, instanceId: entry.instanceId };
         },
         provision: vi.fn(),
       },
     });
+    sshMocks.createSshSandboxSessionFromSettings.mockClear();
     const inherited = structuredClone(config);
     inherited.agents!.defaults!.sandbox!.backend = "docker";
     inherited.agents!.entries = { worker: { sandbox: { backend: "ssh" } } };

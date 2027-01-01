@@ -1,11 +1,9 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
-import { sameFsObject } from "../../infra/path-case.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { normalizePathPrepend } from "../../infra/path-prepend.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -46,6 +44,7 @@ import {
 import type { resolveSandboxSession } from "./session-selection.js";
 import {
   isSandboxWorkspaceLink,
+  matchesSandboxWorkspaceRoot,
   resolveSandboxWorkspaceLayoutPaths,
   sharedSandboxRecovery,
 } from "./shared.js";
@@ -69,19 +68,7 @@ async function isRecordedParent(
   if (!entry.configHash || !entry.workspaceDir) {
     return false;
   }
-  const parent = path.dirname(dir);
-  if (entry.workspaceDir === parent) {
-    return true;
-  }
-  try {
-    const [recorded, current] = await Promise.all([
-      fs.stat(entry.workspaceDir, { bigint: true }),
-      fs.stat(parent, { bigint: true }),
-    ]);
-    return sameFsObject(recorded, current);
-  } catch {
-    return false;
-  }
+  return matchesSandboxWorkspaceRoot(entry.workspaceDir, [path.dirname(dir)]).catch(() => false);
 }
 
 async function sharedMountCoversWorkspace(

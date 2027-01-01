@@ -1,6 +1,9 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
+import { sameFsObject } from "../../infra/path-case.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../workspace-default.js";
@@ -63,6 +66,28 @@ export function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
 
 export function sharedSandboxRecovery(browser = false): string {
   return `Save any container-only or remote files first. Stop the Gateway and run openclaw sandbox recreate${browser ? " --browser" : ""} --session shared --runtime "<name>" with the exact runtime name. Confirm only if that runtime is the only one listed.`;
+}
+
+export async function matchesSandboxWorkspaceRoot(workspaceDir: string, roots: Iterable<string>) {
+  for (const root of roots) {
+    if (workspaceDir === root) {
+      return true;
+    }
+    try {
+      const [recorded, current] = await Promise.all([
+        fs.stat(workspaceDir, { bigint: true }),
+        fs.stat(root, { bigint: true }),
+      ]);
+      if (sameFsObject(recorded, current)) {
+        return true;
+      }
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        throw error;
+      }
+    }
+  }
+  return false;
 }
 
 export async function isSandboxWorkspaceLink(dir: string): Promise<boolean> {

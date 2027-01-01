@@ -35,7 +35,7 @@ import {
   type SandboxRegistryEntry,
 } from "./registry.js";
 import { shouldPruneSandboxRegistryEntry, type SandboxRegistryPrune } from "./registry.kernel.js";
-import { resolveSandboxAgentId } from "./shared.js";
+import { matchesSandboxWorkspaceRoot, resolveSandboxAgentId } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 
 const IDLE_STOP_MS = 15 * 60 * 1000;
@@ -104,26 +104,25 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     ) {
       continue;
     }
-    if (
-      entry.retainedParent ||
-      (entry.sessionKey === "shared" &&
-        (entry.backendId === undefined ||
-          entry.backendId === "docker" ||
-          entry.backendId === "podman") &&
-        entry.workspaceDir &&
-        parentRoots.has(entry.workspaceDir))
-    ) {
-      continue;
-    }
     const retire = shouldPruneSandboxRegistryEntry(entry, prune)
       ? params.remove
       : shouldStopIdleContainer(entry, now)
         ? params.stopIdle
         : undefined;
-    if (!retire) {
+    if (!retire || entry.retainedParent) {
       continue;
     }
     try {
+      if (
+        entry.sessionKey === "shared" &&
+        (entry.backendId === undefined ||
+          entry.backendId === "docker" ||
+          entry.backendId === "podman") &&
+        entry.workspaceDir &&
+        (await matchesSandboxWorkspaceRoot(entry.workspaceDir, parentRoots))
+      ) {
+        continue;
+      }
       phases.mark("attempt.setup.sandbox.prune.retire");
       await withSandboxRuntimePrune(entry, (assertPruneCurrent) =>
         retire(entry, prune, assertPruneCurrent),
