@@ -19,7 +19,12 @@ import {
   WorkspaceAccessUnavailableError,
 } from "../../agents/workspace-access.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { isMissingPathError } from "../../infra/errors.js";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  isMissingPathError,
+  readErrorCauses,
+} from "../../infra/errors.js";
 import { acquireFileLock } from "../../infra/file-lock.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
@@ -314,8 +319,13 @@ export async function prepareSkillResourceDelivery(
     if (skills.length === deliverySlots) {
       break;
     }
-    if (!skill.baseDir && !Value.Check(metadata.name, skill.name)) {
-      if (index < required.length) {
+    const pin = snapshot.librarySelections?.find((selection) => selection.name === skill.name);
+    const explicitlySelected = explicitSelections.some((selection) =>
+      matchesExplicitSelection(skill, selection),
+    );
+    const mustDeliver = explicitlySelected || Boolean(pin);
+    if (!Value.Check(metadata.name, skill.name)) {
+      if (mustDeliver) {
         throw contextualizeSkillResourceError(
           skill,
           new Error(
@@ -323,15 +333,11 @@ export async function prepareSkillResourceDelivery(
           ),
         );
       }
-      log.warn("Skipping instruction-only skill with an unsupported worker name.", {
+      log.warn("Skipping automatic skill with an unsupported worker name.", {
         file: skill.filePath,
       });
       continue;
     }
-    const pin = snapshot.librarySelections?.find((selection) => selection.name === skill.name);
-    const explicitlySelected = explicitSelections.some((selection) =>
-      matchesExplicitSelection(skill, selection),
-    );
     let files: SkillLibraryFile[] | null;
     try {
       if (pin) {
@@ -350,16 +356,6 @@ export async function prepareSkillResourceDelivery(
           pin.revision,
         );
       } else if (!skill.baseDir) {
-        if (typeof skill.readContent !== "string") {
-          throw new Error("Skill instructions are unavailable");
-        }
-        if (
-          index >= required.length &&
-          Buffer.byteLength(skill.readContent) > SKILL_LIBRARY_MAX_FILE_BYTES
-        ) {
-          log.warn("Skipping oversized discovery-only instructions.", { file: skill.filePath });
-          continue;
-        }
         files = await readSkillResourceFiles(skill, { allowMissingRoot: false });
       } else {
         files = await getSourceReader(skill).readSkillFiles(skill, {
@@ -367,6 +363,15 @@ export async function prepareSkillResourceDelivery(
         });
       }
     } catch (error) {
+      if (
+        !mustDeliver &&
+        collectErrorGraphCandidates(error, readErrorCauses).some(
+          (cause) => extractErrorCode(cause) === "too-large",
+        )
+      ) {
+        log.warn("Skipping oversized automatic skill.", { file: skill.filePath });
+        continue;
+      }
       throw contextualizeSkillResourceError(skill, error);
     }
     library.assertCurrent();
@@ -377,6 +382,17 @@ export async function prepareSkillResourceDelivery(
           new Error("Explicit skill root is unavailable"),
         );
       }
+      continue;
+    }
+    if (
+      !mustDeliver &&
+      files.some(
+        (file) =>
+          Buffer.byteLength(file.content, file.encoding === "base64" ? "base64" : "utf8") >
+          SKILL_LIBRARY_MAX_FILE_BYTES,
+      )
+    ) {
+      log.warn("Skipping oversized automatic skill.", { file: skill.filePath });
       continue;
     }
     if (!files.some((file) => file.path === "SKILL.md")) {
