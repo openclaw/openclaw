@@ -142,6 +142,14 @@ function fixture() {
       { encoding: "utf8", env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: "1" } },
     );
     expect(result.status, result.stderr).toBe(status);
+    if (env.SERIES_INTERRUPT_WRITE === "AA1.json.ready") {
+      const runRoot = path.join(baseline, ".local", "lane2456", "qualifying-run");
+      expect(fs.existsSync(path.join(runRoot, "summary.json"))).toBe(true);
+      expect(fs.existsSync(path.join(staging, "AA1", "recovery", "native.receipt.json"))).toBe(
+        true,
+      );
+      return result;
+    }
     expect(fs.readdirSync(staging)).toEqual([]);
     expect(fs.readFileSync(path.join(baseline, script), "utf8")).toBe(original);
     for (const tree of [baseline, candidate]) {
@@ -220,6 +228,22 @@ it.runIf(process.platform === "darwin")(
     }
   },
   15000,
+);
+
+it.runIf(process.platform === "darwin")(
+  "retains the measurement if the recovery record cannot be written",
+  () => {
+    const { run, root, output } = fixture();
+    const first = run(1, { SERIES_INTERRUPT_WRITE: "AA1.json.ready" }, mockDisk(root));
+    expect(first.stderr).toContain("Retaining unresolved arm AA1");
+    expect(first.stderr).toContain("interrupt publication");
+    expect(first.stderr).not.toContain("fixture volume busy");
+    expect(
+      fs
+        .readdirSync(output)
+        .filter((name) => name.startsWith("AA1") && /\.(json|partial|ready)$/u.test(name)),
+    ).toEqual([]);
+  },
 );
 
 it.runIf(process.platform === "darwin").each(["AA1-receipt.json", "AA1.json"])(

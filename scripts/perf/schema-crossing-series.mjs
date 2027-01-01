@@ -94,18 +94,14 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-function commitFile(temporary, file) {
-  assert(!fs.lstatSync(file, { throwIfNoEntry: false }), "Refusing to replace " + file);
-  fs.renameSync(temporary, file);
-}
-
 function publish(file, data) {
   const temporary = file + ".partial";
   const fd = fs.openSync(temporary, "wx", 0o600);
   try {
-    fs.writeFileSync(fd, Buffer.isBuffer(data) ? data : JSON.stringify(data, null, 2));
+    fs.writeFileSync(fd, typeof data === "string" ? data : JSON.stringify(data, null, 2));
     fs.fsyncSync(fd);
-    commitFile(temporary, file);
+    assert(!fs.lstatSync(file, { throwIfNoEntry: false }), "Refusing to replace " + file);
+    fs.renameSync(temporary, file);
   } catch (error) {
     fs.unlinkSync(temporary);
     throw error;
@@ -395,25 +391,34 @@ async function main() {
       );
     }
     const ready = result + ".ready";
-    const readyReceipt = receiptPath + ".ready";
-    const commitArm = (receipt = readyReceipt) => {
-      if (receipt === readyReceipt) {
-        commitFile(readyReceipt, receiptPath);
+    const commitArm = () => {
+      const { summary, receipt } = readJson(ready);
+      const facts = receiptFacts(JSON.parse(receipt), run, stage);
+      reference = validate(summary, fixture, facts, reference);
+      if (fs.existsSync(receiptPath)) {
+        assert.equal(fs.readFileSync(receiptPath, "utf8"), receipt, "Saved receipt changed");
+      } else {
+        publish(receiptPath, receipt);
       }
-      commitFile(ready, result);
+      if (fs.existsSync(result)) {
+        assert.deepEqual(readJson(result), summary, "Saved result changed");
+      } else {
+        publish(result, summary);
+      }
+      fs.unlinkSync(ready);
+      console.log("DONE", label, Number((summary.elapsedMs / 1000).toFixed(3)), "seconds");
     };
-    const committed = fs.existsSync(result);
-    if (committed || fs.existsSync(ready)) {
-      const receipt = committed || !fs.existsSync(readyReceipt) ? receiptPath : readyReceipt;
+    if (fs.existsSync(ready)) {
+      commitArm();
+      continue;
+    }
+    if (fs.existsSync(result)) {
       reference = validate(
-        readJson(committed ? result : ready),
+        readJson(result),
         fixture,
-        receiptFacts(readJson(receipt), run, stage),
+        receiptFacts(readJson(receiptPath), run, stage),
         reference,
       );
-      if (!committed) {
-        commitArm(receipt);
-      }
       continue;
     }
 
@@ -422,7 +427,6 @@ async function main() {
     let failure;
     let saving = false;
     let staged = false;
-    let summary;
     try {
       fs.mkdirSync(path.dirname(run), { recursive: true, mode: 0o700 });
       privateDirectory(run, cleanup);
@@ -443,15 +447,14 @@ async function main() {
       execFileSync("/bin/cp", ["-cR", seed + path.sep, run]);
       await measureArm({ tree, node, scriptDir, run, staging: stage, prefix, label });
       const receiptSource = path.join(stage, "recovery", "native.receipt.json");
-      const receipt = fs.readFileSync(receiptSource);
-      const facts = receiptFacts(JSON.parse(receipt.toString("utf8")), run, stage);
-      summary = readJson(path.join(run, "summary.json"));
+      const receipt = fs.readFileSync(receiptSource, "utf8");
+      const facts = receiptFacts(JSON.parse(receipt), run, stage);
+      const summary = readJson(path.join(run, "summary.json"));
       summary.outcomes = readSchemaCrossingOutcomes(run);
       Object.assign(summary, facts);
-      reference = validate(summary, fixture, facts, reference);
+      validate(summary, fixture, facts, reference);
       saving = true;
-      publish(readyReceipt, receipt);
-      publish(ready, summary);
+      publish(ready, { summary, receipt });
     } catch (error) {
       if (saving || hasUnjoinedWork(error)) {
         console.error("Retaining unresolved arm", label, run, stage);
@@ -464,7 +467,6 @@ async function main() {
     if (!failure) {
       try {
         commitArm();
-        console.log("DONE", label, Number((summary.elapsedMs / 1000).toFixed(3)), "seconds");
       } catch (error) {
         failure = error;
       }
