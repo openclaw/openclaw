@@ -439,24 +439,55 @@ async function isRecoveryWindow(clientId) {
   return false;
 }
 
+// This classic worker can't import the Gateway's header helper. A quoted
+// extension can contain commas and escaped quotes without starting a directive.
+function splitCacheDirectives(value) {
+  const directives = [];
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    if (quoted && value[i] === "\\") {
+      i++;
+    } else if (value[i] === '"') {
+      quoted = !quoted;
+    } else if (!quoted && value[i] === ",") {
+      directives.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (quoted) {
+    return null;
+  }
+  directives.push(value.slice(start).trim());
+  return directives;
+}
+
 function reusableBundleMiss(response, path, requestedAt) {
   if (response.status !== 404 || response.redirected || response.headers.has("WWW-Authenticate")) {
     return false;
   }
-  const control = response.headers.get("Cache-Control") || "";
+  const control = splitCacheDirectives(response.headers.get("Cache-Control") || "");
+  const pragma = splitCacheDirectives(response.headers.get("Pragma") || "");
   const vary = response.headers.get("Vary") || "";
-  const noCache = /(?:^|,)\s*no-cache\s*(?:,|$)/i;
   if (
-    /(?:^|,)\s*no-store(?:\s|,|=|$)/i.test(control) ||
-    noCache.test(control) ||
-    noCache.test(response.headers.get("Pragma") || "") ||
+    !control ||
+    !pragma ||
+    pragma.some((directive) => /^no-cache$/i.test(directive)) ||
     /(?:^|,)\s*(?:\*|cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(vary)
   ) {
     return false;
   }
+  let maxAge;
+  let staleWhileRevalidate = false;
+  for (const directive of control) {
+    if (/^no-store(?:\s|=|$)|^no-cache$/i.test(directive)) {
+      return false;
+    }
+    maxAge ??= /^max-age\s*=\s*"?(\d+)"?$/i.exec(directive);
+    staleWhileRevalidate ||= /^stale-while-revalidate\s*=\s*"?0*[1-9]\d*"?$/i.test(directive);
+  }
   // A browser can serve a stale 404 while it revalidates. For fresh entries
   // max-age takes precedence over Expires, then the cache can use Last-Modified.
-  const maxAge = /(?:^|,)\s*max-age\s*=\s*"?(\d+)"?\s*(?:,|$)/i.exec(control);
   const expires = response.headers.get("Expires");
   // A fresh entry can expire before fetch resumes. Compare against the start
   // of the lookup and the server's Date so a fast server clock can't extend it.
@@ -466,10 +497,7 @@ function reusableBundleMiss(response, path, requestedAt) {
     : expires !== null
       ? Date.parse(expires) > Math.max(requestedAt, servedAt)
       : response.headers.has("Last-Modified");
-  if (
-    !reusable &&
-    !/(?:^|,)\s*stale-while-revalidate\s*=\s*"?0*[1-9]\d*"?\s*(?:,|$)/i.test(control)
-  ) {
+  if (!reusable && !staleWhileRevalidate) {
     return false;
   }
   const matches = (asset) => asset.path === path;

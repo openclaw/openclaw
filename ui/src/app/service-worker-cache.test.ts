@@ -287,8 +287,8 @@ describe("Control UI service worker HTTP recovery", () => {
   });
 
   it.each([
-    { control: "private, no-STORE", vary: "Accept-Encoding" },
-    { control: "public, NO-CACHE", vary: "Origin" },
+    { control: "private, no-STORE, max-age=600", vary: "Accept-Encoding" },
+    { control: "public, NO-CACHE, max-age=600", vary: "Origin" },
     { control: "max-age=0, must-revalidate", vary: "Origin" },
     { control: "max-age=600", vary: "Origin", pragma: "no-cache" },
     { control: "max-age=600", vary: "*" },
@@ -324,6 +324,24 @@ describe("Control UI service worker HTTP recovery", () => {
   );
 
   it.each([
+    { control: 'max-age=600, proxy-note="warm, no-store, edge"', expires: "0", refresh: true },
+    {
+      control: String.raw`proxy-note="warm\", no-cache, edge", max-age="600"`,
+      expires: "0",
+      refresh: true,
+    },
+    { control: 'proxy-note="warm, max-age=600, edge"', expires: "0", refresh: false },
+    {
+      control: 'max-age=0, proxy-note="warm, stale-while-revalidate=600, edge"',
+      expires: "0",
+      refresh: false,
+    },
+    {
+      control: String.raw`max-age=600, proxy-note="warm\\", no-store`,
+      expires: "0",
+      refresh: false,
+    },
+    { control: 'max-age=600, proxy-note="unterminated', expires: "0", refresh: false },
     { control: "max-age=0, stale-while-revalidate=600", expires: "0", refresh: true },
     { control: "max-age=600", expires: "0", refresh: true },
     { control: 'max-age=600, no-cache="X-Proxy-Trace"', expires: "0", refresh: true },
