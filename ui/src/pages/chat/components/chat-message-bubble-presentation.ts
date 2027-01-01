@@ -271,7 +271,7 @@ export function createMessageMediaOptions(
   return options;
 }
 
-export function messageMarkdownRenderOptions(
+function messageMarkdownRenderOptions(
   role: string,
   preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions">,
   markdown: string | null,

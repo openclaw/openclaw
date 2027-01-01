@@ -34,7 +34,7 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 
 **Staggering:** Recurring top-of-hour expressions (minute `0` with a wildcard hour field) are staggered by up to 5 minutes. For cron schedules, use `--exact` (**Exact timing** in the Control UI) for precise timing, or `--stagger 30s` for an explicit window.
 
-**On-exit:** The job runs once, then disables itself; re-enable it to watch again. If you lose permission to run host commands, the watch records an error; recreate it from an authorized account. If the Gateway cannot confirm that the watched processes stopped, it refuses to watch again: stop any remaining processes, then restart the Gateway.
+**On-exit:** The job runs once, then disables itself; re-enable it to watch again. If your access ends before the command starts, the watch waits and starts by itself when you have access again. If the Gateway cannot confirm that the watched processes stopped, it refuses to watch again: stop any remaining processes, then restart the Gateway.
 
 **Control UI hours:** **Hourly → Between hours** includes the last hour: 08:00–22:00 runs at 22:00. **Run now** works outside that range unless you enable **Only run during set hours**, which can use its own time zone.
 
@@ -48,7 +48,9 @@ Agent turns and main-session events missed while the Gateway was offline wait ab
 | ------------------------- | ------------------------ | ------- | ------------------------------------------------------------------------------ |
 | `--lifetime` (`lifetime`) | `temporary` or `lasting` | Unset   | Labels the job and keeps a completed one-shot disabled instead of deleting it. |
 
-Use `openclaw automations edit <job-id> --lifetime temporary` for a short-term task or `lasting` for one you plan to reuse. Both labels have the same scheduling behavior. Setting either turns off deletion after a successful run. Do not combine a lifetime with `--delete-after-run` or `deleteAfterRun: true`.
+A `temporary` job retires when its one-shot succeeds or it reports that its task is finished and requests a stop. A `lasting` job pauses instead. Do not combine a lifetime with `--delete-after-run` or `deleteAfterRun: true`.
+
+Retired jobs cannot run and are removed after 30 days by default (`cron.retiredJobRetention`). Before removal, use `openclaw automations edit <job-id> --lifetime lasting` to keep the job without restarting it. Enabling it also cancels retirement, but allows scheduled runs. Pausing alone never starts the timer.
 
 ### Heartbeat task migration
 
@@ -149,7 +151,7 @@ To create a stream, the agent needs `exec` for the stream's location. With `tool
 
 - Changing `command`, `cwd`, matching, or batching, and re-enabling the watcher, need fresh approval. Disabling, deleting, and unrelated edits do not.
 - Without approval, nothing is saved, regardless of `askFallback`. After a declined, expired, or canceled request, ask the agent for a new proposal. `security: "deny"` still refuses.
-- Your access is checked again each time the process starts. If your role now requires a sandbox, a Gateway stream cannot restart.
+- Your access is checked again each time the process starts. If your access ends, the stream waits and starts again by itself when you have access again. If your role now requires a sandbox, a Gateway stream cannot restart.
 - With sandbox exec, streams run only in a [dedicated container](#sandboxed-streams). Node-only exec cannot create streams.
 - An approved save returns `streamExecutionApproval` with `approvalId`, `decision: "allow-once"`, `source: "operator"`, and a message. A refusal returns `saved: false` with `outcome` `operator-denied`, `expired`, or `cancelled` and leaves an existing watcher unchanged.
 - If an older host stream stops because it has no saved requester, re-enable it.

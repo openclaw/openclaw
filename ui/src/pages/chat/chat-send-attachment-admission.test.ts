@@ -817,6 +817,7 @@ it.each(["committed", "payload failure", "metadata failure", "unrelated send"])(
         await older;
       });
       await enteredBeforeSettling(olderStarted.promise, older);
+      host.connected = false;
       host.chatMessage = "First prompt";
       host.chatAttachments = attachments;
     }

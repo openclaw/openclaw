@@ -13,12 +13,10 @@ import type { ChatTranscript } from "../components/chat-transcript-controller.ts
 import type { TranscriptRow } from "../components/chat-transcript-layout.ts";
 import { TranscriptSearch } from "../components/chat-transcript-search.tsx";
 import type { ChatTranscriptSession } from "../components/chat-transcript-session.ts";
-import { ChatSessionVirtualizerHost } from "../components/chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
   type TestContentRow,
 } from "../components/chat-transcript.test-support.ts";
-import { yieldChatTask } from "../yield-chat-task.ts";
 import { settleChatMount } from "./chat-mount-frames.ts";
 
 class NativeFixture {
@@ -176,7 +174,7 @@ export async function mountTestTranscript(
   const renderRows = (rows: readonly TestContentRow[]) => {
     currentRows = rows;
     currentSession = transcript.renderSession(`agent:main:${paneId}`, (session) => session);
-    render(currentSession.render(rows, rowContent, null, false), container);
+    render(currentSession.render(rows, rowContent, false), container);
     transcript.update();
     flush();
   };
@@ -205,26 +203,8 @@ export async function mountTestTranscript(
       return currentSession;
     },
   };
-  const pruned = flushDeferredRowPrune();
-  const { session } = mounted;
-  if (initialRows.length && session instanceof ChatSessionVirtualizerHost) {
-    while (session.initialRange.pending) {
-      await yieldChatTask();
-    }
-  }
-  await pruned;
+  await flushDeferredRowPrune();
   return mounted;
-}
-
-export function numberedContentRows(
-  length: number,
-  content: (index: number) => JSX.Element = (index) => <div>row {index}</div>,
-): TestContentRow[] {
-  return Array.from({ length }, (_, index) => ({
-    kind: "content",
-    key: `row:${index}`,
-    content: content(index),
-  }));
 }
 
 export const contact = (identifier: number, target: EventTarget, x = 0, y = 100): Touch => ({
@@ -244,5 +224,5 @@ export const contact = (identifier: number, target: EventTarget, x = 0, y = 100)
 
 export function renderReadyRows(session: ChatTranscriptSession, rows: readonly TranscriptRow[]) {
   session.layout.ready = true;
-  return session.render(rows, rowContent, null, false);
+  return session.render(rows, rowContent, false);
 }

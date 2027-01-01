@@ -1,0 +1,485 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { describe, expect, it, vi } from "vitest";
+import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
+import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
+import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
+import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
+import {
+  ABOVE_EARLY_MARK,
+  ABOVE_TRIGGER,
+  OTHER_MODEL,
+  createBackgroundCompactionHarness,
+  type ToolStep,
+} from "./background-compaction.test-support.js";
+
+const {
+  fx,
+  chat,
+  requests,
+  answers,
+  summaryBodies,
+  held,
+  toolSteps,
+  stored,
+  compactions,
+  send,
+  until,
+  settled,
+  start,
+  useSharedGateway,
+  expectReusedPrefix,
+} = createBackgroundCompactionHarness();
+
+const unansweredToolCalls = (body: string) => {
+  const blocks = (JSON.parse(body) as { messages: Array<{ content: unknown }> }).messages.flatMap(
+    ({ content }) => (Array.isArray(content) ? content.filter(isRecord) : []),
+  );
+  const answered = new Set(
+    blocks
+      .filter(
+        ({ type, content }) =>
+          type === "tool_result" && !JSON.stringify(content).includes("is still running"),
+      )
+      .map((block) => block.tool_use_id),
+  );
+  return blocks.filter(({ type, id }) => type === "tool_use" && !answered.has(id));
+};
+const toolResults = (body: string) =>
+  (JSON.parse(body) as { messages: Array<{ content: unknown }> }).messages
+    .flatMap(({ content }) => (Array.isArray(content) ? content.filter(isRecord) : []))
+    .filter(({ type }) => type === "tool_result")
+    .map(({ tool_use_id: id, content }) => {
+      const parts = Array.isArray(content) ? content.filter(isRecord) : [{ text: content }];
+      return `${String(id)}: ${parts.map(({ text }) => String(text)).join("")}`;
+    });
+const count = (kind: (typeof requests)[number]) =>
+  requests.filter((candidate) => candidate === kind).length;
+const summaryAsked = () => until(() => expect(held).toHaveLength(1));
+const summaryEnded = async () => {
+  await until(() => expect(count("summary")).toBe(1));
+  await settled();
+};
+const finishSummary = async () => {
+  await summaryAsked();
+  held.shift()?.();
+  await settled();
+};
+
+const startLongTurn = async (key: string, steps: ToolStep[], lastSize = 5_000) => {
+  await send(key, "First question", 1_000);
+  await send(key, "Second question", 1_000);
+  await waitForSessionMaintenance(key);
+  for (const list of [requests, answers, summaryBodies]) {
+    list.length = 0;
+  }
+  toolSteps.push(...steps);
+  fx.measured = lastSize;
+  const { runId } = await chat.client.request<{ runId: string }>("chat.send", {
+    sessionKey: key,
+    message: `Long task ${"detail ".repeat(1_200)}`,
+    deliver: false,
+    idempotencyKey: randomUUID(),
+  });
+  return runId;
+};
+const finished = async (runId: string) => {
+  const { status } = await chat.client.request<{ status: string }>(
+    "agent.wait",
+    { runId, timeoutMs: 90_000 },
+    { timeoutMs: 95_000 },
+  );
+  expect(chat.errors).toEqual([]);
+  return status;
+};
+const runLongTurn = async (...args: Parameters<typeof startLongTurn>) => {
+  expect(await finished(await startLongTurn(...args))).toBe("ok");
+};
+const endBeforeSummary = async (key: string) => {
+  const runId = await startLongTurn(
+    key,
+    [{ size: ABOVE_EARLY_MARK }, { size: ABOVE_EARLY_MARK + 1_000, before: summaryAsked }],
+    ABOVE_EARLY_MARK + 2_000,
+  );
+  expect(await finished(runId)).toBe("ok");
+  await until(() => expect(stored(key)?.status).toBe("done"));
+  await waitForSessionMaintenance(key);
+  expect(held).toHaveLength(1);
+  return runId;
+};
+const reachTrigger = async (key: string, before: string) => {
+  await send(key, before, ABOVE_TRIGGER);
+  await send(key, "Asked at the trigger", 5_000);
+  expect(answers.at(-1)).toContain(before);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
+  expect(compactions(key)).toBe(1);
+};
+
+describe("shared gateway", () => {
+  useSharedGateway();
+
+  it("writes the summary during a long turn and applies it when that turn reaches the trigger", async () => {
+    await start();
+    const key = "agent:main:long-turn";
+    fx.summaries = "write";
+    await runLongTurn(key, [
+      { size: ABOVE_EARLY_MARK, calls: 2 },
+      { size: ABOVE_EARLY_MARK + 5_000 },
+      { size: ABOVE_TRIGGER, before: summaryEnded },
+      { size: ABOVE_TRIGGER + 1_000 },
+    ]);
+
+    expect(requests.lastIndexOf("summary")).toBeLessThan(4);
+    expect(count("summary")).toBe(1);
+    expect(unansweredToolCalls(summaryBodies[0]!)).toEqual([]);
+    const summarized = toolResults(summaryBodies[0]!);
+    const firstRound = toolResults(answers[1]!);
+    expect(new Set(firstRound).size).toBe(2);
+    expect(summarized).toEqual(expect.arrayContaining(firstRound));
+    const later = toolResults(answers[2]!).filter((result) => !summarized.includes(result));
+    expect(toolResults(answers[3]!)).toEqual(expect.arrayContaining(later));
+    expectReusedPrefix(answers[0]!, summaryBodies[0]!);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
+    expect(compactions(key)).toBe(1);
+  }, 180_000);
+
+  it("waits for a slow summary at the trigger instead of paying for a second one", async () => {
+    await start();
+    const key = "agent:main:long-turn-slow";
+    const runId = await startLongTurn(key, [
+      { size: ABOVE_EARLY_MARK },
+      { size: ABOVE_TRIGGER, before: summaryAsked },
+      { size: ABOVE_TRIGGER + 1_000 },
+    ]);
+    await until(() => expect(answers).toHaveLength(3));
+    await sleep(1_000);
+    expect(answers).toHaveLength(3);
+    held.shift()?.();
+    expect(await finished(runId)).toBe("ok");
+    expect(count("summary")).toBe(1);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
+  }, 180_000);
+
+  it("asks once for a summary that keeps failing over twenty tool rounds", async () => {
+    await start();
+    fx.summaries = "fail";
+    await runLongTurn(
+      "agent:main:long-turn-twenty",
+      Array.from({ length: 20 }, (_, index) => ({
+        size: ABOVE_EARLY_MARK + index * 100,
+        before: index === 1 ? summaryEnded : () => sleep(200),
+      })),
+    );
+    expect(answers).toHaveLength(21);
+    expect(count("summary")).toBe(1);
+    const attempts = vi
+      .mocked(promptCacheKeepWarm.startEarlySummary)
+      .mock.calls.filter((call) => call[3]);
+    expect(attempts.length).toBeLessThan(4);
+  }, 180_000);
+
+  it("compacts at the trigger after the summary failed during the turn", async () => {
+    await start();
+    const key = "agent:main:long-turn-failure";
+    fx.summaries = "fail once";
+    await runLongTurn(key, [
+      { size: ABOVE_EARLY_MARK },
+      { size: ABOVE_TRIGGER, before: summaryEnded },
+      { size: ABOVE_TRIGGER + 1_000 },
+    ]);
+    expect(count("summary")).toBe(2);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
+  }, 180_000);
+
+  it("keeps the summary of a long turn that ends before the trigger", async () => {
+    await start();
+    const key = "agent:main:long-turn-ends";
+    await runLongTurn(
+      key,
+      [{ size: ABOVE_EARLY_MARK }, { size: ABOVE_EARLY_MARK + 1_000, before: finishSummary }],
+      ABOVE_EARLY_MARK + 2_000,
+    );
+    await reachTrigger(key, "Asked after the long turn");
+    expect(count("summary")).toBe(1);
+  }, 180_000);
+
+  it.each(["stop", "restart", "failure"] as const)(
+    "keeps an ended long turn's chat after a %s during its summary",
+    async (interruption) => {
+      await start();
+      const key = `agent:main:long-turn-ended-${interruption}`;
+      const runId = await endBeforeSummary(key);
+      if (interruption === "stop") {
+        await chat.client.request("chat.abort", { sessionKey: key, runId });
+        held.shift()?.();
+      } else if (interruption === "restart") {
+        await chat.restart();
+        held.length = 0;
+        promptCacheKeepWarmState.held.clear();
+      } else {
+        fx.summaries = "unusable";
+        held.shift()?.();
+      }
+      await settled();
+      expect(stored(key)?.status).toBe("done");
+      fx.summaries = "write";
+      await send(key, "Asked afterwards", ABOVE_EARLY_MARK + 3_000);
+      expect(answers.at(-1)).toContain("Long task");
+      await reachTrigger(key, "Asked before the trigger");
+    },
+    180_000,
+  );
+
+  it("stops the summary with the turn that the user stops", async () => {
+    await start();
+    const key = "agent:main:long-turn-stop";
+    const runId = await startLongTurn(key, [
+      { size: ABOVE_EARLY_MARK },
+      {
+        size: ABOVE_EARLY_MARK + 1_000,
+        before: async () => {
+          await summaryAsked();
+          const stopped = await chat.client.request("chat.abort", { sessionKey: key, runId });
+          expect(stopped).toMatchObject({ aborted: true, runIds: [runId] });
+        },
+      },
+    ]);
+    expect(await finished(runId)).not.toBe("ok");
+    await settled();
+    expect(held).toHaveLength(1);
+    held.length = 0;
+    toolSteps.length = 0;
+    expect(stored(key)?.idleSummary).toBeUndefined();
+    fx.summaries = "write";
+    await reachTrigger(key, "Asked after Stop");
+  }, 180_000);
+
+  it("keeps a message sent into a long turn while its summary is being written", async () => {
+    await start();
+    const key = "agent:main:long-turn-steer";
+    await runLongTurn(key, [
+      { size: ABOVE_EARLY_MARK },
+      {
+        size: ABOVE_EARLY_MARK + 1_000,
+        before: async () => {
+          await summaryAsked();
+          await chat.client.request("chat.send", {
+            sessionKey: key,
+            message: "Steered into the turn",
+            deliver: false,
+            idempotencyKey: randomUUID(),
+          });
+          await finishSummary();
+        },
+      },
+      { size: ABOVE_TRIGGER },
+      { size: ABOVE_TRIGGER + 1_000 },
+    ]);
+    await until(() => expect(answers.at(-1)).toContain("Steered into the turn"));
+    await until(() => expect(stored(key)?.status).toBe("done"));
+    await waitForSessionMaintenance(key);
+    await send(key, "Asked afterwards", 5_000);
+    expect(count("summary")).toBe(1);
+    expect(answers.at(-1)).toContain("Steered into the turn");
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
+  }, 180_000);
+
+  it("answers on another model that was chosen while a long turn's summary is being written", async () => {
+    await start();
+    const key = "agent:main:long-turn-switch";
+    await runLongTurn(
+      key,
+      [
+        { size: ABOVE_EARLY_MARK },
+        {
+          size: ABOVE_EARLY_MARK + 1_000,
+          before: async () => {
+            await summaryAsked();
+            const { modelProvider } = stored(key)!;
+            await chat.client.request("sessions.patch", {
+              key,
+              model: `${modelProvider}/${OTHER_MODEL}`,
+            });
+            held.shift()?.();
+            await settled();
+          },
+        },
+      ],
+      ABOVE_EARLY_MARK + 2_000,
+    );
+    fx.summaries = "write";
+    await send(key, "Asked on the other model", 5_000);
+    expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+    expect(answers.at(-1)).toContain("Asked on the other model");
+    expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
+  }, 180_000);
+
+  it("continues after a restart that interrupts a long turn and its summary", async () => {
+    await start();
+    const key = "agent:main:long-turn-restart";
+    await startLongTurn(key, [
+      { size: ABOVE_EARLY_MARK },
+      { size: ABOVE_EARLY_MARK + 1_000, before: () => sleep(4_000) },
+    ]);
+    await summaryAsked();
+    await until(() => expect(answers).toHaveLength(2));
+    await chat.restart();
+    toolSteps.length = 0;
+    held.length = 0;
+    promptCacheKeepWarmState.held.clear();
+    await until(() => expect(answers.length).toBeGreaterThan(2));
+    await until(() => expect(stored(key)?.status).toBe("done"));
+    await waitForSessionMaintenance(key);
+    fx.summaries = "write";
+    await reachTrigger(key, "Asked after the restart");
+  }, 180_000);
+});
+
+describe("shared small-window gateway", () => {
+  useSharedGateway({ contextWindow: 80_000 });
+
+  it("starts the summary at a later tool round when an earlier one was too small", async () => {
+    fx.contextWindow = 80_000;
+    await start();
+    fx.summaries = "write";
+    await runLongTurn(
+      "agent:main:long-turn-small-window",
+      [{ size: 48_500 }, { size: 54_000 }, { size: 54_500, before: summaryEnded }],
+      55_000,
+    );
+    await settled();
+    expect(count("summary")).toBe(1);
+    expect(requests.indexOf("summary")).toBeLessThan(requests.lastIndexOf("answer"));
+  }, 180_000);
+});
+
+describe("shared memory gateway", () => {
+  useSharedGateway({ plugins: "memory" });
+
+  it("saves notes once when a long turn reaches the trigger", async () => {
+    await start("memory");
+    const key = "agent:main:long-turn-notes";
+    await runLongTurn(key, [
+      { size: ABOVE_EARLY_MARK },
+      { size: ABOVE_TRIGGER, before: finishSummary },
+      { size: ABOVE_TRIGGER + 1_000 },
+    ]);
+    await waitForSessionMaintenance(key);
+    expect(count("summary")).toBe(1);
+    expect(count("notes")).toBe(1);
+    expect(requests.indexOf("summary")).toBeLessThan(requests.indexOf("notes"));
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
+  }, 180_000);
+
+  it("saves notes once after a long turn that ends before the trigger", async () => {
+    await start("memory");
+    const key = "agent:main:long-turn-notes-after";
+    await runLongTurn(
+      key,
+      [{ size: ABOVE_EARLY_MARK }, { size: ABOVE_EARLY_MARK + 1_000, before: finishSummary }],
+      ABOVE_EARLY_MARK + 2_000,
+    );
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    await waitForSessionMaintenance(key);
+    await reachTrigger(key, "Asked after the long turn");
+    expect(count("summary")).toBe(1);
+    expect(count("notes")).toBe(1);
+  }, 180_000);
+
+  it.each(["during the turn", "after the turn", "as the turn ends"] as const)(
+    "saves notes once when the last tool round starts a summary for the size limit that is ready %s",
+    async (moment) => {
+      await start("memory");
+      const key = `agent:main:long-turn-size-${moment.replaceAll(" ", "-")}`;
+      vi.spyOn(SessionManager.prototype, "isNearHistoryGuard").mockReturnValue(true);
+      fx.summaries = moment === "as the turn ends" ? "write" : "hold";
+      const before = { "during the turn": finishSummary, "after the turn": summaryAsked };
+      await runLongTurn(
+        key,
+        [
+          { size: 70_000 },
+          ...(moment === "as the turn ends"
+            ? []
+            : [{ size: 72_000, before: before[moment], final: true }]),
+        ],
+        72_000,
+      );
+      if (moment === "after the turn") {
+        await until(() => expect(stored(key)?.status).toBe("done"));
+        await waitForSessionMaintenance(key);
+        held.shift()?.();
+      }
+      await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+      await waitForSessionMaintenance(key);
+      expect(count("summary")).toBe(1);
+      expect(count("notes")).toBe(1);
+    },
+    180_000,
+  );
+
+  it("saves notes once when the summary starts while the after-turn step reads the chat", async () => {
+    await start("memory");
+    const key = "agent:main:long-turn-notes-overlap";
+    const starts = vi.mocked(promptCacheKeepWarm.startEarlySummary);
+    const startNow = starts.getMockImplementation()!;
+    const readNow = sessionEntryReads.withSessionEntryReadOnlyInWorker;
+    const afterTurn = Promise.withResolvers<void>();
+    let turnStarts = false;
+    let holdsRead = false;
+    let overlapped = false;
+    vi.spyOn(sessionEntryReads, "withSessionEntryReadOnlyInWorker").mockImplementation(
+      async (...args) => {
+        const holds = holdsRead;
+        holdsRead = false;
+        const read = await readNow(...args);
+        if (holds) {
+          await summaryAsked();
+          overlapped = true;
+        }
+        return read;
+      },
+    );
+    starts.mockImplementation((...args) => {
+      if (args[3]) {
+        turnStarts = true;
+        return afterTurn.promise.then(() => startNow(...args));
+      }
+      if (!turnStarts) {
+        return startNow(...args);
+      }
+      holdsRead = !overlapped;
+      const started = startNow(...args);
+      holdsRead = false;
+      afterTurn.resolve();
+      return started;
+    });
+    await runLongTurn(key, [{ size: ABOVE_EARLY_MARK }], ABOVE_EARLY_MARK + 1_000);
+    await until(() => expect(overlapped).toBe(true));
+    held.shift()?.();
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    await waitForSessionMaintenance(key);
+    expect(count("summary")).toBe(1);
+    expect(count("notes")).toBe(1);
+  }, 180_000);
+
+  it("saves notes once when the long turn ends while its summary is being written", async () => {
+    await start("memory");
+    const key = "agent:main:long-turn-notes-later";
+    await endBeforeSummary(key);
+    held.shift()?.();
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    await waitForSessionMaintenance(key);
+    expect(count("notes")).toBe(1);
+    await reachTrigger(key, "Asked before the trigger");
+    expect(count("summary")).toBe(1);
+    expect(count("notes")).toBe(1);
+  }, 180_000);
+});

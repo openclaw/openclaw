@@ -183,7 +183,7 @@ describe("new-session composer keyboard submission", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
-  it("opens slash commands and inserts the selected command with Enter", () => {
+  it("opens slash commands and inserts the selected command with Enter", async () => {
     replaceSlashCommands([
       {
         key: "test-command",
@@ -204,8 +204,10 @@ describe("new-session composer keyboard submission", () => {
 
     typeDraft(textarea, "/");
 
-    expect(composer.querySelector("#chat-new-session-slash-menu-listbox")?.textContent).toContain(
-      "/test-command",
+    await waitForSolid(() =>
+      expect(composer.querySelector("#chat-new-session-slash-menu-listbox")?.textContent).toContain(
+        "/test-command",
+      ),
     );
     expect(
       composer.querySelector("#chat-new-session-slash-menu-listbox")?.textContent,
@@ -236,7 +238,7 @@ describe("new-session composer keyboard submission", () => {
       if (selection === "keyboard") {
         enter(textarea);
       } else {
-        flush();
+        await waitForSolid(() => expect(composer.querySelector(".slash-menu-item")).not.toBeNull());
         composer.querySelector<HTMLElement>(".slash-menu-item")?.click();
       }
 
@@ -365,6 +367,9 @@ describe("new-session composer keyboard submission", () => {
       });
 
       typeDraft(textarea, "/harb");
+      await waitForSolid(() =>
+        expect(view.composer.querySelector(".slash-menu-item")).not.toBeNull(),
+      );
       view.composer.querySelector<HTMLElement>(".slash-menu-item")!.click();
       flush();
       expect(prepare).toHaveBeenCalledOnce();
@@ -394,7 +399,7 @@ describe("new-session composer keyboard submission", () => {
     },
   );
 
-  it("opens skill mentions and inserts the selected skill with Enter", () => {
+  it("opens skill mentions and inserts the selected skill with Enter", async () => {
     replaceSlashCommands([skill("release_notes")]);
     const onInput = vi.fn();
     const { composer } = renderComposer({ onInput });
@@ -402,19 +407,21 @@ describe("new-session composer keyboard submission", () => {
 
     typeDraft(textarea, "$");
 
-    expect(composer.querySelector(".skill-menu")?.textContent).toContain("release_notes");
+    await waitForSolid(() =>
+      expect(composer.querySelector(".skill-menu")?.textContent).toContain("release_notes"),
+    );
     enter(textarea);
     expect(onInput).toHaveBeenLastCalledWith("$release_notes ");
   });
 
-  it("closes a skill menu when a route change replaces the owned draft", () => {
+  it("closes a skill menu when a route change replaces the owned draft", async () => {
     replaceSlashCommands([skill("release_notes")]);
     const onSubmit = vi.fn();
     const { composer, rerenderForDraftRoute } = renderComposer({ onSubmit });
 
     const textarea = getComposerTextarea(composer);
     typeDraft(textarea, "$");
-    expect(composer.querySelector(".skill-menu")).not.toBeNull();
+    await waitForSolid(() => expect(composer.querySelector(".skill-menu")).not.toBeNull());
 
     rerenderForDraftRoute("draft:two", "replacement task");
     flush();
@@ -424,14 +431,16 @@ describe("new-session composer keyboard submission", () => {
     expect(onSubmit).toHaveBeenCalledOnce();
   });
 
-  it("retargets inline slash completion when the caret moves without input", () => {
+  it("retargets inline slash completion when the caret moves without input", async () => {
     replaceSlashCommands([skill("release_notes"), skill("office_hours")]);
     const onInput = vi.fn();
     const { composer } = renderComposer({ onInput });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "Use /release_ and /office_");
-    expect(composer.querySelector(".slash-menu")?.textContent).toContain("/office_hours");
+    await waitForSolid(() =>
+      expect(composer.querySelector(".slash-menu")?.textContent).toContain("/office_hours"),
+    );
 
     const firstTokenCaret = "Use /release_".length;
     textarea.setSelectionRange(firstTokenCaret, firstTokenCaret);

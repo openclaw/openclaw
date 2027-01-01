@@ -16,10 +16,14 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import type { MsgContext } from "../templating.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
 import { gatherDispatchRequest } from "./dispatch-from-config.gather.js";
+import { prepareDispatchOperationContext } from "./dispatch-from-config.prepare-context.js";
 import { prepareDispatchDelivery } from "./dispatch-from-config.prepare-delivery.js";
 import * as runtimeLoaders from "./dispatch-from-config.runtime-loaders.js";
+import { finalizeInboundContext } from "./inbound-context.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { buildTestCtx } from "./test-ctx.js";
 
@@ -45,23 +49,30 @@ async function createOwnerState(label: string) {
   return cfg;
 }
 
+function createInbound(
+  session: Pick<MsgContext, "SessionKey" | "CommandTargetSessionKey" | "CommandSource">,
+) {
+  return finalizeInboundContext({
+    AgentId: "work",
+    ...session,
+    Body: "hello",
+    Provider: "webchat",
+    Surface: "webchat",
+    ChatType: "direct",
+    CommandAuthorized: false,
+  });
+}
+
 async function gather(
   cfg: OpenClawConfig,
   dispatcher: ReturnType<typeof createReplyDispatcher>,
   resources: DisposableStack,
+  ctx = createInbound({ SessionKey: "global" }),
 ) {
   const gathered = await gatherDispatchRequest(
     {
       cfg,
-      ctx: {
-        AgentId: "work",
-        SessionKey: "global",
-        Body: "hello",
-        Provider: "webchat",
-        Surface: "webchat",
-        ChatType: "direct",
-        CommandAuthorized: false,
-      },
+      ctx,
       dispatcher,
     },
     undefined,
@@ -175,6 +186,79 @@ it.each([
       }
       const prepared = await prepareDispatchDelivery(gathered.state);
       expect(prepared.suppressAcpChildUserDelivery).toBe(suppressed);
+    } finally {
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+  },
+);
+
+it.each([
+  { SessionKey: "agent:work:main" },
+  { SessionKey: "agent:work:MAIN" },
+  {
+    SessionKey: "agent:work:telegram:slash:7",
+    CommandTargetSessionKey: "agent:work:main",
+    CommandSource: "native" as const,
+  },
+])("claims the agent's global chat for a message routed to its main chat: %o", async (session) => {
+  const cfg = await createOwnerState("dispatch-global-route");
+  for (const agentId of ["main", "work"]) {
+    replaceSessionEntrySync(
+      { agentId, sessionKey: "global" },
+      { sessionId: `${agentId}-global`, updatedAt: 1 },
+    );
+  }
+  using resources = new DisposableStack();
+  const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+  try {
+    const { state: turn } = await gather(cfg, dispatcher, resources, createInbound(session));
+    expect(turn.sessionStoreEntry).toMatchObject({
+      agentId: "work",
+      sessionKey: "global",
+      entry: { sessionId: "work-global" },
+    });
+    expect(turn.ctx).toMatchObject(session);
+    if (!session.CommandTargetSessionKey) {
+      expect(turn.dispatchOperationSessionKey).toBe("global");
+    }
+  } finally {
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+  }
+});
+
+it.each([
+  { default: "deny", rule: "allow", match: { rawKeyPrefix: "agent:work:main" } },
+  { default: "allow", rule: "deny", match: { rawKeyPrefix: "agent:work:main" } },
+  { default: "deny", rule: "allow", match: { channel: "webchat" } },
+  { default: "allow", rule: "deny", match: { channel: "webchat" } },
+  { default: "deny", rule: "allow", match: { chatType: "direct" } },
+  { default: "allow", rule: "deny", match: { chatType: "direct" } },
+] as const)(
+  "applies a send rule to the current message in a global chat: $rule $match",
+  async (policy) => {
+    const cfg = await createOwnerState("dispatch-global-send-rule");
+    cfg.session!.sendPolicy = {
+      default: policy.default,
+      rules: [{ action: policy.rule, match: policy.match }],
+    };
+    replaceSessionEntrySync(
+      { agentId: "work", sessionKey: "global" },
+      {
+        sessionId: "work-global",
+        updatedAt: 1,
+        chatType: "group",
+        delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to: "-7" } }),
+      },
+    );
+    const ctx = createInbound({ SessionKey: "agent:work:main" });
+    using resources = new DisposableStack();
+    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+    try {
+      const { state: turn } = await gather(cfg, dispatcher, resources, ctx);
+      const prepared = await prepareDispatchOperationContext(await prepareDispatchDelivery(turn));
+      expect(prepared).toMatchObject({ status: "ready", state: { sendPolicy: policy.rule } });
     } finally {
       dispatcher.markComplete();
       await dispatcher.waitForIdle();

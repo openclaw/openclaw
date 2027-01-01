@@ -138,9 +138,9 @@ export function createEmbeddedRunLaneController<
   const trackGlobalExecution = createPendingPromiseTracker(pendingGlobalExecutions);
   let releaseQueuedRunContext: ReturnType<typeof retainQueuedAgentRunContext>;
   let queuedRunAbortSignal: AbortSignal | undefined;
-  let releaseCapacityWait: (() => void) | undefined;
-  const endCapacityWait = () => {
-    releaseCapacityWait?.();
+  let releaseCapacityWait: ReturnType<typeof registerAgentRunCapacityWait>;
+  const endCapacityWait = (outcome?: "admitted" | "abandoned") => {
+    releaseCapacityWait?.(outcome);
     releaseCapacityWait = undefined;
   };
   const noteCapacityWait = () => {
@@ -154,7 +154,7 @@ export function createEmbeddedRunLaneController<
   };
 
   const releaseQueuedContext = (outcome: "admitted" | "abandoned") => {
-    endCapacityWait();
+    endCapacityWait(outcome);
     queuedRunAbortSignal?.removeEventListener("abort", abandonQueuedContext);
     queuedRunAbortSignal = undefined;
     releaseQueuedRunContext?.(outcome);
@@ -343,11 +343,11 @@ export function createEmbeddedRunLaneController<
       }
     };
     const taskWithCurrentLifecycle = async () => {
-      endCapacityWait();
       beginCapacityWait();
       noteLaneTaskProgress();
       let params = options.getParams();
       throwIfAborted();
+      endCapacityWait();
       let lifecycleGeneration = options.getLifecycleGeneration();
       const currentLifecycleGeneration = getAgentEventLifecycleGeneration();
       const existingContext = getAgentRunContext(params.runId);

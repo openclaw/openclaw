@@ -292,7 +292,7 @@ export function projectChatTranscript(
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
   const { isDirectThread, avatarPlacement } = resolveTranscriptAvatarPlacement(props, chatItems);
-  transcript.layout.configureRows(props, avatarPlacement, searchFiltering || recovery.revision > 0);
+  transcript.layout.configureRows(props);
   const isLoading = props.loading && transcriptItems.length === 0 && !hasTypingActors;
   const showLoadingSkeleton = isLoading && props.selectedSession?.hasMessages === true;
   transcript.layout.ready &&= isEmpty;
@@ -421,6 +421,7 @@ export function projectChatTranscript(
       contextVisibility,
       basePath: props.basePath,
       userId: props.userId ?? null,
+      ownerChannelSenders: props.ownerChannelSenders,
       userName: props.userName ?? null,
       showOwnSenderName,
       userAvatar: props.userAvatar ?? null,
@@ -508,6 +509,7 @@ export function projectChatTranscript(
     props.mainKey,
     contextVisibility,
     props.userId,
+    props.ownerChannelSenders,
     props.userName,
     showOwnSenderName,
     props.userAvatar,
@@ -828,7 +830,6 @@ export function projectChatTranscript(
       return transcript.render(
         transcriptRows,
         renderRow,
-        null,
         props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
         header,
         props.transcriptVisible ?? true,
