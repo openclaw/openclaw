@@ -26,6 +26,7 @@ vi.mock("./docker-mount-source.js", async (importOriginal) => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.unstubAllEnvs());
 type MountInput = Parameters<typeof prepareSandboxMountPlan>[0];
 const skillsTarget = "/workspace/.openclaw/sandbox-skills/skills";
 const skillsBind = `/host/materialized skills/skills:${skillsTarget}:ro,z`;
@@ -319,25 +320,34 @@ describe("managed mount plan", () => {
   });
 });
 
-it("distinguishes a mount-table timeout from an unrelated command abort", async () => {
-  const deadline = new AbortController();
-  using timeout = vi.spyOn(AbortSignal, "timeout");
-  timeout.mockReturnValueOnce(deadline.signal);
-  const aborted = new DOMException("Aborted", "AbortError");
-  vi.mocked(execContainer)
-    .mockImplementationOnce(async (_engine, _args, opts) => {
-      expect(opts?.signal).toBe(deadline.signal);
-      deadline.abort();
-      throw aborted;
-    })
-    .mockRejectedValueOnce(aborted);
-  const params = { engine, containerName: "fixture", mounts: [] };
-  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toMatchObject({
-    message: "Sandbox container mount inspection timed out.",
-    cause: aborted,
-  });
-  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toBe(aborted);
-});
+it.each([
+  [undefined, 5_000],
+  [0, 5_000],
+  [45_000, 45_000],
+] as const)(
+  "distinguishes a mount-table timeout (%s ms) from an unrelated command abort",
+  async (configured, expected) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.mount-inspect": configured }));
+    const deadline = new AbortController();
+    using timeout = vi.spyOn(AbortSignal, "timeout");
+    timeout.mockReturnValueOnce(deadline.signal);
+    const aborted = new DOMException("Aborted", "AbortError");
+    vi.mocked(execContainer)
+      .mockImplementationOnce(async (_engine, _args, opts) => {
+        expect(opts?.signal).toBe(deadline.signal);
+        deadline.abort();
+        throw aborted;
+      })
+      .mockRejectedValueOnce(aborted);
+    const params = { engine, containerName: "fixture", mounts: [] };
+    await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toMatchObject({
+      message: "Sandbox container mount inspection timed out.",
+      cause: aborted,
+    });
+    await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toBe(aborted);
+    expect(timeout).toHaveBeenCalledWith(expected);
+  },
+);
 
 describe("retained mount identity", () => {
   it.runIf(process.platform !== "win32").each(["/host/a\\b", "/host/a/b"])(

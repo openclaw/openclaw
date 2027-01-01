@@ -292,6 +292,7 @@ export async function validateSandboxContainerEngineTarget(
   expectedTarget?: SandboxContainerEngineTarget,
   signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted();
   if (engine.id === "docker" && expectedTarget) {
     const {
       assertDockerPersistentTargetCurrent,

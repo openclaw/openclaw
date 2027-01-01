@@ -1097,6 +1097,44 @@ it("aborts the running turn it waits for in that turn's chat", async () => {
   expect(runtime.exit).toHaveBeenCalledWith(143);
 });
 
+it.each([
+  [
+    { status: "failed", errorMessage: "channel rejected\nthe reply" },
+    "ok",
+    "Reply not delivered to telegram: channel rejected\\nthe reply",
+  ],
+  [
+    { status: "partial_failed", attempted: true, reason: "platform_send" },
+    "ok",
+    "Reply only partly delivered to telegram: platform_send",
+  ],
+  [
+    { status: "failed", attempted: false, reason: "no_delivery_target" },
+    "ok",
+    "Reply not delivered to telegram: no valid channel or recipient. Check --reply-channel and --reply-to.",
+  ],
+  [{ status: "sent" }, "ok", undefined],
+  [{ status: "suppressed", reason: "no_visible_payload" }, "ok", undefined],
+  [{ status: "failed", errorMessage: "hell" }, "error", "Reply not delivered to telegram: hell"],
+  [{ status: "failed", errorMessage: "hello" }, "error", undefined],
+] as const)(
+  "reports a failed delivery after the reply: %j, %s",
+  async (delivery, status, expected) => {
+    const response = gatewaySuccessReply("hello");
+    callGateway.mockResolvedValueOnce({
+      ...response,
+      status,
+      result: { ...response.result, deliveryStatus: delivery },
+    });
+
+    await runText({ to: "+1555", deliver: true, channel: "telegram" });
+
+    expect(runtime.log).toHaveBeenCalledWith("hello");
+    const notices = mockMessages(runtime.error).filter((line) => line.startsWith("Reply "));
+    expect(notices).toEqual(expected ? [expected] : []);
+  },
+);
+
 it("promotes gateway deliveryStatus to the top-level JSON response", async () => {
   const deliveryStatus = {
     requested: true,

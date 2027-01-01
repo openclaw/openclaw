@@ -367,4 +367,87 @@ describe("resolveCommandsSystemPromptBundle", () => {
       toolNames: ["sessions_spawn"],
     });
   });
+  it.each([
+    ["docker", "rw", "/workspace", "/workspace/.openclaw/sandbox-skills"],
+    ["docker", "ro", "/agent", "/openclaw"],
+    ["podman", "ro", "/agent", "/openclaw"],
+    ["openshell", "ro", "/agent", "/agent"],
+  ] as const)(
+    "reports bound skills on %s with %s access to %s",
+    async (backendId, workspaceAccess, containerWorkdir, expectedRoot) => {
+      const fs = await import("node:fs/promises");
+      const os = await import("node:os");
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "command-bound-selection-"));
+      try {
+        const workspaceDir = path.join(root, "workspace");
+        const skillsWorkspaceDir = path.join(root, "materialized");
+        const readyPath = path.join(skillsWorkspaceDir, "skills", "ready", "SKILL.md");
+        const retainedPath = path.join(skillsWorkspaceDir, "skills", "retained", "SKILL.md");
+        for (const [file, name, description] of [
+          [readyPath, "ready", "Selected ready helper"],
+          [retainedPath, "retained", "Retained but unselected helper"],
+        ] as const) {
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, `---\nname: ${name}\ndescription: ${description}\n---\n`);
+        }
+        const sourcePath = path.join(root, "host", "ready", "SKILL.md");
+        const source = {
+          name: "ready",
+          description: "Host source must not replace delivered bytes",
+          filePath: sourcePath,
+          baseDir: path.dirname(sourcePath),
+          source: "openclaw-bundled",
+          sourceInfo: createSyntheticSourceInfo(sourcePath, { source: "openclaw-bundled" }),
+          disableModelInvocation: false,
+        };
+        const snapshot: SkillSnapshot = {
+          prompt: formatSkillsForPromptCore([source]),
+          skills: [{ name: "ready" }],
+          resolvedSkills: [source],
+        };
+        const params = makeParams({
+          workspaceDir,
+          cfg: { agents: { defaults: { sandbox: { mode: "all" } } } },
+        });
+        const pending = "Unavailable skill-creator: Repair this OpenClaw installation.";
+        vi.mocked(ensureSandboxWorkspaceForSession).mockResolvedValue({
+          workspaceDir,
+          backendId,
+          containerWorkdir,
+          skillsWorkspaceDir,
+          workspaceAccess,
+          skillsSelectionBound: true,
+          skillsPending: pending,
+          skillUsagePaths: [
+            {
+              skillName: "ready",
+              skillFile: sourcePath,
+              readPath: readyPath,
+              skillSource: "bundled",
+            },
+          ],
+          skillsEligibility: {
+            remote: {
+              platforms: ["linux"],
+              hasBin: () => true,
+              hasAnyBin: () => true,
+              note: "sandbox",
+            },
+          },
+        });
+        vi.mocked(resolveReusableWorkspaceSkillSnapshot).mockResolvedValue({
+          snapshot,
+          shouldRefresh: false,
+        });
+        const result = await resolveCommandsSystemPromptBundle(params);
+        expect(result.skillsPrompt).toContain(`${expectedRoot}/skills/ready/SKILL.md`);
+        expect(result.skillsPrompt).toContain("Selected ready helper");
+        expect(result.skillsPrompt).not.toContain("Retained but unselected helper");
+        expect(result.skillsPrompt).toContain(pending);
+        expect(firstArg(vi.mocked(buildAgentSystemPrompt)).skillsPrompt).toBe(result.skillsPrompt);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

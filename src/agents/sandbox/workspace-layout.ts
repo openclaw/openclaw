@@ -1,11 +1,18 @@
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { normalizePathPrepend } from "../../infra/path-prepend.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
+import {
+  MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
+  resolveAgentWorkdirSandboxSkillsRoot,
+} from "../../shared/sandbox-workspace-paths.js";
+import type { SyncedSkillGeneration } from "../../skills/loading/workspace-skill-runtime-generation.js";
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
 import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
@@ -15,6 +22,7 @@ import { listAgentWorkspaceDirs } from "../workspace-dirs.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
+import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import {
   assertSharedDockerAbsent,
   assertSharedDockerIdentity,
@@ -27,7 +35,7 @@ import {
 } from "./docker-mount-source.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
-import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import { acquireSandboxRuntimeUse, type SandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
   assertSandboxRegistryRetirementCurrent,
   readPrivateSandboxRoots,
@@ -39,6 +47,13 @@ import {
   resolveSandboxWorkspaceLayoutPaths,
   sharedSandboxRecovery,
 } from "./shared.js";
+
+type SandboxSkillDelivery = {
+  skillsEligibility?: SkillEligibilityContext;
+  skillUsagePaths?: SkillUsagePath[];
+  skillsSelectionBound?: boolean;
+  skillsPending?: string;
+};
 
 const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
@@ -216,11 +231,12 @@ export async function resolveSandboxWorkspaceRefusal(
 export async function ensureSandboxWorkspaceLayout(
   params: {
     config?: OpenClawConfig;
-    abortSignal?: AbortSignal;
     workspaceDir?: string;
     skillsSnapshot?: SkillSnapshot;
     execOverrides?: ExecPolicyOverrides;
     assertCurrent?: () => void;
+    deferRuntimeAdmission?: boolean;
+    abortSignal?: AbortSignal;
   },
   selected: NonNullable<Awaited<ReturnType<typeof resolveSandboxSession>>> & {
     localWorkspace?: Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>;
@@ -234,6 +250,12 @@ export async function ensureSandboxWorkspaceLayout(
   skillsWorkspaceDir: string;
   skillsEligibility?: SkillEligibilityContext;
   skillUsagePaths?: SkillUsagePath[];
+  skillsSelectionBound?: boolean;
+  skillsPending?: string;
+  completeSkillRuntime?: (
+    backend: SandboxBackendHandle,
+    setupUse?: () => void,
+  ) => Promise<SandboxSkillDelivery>;
   workspaceDir: string;
 }> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.workspace");
@@ -265,11 +287,12 @@ export async function ensureSandboxWorkspaceLayout(
       throw new Error(refusal);
     }
   }
+  let runtimeUse: SandboxRuntimeUse | undefined;
   if (lifetime) {
     if (localWorkspace) {
       await localWorkspace.protectRuntimeScope(scopeKey);
     } else {
-      lifetime.use(await acquireSandboxRuntimeUse({ scopeKey }));
+      runtimeUse = lifetime.use(await acquireSandboxRuntimeUse({ scopeKey, workspaceDir }));
     }
     assertCurrent?.();
   }
@@ -289,12 +312,36 @@ export async function ensureSandboxWorkspaceLayout(
     cfg.workspaceAccess === "rw" ? skillsWorkspaceDir : sandboxWorkspaceDir;
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
-  async function syncSandboxSkillsToWorkspace(): Promise<{
-    eligibility?: SkillEligibilityContext;
-    skillUsagePaths?: SkillUsagePath[];
-  }> {
+  const containerSkills = cfg.backend === "docker" || cfg.backend === "podman";
+  const managedSshSkills = cfg.backend === "ssh" && cfg.workspaceAccess === "rw";
+  const contextKey = sha256Hex(
+    JSON.stringify([
+      scopeKey,
+      cfg.backend,
+      cfg.workspaceAccess,
+      ...(managedSshSkills
+        ? [cfg.ssh.target, path.posix.normalize(cfg.ssh.workspaceRoot)]
+        : [cfg.docker]),
+    ]),
+  );
+  const guestSkillsDir = path.posix.join(
+    resolveAgentWorkdirSandboxSkillsRoot({
+      workdir: cfg.docker.workdir,
+      workspaceAccess: cfg.workspaceAccess,
+    }) ?? cfg.docker.workdir,
+    ...(cfg.workspaceAccess === "rw" ? MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS : []),
+    "skills",
+  );
+  let runtimeRequired = false;
+  async function syncSandboxSkillsToWorkspace(
+    backend?: SandboxBackendHandle,
+    onQualified?: (qualified: SyncedSkillGeneration[]) => void,
+  ): Promise<SandboxSkillDelivery> {
+    using syncPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.skills");
+    let skillsSelectionBound = false;
+    const pending = new Map<string, string>();
     try {
-      phases.mark("attempt.setup.sandbox.layout.skills_import");
+      syncPhases.mark("attempt.setup.sandbox.layout.skills_import");
       const [
         syncWorkspaceSkills,
         { getRemoteSkillEligibility },
@@ -305,10 +352,10 @@ export async function ensureSandboxWorkspaceLayout(
         import("../exec-defaults.js"),
       ]);
       assertCurrent?.();
-      phases.mark("attempt.setup.sandbox.layout.remote_skills");
+      syncPhases.mark("attempt.setup.sandbox.layout.remote_skills");
       await prepareRemoteSkillConnections();
       assertCurrent?.();
-      phases.mark("attempt.setup.sandbox.layout.skill_eligibility");
+      syncPhases.mark("attempt.setup.sandbox.layout.skill_eligibility");
       const nodeSkills = await resolveNodeExecEligibilityAsync({
         cfg: config,
         sessionKey: rawSessionKey,
@@ -321,28 +368,77 @@ export async function ensureSandboxWorkspaceLayout(
           advertiseExecNode: nodeSkills.canExec,
         }),
       };
-      phases.mark("attempt.setup.sandbox.layout.skills_sync");
+      const pathPrepend = backend
+        ? normalizePathPrepend(
+            (await import("../lazy-exec-tool.js")).resolveExecToolConfig({ cfg: config, agentId })
+              .pathPrepend,
+          )
+        : undefined;
+      assertCurrent?.();
+      syncPhases.mark("attempt.setup.sandbox.layout.skills_sync");
       const skillUsagePaths = await syncWorkspaceSkills({
         sourceWorkspaceDir: agentWorkspaceDir,
         targetWorkspaceDir,
-        readOnlyTarget: cfg.backend === "docker" || cfg.backend === "podman",
+        readOnlyTarget: containerSkills,
         config,
         agentId,
         eligibility,
         skillsSnapshot,
         assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
+        ...(containerSkills || managedSshSkills
+          ? {
+              sandboxRuntime: {
+                backend,
+                pathPrepend,
+                guestSkillsDir,
+                contextKey,
+                signal: params.abortSignal,
+                onQualified,
+                onPending: (reason: string, skillName: string) => {
+                  pending.set(skillName, reason);
+                },
+                onSelection: (mode) => {
+                  skillsSelectionBound = true;
+                  runtimeRequired ||= mode === "qualify";
+                },
+              },
+            }
+          : {}),
       });
       assertCurrent?.();
-      return { eligibility, skillUsagePaths };
+      return {
+        skillsEligibility: eligibility,
+        skillUsagePaths,
+        ...(skillsSelectionBound ? { skillsSelectionBound } : {}),
+        ...(pending.size
+          ? {
+              skillsPending: [
+                "Unavailable sandbox skills (other selected skills remain usable):",
+                ...[...pending]
+                  .slice(0, 8)
+                  .map(
+                    ([name, reason]) =>
+                      `${JSON.stringify(name).slice(0, 80)}: ${reason.slice(0, 180)}`,
+                  ),
+                ...(pending.size > 8
+                  ? [
+                      `${pending.size - 8} additional skills are pending; repair the sandbox runtime and retry.`,
+                    ]
+                  : []),
+              ].join("\n"),
+            }
+          : {}),
+      };
     } catch (error) {
       assertCurrent?.();
+      params.abortSignal?.throwIfAborted();
       if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
         throw error;
       }
       const message = error instanceof Error ? error.message : JSON.stringify(error);
       defaultRuntime.error?.(`Sandbox skill sync failed: ${message}`);
-      if (skillsSnapshot?.librarySelections?.length) {
+      if (skillsSelectionBound || skillsSnapshot?.librarySelections?.length) {
         throw error;
       }
       return {};
@@ -375,8 +471,40 @@ export async function ensureSandboxWorkspaceLayout(
     agentWorkspaceDir,
     scopeKey,
     skillsWorkspaceDir,
-    ...(syncedSkills.eligibility ? { skillsEligibility: syncedSkills.eligibility } : {}),
-    ...(syncedSkills.skillUsagePaths ? { skillUsagePaths: syncedSkills.skillUsagePaths } : {}),
+    ...syncedSkills,
+    ...(params.deferRuntimeAdmission && runtimeRequired
+      ? {
+          completeSkillRuntime: async (backend: SandboxBackendHandle, setupUse?: () => void) => {
+            let qualified: SyncedSkillGeneration[] = [];
+            const result = await syncSandboxSkillsToWorkspace(backend, (current) => {
+              qualified = current;
+            });
+            assertCurrent?.();
+            if (lifetime && setupUse && qualified.length) {
+              const { retireUnusedSandboxSkillGenerations } =
+                await import("./skill-runtime-retirement.js");
+              await retireUnusedSandboxSkillGenerations({
+                workspaceDir,
+                materializedScopeKey: cfg.workspaceAccess === "rw" ? scopeKey : undefined,
+                managedSsh: managedSshSkills ? backend : undefined,
+                targetWorkspaceDir,
+                qualified,
+                setupUse,
+                signal: params.abortSignal,
+                stateOwnerPath: guard?.stateOwnerPath,
+                assertCurrent: assertCurrent ?? (() => {}),
+                retire: localWorkspace
+                  ? localWorkspace.retireUnusedRuntime
+                  : async (run) => {
+                      await runtimeUse!.retireUnused(run);
+                    },
+              });
+              assertCurrent?.();
+            }
+            return result;
+          },
+        }
+      : {}),
     workspaceDir,
   };
 }

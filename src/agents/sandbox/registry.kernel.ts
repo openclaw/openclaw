@@ -528,15 +528,18 @@ function readRegistryRows(
     .selectFrom("sandbox_registry_entries")
     .selectAll()
     .where("registry_kind", "in", kinds);
-  if (filter) {
-    query = query.where("session_key", "=", filter.scopeKey);
-    if (filter.backendId !== undefined) {
-      query = query.where("backend_id", "=", filter.backendId);
-    }
+  if (filter?.backendId !== undefined) {
+    query = query
+      .where("session_key", "=", filter.scopeKey)
+      .where("backend_id", "=", filter.backendId);
+  } else if (filter) {
+    query = query.where((eb) =>
+      eb.or([eb("session_key", "=", filter.scopeKey), eb("session_key", "is", null)]),
+    );
   }
   return executeSqliteQuerySync(
     db,
-    filter
+    filter?.backendId !== undefined
       ? query
           .orderBy("last_used_at_ms", (order) => order.desc().nullsLast())
           .orderBy("container_name", "asc")
@@ -577,21 +580,33 @@ export const sandboxRegistryReadOperations = {
     const browsers: SandboxBrowserRegistryEntry[] = [];
     for (const row of rows) {
       if (row.registry_kind === "browser") {
-        browsers.push(expectDefined(rowToBrowserEntry(row), "shared sandbox browser"));
+        const entry = expectDefined(rowToBrowserEntry(row), "shared sandbox browser");
+        if (entry.sessionKey === "shared") {
+          browsers.push(entry);
+        }
         continue;
       }
       const entry = expectDefined(rowToContainerEntry(row), "shared sandbox container");
-      if (entry.backendId === "docker" || entry.backendId === "podman") {
+      if (
+        entry.sessionKey === "shared" &&
+        (entry.backendId === "docker" || entry.backendId === "podman")
+      ) {
         containers.push(entry);
       }
     }
     return { type: "sandboxRegistry.sharedMounts" as const, containers, browsers };
   },
-  "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
+  "sandboxRegistry.list": (
+    { workspaceDir, scopeKey }: { workspaceDir?: string; scopeKey?: string },
+    db: EngineConnection,
+  ) => ({
     type: "sandboxRegistry.list" as const,
-    entries: readRegistryRows(db, ["container"])
+    entries: readRegistryRows(db, ["container"], scopeKey === undefined ? undefined : { scopeKey })
       .map((row) => rowToContainerEntry(row, workspaceDir))
-      .filter((entry): entry is SandboxRegistryEntry => entry !== null),
+      .filter(
+        (entry): entry is SandboxRegistryEntry =>
+          entry !== null && (scopeKey === undefined || entry.sessionKey === scopeKey),
+      ),
   }),
   "sandboxRegistry.get": ({ containerName }: { containerName: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.get" as const,

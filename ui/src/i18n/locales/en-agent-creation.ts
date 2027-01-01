@@ -13,7 +13,9 @@ const enAgentCreation = {
     rosterUnavailable: "Couldn’t load your agents. Reconnect and try again.",
     creationRecovered:
       "Your agent was recovered, but its first message wasn’t confirmed. If its session is unavailable, apply the saved configuration or restart the Gateway.",
-    creationFailed: "Couldn’t create an agent. Check your account in Models and try again. {error}",
+    creationFailed: "Couldn’t create an agent. Try again. {error}",
+    creationAccountFailed:
+      "Couldn’t create an agent. Check your account in Models and try again. {error}",
     chatStartFailed:
       "Your agent was created. Couldn’t send its first message. Open its session to continue. {error}",
   },
