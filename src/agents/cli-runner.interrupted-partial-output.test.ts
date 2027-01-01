@@ -113,7 +113,9 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       { ...base, __openclaw: identity, content: [{ text: "Ready." }] },
     ]);
     expect(rows[1]).not.toHaveProperty("excludeFromContext", true);
-    expect(rows.map((row) => row["__openclaw"])).toEqual([identity, identity]);
+    for (const row of rows) {
+      expect(row).toHaveProperty("__openclaw", identity);
+    }
   });
   const { claudeTextDelta: delta, claudeMessageStart: start } = stream;
   const first = delta("First.", 0);
