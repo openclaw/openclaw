@@ -3,6 +3,7 @@ import {
   type InboundDebounceCreateParams,
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { shouldComputeCommandAuthorized } from "openclaw/plugin-sdk/command-detection";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getIdentityAliasIds, getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit, lookupInboundMessageMetaForTarget } from "../quoted-message.js";
@@ -491,10 +492,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       }
     }
     if (
+      pendingKeys.size > 0 &&
       !album &&
       !input.event.revision &&
       !input.payload.media &&
-      !input.payload.body.includes("/")
+      !(input.payload.body.includes("/") && shouldComputeCommandAuthorized(input.payload.body))
     ) {
       for (const [albumKey, batch] of pendingKeys) {
         if (!batch.albumMembers || batch.senderKey !== senderKey(input)) {

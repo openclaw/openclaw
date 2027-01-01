@@ -37,6 +37,58 @@ async function deliver(
 
 describe("WhatsApp inbound debounce", () => {
   it.each([
+    ["What is the order number? Answer unknown if missing.", false],
+    ["What is the order number? Answer N/A if missing.", false],
+    ["See https://example.test/orders/8431", false],
+    ["/status", true],
+    ["@bot /stop!!!", true],
+  ])("keeps prose behind a pending album but lets commands pass: %s", async (body, command) => {
+    const delivered: Array<{ body: string; images?: Array<string | undefined> }> = [];
+    const debouncer = createWhatsAppInboundMessageDebouncer({
+      resolveDebounceMs: () => undefined,
+      markRead: async () => {},
+      onError: (error) => {
+        throw error;
+      },
+      onPendingWorkChanged: () => {},
+      onMessage: async (msg) => {
+        delivered.push({
+          body: msg.payload.body,
+          images: msg.payload.albumMedia?.map((media) => media.messageId),
+        });
+      },
+    });
+    try {
+      for (const index of [0, 1]) {
+        await debouncer.enqueue({
+          ...createTestWebInboundMessage({
+            event: { id: `photo-${index}` },
+            payload: {
+              body: index === 0 ? "Order 8431" : "",
+              media: { path: `/photo-${index}.png`, type: "image/png" },
+            },
+            admission: { conversation: { id: "order-group@g.us", kind: "group" } },
+          }),
+          album: { id: "album", index, header: false },
+        });
+      }
+      await debouncer.enqueue(
+        createTestWebInboundMessage({
+          payload: { body },
+          admission: { conversation: { id: "order-group@g.us", kind: "group" } },
+        }),
+      );
+      const album = { body: "Order 8431", images: ["photo-0", "photo-1"] };
+      const question = { body, images: undefined };
+      expect(delivered).toEqual(command ? [question] : [album, question]);
+      await debouncer.drain();
+      expect(delivered).toEqual(command ? [question, album] : [album, question]);
+    } finally {
+      await debouncer.drain();
+    }
+  });
+
+  it.each([
     [
       "a forward followed by direct text",
       [{ id: "forwarded", forwarded: true as const }, { id: "direct" }],
