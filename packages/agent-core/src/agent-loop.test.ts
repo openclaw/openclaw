@@ -86,7 +86,7 @@ describe("Agent lifecycle and continuation", () => {
       const agent = new Agent({
         initialState: { model, tools: [makeTool("read")] },
         streamFn,
-        afterToolCall: () => ({ terminate: kind === "delivered" }),
+        afterToolCall: () => Promise.resolve({ terminate: kind === "delivered" }),
       });
       const stop = vi.fn(() => true);
       setInternalBeforeNextModel(agent, stop);
