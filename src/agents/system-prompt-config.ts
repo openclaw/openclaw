@@ -35,8 +35,11 @@ type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPromp
   effectiveExecPolicy?: Pick<
     ReturnType<typeof projectEffectiveExecPolicy>,
     "host" | "security" | "ask" | "participationDenyMisses"
-  >;
-  resolveHostExecPolicy?: () => Promise<ConfiguredAgentSystemPromptParams["effectiveExecPolicy"]>;
+  > & { docsShellApproved?: boolean };
+  resolveHostExecPolicy?: (
+    docsPath?: string,
+    cwd?: string,
+  ) => Promise<ConfiguredAgentSystemPromptParams["effectiveExecPolicy"]>;
   prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
   preparedTtsPreferences?: PreparedTtsPreferences;
   tools?: { name: string; parameters: unknown }[];
@@ -120,10 +123,12 @@ function shellCanReachGatewayPath(params: {
     policy !== undefined &&
     policy.host !== "node" &&
     policy.host !== "sandbox" &&
-    !(policy.security === "allowlist" && policy.participationDenyMisses) &&
-    (policy.security === undefined ||
-      policy.security === "full" ||
-      (policy.security === "allowlist" && policy.ask !== undefined && policy.ask !== "off"))
+    policy.security !== "deny" &&
+    (policy.docsShellApproved === true ||
+      (!(policy.security === "allowlist" && policy.participationDenyMisses) &&
+        (policy.security === undefined ||
+          policy.security === "full" ||
+          (policy.security === "allowlist" && policy.ask !== undefined && policy.ask !== "off"))))
   );
 }
 
@@ -266,15 +271,15 @@ async function resolveConfiguredRenderParams(
       effectiveExecPolicy.security !== "deny" &&
       effectiveExecPolicy.host !== "node" &&
       effectiveExecPolicy.host !== "sandbox" &&
-      !(
-        effectiveExecPolicy.security === "allowlist" && effectiveExecPolicy.participationDenyMisses
-      ) &&
       ((!admittedDocs && docsCandidates.length > 0) ||
         (!admittedSource && renderParams.sourcePath));
     let shellPolicy = effectiveExecPolicy;
     if (shellCouldRoute && resolveHostExecPolicy) {
       try {
-        shellPolicy = await resolveHostExecPolicy();
+        shellPolicy = await resolveHostExecPolicy(
+          admittedDocs ? undefined : docsCandidates[0],
+          runtimeCwd,
+        );
       } catch {
         shellPolicy = undefined;
       }
@@ -287,8 +292,17 @@ async function resolveConfiguredRenderParams(
         capabilityToolNames: renderParams.capabilityToolNames,
         codeModeActive: renderParams.codeModeActive,
       });
+    const generalShellRoute =
+      shellCouldRoute &&
+      shellCanReachGatewayPath({
+        effectiveExecPolicy: shellPolicy && { ...shellPolicy, docsShellApproved: undefined },
+        toolNames: renderParams.toolNames,
+        capabilityToolNames: renderParams.capabilityToolNames,
+        codeModeActive: renderParams.codeModeActive,
+      });
     renderParams.docsPath = admittedDocs ?? (shellRoute ? docsCandidates[0] : undefined);
-    renderParams.sourcePath = admittedSource ?? (shellRoute ? renderParams.sourcePath : undefined);
+    renderParams.sourcePath =
+      admittedSource ?? (generalShellRoute ? renderParams.sourcePath : undefined);
     renderParams.localDocsUnavailable = docsCandidates.length > 0 && !renderParams.docsPath;
   }
   if (!config) {

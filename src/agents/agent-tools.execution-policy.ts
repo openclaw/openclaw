@@ -1,19 +1,14 @@
 import { createRuntimeConfigReader, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { ExecApprovalsFile } from "../infra/exec-approvals-core.js";
-import {
-  loadExecApprovalsReadOnlyAsync,
-  prepareExecApprovalsCurrentRead,
-} from "../infra/exec-approvals-store.js";
-import {
-  loadExecApprovals,
-  maxAsk,
-  minSecurity,
-  resolveExecApprovalsFromFile,
-  resolveExecModeFromPolicy,
-} from "../infra/exec-approvals.js";
+import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
+import { loadExecApprovals, resolveExecModeFromPolicy } from "../infra/exec-approvals.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
+import {
+  isApprovedDocsShellCommand,
+  resolveExecApprovalFloor,
+} from "./bash-tools.exec-approval-floor.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { prepareExecDefaults } from "./exec-defaults.js";
@@ -68,37 +63,49 @@ export async function prepareHostAwareExecPolicy(
   params: Parameters<typeof prepareEffectiveExecPolicy>[0] & {
     execApprovals?: ExecApprovalsFile;
   },
+  docsRoute?: { docsPath: string; cwd?: string },
 ) {
   const policy = prepareEffectiveExecPolicy(params);
-  if (
-    policy.bypassHostApprovalFloors ||
-    policy.host === "node" ||
-    policy.host === "sandbox" ||
-    policy.security === "deny"
-  ) {
+  if (policy.host === "node" || policy.host === "sandbox" || policy.security === "deny") {
     return policy;
   }
-  const approval = resolveExecApprovalsFromFile({
-    file: params.execApprovals ?? (await loadExecApprovalsReadOnlyAsync()),
+  const floor = await resolveExecApprovalFloor({
     agentId: params.agentId,
-    overrides: { security: "full", ask: "off" },
-  }).agent;
-  const baseSecurity = policy.security ?? "full";
-  const baseAsk = policy.ask ?? "off";
-  const security =
-    approval.security !== undefined ? minSecurity(baseSecurity, approval.security) : baseSecurity;
-  const ask = approval.ask !== undefined ? maxAsk(baseAsk, approval.ask) : baseAsk;
-  if (security === baseSecurity && ask === baseAsk) {
-    return policy;
+    host: policy.host,
+    security: policy.security,
+    ask: policy.ask,
+    bypassHostApprovalFloors: policy.bypassHostApprovalFloors,
+    execApprovals: params.execApprovals,
+  });
+  const { security, ask } = floor;
+  const docsShellApproved =
+    docsRoute !== undefined &&
+    security === "allowlist" &&
+    (ask === "off" || policy.participationDenyMisses) &&
+    (await isApprovedDocsShellCommand({
+      allowlist: floor.allowlist,
+      docsPath: docsRoute.docsPath,
+      cwd: docsRoute.cwd,
+      safeBinConfig: resolveExecToolConfig({ cfg: params.config, agentId: params.agentId }),
+    }));
+  if (security === (policy.security ?? "full") && ask === (policy.ask ?? "off")) {
+    return docsShellApproved ? { ...policy, docsShellApproved } : policy;
   }
-  return { ...policy, security, ask, mode: resolveExecModeFromPolicy({ security, ask }) };
+  return {
+    ...policy,
+    security,
+    ask,
+    mode: resolveExecModeFromPolicy({ security, ask }),
+    ...(docsShellApproved ? { docsShellApproved } : {}),
+  };
 }
 
 export function preparePromptExecPolicy(params: Parameters<typeof prepareHostAwareExecPolicy>[0]) {
   const { execApprovals: _execApprovals, ...effectiveParams } = params;
   return {
     effectiveExecPolicy: prepareEffectiveExecPolicy(effectiveParams),
-    resolveHostExecPolicy: () => prepareHostAwareExecPolicy(params),
+    resolveHostExecPolicy: (docsPath?: string, cwd?: string) =>
+      prepareHostAwareExecPolicy(params, docsPath ? { docsPath, cwd } : undefined),
   };
 }
 

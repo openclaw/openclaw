@@ -582,6 +582,7 @@ export async function buildPreparedCompactionRuntime(
         execOverrides,
         sessionPermissionPolicy,
         participationCeiling,
+        scheduledExecTarget: params.scheduledToolPolicy?.execTarget,
         sessionId: params.sessionId,
       }),
       sourcePath: openClawReferences.sourcePath ?? undefined,

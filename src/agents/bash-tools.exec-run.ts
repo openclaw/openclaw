@@ -6,14 +6,7 @@ import {
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
-import {
-  loadExecApprovalsReadOnlyAsync,
-  maxAsk,
-  minSecurity,
-  normalizeExecAsk,
-  resolveExecApprovalsFromFile,
-  resolveExecModePolicy,
-} from "../infra/exec-approvals.js";
+import { maxAsk, normalizeExecAsk, resolveExecModePolicy } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
@@ -34,6 +27,7 @@ import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
+import { resolveExecApprovalFloor } from "./bash-tools.exec-approval-floor.js";
 import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
@@ -313,40 +307,25 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         security: configuredSecurity,
         ask: defaults?.ask ?? "off",
       });
-      const approvalPolicy =
-        (host === "sandbox" && !placed) || defaults?.bypassHostApprovalFloors === true
-          ? undefined
-          : resolveExecApprovalsFromFile({
-              file: await loadExecApprovalsReadOnlyAsync(),
-              agentId,
-              overrides: {
-                security: "full",
-                ask: "off",
-              },
-            }).agent;
-      const security = minSecurity(
-        modePolicy.security,
-        approvalPolicy?.security ?? modePolicy.security,
-      );
+      const approvalFloor = await resolveExecApprovalFloor({
+        agentId,
+        host,
+        placed,
+        security: modePolicy.security,
+        ask: modePolicy.ask,
+        bypassHostApprovalFloors: defaults?.bypassHostApprovalFloors,
+        elevatedFull: elevatedRequested && elevatedMode === "full",
+      });
+      const { approvalPolicy, security, hostAsk, bypassApprovals } = approvalFloor;
       if (
         security === "deny" &&
         (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
       ) {
         throw execDeniedError(`exec denied: host=${host} security=deny`);
       }
-      const hostPolicyAllowsFullBypass =
-        (approvalPolicy?.security ?? "full") === "full" && (approvalPolicy?.ask ?? "off") === "off";
-      const modePolicyAllowsFullBypass = modePolicy.security === "full" && modePolicy.ask === "off";
       const requestedAsk = normalizeExecAsk(params.ask);
-      const hostAsk = maxAsk(modePolicy.ask, approvalPolicy?.ask ?? modePolicy.ask);
       const trustedAsk = defaults?.messageProvider && hostAsk === "off" ? undefined : requestedAsk;
       let ask = maxAsk(hostAsk, trustedAsk ?? hostAsk);
-      const bypassApprovals =
-        (defaults?.bypassHostApprovalFloors === true && modePolicy.ask === "off") ||
-        (elevatedRequested &&
-          elevatedMode === "full" &&
-          modePolicyAllowsFullBypass &&
-          hostPolicyAllowsFullBypass);
       if (bypassApprovals) {
         ask = "off";
       }
