@@ -273,6 +273,16 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
           );
           expect(deletion?.owner?.engine).toBe(agentEngine);
           expect(deletion?.postgres?.statements.some(({ store }) => store === "state")).toBe(true);
+          expect(deletion?.timing).toMatchObject({
+            lockWaitMs: expect.any(Number),
+            commitMs: expect.any(Number),
+          });
+          if (agentEngine === "sqlite") {
+            expect(deletion?.timing?.statementMs).toBeUndefined();
+            expect(deletion?.timing?.nativeCommitMs).toEqual(expect.any(Number));
+          } else {
+            expect(deletion?.timing?.statementMs).toEqual(expect.any(Number));
+          }
         }
         expect(fixture.readEntry()).toBeUndefined();
         expect(fixture.readBinding()).toBeUndefined();

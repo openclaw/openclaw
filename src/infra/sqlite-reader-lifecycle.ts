@@ -75,9 +75,9 @@ type SqliteOperationTransactions = {
   count: number;
   postgres?: PostgresOperationTrace;
   postgresPhase?: "lockWaitMs" | "commitMs";
+  postgresTiming?: { lockWaitMs?: number; statementMs?: number; commitMs?: number };
   admissionWaitMs?: number;
   lockWaitMs?: number;
-  statementMs?: number;
   commitMs?: number;
   nativeCommitMs?: number;
   lockHolderOperation?: string;

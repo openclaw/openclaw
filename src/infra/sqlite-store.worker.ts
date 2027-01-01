@@ -107,6 +107,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     | undefined;
   type StagedInput = {
     postgresTrace?: SqliteWorkerRequest["postgresTrace"];
+    timingEngine?: SqliteWorkerRequest["timingEngine"];
     requestId: number;
     actor: number;
     receiver: ReturnType<typeof createSqliteWorkerTransferReceiver>;
@@ -206,6 +207,9 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       }
     }
     const transactions = currentSqliteOperationTiming()?.transactions;
+    const timingEngine =
+      request.timingEngine ??
+      (request.type === "execute-frame" ? pendingInput?.timingEngine : undefined);
     const postgresTrace =
       request.postgresTrace ??
       (request.type === "execute-frame" ? pendingInput?.postgresTrace : undefined);
@@ -446,6 +450,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         }
         const input: StagedInput = {
           postgresTrace,
+          timingEngine,
           requestId: request.id,
           actor: request.actor,
           timing,
@@ -676,10 +681,11 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     }
     if (timing) {
       timing.replied = readProcessTimeMs();
-      if (transactions?.count || transactions?.lockWaitMs !== undefined) {
+      if (timingEngine === "postgres") {
+        Object.assign(timing, transactions?.postgresTiming);
+      } else if (transactions?.count) {
         timing.admissionWaitMs = transactions.admissionWaitMs;
         timing.lockWaitMs = transactions.lockWaitMs;
-        timing.statementMs = transactions.statementMs;
         timing.commitMs = transactions.commitMs;
         timing.nativeCommitMs = transactions.nativeCommitMs;
         if (transactions.lockHolderOperation) {

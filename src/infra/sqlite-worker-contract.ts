@@ -2,6 +2,7 @@ import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
+import type { DatabaseEngineId } from "./database-engine/types.js";
 import type {
   DiagnosticWorkerRequestFields,
   PostgresStatementBatch,
@@ -141,6 +142,7 @@ export type SqliteWorkerRequest = {
   databaseIdentity?: DatabaseFileIdentity & { databasePath: string };
   stateDatabasePath?: string;
   databaseAdmissions?: SqliteDatabaseAdmissions;
+  timingEngine?: DatabaseEngineId;
   timing?: DiagnosticWorkerRequestFields["timing"];
   transferredInput?: Record<string, Uint8Array<ArrayBuffer>>;
 } & (

@@ -69,7 +69,9 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       withSqliteReaderOwner(owner, () => {
         using observed = observeStatementEvents();
         expect(() => write()).toThrow(/lock timeout/i);
-        const totals = currentSqliteOperationTiming()!.transactions;
+        const transactions = currentSqliteOperationTiming()!.transactions;
+        expect(transactions.lockWaitMs).toBeUndefined();
+        const totals = transactions.postgresTiming!;
         expect(totals.lockWaitMs).toBeGreaterThan(0);
         expect(totals.commitMs).toBeUndefined();
         expect(observed.events).toEqual([
@@ -83,7 +85,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     withSqliteReaderOwner(owner, () => {
       using observed = observeStatementEvents();
       write("fixture-key");
-      const totals = currentSqliteOperationTiming()!.transactions;
+      const transactions = currentSqliteOperationTiming()!.transactions;
+      expect(transactions.lockWaitMs).toBeUndefined();
+      expect(transactions.commitMs).toBeUndefined();
+      const totals = transactions.postgresTiming!;
       expect(observed.events).toEqual([
         expect.objectContaining({ durationMs: totals.lockWaitMs, outcome: "ok" }),
         expect.objectContaining({

@@ -402,7 +402,8 @@ export function observeDatabaseOperation<T>(
         engine === "postgres" ? currentSqliteOperationTiming()?.transactions : undefined;
       if (totals) {
         const phase = totals.postgresPhase ?? "statementMs";
-        totals[phase] = (totals[phase] ?? 0) + durationMs;
+        totals.postgresTiming ??= {};
+        totals.postgresTiming[phase] = (totals.postgresTiming[phase] ?? 0) + durationMs;
       }
       completeStatementObservation({
         engine,
