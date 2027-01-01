@@ -444,12 +444,15 @@ export function buildAgentsApiHistoryContext(
   const restartTurn =
     durableTurn ?? (checkpointIndex >= 0 ? answeredTurns[checkpointIndex] : undefined);
   const boundary = restartBoundary ?? checkpointIndex + 1;
-  const previousTurn = answeredTurns.findLastIndex(
-    (turnId, index) => turnId !== undefined && turnId !== restartTurn && index < boundary,
-  );
+  const findPreviousTurn = () =>
+    answeredTurns.findLastIndex(
+      (turnId, index) => turnId !== undefined && turnId !== restartTurn && index < boundary,
+    );
   const possiblyUnsent =
     includePossiblyUnsent && restartTurn !== undefined
-      ? messages.slice(previousTurn + 1, boundary).filter((message) => message.role === "user")
+      ? messages
+          .slice(findPreviousTurn() + 1, boundary)
+          .filter((message) => message.role === "user")
       : [];
   const records = [...possiblyUnsent, ...selectedMessages].flatMap(projectHistoryMessage);
   if (!records.length) {
