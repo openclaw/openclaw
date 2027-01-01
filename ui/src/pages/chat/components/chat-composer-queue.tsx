@@ -723,6 +723,20 @@ function ChatQueueItem(rowProps: {
                 {t("chat.queue.steer")}
               </span>
             ) : null}
+            {stateLabel() &&
+            (!reason() || item().waitingFor) &&
+            (!failed() || !item().sendError) ? (
+              <span
+                class={{
+                  "chat-queue__badge": failed() || reconnecting(),
+                  "chat-queue__badge--reconnect": !failed() && reconnecting(),
+                  "chat-queue__state": !failed() && !reconnecting(),
+                }}
+                title={reconnecting() ? item().sendError : undefined}
+              >
+                {stateLabel()}
+              </span>
+            ) : null}
             {reason() ? (
               <button
                 class="chat-queue__state chat-queue__reason"
@@ -736,17 +750,6 @@ function ChatQueueItem(rowProps: {
                 <span class="chat-queue__reason-label">{reason()!.label}</span>
                 <span class="chat-queue__reason-why">{t("chat.pendingInputs.steerWhy")}</span>
               </button>
-            ) : stateLabel() && (!failed() || !item().sendError) ? (
-              <span
-                class={{
-                  "chat-queue__badge": failed() || reconnecting(),
-                  "chat-queue__badge--reconnect": !failed() && reconnecting(),
-                  "chat-queue__state": !failed() && !reconnecting(),
-                }}
-                title={reconnecting() ? item().sendError : undefined}
-              >
-                {stateLabel()}
-              </span>
             ) : null}
           </span>
         </span>

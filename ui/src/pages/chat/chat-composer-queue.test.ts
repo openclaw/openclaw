@@ -137,6 +137,20 @@ describe("chat composer steering queue", () => {
     expect(find(container, "reason-text")).toBeNull();
   });
 
+  it.each([
+    [undefined, []],
+    ["background", [t("chat.queue.states.waitingForBackground")]],
+    ["automation", [t("chat.queue.states.waitingForAutomation")]],
+  ] as const)("keeps what a message waits for next to its reason (%s)", (waitingFor, shown) => {
+    const note = { label: "Couldn’t steer", text: "The connection dropped." };
+    const { container } = renderQueue({
+      queue: [{ ...waiting("a", 1), serverQueued: true as const, waitingFor, steerNote: note }],
+    });
+    const states = all(container, "state").filter((node) => !node.matches("button"));
+    expect(states.map((node) => node.textContent)).toEqual(shown);
+    expect(text(container, "reason-label")).toBe(note.label);
+  });
+
   it("highlights selected people and known skills without promoting plain tokens", async () => {
     const originalCommands = [...SLASH_COMMANDS];
     onTestFinished(() => replaceSlashCommands(originalCommands));
