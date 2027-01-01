@@ -1,5 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { createSignal, Show, untrack } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
@@ -111,7 +111,6 @@ export function watchSentMessage(
       setResending(false);
     }
   };
-  void untrack(read);
   const onEvent = ({ event, payload }: { event: string; payload?: unknown }) => {
     const changed = asNullableRecord(payload)?.sessionKey;
     if (
@@ -122,7 +121,6 @@ export function watchSentMessage(
       void read();
     }
   };
-  const stop = gateway?.subscribeEvents((event) => untrack(() => onEvent(event)));
   const action = () => (
     <Show when={canResend()}>
       <button
@@ -141,7 +139,8 @@ export function watchSentMessage(
     state,
     title: () => (state() === "failed" ? sent()?.error : undefined),
     action,
-    stop,
+    read,
+    onEvent,
   };
 }
 

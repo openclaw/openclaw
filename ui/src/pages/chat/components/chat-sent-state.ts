@@ -19,7 +19,8 @@ export function createSentState(
       (runtime) => {
         if (!disposed) {
           const watched = runtime.watchSentMessage(gateway, message);
-          stop = watched.stop;
+          stop = gateway?.subscribeEvents(watched.onEvent);
+          void watched.read();
           setLive(watched);
         }
       },
