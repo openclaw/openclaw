@@ -757,6 +757,42 @@ class ChatComposerDraftTest {
   }
 
   @Test
+  fun retryAndRemoveTouchOnlyTheirOwnFileWhileOthersKeepOrder() {
+    val owner = ChatComposerOwner("gateway", "main", "agent:main:device")
+    val state = ChatComposerStateStore()
+    state.textDrafts[owner] = "Check these together."
+    val released = mutableListOf<String>()
+    val waiting =
+      listOf("cover", "notes", "outline").map { id ->
+        pendingAttachment(id).copy(base64 = "", preparation = AttachmentPreparation.Preparing) to
+          ChatAttachmentSource(release = { released += id }) { pendingAttachment(id) }
+      }
+
+    fun states() =
+      state.attachments.value[owner]
+        .orEmpty()
+        .map { it.id to it.preparation }
+
+    assertEquals(listOf("cover", "notes", "outline"), state.stageImport(state.beginImport(owner), waiting, 0, 0, 0))
+    state.completePreparation("outline", pendingAttachment("outline"))
+    state.failPreparation("cover")
+    state.removeAttachments(owner, setOf("notes"))
+    state.completePreparation("notes", pendingAttachment("notes"))
+
+    assertEquals(listOf("cover" to AttachmentPreparation.Failed, "outline" to AttachmentPreparation.Ready), states())
+    assertEquals("Only finished or removed files let go of their original", listOf("outline", "notes"), released)
+    assertFalse("A failed file is not still being prepared", state.hasPendingImport(owner))
+    assertEquals(ChatComposerSendStartResult.Unavailable, state.beginSend(owner).result)
+
+    assertEquals(waiting.first().second, state.retryPreparation("cover"))
+    assertTrue(state.hasPendingImport(owner))
+    state.completePreparation("cover", pendingAttachment("cover"))
+
+    assertEquals(listOf("cover" to AttachmentPreparation.Ready, "outline" to AttachmentPreparation.Ready), states())
+    assertEquals("Check these together.", state.beginSend(owner).request?.message)
+  }
+
+  @Test
   fun shareOmissionsDistinguishUnsupportedTypesFromAnOtherwiseFullDraft() =
     runBlocking {
       val owner = ChatComposerOwner("gateway", "main", "main")

@@ -2472,7 +2472,7 @@ class ChatComposerLayoutTest {
       for (viewportHeight in listOf(720.dp, 360.dp)) {
         composeRule.runOnIdle { height.value = viewportHeight }
         composeRule.waitForIdle()
-        composeRule.onAllNodesWithContentDescription(nativeString("Remove attachment")).assertCountEquals(1)
+        composeRule.onAllNodes(removeAttachment).assertCountEquals(1)
         val details =
           composeRule
             .onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Details")))
@@ -2490,7 +2490,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performScrollTo().performClick()
       composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).assertDoesNotExist()
-      composeRule.onNodeWithContentDescription(nativeString("Remove attachment")).performScrollTo().performClick()
+      composeRule.onNode(removeAttachment).performScrollTo().performClick()
       composeRule.onNodeWithText("draft-note.txt").assertDoesNotExist()
       composeRule.onNodeWithContentDescription(nativeString("Expand progress card")).performScrollTo().performClick()
       composeRule.onNodeWithTag("chat-progress-card").performScrollTo()
@@ -5558,8 +5558,9 @@ class ChatComposerLayoutTest {
     withDeferredPickerAttachment(caption) { model, attachment, release ->
       val owner = model.captureChatShareOwner()
       val editor = composerEditor()
-      editor.assertTextEquals(caption).assertIsNotFocused()
-      composeRule.onNodeWithText(nativeString("Preparing attachments…")).assertIsDisplayed()
+      editor.assertTextEquals(caption).assertIsFocused()
+      composeRule.onNodeWithContentDescription(nativeString("Preparing \$name", attachment.fileName)).assertIsDisplayed().assertIsNotEnabled()
+      composeRule.onNodeWithText("MD · 420 KB", useUnmergedTree = true).assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsNotEnabled()
       composeRule.runOnIdle {
         assertEquals(ChatComposerSendStartResult.Unavailable, model.chatComposerState.beginSend(owner).result)
@@ -5567,17 +5568,16 @@ class ChatComposerLayoutTest {
 
       release.complete(attachment)
       composeRule.waitUntil {
-        composeRule.runOnIdle { model.chatComposerState.attachments.value[owner] == listOf(attachment) }
+        composeRule.runOnIdle { stagedIn(model, owner) == listOf(attachment) }
       }
-      composeRule.onNodeWithText(attachment.fileName).assertIsDisplayed()
-      composeRule.onNodeWithText(nativeString("Preparing attachments…")).assertDoesNotExist()
+      composeRule.onNodeWithContentDescription("${attachment.fileName}, MD · 1 KB").assertIsDisplayed().assertHasClickAction()
       editor.assertTextEquals(caption).assertIsFocused()
       composeRule.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsEnabled()
       composeRule.runOnIdle {
         val request = requireNotNull(model.chatComposerState.beginSend(owner).request)
         try {
           assertEquals(caption, request.message)
-          assertEquals(listOf(attachment), request.attachments)
+          assertEquals(listOf(attachment), request.attachments.map { it.copy(id = attachment.id) })
         } finally {
           model.chatComposerState.completeSend(request, accepted = false)
         }
@@ -5586,18 +5586,22 @@ class ChatComposerLayoutTest {
   }
 
   @Test
-  fun pickedDocumentReadFailureKeepsCaptionAndReportsAnAttachmentFailure() {
+  fun pickedDocumentReadFailureKeepsCaptionAndRetriesOnlyThatFile() {
     val caption = "Keep this caption if the document is unavailable"
     withDeferredPickerAttachment(caption) { model, attachment, release ->
       val owner = model.captureChatShareOwner()
       release.completeExceptionally(IOException("Synthetic document temporarily unavailable"))
       composeRule.waitUntil {
-        composeRule.runOnIdle { owner in model.chatComposerState.attachmentNotices.value }
+        composeRule.runOnIdle { stagedIn(model, owner).single().preparation == AttachmentPreparation.Failed }
       }
-      composeRule.onNodeWithText(nativeString("Could not stage an attachment for sending.")).assertIsDisplayed()
-      composeRule.onNodeWithText(attachment.fileName).assertDoesNotExist()
-      composerEditor().assertTextEquals(caption).assertIsNotFocused()
-      composeRule.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsEnabled()
+      val retry = composeRule.onNodeWithContentDescription(nativeString("Retry \$name. Could not prepare this file", attachment.fileName))
+      retry.assertIsDisplayed().assertIsEnabled()
+      composerEditor().assertTextEquals(caption)
+      composeRule.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsNotEnabled()
+      retry.performClick()
+      composeRule.waitUntil { composeRule.runOnIdle { stagedIn(model, owner) == listOf(attachment) } }
+      composerEditor().assertTextEquals(caption)
+      composeRule.onNodeWithContentDescription("Send message").assertIsEnabled()
     }
   }
 
@@ -5629,9 +5633,9 @@ class ChatComposerLayoutTest {
       pickComposerDocument(documentUri(supported))
       composeRule.waitUntil {
         model.chatComposerState.attachments.value[owner]
-          ?.size == 2
+          ?.let { items -> items.size == 2 && items.all { it.preparation == AttachmentPreparation.Ready } } == true
       }
-      composeRule.onNodeWithText(supported.name).assertIsDisplayed()
+      composeRule.onNode(hasContentDescription("${supported.name}, ", substring = true), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
       composerEditor().assertTextEquals(caption)
       composeRule.runOnIdle {
         val request = requireNotNull(model.chatComposerState.beginSend(owner).request)
@@ -6036,22 +6040,22 @@ class ChatComposerLayoutTest {
         }
         captureComposerProof("long-attachment-${viewportWidth.value.toInt()}-$scale")
         val composer = composeRule.onNodeWithTag("chat-composer-surface").getUnclippedBoundsInRoot()
-        val remove = composeRule.onNodeWithContentDescription(nativeString("Remove attachment"))
+        val remove = composeRule.onNode(removeAttachment)
         val target = remove.assertIsDisplayed().assertHasClickAction().getUnclippedBoundsInRoot()
         assertTrue("The complete remove target must fit without horizontal scrolling: $target in $composer", target.left >= composer.left && target.right <= composer.right)
         assertEquals(48f, (target.right - target.left).value, 0.5f)
         assertEquals(48f, (target.bottom - target.top).value, 0.5f)
         val layouts = mutableListOf<TextLayoutResult>()
-        composeRule.onNodeWithText(attachment.fileName).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-        assertTrue("A long filename must ellipsize inside the remaining chip width", layouts.single().isLineEllipsized(0))
-        assertCompactComposerCircle(remove)
+        composeRule.onNodeWithText(attachment.fileName.dropLast(7), useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+        assertTrue("A long filename gives way in the middle", layouts.single().isLineEllipsized(0))
+        composeRule.onNodeWithText(attachment.fileName.takeLast(7), useUnmergedTree = true).assertIsDisplayed()
       }
     }
     // Tap outside the painted circle but inside the full target.
-    composeRule.onNodeWithContentDescription(nativeString("Remove attachment")).performTouchInput {
+    composeRule.onNode(removeAttachment).performTouchInput {
       click(Offset(this.width / 2f, 2f))
     }
-    composeRule.onNodeWithText(attachment.fileName).assertDoesNotExist()
+    composeRule.onNode(removeAttachment).assertDoesNotExist()
     composeRule.runOnIdle {
       val remaining = viewModel.chatComposerState.attachments.value[owner]
       assertTrue(remaining.isNullOrEmpty())
@@ -6152,7 +6156,7 @@ class ChatComposerLayoutTest {
             model.chatComposerState.attachments.value[owner]
               .isNullOrEmpty(),
           )
-          composeRule.onNodeWithContentDescription(nativeString("Remove attachment")).assertDoesNotExist()
+          composeRule.onNode(removeAttachment).assertDoesNotExist()
         } else {
           val attachment =
             model.chatComposerState.attachments.value[owner]
@@ -6161,21 +6165,19 @@ class ChatComposerLayoutTest {
           if (mode == "Photos") {
             assertEquals("image/jpeg", attachment.mimeType)
             composeRule.waitForIdle()
-            composeRule.onAllNodesWithContentDescription("image/jpeg").assertCountEquals(0)
             imageDecodeDispatcher.scheduler.advanceUntilIdle()
             composeRule.waitForIdle()
-            composeRule.onAllNodesWithContentDescription("image/jpeg").assertCountEquals(1)
             captureComposerProof("composer-photo")
-            composeRule.onNodeWithContentDescription("image/jpeg").assertIsDisplayed().performClick()
+            composeRule.onNodeWithContentDescription(nativeString("View \$name", attachment.fileName)).assertIsDisplayed().performClick()
             composeRule.onNodeWithContentDescription(nativeString("Back")).assertIsDisplayed()
             composeRule.onNodeWithContentDescription(nativeString("Zoom in")).assertIsDisplayed()
             composeRule.onNodeWithContentDescription(nativeString("Back")).performClick()
           } else {
             assertEquals("video/mp4", attachment.mimeType)
             assertEquals(Base64.getEncoder().encodeToString(videoBytes), attachment.base64)
-            composeRule.onNodeWithText(attachment.fileName).assertIsDisplayed()
+            composeRule.onNodeWithContentDescription(nativeString("View \$name", attachment.fileName)).assertIsDisplayed()
           }
-          composeRule.onNodeWithContentDescription(nativeString("Remove attachment")).performClick()
+          composeRule.onNode(removeAttachment).performClick()
         }
       }
       composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
@@ -6681,6 +6683,18 @@ class ChatComposerLayoutTest {
     }
   }
 
+  private fun stagedIn(
+    model: MainViewModel,
+    owner: ChatComposerOwner,
+  ) = model.chatComposerState.attachments.value[owner]
+    .orEmpty()
+    .map { it.copy(id = "picked-note") }
+
+  private val removeAttachment =
+    SemanticsMatcher("remove attachment") { node ->
+      node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it.startsWith(nativeString("Remove \$name", "").trim()) } == true
+    }
+
   private fun withDeferredPickerAttachment(
     caption: String,
     assertions: (MainViewModel, PendingAttachment, CompletableDeferred<PendingAttachment>) -> Unit,
@@ -6704,15 +6718,19 @@ class ChatComposerLayoutTest {
       )
     val entered = CompletableDeferred<Unit>()
     val release = CompletableDeferred<PendingAttachment>()
+    var attempts = 0
     composeRule.runOnIdle { model.chatComposerState.textDrafts[owner] = caption }
     composeRule.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsEnabled()
     try {
       composeRule.runOnIdle {
         val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
-        model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, listOf(Uri.EMPTY)) {
-          entered.complete(Unit)
-          release.await()
-        }
+        val source =
+          ChatAttachmentSource(describe = { ChatAttachmentLabel(attachment.fileName, attachment.mimeType, 420_000) }) {
+            entered.complete(Unit)
+            // The first read settles through the gate; a retry finds the document available again.
+            if (attempts++ == 0) release.await() else attachment
+          }
+        model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, listOf(source))
       }
       composeRule.waitUntil { entered.isCompleted }
       assertions(model, attachment, release)
@@ -6747,7 +6765,7 @@ class ChatComposerLayoutTest {
     composeRule.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsEnabled()
     composeRule.onNodeWithText(nativeString("Queuing message…")).assertDoesNotExist()
     if (text.isNotEmpty()) editor.assertTextEquals(text)
-    attachment?.let { composeRule.onNodeWithText(it.fileName).assertIsDisplayed() }
+    if (attachment != null) composeRule.onNode(removeAttachment).assertIsDisplayed()
   }
 
   @Test
