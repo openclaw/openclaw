@@ -69,6 +69,7 @@ import {
   getRpcSourceLifecycleGeneration,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { waitForReplyOperationBackend } from "../../sessions/session-controller.state.js";
 import {
   beginSessionControllerQueuedSteer,
   beginSessionControllerSteer,
@@ -238,19 +239,23 @@ export function createChatSendMessageInjectionStarter(params: {
       const predecessors = getSessionControllerInjectionPredecessors(input);
       if (predecessors.length > 0 && canInjectReplyMessageTarget(target)) {
         const operation = input.mailbox.owner.active;
-        await racePromiseWithAbortSignal(
-          Promise.all(predecessors),
-          resolveSessionControllerInjectionSignal(input, params.abortSignal),
-        );
+        const signal = resolveSessionControllerInjectionSignal(input, params.abortSignal);
+        await racePromiseWithAbortSignal(Promise.all(predecessors), signal);
         assertCurrent();
-        const current = captureSessionActiveSteerTarget({
-          activeRunScopeKey: input.mailbox.owner.id,
-          storePath,
-          sessionKey,
-          agentId,
-          sessionId: operation?.sessionId,
-          runId: activeSteer.runId,
-        });
+        const captureCurrent = () =>
+          captureSessionActiveSteerTarget({
+            activeRunScopeKey: input.mailbox.owner.id,
+            storePath,
+            sessionKey,
+            agentId,
+            sessionId: operation?.sessionId,
+            runId: activeSteer.runId,
+          });
+        let current = captureCurrent();
+        if (!current && operation && (await waitForReplyOperationBackend(operation, signal))) {
+          assertCurrent();
+          current = captureCurrent();
+        }
         if (
           !current ||
           current[replyMessageInjectionTargetOwner].ownerSettlement !==
