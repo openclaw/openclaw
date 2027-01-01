@@ -140,7 +140,7 @@ suite.define(() => {
             await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
               const server = socket.connectToServer();
               const frames = new ControlUiWebSocketFrames();
-              let heldId: string | undefined;
+              const heldIds = new Set<string>();
               const held: (string | Buffer)[] = [];
               socket.onMessage((message) => {
                 frames.sent(message);
@@ -152,19 +152,19 @@ suite.define(() => {
                 if (frame.method === "chat.send" && frame.params) {
                   sends.push(frame.params);
                 }
-                if (holdRequest?.(frame.method, frame.params?.sessionKey)) {
-                  heldId = frame.id;
-                  holdRequest = undefined;
+                if (frame.id && holdRequest?.(frame.method, frame.params?.sessionKey)) {
+                  heldIds.add(frame.id);
                 }
                 server.send(message);
               });
               server.onMessage((message) => {
                 const frame = frames.received(message);
-                if (heldId && frame?.responseId === heldId) {
+                if (frame?.responseId && heldIds.has(frame.responseId)) {
                   held.push(message);
                   if (frame.complete) {
                     heldResponse.resolve(() => {
-                      heldId = undefined;
+                      holdRequest = undefined;
+                      heldIds.clear();
                       for (const part of held.splice(0)) {
                         socket.send(part);
                       }
