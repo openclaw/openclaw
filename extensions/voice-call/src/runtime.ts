@@ -44,7 +44,10 @@ import {
   realtimeConversationUnavailableReason,
   resolveVoiceCallRealtimeTools,
 } from "./realtime-call-control.js";
-import { NO_CONSULT_INSTRUCTIONS } from "./realtime-defaults.js";
+import {
+  DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS,
+  NO_CONSULT_INSTRUCTIONS,
+} from "./realtime-defaults.js";
 import { resolveCallAgentId, resolveVoiceCallAgentId } from "./resolve-call-agent-id.js";
 import { resolveVoiceResponseModel } from "./response-model.js";
 import { setVoiceCallStateRuntime, type VoiceCallStateRuntime } from "./runtime-state.js";
@@ -191,7 +194,16 @@ async function createRealtimeInstructionsResolver(params: {
   const prepare = async (config: VoiceCallConfig, agentId: string) => {
     const build = (disabled: boolean) =>
       buildRealtimeVoiceInstructions({
-        baseInstructions: disabled ? NO_CONSULT_INSTRUCTIONS : config.realtime.instructions,
+        baseInstructions: disabled
+          ? [
+              config.realtime.instructions === DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS
+                ? ""
+                : config.realtime.instructions,
+              NO_CONSULT_INSTRUCTIONS,
+            ]
+              .filter(Boolean)
+              .join("\n\n")
+          : config.realtime.instructions,
         config: disabled
           ? {
               ...config,
@@ -347,7 +359,7 @@ export async function createVoiceCallRuntime(params: {
             config: { agentId, sessionScope: scope ?? effectiveConfig.sessionScope },
             callId: call.callId,
             phone: call.direction === "outbound" ? call.to : call.from,
-            mappedConsult: scope === "per-phone",
+            mappedConsult: scope !== undefined,
             explicitSessionKey: scope ? undefined : (pinnedKey ?? call.sessionKey),
             coreSession: cfg.session,
           });

@@ -618,7 +618,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     expect(runAgentTurn.mock.calls.map(([p]) => p.sessionKey)).toEqual([
       "agent:main:voice:consult:phone:15550001234",
       "agent:main:voice:consult:phone:15550001234",
-      "agent:main:voice:call:call-1",
+      "agent:main:voice:consult:call:call-1",
       "agent:main:main",
       "agent:main:original",
       key,
@@ -634,7 +634,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
   it("applies none before forced consult preflight and keeps the voice identity", async () => {
     const config = createRealtimeConfig({
       consultPolicy: "always",
-      instructions: "Always use openclaw_agent_consult.",
+      instructions: "Speak French throughout the call. Always use openclaw_agent_consult.",
       consultSessions: { "*": { inbound: "main", outbound: "none" } },
       agentContext: {
         enabled: true,
@@ -676,7 +676,11 @@ describe("createVoiceCallRuntime lifecycle", () => {
     await expect(preflight("main", true, call)).resolves.toBe("caller first");
     const registration = await realtimeArgs()[2](call);
     expect(registration.instructions).toContain("Service Desk");
-    expect(registration.instructions).not.toMatch(/openclaw_agent_consult|delegate to OpenClaw/i);
+    expect(registration.instructions).not.toMatch(/delegate to OpenClaw/i);
+    expect(registration.instructions).toContain("Speak French throughout the call.");
+    expect(registration.instructions.indexOf("Call capability override")).toBeGreaterThan(
+      registration.instructions.indexOf("Always use openclaw_agent_consult."),
+    );
     expect(registration.instructions).toContain("cannot check it on this call");
   });
 
@@ -883,7 +887,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
       createConsultRuntime(run, store),
     );
     await handler({ question: "Status?" }, "call-1", {});
-    expect(store["agent:main:voice:call:call-1"]).toMatchObject({
+    expect(store["agent:main:voice:consult:call:call-1"]).toMatchObject({
       sandbox: "required",
       createdActor: creation.actor,
     });

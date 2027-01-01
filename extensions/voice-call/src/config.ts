@@ -558,14 +558,14 @@ export function resolveVoiceCallSessionKey(params: {
       sessionKey: normalizedScopedKey,
     });
   }
-  const prefix = `agent:${normalizeAgentId(params.config.agentId)}:voice`;
+  const prefix = `agent:${normalizeAgentId(params.config.agentId)}:voice${params.mappedConsult ? ":consult" : ""}`;
   if (params.config.sessionScope === "per-call") {
     return `${prefix}:call:${params.callId}`.toLowerCase();
   }
   const normalizedPhone = normalizePhoneNumber(params.phone);
   if (params.mappedConsult) {
     return normalizedPhone && E164Schema.safeParse(params.phone).success
-      ? `${prefix}:consult:phone:${normalizedPhone}`
+      ? `${prefix}:phone:${normalizedPhone}`
       : `${prefix}:call:${params.callId}`.toLowerCase();
   }
   return (
