@@ -25,7 +25,6 @@ export type ClaudeCliHistoryParams = {
   throughCheckpointId?: string;
   localSessionId?: string;
   reseedReceipt?: CliSessionReseedReceipt;
-  onParent?: (id: string, parent: string) => void;
 };
 
 function readFinalSourceSendId(block: Message): unknown {
@@ -245,7 +244,6 @@ export async function visitClaudeCliSessionEntries(
     },
     byteLength,
     params.abortSignal,
-    params.onParent,
   );
 }
 
@@ -255,28 +253,24 @@ export async function visitClaudeCliSessionMessages(
   visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
 ): Promise<boolean> {
-  const calls = new Map<string, unknown[]>();
-  const queue: [Message, string | undefined][] = [];
-  const flush = () => {
-    for (const [row, id] of queue) {
-      visit(redactClaudeCliHistoryMessage(row), id);
-    }
-    queue.length = 0;
-    calls.clear();
-  };
+  const messages: Message[] = [];
+  let previousResponseId: string | undefined;
   const complete = await visitClaudeCliSessionEntries(
     filePath,
     params,
     (message, responseId) => {
-      appendCoalescedClaudeCliToolMessage(calls, message, () => queue.push([message, responseId]));
-      if (!calls.size) {
-        flush();
+      appendCoalescedClaudeCliToolMessage(messages, message);
+      if (messages.length > 1) {
+        visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
       }
+      previousResponseId = responseId;
     },
     byteLength,
   );
   if (complete) {
-    flush();
+    for (const message of messages) {
+      visit(redactClaudeCliHistoryMessage(message), previousResponseId);
+    }
   }
   return complete;
 }

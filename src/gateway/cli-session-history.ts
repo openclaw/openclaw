@@ -3,7 +3,6 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
-import { isToolCallContentType, resolveToolUseId } from "../chat/tool-content.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -28,7 +27,6 @@ import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory
 import {
   resolveImportedExternalIdentityKey,
   type CliHistoryIndex,
-  type HistoryRow,
 } from "./cli-session-history-index-policy.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
@@ -37,13 +35,11 @@ import {
 } from "./cli-session-history.claude-snapshot.js";
 import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
 import {
-  orderCliRestartRows,
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
   readChatHistoryPaginationKey,
   readIncrementalChatHistoryTail,
 } from "./session-history-tail.js";
-import { sessionLog } from "./session-log.js";
 import {
   filterSessionMessageHistoryVisibility,
   projectReplyPreview,
@@ -65,17 +61,7 @@ export type CliHistoryReaders = SessionTranscriptPageReader & {
   readHistoryRevision?: () => CliHistoryRevision | Promise<CliHistoryRevision>;
 };
 type Readers = CliHistoryReaders;
-type BlockActivity = { before: unknown[]; after: unknown[] };
-
-function withBlockActivity(message: unknown, activity: BlockActivity | undefined) {
-  const row = activity && asOptionalRecord(message);
-  return row && Array.isArray(row.content)
-    ? { ...row, content: [...activity.before, ...row.content, ...activity.after] }
-    : message;
-}
-
 type CachedIndex = {
-  activity: Map<number, BlockActivity>;
   database?: EngineConnection;
   key: string;
   index: CliHistoryIndex;
@@ -100,18 +86,7 @@ function retire(identity: string): void {
   cached.index.close();
 }
 
-function nativeAnswerCoverage(session: string) {
-  const positions = new Map<string, number | string>();
-  const restored = new Map<number, { run: string; stream: number; anchor?: number }>();
-  const nativeTools = new Map<string, Map<string, { index: number; blocks: unknown[] }>>();
-  const activity = new Map<number, BlockActivity>();
-  const positionOf = (id: unknown) => {
-    let node = typeof id === "string" ? positions.get(id) : undefined;
-    for (let left = positions.size; typeof node === "string" && left > 0; left--) {
-      node = positions.get(node);
-    }
-    return typeof node === "number" ? node : undefined;
-  };
+function nativeAnswerCoverage() {
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
   const covered = new Map<number, number>();
   const hash = (text: string) => createHash("sha256").update(text, "utf16le");
@@ -139,42 +114,9 @@ function nativeAnswerCoverage(session: string) {
   };
   return {
     covered,
-    activity,
     flush,
-    onParent: (id: string, parent: string) => positions.set(id, parent),
-    order: (rows: Pick<HistoryRow, "id" | "import_ref">[]) => {
-      if (!restored.size) {
-        return;
-      }
-      orderCliRestartRows(rows, (row) => restored.get(row.id) ?? row.import_ref);
-    },
     observe(message: Record<string, unknown>, responseId: string | undefined, index: number) {
       const key = resolveImportedExternalIdentityKey(asOptionalRecord(message["__openclaw"]));
-      const uuid = asOptionalRecord(message["__openclaw"])?.externalId;
-      if (typeof uuid === "string") {
-        positions.set(uuid, index);
-      }
-      if (
-        key &&
-        message.role === "assistant" &&
-        Array.isArray(message.content) &&
-        message.content.some((part) => asOptionalRecord(part)?.type === "text")
-      ) {
-        const tools = new Map<string, { index: number; blocks: unknown[] }>();
-        for (const [i, part] of message.content.entries()) {
-          const block = asOptionalRecord(part);
-          const id = block && resolveToolUseId(block);
-          if (id && isToolCallContentType(block?.type)) {
-            tools.set(id, { index: i, blocks: [part] });
-          }
-          if (id && block?.type === "tool_result") {
-            tools.get(id)?.blocks.push(part);
-          }
-        }
-        if (tools.size) {
-          nativeTools.set(key, tools);
-        }
-      }
       if (!responseId || !key || message.role !== "assistant") {
         flush(index - 1);
         return;
@@ -204,42 +146,14 @@ function nativeAnswerCoverage(session: string) {
       }
     },
     match(message: unknown, localId: number) {
+      if (!groups.size) {
+        return;
+      }
       const row = asOptionalRecord(message);
       if (row?.role !== "assistant") {
         return;
       }
-      const meta = asOptionalRecord(row["__openclaw"]);
-      const key = resolveImportedExternalIdentityKey(meta);
-      if (meta?.importedFrom === "claude-cli" && typeof meta.cliStreamPosition === "number") {
-        if (meta.cliRestart !== true || typeof meta.runId !== "string") {
-          return;
-        }
-        const place = { run: meta.runId, stream: meta.cliStreamPosition };
-        if (meta.cliSessionId !== session) {
-          restored.set(localId, place);
-          return;
-        }
-        const parent = positionOf(meta.cliPreviousId);
-        if (parent === undefined && !meta.externalId && meta.cliPreviousId) {
-          sessionLog.debug("CLI restart history: unresolved parents", { unresolvedParents: 1 });
-        }
-        const call = positionOf(meta.cliAssistantId);
-        const anchor =
-          positionOf(meta.externalId) ?? (meta.externalId ? (call ?? parent) : (parent ?? call));
-        restored.set(localId, { ...place, anchor });
-        if (key && typeof meta.cliBlockIndex === "number" && Array.isArray(meta.cliToolUseIds)) {
-          const before: unknown[] = [];
-          const after: unknown[] = [];
-          for (const id of meta.cliToolUseIds) {
-            const item = typeof id === "string" ? nativeTools.get(key)?.get(id) : undefined;
-            if (item) {
-              (item.index < meta.cliBlockIndex ? before : after).push(...item.blocks);
-            }
-          }
-          activity.set(localId + 1, { before, after });
-        }
-        return;
-      }
+      const key = resolveImportedExternalIdentityKey(asOptionalRecord(row["__openclaw"]));
       const group = key ? groups.get(key) : undefined;
       const source = group && readClaudeReplyContent(row.content);
       if (!group || !source?.text || !source.supported || source.thinking) {
@@ -358,10 +272,10 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       pendingBuilds.set(buildKey, build.promise);
     }
     try {
-      const coverage = nativeAnswerCoverage(native.cliSessionId);
+      const coverage = nativeAnswerCoverage();
       const complete = await visitClaudeCliSessionMessages(
         source[0],
-        { ...native, onParent: coverage.onParent },
+        native,
         (message, responseId) => {
           coverage.observe(message, responseId, index.importedCount);
           index.appendImported(message);
@@ -385,7 +299,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
           throw new Error("Indexed CLI history requires a canonical source sequence");
         }
         coverage.match(message, seq - 1);
-        return { message: withBlockActivity(message, coverage.activity.get(seq)), seq };
+        return { message, seq };
       };
       for (;;) {
         const page = await readers.readSessionMessagesPageWithStatsAsync(scope, {
@@ -436,10 +350,9 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       }
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
-      index.finish(coverage.covered, coverage.order);
+      index.finish(coverage.covered);
       if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
         cached = {
-          activity: coverage.activity,
           database: revision?.database,
           key,
           index,
@@ -464,15 +377,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
           retire(oldest);
         }
       } else {
-        cached = {
-          activity: coverage.activity,
-          key,
-          index,
-          readWindow,
-          displaySource,
-          leafEventId,
-          release: () => {},
-        };
+        cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
       }
     } catch (error) {
       index.close();
@@ -547,7 +452,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       for (const message of localPage.messages) {
         const seq = readChatHistoryMessageSeq(message);
         if (seq !== undefined) {
-          localMessages.set(seq, withBlockActivity(message, cached.activity.get(seq)));
+          localMessages.set(seq, message);
         }
       }
     }

@@ -174,37 +174,36 @@ function normalizeClaudeCliContent(
 }
 
 export function appendCoalescedClaudeCliToolMessage(
-  calls: Map<string, unknown[]>,
+  messages: TranscriptLikeMessage[],
   message: TranscriptLikeMessage,
-  append: () => void,
 ): void {
-  const blocks = Array.isArray(message.content) ? message.content : [];
-  if (message.role === "user" && blocks.length && blocks.every(isToolResultBlock)) {
-    const remaining = blocks.filter((block) => {
-      const id = resolveToolUseId(block);
-      const call = id && calls.get(id);
-      if (!call) {
-        return true;
-      }
-      call.push(block);
-      calls.delete(id);
-      return false;
+  const prior = messages.at(-1);
+  const callBlocks =
+    prior?.role === "assistant" && Array.isArray(prior.content) ? prior.content : [];
+  const resultBlocks =
+    message.role === "user" && Array.isArray(message.content) ? message.content : [];
+  if (
+    callBlocks.length > 0 &&
+    callBlocks.every(isToolCallBlock) &&
+    resultBlocks.length > 0 &&
+    resultBlocks.every(isToolResultBlock)
+  ) {
+    const callIds = new Set(
+      callBlocks.map(resolveToolUseId).filter((id): id is string => Boolean(id)),
+    );
+    const allResultsMatch = resultBlocks.every((block) => {
+      const toolUseId = resolveToolUseId(block);
+      return Boolean(toolUseId && callIds.has(toolUseId));
     });
-    if (!remaining.length) {
+    if (allResultsMatch) {
+      messages[messages.length - 1] = {
+        ...prior,
+        content: [...callBlocks, ...resultBlocks],
+      };
       return;
     }
-    message.content = remaining;
-  } else if (message.role === "user") {
-    calls.clear();
-  } else if (message.role === "assistant") {
-    for (const block of blocks) {
-      const id = isToolCallBlock(block) && resolveToolUseId(block);
-      if (id) {
-        calls.set(id, blocks);
-      }
-    }
   }
-  append();
+  messages.push(message);
 }
 
 function isClaudeCliVisibleHarnessContext(entry: ClaudeCliProjectEntry): boolean {
@@ -498,7 +497,6 @@ export async function visitClaudeCliProjectEntries(
   visit: ClaudeHistoryEntryVisitor,
   byteLength?: number,
   signal?: AbortSignal,
-  onParent?: (id: string, parent: string) => void,
 ): Promise<boolean> {
   signal?.throwIfAborted();
   if (byteLength === 0) {
@@ -569,13 +567,6 @@ export async function visitClaudeCliProjectEntries(
       } catch {
         continue;
       }
-      if (
-        entry.isSidechain !== true &&
-        typeof entry.uuid === "string" &&
-        typeof entry.parentUuid === "string"
-      ) {
-        onParent?.(entry.uuid, entry.parentUuid);
-      }
       await draft.accept(entry, lineNumber, line.length, lineBytes);
       if (throughCheckpointId !== undefined && entry.uuid === throughCheckpointId) {
         await draft.flush();
@@ -611,7 +602,6 @@ export async function readClaudeCliFallbackSeed(params: {
   let lastSummary: string | undefined;
   let lastBoundaryFallback: string | undefined;
   let windowedTurns: TranscriptLikeMessage[] = [];
-  const calls = new Map<string, unknown[]>();
   const toolNameRegistry: ToolNameRegistry = new Map();
 
   try {
@@ -632,7 +622,6 @@ export async function readClaudeCliFallbackSeed(params: {
           lastBoundaryFallback = normalizeOptionalString(parsed.content) ?? lastBoundaryFallback;
           windowedTurns = [];
           toolNameRegistry.clear();
-          calls.clear();
           return;
         }
 
@@ -646,7 +635,7 @@ export async function readClaudeCliFallbackSeed(params: {
           },
         );
         if (message) {
-          appendCoalescedClaudeCliToolMessage(calls, message, () => windowedTurns.push(message));
+          appendCoalescedClaudeCliToolMessage(windowedTurns, message);
         }
       },
     );
