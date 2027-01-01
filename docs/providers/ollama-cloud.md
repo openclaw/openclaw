@@ -65,6 +65,12 @@ Ollama retired `minimax-m2.7`, `mistral-large-3:675b`, and `nemotron-3-nano:30b`
 2026-11-09. A config that still names one fails on `https://ollama.com`. Switch with
 `openclaw models set`.
 
+## Context pruning
+
+With `agents.defaults.contextPruning.mode: "cache-ttl"`, the `ollama-cloud` provider can
+prune old tool results after `ttl` passes since the last request, using the same
+thresholds as other eligible routes. See [session pruning](/concepts/session-pruning).
+
 ## Troubleshooting
 
 - `Ollama Cloud requires an API key` or `Set OLLAMA_API_KEY`: provide a real cloud

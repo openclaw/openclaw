@@ -78,7 +78,8 @@ yourself, OpenClaw does not change it. Each clearing logs:
 
 ### Client-side pruning
 
-Amazon Bedrock, Google, Microsoft Foundry, OAuth, proxies, Vertex, and other
+Amazon Bedrock, Google, Microsoft Foundry, OAuth, Ollama (the `ollama` provider on a
+local host and the direct `ollama-cloud` provider), proxies, Vertex, and other
 eligible routes prune inside OpenClaw:
 
 1. OpenClaw waits until `ttl` has passed since the last successful model request.

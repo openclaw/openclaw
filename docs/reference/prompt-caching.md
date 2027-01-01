@@ -270,6 +270,15 @@ The CLI manages its own cache. `cacheRetention` has no effect; OpenClaw only rep
 To see cache hits in `cacheRead`, start [vLLM](/providers/vllm#report-prompt-cache-hits)
 with `--enable-prompt-tokens-details` or [SGLang](/providers/sglang) with `--enable-cache-report`.
 
+### Ollama
+
+Pruning applies to the native Ollama API (`api: "ollama"`) on both routes:
+
+- the `ollama` provider on a local Ollama host, for local models and for signed-in `:cloud` models
+- the `ollama-cloud` provider, calling `https://ollama.com` directly
+
+After the configured `ttl` has elapsed since the last successful model request, OpenClaw can prune eligible tool results client-side. The usual [session pruning](/concepts/session-pruning) thresholds apply. This timer does not measure server-side cache expiration. A legacy `api: "openai-completions"` Ollama route uses the standard custom-provider check instead (`compat.supportsPromptCacheKey`).
+
 ### Other providers
 
 If a provider supports none of these modes, `cacheRetention` has no effect.
