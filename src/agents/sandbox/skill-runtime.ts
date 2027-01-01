@@ -64,16 +64,13 @@ export type SandboxSkillRuntimeAdmission =
 
 const MINIMUM_BUN_VERSION = "1.3.3";
 const INSTALLED_RUNTIME = `Node or Bun ${MINIMUM_BUN_VERSION} or later`;
-const RUNTIME_PENDING =
-  "Bundled skill runtime is pending sandbox admission. Resume a sandboxed turn to qualify it. " +
-  `For a custom image, provide ${INSTALLED_RUNTIME}; preserve needed data before using openclaw sandbox recreate.`;
+const RUNTIME_PENDING = `Resume a sandboxed turn to qualify bundled helpers. If the runtime is incompatible, provide ${INSTALLED_RUNTIME} in the image.`;
 
 export type SkillRuntimeBudget = { signal: AbortSignal; timeoutMs: number };
 
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
   guestSkillsDir: string;
-  usesDefaultImage: boolean;
   rootIdentity: string;
   signal?: AbortSignal;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
@@ -103,7 +100,7 @@ export async function admitSandboxSkillRuntime(params: {
     params.rootIdentity,
     params.guestSkillsDir,
   ]);
-  const cached = params.usesDefaultImage ? admittedRuntimes.get(admissionKey) : undefined;
+  const cached = admittedRuntimes.get(admissionKey);
   if (
     cached &&
     params.verifyExisting &&
@@ -226,11 +223,7 @@ exit 3`
       }
     }
   }
-  if (
-    params.requiredRuntime?.kind === "installed" ||
-    !params.usesDefaultImage ||
-    (!params.requiredRuntime && !params.stage)
-  ) {
+  if (params.requiredRuntime?.kind === "installed" || (!params.requiredRuntime && !params.stage)) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
   const platform = await execContainer(
@@ -298,7 +291,7 @@ exit 3`
   if (probe.code !== 0) {
     return {
       kind: "pending",
-      reason: `The packaged helper runtime could not execute in this sandbox. Preserve its data, then rebuild the default image and use openclaw sandbox recreate; custom images must provide ${INSTALLED_RUNTIME}.`,
+      reason: `Packaged Node could not run. Preserve sandbox data, add ${INSTALLED_RUNTIME} to your image, then use openclaw sandbox recreate.`,
     };
   }
   const actual = parseReply(probe.stdout);

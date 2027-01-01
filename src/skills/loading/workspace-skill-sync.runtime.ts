@@ -714,7 +714,7 @@ export async function syncWorkspaceSkills(params: {
             generation.origin === source.relativePath &&
             generation.contextKey === sandboxRuntime.contextKey,
         );
-      if (!previous || (previous.runtime.kind === "bundled" && !sandboxRuntime.usesDefaultImage)) {
+      if (!previous) {
         return false;
       }
       const usage = await readSyncedSkillGeneration(

@@ -74,7 +74,6 @@ function setup() {
   const input = {
     backend,
     guestSkillsDir: "/workspace/skills",
-    usesDefaultImage: true,
     rootIdentity: randomUUID(),
     stage,
     verifyExisting: vi.fn(async () => verified),
@@ -154,12 +153,14 @@ it.each(["missing", "replaced", "retained", "refused"])(
   },
 );
 
-it.each(["custom", "writable", "covered", "unavailable"] as const)(
+it.each(["wrong-platform", "writable", "covered", "unavailable"] as const)(
   "does not publish an unqualified %s runtime",
   async (mode) => {
     const f = setup();
-    if (mode === "custom") {
-      f.input.usesDefaultImage = false;
+    if (mode === "wrong-platform") {
+      f.exec
+        .mockResolvedValueOnce({ stdout: `${"a".repeat(64)} true false`, stderr: "", code: 0 })
+        .mockResolvedValueOnce({ stdout: "linux s390x", stderr: "", code: 0 });
     }
     if (mode === "writable") {
       f.owner.mountPlan.binds = ["/owned/skills:/workspace/skills:rw"];
@@ -177,7 +178,7 @@ it.each(["custom", "writable", "covered", "unavailable"] as const)(
     } else {
       expect(result).toMatchObject({ kind: "pending" });
     }
-    if (mode === "custom") {
+    if (mode === "wrong-platform") {
       expect(f.stage).not.toHaveBeenCalled();
     }
   },
@@ -216,7 +217,7 @@ it.each(["node", "bun"] as const)(
         }),
       ),
     });
-    expect(await admitSandboxSkillRuntime({ ...f.input, usesDefaultImage: false })).toMatchObject({
+    expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({
       kind: "installed",
       family,
       executable: `/usr/bin/${family}`,
@@ -225,15 +226,17 @@ it.each(["node", "bun"] as const)(
   },
 );
 
-it("leaves an incapable custom runtime pending", async () => {
+it("leaves an incompatible guest pending after testing the packaged interpreter", async () => {
   const f = setup();
   f.run
     .mockReset()
     .mockResolvedValue({ code: 3, stderr: Buffer.alloc(0), stdout: Buffer.alloc(0) });
-  expect(await admitSandboxSkillRuntime({ ...f.input, usesDefaultImage: false })).toMatchObject({
+  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({
     kind: "pending",
+    reason: expect.stringContaining("Packaged Node could not run"),
   });
-  expect(f.stage).not.toHaveBeenCalled();
+  expect(f.stage).toHaveBeenCalledOnce();
+  expect(f.run).toHaveBeenCalledTimes(2);
 });
 
 it.each(["node", "bun"] as const)(
@@ -421,7 +424,7 @@ it.skipIf(process.platform !== "linux").for([
       }
       return { code: result.status, stdout: result.stdout, stderr: result.stderr };
     });
-    const input = { ...f.input, usesDefaultImage: false };
+    const input = { ...f.input, stage: undefined };
     const admission = await admitSandboxSkillRuntime(input);
     const requiredRuntime = {
       kind: "installed" as const,

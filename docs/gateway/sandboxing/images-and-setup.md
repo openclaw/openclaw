@@ -80,9 +80,11 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
 
 When a selected bundled skill declares a JavaScript runtime requirement, Docker and Podman
 sandboxes first use their existing Node or Bun (1.3.3 or later). Bun runs helpers with
-`--no-env-file --no-install` so they use the caller's environment. When the effective image is
-`openclaw-sandbox:trixie-slim` or `openclaw-sandbox-common:trixie-slim`, OpenClaw
-can also qualify its packaged Linux x64 or ARM64 Node runtime through the read-only skills mount.
+`--no-env-file --no-install` so they use the caller's environment. OpenClaw checks the login
+shell and the image's PATH. If neither provides a usable runtime, it can run packaged Node
+through the read-only skills mount on Linux x64 or ARM64. The same checks apply to the
+default image, the common image, and custom images. The actual guest must run the verified
+executable before OpenClaw selects the helper.
 The selected skill instructions show that executable's path. This does not change the
 container's PATH, install packages, enable network access, or restart an active session.
 
@@ -104,9 +106,9 @@ another authorized session. Removing it from the global bundled allowlist or dis
 skill configuration revokes its sandbox copies. A missing source can retain an older selection
 only when the current package identity, selection policy, and recorded runtime still qualify.
 
-Custom image settings remain operator-owned. Supply Node or a supported Bun in that image. If the packaged
-runtime cannot run in an older default sandbox, preserve data you need, build the current default
-image, stop the Gateway, and [recreate the affected sandbox](/cli/sandbox#openclaw-sandbox-recreate).
+If the guest cannot run packaged Node, preserve data you need, build the current default
+image or add Node or a supported Bun to your custom image, stop the Gateway, and
+[recreate the affected sandbox](/cli/sandbox#openclaw-sandbox-recreate).
 Copying this metadata into user, workspace, or plugin skills does not authorize runtime delivery
 or change their instructions.
 

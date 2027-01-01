@@ -72,7 +72,6 @@ async function createFixture(skillDirectory = "demo") {
   const selection: {
     contextKey: string;
     backend?: SandboxBackendHandle;
-    usesDefaultImage?: boolean;
   } = {
     contextKey: "a".repeat(64),
   };
@@ -88,7 +87,6 @@ async function createFixture(skillDirectory = "demo") {
     config,
     readOnlyTarget: true,
     sandboxRuntime: {
-      usesDefaultImage: selection.usesDefaultImage ?? true,
       guestSkillsDir: "/workspace/skills",
       contextKey: selection.contextKey,
       backend: selection.backend,
@@ -1764,7 +1762,7 @@ it("does not advertise missing packaged Node during a prompt-only sync", async (
 });
 
 it.each(["bundled", "installed"] as const)(
-  "applies explicit image policy to prompt-only retained %s runtime selection",
+  "requires a recognized packaged path for prompt-only retained %s runtime selection",
   async (kind) => {
     const f = await createFixture();
     f.admission.mockResolvedValue(
@@ -1786,7 +1784,6 @@ it.each(["bundled", "installed"] as const)(
           },
     );
     const [original] = await f.sync();
-    f.selection.usesDefaultImage = false;
     f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
     f.pending.mockClear();
     const selected = await f.sync();

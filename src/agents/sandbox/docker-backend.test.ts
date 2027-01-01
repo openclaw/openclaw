@@ -122,7 +122,6 @@ it.skipIf(process.platform !== "linux").each(["profile", "image"] as const)(
     const input = {
       backend,
       guestSkillsDir: "/workspace/skills",
-      usesDefaultImage: false,
       rootIdentity: "fixture",
     };
     const requiredRuntime = {
