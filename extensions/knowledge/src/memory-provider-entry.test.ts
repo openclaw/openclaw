@@ -716,17 +716,17 @@ exec(script)`,
 }
 
 it.each([
-  { limit: "item", width: 20, repeated: 19, sizes: [19, 2] },
-  { limit: "byte", width: 1000, repeated: 17, sizes: [16, 3] },
-])("keeps a passage whole at the $limit limit of a note import", ({ width, repeated, sizes }) => {
-  const passages = Array.from({ length: repeated + 1 }, (_, i) => `${i} `.padEnd(width, "x"));
+  { limit: "item", fill: "", repeated: 19, sizes: [19, 2] },
+  { limit: "byte", fill: "日".repeat(495), repeated: 11, sizes: [11, 2] },
+])("keeps a passage whole at the $limit limit of a note import", ({ fill, repeated, sizes }) => {
+  const passages = Array.from({ length: repeated + 1 }, (_, i) => `${i}.${fill}`);
   const items = passages.map((excerpt) => ({ kind: "fact", excerpt }));
   const { batches } = memoryNoteExtraction.readResult(
     { items: [...items, { kind: "preference", excerpt: passages.at(-1) }] },
     passages.join("\n"),
     "MEMORY.md",
   );
-  expect(batches.map((batch) => batch.items.length)).toEqual(sizes);
+  expect(batches?.map((batch) => batch.items.length)).toEqual(sizes);
 });
 
 it("continues a selected directory after the last returned filename", async () => {
