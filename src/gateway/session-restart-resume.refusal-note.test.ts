@@ -63,6 +63,7 @@ async function withRefusedResume(
     marker?: Marker;
     shell?: boolean;
     ownerRemoved?: boolean;
+    crashLoop?: boolean;
     signal: AbortSignal;
   },
   run: (fixture: {
@@ -136,7 +137,7 @@ async function withRefusedResume(
       const warn = vi.fn();
       const context = Object.assign(
         createContext([], () => cfg),
-        { lifecycleRuntime },
+        { lifecycleRuntime, restartLoopBreakerTripped: params.crashLoop },
       );
       await resumeMarkedSessions({ context, signal, log: { warn } });
       const skipped = warn.mock.calls
@@ -322,6 +323,7 @@ it.for([
     source: none,
     saved: { admittedSource: owner, route: chat },
     entry: { lifecycleRunId: "interrupted" },
+    crashLoop: true,
     notices: [NOTE],
   },
   {
@@ -330,6 +332,7 @@ it.for([
     source: none,
     saved: { admittedSource: owner, route: chat },
     entry: { lifecycleRunId: "interrupted" },
+    crashLoop: true,
     ownerRemoved: true,
     notices: [],
   },
@@ -382,7 +385,9 @@ it.for([
       },
       async ({ restart, notices, transcript }) => {
         await restart();
-        expect(await transcript()).toContain("Before retrying, check whether earlier actions");
+        const history = await transcript();
+        expect(history).toContain("Before retrying, check whether earlier actions");
+        expect(history.includes("crashed several times in a row")).toBe(Boolean(params.crashLoop));
         expect(notices).toEqual(
           expected.map((text) => expect.objectContaining({ text: expect.stringContaining(text) })),
         );

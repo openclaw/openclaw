@@ -105,10 +105,16 @@ export async function recordRestartResumeFailure(params: {
       2048,
     ),
   );
+  const saved = hasAdmittedRestartSource(params.savedMarker, runId)
+    ? params.savedMarker
+    : undefined;
+  const selected = selectRestartResumeOperatorSource(entry, entry.resumeAfterRestart ?? {});
   const reason =
-    error instanceof OperatorRefusalError
-      ? operatorRefusalText(error.refusal, "resume this run after the Gateway restarted")
-      : `The Gateway restarted, but this run could not resume. ${diagnostic} Resolve this error, then send a new message to continue.`;
+    noteContext?.restartLoopBreakerTripped && saved && selected.kind === "unavailable"
+      ? "The Gateway crashed several times in a row, so OpenClaw did not resume this run. Send a new message to continue."
+      : error instanceof OperatorRefusalError
+        ? operatorRefusalText(error.refusal, "resume this run after the Gateway restarted")
+        : `The Gateway restarted, but this run could not resume. ${diagnostic} Resolve this error, then send a new message to continue.`;
   await recordGatewaySessionRunFailure({
     target: {
       ...target,
@@ -123,9 +129,6 @@ export async function recordRestartResumeFailure(params: {
     notice: `Before retrying, check whether earlier actions took effect or any workers are still running. ${reason}`,
     assertCommitAllowed: () => signal.throwIfAborted(),
   });
-  const saved = hasAdmittedRestartSource(params.savedMarker, runId)
-    ? params.savedMarker
-    : undefined;
   const { channel, to, accountId, threadId } =
     entry.resumeAfterRestart?.route ?? saved?.route ?? deliveryContextFromSession(entry) ?? {};
   const cfg = noteContext?.getRuntimeConfig();
@@ -133,7 +136,6 @@ export async function recordRestartResumeFailure(params: {
   if (!cfg || !channel || !to || !accountId || !noteRunId) {
     return;
   }
-  const selected = selectRestartResumeOperatorSource(entry, entry.resumeAfterRestart ?? {});
   const source = selected.kind === "unavailable" ? (saved?.admittedSource ?? selected) : selected;
   const own = parseSessionDeliveryRoute(target.sessionKey);
   const peerId = normalizeConversationPeerId(channel, to);
