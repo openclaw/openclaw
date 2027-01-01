@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolveQaEvidenceContainment } from "../../extensions/qa-lab/src/evidence-summary-schema.js";
 import {
   getEffectiveQaEvidenceEntries,
   type QaEvidenceSummaryJson,
@@ -57,7 +58,7 @@ export function maturityComparison(scores: QaMaturityScores, ranked: QaMaturityT
     }
   }
   return [
-    "Only ranked surfaces with the same ID, unchanged coverage ID set and no unscored categories are compared like for like. Full averages also reflect changes in scope.",
+    "The like-for-like comparison includes only ranked surfaces with no unscored categories. It holds surface IDs and coverage ID sets constant, but category groupings and weights can change. Full averages also reflect changes in scope.",
     "",
     "| Scope | Surfaces | Quality | Completeness |",
     "| --- | --- | --- | --- |",
@@ -75,6 +76,10 @@ export function evidenceConfidence(
 ) {
   const exceptions = new Map<string, Set<string>>();
   const transports = new Map<string, Set<string>>();
+  const containment =
+    evidence.schemaVersion === 3
+      ? resolveQaEvidenceContainment(evidence.occurrences, evidence.entries)
+      : undefined;
   for (const entry of getEffectiveQaEvidenceEntries(evidence)) {
     const status = entry.result.status;
     if (status !== "fail" && status !== "blocked") {
@@ -88,7 +93,11 @@ export function evidenceConfidence(
       );
       transports.set(channel.id, labels);
     }
-    for (const claim of entry.coverage) {
+    const coverage =
+      containment && "binding" in entry
+        ? containment.projectCoverage(entry.binding.occurrenceId, entry.coverage)
+        : entry.coverage;
+    for (const claim of coverage) {
       if (claim.role === "primary") {
         const labels = exceptions.get(claim.id) ?? new Set<string>();
         labels.add(status);

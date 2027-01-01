@@ -121,7 +121,7 @@ Evidence refreshes do not change review dates. Category rationales and evidence 
 
 Baseline: openclaw@8ed53461481605cd702a9e7da01310d08de11669.
 
-Only ranked surfaces with the same ID, unchanged coverage ID set and no unscored categories are compared like for like. Full averages also reflect changes in scope.
+The like-for-like comparison includes only ranked surfaces with no unscored categories. It holds surface IDs and coverage ID sets constant, but category groupings and weights can change. Full averages also reflect changes in scope.
 
 | Scope                   | Surfaces | Quality | Completeness |
 | ----------------------- | -------- | ------- | ------------ |

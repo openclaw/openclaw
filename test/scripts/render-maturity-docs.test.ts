@@ -80,6 +80,38 @@ function createMaturityInvocation(count: number) {
   });
 }
 
+function encloseEvidence(
+  generatedAt: string,
+  result: Parameters<ReturnType<typeof createMaturityInvocation>["complete"]>[1],
+) {
+  const { childEvidence } = result;
+  const parent = createMaturityInvocation(1);
+  const parentObservation = parent.begin(0);
+  const parentAnchor = parent.anchors[0];
+  if (!parentAnchor) {
+    throw new Error("fixture is missing its scheduled parent");
+  }
+  parent.complete(parentObservation, {
+    ...result,
+    receipts: [
+      {
+        id: `${parentObservation}:child`,
+        phase: "prepared",
+        identity: parentAnchor.launch,
+        artifact: {
+          kind: "producer-evidence",
+          path: "child.json",
+          source: "maturity-renderer-fixture",
+          sha256: createHash("sha256").update(JSON.stringify(childEvidence)).digest("hex"),
+        },
+      },
+    ],
+  });
+  parent.select(0, parentObservation);
+  const evidence = parent.snapshot({ generatedAt, profile: "all" });
+  return { evidence, parentAnchor };
+}
+
 function missingCounts(total = 0) {
   return { total, fulfilled: 0, missing: total, fulfillmentPercent: 0 };
 }
@@ -340,32 +372,11 @@ describe("maturity docs renderer CLI", () => {
       });
       child.select(0, childObservation);
       const childEvidence = child.snapshot({ generatedAt: legacy.generatedAt });
-      const parent = createMaturityInvocation(1);
-      const parentObservation = parent.begin(0);
-      const parentAnchor = parent.anchors[0];
-      if (!parentAnchor) {
-        throw new Error("fixture is missing its scheduled parent");
-      }
-      parent.complete(parentObservation, {
+      const { evidence, parentAnchor } = encloseEvidence(legacy.generatedAt, {
         status: "pass",
         entries: legacy.entries,
         childEvidence,
-        receipts: [
-          {
-            id: `${parentObservation}:child`,
-            phase: "prepared",
-            identity: parentAnchor.launch,
-            artifact: {
-              kind: "producer-evidence",
-              path: "child.json",
-              source: "maturity-renderer-fixture",
-              sha256: createHash("sha256").update(JSON.stringify(childEvidence)).digest("hex"),
-            },
-          },
-        ],
       });
-      parent.select(0, parentObservation);
-      const evidence = parent.snapshot({ generatedAt: legacy.generatedAt, profile: "all" });
       if (status === "ownerless") {
         evidence.occurrences.push({
           ...parentAnchor,
@@ -845,7 +856,6 @@ describe("maturity docs renderer CLI", () => {
     const dir = tempDirs.make("openclaw-maturity-scope-");
     const taxonomyPath = path.join(dir, "taxonomy.yaml");
     const scoresPath = path.join(dir, "scores.yaml");
-    const evidenceDir = path.join(dir, "evidence");
     const category = { id: "setup", name: "Setup", category_note: "Fixture" };
     const taxonomy = taxonomyFixture(category);
     writeYaml(taxonomyPath, {
@@ -913,15 +923,48 @@ describe("maturity docs renderer CLI", () => {
         },
       ],
     });
-    writeQaEvidence({
-      dir: evidenceDir,
+    const {
+      evidenceDir,
+      evidencePath,
+      evidence: legacy,
+    } = evidenceFixture({
       taxonomyPath,
       entries: [
         { id: "blocked", status: "blocked" },
         { id: "failed", status: "fail" },
       ],
-      scorecard: allProfileScorecardFixture(2, taxonomyPath),
+      scorecard: allProfileScorecardFixture(3, taxonomyPath),
     });
+    const child = createMaturityInvocation(2);
+    for (const [index, entry] of legacy.entries.entries()) {
+      const attempt = child.begin(index);
+      child.complete(attempt, {
+        status: entry.result.status,
+        entries: [
+          { ...entry, coverage: [...entry.coverage, { id: "preview.feature", role: "primary" }] },
+        ],
+      });
+      child.select(index, attempt);
+    }
+    const { evidence } = encloseEvidence(legacy.generatedAt, {
+      status: "fail",
+      entries: [
+        {
+          test: { id: "parent", kind: "qa-scenario", title: "Parent" },
+          coverage: [],
+          result: { status: "fail" },
+        },
+      ],
+      childEvidence: child.snapshot({ generatedAt: legacy.generatedAt }),
+      childCoverage: [
+        { id: "tools.evidence", role: "primary" },
+        { id: "preview.feature", role: "secondary" },
+      ],
+    });
+    fs.writeFileSync(
+      evidencePath,
+      JSON.stringify({ ...evidence, profilePlan: legacy.profilePlan, scorecard: legacy.scorecard }),
+    );
     const result = renderEvidence(
       dir,
       evidenceDir,
