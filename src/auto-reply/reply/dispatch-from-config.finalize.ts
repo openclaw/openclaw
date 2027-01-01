@@ -424,6 +424,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     !sessionWriterDeliveryRevoked &&
     !channelTransformSuppressed;
   const noVisibleReplyFallbackAllowed = () => !suppressDelivery && fallbackEligible();
+  const internalEvent = state.params.replyOptions?.internalEventExecution;
+  if (internalEvent) {
+    state.completeDispatchReplyOperation();
+  }
   let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
   if (
     noVisibleReplyFallbackAllowed() ||
@@ -554,7 +558,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   );
   const completion = replyCompletion();
   state.replyOperationRunState.replyCompletion = completion;
-  state.completeDispatchReplyOperation();
+  if (!internalEvent) {
+    state.completeDispatchReplyOperation();
+  }
   const result = state.attachSourceReplyDeliveryMode({
     queuedFinal,
     counts,
