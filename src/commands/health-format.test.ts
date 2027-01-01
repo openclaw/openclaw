@@ -288,6 +288,72 @@ describe("formatHealthChannelLines", () => {
       "Plugins: warning - 1 additional plugin warnings; run openclaw doctor",
     ]);
   });
+
+  it.each(["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"])(
+    "ignores inherited Object.prototype entries for missing channel or account key %s",
+    (key) => {
+      const missingChannelSummary = createHealthSummary({
+        channels: {},
+        channelOrder: [key],
+        channelLabels: {},
+      });
+      expect(formatHealthChannelLines(missingChannelSummary)).toEqual([]);
+
+      const missingAccountSummary = createHealthSummary({
+        channels: {
+          telegram: {
+            configured: false,
+            accounts: {},
+          },
+        },
+        channelOrder: ["telegram"],
+        channelLabels: { telegram: "Telegram" },
+      });
+      expect(
+        formatHealthChannelLines(missingAccountSummary, {
+          accountIdsByChannel: { telegram: [key] },
+        }),
+      ).toEqual(["Telegram: not configured"]);
+    },
+  );
+
+  it("uses own channel and account entries when a key shares an Object.prototype name", () => {
+    const ownChannelMissingLabel = createHealthSummary({
+      channels: {
+        toString: {
+          configured: false,
+          accounts: {},
+        },
+      },
+      channelOrder: ["toString"],
+      channelLabels: {},
+    });
+    expect(formatHealthChannelLines(ownChannelMissingLabel, { accountIdsByChannel: {} })).toEqual([
+      "toString: not configured",
+    ]);
+
+    const ownAccountEntry = createHealthSummary({
+      channels: {
+        telegram: {
+          configured: false,
+          accounts: {
+            toString: {
+              accountId: "toString",
+              configured: true,
+              linked: true,
+            },
+          },
+        },
+      },
+      channelOrder: ["telegram"],
+      channelLabels: { telegram: "Telegram" },
+    });
+    expect(
+      formatHealthChannelLines(ownAccountEntry, {
+        accountIdsByChannel: { telegram: ["toString"] },
+      }),
+    ).toEqual(["Telegram: linked"]);
+  });
 });
 
 it.each<[string, HealthSummary["deliveryQueues"], string | null]>([
