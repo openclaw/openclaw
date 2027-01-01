@@ -132,7 +132,7 @@ describe("browser client", () => {
     [90_000, undefined, 90_000],
     [0, undefined, 20_000],
     [75, 1234, 1234],
-    [20_000, undefined, 40_000, 40_000],
+    [20_000, undefined, 20_000, 40_000],
     [20_000, 20_000, 20_000, 40_000],
   ] as const)(
     "applies snapshot budget %i with per-call override %s to the request and transport",
@@ -147,7 +147,9 @@ describe("browser client", () => {
       const calls = captureFetch({ ok: true });
       await browserSnapshot(baseUrl, { timeoutMs });
       const [call] = calls;
-      expect(new URL(call!.url).searchParams.get("timeoutMs")).toBe(String(expected));
+      const query = new URL(call!.url).searchParams;
+      expect(query.get("timeoutMs")).toBe(String(expected));
+      expect(query.get("timeoutSource")).toBe(timeoutMs === undefined ? "inferred" : null);
       expect(call!.init?.timeoutMs).toBe(expected);
     },
   );

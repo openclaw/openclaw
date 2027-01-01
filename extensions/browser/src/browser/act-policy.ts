@@ -117,6 +117,19 @@ export function resolveBrowserNavigationTimeoutMs(
   );
 }
 
+export function resolveBrowserNavigationRequest(timeoutMs?: number) {
+  const operationMs = resolveBrowserNavigationTimeoutMs(timeoutMs);
+  const supplied =
+    timeoutMs !== undefined ||
+    resolveTimeoutMs("plugin.browser.navigation", 0) > 0 ||
+    resolveTimeoutMs("plugin.browser.navigation.min", 0) > 0 ||
+    resolveTimeoutMs("plugin.browser.navigation.max", 0) > 0;
+  return {
+    timeoutMs: supplied ? operationMs : undefined,
+    requestTimeoutMs: resolveBrowserOperationRequestTimeoutMs(operationMs),
+  };
+}
+
 export function resolveBrowserOpenTabTimeoutMs(input?: number | BrowserNavigationTiming): number {
   return resolveBrowserNavigationTimeoutMs(
     input,
@@ -177,12 +190,7 @@ export function resolveBrowserSnapshotCaptureMs(
 }
 
 export function resolveBrowserSnapshotRequestDefaultMs(cfg?: TimeoutConfig): number {
-  const captureMs = resolveTimeoutMs(
-    "plugin.browser.snapshot",
-    DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS,
-    cfg,
-  );
-  return Math.max(captureMs, resolveBrowserSnapshotCaptureMs(undefined, captureMs, cfg));
+  return resolveTimeoutMs("plugin.browser.snapshot", DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS, cfg);
 }
 
 function resolveActDefaultMs(

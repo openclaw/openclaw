@@ -9,6 +9,7 @@ import { createBrowserTabObservation } from "../../browser-runtime-state.js";
 import {
   resolveBrowserNavigationTimeoutMs,
   resolvedBrowserNavigationTiming,
+  resolveBrowserSnapshotCaptureMs,
 } from "../act-policy.js";
 import { assertCdpDocumentAllowed, type CdpDocumentIdentities } from "../cdp-page-session.js";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
@@ -633,12 +634,16 @@ export function registerBrowserAgentSnapshotRoutes(
             await assertDocumentIdentityUnchanged();
             return jsonSnapshot({ ...browserStateFields, ...snapshot() });
           };
+          const playwrightTimeoutMs =
+            plan.timeoutMs !== undefined && req.query.timeoutSource === "inferred"
+              ? resolveBrowserSnapshotCaptureMs(undefined, plan.timeoutMs)
+              : plan.timeoutMs;
           if (plan.format === "ai") {
             const roleSnapshotArgs = {
               ...playwrightTarget,
               ...browserNavigationPolicyForProfile(ctx, profileCtx),
               urls: plan.urls,
-              timeoutMs: plan.timeoutMs,
+              timeoutMs: playwrightTimeoutMs,
               signal,
               delta,
               assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
@@ -753,7 +758,7 @@ export function registerBrowserAgentSnapshotRoutes(
             resolved = await pw.snapshotAriaViaPlaywright({
               ...playwrightTarget,
               limit: plan.limit,
-              timeoutMs: plan.timeoutMs,
+              timeoutMs: playwrightTimeoutMs,
               ...browserNavigationPolicyForProfile(ctx, profileCtx),
               signal,
               assignRef: createSnapshotRefAssigner(initialDocumentIdentity),

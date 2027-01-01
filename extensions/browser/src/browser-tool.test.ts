@@ -649,6 +649,10 @@ it("keeps navigation and its inline snapshot on the fallback host", async () => 
   });
   const snapshotUrl = new URL(lastMockCallArg<string>(runtime.fetchBrowserJson, 0), "http://host");
   expect(snapshotUrl.pathname).toBe("/snapshot");
+  expect(lastMockCallArg(runtime.fetchBrowserJson, 1)).toMatchObject({
+    timeoutSource: "inferred",
+    timeoutMs: 20_000,
+  });
   expect(Object.fromEntries(snapshotUrl.searchParams)).toEqual({
     targetId: "host-tab",
     mode: "efficient",

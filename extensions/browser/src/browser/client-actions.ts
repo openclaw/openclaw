@@ -7,8 +7,7 @@ import {
   type BrowserHookPath,
   resolveBrowserActRequestTimeoutMs,
   resolveBrowserHookRequestTimeoutMs,
-  resolveBrowserNavigationTimeoutMs,
-  resolveBrowserOperationRequestTimeoutMs,
+  resolveBrowserNavigationRequest,
 } from "./act-policy.js";
 import type {
   BrowserActionOk,
@@ -64,12 +63,12 @@ export async function browserNavigate(
     url: string;
   },
 ): Promise<BrowserActionTabResult> {
-  const timeoutMs = resolveBrowserNavigationTimeoutMs(opts.timeoutMs);
+  const { timeoutMs, requestTimeoutMs } = resolveBrowserNavigationRequest(opts.timeoutMs);
   return await postBrowserJson(
     baseUrl,
     "/navigate",
-    { url: opts.url, targetId: opts.targetId, timeoutMs },
-    resolveBrowserOperationRequestTimeoutMs(timeoutMs),
+    { url: opts.url, targetId: opts.targetId, ...(timeoutMs !== undefined && { timeoutMs }) },
+    requestTimeoutMs,
     opts,
   );
 }

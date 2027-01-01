@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useBrowserDashboardTestHarness } from "../../browser-dashboard.test-harness.js";
 import { createBrowserTool } from "../../browser-tool.js";
-import { browserAct } from "../client-actions.js";
+import { browserAct, browserNavigate } from "../client-actions.js";
 import type { BrowserActRequest } from "../client-actions.types.js";
 import type { BrowserTab } from "../client.types.js";
 import { gotoPageWithNavigationGuard as gotoPageWithNavigationGuardReal } from "../pw-session-navigation.js";
@@ -330,8 +330,10 @@ describe("dashboard action ownership", () => {
     { revoke: "none", retry: true },
     { revoke: "none", retry: false, timeoutMs: 1_500, expected: 1_500 },
     { revoke: "none", retry: false, timeoutMs: 150, expected: 150, reload: true },
+    { revoke: "none", retry: false, timeoutMs: undefined, expected: 22_000, remote: true },
+    { revoke: "none", retry: false, timeoutMs: 20_000, expected: 20_000, remote: true },
     { revoke: "none", retry: false, timeoutMs: undefined, expected: 5_000 },
-  ])("revalidates navigation after $revoke (retry=$retry, timeout=$timeoutMs)", async (row) => {
+  ])("revalidates navigation after $revoke (retry=$retry, ms=$expected)", async (row) => {
     const { revoke, retry } = row;
     if ("expected" in row) {
       vi.stubEnv(
@@ -413,14 +415,24 @@ describe("dashboard action ownership", () => {
             );
           }
         : undefined;
-    const running = startRoute(dashboardRoute(tab, "/navigate", reload), {
-      body: {
-        targetId,
-        url: requestedUrl,
-        ...("timeoutMs" in row && { timeoutMs: row.timeoutMs }),
-      },
-      assertCurrent,
-    });
+    let body: unknown = {
+      targetId,
+      url: requestedUrl,
+      ...("timeoutMs" in row && { timeoutMs: row.timeoutMs }),
+    };
+    if ("remote" in row) {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", "{}");
+      await browserNavigate(
+        async (navigation) => {
+          expect(navigation.timeoutMs).toBe(25_000);
+          body = navigation.body;
+          return { ok: true };
+        },
+        { url: requestedUrl, targetId, timeoutMs: row.timeoutMs },
+      );
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.navigation.min": 22_000 }));
+    }
+    const running = startRoute(dashboardRoute(tab, "/navigate", reload), { body, assertCurrent });
     const { response } = running;
     await complete(running, revoke, async () => {
       if (revoke === "none") {

@@ -83,7 +83,7 @@ describe("browser navigation client actions", () => {
         expect(request.options.timeoutMs).toBe(expected + 5_000);
         expect(JSON.parse(request.options.body ?? "{}")).toEqual({
           url: "https://example.test",
-          timeoutMs: expected,
+          ...(configured && configured > 0 ? { timeoutMs: expected } : {}),
         });
       } finally {
         vi.unstubAllEnvs();

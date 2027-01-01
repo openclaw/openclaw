@@ -357,7 +357,7 @@ async function fetchHttpJson<T>(
 
 export async function fetchBrowserJson<T>(
   url: string,
-  init?: RequestInit & { timeoutMs?: number },
+  init?: RequestInit & { timeoutMs?: number; timeoutSource?: "inferred" },
 ): Promise<T> {
   const timeoutMs = resolveTimerTimeoutMs(
     init?.timeoutMs,
@@ -379,6 +379,9 @@ export async function fetchBrowserJson<T>(
     const query: Record<string, unknown> = {};
     for (const [key, value] of parsed.searchParams.entries()) {
       query[key] = value;
+    }
+    if (init?.timeoutSource === "inferred") {
+      query.timeoutSource = init.timeoutSource;
     }
     if (scope?.managedOnly) {
       query.managedOnly = true;

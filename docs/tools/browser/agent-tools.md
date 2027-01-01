@@ -62,6 +62,11 @@ allows 1.5 seconds. Navigation normally requires at least 1 second and Playwrigh
 interactions and snapshots at least 500 ms. You can lower those minimums. A configured
 maximum still caps the operation, even when the minimum is higher.
 
+If you omit the navigation timeout and have no local navigation settings, the browser
+worker chooses its own default. The client still has a separate request deadline.
+The snapshot minimum applies only to Playwright capture. To give the entire snapshot
+request more time, set `plugin.browser.snapshot`.
+
 The request also needs time for sequential steps and navigation checks. On a browser
 node, `plugin.browser.proxy.request` replaces that estimate. For example, a 30-second
 proxy limit can stop a 90-second evaluation before it finishes. An explicit CLI

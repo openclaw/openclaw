@@ -3,11 +3,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-runtime";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChromeMcpOperationOptions } from "../chrome-mcp.js";
 import { buildChromeMcpRouteSnapshot } from "../chrome-mcp.snapshot-result.js";
 import type { ChromeMcpSnapshotNode } from "../chrome-mcp.snapshot.js";
 import { browserAct } from "../client-actions.js";
+import { browserSnapshot } from "../client.js";
 import {
   expectResponse,
   expectResponseContaining,
@@ -359,6 +360,30 @@ describe("existing-session browser routes", () => {
     expect(response.body).toEqual({ error: failure.message });
     expectLabelCleanup();
   });
+
+  it.each([undefined, 20_000])(
+    "keeps the Playwright snapshot floor out of Chrome MCP: %s",
+    async (timeoutMs) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.snapshot.min": 40_000 }));
+      onTestFinished(() => void vi.unstubAllEnvs());
+      let transport: number | undefined;
+      await browserSnapshot(
+        async (req) => {
+          transport = req.timeoutMs;
+          const response = await invoke("snapshot", req.query ?? {});
+          expect(response.statusCode).toBe(200);
+          return response.body;
+        },
+        { format: "ai", timeoutMs },
+      );
+      expect(snapshotMock).toHaveBeenCalledWith(
+        expect.objectContaining({ timeoutMs: 20_000 }),
+        expect.anything(),
+        undefined,
+      );
+      expect(transport).toBe(20_000);
+    },
+  );
 
   it("omits deltas for existing-session snapshots without stable document identity", async () => {
     snapshotMock

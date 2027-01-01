@@ -345,8 +345,8 @@ export async function browserSnapshot(
     signal?: AbortSignal;
   },
 ): Promise<SnapshotResult> {
-  const resolvedTimeoutMs =
-    clampPositiveTimerTimeoutMs(opts.timeoutMs) ?? resolveBrowserSnapshotRequestDefaultMs();
+  const requestedMs = clampPositiveTimerTimeoutMs(opts.timeoutMs);
+  const resolvedTimeoutMs = requestedMs ?? resolveBrowserSnapshotRequestDefaultMs();
   return await requestBrowserJson<SnapshotResult>(baseUrl, "/snapshot", {
     query: {
       ...(opts.format ? { format: opts.format } : {}),
@@ -367,6 +367,9 @@ export async function browserSnapshot(
       ...(opts.urls === true ? { urls: "1" } : {}),
       ...(opts.mode ? { mode: opts.mode } : {}),
       timeoutMs: resolvedTimeoutMs,
+      ...((requestedMs === undefined || opts.timeoutSource === "inferred") && {
+        timeoutSource: "inferred",
+      }),
     },
     profile: opts.profile,
     timeoutMs: resolvedTimeoutMs,
