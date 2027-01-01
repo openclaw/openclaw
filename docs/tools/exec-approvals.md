@@ -359,15 +359,15 @@ In allowlist mode:
   `NO_COLOR` and `FORCE_COLOR` overrides.
 
 Approve wrappers separately, even around safe bins.
-Verified, unmodified system `env` needs only child approval. On macOS, `full`
-or allowlisting supports execute-only children you can't modify or replace.
+Verified, unmodified system `env` needs only child approval. On macOS, `full`,
+allowlisting and **Allow once** support execute-only children you can't modify or replace.
 Approve absolute paths and arguments for wrapped Windows shells.
 Unattended private wrappers and interpreters need exact paths, arguments and directories.
 For unverifiable `env`, `nice` or POSIX paths containing `..`, update nodes or use
 authorized absolute paths without `..`. Older Gateways may miss node-only paths.
 
 Other macOS wrapper approvals require read access. Review `sandbox-exec -f`
-again after changing the profile's path or contents.
+after profile path or content changes.
 Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 
 After `-` or `--`, only the selected script counts.

@@ -70,6 +70,9 @@ enum ExecHostExecutor {
                 reason: "approval-required")
         }
         if case .requiresPrompt = policy {
+            let decisions = ExecApprovalPromptRequest.allowedDecisions(
+                forAsk: context.ask.rawValue,
+                allowAlwaysEligible: context.canPersistAllowAlways)
             guard let decision = await ExecApprovalsPromptPresenter.prompt(
                 ExecApprovalPromptRequest(
                     command: context.displayCommand,
@@ -80,10 +83,9 @@ enum ExecHostExecutor {
                     agentId: context.agentId,
                     resolvedPath: context.resolution?.resolvedPath,
                     sessionKey: request.sessionKey,
-                    allowedDecisions: ExecApprovalPromptRequest.allowedDecisions(
-                        forAsk: context.ask.rawValue,
-                        allowAlwaysEligible: context.canPersistAllowAlways)),
-                timeoutMs: execApprovalsSocketTimeoutMs)
+                    allowedDecisions: decisions),
+                timeoutMs: execApprovalsSocketTimeoutMs),
+                decisions.contains(decision)
             else {
                 return self.errorResponse(
                     code: "UNAVAILABLE",

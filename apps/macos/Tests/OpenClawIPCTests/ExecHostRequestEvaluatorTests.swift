@@ -103,20 +103,29 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
-    @Test(arguments: [ExecSecurity.allowlist, .full])
-    func `reviewed system env preserves protected children`(security: ExecSecurity) throws {
+    @Test(arguments: [
+        (ExecSecurity.full, ExecAsk.always, false),
+        (.allowlist, .always, true),
+        (.allowlist, .always, false),
+        (.allowlist, .onMiss, false),
+    ])
+    func `reviewed system env preserves protected children`(
+        security: ExecSecurity,
+        ask: ExecAsk,
+        saved: Bool) throws
+    {
         let child = "/usr/sbin/sysctl"
         let command = ["/usr/bin/env", child, "-n", "kern.ostype"]
         let positions = ExecCommandResolution.resolveForAllowlist(
             command: command, rawCommand: nil, cwd: "/", env: nil)
         let matches = ExecAllowlistMatcher.matchAll(
-            entries: security == .allowlist ? [ExecAllowlistEntry(pattern: child)] : [],
+            entries: saved ? [ExecAllowlistEntry(pattern: child)] : [],
             resolutions: positions)
         let bound = try #require(ExecCommandResolution.bindForAllowlistExecution(
             command: command, rawCommand: nil, resolutions: positions))
         let context = Self.makeContext(
             security: security,
-            ask: .always,
+            ask: ask,
             askFallback: security,
             allowlistSatisfied: matches.count == positions.count,
             boundCommand: bound,
@@ -126,13 +135,24 @@ struct ExecHostRequestEvaluatorTests {
         let fallback = ExecHostRequestEvaluator.evaluate(
             context: context, approvalDecision: nil, approvalSource: .askFallback)
         guard case let .requiresPrompt(promptCheck) = local,
-              case let .allow(forwardedCheck) = forwarded,
-              case let .allow(fallbackCheck) = fallback
+              case let .allow(forwardedCheck) = forwarded
         else {
-            Issue.record("Expected a local prompt, forwarded approval or permitted timeout fallback")
+            Issue.record("Expected a local prompt and a forwarded one-time approval")
             return
         }
-        for check in [promptCheck, forwardedCheck, fallbackCheck] {
+        var checks = [promptCheck, forwardedCheck]
+        if security == .allowlist, !saved {
+            guard case let .deny(error) = fallback else {
+                Issue.record("A timeout cannot approve a missing child")
+                return
+            }
+            #expect(error.reason == "allowlist-miss")
+        } else if case let .allow(check) = fallback {
+            checks.append(check)
+        } else {
+            Issue.record("Expected a permitted timeout fallback")
+        }
+        for check in checks {
             #expect(check == .protectedEnv)
             let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: check)
             #expect(snapshots.map(\.path) == ["/usr/bin/env", child])
