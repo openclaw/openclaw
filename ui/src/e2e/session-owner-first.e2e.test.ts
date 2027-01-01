@@ -57,12 +57,24 @@ suite.define(() => {
       await expect.poll(() => bobRow.count()).toBe(0);
       expect(await gateway.getRequests("sessions.list", rosterMatch)).toHaveLength(1);
 
+      const renderedRows = await page.evaluateHandle(() => {
+        const keys = new Set<string>();
+        new MutationObserver(() => {
+          for (const row of document.querySelectorAll<HTMLElement>("[data-session-key]")) {
+            keys.add(row.dataset.sessionKey ?? "");
+          }
+        }).observe(document.body, { childList: true, subtree: true });
+        return keys;
+      });
       await gateway.resolveDeferred("sessions.list");
       const mineRoster = await gateway.waitForRequest("sessions.list", { match: mineMatch });
       expect(mineRoster.params).not.toHaveProperty("ownerFirst");
       expect(mineRoster.params).toMatchObject({ limit: SIDEBAR_SESSION_ROSTER_LIMIT });
       await adaRow.waitFor();
       expect(await bobRow.count()).toBe(0);
+      const renderedKeys = await renderedRows.evaluate((keys) => [...keys]);
+      expect(renderedKeys).toContain("agent:main:ada");
+      expect(renderedKeys).not.toContain("agent:main:bob");
       expect(await gateway.getRequests("sessions.list", rosterMatch)).toHaveLength(1);
       expect(await gateway.getRequests("sessions.list", mineMatch)).toHaveLength(1);
       expect(await gateway.getRequests("sessions.list", { includeGlobal: true })).toHaveLength(2);
