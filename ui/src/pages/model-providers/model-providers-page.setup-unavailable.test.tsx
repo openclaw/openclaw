@@ -57,7 +57,11 @@ it.each(
       const trigger = () =>
         view.container.querySelector<HTMLButtonElement>("[data-models-add-provider]");
       await waitForSolid(() => expect(trigger()?.disabled).toBe(false));
-      expect(request.mock.calls.some(([name]) => name === "openclaw.setup.detect")).toBe(firstRun);
+      await waitForSolid(() =>
+        expect(
+          request.mock.calls.filter(([name]) => name === "openclaw.setup.detect"),
+        ).toHaveLength(firstRun ? 1 : 0),
+      );
       trigger()!.click();
       const id = method === "account" ? "hosted" : "key";
       const select = () =>
