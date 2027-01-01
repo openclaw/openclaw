@@ -256,8 +256,46 @@ async function retirementFixture() {
       assertCurrent,
       () => {},
     );
-  return { arch, current, directory, document, license, manifest, old, retire, saved };
+  return { arch, current, directory, document, license, manifest, old, retire, saved, target };
 }
+
+it("keeps the last reference after a guest departs while retiring an unrelated helper", async () => {
+  const { current, directory, document, license, manifest, saved, target } =
+    await retirementFixture();
+  await fs.writeFile(license, "notice");
+  using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+  const state = JSON.parse(saved);
+  const remaining = "b".repeat(64);
+  const retired = {
+    contextKey: "c".repeat(64),
+    identity: "sibling",
+    skillName: "sibling",
+    destination: "legacy",
+    consumer: "d".repeat(64),
+    replacement: "new-sibling",
+    qualified: true,
+  };
+  state.runtime.legacyRetirements = [retired];
+  await fs.writeFile(manifest, JSON.stringify(state));
+  await runSkillsSyncFilesystem(
+    {
+      operation: "retire-generations",
+      target,
+      qualified: [current],
+      registeredConsumers: [remaining],
+    },
+    () => {},
+    () => {},
+  );
+  expect(digest).toHaveBeenCalledOnce();
+  await expect(fs.access(path.join(directory, "previous"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  const next = JSON.parse(await fs.readFile(manifest, "utf8"));
+  expect(next.runtime.legacyRetirements).toMatchObject([{ destination: "legacy" }]);
+  expect(next.runtime.legacyRetirements[0].qualified).toBeUndefined();
+  expect(await fs.readFile(path.join(directory, "legacy", "SKILL.md"), "utf8")).toBe(document);
+});
 
 it("retires older helpers only after the replacement runtime and its license verify", async () => {
   const { arch, current, directory, document, license, manifest, old, retire, saved } =

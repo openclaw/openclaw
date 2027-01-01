@@ -580,6 +580,43 @@ it.each(["digest", "skill-key", "claimant", "bundled-root"] as const)(
   },
 );
 
+it("preserves an unowned retirement until each registered guest qualifies its own replacement", async () => {
+  const f = await createFixture();
+  const { readPath, revision, helper } = await seedReleased(f);
+  const a = guest("a-shared");
+  const b = guest("b-shared");
+  const installed = { kind: "installed", family: "node", executable: "/bin/node" } as const;
+  const retire = (qualified: SyncedSkillGeneration[]) =>
+    retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      registeredConsumers: [a.runtimeId, b.runtimeId],
+      qualified,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+  f.selection.backend = a;
+  f.admission.mockResolvedValue({ ...installed, container: a.runtimeId });
+  await f.sync();
+  const qualified = await f.qualify();
+  expect(qualified).toHaveLength(1);
+  const file = path.join(f.target, "skills", ".openclaw-sync.json");
+  const saved = JSON.parse(await fs.readFile(file, "utf8"));
+  delete saved.runtime.legacyRetirements[0].consumer;
+  await fs.writeFile(file, JSON.stringify(saved));
+  await retire(qualified);
+  await fs.access(helper);
+  await retire(await f.qualify());
+  f.selection.contextKey = "b".repeat(64);
+  f.selection.backend = undefined;
+  f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+  expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+  f.selection.backend = b;
+  f.admission.mockResolvedValue({ ...installed, container: b.runtimeId });
+  expect(await f.sync()).toMatchObject([{ sourceRevision: f.revision }]);
+  await retire(await f.qualify());
+  await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 describe("registered guests upgrading a released workspace", () => {
   useSandboxRegistryState("sandbox-released-peers-");
 
