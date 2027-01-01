@@ -1,5 +1,6 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
+import { isLuaRuntime } from "./command-analysis/inline-eval.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
@@ -16,6 +17,7 @@ import { analyzeArgvCommand } from "./exec-argv-analysis.js";
 import {
   type ExecAuthorizationPlan,
   planShellAuthorization,
+  shellInspectionSegments,
   resolveShellScriptPath,
 } from "./exec-authorization-plan.js";
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
@@ -40,7 +42,7 @@ import {
   extractShellWrapperInlineCommand,
   hasPosixLoginStartup,
   hasSegmentLoginStartup,
-  selectedShellArgv,
+  resolveSegmentShell,
   hasPosixShellStartupBeforeInlineCommand,
   POSIX_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
@@ -50,7 +52,6 @@ import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
   interpreterReadsTerminalInput,
-  isLuaRuntime,
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
   selectedInterpreter,
@@ -273,9 +274,7 @@ async function inspectShellPayload(
 ) {
   const plan =
     authorizationPlan ?? (await planShellAuthorization({ command, shellArgv: argv, cwd, env }));
-  const segments = plan.ok
-    ? plan.groups.flatMap((group) => group.candidates.map((candidate) => candidate.sourceSegment))
-    : plan.inspection;
+  const segments = shellInspectionSegments(plan);
   return Array.isArray(segments) ? segments : [];
 }
 
@@ -343,7 +342,9 @@ async function resolveLoginLauncher(argv: string[], cwd: string, env: NodeJS.Pro
     useCache: false,
     literalArgv: true,
   });
-  return resolution?.execution.resolvedPath && !resolution.policyBlocked ? resolution : undefined;
+  return resolution?.execution.resolvedPath && (!resolution.policyBlocked || resolution.envCommand)
+    ? resolution
+    : undefined;
 }
 
 async function prepareLoginLauncher(
@@ -400,10 +401,7 @@ export async function prepareLoginOperation(params: {
     params.host === "node" && argv.length > 1 && !isPosixScriptShell(argv[0] ?? "")
       ? await resolveLoginLauncher(argv, cwd, launcherEnv)
       : undefined;
-  const shell = selectedShellArgv(
-    selected?.effectiveArgv ?? argv,
-    selected?.execution.resolvedRealPath,
-  );
+  const { argv: shell } = resolveSegmentShell({ argv, resolution: selected ?? null });
   const nestedLogin = params.host === "node" && !hasPosixLoginStartup(shell);
   if (nestedLogin) {
     const command = extractShellCommandFromArgv(shell);
@@ -421,18 +419,18 @@ export async function prepareLoginOperation(params: {
       payload = { kind: "argv", argv };
     } else if (params.host === "node") {
       const script = await resolveLoginScript(inline, cwd, env);
+      if (script && !script.ok) {
+        return script;
+      }
       if (script) {
-        if (!script.resolution) {
-          return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
-        }
         payload = {
           kind: "segments",
-          segments: [{ ...script, raw: inline }],
+          segments: [script.segment],
           shellCommand: false,
         };
       } else if (process.platform === "linux" || process.platform === "darwin") {
         if (!params.authorizationPlan) {
-          const file = await resolveMutableFileOperandSnapshot({
+          const file = await resolvePreparedFileOperandSnapshot({
             argv,
             env,
             cwd: params.cwd,
@@ -711,18 +709,26 @@ async function resolveLoginScript(command: string, cwd: string, env: NodeJS.Proc
     execution: resolution?.envCommand ?? resolution?.execution,
     shellCommand: null,
   });
-  if (!target.ok || !target.scriptInterpreter) {
-    return undefined;
+  if (!target.ok) {
+    return target.commandBinding && !target.unboundScript ? undefined : target;
   }
   const name = target.scriptInterpreter;
+  if (!name) {
+    return undefined;
+  }
   const alias = !selectedInterpreter(argv[0]) && selectedInterpreter(name);
-  return isPosixScriptShell(name) ||
-    isLuaRuntime(name) ||
-    name === "julia" ||
-    name === "jshell" ||
-    alias
-    ? { argv, resolution: resolution ?? null }
-    : undefined;
+  if (
+    !alias &&
+    !isPosixScriptShell(name) &&
+    !isLuaRuntime(name) &&
+    name !== "julia" &&
+    name !== "jshell"
+  ) {
+    return undefined;
+  }
+  return resolution
+    ? { ok: true as const, segment: { argv, resolution, raw: command } }
+    : { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
 }
 
 export async function resolveMutableFileOperandSnapshot(params: {

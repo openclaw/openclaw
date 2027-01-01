@@ -418,9 +418,13 @@ async function evaluateSystemRunPolicyPhase(
     path.win32.basename(cmdDetectionArgv[0]?.trim() ?? ""),
   );
   const cmdInvocation = cmdBase === "cmd.exe" || cmdBase === "cmd";
+  const expectedLogin = parsed.approvalPlan?.loginOperation;
   const login =
     security !== "deny" &&
-    (security !== "full" || parsed.delayedApprovalPolicySnapshot || effectivePolicy.autoReview)
+    (security !== "full" ||
+      expectedLogin ||
+      parsed.delayedApprovalPolicySnapshot ||
+      effectivePolicy.autoReview)
       ? await prepareLoginOperation({
           host: "node",
           ...parsed,
@@ -435,10 +439,8 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny(login.message);
   }
   if (
-    login &&
-    (parsed.approvalSource === "auto-review" ||
-      ((parsed.delayedApprovalPolicySnapshot || parsed.approvalPlan?.loginOperation) &&
-        parsed.approvalPlan?.loginOperation !== login.operation))
+    (login && parsed.approvalSource === "auto-review") ||
+    ((parsed.delayedApprovalPolicySnapshot || expectedLogin) && expectedLogin !== login?.operation)
   ) {
     return parsed.deny("SYSTEM_RUN_DENIED: review this login operation again before running it.");
   }

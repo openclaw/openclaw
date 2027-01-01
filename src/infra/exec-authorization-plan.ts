@@ -10,7 +10,10 @@ import type {
   CommandRisk,
   CommandStep,
 } from "./command-explainer/types.js";
-import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
+import {
+  isDispatchWrapperExecutable,
+  MAX_DISPATCH_WRAPPER_DEPTH,
+} from "./dispatch-wrapper-resolution.js";
 import {
   type ExecCommandAnalysis,
   type ExecCommandSegment,
@@ -41,6 +44,8 @@ import {
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
 import {
+  extractShellWrapperInlineCommand,
+  resolveSegmentShell,
   hasPosixShellStartupBeforeInlineCommand,
   hasSegmentLoginStartup,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -107,6 +112,7 @@ type PlanningContext = {
   unknownInheritedEnv?: boolean;
   localFileBinding?: boolean;
   shellArgv?: readonly string[];
+  selectedShellDepth?: number;
   platform?: string | null;
 };
 
@@ -343,7 +349,7 @@ async function commandSegmentFromArgv(
   context: PlanningContext,
   sourceArgv?: string[],
 ): Promise<ExecCommandSegment> {
-  return {
+  const segment = {
     raw: argv.join(" "),
     argv,
     sourceArgv,
@@ -354,6 +360,45 @@ async function commandSegmentFromArgv(
       normalizePlanningPlatform(context.platform),
       { preparedDispatch: context.preparedDispatch },
     ),
+  };
+  await inspectSelectedShell(segment, context);
+  return segment;
+}
+
+export function shellInspectionSegments(plan: ExecAuthorizationPlan) {
+  return plan.ok
+    ? plan.groups.flatMap((group) => group.candidates.map((candidate) => candidate.sourceSegment))
+    : plan.inspection;
+}
+
+export async function inspectSelectedShell(segment: ExecCommandSegment, context: PlanningContext) {
+  const { argv, alias } = resolveSegmentShell(segment);
+  const command = alias ? extractShellWrapperInlineCommand(argv) : null;
+  if (!command) {
+    return;
+  }
+  const depth = context.selectedShellDepth ?? 0;
+  const nested =
+    depth < MAX_DISPATCH_WRAPPER_DEPTH
+      ? shellInspectionSegments(
+          await planShellAuthorization({
+            ...context,
+            command,
+            shellArgv: argv,
+            selectedShellDepth: depth + 1,
+          }),
+        )
+      : "incomplete";
+  if (Array.isArray(nested)) {
+    segment.nestedInlineEval ??= detectInlineEvalInSegments(nested) ?? undefined;
+    return;
+  }
+  const executable = argv[0] ?? "";
+  segment.nestedInlineEval ??= {
+    executable,
+    normalizedExecutable: normalizeExecutableToken(executable),
+    argv,
+    flag: "<program>",
   };
 }
 
@@ -960,10 +1005,11 @@ export async function planExecAuthorization(params: {
         env: params.env,
       });
       if (shellPlan.ok) {
-        const nestedSegments = shellPlan.groups.flatMap((group) =>
-          group.candidates.map((candidate) => candidate.sourceSegment),
-        );
-        if (canUseReusableWrapperPayloadCandidates(nestedSegments)) {
+        const nestedSegments = shellInspectionSegments(shellPlan);
+        if (
+          Array.isArray(nestedSegments) &&
+          canUseReusableWrapperPayloadCandidates(nestedSegments)
+        ) {
           const persistNestedPayloads = !isUnresolvedPathScopedExecutable(wrapperSegment);
           const groups = shellPlan.groups.map((group) => ({
             ...group,

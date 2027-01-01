@@ -733,22 +733,51 @@ describe("hardenApprovedExecutionPaths", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "preserves a login shell alias without classifying its ordinary calls as login",
-    async () => {
+  it
+    .skipIf(process.platform === "win32")
+    .each([{ prefix: [] }, { prefix: ["/usr/bin/env", "LANG=C"] }])(
+    "preserves a login shell alias without classifying its ordinary calls as login with $prefix",
+    async ({ prefix }) => {
       const { tmp } = makeScriptFixture("login-alias-");
       const shell = path.join(tmp, "launcher");
       fs.symlinkSync("/bin/bash", shell);
-      const command = [shell, "-lc", "true"];
+      const command = [...prefix, shell, "-lc", "true"];
       const direct = await buildSystemRunApprovalPlan({ command, cwd: tmp });
       requireSuccess(direct);
       expect(direct.plan.argv).toEqual(command);
       expect(direct.plan.loginOperation).toBeDefined();
-      const plain = await buildSystemRunApprovalPlan({ command: [shell, "-c", "true"], cwd: tmp });
+      const plain = await buildSystemRunApprovalPlan({
+        command: [...prefix, shell, "-c", "true"],
+        cwd: tmp,
+      });
       requireSuccess(plain);
       expect(plain.plan.loginOperation).toBeUndefined();
     },
   );
+
+  it.skipIf(process.platform === "win32").each([
+    ["node", "-r ./init.js report.js"],
+    ["jshell", "first.jsh second.jsh"],
+    ["julia", "-L init.jl report.jl"],
+    ["julia", "-t"],
+  ])("keeps rejected %s inputs out of simple and chained login approvals", async (name, args) => {
+    const { tmp } = makeScriptFixture("login-files-");
+    writeFakeRuntimeBin(tmp, name);
+    const cwd = path.join(tmp, "work");
+    fs.mkdirSync(cwd);
+    fs.symlinkSync(path.join(tmp, name), path.join(tmp, "runner"));
+    await withEnvAsync({ PATH: `${tmp}:/usr/bin:/bin` }, async () => {
+      for (const prefix of ["", "true && "]) {
+        const rawCommand = `${prefix}runner ${args}`;
+        const prepared = await buildSystemRunApprovalPlan({
+          command: ["/bin/sh", "-lc", rawCommand],
+          rawCommand,
+          cwd,
+        });
+        expect(prepared.ok).toBe(false);
+      }
+    });
+  });
 
   it.skipIf(process.platform === "win32")(
     "binds the script behind env and a Node alias",

@@ -149,17 +149,26 @@ describe("command-analysis risks", () => {
       executableName: "runner",
       resolvedRealPath: "/usr/bin/node",
     } as const;
-    const inspect = (args: string[]) => {
+    const inspect = (args: string[], resolvedRealPath: string = execution.resolvedRealPath) => {
       const argv = [alias, ...args];
       return detectInlineEvalInSegments([
         {
           raw: argv.join(" "),
           argv,
-          resolution: { kind: "command", execution, policy: execution, effectiveArgv: argv },
+          resolution: {
+            kind: "command",
+            execution: { ...execution, resolvedRealPath },
+            policy: execution,
+            effectiveArgv: argv,
+          },
         },
       ]);
     };
     expect(inspect(["-e", "0"])?.flag).toBe("-e");
+    expect(inspect(["-c", "pass"], "/opt/python3.13t")?.flag).toBe("-c");
+    expect(inspect(["-e", "print(42)"], "/usr/bin/luajit")?.flag).toBe("-e");
+    expect(inspect(["-c", "pass"], "/opt/python3.13test")).toBeNull();
+    expect(inspect(["-e", "print(42)"], "/usr/bin/luajit-helper")).toBeNull();
     expect(inspect(["report.js", "data"])).toBeNull();
   });
 

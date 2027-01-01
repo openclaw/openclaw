@@ -315,6 +315,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc /usr/local/bin/python3.13t",
     "/bin/sh -lc julia",
     "/bin/sh -lc 'julia -i -e 1'",
+    "/bin/sh -lc 'julia -e 1 -i'",
     "/bin/sh -lc 'deno repl'",
     "/bin/sh -lc jshell",
     "/bin/sh -lc 'jshell --execution local --no-startup'",
@@ -350,6 +351,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     { command: "/bin/sh -lc jshell", pty: false },
     { command: "/bin/sh -lc julia", pty: false },
     { command: "/bin/sh -lc 'julia -e 1'", pty: true },
+    { command: "/bin/sh -lc 'julia -e -i'", pty: true },
     { command: "/bin/sh -lc 'deno repl'", pty: false },
     { command: "/bin/sh -lc 'deno eval 1'", pty: true },
     { command: "/bin/sh -lc console", pty: false },
@@ -410,6 +412,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ["ruby3.1 report.rb input.txt", "report.rb"],
         ["jshell -v hello.jsh", "hello.jsh"],
         ["julia report.jl input.txt", "report.jl"],
+        ["julia -t 2 report.jl input.txt", "report.jl"],
+        ["julia --threads 2 -- report.jl -i", "report.jl"],
       ] as const
     ).flatMap(([payload, script]) =>
       [true, false].map((changed) => ({ payload, script, changed })),
@@ -424,12 +428,16 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         fs.copyFileSync(node, path.join(binDir, interpreter));
       }
       fs.writeFileSync(path.join(root, script), "original");
+      if (payload.startsWith("julia -t ")) {
+        fs.writeFileSync(path.join(root, "2"), "other");
+      }
       fs.writeFileSync(path.join(root, "input.txt"), "input");
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {
         if (method === "exec.approval.request") {
           return { status: "accepted", id: "node-files" };
         }
-        fs.writeFileSync(path.join(root, changed ? script : "input.txt"), "changed");
+        const data = payload.startsWith("julia -t ") ? "2" : "input.txt";
+        fs.writeFileSync(path.join(root, changed ? script : data), "changed");
         return { decision: "allow-once" };
       });
       const result = await makeTool("ask").execute("node-files", {
@@ -631,6 +639,29 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     );
     expect(spawn).not.toHaveBeenCalled();
   });
+
+  it.each(["node -e 0", "echo ready && node -e 1"])(
+    "requires strict inline review through a selected login shell for %s",
+    async (payload) => {
+      const shell = path.join(binDir, "runner");
+      fs.symlinkSync("/bin/bash", shell);
+      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+      const command = `${shell} -lc '${payload}'`;
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "off", askFallback: "deny" },
+        agents: {},
+      });
+      await makeTool("full", true).execute("strict-shell", { command });
+      expect(callGatewayTool).toHaveBeenCalledWith(
+        "exec.approval.request",
+        expect.anything(),
+        expect.objectContaining({ command, loginOperation: expect.any(String) }),
+        { expectFinal: false },
+      );
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
 
   it("distinguishes login startup through a shell alias from ordinary execution", async () => {
     const shell = path.join(binDir, "runner");

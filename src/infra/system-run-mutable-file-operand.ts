@@ -6,7 +6,12 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isNodeRuntime, resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
-import { interpreterNameVariants, resolveProgramFile } from "./command-analysis/inline-eval.js";
+import {
+  interpreterNameVariants,
+  isLuaRuntime,
+  PYTHON_EXECUTABLE,
+  resolveProgramFile,
+} from "./command-analysis/inline-eval.js";
 import { detectCarriedShellBuiltinArgv, detectInlineEvalArgv } from "./command-analysis/risks.js";
 import {
   inspectEnvInvocation,
@@ -70,7 +75,6 @@ import {
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
-const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*t?)?$/;
 const JSHELL_EXIT_OPTIONS = new Set(["--version", "--help", "--help-extra", "-?", "-h", "-X"]);
 const JSHELL_VALUE_OPTIONS = new Set([
   "--class-path",
@@ -80,6 +84,49 @@ const JSHELL_VALUE_OPTIONS = new Set([
   "--startup",
   "--feedback",
   "--execution",
+]);
+const JULIA_VALUE_OPTIONS = new Set([
+  "-t",
+  "--threads",
+  "-p",
+  "--procs",
+  "-C",
+  "--cpu-target",
+  "-H",
+  "--home",
+  "-O",
+  "-g",
+  "--startup-file",
+  "--history-file",
+  "--color",
+  "--banner",
+  "--compile",
+  "--inline",
+  "--check-bounds",
+  "--compiled-modules",
+  "--depwarn",
+  "--warn-overwrite",
+  "--warn-scope",
+  "--gcthreads",
+  "--handle-signals",
+  "--heap-size-hint",
+  "--pkgimages",
+  "--sysimage-native-code",
+  "--trace-compile",
+]);
+const JULIA_SWITCHES = new Set([
+  "--project",
+  "--optimize",
+  "--min-optlevel",
+  "--debug-info",
+  "--code-coverage",
+  "--track-allocation",
+  "--quiet",
+  "--version",
+  "--help",
+  "--help-hidden",
+  "-v",
+  "-h",
 ]);
 const LUA_VALUE_OPTIONS = new Set(["-e", "-l"]);
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
@@ -246,6 +293,7 @@ function resolveOptionFilteredPositionalIndex(params: {
   argv: string[];
   startIndex: number;
   optionsWithValue?: ReadonlySet<string>;
+  takesValue?: (token: string, index: number) => boolean;
   options?: string[];
 }): number | null {
   let afterDoubleDash = false;
@@ -259,11 +307,12 @@ function resolveOptionFilteredPositionalIndex(params: {
       continue;
     }
     if (token === "-") {
-      return params.options ? i : null;
+      return params.options || params.takesValue ? i : null;
     }
     if (token.startsWith("-")) {
       params.options?.push(token);
       if (
+        params.takesValue?.(token, i) ||
         (!token.includes("=") && params.optionsWithValue?.has(token)) ||
         (params.optionsWithValue === PYTHON_VALUE_OPTIONS && /^-[^WmXc-]+[WX]$/u.test(token))
       ) {
@@ -473,12 +522,6 @@ function resolvePythonInvocation(argv: string[], pythonInspect = false) {
   return { script: stdin ? null : index, terminal: stdin || interactive || inspect };
 }
 
-export function isLuaRuntime(executable: string): boolean {
-  return interpreterNameVariants(normalizeExecutableToken(executable)).some(
-    (name) => name === "lua" || name === "luajit",
-  );
-}
-
 export function selectedInterpreter(realPath?: string): string | undefined {
   if (!realPath) {
     return undefined;
@@ -535,15 +578,33 @@ function resolveJShellInvocation(argv: string[]) {
 }
 
 function resolveJuliaInvocation(argv: string[]) {
-  const options: string[] = [];
-  const index = resolveOptionFilteredPositionalIndex({ argv, startIndex: 1, options });
-  const inline = detectInlineEvalArgv(["julia", ...options]);
-  const interactive = options.some((arg) => arg === "-i" || arg === "--interactive");
-  const load = options.some((arg) => arg.startsWith("-L") || arg.split("=")[0] === "--load");
+  let inline = false;
+  let interactive = false;
+  let unbound = false;
+  const index = resolveOptionFilteredPositionalIndex({
+    argv,
+    startIndex: 1,
+    takesValue(token, position) {
+      const long = token.startsWith("--");
+      const switches = token.match(/^-[qi]*/u)?.[0] ?? "-";
+      const option = long ? token : `-${token.slice(switches.length)}`;
+      const flag = long ? (option.split("=", 1)[0] ?? option) : option.slice(0, 2);
+      interactive ||= flag === "--interactive" || switches.includes("i");
+      if (flag === "-" || flag === "--interactive" || JULIA_SWITCHES.has(flag)) {
+        return false;
+      }
+      const evaluate = flag === "-e" || flag === "-E" || flag === "--eval" || flag === "--print";
+      inline ||= evaluate;
+      const separate = option === flag;
+      unbound ||=
+        (!evaluate && !JULIA_VALUE_OPTIONS.has(flag)) || (separate && position + 1 >= argv.length);
+      return separate;
+    },
+  });
   const script = inline || index === null || argv[index] === "-" ? null : index;
   return {
     script,
-    load,
+    unbound,
     terminal: interactive || (!inline && script === null && !isInformationalInvocation(argv)),
   };
 }
@@ -663,8 +724,8 @@ async function resolveMutableFileOperandIndex(
     return extra ? "unbound" : script === null ? null : unwrapped.baseIndex + script;
   }
   if (executable === "julia") {
-    const { script, load } = resolveJuliaInvocation(unwrapped.argv);
-    return load ? "unbound" : script === null ? null : unwrapped.baseIndex + script;
+    const { script, unbound } = resolveJuliaInvocation(unwrapped.argv);
+    return unbound ? "unbound" : script === null ? null : unwrapped.baseIndex + script;
   }
   if (FIRST_ARGUMENT_INTERPRETERS.has(executable)) {
     const operand = unwrapped.argv[1];

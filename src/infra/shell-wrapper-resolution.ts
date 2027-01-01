@@ -178,26 +178,27 @@ export function hasPosixShellStartupBeforeInlineCommand(argv: string[]): boolean
   );
 }
 
-export function hasSegmentLoginStartup(segment: {
+type ShellSegment = {
   argv: string[];
   resolution: {
     effectiveArgv?: string[];
     execution: { resolvedRealPath?: string };
     envCommand?: { argv: string[]; resolvedRealPath?: string };
   } | null;
-}): boolean {
-  const { resolution } = segment;
-  const argv = resolution?.envCommand?.argv ?? resolution?.effectiveArgv ?? segment.argv;
-  const selected = (resolution?.envCommand ?? resolution?.execution)?.resolvedRealPath;
-  return hasPosixLoginStartup(selectedShellArgv(argv, selected));
+};
+
+export function hasSegmentLoginStartup(segment: ShellSegment): boolean {
+  return hasPosixLoginStartup(resolveSegmentShell(segment).argv);
 }
 
-export function selectedShellArgv(argv: string[], selected?: string): string[] {
+export function resolveSegmentShell({ argv, resolution }: ShellSegment) {
+  const invocation = resolution?.envCommand?.argv ?? resolution?.effectiveArgv ?? argv;
+  const selected = (resolution?.envCommand ?? resolution?.execution)?.resolvedRealPath;
   return selected &&
     POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(selected)) &&
-    !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
-    ? argv.with(0, selected)
-    : argv;
+    !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(invocation[0] ?? ""))
+    ? { argv: invocation.with(0, selected), alias: true }
+    : { argv: invocation, alias: false };
 }
 
 export function hasPosixLoginStartup(argv: string[]): boolean {

@@ -292,6 +292,14 @@ export function interpreterNameVariants(value: string): readonly string[] {
   return stripped === value || stripped.length < 2 ? [value] : [value, stripped];
 }
 
+export const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*t?)?$/;
+
+export function isLuaRuntime(executable: string): boolean {
+  return interpreterNameVariants(normalizeExecutableToken(executable)).some(
+    (name) => name === "lua" || name === "luajit",
+  );
+}
+
 function createInlineEvalHit(
   executable: string,
   argv: string[],
@@ -582,7 +590,12 @@ export function detectInterpreterInlineEvalArgv(
   if (!executable) {
     return null;
   }
-  const names = interpreterNameVariants(normalizeExecutableToken(executable));
+  const normalized = normalizeExecutableToken(executable);
+  const names = PYTHON_EXECUTABLE.test(normalized)
+    ? ["python"]
+    : isLuaRuntime(normalized)
+      ? ["lua"]
+      : interpreterNameVariants(normalized);
   const spec = FLAG_INTERPRETER_INLINE_EVAL_SPECS.find((entry) =>
     names.some((name) => entry.names.includes(name)),
   );

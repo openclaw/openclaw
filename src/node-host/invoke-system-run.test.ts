@@ -1409,6 +1409,38 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it
+    .skipIf(process.platform === "win32")
+    .each([{ prefix: [] }, { prefix: ["/usr/bin/env", "LANG=C"] }])(
+    "runs a reviewed login with $prefix until its PATH launcher stops selecting the shell",
+    async ({ prefix }) => {
+      const cwd = fixtureDir("login-target-");
+      const bin = fixtureDir("login-bin-");
+      const launcher = path.join(bin, "runner");
+      fs.symlinkSync("/bin/bash", launcher);
+      vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = [...prefix, "runner", "-lc", "true"];
+      const prepared = await buildSystemRunApprovalPlan({ command, cwd, agentId: "main" });
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.argv).toEqual(command);
+      const request = {
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      } as const;
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      fs.unlinkSync(launcher);
+      fs.symlinkSync("/usr/bin/wc", launcher);
+      const changed = await runLocal(request);
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "review this login operation again");
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["script", "interpreter"])(
     "checks the named %s in a login command at approval and immediately before use",
     async (target) => {
