@@ -7,7 +7,9 @@ import { parse } from "yaml";
 import {
   cachedHookExecutable,
   cargoLintTool,
+  hasPrekPackage,
   matchesVersion,
+  pinnedActionlintBuild,
   stageZizmor,
   ZIZMOR_VERSION,
   zizmorWheel,
@@ -22,14 +24,13 @@ function commandExists(command: string, args: readonly string[] = ["--version"])
   return !result.error && result.status === 0;
 }
 
-function hasPinnedActionlint(command = "actionlint"): boolean {
+function hasPinnedActionlint(command = "actionlint", verifiedCheckout?: string): boolean {
   const result = spawnSync(command, ["--version"], { encoding: "utf8" });
   if (result.error || result.status !== 0) {
     return false;
   }
   const version = result.stdout.split(/\r?\n/u, 1)[0]?.trim() ?? "";
-  const revision = /^v\d+\.\d+\.\d+-(?:\d+\.)?\d{14}-([a-f0-9]{12})$/u.exec(version)?.[1];
-  if (revision === ACTIONLINT_REVISION.slice(0, 12)) {
+  if (pinnedActionlintBuild(version, ACTIONLINT_REVISION, verifiedCheckout)) {
     return true;
   }
   console.warn(
@@ -176,12 +177,7 @@ function runActionlintHook(files: string[]) {
     run("prek", args);
     return;
   }
-  const npmPrek =
-    ((process.platform === "linux" || process.platform === "darwin") &&
-      ["arm64", "x64"].includes(process.arch)) ||
-    (process.platform === "linux" && process.arch === "riscv64") ||
-    (process.platform === "win32" && ["arm64", "x64"].includes(process.arch));
-  if (!npmPrek) {
+  if (!hasPrekPackage()) {
     run(cargoLintTool("prek", PREK_VERSION), args);
     return;
   }

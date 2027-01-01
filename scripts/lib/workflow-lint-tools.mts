@@ -64,14 +64,42 @@ const wheels = {
 
 type WheelPlatform = keyof typeof wheels;
 
+function runtimeReport() {
+  return process.report.getReport() as {
+    header: { glibcVersionRuntime?: string };
+    sharedObjects?: string[];
+  };
+}
+
+function supportsGlibc(version: string, minimumMinor: number) {
+  const [major = 0, minor = 0] = version.split(".").map(Number);
+  return major > 2 || (major === 2 && minor >= minimumMinor);
+}
+
+export function hasPrekPackage(
+  platform = process.platform,
+  arch = process.arch,
+  report = runtimeReport,
+) {
+  const common = arch === "x64" || arch === "arm64";
+  if (platform !== "linux") {
+    return (platform === "win32" || platform === "darwin") && common;
+  }
+  if (!common && arch !== "riscv64") {
+    return false;
+  }
+  const runtime = report();
+  const glibc = runtime.header.glibcVersionRuntime;
+  if (!glibc) {
+    return common && runtime.sharedObjects?.some((file) => file.includes("musl")) === true;
+  }
+  return supportsGlibc(glibc, arch === "riscv64" ? 31 : arch === "arm64" ? 28 : 17);
+}
+
 export function zizmorWheel(
   platform = process.platform,
   arch = process.arch,
-  report = () =>
-    process.report.getReport() as {
-      header: { glibcVersionRuntime?: string };
-      sharedObjects?: string[];
-    },
+  report = runtimeReport,
 ): WheelPlatform | undefined {
   if (platform === "darwin") {
     if (arch === "arm64") {
@@ -95,9 +123,8 @@ export function zizmorWheel(
   const runtime = report();
   const glibc = runtime.header.glibcVersionRuntime;
   if (glibc) {
-    const [major = 0, minor = 0] = glibc.split(".").map(Number);
     const minimumMinor = arch === "arm64" ? 24 : 28;
-    if (!(major > 2 || (major === 2 && minor >= minimumMinor))) {
+    if (!supportsGlibc(glibc, minimumMinor)) {
       return undefined;
     }
     if (arch === "arm64") {
@@ -233,11 +260,29 @@ function installExecutable(file: string, bytes: Buffer, digest: string) {
   }
 }
 
+export function pinnedActionlintBuild(version: string, revision: string, checkout?: string) {
+  const parsed = /^v\d+\.\d+\.\d+-(?:\d+\.)?\d{14}-([a-f0-9]{12})(\+dirty)?$/u.exec(version);
+  if (parsed?.[1] !== revision.slice(0, 12)) {
+    return false;
+  }
+  if (!parsed[2]) {
+    return true;
+  }
+  return (
+    checkout !== undefined &&
+    spawnSync(
+      "git",
+      ["-C", checkout, "diff", "--quiet", "--no-ext-diff", "--no-textconv", revision, "--"],
+      { env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } },
+    ).status === 0
+  );
+}
+
 export function cachedHookExecutable(
   repo: string,
   revision: string,
   tool: "actionlint" | "zizmor",
-  usable: (file: string) => boolean,
+  usable: (file: string, verifiedCheckout?: string) => boolean,
   home = process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"),
 ) {
   if (!existsSync(home)) {
@@ -299,7 +344,7 @@ export function cachedHookExecutable(
           digest,
         );
       }
-      if (usable(candidate)) {
+      if (usable(candidate, head.status === 0 ? checkout : undefined)) {
         return candidate;
       }
     }

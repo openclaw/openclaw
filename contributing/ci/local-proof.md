@@ -293,6 +293,9 @@ composite action inputs and conflict markers.
 The command uses actionlint built from the revision in `.pre-commit-config.yaml`.
 If the installed version differs, it tries `go install` for that revision,
 then the pinned Go hook. An existing pre-commit hook cache works offline.
+Go can append `+dirty` when it builds inside that cache. The checker accepts
+this suffix only for a completed hook with the pinned Git revision and no
+changes to tracked files.
 Otherwise it uses installed prek 0.6.2 or runs the official pinned prek package
 through pnpm on platforms where that package supplies a binary. A lint failure
 stops the command.

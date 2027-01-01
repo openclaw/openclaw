@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
   cachedHookExecutable,
+  hasPrekPackage,
+  pinnedActionlintBuild,
   stageZizmor,
   zizmorWheel,
 } from "../../scripts/lib/workflow-lint-tools.mts";
@@ -187,83 +189,106 @@ describe("check-workflows", () => {
     );
   });
 
-  it("reads only a completed hook environment for the indexed checkout and revision", () => {
-    const home = tempDirs.make("check-workflows-cache-");
-    const repo = "https://example.invalid/workflow-hook";
-    const checkout = path.join(home, "repo-fixture");
-    mkdirSync(checkout);
-    const git = (args: string[]) => {
-      const result = spawnSync("git", ["-C", checkout, ...args], {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          GIT_CONFIG_GLOBAL: path.join(home, "no-global-config"),
-          GIT_CONFIG_NOSYSTEM: "1",
-        },
-      });
-      expect(result.status, result.stderr).toBe(0);
-      return result.stdout.trim();
-    };
-    git(["init", "--quiet"]);
-    git([
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "fixture",
-    ]);
-    const revision = git(["rev-parse", "HEAD"]);
-    const db = new DatabaseSync(path.join(home, "db.db"));
-    try {
-      db.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT, PRIMARY KEY (repo, ref))");
-      db.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo, revision, checkout);
-    } finally {
-      db.close();
-    }
-    const hookDir = path.join(checkout, "py_env-python3.11");
-    const bin = path.join(hookDir, process.platform === "win32" ? "Scripts" : "bin");
-    mkdirSync(bin, { recursive: true });
-    const exe = path.join(bin, process.platform === "win32" ? "zizmor.exe" : "zizmor");
-    writeFileSync(exe, "synthetic hook");
-    expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBeUndefined();
-    writeFileSync(path.join(hookDir, ".install_state_v2"), "");
-    expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBe(
-      realpathSync(exe),
-    );
-    expect(cachedHookExecutable(repo, revision, "zizmor", () => false, home)).toBeUndefined();
-    if (process.getuid) {
-      vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+  it.each(["actionlint", "zizmor"] as const)(
+    "reads only a completed %s hook for the indexed checkout and revision",
+    (tool) => {
+      const home = tempDirs.make("check-workflows-cache-");
+      const repo = "https://example.invalid/workflow-hook";
+      const checkout = path.join(home, "repo-fixture");
+      mkdirSync(checkout);
+      const git = (args: string[]) => {
+        const result = spawnSync("git", ["-C", checkout, ...args], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_CONFIG_GLOBAL: path.join(home, "no-global-config"),
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_NO_LAZY_FETCH: "1",
+          },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return result.stdout.trim();
+      };
+      git(["init", "--quiet"]);
+      const source = path.join(checkout, "source.go");
+      writeFileSync(source, "package main\n");
+      git(["add", "source.go"]);
+      git([
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fixture",
+      ]);
+      const revision = git(["rev-parse", "HEAD"]);
+      const db = new DatabaseSync(path.join(home, "db.db"));
       try {
-        expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBe(
+        db.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT, PRIMARY KEY (repo, ref))");
+        db.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo, revision, checkout);
+      } finally {
+        db.close();
+      }
+      const hookDir = path.join(
+        checkout,
+        tool === "zizmor" ? "py_env-python3.11" : "golangenv-system",
+      );
+      const bin = path.join(
+        hookDir,
+        process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin",
+      );
+      mkdirSync(bin, { recursive: true });
+      const exe = path.join(bin, process.platform === "win32" ? tool + ".exe" : tool);
+      writeFileSync(exe, "synthetic hook");
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+      writeFileSync(path.join(hookDir, ".install_state_v2"), "");
+      if (tool === "actionlint") {
+        const dirty = `v0.0.0-20260419144658-${revision.slice(0, 12)}+dirty`;
+        const acceptBuild = (_file: string, dir?: string) =>
+          pinnedActionlintBuild(dirty, revision, dir);
+        expect(pinnedActionlintBuild(dirty, revision)).toBe(false);
+        expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBe(
           realpathSync(exe),
         );
-      } finally {
-        vi.unstubAllEnvs();
+        writeFileSync(source, "package modified\n");
+        expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBeUndefined();
+        writeFileSync(source, "package main\n");
       }
-    }
-    expect(cachedHookExecutable(repo, "wrong", "zizmor", () => true, home)).toBeUndefined();
-    expect(
-      cachedHookExecutable(repo + "-other", revision, "zizmor", () => true, home),
-    ).toBeUndefined();
-    git([
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "changed",
-    ]);
-    expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBeUndefined();
-  });
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(realpathSync(exe));
+      expect(cachedHookExecutable(repo, revision, tool, () => false, home)).toBeUndefined();
+      if (process.getuid) {
+        vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+        try {
+          expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(
+            realpathSync(exe),
+          );
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }
+      expect(cachedHookExecutable(repo, "wrong", tool, () => true, home)).toBeUndefined();
+      expect(
+        cachedHookExecutable(repo + "-other", revision, tool, () => true, home),
+      ).toBeUndefined();
+      git([
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "changed",
+      ]);
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
+    },
+  );
 
   it("refuses an altered offline wheel before creating an executable", async () => {
     const home = tempDirs.make("check-workflows-wheel-");
@@ -283,6 +308,20 @@ describe("check-workflows", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("selects the native prek package only where its published ABI is supported", () => {
+    const gnu = (version: string) => () => ({ header: { glibcVersionRuntime: version } });
+    const musl = () => ({ header: {}, sharedObjects: ["/lib/ld-musl-riscv64.so.1"] });
+    expect(hasPrekPackage("linux", "riscv64", gnu("2.31"))).toBe(true);
+    expect(hasPrekPackage("linux", "riscv64", gnu("2.30"))).toBe(false);
+    expect(hasPrekPackage("linux", "riscv64", musl)).toBe(false);
+    expect(hasPrekPackage("linux", "arm64", gnu("2.27"))).toBe(false);
+    expect(hasPrekPackage("linux", "arm64", gnu("2.28"))).toBe(true);
+    expect(hasPrekPackage("linux", "x64", gnu("2.17"))).toBe(true);
+    expect(hasPrekPackage("linux", "x64", musl)).toBe(true);
+    expect(hasPrekPackage("win32", "arm64")).toBe(true);
+    expect(hasPrekPackage("darwin", "x64")).toBe(true);
   });
 
   it("selects a published wheel only when it supports the host ABI", () => {
