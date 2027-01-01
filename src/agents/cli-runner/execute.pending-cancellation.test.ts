@@ -206,7 +206,7 @@ describe("CLI execution cancellation", () => {
     type: "tool_use",
     id: "send",
     name: "mcp__openclaw__message",
-    input: { action: "send", message: "Progress." },
+    input: { action: "send", message: "Progress.", final: false },
   });
   async function interrupt(
     frames: readonly Record<string, unknown>[],
@@ -261,6 +261,8 @@ describe("CLI execution cancellation", () => {
                 text: "Progress.",
               });
               expect(delivery.ok).toBe(true);
+              const result = { type: "tool_result", tool_use_id: "send", content: "sent" };
+              yield { type: "user", message: { role: "user", content: [result] } };
             }
           }
           controller.abort(reason);
@@ -270,7 +272,9 @@ describe("CLI execution cancellation", () => {
       );
     }
     const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context);
-    const rejected = expect(run).rejects.toBeDefined();
+    const rejected = frames.includes(send)
+      ? expect(run).rejects.toBe(reason)
+      : expect(run).rejects.toBeDefined();
     if (transport === "process") {
       await vi.waitFor(() => expect(adapter.onStdout).toHaveBeenCalled());
       adapter.emitStdout(chunk);
@@ -289,13 +293,6 @@ describe("CLI execution cancellation", () => {
   it("does not save protocol alone on restart", async () => {
     expect(await interrupt([delta('<invoke name="Read">')])).toEqual([]);
   });
-  it("keeps the unsaved extension of a settled interim on restart", async () => {
-    const rows = await interrupt([note, { ...interim, result: "Checking the file." }]);
-    expect(rows).toMatchObject([
-      { stopReason: "stop", content: [{ text: "Checking" }] },
-      { stopReason: "aborted", content: [{ text: "the file." }] },
-    ]);
-  });
   it("joins native fragments in the same unfinished reply on restart", async () => {
     const next = record("next", { type: "text", text: " the file." });
     const rows = await interrupt([delta("Checking"), note, delta(" the file."), next]);
@@ -307,12 +304,37 @@ describe("CLI execution cancellation", () => {
       },
     ]);
   });
-  it("keeps an identical tail after a tool on restart", async () => {
-    const rows = await interrupt([note, tool, claudeMessageStart("answer"), delta("Checking")]);
+  it("leaves an unfinished process reply to the direct Stop handler", async () => {
+    const stop = createAgentRunDirectAbortError("user-stop");
+    expect(await interrupt([delta("Partial")], "process", stop)).toEqual([]);
+  });
+  const firstFrame = claudeMessageStart("first"),
+    secondFrame = claudeMessageStart("second");
+  const later = [firstFrame, delta("One."), secondFrame, delta("<think>private</think>Two.")];
+  const done = { type: "result", result: "Done." };
+  const saved = { ...interim, result: "Checking" };
+  it.each([
+    ["short native record", [delta("Checking the file."), note], "the file."],
+    [
+      "settled interim extension",
+      [note, { ...interim, result: "Checking the file." }],
+      "the file.",
+    ],
+    ["completed native before result", [note, saved, done], "Done."],
+    ["later reasoning", [note, tool, ...later], "One.\n\nTwo."],
+    ["identical tail", [note, tool, secondFrame, delta("Checking")], "Checking"],
+  ] as const)("keeps only the uncovered text on restart: %s", async (name, frames, text) => {
+    const rows = await interrupt(frames);
     expect(rows).toMatchObject([
-      { stopReason: "stop", content: [{ text: "Checking" }] },
-      { stopReason: "aborted", content: [{ text: "Checking" }] },
+      {
+        content: [{ text: "Checking" }],
+        __openclaw: { externalId: "note", cliSessionId: "session" },
+      },
+      { role: "assistant", content: [{ text }], stopReason: "aborted" },
     ]);
+    if (name !== "short native record") {
+      expect(rows[0]).toMatchObject({ stopReason: "stop" });
+    }
     expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
   });
   it.each(["process", "node", "plugin"])(
@@ -329,37 +351,20 @@ describe("CLI execution cancellation", () => {
     },
   );
   it.each([
-    ["result after interim", [interim, { type: "result", result: "Done." }], "First.\nDone."],
-    ["short native record", [delta("Checking the file."), note], "Checking the file."],
+    ["result after interim", [interim, done], "First.\nDone."],
     ["split reasoning", [delta("<think>private", 0), delta(" thought</think>Done.", 1)], "Done."],
     ["fenced example", [delta("```xml\n", 0), delta("<invoke>\n```", 1)], fence],
     ["partial after interim", [interim, delta("Next")], "First.\nNext"],
     [
       "unrecorded text before a tool",
       [delta("Looking."), tool, claudeMessageStart("answer"), delta("Partial")],
-      "Looking.\nPartial",
-    ],
-    [
-      "completed native before result",
-      [note, { ...interim, result: "Checking" }, { type: "result", result: "Done." }],
-      "Done.",
+      "Looking.\n\nPartial",
     ],
     ["protocol suffix", [delta('Ready.\n<invoke name="Read">')], "Ready."],
-  ] as const)("keeps one visible answer on restart: %s", async (name, frames, text) => {
-    const rows = await interrupt(frames);
-    const previous =
-      name === "completed native before result"
-        ? [{ stopReason: "stop", content: [{ text: "Checking" }] }]
-        : [];
-    expect(rows).toMatchObject([
-      ...previous,
+  ] as const)("keeps one visible answer on restart: %s", async (_, frames, text) => {
+    expect(await interrupt(frames)).toMatchObject([
       { role: "assistant", stopReason: "aborted", content: [{ text }] },
     ]);
-    if (name === "short native record") {
-      expect(rows[0]).toMatchObject({
-        __openclaw: { externalId: "note", cliSessionId: "session" },
-      });
-    }
   });
   it.each([
     createAgentRunDirectAbortError("user-stop"),

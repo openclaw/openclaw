@@ -147,10 +147,7 @@ export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name
   result?: unknown;
 };
 
-export type CliPendingReply = { text?: string; externalIds: readonly string[] };
-
 export type CliNativeReplyCallbacks = {
-  onPendingReply?: (read: () => CliPendingReply[]) => void;
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
   onNativeReplyPhase?: (

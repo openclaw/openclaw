@@ -25,6 +25,7 @@ import {
 } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
+import { cliNativeReplyKey } from "./cli-runner/assistant-identity.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
@@ -519,7 +520,7 @@ async function runPreparedCliAgentOwned(
         stopFallbackAfterToolEffects(error, refused);
         await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
       }
-      await nativeReplies.persistFailed(error, getCliMessagingDeliveryEvidence(error));
+      await nativeReplies.persistFailed(error);
       throw error;
     });
     const report = context.memoryScribe?.formatReport(
@@ -535,13 +536,45 @@ async function runPreparedCliAgentOwned(
     try {
       params.assertCurrent?.();
     } catch (error) {
+      await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       if (
         !turnSideEffectsDisabled &&
+        isClaudeCliBackend(params.provider) &&
         readAgentRunAbortCause(params.abortSignal?.reason ?? error) === "restart"
       ) {
-        await nativeReplies.persistFailed(error, output);
+        const reply = prepareCliRunTerminalReply(context, output);
+        const rows = resolveCliAssistantRows({
+          output: output.coveredNativeReplies
+            ? { ...output, terminalInterruption: undefined }
+            : output,
+          finalMessageText: reply.nativeFinalText,
+          cliSessionId: output.sessionId ?? cliSessionIdToUse,
+          nativeReplies: nativeReplies.replies.values(),
+          savedReplies: nativeReplies.turn.savedByReplyKey,
+          sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
+        });
+        const saved =
+          rows.nativeIdentity &&
+          nativeReplies.turn.savedByReplyKey.get(cliNativeReplyKey(rows.nativeIdentity));
+        if (
+          saved &&
+          output.textParts &&
+          output.text.startsWith(saved.text) &&
+          !reply.sourceReplyMirror.delivered
+        ) {
+          rows.text = output.text.slice(saved.text.length);
+          rows.nativeIdentity = undefined;
+        }
+        await persistCliAssistantTranscript({
+          runParams: params,
+          turn: nativeReplies.turn,
+          ...rows,
+          text: rows.text.trim(),
+          modelId: context.modelId,
+          stopReason: "aborted",
+          tainted: turnTaint.observed,
+        });
       }
-      await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       throw error;
     }
     diagnosticLifecycle?.setPhase("resolve");

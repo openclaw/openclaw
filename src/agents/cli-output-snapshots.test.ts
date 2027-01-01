@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createClaudeParser,
+  claudeMessageStart,
   claudeStopHookFeedback,
   claudeStreamEvent,
   claudeTextDelta,
@@ -97,6 +98,21 @@ describe("Claude CLI assistant snapshots", () => {
     parser.push(joinJsonlFrames(claudeTextDelta(" and then"), ""));
     parser.finish();
     expect(parser.getOutput()?.pendingNativeText).toBe(" and then");
+  });
+
+  it("takes pending text from the visible stream after a short record and later reasoning", () => {
+    const parser = createClaudeParser();
+    const first = claudePartialSnapshot("first", [{ type: "text", text: "Checking" }]);
+    const note = { ...first, session_id: "native", uuid: "note" };
+    parser.push(
+      joinJsonlFrames(claudeMessageStart("first"), claudeTextDelta("Checking the file."), note, ""),
+    );
+    expect(parser.getOutput()?.pendingNativeText).toBe(" the file.");
+    parser.push(
+      joinJsonlFrames(claudeMessageStart("second"), claudeTextDelta("<think>private</think>Two.")),
+    );
+    parser.finish();
+    expect(parser.getOutput()?.pendingNativeText).toBe(" the file.\n\nTwo.");
   });
 
   it("rejects only the parent draft and keeps a partial rewrite on interruption", () => {

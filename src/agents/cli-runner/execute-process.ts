@@ -46,6 +46,7 @@ import type { FailoverError } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
+import { readAgentRunAbortCause } from "../run-termination.js";
 import { cliInterimAssistantItemId, cliNativeReplyKey } from "./assistant-identity.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
@@ -335,20 +336,6 @@ export async function executeCliProcess(params: {
           params.events.assistantSource.nativeReplies?.delete(externalId);
           params.options?.onNativeReplyRejected?.(externalId);
         },
-        onPendingReply: (read) =>
-          params.options?.onPendingReply?.(() =>
-            params.toolTracking.shouldSuppressAssistantOutput()
-              ? []
-              : read().map(({ text, externalIds }) => ({
-                  text:
-                    text &&
-                    applyPluginTextReplacements(
-                      text,
-                      context.backendResolved.textTransforms?.output,
-                    ),
-                  externalIds,
-                })),
-          ),
         onNativeReplyPhase: params.options?.onNativeReplyPhase,
         onNativeRepliesSettled: params.options?.onNativeRepliesSettled,
         onNativeReply: (reply) => {
@@ -457,22 +444,29 @@ export async function executeCliProcess(params: {
   if (!onLaunch && !params.liveSessionStart) {
     signalSpawn();
   }
-  const interruptedOutput = () => {
+  let terminalInterruption: CliTerminalInterruption | undefined;
+  let interrupted: CliOutput | undefined;
+  const isRestart = () => readAgentRunAbortCause(runParams.abortSignal?.reason) === "restart";
+  const acceptInterruption = (reason?: CliTerminalInterruption["reason"]) => {
     streamingParser?.finish();
-    const output = streamingParser?.getOutput();
+    const output = streamingParser?.getOutput(isRestart());
     if (output?.partialOutputRejected && output.errorText) {
       throw refuseStream(output.errorText, output, {
         code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
       });
     }
-    return output;
+    if (!reason || !output?.text.trim() || output.errorText || output.terminalFailure) {
+      return false;
+    }
+    interrupted = output;
+    terminalInterruption = { reason };
+    return true;
   };
   let managedRunPid: number | undefined;
   let nodeRunAbortSignal: AbortSignal | undefined;
   let nodeRunTruncated = false;
   const pluginTimeout: { error?: FailoverError } = {};
   let pluginResponded = false;
-  let terminalInterruption: CliTerminalInterruption | undefined;
   let result: RunExit;
   params.diagnostics?.observeRequestPayload(params.stdin ?? params.argsPrompt ?? "");
   runParams.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
@@ -562,18 +556,7 @@ export async function executeCliProcess(params: {
         onNoOutputTimeout: (error) => {
           pluginTimeout.error = error;
         },
-        onInterrupted: (reason) => {
-          const partialOutput = interruptedOutput();
-          if (
-            !partialOutput?.text.trim() ||
-            partialOutput.errorText ||
-            partialOutput.terminalFailure
-          ) {
-            return false;
-          }
-          terminalInterruption = { reason };
-          return true;
-        },
+        onInterrupted: acceptInterruption,
         saveUserMessage: params.options?.saveUserMessage,
         mcpCapture: {
           captureKey: params.initialGatewayCaptureKey,
@@ -760,8 +743,15 @@ export async function executeCliProcess(params: {
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
-    interruptedOutput();
-    throw createCliAbortError(runParams.abortSignal);
+    const restart =
+      isRestart() &&
+      isClaudeStreamJsonDialect({
+        backend: params.backend,
+        providerId: context.backendResolved.id,
+      });
+    if (!acceptInterruption(restart ? "aborted" : undefined)) {
+      throw createCliAbortError(runParams.abortSignal);
+    }
   }
   params.options?.onPhase?.("resolve");
   streamingParser?.finish();
@@ -812,7 +802,7 @@ export async function executeCliProcess(params: {
     }
   }
 
-  const streamedJsonlOutput = streamingParser?.getOutput();
+  const streamedJsonlOutput = interrupted ?? streamingParser?.getOutput();
   const parseOutput = () =>
     parseCliOutput({
       raw: readStdout(),

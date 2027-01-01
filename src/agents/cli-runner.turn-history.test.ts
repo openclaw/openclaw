@@ -29,13 +29,13 @@ const harness = createTurnHistoryHarness<
     stream: (text: string) => void;
     yieldTurn: () => void;
   },
-  { abortSignal?: AbortSignal; restartAfterResult?: AbortController },
+  { abortSignal?: AbortSignal; restartAfterResult?: AbortController; runId?: string },
   { terminal: { kind: string }; assistantTexts: string[] }
 >(async (run, play, options) => {
   const context = buildPreparedCliRunContext({
     sessionTarget: run.scope,
     workspaceDir: run.workspaceDir,
-    runId: run.runId,
+    runId: options?.runId ?? run.runId,
   });
   Object.assign(context.params, {
     config: {},
@@ -159,38 +159,36 @@ const harness = createTurnHistoryHarness<
 
 registerTurnHistoryContract(harness, { toolRows: false });
 
-it("saves the accepted result before rethrowing a restart at settlement", async () => {
-  const restart = new AbortController();
-  const run = harness.run(
-    async ({ stream, complete }) => {
-      stream("First.");
-      complete();
-      stream("Done.");
-    },
-    { abortSignal: restart.signal, restartAfterResult: restart },
-  );
-  await expect(run).rejects.toMatchObject({ name: "AbortError" });
-  expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:First.\nDone."]);
-  expect((await harness.messages()).at(-1)).toMatchObject({ stopReason: "aborted" });
-});
-
-it.each([true, false])(
-  "only skips a confirmed send on restart: delivered %s",
-  async (delivered) => {
+it.each(["result", "sent", "failed"])(
+  "keeps unsaved text on restart at settlement: %s",
+  async (mode) => {
     const restart = new AbortController();
     const run = harness.run(
-      async ({ say, send, stream }) => {
-        await say("Progress.");
-        send("Progress.", delivered);
-        stream("Tail");
+      async ({ stream, complete, say, send }) => {
+        if (mode === "result") {
+          stream("First.");
+          complete();
+          stream("Done.");
+        } else {
+          await say("Progress.");
+          send("Progress.", mode === "sent");
+          stream("Tail");
+        }
       },
       { abortSignal: restart.signal, restartAfterResult: restart },
     );
     await expect(run).rejects.toMatchObject({ name: "AbortError" });
-    expect(await harness.rows()).toEqual([
+    const expected = [
       "user:PROMPT",
-      delivered ? "assistant:Tail" : "assistant:Progress.\nTail",
-    ]);
+      ...(mode === "failed" ? ["assistant:Progress."] : []),
+      mode === "result" ? "assistant:First.\nDone." : "assistant:Tail",
+    ];
+    expect(await harness.rows()).toEqual(expected);
+    expect((await harness.messages()).at(-1)).toMatchObject({ stopReason: "aborted" });
+    if (mode === "result") {
+      await harness.run(async ({ stream }) => stream("Resumed."), { runId: "recovered-run" });
+      expect(await harness.rows()).toEqual([...expected, "assistant:Resumed."]);
+    }
   },
 );
 

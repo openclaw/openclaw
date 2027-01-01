@@ -23,7 +23,6 @@ import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
   CliNativeReply,
   CliOutput,
-  CliPendingReply,
   CliPreToolText,
   CliUsage,
 } from "../cli-output-contracts.js";
@@ -42,7 +41,6 @@ import {
 import type { ContextHandoffRecord } from "../harness/context-handoff.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
-import { readAgentRunAbortCause } from "../run-termination.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
@@ -129,7 +127,6 @@ export function collectCliNativeReplies(
     runParams.persistAssistantTranscript &&
     runParams.sessionKey &&
     runParams.currentInboundEventKind !== "room_event";
-  let readPending: (() => CliPendingReply[]) | undefined;
   const sentByTool = new Set<CliNativeReply>();
   const held = new Set<string>();
   const saveReply = (reply: CliNativeReply) => {
@@ -159,9 +156,6 @@ export function collectCliNativeReplies(
     replies,
     turn,
     callbacks: {
-      onPendingReply: (read: () => CliPendingReply[]) => {
-        readPending = read;
-      },
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
         const earlier = reply.line !== undefined && replies.get(reply.externalId);
@@ -200,63 +194,15 @@ export function collectCliNativeReplies(
         return turn.history.user(persist);
       },
     },
-    persistFailed: (
-      error: unknown,
-      delivery?: Pick<CliOutput, "messagingToolSourceReplyPayloads">,
-    ) => {
-      const restart = readAgentRunAbortCause(runParams.abortSignal?.reason ?? error) === "restart";
-      const remaining = restart ? new Map(replies) : replies;
-      const parts: string[] = [];
-      let native: CliNativeReply | undefined;
-      if (restart && savesReplies && readPending) {
-        for (const { text: visible, externalIds } of readPending()) {
-          const text = visible ?? externalIds.map((id) => replies.get(id)?.text).join("");
-          let offset = 0;
-          for (const id of externalIds) {
-            const reply = remaining.get(id);
-            if (!reply) {
-              continue;
-            }
-            const saved = turn.savedByReplyKey.get(cliNativeReplyKey(reply));
-            const delivered =
-              sentByTool.has(reply) &&
-              delivery?.messagingToolSourceReplyPayloads?.some(
-                (p) => p.text?.trim() === reply.text.trim(),
-              );
-            if (!saved) {
-              remaining.delete(id);
-            }
-            if (!saved && !delivered) {
-              if (text) {
-                native = reply;
-              }
-              continue;
-            }
-            const covered = saved?.text ?? reply.text;
-            if (text.startsWith(covered, offset)) {
-              offset += covered.length;
-            }
-          }
-          const rest = text.slice(offset).trim();
-          if (rest) {
-            parts.push(rest);
-          }
-        }
-      }
-      const text = parts.join("\n");
-      return persistCliAssistantTranscript({
+    persistFailed: (error: unknown) =>
+      persistCliAssistantTranscript({
         runParams,
         turn,
-        text: text && (formatReport?.(text) ?? text),
+        text: "",
         modelId,
-        stopReason: restart || isAbortError(error) ? "aborted" : "error",
-        nativeIdentity:
-          native && text
-            ? { cliSessionId: native.cliSessionId, externalId: native.externalId }
-            : undefined,
-        nativeReplies: remaining.values(),
-      });
-    },
+        stopReason: isAbortError(error) ? "aborted" : "error",
+        nativeReplies: replies.values(),
+      }),
   };
 }
 

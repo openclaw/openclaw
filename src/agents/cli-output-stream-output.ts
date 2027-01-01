@@ -1,6 +1,5 @@
 import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
 import type { CliJsonlStreamingParserOptions, CliOutput } from "./cli-output-contracts.js";
-import { claudeVisibleText } from "./cli-output-events.js";
 import { isGeminiStreamJsonDialect, supportsCliJsonlToolEvents } from "./cli-output-records.js";
 import { withCliRawFinalText } from "./cli-output-results.js";
 
@@ -10,21 +9,12 @@ export const CLI_STREAM_JSON_MISSING_RESULT_ERROR =
 const CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR =
   "Claude CLI interrupted during raw tool protocol.";
 
-export function acceptedClaudePartial(text: string): string {
-  const codeRegions = findCodeRegions(text);
-  for (const match of text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
-    if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {
-      return text.slice(0, match.index);
-    }
-  }
-  return text;
-}
-
 type StreamOutputState = {
   params: CliJsonlStreamingParserOptions;
   texts: readonly string[];
   assistantText: string;
   afterRejection: boolean;
+  restart?: boolean;
   sessionId: string | undefined;
   usage: CliOutput["usage"];
   resumeCheckpointId: string | undefined;
@@ -56,7 +46,7 @@ export function resolveCliStreamOutput(
     };
   }
   const current = output ?? resolveIncompleteCliStreamOutput(state);
-  const pending = claudeVisibleText(state.pendingNativeText ?? "");
+  const pending = state.pendingNativeText?.trimEnd();
   return current && (diagnosticUsage || pending)
     ? {
         ...current,
@@ -97,13 +87,20 @@ function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutpu
         partialOutputRejected: true,
       };
     }
-    if (acceptedClaudePartial(text) !== text) {
-      return {
-        ...partialOutput,
-        text: "",
-        errorText: CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR,
-        partialOutputRejected: true,
-      };
+    const codeRegions = findCodeRegions(text);
+    for (const match of text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
+      if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {
+        const prefix = text.slice(0, match.index).trim();
+        if (state.restart && prefix) {
+          return { ...partialOutput, text: prefix };
+        }
+        return {
+          ...partialOutput,
+          text: "",
+          errorText: CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR,
+          partialOutputRejected: true,
+        };
+      }
     }
   }
   if (sawCustomJsonlEvent || partialOutput.text) {
