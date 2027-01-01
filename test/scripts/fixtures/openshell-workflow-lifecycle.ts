@@ -24,14 +24,18 @@ async function actor(address: string, command: string, args: string[]) {
     send(socket, { role, pid: process.pid });
     if (role === "descendant") {
       await once(socket, "data");
-      assert.ok(process.send);
+      assert.ok(typeof process.send === "function");
       process.send("ready");
     }
     socket.resume();
     await once(socket, "close");
   }
-  if (command === "descendant") return hold("descendant");
-  if (command === "openshell-gateway" && args[0] !== "generate-certs") return hold("gateway");
+  if (command === "descendant") {
+    return hold("descendant");
+  }
+  if (command === "openshell-gateway" && args[0] !== "generate-certs") {
+    return hold("gateway");
+  }
   const socket = createConnection(address);
   const config = process.env.XDG_CONFIG_HOME;
   assert.ok(config);
@@ -49,7 +53,9 @@ async function actor(address: string, command: string, args: string[]) {
   } else if (reply.action === "hold") {
     await hold("suite");
   } else {
-    if (reply.stdout) process.stdout.write(reply.stdout);
+    if (reply.stdout) {
+      process.stdout.write(reply.stdout);
+    }
     process.exitCode = reply.code ?? 0;
   }
 }
@@ -72,7 +78,9 @@ function dockerFixture(scenario: string) {
   const networks = new Set([name, name + "-other", "another-network"]);
   function run(args: string[]): Reply {
     if (args[0] === "ps" && args[1] === "-aq") {
-      if (scenario === "docker-query-failure") return { code: 17 };
+      if (scenario === "docker-query-failure") {
+        return { code: 17 };
+      }
       const labels: string[] = [];
       for (let i = 2; i < args.length; i += 2) {
         assert.equal(args[i], "--filter");
@@ -89,7 +97,9 @@ function dockerFixture(scenario: string) {
     }
     if (args[0] === "rm") {
       assert.deepEqual(args.slice(1, 3), ["-f", "--"]);
-      for (const id of args.slice(3)) assert.ok(containers.delete(id));
+      for (const id of args.slice(3)) {
+        assert.ok(containers.delete(id));
+      }
       return {};
     }
     if (args[0] === "network" && args[1] === "ls") {
@@ -98,7 +108,9 @@ function dockerFixture(scenario: string) {
     }
     assert.deepEqual(args.slice(0, 2), ["network", "rm"]);
     assert.equal(args.length, 3);
-    if (scenario === "docker-mutation-failure") return { code: 19 };
+    if (scenario === "docker-mutation-failure") {
+      return { code: 19 };
+    }
     assert.ok(networks.delete(args[2]));
     return {};
   }
@@ -170,8 +182,11 @@ async function supervise(root: string, script: string, scenario: string) {
       reply(socket, docker.run(args));
     } else if (command === "sleep") {
       assert.ok(args.length === 1 && (args[0] === "0.2" || args[0] === "1"));
-      if (args[0] === "0.2") pending.set(socket, "cleanup");
-      else reply(socket);
+      if (args[0] === "0.2") {
+        pending.set(socket, "cleanup");
+      } else {
+        reply(socket);
+      }
     } else if (command === "openshell-gateway") {
       assert.equal(args[0], "generate-certs");
       mkdirSync(join(fixtureRoot, "pki"));
@@ -220,7 +235,9 @@ async function supervise(root: string, script: string, scenario: string) {
         pending.delete(socket);
       }
     }
-    if (exited && state.kind === "none" && connections.size === 0) drained.resolve();
+    if (exited && state.kind === "none" && connections.size === 0) {
+      drained.resolve();
+    }
   }
 
   const server = createServer((socket) => {
@@ -260,7 +277,9 @@ async function supervise(root: string, script: string, scenario: string) {
   });
   function interrupt() {
     interrupted = true;
-    if (!exited) shell.kill("SIGTERM");
+    if (!exited) {
+      shell.kill("SIGTERM");
+    }
     settle();
   }
   process.on("SIGINT", interrupt);
@@ -289,11 +308,16 @@ async function supervise(root: string, script: string, scenario: string) {
     process.off("SIGCHLD", settle);
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
-    for (const socket of connections) socket.destroy();
+    for (const socket of connections) {
+      socket.destroy();
+    }
     server.close();
   }
 }
 
 const [mode, arg, ...rest] = process.argv.slice(2);
-if (mode === "actor") await actor("\0" + process.env.OPENSHELL_FIXTURE_SOCKET, arg, rest);
-else await supervise(mode, arg, rest[0]);
+if (mode === "actor") {
+  await actor("\0" + process.env.OPENSHELL_FIXTURE_SOCKET, arg, rest);
+} else {
+  await supervise(mode, arg, rest[0]);
+}
