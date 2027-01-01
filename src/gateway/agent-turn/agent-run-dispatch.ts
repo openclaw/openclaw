@@ -435,7 +435,11 @@ export function dispatchAgentRunFromGateway(params: {
               ? "error"
               : "ok",
         error: terminalError ? formatErrorMessage(terminalError) : undefined,
-        stopReason: stopReason ?? result?.meta?.stopReason,
+        stopReason:
+          stopReason ??
+          (recordedOutcome === "failed" && result?.meta?.stopReason === "stop"
+            ? undefined
+            : result?.meta?.stopReason),
         livenessState: result?.meta?.livenessState,
         timeoutPhase,
         providerStarted: result?.meta?.providerStarted,
