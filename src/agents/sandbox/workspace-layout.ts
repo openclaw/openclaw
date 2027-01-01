@@ -13,7 +13,12 @@ import { resolveAgentTimeoutMs } from "../timeout.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
-import { containerState, recordedPodmanContainerState } from "./container-inspect.js";
+import {
+  assertSharedDockerAbsent,
+  assertSharedDockerIdentity,
+  containerState,
+  recordedPodmanContainerState,
+} from "./container-inspect.js";
 import {
   resolveDockerSourceNamespace,
   sharedSourcesOverlapWorkspace,
@@ -45,7 +50,7 @@ async function sharedMountCoversWorkspace(
   signal: AbortSignal,
 ): Promise<boolean> {
   const { localWorkspaceRuntimeEngine } = await import("./local-workspace-quiescence.js");
-  const { engine, backendTarget, containerName } = localWorkspaceRuntimeEngine(runtime);
+  const { engine, backendTarget, containerName } = await localWorkspaceRuntimeEngine(runtime);
   signal.throwIfAborted();
   try {
     await validateSandboxContainerEngineTarget(engine, backendTarget);
@@ -61,6 +66,19 @@ async function sharedMountCoversWorkspace(
   }
   signal.throwIfAborted();
   const state = await containerState(engine, containerName, { strict: true, signal });
+  if (engine.id === "docker") {
+    if (!state.exists) {
+      await assertSharedDockerAbsent(engine, runtime.entry.instanceId, signal);
+    } else if (runtime.entry.configHash || runtime.entry.instanceId) {
+      assertSharedDockerIdentity(state, runtime.entry, runtime.kind === "browser");
+    }
+  }
+  if (runtime.entry.dockerDaemonId) {
+    const { verifyDockerDaemon } = await import("./docker-persistent-target.js");
+    await verifyDockerDaemon(engine, runtime.entry.dockerDaemonId, signal);
+  } else if (engine.id === "docker") {
+    await validateSandboxContainerEngineTarget(engine, backendTarget);
+  }
   if (!state.exists) {
     if (runtime.kind === "container" && engine.id === "docker") {
       const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
@@ -95,7 +113,7 @@ export async function resolveSandboxWorkspaceRefusal(
       [dir],
       dir,
       true,
-      undefined,
+      "local",
       await readPrivateSandboxRoots(options.additionalWorkspaceRoots),
     ))
   ) {
@@ -124,7 +142,7 @@ export async function resolveSandboxWorkspaceRefusal(
       }
     } catch {
       options.abortSignal?.throwIfAborted();
-      return `Cannot verify mounts for the ${label}. Check the original container engine connection and retry.`;
+      return `Cannot verify mounts for the ${label}. Check the original container engine connection. ${sharedSandboxRecovery(runtime.kind === "browser")}`;
     }
   }
   return undefined;

@@ -54,6 +54,40 @@ export function bindDockerPersistentTarget(
   return { ...DOCKER_SANDBOX_ENGINE, globalArgs: ["--host", parsed.endpoint], baseEnv };
 }
 
+export async function verifyDockerDaemon(
+  engine: SandboxContainerEngine,
+  expected: string,
+  signal = AbortSignal.timeout(30_000),
+) {
+  const info = await execContainer(engine, ["info", "--format", "{{.ID}}"], { signal });
+  if (!expected || info.stdout.trim() !== expected) {
+    throw new Error(
+      "Cannot verify the original Docker daemon. Restore the original connection before retrying.",
+    );
+  }
+}
+
+export async function bindSelectedDockerDaemon(expected?: string) {
+  const baseEnv = { ...process.env };
+  const engine: SandboxContainerEngine = { ...DOCKER_SANDBOX_ENGINE, baseEnv };
+  const signal = AbortSignal.timeout(30_000);
+  if (!baseEnv.DOCKER_CONTEXT?.trim() && !baseEnv.DOCKER_HOST?.trim()) {
+    const selected = await execContainer(engine, ["context", "show"], { signal });
+    baseEnv.DOCKER_CONTEXT = selected.stdout.trim();
+    if (!baseEnv.DOCKER_CONTEXT) {
+      throw new Error("Cannot identify the selected Docker context.");
+    }
+  }
+  const info = await execContainer(engine, ["info", "--format", "{{.ID}}"], { signal });
+  const dockerDaemonId = info.stdout.trim();
+  if (!dockerDaemonId || (expected !== undefined && dockerDaemonId !== expected)) {
+    throw new Error(
+      "Cannot verify the original Docker daemon. Restore the original connection before retrying.",
+    );
+  }
+  return { engine, dockerDaemonId };
+}
+
 export async function captureDockerPersistentTarget(): Promise<
   DockerPersistentExecTarget | undefined
 > {

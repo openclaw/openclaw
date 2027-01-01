@@ -869,6 +869,20 @@ it.each(["inspect", "unpause", "stop"] as const)(
 );
 
 it.each(["describeRuntime", "removeRuntime", "stopRuntime"] as const)(
+  "retains a shared primary without its original daemon before %s",
+  async (operation) => {
+    const entry = { ...runtimeEntry(), sessionKey: "shared" };
+    await expect(
+      operation === "stopRuntime"
+        ? dockerSandboxBackendManager.stopRuntime(entry, () => {})
+        : dockerSandboxBackendManager[operation]({ entry, config: createConfig() }),
+    ).rejects.toThrow(/original Docker daemon/i);
+    expect(mocks.containerState).not.toHaveBeenCalled();
+    expect(mocks.execContainer).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["describeRuntime", "removeRuntime", "stopRuntime"] as const)(
   "rejects a stale Podman registry target before %s",
   async (operation) => {
     const targetError = new Error("active Podman connection changed");

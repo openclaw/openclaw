@@ -493,6 +493,41 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       await expectText(file, "edited");
     });
 
+    it("reports actual provisioning once when a bound SSH workspace disappears", async () => {
+      const root = await fs.realpath(tempDirs.make("remote-new-"));
+      const local = path.join(root, "local");
+      await writeFile(path.join(local, "seed.txt"), "seed");
+      const provisioned = vi.fn();
+      const cfg = { ...sandboxConfig(path.join(root, "remote")), workspaceAccess: "none" as const };
+      const create = (registeredRuntimeIds?: string[]) =>
+        createBackend(local, async () => sessionFor(root), {
+          scopeKey: "shared",
+          registeredRuntimeIds,
+          cfg,
+          skillsWorkspaceDir: undefined,
+          sharedWorkspaceV1: {
+            bind: () => ({ registered: true }),
+            provision: async (publish) => {
+              await publish();
+              provisioned();
+            },
+          },
+        });
+      const first = await create();
+      const restart = () => create([first.runtimeId]);
+      expect(provisioned).toHaveBeenCalledTimes(1);
+      await fs.rename(path.dirname(first.workdir), path.join(root, "previous"));
+      const fresh = await restart();
+      expect(provisioned).toHaveBeenCalledTimes(1);
+      await run(fresh);
+      expect(provisioned).toHaveBeenCalledTimes(2);
+      const edit = path.join(fresh.workdir, "remote.txt");
+      await writeFile(edit, "recent");
+      await run(await restart());
+      await expectText(edit, "recent");
+      expect(provisioned).toHaveBeenCalledTimes(2);
+    });
+
     it("preserves an unverified concurrent shared SSH publication on retry", async () => {
       const root = await fs.realpath(tempDirs.make("remote-shared-race-"));
       const local = path.join(root, "sandboxes", "shared");

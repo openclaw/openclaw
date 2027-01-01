@@ -358,9 +358,12 @@ describe("ssh sandbox backend", () => {
       sessionKey: "agent:first:main",
       cfg,
       registeredRuntimeIds: [entry.containerName],
-      bindSharedWorkspace(_name, identity) {
-        entry.configHash = identity;
-        return true;
+      sharedWorkspaceV1: {
+        bind(_name, identity) {
+          entry.configHash = identity;
+          return { registered: true };
+        },
+        provision: vi.fn(),
       },
     });
     sandbox.backend = "docker";
@@ -406,9 +409,12 @@ describe("ssh sandbox backend", () => {
       sessionKey: "shared",
       cfg,
       registeredRuntimeIds: [entry.containerName],
-      bindSharedWorkspace(_name, identity) {
-        entry.configHash = identity;
-        return true;
+      sharedWorkspaceV1: {
+        bind(_name, identity) {
+          entry.configHash = identity;
+          return { registered: true };
+        },
+        provision: vi.fn(),
       },
     });
     const inherited = structuredClone(config);

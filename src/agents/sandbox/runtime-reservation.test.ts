@@ -736,12 +736,15 @@ describe("durable sandbox runtime generations", () => {
         });
       }
       let seeds = 0;
+      let replaced = false;
       const removeRuntime = vi.fn();
       disposeBackend = registerSandboxBackend("openshell", {
-        manager: { sharedRuntimeId: runtimeId, describeRuntime: vi.fn(), removeRuntime },
+        manager: { sharedRuntimeIdV1: runtimeId, describeRuntime: vi.fn(), removeRuntime },
         factory: async (params: CreateSandboxBackendParams) => {
-          if (!params.bindSharedWorkspace?.(runtimeId, "verified")) {
+          const bound = params.sharedWorkspaceV1?.bind(runtimeId, "verified").registered;
+          if (!bound || replaced) {
             seeds++;
+            await params.sharedWorkspaceV1?.provision(async () => (replaced ? "next" : "first"));
           }
           return { ...handle({ ...params, runtimeId }), id: "openshell" };
         },
@@ -763,9 +766,99 @@ describe("durable sandbox runtime generations", () => {
       await maybePruneSandboxes(config);
       expect(removeRuntime).not.toHaveBeenCalled();
       expect((await readRegistryEntry(runtimeId))?.createdAtMs).toBe(first?.createdAtMs);
-      expect(seeds).toBe(1);
+      const replace = vi.spyOn(Date, "now").mockReturnValue(first!.createdAtMs + 1000);
+      try {
+        replaced = true;
+        await create();
+        replaced = false;
+        await create();
+        expect((await readRegistryEntry(runtimeId))?.createdAtMs).toBe(first!.createdAtMs + 1000);
+      } finally {
+        replace.mockRestore();
+      }
+      expect(seeds).toBe(2);
     },
   );
+  it("rejects stale remote publication and keeps an interrupted replacement pending across restart", async () => {
+    await fs.mkdir(workspaceDir);
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.backend = "openshell";
+    sandbox.scope = "shared";
+    const runtimeId = "oc-team";
+    let workspace: CreateSandboxBackendParams["sharedWorkspaceV1"];
+    disposeBackend = registerSandboxBackend("openshell", {
+      manager: { sharedRuntimeIdV1: runtimeId, describeRuntime: vi.fn(), removeRuntime: vi.fn() },
+      factory: async (params: CreateSandboxBackendParams) => {
+        workspace = params.sharedWorkspaceV1;
+        const binding = workspace!.bind(runtimeId, "destination");
+        if (!binding.registered) {
+          throw new Error("Preserve unverified remote instance");
+        }
+        return { ...handle({ ...params, runtimeId }), id: "openshell" };
+      },
+    });
+    const create = () =>
+      createSandboxBackend({
+        scopeKey: "shared",
+        sessionKey: "agent:main:one",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        cfg: resolveSandboxConfigForAgent(config, "main"),
+      });
+    await updateRegistry({
+      sessionKey: "shared",
+      backendId: "openshell",
+      containerName: runtimeId,
+      workspaceDir,
+      configHash: "destination",
+      instanceId: "before",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      image: "provider-image",
+    });
+    await create();
+    const stale = workspace!;
+    await create();
+    await workspace!.provision(async () => "new");
+    const seed = vi.fn(async () => "stale");
+    await expect(stale.provision(seed)).rejects.toThrow(/generation changed/);
+    expect(seed).not.toHaveBeenCalled();
+    await create();
+    const fresh = (await readRegistryEntry(runtimeId))!;
+    expect(fresh.instanceId).toBe("new");
+    const update = registry.updateRegistry;
+    {
+      using fail = vi
+        .spyOn(registry, "updateRegistry")
+        .mockImplementation(async (entry, guard, replaced) => {
+          if (entry.instanceId === "newer") {
+            throw new Error("interrupted settlement");
+          }
+          return update(entry, guard, replaced);
+        });
+      await expect(workspace!.provision(async () => "newer")).rejects.toThrow(
+        /interrupted settlement/,
+      );
+      expect(fail).toHaveBeenCalledTimes(2);
+    }
+    await closeStateDatabaseForTest();
+    expect(await readRegistryEntry(runtimeId)).toMatchObject({
+      runtimeState: "pending",
+      createdAtMs: fresh.createdAtMs,
+      instanceId: "new",
+    });
+    const remove = vi.fn();
+    const pending = (await readRegistryEntry(runtimeId))!;
+    await registry.removeSandboxRegistryRuntime(pending, remove, {
+      prune: { now: Date.now() + 864000000, idleHours: 0, maxAgeDays: 7 },
+    });
+    await expect(registry.removeSandboxRegistryRuntime(pending, remove)).rejects.toThrow(
+      /incomplete/,
+    );
+    expect(remove).not.toHaveBeenCalled();
+    await expect(create()).rejects.toThrow(/Preserve unverified/);
+  });
+
   it("serializes concurrent creators onto one durable generation", async () => {
     await using allocation = heldGate();
     const secondReservation = createDeferred();

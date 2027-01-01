@@ -48,7 +48,7 @@ async function sharedSshIdentity({
 type ManagementParams = Parameters<SandboxBackendManager["describeRuntime"]>[0];
 
 async function verifiedSharedConfig({ entry, config, agentId }: ManagementParams) {
-  if (!entry.configHash || !entry.workspaceDir) {
+  if (!entry.configHash || !entry.workspaceDir || entry.runtimeState === "pending") {
     return undefined;
   }
   for (const id of agentId ? [agentId] : listAgentIds(config)) {
@@ -154,9 +154,12 @@ async function createSshSandboxBackendInternal(
     throw new Error('Sandbox backend "ssh" requires agents.defaults.sandbox.ssh.target.');
   }
   let prepared = params;
-  if (params.scopeKey === "shared" && params.bindSharedWorkspace && !preprovisionedWorkdir) {
+  if (params.scopeKey === "shared" && params.sharedWorkspaceV1 && !preprovisionedWorkdir) {
     const name = resolveSshRuntimePaths(params.cfg.ssh.workspaceRoot, params.scopeKey).runtimeId;
-    const verified = params.bindSharedWorkspace(name, await sharedSshIdentity(params));
+    const { registered: verified } = params.sharedWorkspaceV1.bind(
+      name,
+      await sharedSshIdentity(params),
+    );
     if (!verified) {
       prepared = { ...params, registeredRuntimeIds: [] };
     }

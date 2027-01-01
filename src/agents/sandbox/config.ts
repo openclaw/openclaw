@@ -339,10 +339,8 @@ export function resolveSandboxConfigForAgent(
   const roots = new Set<string>();
   if (
     scope === "shared" &&
-    (mounts.backend === "ssh" ||
-      mounts.backend.toLowerCase() === "openshell" ||
-      (mounts.workspaceAccess !== "rw" &&
-        (mounts.backend === "docker" || mounts.backend === "podman")))
+    (mounts.workspaceAccess !== "rw" ||
+      (mounts.backend !== "docker" && mounts.backend !== "podman"))
   ) {
     roots.add(agent?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT);
     for (const other of Object.values(cfg?.agents?.entries ?? {})) {

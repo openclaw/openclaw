@@ -38,7 +38,7 @@ export type SandboxRegistryOperations = {
   };
 };
 export type SandboxRegistryWrite =
-  | { operation: "update"; entry: SandboxRegistryEntry }
+  | { operation: "update"; entry: SandboxRegistryEntry; replaced?: SandboxRegistryEntry }
   | { operation: "updateBrowser"; entry: SandboxBrowserRegistryEntry }
   | { operation: "removeBrowser"; containerName: string }
   | {
@@ -121,6 +121,22 @@ export function beginSandboxRegistryRemovalInDatabase(
   ) {
     return null;
   }
+  if (entry.sessionKey === "shared") {
+    if (!sameSandboxRegistryGeneration(current, entry)) {
+      throw new Error("Shared sandbox runtime generation changed before removal.");
+    }
+    if (
+      (current.backendId === "ssh" || current.backendId === "openshell") &&
+      (current.runtimeState === "pending" || current.runtimeState === "removing-pending")
+    ) {
+      if (prune) {
+        return null;
+      }
+      throw new Error(
+        "Shared remote setup is incomplete. Preserve the remote files before recovery.",
+      );
+    }
+  }
   if (!current.runtimeState && !reserveRuntime) {
     return current;
   }
@@ -177,6 +193,8 @@ export function assertSandboxRegistryGenerationCurrent(
   if (
     current.createdAtMs !== expected.createdAtMs ||
     current.workspaceDir !== expected.workspaceDir ||
+    current.dockerDaemonId !== expected.dockerDaemonId ||
+    current.instanceId !== expected.instanceId ||
     current.configHash !== expected.configHash ||
     !isDeepStrictEqual(current.backendTarget, expected.backendTarget)
   ) {
@@ -279,10 +297,28 @@ export function writeSandboxRegistryInDatabase(
     if (entry.runtimeState === "pending" && existing?.runtimeState !== undefined) {
       assertSandboxRegistryReservationCurrent(existing, entry);
     }
-    insertSandboxRegistryRowInDatabase(db, containerEntryToRow(entry, existing));
+    if (write.replaced) {
+      assertSandboxRegistryGenerationCurrent(existing, write.replaced);
+      if (existing.runtimeState !== write.replaced.runtimeState) {
+        throw new Error("Sandbox runtime generation changed");
+      }
+    }
+    insertSandboxRegistryRowInDatabase(
+      db,
+      containerEntryToRow(entry, write.replaced ? null : existing),
+    );
     return;
   }
-  assertSandboxRegistryGenerationCurrent(existing, entry);
+  const completingDockerSetup =
+    !write.retired &&
+    entry.sessionKey === "shared" &&
+    entry.backendId === "docker" &&
+    existing?.runtimeState === "pending" &&
+    !existing.instanceId;
+  assertSandboxRegistryGenerationCurrent(
+    existing,
+    completingDockerSetup ? { ...entry, instanceId: undefined } : entry,
+  );
   if (write.retired) {
     removeRegistryRowInDatabase(db, "container", entry.containerName);
   } else {
@@ -309,18 +345,10 @@ export function sameSandboxRegistryGeneration(
 }
 
 function containerEntryToRow(entry: SandboxRegistryEntry, existing?: SandboxRegistryEntry | null) {
-  if (
-    entry.sessionKey === "shared" &&
-    (entry.backendId === "ssh" || entry.backendId === "openshell") &&
-    entry.configHash &&
-    existing &&
-    !existing.configHash
-  ) {
-    return registryEntryToRow({ kind: "container", next: entry });
-  }
   const next: SandboxRegistryEntry = {
     ...entry,
     backendId: entry.backendId ?? existing?.backendId,
+    dockerDaemonId: entry.dockerDaemonId ?? existing?.dockerDaemonId,
     backendTarget: entry.backendTarget ?? existing?.backendTarget,
     runtimeLabel: entry.runtimeLabel ?? existing?.runtimeLabel,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
@@ -340,6 +368,7 @@ function browserEntryToRow(
 ) {
   const next: SandboxBrowserRegistryEntry = {
     ...entry,
+    dockerDaemonId: entry.dockerDaemonId ?? existing?.dockerDaemonId,
     backendTarget: entry.backendTarget ?? existing?.backendTarget,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
     image: existing?.image ?? entry.image,

@@ -146,14 +146,14 @@ describe("sandbox backend registry", () => {
         op(),
       );
       const manager = {
-        sharedRuntimeId: "oc-known",
+        sharedRuntimeIdV1: "oc-known",
         describeRuntime: vi.fn(),
         removeRuntime: vi.fn(),
       };
       registerSandboxBackend("openshell", {
         manager,
         factory: async (params: CreateSandboxBackendParams) => {
-          expect(params.bindSharedWorkspace?.("oc-known", "known")).toBe(true);
+          expect(params.sharedWorkspaceV1?.bind("oc-known", "known").registered).toBe(true);
           throw new Error("verified provider");
         },
       });
@@ -168,9 +168,18 @@ describe("sandbox backend registry", () => {
     },
   );
 
-  it.each(["agent", "workspace", "recorded", "skills"])(
-    "checks the %s upload against private roots before shared remote setup",
-    async (source) => {
+  it.each([
+    ["openshell", "agent"],
+    ["openshell", "workspace"],
+    ["openshell", "recorded"],
+    ["openshell", "skills"],
+    ["crabbox", "agent"],
+    ["crabbox", "recorded"],
+    ["crabbox", "workspace"],
+    ["crabbox", "skills"],
+  ])(
+    "checks %s %s upload against private roots before shared remote setup",
+    async (provider, source) => {
       const workspace = workspaces.make("team-");
       const root = path.dirname(workspace);
       const agent = workspaces.make("agent-");
@@ -185,7 +194,7 @@ describe("sandbox backend registry", () => {
           defaults: {
             sandbox: {
               scope: "shared",
-              backend: "openshell",
+              backend: provider,
               workspaceRoot: root,
               workspaceAccess: source === "skills" ? "rw" : "ro",
             },
@@ -207,12 +216,19 @@ describe("sandbox backend registry", () => {
         op(),
       );
       const manager = {
-        sharedRuntimeId: "oc-known",
+        sharedRuntimeIdV1: "oc-known",
         describeRuntime: vi.fn(),
         removeRuntime: vi.fn(),
       };
       vi.spyOn(registry, "readRegisteredSandboxRuntimeIds").mockResolvedValue([]);
-      registerSandboxBackend("openshell", { manager, factory });
+      const reserveRuntimeId = vi.fn(() => "team");
+      registerSandboxBackend(
+        provider,
+        provider === "crabbox" ? { factory, reserveRuntimeId } : { manager, factory },
+      );
+      const reserve = vi
+        .spyOn(registry, "reserveSandboxRegistryEntry")
+        .mockRejectedValue(new Error("reserved"));
       await expect(
         backend.createSandboxBackend({
           ...paramsFor(cfg, "shared"),
@@ -223,6 +239,8 @@ describe("sandbox backend registry", () => {
         }),
       ).rejects.toThrow(/private workspace/i);
       expect(roots).toHaveBeenCalled();
+      expect(reserveRuntimeId).not.toHaveBeenCalled();
+      expect(reserve).not.toHaveBeenCalled();
       expect(factory).not.toHaveBeenCalled();
     },
   );

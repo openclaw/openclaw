@@ -170,22 +170,26 @@ describe("sandbox workspace preparation", () => {
     },
   );
 
-  it("does not infer historical shared browser absence on the current daemon", async () => {
-    const { prepare } = await setup();
-    await updateBrowserRegistry({
-      sessionKey: "shared",
-      containerName: "previous-shared",
-      image: "test",
-      createdAtMs: 1,
-      lastUsedAtMs: 1,
-      cdpPort: 9222,
-    });
-    using inspect = vi
-      .spyOn(engine, "execContainer")
-      .mockResolvedValue({ stdout: "", stderr: "No such container: previous-shared", code: 1 });
-    await expect(prepare()).rejects.toThrow(/verify.*previous-shared/i);
-    expect(inspect).not.toHaveBeenCalled();
-  });
+  it.each(["container", "browser"])(
+    "does not infer historical shared %s absence on the current daemon",
+    async (kind) => {
+      const { prepare } = await setup();
+      const record = kind === "container" ? updateRegistry : updateBrowserRegistry;
+      await record({
+        sessionKey: "shared",
+        containerName: "previous-shared",
+        image: "test",
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        cdpPort: 9222,
+      });
+      using inspect = vi
+        .spyOn(engine, "execContainer")
+        .mockResolvedValue({ stdout: "", stderr: "No such container: previous-shared", code: 1 });
+      await expect(prepare()).rejects.toThrow(/verify.*previous-shared/i);
+      expect(inspect).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["container", "browser"])("waits for a shared %s to release the parent", async (kind) => {
     const { sandbox, dir, prepare } = await setup();
@@ -207,7 +211,13 @@ describe("sandbox workspace preparation", () => {
         },
       });
     } else {
-      await updateRegistry(entry);
+      await updateRegistry({
+        ...entry,
+        backendTarget: {
+          key: "docker:original",
+          globalArgs: ["--host", "unix:///tmp/fixture.sock"],
+        },
+      });
     }
     using daemon = vi
       .spyOn(await import("./docker-persistent-target.js"), "assertDockerPersistentTargetCurrent")
@@ -280,10 +290,14 @@ describe("sandbox workspace preparation", () => {
     await updateRegistry({
       sessionKey: "shared",
       containerName: "stalled",
+      backendTarget: { key: "docker:original", globalArgs: ["--host", "unix:///tmp/fixture.sock"] },
       image: "test",
       createdAtMs: 1,
       lastUsedAtMs: 1,
     });
+    using daemon = vi
+      .spyOn(await import("./docker-persistent-target.js"), "assertDockerPersistentTargetCurrent")
+      .mockResolvedValue(engine.DOCKER_SANDBOX_ENGINE);
     const stop = new AbortController();
     using inspect = vi
       .spyOn(engine, "execContainer")
@@ -310,6 +324,7 @@ describe("sandbox workspace preparation", () => {
         config: { agents: { defaults: { timeoutSeconds: 1 } } },
       }),
     ).resolves.toMatch(/verify.*stalled/);
+    expect(daemon).toHaveBeenCalled();
     expect(inspect.mock.calls[1]?.[2]?.signal?.aborted).toBe(true);
   });
 

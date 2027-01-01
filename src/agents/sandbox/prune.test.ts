@@ -58,6 +58,8 @@ vi.mock("../../runtime.js", () => ({
 vi.mock("./docker-backend.js", () => ({
   createDockerSandboxBackend: vi.fn(),
   createPodmanSandboxBackend: vi.fn(),
+  prepareSharedDockerRemoval: async (runtime: SandboxRegistryEntry) => () =>
+    backendMocks.removeRuntime({ entry: runtime }),
   dockerSandboxBackendManager: backendMocks,
   podmanSandboxBackendManager: { describeRuntime: vi.fn(), removeRuntime: vi.fn() },
 }));
@@ -335,6 +337,7 @@ describe("maybePruneSandboxes", () => {
       entries: [
         entry("shared-runtime", "main", {
           sessionKey: "shared",
+          dockerDaemonId: "fixture",
           createdAtMs: Date.now() - 2 * 86_400_000,
         }),
       ],
@@ -550,7 +553,7 @@ it.each([false, true])(
     const { registerSandboxBackend } = await import("./backend.js");
     const restore = registerSandboxBackend("openshell", {
       factory: vi.fn(),
-      manager: { ...backendMocks, sharedRuntimeId: "oc-current" },
+      manager: { ...backendMocks, sharedRuntimeIdV1: "oc-current" },
     });
     try {
       registryMocks.readRegistry.mockResolvedValue({

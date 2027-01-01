@@ -15,10 +15,16 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 
+function unknownStatus(container: SandboxContainerInfo) {
+  return container.sessionKey === "shared" && !container.backendTarget && !container.dockerDaemonId
+    ? "unknown (original Docker daemon unverified)"
+    : "unknown (Docker not found)";
+}
+
 function displayStatus(container: SandboxContainerInfo, runtime: RuntimeEnv): void {
   const status =
     container.running === null
-      ? "unknown (Docker not found)"
+      ? unknownStatus(container)
       : container.running
         ? "🟢 running"
         : "⚫ stopped";
@@ -254,7 +260,9 @@ export async function sandboxRecreateCommand(
         const label = selected.browser
           ? container.containerName
           : formatRecreateRuntimeLabel(container);
-        runtime.log(`  - ${label} (${container.running ? "running" : "stopped"})`);
+        runtime.log(
+          `  - ${label} (${container.running === null ? unknownStatus(container) : container.running ? "running" : "stopped"})`,
+        );
       }
       runtime.log(`\nTotal: ${containers.length} runtime(s)`);
 

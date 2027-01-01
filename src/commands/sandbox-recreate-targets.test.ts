@@ -77,6 +77,7 @@ it.each([
             sessionKey: scope === "exact" ? "shared" : `agent:${name}:current`,
             ...(scope === "exact"
               ? {
+                  configHash: "browser-config",
                   backendTarget: {
                     key: "docker:original",
                     globalArgs: ["--host", "unix:///tmp/fixture.sock"],
@@ -84,6 +85,14 @@ it.each([
                 }
               : {}),
             cdpPort: 9222,
+          });
+        }
+        if (scope === "exact" && browser) {
+          await updateBrowserRegistry({
+            ...common,
+            containerName: "legacy-browser",
+            sessionKey: "shared",
+            cdpPort: 9223,
           });
         }
         const physical = new Map([
@@ -115,7 +124,7 @@ it.each([
           if (args[0] === "--host") {
             expect(args[1]).toBe("unix:///tmp/fixture.sock");
             args.splice(0, 2);
-            if (args[0] === "info") {
+            if (args.at(0) === "info") {
               return { ...success, stdout: Buffer.from("original") };
             }
           }
@@ -150,7 +159,12 @@ it.each([
                   Id: expectDefined(containerIds.get(args.at(-1)!), "synthetic container ID"),
                   State: { Running: true, Paused: false },
                   ReadonlyRootfs: false,
-                  Labels: {},
+                  Labels: {
+                    "openclaw.configHash": "browser-config",
+                    "openclaw.sandbox": "1",
+                    "openclaw.sandboxBrowser": "1",
+                    "openclaw.sessionKey": "shared",
+                  },
                   Mounts: [],
                 })
               : expectDefined(responses[key!], "supported container command/format");
@@ -205,6 +219,29 @@ it.each([
           }
           expect(calls).toEqual([]);
         }
+        if (scope === "exact" && browser) {
+          await sandboxListCommand({ browser: true, json: false }, runtime);
+          expect(runtime.log).toHaveBeenCalledWith(
+            expect.stringMatching(/Status:.*unknown.*(owner|daemon)/i),
+          );
+          await expect(
+            sandboxRecreateCommand(
+              {
+                all: false,
+                session: "shared",
+                browser: true,
+                runtime: "legacy-browser",
+                force: true,
+              },
+              runtime,
+            ),
+          ).rejects.toThrow(/original Docker daemon|exit/i);
+          expect(runtime.log).toHaveBeenCalledWith(
+            expect.stringMatching(/legacy-browser.*unknown/i),
+          );
+          expect(calls.some((call) => call.includes("rm"))).toBe(false);
+          calls.length = 0;
+        }
         await recreate();
 
         expect(runtime.log).toHaveBeenCalledWith(
@@ -228,7 +265,13 @@ it.each([
         expect(await readRegistryEntry(oldEntry.containerName)).toEqual(browser ? oldEntry : null);
         expect(
           (await readBrowserRegistry()).entries.map(({ containerName }) => containerName),
-        ).toEqual(browser ? ["new-browser"] : ["new-browser", "old-browser"]);
+        ).toEqual(
+          browser
+            ? scope === "exact"
+              ? ["legacy-browser", "new-browser"]
+              : ["new-browser"]
+            : ["new-browser", "old-browser"],
+        );
       },
     );
   },

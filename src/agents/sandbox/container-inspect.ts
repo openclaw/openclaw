@@ -7,6 +7,86 @@ import {
   type SandboxContainerEngine,
 } from "./container-engine.js";
 import { parseInspectedSandboxMounts } from "./docker-mount-source.js";
+import {
+  bindDockerPersistentTarget,
+  bindSelectedDockerDaemon,
+  dockerPersistentTargetFromEngineTarget,
+  verifyDockerDaemon,
+} from "./docker-persistent-target.js";
+import type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
+
+type SharedDockerEntry = SandboxRegistryEntry | SandboxBrowserRegistryEntry;
+
+export function assertSharedDockerIdentity(
+  state: Awaited<ReturnType<typeof containerState>>,
+  entry: Pick<SharedDockerEntry, "configHash" | "instanceId" | "sessionKey"> | undefined | null,
+  browser: boolean,
+) {
+  if (
+    !state.exists ||
+    !state.sandbox ||
+    !state.shared ||
+    state.browser !== browser ||
+    entry?.sessionKey !== "shared" ||
+    !entry.configHash ||
+    entry.configHash !== state.configHash ||
+    (entry.instanceId && state.id !== entry.instanceId)
+  ) {
+    throw new Error(
+      "Shared Docker sandbox identity changed. Restore the original container before retrying.",
+    );
+  }
+}
+
+export async function assertSharedDockerAbsent(
+  engine: SandboxContainerEngine,
+  instanceId?: string,
+  signal?: AbortSignal,
+) {
+  if (instanceId && (await containerState(engine, instanceId, { strict: true, signal })).exists) {
+    throw new Error(
+      "The original shared Docker container still exists. Restore its name before retrying.",
+    );
+  }
+}
+
+export async function inspectSharedDockerRuntime(
+  entry: SharedDockerEntry,
+  options: {
+    browser?: boolean;
+    explicitRecreate?: boolean;
+    guard?: SandboxContainerEngine["stateGuard"];
+  } = {},
+) {
+  const target = entry.backendTarget && dockerPersistentTargetFromEngineTarget(entry.backendTarget);
+  const legacy = !target && !entry.dockerDaemonId;
+  const unknown =
+    "Cannot verify the original Docker daemon. Select the live original and recreate by exact shared runtime name.";
+  if (legacy && !(options.explicitRecreate && entry.configHash)) {
+    throw new Error(unknown);
+  }
+  const bound = target
+    ? { engine: bindDockerPersistentTarget(target), dockerDaemonId: target.daemonId }
+    : await bindSelectedDockerDaemon(entry.dockerDaemonId);
+  const engine = { ...bound.engine, stateGuard: options.guard };
+  const verify = () => verifyDockerDaemon(engine, bound.dockerDaemonId);
+  if (target) {
+    await verify();
+  }
+  const state = await containerState(engine, entry.containerName, {
+    strict: true,
+    includePaused: true,
+  });
+  if (state.exists) {
+    assertSharedDockerIdentity(state, entry, options.browser === true);
+  } else if (legacy) {
+    throw new Error(unknown);
+  } else {
+    await assertSharedDockerAbsent(engine, entry.instanceId);
+  }
+  await verify();
+  return { engine, state, verify };
+}
 
 function isStoppedContainerState(state: unknown): boolean {
   return isRecord(state) && state.Running === false && state.Paused === false && state.Pid === 0;
@@ -188,6 +268,9 @@ export async function containerState(
     running: data.State.Running,
     ...(options.includePaused ? { paused: data.State.Paused } : {}),
     id: data.Id,
+    shared: isRecord(data.Labels) && data.Labels["openclaw.sessionKey"] === "shared",
+    sandbox: isRecord(data.Labels) && data.Labels["openclaw.sandbox"] === "1",
+    browser: isRecord(data.Labels) && data.Labels["openclaw.sandboxBrowser"] === "1",
     readOnlyRoot: data.ReadonlyRootfs === true,
     configHash: typeof configHash === "string" && configHash ? configHash : null,
     mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),

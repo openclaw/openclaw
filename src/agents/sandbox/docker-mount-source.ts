@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
@@ -205,14 +206,55 @@ function sourceMounts(source: string, mounts: readonly InspectedSandboxMount[]) 
   return { mount, children };
 }
 
+function localMountNamespace(): InspectedSandboxMount[] {
+  const mounts: InspectedSandboxMount[] = [];
+  for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").trim().split("\n")) {
+    const [device, root, destination] = line.split(" ", 5).slice(2);
+    if (!device || !root || !destination) {
+      throw new Error("Cannot identify the local sandbox mount namespace.");
+    }
+    mounts.push({
+      type: "bind",
+      source: path.posix.join("/", device, decodeMountInfoPath(root)),
+      destination: decodeMountInfoPath(destination),
+      writable: false,
+    });
+  }
+  return mounts;
+}
+
 export async function sharedSourcesOverlapWorkspace(
   sources: readonly string[],
   workspaceDir: string,
   shared: boolean,
-  namespace?: readonly InspectedSandboxMount[],
+  namespace?: readonly InspectedSandboxMount[] | "local",
   additionalRoots: readonly string[] = [],
 ): Promise<boolean> {
   const target = shared ? path.dirname(workspaceDir) : workspaceDir;
+  if (namespace === "local") {
+    if (
+      await sharedSourcesOverlapWorkspace(sources, workspaceDir, shared, undefined, additionalRoots)
+    ) {
+      return true;
+    }
+    if (process.platform !== "linux") {
+      return false;
+    }
+    const mounts = localMountNamespace();
+    const translated: string[] = [];
+    for (const source of sources) {
+      const resolved = await resolveIdentityPathViaExistingAncestor(source);
+      const { mount, children } = sourceMounts(resolved, mounts);
+      if (!mount) {
+        throw new Error("Cannot identify shared sandbox source mount.");
+      }
+      translated.push(
+        path.posix.join(mount.source, path.posix.relative(mount.destination, resolved)),
+        ...children.map((child) => child.source),
+      );
+    }
+    return sharedSourcesOverlapWorkspace(translated, workspaceDir, shared, mounts, additionalRoots);
+  }
   for (const root of new Set([target, ...additionalRoots])) {
     if (await sourceCoversRoot(sources, root, shared, namespace, root === target)) {
       return true;

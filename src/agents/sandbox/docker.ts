@@ -12,7 +12,12 @@ import {
   type SandboxContainerEngine,
   type SandboxContainerEngineTarget,
 } from "./container-engine.js";
-import { containerState, recordedPodmanContainerState } from "./container-inspect.js";
+import {
+  assertSharedDockerAbsent,
+  assertSharedDockerIdentity,
+  containerState,
+  recordedPodmanContainerState,
+} from "./container-inspect.js";
 import {
   admitSandboxContainerSource,
   bindSandboxContainerSource,
@@ -24,6 +29,7 @@ import { handleHotSandboxConfigMismatch } from "./current-config.js";
 import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
+  verifyDockerDaemon,
   dockerPersistentTargetFromEngineTarget,
   dockerPersistentTargetToEngineTarget,
 } from "./docker-persistent-target.js";
@@ -104,6 +110,7 @@ type EnsureSandboxContainerParams = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   engine: SandboxContainerEngine;
   podmanTarget?: SandboxContainerEngineTarget;
+  dockerDaemonId?: string;
   dockerTarget?: DockerPersistentExecTarget;
   scopeKey: string;
   workspaceDir: string;
@@ -187,6 +194,18 @@ async function ensureSandboxContainerLifecycle<T>(
   params.assertCurrent?.();
   phases.mark("attempt.setup.sandbox.backend.registry_read");
   let existingRegistryEntry = await readRegistryEntry(containerName);
+  if (
+    engine.id === "docker" &&
+    params.scopeKey === "shared" &&
+    existingRegistryEntry &&
+    !existingRegistryEntry.backendTarget &&
+    (!existingRegistryEntry.dockerDaemonId ||
+      existingRegistryEntry.dockerDaemonId !== params.dockerDaemonId)
+  ) {
+    throw new Error(
+      "Cannot verify the original Docker daemon for this shared sandbox. Restore its live container and recreate by exact runtime name.",
+    );
+  }
   if (engine.id === "docker" && existingRegistryEntry?.backendTarget) {
     const recorded = dockerPersistentTargetFromEngineTarget(existingRegistryEntry.backendTarget);
     if (
@@ -289,8 +308,20 @@ async function ensureSandboxContainerLifecycle<T>(
   phases.mark("attempt.setup.sandbox.backend.container_inspect");
   const sharedWorkspace = params.scopeKey === "shared" && params.cfg.workspaceAccess !== "rw";
   const state = await containerState(engine, containerName, {
-    strict: needsSetupReservation || sharedWorkspace,
+    strict: needsSetupReservation || params.scopeKey === "shared",
   });
+  const sharedDocker = params.scopeKey === "shared" && engine.id === "docker";
+  const checkDaemon = async () => {
+    const daemonId = params.dockerTarget?.daemonId ?? params.dockerDaemonId;
+    if (sharedDocker && daemonId) {
+      await verifyDockerDaemon(engine, daemonId);
+      params.assertCurrent?.();
+    }
+  };
+  if (sharedDocker && !state.exists) {
+    await assertSharedDockerAbsent(engine, existingRegistryEntry?.instanceId);
+  }
+  await checkDaemon();
   await assertSharedSandboxMountPlan(
     params,
     engine,
@@ -311,6 +342,9 @@ async function ensureSandboxContainerLifecycle<T>(
       throw new Error(
         `Sandbox ${containerName} setup did not complete. Inspect the retained container and preserve needed data before explicitly recreating it.`,
       );
+    }
+    if (sharedDocker) {
+      assertSharedDockerIdentity(state, registryEntry, false);
     }
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
@@ -367,6 +401,7 @@ async function ensureSandboxContainerLifecycle<T>(
       if (!isHot) {
         params.assertCurrent?.();
         phases.mark("attempt.setup.sandbox.backend.container_replace");
+        await checkDaemon();
         const removed = await execContainer(engine, ["rm", "-f", containerId], {
           allowFailure: true,
         });
@@ -375,6 +410,12 @@ async function ensureSandboxContainerLifecycle<T>(
           !/no such (?:container|object)|does not exist/iu.test(removed.stderr)
         ) {
           throw new Error(`Sandbox replacement failed; custody retained: ${removed.stderr.trim()}`);
+        }
+        if (sharedDocker) {
+          if ((await containerState(engine, containerName, { strict: true })).exists) {
+            throw new Error("Shared Docker sandbox removal is unconfirmed.");
+          }
+          await checkDaemon();
         }
         releaseSandboxContainerSource(engine, containerName, containerId);
         hasContainer = false;
@@ -408,11 +449,13 @@ async function ensureSandboxContainerLifecycle<T>(
   }
   const readyEntry = {
     containerName,
+    ...(sharedDocker && hasContainer ? { instanceId: containerId } : {}),
     backendId: engine.id,
     ...(podmanRuntimeInfo ? { backendTarget: podmanRuntimeInfo.target } : {}),
     ...(params.dockerTarget
       ? { backendTarget: dockerPersistentTargetToEngineTarget(params.dockerTarget) }
       : {}),
+    ...(params.dockerDaemonId ? { dockerDaemonId: params.dockerDaemonId } : {}),
     runtimeLabel: containerName,
     sessionKey: params.scopeKey,
     workspaceDir: registryEntry?.workspaceDir ?? params.workspaceDir,
@@ -446,6 +489,7 @@ async function ensureSandboxContainerLifecycle<T>(
     }
     let allocated = false;
     try {
+      await checkDaemon();
       phases.mark("attempt.setup.sandbox.backend.container_allocate");
       containerId = await allocateSandboxContainer({
         engine,
@@ -463,6 +507,10 @@ async function ensureSandboxContainerLifecycle<T>(
         assertCurrent: params.assertCurrent,
       });
       allocated = true;
+      if (sharedDocker) {
+        readyEntry.instanceId = containerId;
+        await checkDaemon();
+      }
       if (source) {
         bindSandboxContainerSource({ engine, name: containerName, id: containerId, owner: source });
       }
@@ -472,6 +520,7 @@ async function ensureSandboxContainerLifecycle<T>(
       const setupCommand = params.cfg.docker.setupCommand;
       if (setupCommand?.trim()) {
         params.assertCurrent?.();
+        await checkDaemon();
         phases.mark("attempt.setup.sandbox.backend.setup_command");
         await execContainer(engine, ["exec", "-i", containerId, "/bin/sh", "-lc", setupCommand], {
           signal: params.operatorAuthority?.signal,
@@ -499,6 +548,7 @@ async function ensureSandboxContainerLifecycle<T>(
         }
         throw creationError;
       }
+      await checkDaemon();
       phases.mark("attempt.setup.sandbox.backend.partial_cleanup");
       await throwAfterPartialSandboxCleanup({
         engine,
@@ -529,6 +579,7 @@ async function ensureSandboxContainerLifecycle<T>(
         allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
       });
       phases.mark("attempt.setup.sandbox.backend.container_start");
+      await checkDaemon();
       await start(readOnlyRoot);
     }
   }

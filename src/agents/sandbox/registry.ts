@@ -22,6 +22,7 @@ import { settleSandboxRegistryWrite, withSandboxRegistrySettlement } from "./reg
 import { withSandboxRegistryPublication } from "./registry-publication.js";
 import {
   shouldPruneSandboxRegistryEntry,
+  sameSandboxRegistryGeneration,
   type SandboxRegistryOperations,
   type SandboxRegistryPrune,
   type SandboxRegistryWrite,
@@ -171,8 +172,12 @@ export async function readRegisteredSandboxRuntimeIds(params: {
   return reply.runtimeIds;
 }
 
-export async function updateRegistry(entry: SandboxRegistryEntry, guard?: WorkspaceStateGuard) {
-  await writeRegistry({ operation: "update", entry }, guard);
+export async function updateRegistry(
+  entry: SandboxRegistryEntry,
+  guard?: WorkspaceStateGuard,
+  replaced?: SandboxRegistryEntry,
+) {
+  await writeRegistry({ operation: "update", entry, replaced }, guard);
 }
 
 export async function removeRegistryEntry(
@@ -421,6 +426,7 @@ export async function removeSandboxRegistryRuntime(
           current.backendId !== selected.backendId ||
           current.sessionKey !== selected.sessionKey ||
           current.createdAtMs !== selected.createdAtMs ||
+          (selected.sessionKey === "shared" && !sameSandboxRegistryGeneration(current, selected)) ||
           (input.prune && !shouldPruneSandboxRegistryEntry(current, input.prune))
         ) {
           return;

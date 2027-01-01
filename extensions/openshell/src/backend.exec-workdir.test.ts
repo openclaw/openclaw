@@ -186,7 +186,17 @@ async function createBackend(
     skillsWorkspaceDir,
     ...(registeredRuntimeIds === undefined ? {} : { registeredRuntimeIds }),
     assertRuntimeCurrent,
-    bindSharedWorkspace,
+    sharedWorkspaceV1: bindSharedWorkspace
+      ? {
+          bind(runtimeId, identity) {
+            const registered = bindSharedWorkspace(runtimeId, identity);
+            return { registered, instanceId: registered ? "sandbox-first" : undefined };
+          },
+          provision: async (create) => {
+            await create();
+          },
+        }
+      : undefined,
     cfg: { ...createOpenShellBackendSandboxConfig(), workspaceAccess },
   });
   createdBackends.push(backend);
@@ -291,7 +301,11 @@ async function createAdoptedRemoteBackend(
   });
 }
 
-const cliResult = (stdout = trustedOpenShellRuntimeOutput(), stderr = "", code = 0) => ({
+const cliResult = (
+  stdout = JSON.stringify({ ...JSON.parse(trustedOpenShellRuntimeOutput()), id: "sandbox-first" }),
+  stderr = "",
+  code = 0,
+) => ({
   stdout,
   stderr,
   code,
@@ -792,6 +806,20 @@ it("does not create a shared sandbox from an ambiguous lookup error", async () =
   expect(cliActions()).toEqual(["get"]);
 });
 
+it("does not claim an existing empty OpenShell sandbox from its name and creation label", async () => {
+  const dir = await createWorkspace("empty");
+  await expect(
+    createBackend("shared", dir, {
+      mode: "mirror",
+      workspaceAccess: "none",
+      gatewayEndpoint: "http://fixture.test",
+      bindSharedWorkspace: () => false,
+    }),
+  ).rejects.toThrow(/verify.*shared OpenShell/i);
+  expect(cliActions()).toEqual(["get"]);
+  expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
+});
+
 it("binds managed roots and destination before reusing a named shared sandbox", async () => {
   const dir = await createWorkspace("shared-identity");
   let saved: string | undefined;
@@ -811,6 +839,7 @@ it("binds managed roots and destination before reusing a named shared sandbox", 
     bindSharedWorkspace,
   } as const;
   sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("0\n"));
+  cliMocks.runOpenShellCli.mockResolvedValueOnce(cliResult("", "sandbox not found", 1));
   const first = await createBackend("shared", dir, opts);
   const registered = { ...opts, registeredRuntimeIds: [first.runtimeId] };
   await createBackend("shared", dir, registered);
@@ -839,6 +868,7 @@ it("pins the selected gateway across initialization, SSH, reopen and removal", a
     saved = identity;
     return false;
   };
+  let exists = false;
   cliMocks.runOpenShellCli.mockImplementation(async ({ args, context }) => {
     if (args[0] === "gateway") {
       const selected = active;
@@ -848,6 +878,13 @@ it("pins the selected gateway across initialization, SSH, reopen and removal", a
           { active: true, name: selected, endpoint: "http://" + selected + ".test" },
         ]),
       );
+    }
+    if (args[1] === "get" && !exists) {
+      return cliResult("", "sandbox not found", 1);
+    }
+    if (args[1] === "create" && !args.includes("--help")) {
+      expect(args).toContain("--output");
+      exists = true;
     }
     expect(context.config).toMatchObject({
       gateway: "first",
@@ -874,14 +911,40 @@ it("pins the selected gateway across initialization, SSH, reopen and removal", a
       ...createOpenShellRuntimeEntryFixture(first.runtimeId),
       sessionKey: "shared",
       configHash: saved,
+      instanceId: "sandbox-first",
     },
   };
   await expect(manager.describeRuntime(request)).rejects.toThrow(/shared OpenShell/);
   await expect(manager.removeRuntime(request)).rejects.toThrow(/shared OpenShell/);
   expect(cliActions()).not.toContain("delete");
   active = "first";
+  const sameGateway = cliMocks.runOpenShellCli.getMockImplementation()!;
+  for (const other of [
+    { id: "sandbox-first" },
+    { ...JSON.parse(trustedOpenShellRuntimeOutput()), id: "sandbox-first", phase: "Deleting" },
+    { ...JSON.parse(trustedOpenShellRuntimeOutput()), id: "sandbox-next" },
+  ]) {
+    cliMocks.runOpenShellCli.mockImplementation(async (args) =>
+      args.args[1] === "get" ? cliResult(JSON.stringify(other)) : sameGateway(args),
+    );
+    await expect(manager.removeRuntime(request)).rejects.toThrow(
+      /ownership|identity|deletion is pending/,
+    );
+    expect(cliActions()).not.toContain("delete");
+    active = "first";
+  }
+  cliMocks.runOpenShellCli.mockImplementation(async (call) => {
+    if (call.args[1] === "delete") {
+      return cliResult("deletion accepted");
+    }
+    return sameGateway(call);
+  });
+  await expect(manager.removeRuntime(request)).rejects.toThrow(/unconfirmed/);
+  expect(cliCalls("delete")).toHaveLength(1);
+  exists = false;
+  active = "first";
   await manager.removeRuntime(request);
-  expect(cliActions()).toContain("delete");
+  expect(cliCalls("delete")).toHaveLength(1);
 });
 
 it("checks the current shared owner again after inspecting a remote sandbox", async () => {

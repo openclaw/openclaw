@@ -9,14 +9,10 @@ import {
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
-import { containerState, readDockerContainerLabel } from "./container-inspect.js";
+import { inspectSharedDockerRuntime } from "./container-inspect.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
-import { dockerSandboxBackendManager } from "./docker-backend.js";
-import {
-  captureDockerPersistentTarget,
-  bindDockerPersistentTarget,
-  dockerPersistentTargetFromEngineTarget,
-} from "./docker-persistent-target.js";
+import { dockerSandboxBackendManager, prepareSharedDockerRemoval } from "./docker-backend.js";
+import { verifyDockerDaemon } from "./docker-persistent-target.js";
 import {
   execContainer,
   validateSandboxContainerEngineTarget,
@@ -108,10 +104,16 @@ export async function listSandboxContainers(
 ): Promise<SandboxContainerInfo[]> {
   return listSandboxRuntimes(
     readRegistry,
-    (entry) => ({
-      manager: getSandboxBackendManager(entry.backendId ?? "docker", entry.sessionKey),
-      entry,
-    }),
+    (entry) =>
+      entry.sessionKey === "shared" &&
+      (entry.backendId ?? "docker") === "docker" &&
+      !entry.backendTarget &&
+      !entry.dockerDaemonId
+        ? null
+        : {
+            manager: getSandboxBackendManager(entry.backendId ?? "docker", entry.sessionKey),
+            entry,
+          },
     options,
   );
 }
@@ -122,7 +124,7 @@ export async function listSandboxBrowsers(
   return listSandboxRuntimes(
     readBrowserRegistry,
     (entry) =>
-      entry.sessionKey === "shared" && !entry.backendTarget
+      entry.sessionKey === "shared" && !entry.backendTarget && !entry.dockerDaemonId
         ? null
         : {
             manager: dockerSandboxBackendManager,
@@ -141,10 +143,20 @@ export async function removeSandboxRuntimeGeneration(params: {
   id: string | null;
   bridges: ReadonlyArray<readonly [BrowserBridgeKey, CachedBrowserBridge]>;
   assertCurrent: () => void;
+  verify?: () => Promise<void>;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
 }): Promise<void> {
   const { runtime, engine, id } = params;
+  const verify =
+    params.verify ??
+    (async () => {
+      if (runtime.entry.dockerDaemonId) {
+        await verifyDockerDaemon(engine, runtime.entry.dockerDaemonId);
+      } else {
+        await validateSandboxContainerEngineTarget(engine, runtime.entry.backendTarget);
+      }
+    });
   const revalidateGeneration = async () => {
     await params.assertGenerationCurrent?.();
     params.assertCurrent();
@@ -158,7 +170,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   }
   await revalidateGeneration();
   assertCurrent();
-  await validateSandboxContainerEngineTarget(engine, runtime.entry.backendTarget);
+  await verify();
   await revalidateGeneration();
   assertCurrent();
   await removeSandboxContainerRuntime(engine, runtime.entry.containerName, {
@@ -173,6 +185,8 @@ export async function removeSandboxRuntimeGeneration(params: {
       { allowFailure: true, signal: AbortSignal.timeout(30_000) },
     );
     await revalidateGeneration();
+    assertCurrent();
+    await verify();
     assertCurrent();
     if (named.code === 0 || !/no such (?:container|object)|does not exist/iu.test(named.stderr)) {
       throw new Error(
@@ -216,10 +230,17 @@ export async function removeSandboxContainer(
       );
     }
     assertCurrent?.();
+    const remove =
+      backendId === "docker" && entry.sessionKey === "shared"
+        ? await prepareSharedDockerRemoval(entry, explicitRecreate, assertCurrent)
+        : undefined;
     await removeSandboxRegistryRuntime(
       entry,
       (current) => {
         assertCurrent?.();
+        if (remove) {
+          return remove();
+        }
         return manager.removeRuntime({
           entry: current,
           config,
@@ -245,28 +266,11 @@ export async function removeSharedSandboxBrowser(
     assertSandboxRegistryRetirementCurrent("browser", entry);
   };
   check();
-  const target = entry.backendTarget
-    ? dockerPersistentTargetFromEngineTarget(entry.backendTarget)
-    : explicitRecreate && entry.configHash
-      ? await captureDockerPersistentTarget()
-      : undefined;
-  const unknown =
-    "Cannot verify the original Docker daemon. Select the original live browser and recreate it by exact shared runtime name.";
-  if (!target) {
-    throw new Error(unknown);
-  }
-  const engine = { ...bindDockerPersistentTarget(target), stateGuard: guard };
-  await validateSandboxContainerEngineTarget(engine, entry.backendTarget);
-  check();
-  const state = await containerState(engine, entry.containerName, { strict: true });
-  if (
-    (state.exists && entry.configHash && state.configHash !== entry.configHash) ||
-    (!entry.backendTarget &&
-      (!state.exists ||
-        (await readDockerContainerLabel(state.id, "openclaw.sandboxBrowser", engine)) !== "1"))
-  ) {
-    throw new Error(unknown);
-  }
+  const { engine, state, verify } = await inspectSharedDockerRuntime(entry, {
+    browser: true,
+    explicitRecreate,
+    guard,
+  });
   await guard?.prepareHost?.();
   check();
   await removeSandboxRuntimeGeneration({
@@ -277,6 +281,7 @@ export async function removeSharedSandboxBrowser(
     bridges: [...BROWSER_BRIDGES].filter(
       ([, bridge]) => bridge.containerName === entry.containerName,
     ),
+    verify,
     assertCurrent: check,
   });
 }

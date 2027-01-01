@@ -112,6 +112,8 @@ export function assertSandboxRegistryFactsCurrent(entry: Entry, kind: Kind): voi
     current.createdAtMs !== entry.createdAtMs ||
     current.workspaceDir !== entry.workspaceDir ||
     !isDeepStrictEqual(current.backendTarget, entry.backendTarget) ||
+    current.dockerDaemonId !== entry.dockerDaemonId ||
+    current.instanceId !== entry.instanceId ||
     current.configHash !== entry.configHash
   ) {
     throw new Error("Sandbox browser workspace owner changed");

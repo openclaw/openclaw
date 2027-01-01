@@ -67,6 +67,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
   const recordContainer = (config: SandboxConfig, entry: Record<string, unknown>) =>
     registryMocks.readRegistryEntry.mockResolvedValue({
       containerName: "oc-test-shared",
+      dockerDaemonId: config.backend === "podman" ? undefined : "fixture",
       sessionKey: "shared",
       createdAtMs: 1,
       lastUsedAtMs: 0,
@@ -225,6 +226,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     prepareCreation(true);
 
     const params = containerParams();
+    registryMocks.updateRegistry.mockImplementationOnce(async (entry) => {
+      registryMocks.readRegistryEntry.mockResolvedValue(entry);
+    });
     const [first, second] = await Promise.all([ensure(params), ensure(params)]);
 
     expect(first).toMatchObject(allocatedContainer());
@@ -248,7 +252,11 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const params = { ...containerParams(), sessionKey: "shared" };
       const first = await createSandboxBackend(params);
       expect(calls("image")).toHaveLength(0);
-      expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
+      if (backendId === "podman") {
+        expect(calls("info")).toHaveLength(1);
+      } else {
+        expect(calls("info").length).toBeGreaterThan(0);
+      }
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(1);
       const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
       expect(published).toMatchObject({
@@ -259,10 +267,17 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         configHash: expect.any(String),
         image: cfg.docker.image,
       });
+      if (backendId === "docker") {
+        expect(published).toMatchObject({ instanceId: "c".repeat(64), dockerDaemonId: "fixture" });
+      }
       registryMocks.readRegistryEntry.mockResolvedValue(published);
       const second = await createSandboxBackend(params);
       expect(calls("inspect")).toHaveLength(3);
-      expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
+      if (backendId === "podman") {
+        expect(calls("info")).toHaveLength(1);
+      } else {
+        expect(calls("info").length).toBeGreaterThan(0);
+      }
       expect(second.runtimeId).toBe(first.runtimeId);
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(2);
       expect(calls("create")).toHaveLength(1);
@@ -287,12 +302,34 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const replaced = await createSandboxBackend(params);
       expect(replaced.configLabel).toBe("fixture:replacement");
       expect(calls("create")).toHaveLength(2);
-      expect(calls("inspect")).toHaveLength(inspections + 2);
+      expect(calls("inspect")).toHaveLength(inspections + (backendId === "docker" ? 3 : 2));
 
       using overrides = new DisposableStack();
       overrides.defer(registerSandboxBackend(backendId, async () => first));
       await createSandboxBackend(params);
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(5);
+    },
+  );
+
+  it("retains a shared Docker replacement with the same config label and a different ID", async () => {
+    spawnState.labelHash = "same";
+    recordContainer(cfg, { instanceId: "d".repeat(64), configHash: "same" });
+    await expect(ensure()).rejects.toThrow(/identity changed/);
+    expectNoMutation();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "fixture", "other", ""])(
+    "retains a missing shared primary without original daemon evidence (%s)",
+    async (daemon) => {
+      recordContainer(cfg, { dockerDaemonId: daemon });
+      spawnState.containerExists = false;
+      if (daemon === "fixture") {
+        spawnState.dockerId = "changed";
+      }
+      await expect(ensure()).rejects.toThrow(/original Docker daemon/);
+      expectNoMutation();
+      expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
     },
   );
 
@@ -348,6 +385,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       backendId: "docker",
       sessionKey: "shared",
       workspaceDir: path.dirname(workspaceDir),
+      dockerDaemonId: "fixture",
       createdAtMs: 1,
       lastUsedAtMs: 1,
       image: cfg.docker.image,
@@ -391,6 +429,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
           containerName: name,
           sessionKey: "shared",
           workspaceDir: root,
+          dockerDaemonId: "fixture",
           createdAtMs: 1,
           lastUsedAtMs: 1,
           image: cfg.docker.image,
@@ -450,7 +489,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         await registry.updateRegistry({
           containerName,
           backendId,
-          ...(backendId === "podman" ? { backendTarget: { key: "local", globalArgs: [] } } : {}),
+          ...(backendId === "podman"
+            ? { backendTarget: { key: "local", globalArgs: [] } }
+            : { dockerDaemonId: "fixture" }),
           sessionKey: "shared",
           workspaceDir: retainedWorkspaceDir,
           createdAtMs: 1,

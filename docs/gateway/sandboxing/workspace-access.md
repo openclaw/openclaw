@@ -51,10 +51,10 @@ until you [recreate that runtime](/cli/sandbox#openclaw-sandbox-recreate).
    if you see an unexpected runtime.
 4. Restart the Gateway and open the chat. Leave private folders in place.
 
-For a shared browser, use the original local Docker socket. If its record predates daemon
-tracking, select the original daemon while the matching browser still exists and recreate
-that exact browser. If OpenClaw can't verify the original daemon or browser, it keeps the
-record. A missing name on another daemon can't confirm removal.
+For a shared Docker sandbox or browser, restore the original Docker connection. If the
+record predates daemon tracking, select the original daemon while the matching container
+still exists and recreate it by exact name. An unknown status means it may still be running.
+OpenClaw keeps the record if it can't verify the original container or confirm removal.
 
 If you installed OpenShell separately, update it to match OpenClaw and restart the Gateway
 before using shared sandboxes.
@@ -65,6 +65,10 @@ record predates these checks, OpenClaw can start fresh when the remote runtime i
 If the runtime still exists, back up its files and verify the backup. Have its owner move
 the SSH runtime directory aside or archive the OpenShell sandbox before retrying. Leave
 unrelated remote files and private folders in place.
+
+OpenClaw checks the OpenShell instance before replacing files or removing a shared sandbox.
+If the name now belongs to another instance, leave its files in place and contact its owner.
+If deletion is pending, wait for the original gateway to confirm removal before reopening the chat.
 
 If OpenClaw reports a retired OpenShell name, select the original gateway and workspace.
 After archiving the sandbox, run `openclaw sandbox recreate --session shared --runtime "<name>"`

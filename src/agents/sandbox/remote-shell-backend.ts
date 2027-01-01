@@ -73,7 +73,7 @@ export async function createRemoteShellSandboxBackend(
     handle.id === "ssh" &&
     !options.preprovisionedWorkdir &&
     params.scopeKey === "shared" &&
-    (params.cfg.workspaceAccess !== "rw" || params.bindSharedWorkspace) &&
+    (params.cfg.workspaceAccess !== "rw" || params.sharedWorkspaceV1) &&
     !params.registeredRuntimeIds?.includes(handle.runtimeId)
   ) {
     await backend.ensureRuntime(true);
@@ -262,17 +262,27 @@ class RemoteShellSandboxBackendImpl {
         });
       }
       this.params.createParams.assertRuntimeCurrent?.();
-      await session.runCommand({
-        remoteCommand: buildRemoteCommand([
-          "python3",
-          "-c",
-          PUBLISH_REMOTE_WORKSPACE,
-          stagingRoot,
-          this.params.runtimePaths.runtimeRootDir,
-          ...(requireFresh ? ["fresh"] : []),
-        ]),
-      });
-      stagingRoot = undefined;
+      const shared = this.params.createParams.sharedWorkspaceV1;
+      const publish = async () => {
+        this.params.createParams.assertRuntimeCurrent?.();
+        await session.runCommand({
+          remoteCommand: buildRemoteCommand([
+            "python3",
+            "-c",
+            PUBLISH_REMOTE_WORKSPACE,
+            candidate,
+            this.params.runtimePaths.runtimeRootDir,
+            ...(requireFresh || this.params.createParams.sharedWorkspaceV1 ? ["fresh"] : []),
+          ]),
+        });
+        stagingRoot = undefined;
+        return undefined;
+      };
+      if (shared) {
+        await shared.provision(publish);
+      } else {
+        await publish();
+      }
     } finally {
       if (stagingRoot) {
         await this.cleanupRemoteStage(session, CLEANUP_REMOTE_WORKSPACE_STAGE, [stagingRoot]);

@@ -134,7 +134,7 @@ export function getSandboxBackendManager(
   if (
     scopeKey === "shared" &&
     normalizeSandboxBackendId(id) === "openshell" &&
-    !manager?.sharedRuntimeId
+    !manager?.sharedRuntimeIdV1
   ) {
     throw new Error(
       "Update the OpenShell plugin to match OpenClaw and restart the Gateway before using or managing shared sandboxes.",
@@ -185,7 +185,7 @@ export async function createSandboxBackend(
     params.scopeKey !== "shared"
       ? undefined
       : params.cfg.backend === "openshell"
-        ? getSandboxBackendManager("openshell", "shared")?.sharedRuntimeId
+        ? getSandboxBackendManager("openshell", "shared")?.sharedRuntimeIdV1
         : params.cfg.backend === "ssh"
           ? resolveSshRuntimePaths(params.cfg.ssh.workspaceRoot, "shared").runtimeId
           : undefined;
@@ -208,7 +208,7 @@ async function prepareSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   guard?: WorkspaceStateGuard,
-  sharedRuntimeId?: string,
+  sharedRuntimeIdV1?: string,
 ): Promise<SandboxBackendHandle> {
   params.assertRuntimeCurrent?.();
   let factory = requireSandboxBackendFactory(params.cfg.backend);
@@ -279,7 +279,7 @@ async function prepareSandboxBackend(
   if (
     params.scopeKey === "shared" &&
     params.cfg.backend === "openshell" &&
-    getSandboxBackendManager("openshell", "shared")?.sharedRuntimeId !== sharedRuntimeId
+    getSandboxBackendManager("openshell", "shared")?.sharedRuntimeIdV1 !== sharedRuntimeIdV1
   ) {
     throw new Error(
       "Shared OpenShell provider changed during setup. Retry with the current plugin.",
@@ -289,7 +289,7 @@ async function prepareSandboxBackend(
   const remote =
     params.scopeKey === "shared" &&
     (factory === createSshSandboxBackend || params.cfg.backend === "openshell");
-  if (remote) {
+  if (params.scopeKey === "shared") {
     const { workspaceAccess, workspaceRoot, additionalWorkspaceRoots } = params.cfg;
     const sources = new Set([params.workspaceDir]);
     if (workspaceAccess !== "none") {
@@ -303,7 +303,7 @@ async function prepareSandboxBackend(
         [...sources],
         resolveSandboxWorkspaceDir(workspaceRoot, params.scopeKey),
         true,
-        undefined,
+        "local",
         await readPrivateSandboxRoots(additionalWorkspaceRoots),
       )
     ) {
@@ -311,14 +311,6 @@ async function prepareSandboxBackend(
         "Keep shared sandbox uploads separate from private workspace roots. Move the overlapping source or workspaceRoot before retrying.",
       );
     }
-  } else if (
-    shared &&
-    params.cfg.workspaceAccess === "ro" &&
-    (await sharedSourcesOverlapWorkspace([params.agentWorkspaceDir], params.workspaceDir, true))
-  ) {
-    throw new Error(
-      "Keep workspaceRoot outside the agent workspace before sharing a remote sandbox.",
-    );
   }
   const verifySource = async (name: string, entry: SandboxRegistryEntry | null) => {
     if (!shared) {
@@ -355,7 +347,17 @@ async function prepareSandboxBackend(
     configLabelKind: backend.configLabelKind ?? "Image",
   });
   if (!reserveRuntimeId) {
-    let binding: { runtimeId: string; identity: string } | undefined;
+    let binding:
+      | {
+          runtimeId: string;
+          identity: string;
+          previous?: SandboxRegistryEntry;
+          instanceId?: string;
+          provisioned?: boolean;
+        }
+      | undefined;
+    const publication = { ...guard, beforeLegacyApply: assertRuntimeCurrent };
+    let prepared = false;
     let workspaceDir: string | undefined;
     if (shared || remote) {
       const prior = new Map<string, SandboxRegistryEntry>();
@@ -375,22 +377,58 @@ async function prepareSandboxBackend(
         preparedParams = {
           ...preparedParams,
           assertRuntimeCurrent: assertSelected,
-          bindSharedWorkspace(runtimeId, identity) {
-            assertSelected();
-            const row = prior.get(runtimeId);
-            if (
-              (!row && (runtimeId !== sharedRuntimeId || prior.size > 0)) ||
-              (row?.configHash && (row.configHash !== identity || !row.workspaceDir)) ||
-              (row && factory === createSshSandboxBackend && row.image !== params.cfg.ssh.target)
-            ) {
-              throw new Error(
-                "Cannot verify the shared " +
-                  params.cfg.backend +
-                  " workspace. Restore the original destination, workspace and access settings before retrying. Back up remote files before making changes.",
-              );
-            }
-            binding = { runtimeId, identity };
-            return Boolean(row?.configHash);
+          sharedWorkspaceV1: {
+            bind(runtimeId, identity) {
+              assertSelected();
+              const row = prior.get(runtimeId);
+              if (
+                (!row && (runtimeId !== sharedRuntimeIdV1 || prior.size > 0)) ||
+                (row?.configHash && (row.configHash !== identity || !row.workspaceDir)) ||
+                (row && factory === createSshSandboxBackend && row.image !== params.cfg.ssh.target)
+              ) {
+                throw new Error(
+                  "Cannot verify the shared " +
+                    params.cfg.backend +
+                    " workspace. Restore the original destination, workspace and access settings before retrying. Back up remote files before making changes.",
+                );
+              }
+              binding = { runtimeId, identity, previous: row, instanceId: row?.instanceId };
+              return {
+                registered: Boolean(row?.configHash) && row?.runtimeState !== "pending",
+                instanceId: row?.instanceId,
+              };
+            },
+            async provision(create) {
+              assertSelected();
+              const owner = binding;
+              if (!owner || owner.provisioned) {
+                throw new Error("Shared workspace was not verified before setup.");
+              }
+              const previous = owner.previous;
+              if (!prepared) {
+                owner.instanceId = await create();
+                owner.provisioned = true;
+                return;
+              }
+              if (!previous?.configHash) {
+                throw new Error("Shared workspace registration changed. Reopen this sandbox.");
+              }
+              await withSandboxRegistryEntryLock(previous, async () => {
+                assertSelected();
+                const pending = { ...previous, runtimeState: "pending" as const };
+                await updateRegistry(pending, publication, previous);
+                assertSelected();
+                const instanceId = await create();
+                assertSelected();
+                const now = Date.now();
+                await updateRegistry(
+                  { ...previous, workspaceDir, instanceId, createdAtMs: now, lastUsedAtMs: now },
+                  publication,
+                  pending,
+                );
+                owner.provisioned = true;
+              });
+            },
           },
         };
       }
@@ -409,11 +447,12 @@ async function prepareSandboxBackend(
     if (workspaceDir) {
       entry.workspaceDir = workspaceDir;
       entry.configHash = binding?.identity;
+      if (binding?.instanceId) {
+        entry.instanceId = binding.instanceId;
+      }
     }
-    await updateRegistry(entry, {
-      ...guard,
-      beforeLegacyApply: assertRuntimeCurrent,
-    });
+    await updateRegistry(entry, publication, binding?.provisioned ? binding.previous : undefined);
+    prepared = true;
     return backend;
   }
   for (let attempt = 0; ; attempt++) {

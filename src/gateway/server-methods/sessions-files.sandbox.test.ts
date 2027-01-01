@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -23,6 +24,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as checkoutDiff from "../../sessions/session-diff.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
@@ -182,6 +184,10 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         expect(shared.root).not.toBe(layout.workspaceDir);
         await updateRegistry({
           sessionKey: "shared",
+          backendTarget: {
+            key: "docker:original",
+            globalArgs: ["--host", "unix:///tmp/fixture.sock"],
+          },
           containerName: "previous-shared",
           image: "test",
           createdAtMs: 1,
@@ -189,6 +195,12 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           workspaceDir: state.path("other"),
         });
         {
+          using daemon = vi
+            .spyOn(
+              await import("../../agents/sandbox/docker-persistent-target.js"),
+              "assertDockerPersistentTargetCurrent",
+            )
+            .mockResolvedValue(engine.DOCKER_SANDBOX_ENGINE);
           using namespace = vi
             .spyOn(sourceNamespace, "resolveDockerSourceNamespace")
             .mockResolvedValue(undefined);
@@ -211,6 +223,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             code: "FORBIDDEN",
           });
           expect(inspect).toHaveBeenCalledTimes(3);
+          expect(daemon).toHaveBeenCalledTimes(3);
           expect(namespace).toHaveBeenCalled();
         }
         await removeRegistryEntry("previous-shared");
@@ -224,6 +237,37 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         await write(shared.root, "team.txt", "team work");
         await expectContent("team.txt", "team work", admin, adminKey);
         await expectContent("guest.txt", "guest work");
+        const originalEntries = cfg.agents!.entries;
+        const privateRoot = state.path("standalone");
+        await fs.mkdir(privateRoot);
+        cfg.agents!.entries = {
+          ...originalEntries,
+          isolated: { sandbox: { scope: "session", workspaceRoot: privateRoot } },
+        };
+        await withMockedPlatform("linux", async () => {
+          const parent = await fs.realpath(path.dirname(shared.root));
+          const other = await fs.realpath(privateRoot);
+          const read = fsSync.readFileSync;
+          let source = "/separate";
+          using mounts = vi
+            .spyOn(fsSync, "readFileSync")
+            .mockImplementation((file, options) =>
+              file === "/proc/self/mountinfo"
+                ? [
+                    "1 1 0:1 / / rw - overlay overlay rw",
+                    "2 1 0:2 /team " + parent + " rw - ext4 device rw",
+                    "3 1 0:2 " + source + " " + other + " rw - ext4 device rw",
+                  ].join("\n")
+                : read(file, options),
+            );
+          await expectContent("team.txt", "team work", admin, adminKey);
+          source = "/team/" + path.basename(shared.root) + "/archive";
+          await expect(
+            error("get", { sessionKey: adminKey, path: "team.txt" }, admin),
+          ).resolves.toMatchObject({ code: "FORBIDDEN" });
+          expect(mounts).toHaveBeenCalledWith("/proc/self/mountinfo", "utf8");
+        });
+        cfg.agents!.entries = originalEntries;
         const nested = path.join(shared.root, "archive");
         const beforeEntries = cfg.agents!.entries;
         cfg.agents!.entries = {

@@ -10,7 +10,11 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
-import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
+import {
+  dockerSandboxBackendManager,
+  podmanSandboxBackendManager,
+  prepareSharedDockerRemoval,
+} from "./docker-backend.js";
 import { removeSharedSandboxBrowser } from "./manage.js";
 import {
   maybeRunSandboxRegistryHousekeeping,
@@ -82,6 +86,15 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
             .prune),
       now,
     };
+    if (
+      entry.sessionKey === "shared" &&
+      "backendId" in entry &&
+      entry.backendId === "docker" &&
+      !entry.backendTarget &&
+      !entry.dockerDaemonId
+    ) {
+      continue;
+    }
     const retire = shouldPruneSandboxRegistryEntry(entry, prune)
       ? params.remove
       : shouldStopIdleContainer(entry, now)
@@ -171,7 +184,7 @@ async function pruneSandboxContainers(
         }),
       );
     },
-    remove: (entry, prune, assertPruneCurrent) => {
+    remove: async (entry, prune, assertPruneCurrent) => {
       const assertRemovalCurrent = () => {
         assertCurrent?.();
         assertPruneCurrent();
@@ -182,8 +195,12 @@ async function pruneSandboxContainers(
         );
       }
       if (entry.sessionKey === "shared" && entry.backendId === "openshell" && !entry.configHash) {
-        return Promise.resolve();
+        return;
       }
+      const remove =
+        entry.sessionKey === "shared" && (entry.backendId ?? "docker") === "docker"
+          ? await prepareSharedDockerRemoval(entry, false, assertRemovalCurrent, guard)
+          : undefined;
       return removeSandboxRegistryRuntime(
         entry,
         async (current) => {
@@ -197,6 +214,9 @@ async function pruneSandboxContainers(
           }
           await guard.prepareHost?.();
           assertRemovalCurrent();
+          if (remove) {
+            return remove();
+          }
           await manager.removeRuntime({
             entry: current,
             config,
