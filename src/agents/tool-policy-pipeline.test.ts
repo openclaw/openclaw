@@ -264,6 +264,41 @@ describe("tool-policy-pipeline", () => {
     }
   });
 
+  test.each([
+    { settings: undefined, typo: "onepassword_empty_typo" },
+    { settings: { opTimeoutMs: 15000 }, typo: "onepassword_timeout_typo" },
+  ])(
+    "recognizes the CLI-only plugin ID without exposing its broker ($settings)",
+    ({ settings, typo }) => {
+      const config = {
+        plugins: { entries: { onepassword: { enabled: true, config: settings } } },
+      };
+      const manifestRegistry = makeRegistry([
+        {
+          id: "onepassword",
+          origin: "bundled",
+          channels: [],
+          contracts: { tools: ["onepassword"] },
+        },
+      ]);
+      manifestRegistry.plugins[0]!.toolMetadata = {
+        onepassword: {
+          configSignals: [
+            { rootPath: "plugins.entries.onepassword.config", required: ["vault", "items"] },
+          ],
+        },
+      };
+      const declaredToolAllowlist = buildDeclaredToolAllowlistContext({
+        config,
+        metadataSnapshot: createPluginMetadataSnapshot({ config, manifestRegistry }),
+      });
+      expect(
+        runAllowlistWarningStep({ allow: ["onepassword", typo], declaredToolAllowlist }),
+      ).toEqual([expect.stringContaining(`allowlist contains unknown entries (${typo})`)]);
+      expect(declaredToolAllowlist?.pluginToolNames).toBeUndefined();
+    },
+  );
+
   test("warns when disabled MCP server namespace is allowlisted", () => {
     const warnings: string[] = [];
     const declared = buildDeclaredToolAllowlistContext({

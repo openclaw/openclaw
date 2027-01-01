@@ -77,7 +77,8 @@ export function buildDeclaredToolAllowlistContext(params: {
         ) {
           continue;
         }
-        const availableToolNames = (plugin.contracts?.tools ?? [])
+        const declaredTools = plugin.contracts?.tools ?? [];
+        const availableToolNames = declaredTools
           .filter((toolName) =>
             hasManifestToolAvailability({
               plugin,
@@ -90,11 +91,11 @@ export function buildDeclaredToolAllowlistContext(params: {
           .filter((name) => !denylistBlocksName(name))
           .map(normalizeToolPolicyName)
           .filter(Boolean);
-        if (availableToolNames.length > 0) {
+        if (availableToolNames.length > 0 || declaredTools.includes(plugin.id)) {
           pluginIds.add(plugin.id);
-          for (const toolName of availableToolNames) {
-            pluginToolNames.add(toolName);
-          }
+        }
+        for (const toolName of availableToolNames) {
+          pluginToolNames.add(toolName);
         }
       }
     }
