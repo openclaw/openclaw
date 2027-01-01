@@ -611,8 +611,49 @@ describe("protected contributor capacity", () => {
       assert.equal(decision.status, "restrict");
       assert.equal(decision.active, 21);
       assert.equal(decision.protected, 0);
+      const earlier = h.state.get(1);
+      earlier.reviews.push({
+        id: "unattributed-review",
+        databaseId: 901,
+        author: null,
+        state: "COMMENTED",
+        commit: { oid: earlier.pr.head.sha },
+        submittedAt: at(19),
+        lastEditedAt: null,
+      });
+      for (const createdAt of [earlier.pr.created_at, h.state.get(21).pr.created_at]) {
+        earlier.pr.created_at = createdAt;
+        const observed = await h.read();
+        assert.equal(observed.status, "restrict");
+        assert.equal(observed.active, 21);
+        assert.equal(observed.protected, 0);
+      }
       await h.run();
       assert.deepEqual(closed(h), [21]);
+    });
+  }
+
+  for (const affected of [1, 21, 22]) {
+    it(`reconciles unattributed activity that can affect readiness or admission: #${affected}`, async () => {
+      const h = harness(inventory(22, affected === 1 ? 1 : 0), 21);
+      const snapshot = h.state.get(affected);
+      const review = {
+        id: "unattributed-review",
+        databaseId: 901,
+        author: null,
+        state: "COMMENTED",
+        commit: { oid: snapshot.pr.head.sha },
+        submittedAt: at(22),
+        lastEditedAt: null,
+      };
+      snapshot.reviews.push(review);
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      review.author = { __typename: "User", ...author };
+      assert.equal((await h.read()).status, affected === 1 ? "admit" : "restrict");
+      await h.run();
+      assert.deepEqual(closed(h), affected === 1 ? [] : [21]);
     });
   }
 
@@ -1406,9 +1447,7 @@ describe("protected contributor capacity", () => {
               : "2026-11-30T00:00:00Z";
       }
       const reason =
-        history === "missing-actor"
-          ? "Incomplete or changing author inventory"
-          : "unverified-handoff";
+        history === "missing-actor" ? "incomplete-handoff-evidence" : "unverified-handoff";
       const result = await h.read();
       assert.equal(result.status, "reconcile");
       assert.ok(result.reason.includes(reason), result.reason);

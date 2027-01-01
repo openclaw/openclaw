@@ -104,6 +104,15 @@ export function admittedCapacity(snapshot) {
 
 function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
   const candidate = snapshots.find((snapshot) => snapshot.pr.number === candidateNumber);
+  const episode = candidate && capacityEpisode(candidate);
+  const precedesCandidate = (snapshot) => {
+    const other = capacityEpisode(snapshot);
+    return Boolean(
+      episode &&
+      other &&
+      (other.at < episode.at || (other.at === episode.at && snapshot.pr.number < candidateNumber)),
+    );
+  };
   if (
     !candidate ||
     snapshots.some(
@@ -111,7 +120,7 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
         snapshot.pr.state !== "open" ||
         snapshot.unstable ||
         snapshot.historyProtection ||
-        snapshot.activityProtection ||
+        (snapshot.activityProtection && !precedesCandidate(snapshot)) ||
         !capacityEpisode(snapshot),
     )
   ) {
@@ -146,17 +155,11 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
     .slice(0, PROTECTED_PR_LIMIT)
     .map((item) => item.snapshot.pr.number);
   const active = snapshots.length - protectedNumbers.length;
-  const episode = capacityEpisode(candidate);
   const earlierActive = snapshots.filter((snapshot) => {
     if (snapshot.pr.number === candidateNumber || protectedNumbers.includes(snapshot.pr.number)) {
       return false;
     }
-    const other = capacityEpisode(snapshot);
-    return (
-      admittedCapacity(snapshot) ||
-      other.at < episode.at ||
-      (other.at === episode.at && snapshot.pr.number < candidateNumber)
-    );
+    return precedesCandidate(snapshot) || admittedCapacity(snapshot);
   }).length;
   return {
     status:
