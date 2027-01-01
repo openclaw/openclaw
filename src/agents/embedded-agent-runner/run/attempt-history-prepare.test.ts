@@ -252,6 +252,11 @@ it.each(["operator", "photo", "channel", "spawn", "reset", "rewind", "advisor"] 
     }
     const before = JSON.stringify(manager.getPersistedEntries());
     fixture.agent.state.messages = (await manager[sessionManagerReadInitialContext]()).messages;
+    if (photo) {
+      expect(fixture.agent.state.messages[0]).toMatchObject({
+        content: [{ type: "text" }, { type: "text", text: "[image omitted, message r0]" }],
+      });
+    }
     Object.assign(fixture.input.prepared.sessionRuntime, { sessionManager: manager });
     mocks.readEntry.mockResolvedValue({
       sessionId: id,
