@@ -114,7 +114,7 @@ export async function createApplicationAgent(
     let result = await create();
     while (!result && attempt.started && context.gateway.snapshot.client === client) {
       await reconnected(context.gateway, client);
-      if (context.gateway.snapshot.client !== client || !ownsForeground()) {
+      if (context.gateway.snapshot.client !== client) {
         break;
       }
       if (context.gateway.snapshot.phase !== "connected") {
