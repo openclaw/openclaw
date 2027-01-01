@@ -124,6 +124,11 @@ export function projectChatFailureRetirements(
       evidence.pending = failures.filter(
         (runId, index) => index >= retireThrough && decision.get(runId),
       );
+      if (props.runActive) {
+        for (const runId of evidence.pending) {
+          inline.add(runId);
+        }
+      }
       forgetEmptyChatFailureEvidence(state, scope, evidence);
     }
   }

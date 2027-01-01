@@ -605,6 +605,15 @@ it("keeps the failure readable without flashing recovery actions as the queue ad
     expect(part("title")?.textContent).toBe("Request not accepted");
     expect(query(".chat-run-failure--card, button")).toBeNull();
   }
+  drawNotice(item, {
+    runActive: true,
+    failureRetirement: projectChatFailureRetirements(
+      { ...props, runActive: true, runError: null },
+      [],
+    ),
+  });
+  expect(part("title")?.textContent).toBe("Request not accepted");
+  expect(query(".chat-run-failure--card")).toBeNull();
   drawNotice(item, { ...recovery, failureRetirement: projectChatFailureRetirements(props, []) });
   expect(part("action")?.textContent).toBe("Choose another model");
   part("action")?.click();
