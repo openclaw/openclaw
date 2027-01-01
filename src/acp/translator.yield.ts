@@ -1,11 +1,56 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeAcceptedSessionSpawnResult } from "../agents/accepted-session-spawn.js";
+import { SUBAGENT_KILL_TASK_ERROR } from "../agents/subagents/registry/subagent-control.types.js";
+import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
+import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 import { messageSubagentCompletions } from "../shared/subagent-completion.js";
-import type { AcpPendingPrompt } from "./translator.prompt-state.js";
+import type { AcpAgentWaitResult, AcpPendingPrompt } from "./translator.prompt-state.js";
 
 type YieldedChildren = Map<string, string>;
+
+export function resolveYieldedRunTimeout(
+  run: AcpPendingPrompt["run"],
+  history: unknown,
+): AcpAgentWaitResult | "interrupted" | undefined {
+  const page = asRecord(history);
+  const session = asRecord(page.sessionInfo);
+  if (
+    page.inFlightRun ||
+    session.hasActiveRun !== false ||
+    (Array.isArray(session.activeRunIds) && session.activeRunIds.length > 0) ||
+    !isTerminalSessionStatus(session.status)
+  ) {
+    return undefined;
+  }
+  const ownsReply = (id: unknown) => typeof id === "string" && run.routes.get(id) === "reply";
+  if (session.status !== "done" || !ownsReply(session.lastRunId)) {
+    return "interrupted";
+  }
+  if (ownsReply(session.silentReplyRunId)) {
+    return { status: "ok", terminalReply: { disposition: "silent" } };
+  }
+  const last = asRecord(Array.isArray(page.messages) ? page.messages.at(-1) : undefined);
+  const metadata = asRecord(last["__openclaw"]);
+  const stop = last.stopReason;
+  if (
+    last.role !== "assistant" ||
+    !ownsReply(metadata.runId) ||
+    last.endTurn === false ||
+    stop === "toolUse" ||
+    stop === "error" ||
+    (stop !== "stop" &&
+      stop !== "length" &&
+      stop !== "max_tokens" &&
+      last.phase !== "final_answer" &&
+      metadata.runTerminal !== true) ||
+    !extractAssistantPhaseText(last)
+  ) {
+    return "interrupted";
+  }
+  return { status: "ok", stopReason: typeof stop === "string" ? stop : undefined };
+}
 
 function toolResult(message: Record<string, unknown>) {
   if (message.role === "toolResult") {
@@ -28,13 +73,34 @@ function textDetails(result: Record<string, unknown>) {
   return typeof text === "string" ? safeParseJsonRecord(text) : undefined;
 }
 
-// Only a yield result can replace a previous decision. An explicit error
-// ends the wait just like an inactive or unrelated child.
+function applyChildAction(children: YieldedChildren, message: Record<string, unknown>) {
+  const result = toolResult(message);
+  if (result?.toolName === "subagents" && result.isError !== true) {
+    const receipt = asRecord(result.details ?? textDetails(result));
+    const target = asRecord(receipt.targetState);
+    const task = asRecord(target.task);
+    if (
+      receipt.action === "cancel" &&
+      receipt.found === true &&
+      receipt.killed === true &&
+      !receipt.error &&
+      target.state === "terminal" &&
+      task.status === "cancelled" &&
+      task.error === SUBAGENT_KILL_TASK_ERROR &&
+      typeof receipt.runId === "string" &&
+      children.get(receipt.runId) === receipt.sessionKey
+    ) {
+      children.delete(receipt.runId);
+    }
+  }
+  return result;
+}
+
 export function pendingYieldDecision(
   children: YieldedChildren,
   message: Record<string, unknown>,
 ): boolean | undefined {
-  const result = toolResult(message);
+  const result = applyChildAction(children, message);
   if (result?.toolName !== "sessions_yield") {
     return undefined;
   }
@@ -71,7 +137,7 @@ export function recordYieldedChildren(
     if (typeof parent !== "string" || run.routes.get(parent) !== "reply") {
       continue;
     }
-    const result = toolResult(message);
+    const result = applyChildAction(children, message);
     if (result?.toolName !== "sessions_spawn") {
       continue;
     }

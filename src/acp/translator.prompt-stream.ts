@@ -46,6 +46,7 @@ import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.j
 import {
   pendingYieldDecision,
   recordYieldedChildren,
+  resolveYieldedRunTimeout,
   takeYieldSuccessor,
 } from "./translator.yield.js";
 
@@ -144,79 +145,82 @@ export class AcpTranslatorPromptStream {
     );
   }
 
+  private recoverInFlightTools(pending: AcpPendingPrompt): void {
+    const sent = pending.sentText;
+    const owner = pending.run;
+    const stillOwns = (observedRunId: string) =>
+      pending.run === owner &&
+      owner.routes.get(observedRunId) === "reply" &&
+      this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
+    const previous = pending.textLengthBeforeTool;
+    const missingTools = new Map(pending.toolCalls);
+    const readSnapshot = (resume: boolean) =>
+      requestChatHistory<{ inFlightRun?: InFlightRunSnapshot }>(this.gateway, {
+        sessionKey: pending.sessionKey,
+        ...(resume ? { resumeToolEventsForRun: owner.runId } : {}),
+        limit: 1,
+      });
+    const snapshot = Promise.resolve(this.ensureMessageSubscription(pending.messageSubscription))
+      .then(() => readSnapshot(true))
+      .catch((err: unknown) => {
+        if (
+          err instanceof GatewayClientRequestError &&
+          err.gatewayCode === "INVALID_REQUEST" &&
+          err.message.includes("unexpected property 'resumeToolEventsForRun'")
+        ) {
+          return readSnapshot(false);
+        }
+        throw err;
+      });
+    pending.recoverToolResults = snapshot
+      .then(async ({ inFlightRun: run }) => {
+        if (!run || !stillOwns(run.runId)) {
+          return;
+        }
+        for (const event of run.events ?? []) {
+          const { phase, toolCallId, isError, result } = event.data;
+          if (
+            event.stream === "tool" &&
+            stillOwns(event.runId) &&
+            typeof toolCallId === "string" &&
+            (phase === "start" ||
+              (phase === "result" &&
+                pending.toolCalls?.has(toolCallId) &&
+                (typeof isError === "boolean" || result !== undefined)))
+          ) {
+            missingTools.delete(toolCallId);
+            await this.agentEvents.handleAgentEvent(event, "history");
+          }
+        }
+        if (missingTools.size > 0 && stillOwns(run.runId)) {
+          await this.readCommittedReply(pending, undefined, missingTools);
+        }
+      })
+      .catch((err: unknown) => this.log(`tool recovery failed: ${String(err)}`));
+    pending.textLengthBeforeTool = snapshot
+      .then(({ inFlightRun: run }) => {
+        if (!sent || !run || !stillOwns(run.runId) || !run.text.startsWith(sent)) {
+          return previous;
+        }
+        const end = run.events?.findLast(
+          (event) =>
+            event.stream === "tool" &&
+            event.data.phase === "start" &&
+            !event.data.parentToolCallId &&
+            typeof event.data.bufferEnd === "number",
+        )?.data.bufferEnd;
+        return typeof end === "number" && end > 0 && end <= run.text.length
+          ? run.text.slice(0, end)
+          : previous;
+      })
+      .catch(() => previous);
+  }
+
   handleGatewayReconnect(): void {
     for (const pending of this.pendingPrompts.values()) {
-      const sent = pending.sentText;
-      if (!pending.disconnectContext) {
-        continue;
+      if (pending.disconnectContext) {
+        this.recoverInFlightTools(pending);
       }
-      const owner = pending.run;
-      const stillOwns = (observedRunId: string) =>
-        pending.run === owner &&
-        owner.routes.get(observedRunId) === "reply" &&
-        this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
-      const previous = pending.textLengthBeforeTool;
-      const missingTools = new Map(pending.toolCalls);
-      const readSnapshot = (resume: boolean) =>
-        requestChatHistory<{ inFlightRun?: InFlightRunSnapshot }>(this.gateway, {
-          sessionKey: pending.sessionKey,
-          ...(resume ? { resumeToolEventsForRun: owner.runId } : {}),
-          limit: 1,
-        });
-      const snapshot = Promise.resolve(this.ensureMessageSubscription(pending.messageSubscription))
-        .then(() => readSnapshot(true))
-        .catch((err: unknown) => {
-          if (
-            err instanceof GatewayClientRequestError &&
-            err.gatewayCode === "INVALID_REQUEST" &&
-            err.message.includes("unexpected property 'resumeToolEventsForRun'")
-          ) {
-            return readSnapshot(false);
-          }
-          throw err;
-        });
-      pending.recoverToolResults = snapshot
-        .then(async ({ inFlightRun: run }) => {
-          if (!run || !stillOwns(run.runId)) {
-            return;
-          }
-          for (const event of run.events ?? []) {
-            const { phase, toolCallId, isError, result } = event.data;
-            if (
-              event.stream === "tool" &&
-              stillOwns(event.runId) &&
-              typeof toolCallId === "string" &&
-              (phase === "start" ||
-                (phase === "result" &&
-                  pending.toolCalls?.has(toolCallId) &&
-                  (typeof isError === "boolean" || result !== undefined)))
-            ) {
-              missingTools.delete(toolCallId);
-              await this.agentEvents.handleAgentEvent(event, "history");
-            }
-          }
-          if (missingTools.size > 0 && stillOwns(run.runId)) {
-            await this.readCommittedReply(pending, undefined, missingTools);
-          }
-        })
-        .catch((err: unknown) => this.log(`tool recovery failed: ${String(err)}`));
-      pending.textLengthBeforeTool = snapshot
-        .then(({ inFlightRun: run }) => {
-          if (!sent || !run || !stillOwns(run.runId) || !run.text.startsWith(sent)) {
-            return previous;
-          }
-          const end = run.events?.findLast(
-            (event) =>
-              event.stream === "tool" &&
-              event.data.phase === "start" &&
-              !event.data.parentToolCallId &&
-              typeof event.data.bufferEnd === "number",
-          )?.data.bufferEnd;
-          return typeof end === "number" && end > 0 && end <= run.text.length
-            ? run.text.slice(0, end)
-            : previous;
-        })
-        .catch(() => previous);
     }
     void this.agentEvents.recoverApprovalsOnReconnect();
     this.disconnects.handleGatewayReconnect();
@@ -1164,6 +1168,9 @@ export class AcpTranslatorPromptStream {
       pending.sentPreambles = undefined;
       pending.preamblePreview = undefined;
       pending.preambleNeedsSeparator = undefined;
+      if (pending.recoverToolResults) {
+        this.recoverInFlightTools(pending);
+      }
       void this.followReplyRun(pending, runId);
       // An approval can precede its receipt or the reconnect history read.
       // Only now can we associate the request with this prompt.
@@ -1281,6 +1288,23 @@ export class AcpTranslatorPromptStream {
         }
         if (!active()) {
           return;
+        }
+        if (pending.run.yieldedBy && result.status === "timeout" && result.endedAt === undefined) {
+          const page = await requestChatHistory(
+            this.gateway,
+            { sessionKey: pending.sessionKey, limit: 1 },
+            signal,
+          );
+          if (!active()) {
+            return;
+          }
+          const recovered = resolveYieldedRunTimeout(pending.run, page);
+          if (recovered === "interrupted") {
+            return this.finishPrompt(pending.sessionId, pending, "end_turn", {
+              interruption: "Could not recover the subagent follow-up. Check the session history.",
+            });
+          }
+          result = recovered ?? result;
         }
       } while (
         result.status === "pending" ||
