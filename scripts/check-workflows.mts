@@ -109,7 +109,6 @@ const skipped = new Set(
 );
 const hookSettings = z.looseObject({
   id: z.string(),
-  // prek accepts blank selectors as unset. Preserve null so each runner validates its own config.
   alias: z.string().nullish(),
   stages: z.array(z.string()).nullish(),
   args: z.array(z.string()).optional(),
@@ -366,8 +365,6 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const warmed = customized && configuredPreCommitHome(plan.caches);
   const local = installedPrek(env);
 
-  // Both runners validate settings before SKIP. If SKIP removes every eligible hook,
-  // prek run reports no matches, so validate without installing or running the skipped hooks.
   const validateOnly =
     customized &&
     plan.caches.some((hook) => hook.selected) &&
