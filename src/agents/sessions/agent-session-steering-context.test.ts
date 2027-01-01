@@ -722,6 +722,48 @@ it.each(["live", "checkpoint"])("shares the lookup budget for a %s batch", async
   ]);
 });
 
+it.each([
+  { slow: "lookup", expected: ["first"] },
+  { slow: "save", expected: ["first", "second"] },
+])(
+  "counts only lookups when a correction arrives during a save (slow $slow)",
+  async ({ slow, expected }) => {
+    const { session } = await createTestSession();
+    session.agent.steeringMode = "all";
+    const held = holdInitialRequest("Done");
+    const reads: string[] = [];
+    using clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    await withHeldPrompt(session, held, async (queue) => {
+      const steer = (text: string) =>
+        queue(text, {
+          userTurnTranscriptRecorder: editableSteer(text, async () => {
+            reads.push(text);
+            if (slow === "lookup") {
+              clock.mockReturnValue(3_100);
+            }
+            return undefined;
+          }),
+        });
+      let isLateQueued = false;
+      session.agent.subscribe(async (event) => {
+        if (event.type === "message_end" && reads.length > 0 && !isLateQueued) {
+          isLateQueued = true;
+          if (slow === "save") {
+            clock.mockReturnValue(9_100);
+          }
+          await steer("second");
+        }
+      });
+      await steer("first");
+    });
+    expect(reads).toEqual(expected);
+    expect(held.requests[1]?.messages.slice(-2)).toMatchObject([
+      { content: [textBlock("first")] },
+      { content: [textBlock("second")] },
+    ]);
+  },
+);
+
 it("stops live edit reads on close and refreshes both steers at the ordinary checkpoint", async () => {
   const { session } = await createTestSession();
   session.agent.steeringMode = "all";

@@ -187,6 +187,7 @@ async function runLoop(
     return true;
   };
 
+  let steeringLookup = { spentMs: 0 };
   const commitPendingMessages = () => {
     const messagesToInject = pendingMessages;
     pendingMessages = [];
@@ -201,6 +202,7 @@ async function runLoop(
         turnTaint.reset();
         resetToolRepeatState(toolRepeatState);
       },
+      steeringLookup,
     );
   };
   while (true) {
@@ -218,6 +220,7 @@ async function runLoop(
         firstTurn = false;
       }
 
+      steeringLookup = { spentMs: 0 };
       const injectedMessage = pendingMessages.length > 0 && (await commitPendingMessages());
       if (await stopIfAborted()) {
         return newMessages;

@@ -18,6 +18,7 @@ export async function commitInputMessages(
   newMessages: AgentMessage[],
   signal: AbortSignal | undefined,
   onUserMessage: () => void,
+  lookup = { spentMs: 0 },
 ): Promise<boolean> {
   let injectedMessage = false;
   let batchStartedAt: number | undefined;
@@ -26,8 +27,9 @@ export async function commitInputMessages(
       continue;
     }
     if (signal && hasInternalSteeringPreparation(message)) {
-      batchStartedAt ??= performance.now();
+      batchStartedAt ??= performance.now() - lookup.spentMs;
       const finish = await prepareInternalSteeringMessage(message, signal, batchStartedAt);
+      lookup.spentMs = performance.now() - batchStartedAt;
       const cancelled = config.consumeQueuedMessageCancellation?.(message);
       finish?.(!signal.aborted && !cancelled);
       if (signal.aborted) {
