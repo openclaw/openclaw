@@ -402,11 +402,15 @@ export async function navigateBrowser(
 
 export async function requestBrowserScreencast(
   client: BrowserRequestClient,
-  params: { targetId: string; maxWidth: number; maxHeight: number; maxFps?: number },
+  params: { targetId: string; maxWidth: number; maxHeight: number },
   options?: GatewayClientRequestOptions,
 ): Promise<string> {
   const result = asRecord(
-    await browserRequest(client, { method: "POST", path: "/screencast", body: params }, options),
+    await browserRequest(
+      client,
+      { method: "POST", path: "/screencast", query: { operatorInput: false }, body: params },
+      options,
+    ),
   );
   const token = stringOrEmpty(result?.token);
   const wsPath = stringOrEmpty(result?.wsPath);

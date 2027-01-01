@@ -106,15 +106,13 @@ Existing-session profiles answer `501` with code `OPERATOR_INPUT_UNSUPPORTED`.
 | `targetId`              | selected tab | —           |
 | `maxWidth`, `maxHeight` | 1280         | 320 to 2000 |
 | `quality` (JPEG)        | 70           | 30 to 90    |
-| `maxFps`                | uncapped     | 5 to 60     |
 
 The response contains `token`, `wsPath`, `expiresAtMs`, `targetId`, and `url`. Resolve
 `wsPath` against the Gateway URL and open a WebSocket at
 `/browser/screencast?token=<token>`. The token expires after 60 seconds and works once;
 other use returns HTTP 401. Tokens minted through a Gateway connection are revoked, and
-their viewers closed, when that connection ends. Viewers send no messages, slow
-viewers skip frames, and `maxFps` paces bursts per viewer while flushing the latest
-frame when updates settle.
+their viewers closed, when that connection ends. Viewers send no messages, and slow
+viewers skip frames.
 
 Text messages are JSON with `type` `ready` (`targetId`, `url`, `title`), `meta` (updated
 `url` and `title`), or `error`. Binary messages contain:

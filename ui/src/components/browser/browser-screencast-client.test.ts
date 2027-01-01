@@ -61,7 +61,7 @@ describe("Browser panel screencast transport", () => {
     expect(controller.view).toBeNull();
     expect(createdUrls).toHaveLength(1);
     expect(calls("/screencast")).toHaveLength(1);
-    expect(calls("/screencast")[0]?.[1]).toMatchObject({ body: { maxFps: 30 } });
+    expect(calls("/screencast")[0]?.[1]).toMatchObject({ query: { operatorInput: false } });
     expect(calls("/screenshot")).toHaveLength(0);
   });
 

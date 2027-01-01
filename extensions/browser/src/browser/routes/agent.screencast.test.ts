@@ -77,8 +77,11 @@ function setup(
     runtime,
     ensureTabAvailable,
     ctx,
-    request: (body: Record<string, unknown> = {}, requester?: BrowserRequest["requester"]) =>
-      runRoute(route, { body, requester }),
+    request: (
+      body: Record<string, unknown> = {},
+      requester?: BrowserRequest["requester"],
+      query?: Record<string, unknown>,
+    ) => runRoute(route, { body, query, requester }),
   };
 }
 
@@ -151,7 +154,6 @@ describe("browser screencast mint route", () => {
       maxWidth: 17,
       maxHeight: 9000,
       quality: 99,
-      maxFps: 120,
     });
     const body = response.body as { token: string; wsPath: string; expiresAtMs: number };
 
@@ -169,14 +171,13 @@ describe("browser screencast mint route", () => {
       maxWidth: 320,
       maxHeight: 2000,
       quality: 90,
-      maxFps: 60,
     });
-    const lowFps = await request({ targetId: "t1", maxFps: 1 });
-    expect(consumeBrowserScreencastToken((lowFps.body as { token: string }).token)?.maxFps).toBe(5);
-    const invalidFps = await request({ targetId: "t1", maxFps: "fast" });
+    const uncapped = await request({ targetId: "t1" });
     expect(
-      consumeBrowserScreencastToken((invalidFps.body as { token: string }).token)?.maxFps,
+      consumeBrowserScreencastToken((uncapped.body as { token: string }).token)?.maxFps,
     ).toBeUndefined();
+    const panel = await request({ targetId: "t1" }, undefined, { operatorInput: false });
+    expect(consumeBrowserScreencastToken((panel.body as { token: string }).token)?.maxFps).toBe(30);
   });
 
   it("keeps default bounds and checks current navigation policy after config changes", async () => {

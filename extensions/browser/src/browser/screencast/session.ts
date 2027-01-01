@@ -402,7 +402,7 @@ class BrowserScreencastSession {
           }),
       );
     };
-    const now = Date.now();
+    const now = performance.now();
     const epoch = this.navigationEpoch;
     let accepted = false;
     for (const ws of this.readyViewers) {
@@ -484,7 +484,7 @@ class BrowserScreencastSession {
       return;
     }
     if (this.send(ws, deferred.wire)) {
-      pacing.lastSentAtMs = Date.now();
+      pacing.lastSentAtMs = performance.now();
     }
   }
 

@@ -150,7 +150,6 @@ class BrowserScreencastClient {
 
 const RETRY_DELAY_MS = 10_000;
 const RESIZE_RESTART_DEBOUNCE_MS = 500;
-const BROWSER_PANEL_MAX_FPS = 30;
 
 interface BrowserPanelStreamHost extends BrowserPanelStateWriter<
   "activeTargetId" | "view" | "tabs" | "loading" | "passkeyPending" | "selectMenu"
@@ -286,7 +285,7 @@ export class BrowserPanelStream {
     try {
       const wsPath = await requestBrowserScreencast(
         attempt.client,
-        { targetId: attempt.targetId, ...dimensions, maxFps: BROWSER_PANEL_MAX_FPS },
+        { targetId: attempt.targetId, ...dimensions },
         { signal: attempt.controller.signal },
       );
       if (!this.current(attempt)) {
