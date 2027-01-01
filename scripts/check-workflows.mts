@@ -360,7 +360,7 @@ function runActionlint(hook: SelectedHook) {
   if (!hook) {
     return;
   }
-  const { args: hookArgs, selected, filenames, cache } = hook;
+  const { args: hookArgs, filenames, cache } = hook;
   const lint = (command: string) =>
     runHookBatches("actionlint", command, hookArgs ?? [], [filenames]);
   const direct = hasPinnedActionlint()
@@ -396,11 +396,11 @@ function runActionlint(hook: SelectedHook) {
       },
     ],
   };
-  runPrek(JSON.stringify(config), selected);
+  runPrek(JSON.stringify(config), hook);
 }
 
-function runPrek(config: string, selected: string[]) {
-  const { home, file } = preparePrekConfig(config);
+function runPrek(config: string, { selected, cache }: NonNullable<SelectedHook>) {
+  const { home, file } = preparePrekConfig(config, cache);
   const args = ["run", "--config", file, "actionlint", "--files0-from", "-"];
   const env = { ...process.env };
   for (const key of Object.keys(env)) {

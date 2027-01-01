@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -817,7 +818,26 @@ function privateZizmor(file: string, bytes: Buffer) {
   };
 }
 
-function protectedGoHook(dir: string, scanner: string) {
+type GoHook = Pick<HookCache, "repo" | "revision" | "dependencies">;
+
+function protectedToolchainBin(bin: string, scanner: string) {
+  let parent = nearestCacheParent(bin);
+  if (process.platform !== "win32" && lstatSync(parent).isSymbolicLink()) {
+    const folder = dirname(parent);
+    if (!cachePathAllowed(folder, folder)) {
+      return false;
+    }
+    const target = readlinkSync(parent);
+    parent = isAbsolute(target) ? target : folder + sep + target;
+  }
+  return (
+    lstatSync(parent).isDirectory() &&
+    cachePathAllowed(parent, parent) &&
+    protectedCacheEntry(join(bin, scanner))
+  );
+}
+
+function protectedGoHook(dir: string, scanner: string, hook: GoHook) {
   const file = join(dir, ".prek-hook.json");
   const marker = lstatSync(file, { throwIfNoEntry: false });
   if (!marker) {
@@ -827,23 +847,30 @@ function protectedGoHook(dir: string, scanner: string) {
     return false;
   }
   try {
-    const info: { language?: unknown; env_path?: unknown; toolchain?: unknown } | null = JSON.parse(
-      readFileSync(file, "utf8"),
-    );
-    if (info?.language !== "golang") {
-      return typeof info?.language === "string";
+    const info: {
+      schema_version?: unknown;
+      language?: unknown;
+      repo?: { url?: unknown; rev?: unknown };
+      dependencies?: unknown;
+      env_path?: unknown;
+      toolchain?: unknown;
+    } | null = JSON.parse(readFileSync(file, "utf8"));
+    if (
+      info?.schema_version !== 1 ||
+      info.language !== "golang" ||
+      info.repo?.url !== hook.repo ||
+      info.repo.rev !== hook.revision ||
+      JSON.stringify(info.dependencies) !== JSON.stringify(hook.dependencies ?? [])
+    ) {
+      return true;
     }
     const toolchain = info.toolchain;
-    if (info.env_path !== dir || typeof toolchain !== "string" || !isAbsolute(toolchain)) {
-      return false;
-    }
-    const bin = dirname(toolchain);
-    const parent = nearestCacheParent(bin);
     return (
+      info.env_path === dir &&
+      typeof toolchain === "string" &&
+      isAbsolute(toolchain) &&
       resolve(toolchain) === toolchain &&
-      lstatSync(parent, { throwIfNoEntry: false })?.isDirectory() === true &&
-      cachePathAllowed(parent, parent) &&
-      protectedCacheEntry(join(bin, scanner))
+      protectedToolchainBin(dirname(toolchain), scanner)
     );
   } catch {
     return false;
@@ -863,7 +890,7 @@ function nearestCacheParent(dir: string) {
   return parent;
 }
 
-function protectedPrekHome(dir: string) {
+function protectedPrekHome(dir: string, hook: GoHook) {
   const parent = nearestCacheParent(dir);
   if (parent !== dir) {
     if (!cacheParentsAllowed(join(realpathSync.native(parent), basename(dir)))) {
@@ -908,7 +935,7 @@ function protectedPrekHome(dir: string) {
         (entry.isDirectory() &&
           (!protectedCacheEntry(join(child, "bin")) ||
             !protectedCacheEntry(join(child, "bin", scanner)) ||
-            !protectedGoHook(child, scanner)))
+            !protectedGoHook(child, scanner, hook)))
       ) {
         return undefined;
       }
@@ -982,9 +1009,9 @@ function* prekHomes() {
 }
 
 /** Keep the normalized hook config registered so prek GC preserves its offline environment. */
-export function preparePrekConfig(contents: string) {
+export function preparePrekConfig(contents: string, hook: GoHook) {
   for (const dir of prekHomes()) {
-    const home = tryToolInstall(() => protectedPrekHome(dir));
+    const home = tryToolInstall(() => protectedPrekHome(dir, hook));
     const file = home && tryToolInstall(() => writePrekConfig(home, Buffer.from(contents)));
     if (home && file) {
       return { home, file };

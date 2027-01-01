@@ -1170,7 +1170,9 @@ describe("check-workflows", () => {
       try {
         vi.stubEnv("XDG_CACHE_HOME", path.join(base, "cache"));
         vi.stubEnv("PREK_HOME", requested);
-        const first = preparePrekConfig("one");
+        const pin = { repo: "https://github.com/rhysd/actionlint", revision: "fixture" };
+        const prepare = (contents = "one") => preparePrekConfig(contents, pin);
+        const first = prepare();
         const link = path.join(base, "current");
         const physical = path.join(base, "private", "linked");
         mkdirSync(physical, { recursive: true });
@@ -1188,7 +1190,7 @@ describe("check-workflows", () => {
                 os.homedir = () => { throw Object.assign(new Error("no passwd entry"), { code: "ERR_SYSTEM_ERROR" }); };
                 syncBuiltinESMExports();
               }
-              console.log(JSON.stringify(preparePrekConfig("one")));`,
+              console.log(JSON.stringify(preparePrekConfig("one", ${JSON.stringify(pin)})));`,
             ],
             {
               encoding: "utf8",
@@ -1210,8 +1212,8 @@ describe("check-workflows", () => {
         }
         expect(existsSync(path.join(base, "hooks-store"))).toBe(false);
         expect(first.home).toBe(requested);
-        expect(preparePrekConfig("one")).toEqual(first);
-        const second = preparePrekConfig("two");
+        expect(prepare()).toEqual(first);
+        const second = prepare("two");
         expect(second.file).not.toBe(first.file);
         expect(readFileSync(first.file, "utf8")).toBe("one");
         expect(readFileSync(second.file, "utf8")).toBe("two");
@@ -1221,7 +1223,7 @@ describe("check-workflows", () => {
         const scanner = path.join(bin, "actionlint");
         writeFileSync(scanner, "shared");
         chmodSync(scanner, 0o775);
-        const other = preparePrekConfig("one");
+        const other = prepare();
         expect(other.home).not.toBe(first.home);
         expect(readFileSync(scanner, "utf8")).toBe("shared");
         chmodSync(scanner, 0o755);
@@ -1229,10 +1231,10 @@ describe("check-workflows", () => {
           for (const name of ["prek.log", "config-tracking.json", ".lock", ".write.lock"]) {
             const file = path.join(requested, name);
             writeFileSync(file, "[]", { mode: 0o400 });
-            expect(preparePrekConfig("one")).toEqual(other);
+            expect(prepare()).toEqual(other);
             expect(readFileSync(file, "utf8")).toBe("[]");
             chmodSync(file, 0o600);
-            expect(preparePrekConfig("one")).toEqual(first);
+            expect(prepare()).toEqual(first);
           }
         }
         const repo = path.join(requested, "repos", "fixture");
@@ -1247,30 +1249,50 @@ describe("check-workflows", () => {
         writeFileSync(compiler, "fixture");
         const env = path.dirname(bin);
         const marker = path.join(env, ".prek-hook.json");
-        const record = (envPath: string, toolchain: string) =>
+        const record = (envPath: string, toolchain: string, overrides = {}) =>
           writeFileSync(
             marker,
-            JSON.stringify({ language: "golang", env_path: envPath, toolchain }),
+            JSON.stringify({
+              schema_version: 1,
+              language: "golang",
+              repo: { url: pin.repo, rev: pin.revision },
+              dependencies: [],
+              env_path: envPath,
+              toolchain,
+              ...overrides,
+            }),
           );
         record(env, compiler);
-        expect(preparePrekConfig("one")).toEqual(first);
+        expect(prepare()).toEqual(first);
         const external = path.join(base, "external", "bin");
         mkdirSync(external, { recursive: true });
         const systemGo = path.join(external, "go");
         record(env, systemGo);
-        expect(preparePrekConfig("one")).toEqual(first);
+        expect(prepare()).toEqual(first);
         chmodSync(external, 0o770);
-        expect(preparePrekConfig("one")).toEqual(other);
+        expect(prepare()).toEqual(other);
         chmodSync(external, 0o700);
         renameSync(external, external + "-removed");
-        expect(preparePrekConfig("one")).toEqual(first);
+        expect(prepare()).toEqual(first);
         chmodSync(path.dirname(external), 0o770);
-        expect(preparePrekConfig("one")).toEqual(other);
+        expect(prepare()).toEqual(other);
         chmodSync(path.dirname(external), 0o700);
+        symlinkSync("bin-removed", external);
+        expect(prepare()).toEqual(first);
+        chmodSync(external, 0o770);
+        expect(prepare()).toEqual(other);
+        for (const unrelated of [
+          { repo: { url: "other", rev: pin.revision } },
+          { repo: { url: pin.repo, rev: "other" } },
+          { dependencies: ["extra"] },
+        ]) {
+          record(env, systemGo, unrelated);
+          expect(prepare()).toEqual(first);
+        }
         record(path.join(base, "previous", "hooks", "fixture"), compiler);
-        expect(preparePrekConfig("one")).toEqual(other);
+        expect(prepare()).toEqual(other);
         record(env, "relative/go");
-        expect(preparePrekConfig("one")).toEqual(other);
+        expect(prepare()).toEqual(other);
         record(env, compiler);
         const source = path.join(repo, "cmd", "actionlint", "main.go");
         const buildTool = path.join(version, "pkg", "tool", "linux_amd64", "compile");
@@ -1292,12 +1314,12 @@ describe("check-workflows", () => {
         }
         for (const file of [repo, manifest, scratch, go, version, goBin, compiler, ...inputs]) {
           chmodSync(file, 0o770);
-          expect(preparePrekConfig("one")).toEqual(other);
+          expect(prepare()).toEqual(other);
           chmodSync(file, 0o700);
         }
-        expect(preparePrekConfig("one")).toEqual(first);
+        expect(prepare()).toEqual(first);
         writeFileSync(first.file, "unexpected");
-        expect(preparePrekConfig("one")).toEqual(other);
+        expect(prepare()).toEqual(other);
         expect(readFileSync(first.file, "utf8")).toBe("unexpected");
       } finally {
         vi.unstubAllEnvs();
