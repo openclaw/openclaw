@@ -215,7 +215,7 @@ type Facts = (
         profileId: string;
         gatewayAccessGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
       };
-      operation?: "activity-summary";
+      operation?: "activity-summary" | "automation-chat";
     }
 ) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
@@ -862,7 +862,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     if (role) {
       scopes = intersectOperatorScopes(scopes, role.scopes);
     } else if (facts.kind === "person" && profileId !== GATEWAY_OWNER_PROFILE_ID) {
-      scopes = [];
+      scopes = facts.operation === "automation-chat" && profile ? ["operator.write"] : [];
     }
     const agents = role?.agents ?? (!identity ? live?.rolePolicy?.agents : undefined);
     if (facts.agentId && agents && agents !== "*" && !agents.includes(facts.agentId)) {

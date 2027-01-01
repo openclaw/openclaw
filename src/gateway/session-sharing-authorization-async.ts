@@ -9,6 +9,7 @@ import {
   projectSessionSharingEntry,
 } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
+import { continuesAutomationStart } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import { matchesSessionParticipationSource } from "../config/sessions/session-participation-source.js";
@@ -215,9 +216,12 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
+      const automation =
+        params.sessionPrincipal &&
+        continuesAutomationStart(await readSessionEntryReadOnlyInWorker(params, assertCurrent));
       const facts = {
         kind: "person",
-        operation: params.operation,
+        operation: params.operation ?? (automation ? "automation-chat" : undefined),
         snapshot: { profileId: params.profileId },
         agentId: params.agentId,
       } as const;
