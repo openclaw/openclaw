@@ -3,6 +3,7 @@ export const CHAT_SEND_REQUIRE_IDLE = "chat.send.requireIdle";
 export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
+const SESSION_QUEUE_CONTROL = "session-queue-control";
 export const SESSION_LIST_EXCLUDE_SUBAGENT_KEYS = "session-list-exclude-subagent-keys";
 const SESSION_MESSAGE_ORDER = "session-message-order-v1";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
@@ -67,6 +68,7 @@ export const GATEWAY_SERVER_CAPS = {
   PROFILE_BINDING: "profile-binding-v1",
   PROGRESS_CARD_AGENT_SCOPE: "progress-card-agent-scope-v1",
   SESSION_ABORT_KEEPS_QUEUE,
+  SESSION_QUEUE_CONTROL,
   SESSION_APPROVAL_RECIPIENTS,
   SESSION_LIST_EXCLUDE_SUBAGENT_KEYS,
   SESSION_MESSAGE_ORDER,

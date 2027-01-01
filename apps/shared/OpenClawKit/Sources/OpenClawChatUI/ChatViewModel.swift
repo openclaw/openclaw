@@ -27,6 +27,8 @@ public final class OpenClawChatViewModel {
     var resolvedFailureRunID: String?
     let inlineVideos = ChatInlineVideos()
     let forwardedSharingChanges = PassthroughSubject<String?, Never>()
+    @ObservationIgnored let sessionChanges = PassthroughSubject<String, Never>()
+    var settledSends: [String: String] = [:]
     final class PendingRewind {
         var inFlight = 0
         var historyRevision: String?
@@ -176,6 +178,8 @@ public final class OpenClawChatViewModel {
     public var errorText: String?
     /// The last failed history read, while `errorText` still shows its text.
     var chatLoadFailure: ChatLoadFailure?
+    @ObservationIgnored var chatLoadRecovery: UUID?
+    @ObservationIgnored var chatLoadRecoveryDelay: Duration = .seconds(10)
     public var hasChatLoadFailure: Bool {
         self.errorText != nil && self.chatLoadFailure?.errorText == self.errorText
     }

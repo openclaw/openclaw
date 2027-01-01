@@ -48,6 +48,7 @@ const hostMemory = vi.hoisted(() => ({
 vi.mock("../../infra/host-memory.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/host-memory.js")>()),
   readHostFreeMemoryBytes: hostMemory.freeBytes,
+  readLinuxFreeSwapBytes: () => 2 * 1024 ** 3,
   readProcessMemory: () => ({
     limitBytes: 64 * 1024 ** 3,
     availableBytes: hostMemory.availableBytes(),
@@ -825,6 +826,46 @@ describe("plugin-owned CLI execution host boundary", () => {
     await freshTurn;
     expect(started).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    {
+      hostMiB: 512,
+      processMiB: 512,
+      weight: 0.5,
+      waits: false,
+      code: "cli_live_session_host_memory",
+    },
+    { hostMiB: 1536, processMiB: 3072, weight: 1, waits: true, code: "cli_live_session_limit" },
+  ])(
+    "keeps the seventeenth session's RAM guard at $hostMiB MiB with swap",
+    async ({ hostMiB, processMiB, weight, waits, code }) => {
+      vi.useFakeTimers();
+      const { context: owner } = await createExecution();
+      await fillLiveSessions(owner);
+      hostMemory.freeBytes.mockReturnValue(hostMiB * 1024 ** 2);
+      hostMemory.availableBytes.mockReturnValue(processMiB * 1024 ** 2);
+      const { context } = await createExecution({
+        config: {
+          agents: { defaults: { cliLiveSessionMax: 20, cliLiveSessionSwapWeight: weight } },
+        },
+      });
+      context.params.trigger = "user";
+      const deadline = performance.now() + 500;
+      context.params.getFallbackQueueDeadlineAtMs = () => deadline;
+      const waiting = vi.fn();
+      const signal = new AbortController().signal;
+      try {
+        const start = prepareCliLiveSessionStart(context, signal, waiting).catch(
+          (error: unknown) => error,
+        );
+        await vi.advanceTimersByTimeAsync(250);
+        expect(await start).toMatchObject({ code });
+        expect(waiting.mock.calls).toEqual(waits ? [[true]] : []);
+      } finally {
+        finishCliLiveSessionTurn(signal);
+      }
+    },
+  );
 
   it("uses host free memory up to 16 slots and checks process headroom above 16", async () => {
     vi.useFakeTimers();
