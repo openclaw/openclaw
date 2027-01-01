@@ -78,7 +78,7 @@ async function createFixture(delayWrites = false) {
   let ready = delayWrites;
   const attempts: string[] = [];
   const writes: RequestFrame[] = [];
-  const refuseHistory = vi.fn<(params: unknown) => boolean>();
+  const refuseHistory = vi.fn<(params: unknown) => number | undefined>();
   const respond = (id: string, payload: unknown, error?: ResponseFrame["error"]) =>
     handlers?.message(
       JSON.stringify({ type: "res", id, ok: !error, ...(error ? { error } : { payload }) }),
@@ -96,12 +96,13 @@ async function createFixture(delayWrites = false) {
         }
       }
       const payload = startupPayload(req);
-      if ((write && !ready) || (req.method === "chat.history" && refuseHistory(req.params))) {
+      const retryAfterMs = req.method === "chat.history" ? refuseHistory(req.params) : undefined;
+      if ((write && !ready) || retryAfterMs !== undefined) {
         respond(req.id, payload, {
           code: "UNAVAILABLE",
           message: "Agent is preparing",
           retryable: true,
-          retryAfterMs: 1_000,
+          retryAfterMs: retryAfterMs ?? 1_000,
           details: { reason: "startup-sidecars", method: req.method },
         });
       } else if (write && delayWrites) {
@@ -326,7 +327,7 @@ it("keeps the startup admission budget when the wall clock rewinds", async () =>
 
 it("retains an intercepted startup hint when the protocol retry is canceled", async () => {
   const { client, refuseHistory } = await createFixture();
-  refuseHistory.mockReturnValueOnce(true);
+  refuseHistory.mockReturnValueOnce(1_000);
   const selected = { sessionKey: "main", agentId: "work" };
   const controller = new AbortController();
   const first = client.loadHistory({ ...selected, signal: controller.signal, limit: 10 });
@@ -344,6 +345,33 @@ it("retains an intercepted startup hint when the protocol retry is canceled", as
   await expect(replacement).resolves.toMatchObject({ messages: [] });
   expect(refuseHistory).toHaveBeenCalledTimes(3);
   expect(refuseHistory).toHaveBeenLastCalledWith({ ...selected, limit: 20 });
+});
+
+it("bounds protocol resends by the refresh window and retains the last startup hint", async () => {
+  const { client, refuseHistory } = await createFixture();
+  const selected = { sessionKey: "main" };
+  refuseHistory.mockReturnValueOnce(60_000).mockReturnValueOnce(1_000);
+  const controller = new AbortController();
+  const first = client.loadHistory({ ...selected, signal: controller.signal });
+  await vi.advanceTimersByTimeAsync(1);
+  controller.abort();
+  await expect(first).rejects.toThrow("gateway request aborted");
+
+  const expired = expect(client.loadHistory(selected)).rejects.toMatchObject({
+    method: "chat.history",
+    timeoutMs: 1,
+    requestSent: false,
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expired;
+  expect(refuseHistory).toHaveBeenCalledTimes(2);
+
+  const reopened = client.loadHistory(selected);
+  await vi.advanceTimersByTimeAsync(998);
+  expect(refuseHistory).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(reopened).resolves.toMatchObject({ messages: [] });
+  expect(refuseHistory).toHaveBeenCalledTimes(3);
 });
 
 it("retries chat.history when the wall clock jumps forward", async () => {

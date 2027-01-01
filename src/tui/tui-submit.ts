@@ -12,9 +12,9 @@ function isBrowserSetupInput(text: string): boolean {
   return /^\/browser-setup(?:\s|$)/i.test(text.trimStart());
 }
 
-export function resolveEditorSubmitAction(text: string, recalledMessage?: string): TuiSubmitAction {
-  if (text === recalledMessage) {
-    return "message";
+export function resolveEditorSubmitAction(text: string, intent?: "message"): TuiSubmitAction {
+  if (intent) {
+    return intent;
   }
   if (isBrowserSetupInput(text)) {
     return "command";
@@ -73,11 +73,15 @@ export function createEditorSubmitHandler(params: {
     params.editor.setText(newerDraft ? `${value}\n${newerDraft}` : value);
   };
 
-  return (text: string, snapshot?: TuiChatSubmitSnapshot, recalledMessage?: string) => {
+  return (
+    text: string,
+    snapshot?: TuiChatSubmitSnapshot,
+    draft?: { intent?: "message"; onRestore: () => void },
+  ) => {
     const raw = text;
     const value = raw.trim();
     const hasAttachments = params.hasPendingAttachments?.() === true;
-    const action = resolveEditorSubmitAction(raw, recalledMessage);
+    const action = resolveEditorSubmitAction(raw, draft?.intent);
     const trimChangesAction = resolveEditorSubmitAction(value) !== action;
 
     if (!value && !hasAttachments) {
@@ -122,6 +126,10 @@ export function createEditorSubmitHandler(params: {
     }
 
     if (admission.status === "blocked") {
+      const restoreMessage = () => {
+        restoreBlockedEditor(trimChangesAction ? raw : value);
+        draft?.onRestore();
+      };
       if (admission.reason === "disconnected" || admission.reason === "session-loading") {
         const queued = params.onStartupQueueSubmit?.(value, admission) ?? "decline";
         if (queued === "queued" || queued === "handled") {
@@ -130,11 +138,11 @@ export function createEditorSubmitHandler(params: {
           return;
         }
         if (queued === "already-queued") {
-          restoreBlockedEditor(trimChangesAction ? raw : value);
+          restoreMessage();
           return;
         }
       }
-      restoreBlockedEditor(trimChangesAction ? raw : value);
+      restoreMessage();
       params.onBlockedMessageSubmit?.(admission);
       return;
     }

@@ -246,8 +246,8 @@ export function createTuiBusyQueue(context: TuiBusyQueueContext) {
       return true;
     },
 
-    recall(draft: string, attachmentRoom: number) {
-      const recalled = queue.recallForEditor(currentScope(), draft, attachmentRoom);
+    recall(draft: string, attachmentRoom: number, intent?: "message") {
+      const recalled = queue.recallForEditor(currentScope(), draft, attachmentRoom, intent);
       if (recalled) {
         refresh();
       }

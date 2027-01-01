@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "../../packages/gateway-client/src/timeouts.js";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   type HelloOk,
@@ -34,6 +35,7 @@ const { GatewayClient, GatewayClientRequestError } = await import("../gateway/cl
 const connection = { url: "ws://127.0.0.1:18789", token: "test-token" };
 const model = (id: string, name = id) => ({ provider: "fixture", id, name });
 const historyOptions = {
+  timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   signal: expect.any(AbortSignal),
   onStartupRetryHint: expect.any(Function),
 };
@@ -432,13 +434,30 @@ describe("GatewayChatClient", () => {
       controller.abort();
       expect(signal?.aborted).toBe(true);
 
-      const reopened = client.loadHistory({ sessionKey: "main", limit: 20 });
-      await vi.advanceTimersByTimeAsync(retryAfterMs - 1);
+      const selected = { sessionKey: "main", limit: 20 };
+      const elapsed = retryAfterMs === 120_000 ? 60_001 : 0;
+      if (elapsed) {
+        const failed = vi.fn();
+        void client.loadHistory(selected).catch(failed);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(failed).toHaveBeenCalledWith(
+          expect.objectContaining({
+            gatewayCode: "UNAVAILABLE",
+            retryable: true,
+            retryAfterMs,
+            details: { method: "chat.history" },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(elapsed);
+        expect(request).toHaveBeenCalledOnce();
+      }
+      const reopened = client.loadHistory(selected);
+      await vi.advanceTimersByTimeAsync(retryAfterMs - elapsed - 1);
       expect(request).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(1);
       await expect(reopened).resolves.toEqual(data);
       expect(request).toHaveBeenCalledTimes(2);
-      expect(request.mock.calls[1]?.[1]).toEqual({ sessionKey: "main", limit: 20 });
+      expect(request.mock.calls[1]?.[1]).toEqual(selected);
     },
   );
 

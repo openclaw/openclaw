@@ -82,6 +82,16 @@ describe("createTuiMessageQueue", () => {
     },
   );
 
+  it.each(["/new", "!note"])("can recall onto an edited literal draft %j", (draft) => {
+    const queue = createTuiMessageQueue();
+    queue.enqueue(entry("queued"));
+    expect(queue.recallForEditor(main, draft, 10)).toBeUndefined();
+    expect(queue.recallForEditor(main, draft, 10, "message")).toMatchObject({
+      action: "message",
+      raw: `queued\n${draft}`,
+    });
+  });
+
   it("keeps the submitted action for identical message and command text", () => {
     const queue = createTuiMessageQueue();
     queue.enqueue(entry("/new"));

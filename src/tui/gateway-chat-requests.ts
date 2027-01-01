@@ -3,6 +3,7 @@ import {
   GatewayClientRequestError,
   GatewayClientRequestTimeoutError,
 } from "../../packages/gateway-client/src/request-error.js";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "../../packages/gateway-client/src/timeouts.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -201,7 +202,18 @@ export class GatewayChatRequests {
     };
     for (;;) {
       signal.throwIfAborted();
-      const remaining = Math.ceil((this.historyRetryAt.get(key) ?? 0) - performance.now());
+      const now = performance.now();
+      const budget = Math.floor(deadline - now);
+      const remaining = Math.max(0, Math.ceil((this.historyRetryAt.get(key) ?? now) - now));
+      if (remaining >= budget) {
+        throw new GatewayClientRequestError({
+          code: "UNAVAILABLE",
+          message: "History retry exceeds the refresh window",
+          retryable: true,
+          retryAfterMs: remaining,
+          details: { method: "chat.history" },
+        });
+      }
       if (remaining > 0) {
         await sleep(remaining, signal);
         continue;
@@ -209,6 +221,7 @@ export class GatewayChatRequests {
       try {
         return await this.client.request("chat.history", opts, {
           signal,
+          timeoutMs: Math.min(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, budget),
           onStartupRetryHint: rememberRetryHint,
         });
       } catch (err) {
@@ -217,7 +230,7 @@ export class GatewayChatRequests {
         }
         rememberRetryHint(err.retryAfterMs ?? 0);
         const delay = Math.max(err.retryAfterMs ?? STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS, 100);
-        if (recovery || performance.now() + delay > deadline) {
+        if (recovery || performance.now() + delay >= deadline) {
           throw err;
         }
         await sleep(delay, signal);

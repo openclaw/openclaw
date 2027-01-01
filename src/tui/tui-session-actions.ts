@@ -881,11 +881,12 @@ export function createSessionActions(context: SessionActionContext) {
     }
   };
 
+  const reopenHistory = () => retryOpeningHistory?.(false) ?? loadHistory();
+
   const setSession = async (rawKey: string, agentId?: string) => {
     const changed = applySessionSelection(resolveSessionSelection(rawKey, agentId));
     state.initialSessionApplied = true;
-    const history =
-      changed || !state.historyLoaded ? (retryOpeningHistory?.(false) ?? loadHistory()) : undefined;
+    const history = changed || !state.historyLoaded ? reopenHistory() : undefined;
     const selection = onSessionSelection?.(history);
     if (!history) {
       void rememberSessionKey?.(state.currentSessionKey);
@@ -1017,6 +1018,7 @@ export function createSessionActions(context: SessionActionContext) {
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory,
+    reopenHistory,
     hasPendingHistory: () => activeHistoryRead === historyLoad.signal || Boolean(historyRecovery),
     pendingHistoryRecovery: () => historyRecovery,
     invalidateOpeningHistory: () => {

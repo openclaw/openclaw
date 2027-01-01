@@ -135,6 +135,7 @@ export function createTuiMessageQueue() {
       scope: TuiQueuedSessionScope,
       draft: string,
       attachmentRoom: number,
+      intent?: "message",
     ): Pick<TuiQueuedEntry, "action" | "raw" | "attachments"> | undefined {
       const entries = find(scope)?.entries;
       const last = entries?.at(-1);
@@ -143,7 +144,7 @@ export function createTuiMessageQueue() {
       }
       let start = entries.length - 1;
       if (last.action === "message") {
-        if (draft && resolveEditorSubmitAction(draft) !== "message") {
+        if (draft && resolveEditorSubmitAction(draft, intent) !== "message") {
           return undefined;
         }
         let room = attachmentRoom - last.attachments.length;

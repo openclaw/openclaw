@@ -94,6 +94,25 @@ vi.mock("./gateway-chat.js", () => ({ GatewayChatClient: { connect: connectGatew
 
 import { runTui } from "./tui.js";
 
+function startBufferedPaste(term: InstanceType<typeof FakeTerminal>, mime: string) {
+  const b64 = (value: string) => Buffer.from(value).toString("base64");
+  const packet = (body: string) => term.emitInput(`\u001b]5522;type=read:status=${body}\u001b\\`);
+  const pw = b64("paste");
+  packet(`OK:pw=${pw}`);
+  packet(`DATA:mime=${b64(".")}:pw=${pw};${b64(mime)}`);
+  return {
+    finishTypes() {
+      packet(`DONE:pw=${pw}`);
+      expect(term.writes.some((value) => value.includes("type=read:id=oc-1:"))).toBe(true);
+    },
+    deliver(body: string) {
+      packet("OK:id=oc-1");
+      packet(`DATA:id=oc-1:mime=${b64(mime)};${body}`);
+      packet("DONE:id=oc-1");
+    },
+  };
+}
+
 async function expectLoadingHistory(term: InstanceType<typeof FakeTerminal>) {
   const offset = term.writes.length;
   term.emitResize(term.columns - 1);
@@ -170,9 +189,9 @@ function createControlledBackend(overrides: Partial<TuiBackend> = {}) {
   };
 }
 
-async function startTui(session?: string) {
+async function startTui(session?: string, submitBurstWindowMs?: number) {
   const ctrl = createControlledBackend();
-  const runPromise = runTui({ backend: ctrl.backend, config: {}, session });
+  const runPromise = runTui({ backend: ctrl.backend, config: {}, session, submitBurstWindowMs });
   await vi.waitFor(() => {
     expect(terminalRef.current?.started).toBe(true);
   });
@@ -689,14 +708,29 @@ describe("runTui progressive non-blocking startup", () => {
         "initial message not sent",
       );
 
-      const beforeResend = term.writes.length;
       if (recall) {
         term.emitInput("\u001b[A");
         await vi.waitFor(() => expect(term.renderedText()).toContain(message));
+        for (const restore of ["\u001b[B", "\x1f"]) {
+          term.emitInput("\x01");
+          const browse = term.writes.length;
+          term.emitInput("\u001b[A");
+          await vi.waitFor(() =>
+            expect(stripVTControlCharacters(term.writes.slice(browse).join(""))).toContain(
+              "draft during recovery",
+            ),
+          );
+          const back = term.writes.length;
+          term.emitInput(restore);
+          await vi.waitFor(() =>
+            expect(stripVTControlCharacters(term.writes.slice(back).join(""))).toContain(message),
+          );
+        }
         expect(ctrl.sendChat).toHaveBeenCalledOnce();
       } else {
         term.emitInput(message);
       }
+      const beforeResend = term.writes.length;
       term.emitInput("\r");
       await vi.waitFor(() => {
         const output = stripVTControlCharacters(term.writes.slice(beforeResend).join(""));
@@ -881,6 +915,9 @@ describe("runTui progressive non-blocking startup", () => {
         expect(screen).not.toContain("session history unavailable");
       });
       vi.useFakeTimers();
+      term.emitInput("\x14");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loadHistory).toHaveBeenCalledTimes(2);
       ctrl.backend.onConnected?.();
       await vi.advanceTimersByTimeAsync(500);
       expect(term.renderedText()).toContain("history for agent:main:recover");
@@ -964,7 +1001,7 @@ describe("runTui progressive non-blocking startup", () => {
   );
 
   it("cancels a queued startup prompt on Escape and restores it to the editor without sending", async () => {
-    const { ctrl, runPromise, term } = await startTui("agent:main:main");
+    const { ctrl, runPromise, term } = await startTui("agent:main:main", 50);
 
     term.emitInput("cancel before connect");
     term.emitInput("\r");
@@ -972,9 +1009,14 @@ describe("runTui progressive non-blocking startup", () => {
       expect(term.renderedText()).toContain("queued — will send once connected");
     });
 
+    term.emitInput("/help");
+    term.emitInput("\r");
     term.emitInput("\x1b");
     await vi.waitFor(() => {
       expect(term.renderedText()).toContain("canceled queued message");
+    });
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("Slash commands:");
     });
 
     ctrl.backend.onConnected?.();
@@ -1034,59 +1076,77 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
-  it("applies Ctrl+T on the pending history read without restarting recovery", async () => {
-    const first = createDeferredCore<unknown>();
-    const recovered = createDeferredCore<unknown>();
-    const loadHistory = vi
-      .fn<TuiBackend["loadHistory"]>()
-      .mockImplementationOnce(() => first.promise)
-      .mockImplementation(() => recovered.promise);
-    const ctrl = createControlledBackend({ loadHistory });
-    const { term, close } = await startGatewayTui(ctrl, { session: "agent:main:main" });
-    try {
-      ctrl.resolveAgents();
-      ctrl.backend.onConnected?.();
-      await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledOnce());
-      term.emitInput("\x14");
-      expect(loadHistory).toHaveBeenCalledOnce();
-      vi.useFakeTimers();
-      first.reject(
-        new GatewayClientRequestError({
-          code: "UNAVAILABLE",
-          message: "history unavailable",
-          retryable: true,
-          retryAfterMs: 120_000,
-        }),
-      );
-      await vi.advanceTimersByTimeAsync(500);
-      term.emitInput("\x14");
-      await vi.advanceTimersByTimeAsync(119_499);
-      expect(loadHistory).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(loadHistory).toHaveBeenCalledTimes(2);
-      term.emitInput("\x14");
-      expect(loadHistory.mock.calls[1]?.[0].signal?.aborted).toBe(false);
-      recovered.resolve({
-        messages: [
-          {
-            role: "assistant",
-            content: [
-              { type: "thinking", thinking: "visible thinking marker" },
-              { type: "text", text: "recovered answer" },
-            ],
-          },
-        ],
+  it.each(["loading", "unavailable"] as const)(
+    "applies Ctrl+T while history is %s without restarting recovery",
+    async (phase) => {
+      const first = createDeferredCore<unknown>();
+      const recovered = createDeferredCore<unknown>();
+      const manual = phase === "unavailable";
+      const attempts = manual ? 2 : 1;
+      const loadHistory = vi.fn<TuiBackend["loadHistory"]>();
+      if (manual) {
+        loadHistory.mockRejectedValueOnce(new Error("history read refused"));
+      }
+      loadHistory
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementation(() => recovered.promise);
+      const ctrl = createControlledBackend({ loadHistory });
+      const { term, close } = await startGatewayTui(ctrl, {
+        session: "agent:main:main",
+        message: "withheld",
       });
-      await vi.advanceTimersByTimeAsync(500);
-      expect(loadHistory).toHaveBeenCalledTimes(2);
-      expect(term.renderedText()).toContain("visible thinking marker");
-      expect(term.renderedText()).toContain("recovered answer");
-      expect(ctrl.sendChat).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-      await close();
-    }
-  });
+      try {
+        ctrl.resolveAgents();
+        ctrl.backend.onConnected?.();
+        await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledOnce());
+        if (manual) {
+          await vi.waitFor(() =>
+            expect(term.renderedText()).toContain("session history unavailable"),
+          );
+        }
+        term.emitInput("\x14");
+        await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(attempts));
+        expect(loadHistory.mock.calls[attempts - 1]?.[0].recovery).toBeUndefined();
+        vi.useFakeTimers();
+        first.reject(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "history unavailable",
+            retryable: true,
+            retryAfterMs: 120_000,
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(500);
+        term.emitInput("\x14");
+        await vi.advanceTimersByTimeAsync(119_499);
+        expect(loadHistory).toHaveBeenCalledTimes(attempts);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(loadHistory).toHaveBeenCalledTimes(attempts + 1);
+        term.emitInput("\x14");
+        expect(loadHistory.mock.calls[attempts]?.[0].recovery).toBe(true);
+        expect(loadHistory.mock.calls[attempts]?.[0].signal?.aborted).toBe(false);
+        recovered.resolve({
+          messages: [
+            {
+              role: "assistant",
+              content: [
+                { type: "thinking", thinking: "visible thinking marker" },
+                { type: "text", text: "recovered answer" },
+              ],
+            },
+          ],
+        });
+        await vi.advanceTimersByTimeAsync(500);
+        expect(loadHistory).toHaveBeenCalledTimes(attempts + 1);
+        expect(term.renderedText()).toContain("visible thinking marker");
+        expect(term.renderedText()).toContain("recovered answer");
+        expect(ctrl.sendChat).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    },
+  );
 
   it.each([
     { retryAfterMs: 0, remaining: 0, callsBeforeDeadline: 4 },
@@ -1376,6 +1436,9 @@ describe("runTui progressive non-blocking startup", () => {
     ["deferred", "/browser-setup inspect"],
     ["deferred", "/new"],
     ["retyped", "/new"],
+    ["edited", "/new"],
+    ["send now", "/new"],
+    ["late text", "/new"],
     ["queued", "hold this prompt"],
   ] as const)(
     "offers explicit recall when a reset cancels a held %s message (%s)",
@@ -1457,9 +1520,27 @@ describe("runTui progressive non-blocking startup", () => {
         }
         const prior = source === "requeued" ? 2 : 1;
         expect(ctrl.sendChat).toHaveBeenCalledTimes(prior);
-        term.emitInput("\r");
+        if (source === "edited" || source === "send now" || source === "requeued") {
+          term.emitInput(" ");
+        }
+        if (source === "send now") {
+          term.emitInput("\x18");
+          term.emitInput("\x13");
+        } else if (source === "late text") {
+          const paste = startBufferedPaste(term, "text/plain");
+          paste.finishTypes();
+          term.emitInput("\r");
+          expect(ctrl.sendChat).toHaveBeenCalledTimes(prior);
+          paste.deliver(Buffer.from(" suffix").toString("base64"));
+        } else {
+          term.emitInput("\r");
+        }
         await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledTimes(prior + 1));
-        expect(ctrl.sendChat.mock.calls[prior]![0]).toMatchObject({ sessionKey: session, message });
+        expect(ctrl.backend.createSession).not.toHaveBeenCalled();
+        expect(ctrl.sendChat.mock.calls[prior]![0]).toMatchObject({
+          sessionKey: session,
+          message: source === "late text" ? message + " suffix" : message,
+        });
       } finally {
         await close();
       }
@@ -3382,13 +3463,14 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
-  it.each(["a full queued image set", "a queued image during submission"])(
+  it.each(["a full queued image set", "a queued image during submission", "an image without text"])(
     "keeps %s separate from a newer image on startup reset",
     async (kind) => {
       const { content, image, pending, read } = await deferClipboardImage();
       pending.resolve(image);
       const submitted = kind === "a queued image during submission";
-      const count = submitted ? 1 : TUI_MAX_PENDING_IMAGES;
+      const imageOnly = kind === "an image without text";
+      const count = submitted || imageOnly ? 1 : TUI_MAX_PENDING_IMAGES;
       const later = createDeferredCore<Awaited<typeof pending.promise>>();
       const key = "agent:main:main";
       const ctrl = createControlledBackend();
@@ -3398,7 +3480,9 @@ describe("runTui progressive non-blocking startup", () => {
           term.emitInput("\x16");
           await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(i));
         }
-        term.emitInput("queued images");
+        if (!imageOnly) {
+          term.emitInput("queued images");
+        }
         term.emitInput("\r");
         await vi.waitFor(() => expect(term.renderedText()).toContain("queued — will send"));
         const next = { ...image, bytes: Buffer.from(secondImage, "base64") };
@@ -3434,9 +3518,15 @@ describe("runTui progressive non-blocking startup", () => {
           { content: secondImage },
         ]);
         term.emitInput("\u001b[A");
+        if (imageOnly) {
+          term.emitInput("/help");
+          term.emitInput("\r");
+          await vi.waitFor(() => expect(term.renderedText()).toContain("Slash commands:"));
+          expect(ctrl.sendChat).toHaveBeenCalledOnce();
+        }
         term.emitInput("\r");
         await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledTimes(2));
-        expect(ctrl.sendChat.mock.calls[1]![0].message).toBe("queued images");
+        expect(ctrl.sendChat.mock.calls[1]![0].message).toBe(imageOnly ? "" : "queued images");
         expect(ctrl.sendChat.mock.calls[1]![0].attachments).toMatchObject(
           Array.from({ length: count }, () => ({ content })),
         );
@@ -3501,19 +3591,11 @@ describe("runTui progressive non-blocking startup", () => {
       ctrl.resolveMainHistory();
       ctrl.backend.onConnected?.();
       await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
-      const b64 = (value: string) => Buffer.from(value).toString("base64");
-      const packet = (body: string) =>
-        term.emitInput(`\u001b]5522;type=read:status=${body}\u001b\\`);
-      const pw = b64("paste");
       term.emitInput("describe the picture");
-      packet(`OK:pw=${pw}`);
-      packet(`DATA:mime=${b64(".")}:pw=${pw};${b64("image/png")}`);
+      const paste = startBufferedPaste(term, "image/png");
       term.emitInput("\r");
-      packet(`DONE:pw=${pw}`);
-      expect(term.writes.some((value) => value.includes("type=read:id=oc-1:"))).toBe(true);
-      packet("OK:id=oc-1");
-      packet(`DATA:id=oc-1:mime=${b64("image/png")};${secondImage}`);
-      packet("DONE:id=oc-1");
+      paste.finishTypes();
+      paste.deliver(secondImage);
       await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledOnce());
       expect(ctrl.sendChat.mock.calls[0]![0]).toMatchObject({
         message: "describe the picture",

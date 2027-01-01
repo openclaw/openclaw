@@ -33,6 +33,7 @@ const SHORTCUT_HANDLERS = [
 ] as const;
 
 type EditorRuntimeState = {
+  openClawDraftIntent?: "message";
   lines: string[];
   cursorLine: number;
   cursorCol: number;
@@ -40,6 +41,7 @@ type EditorRuntimeState = {
 
 type EditorRuntimeInternals = {
   state: EditorRuntimeState;
+  historyDraft?: EditorRuntimeState | null;
   lastAction?: unknown;
   jumpMode?: unknown;
   isInPaste?: boolean;
@@ -150,11 +152,28 @@ export class CustomEditor extends Editor {
   shouldSubmitAutocomplete?: (text: string) => boolean;
   emojiShortcodesEnabled = true;
 
+  private submittingIntent?: "message";
   private pendingCtrlX?: "editor" | "side-answer-only";
   private readonly emojiResolver = createTuiEmojiResolver();
 
   private editorInternals(): EditorRuntimeInternals | undefined {
     return isEditorRuntimeInternals(this) ? this : undefined;
+  }
+
+  get draftIntent(): "message" | undefined {
+    return this.submittingIntent ?? this.editorInternals()?.state.openClawDraftIntent;
+  }
+
+  set draftIntent(intent: "message" | undefined) {
+    const editor = this.editorInternals();
+    if (editor) {
+      editor.state.openClawDraftIntent = intent;
+    }
+  }
+
+  override setText(text: string) {
+    super.setText(text);
+    this.draftIntent = undefined;
   }
 
   renderedEmojiSuggestionRows(): number {
@@ -233,6 +252,7 @@ export class CustomEditor extends Editor {
     private readonly screenReader = false,
   ) {
     super(tui, theme, screenReader ? { paddingX: 2 } : undefined);
+    this.draftIntent = undefined;
   }
 
   override render(width: number): string[] {
@@ -407,21 +427,27 @@ export class CustomEditor extends Editor {
       const cursorAtEnd =
         cursor.line === lines.length - 1 && cursor.col === (lines[cursor.line]?.length ?? 0);
       if (cursorAtEnd && this.shouldSubmitAutocomplete?.(this.getText())) {
-        this.setText(this.getText());
+        super.setText(this.getText());
       }
     }
 
-    if (keybindings.matches(data, "tui.input.submit") && this.onSubmit) {
+    const onSubmit = keybindings.matches(data, "tui.input.submit") ? this.onSubmit : undefined;
+    if (onSubmit) {
       const expandedText = this.getExpandedText();
-      const onSubmit = this.onSubmit;
       this.onSubmit = (text) => onSubmit(expandedText.replace(expandedText.trim(), () => text));
-      try {
-        super.handleInput(data);
-      } finally {
+      this.submittingIntent = this.draftIntent;
+    }
+    try {
+      super.handleInput(data);
+    } finally {
+      if (onSubmit) {
+        this.submittingIntent = undefined;
         this.onSubmit = onSubmit;
       }
-      return;
     }
-    super.handleInput(data);
+    const lines = internals?.state.lines;
+    if (internals?.historyDraft || (lines?.length === 1 && lines[0] === "")) {
+      this.draftIntent = undefined;
+    }
   }
 }
