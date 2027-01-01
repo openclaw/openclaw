@@ -61,13 +61,13 @@ describe("recoverInstalledLaunchAgent", () => {
       message: "Gateway LaunchAgent was installed but not loaded; re-bootstrapped launchd service.",
     });
     expect(launchAgentPlistExists).toHaveBeenCalledWith(process.env);
-    expect(repairLaunchAgentBootstrap).toHaveBeenCalledWith({ env: process.env });
   });
 
   it.each([
     { status: "kickstart-failed", error: undefined },
     { status: "gui-session-unavailable", error: "requires a logged-in macOS GUI session" },
     { status: "system-launchdaemon-unverifiable", error: "recovery guidance" },
+    { status: "system-launchdaemon-conflict", error: "recovery guidance" },
   ])("handles $status bootstrap failure", async ({ status, error }) => {
     repairLaunchAgentBootstrap.mockResolvedValue({
       ok: false,

@@ -17,7 +17,6 @@ export function sidebarOnlineCountFor(
     : null;
 }
 
-/** Retains display sort inputs while the current connection's summary is pending. */
 export class SidebarOnlineOrder {
   users: readonly PresenceViewer[] = [];
   counts: ReadonlyMap<string, SidebarOnlineCount> | null = null;
@@ -75,12 +74,10 @@ export class SidebarOnlineOrder {
         })
       );
     };
-    // Snapshot order is a recorded display fact; only live presence admits clock-based sorting.
     const sorted =
       presentation === "snapshot" || users === null
         ? (users ?? this.users)
         : users.toSorted(compare);
-    // Retain the recorded online list for warm sidebar snapshots.
     if (
       this.users.length !== sorted.length ||
       sorted.some((user, index) => user !== this.users[index])

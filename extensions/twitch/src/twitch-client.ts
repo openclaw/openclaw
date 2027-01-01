@@ -22,7 +22,6 @@ import type {
 import { normalizeToken } from "./utils/twitch.js";
 
 export class TwitchClientManager {
-  // The registry gives each account its own manager and transport lifetime.
   private client: ChatClient | undefined;
   private pendingClient: ChatClient | undefined;
   private connectionPromise: Promise<ChatClient> | undefined;
@@ -119,7 +118,6 @@ export class TwitchClientManager {
             switch (level) {
               case LogLevel.CRITICAL:
               case LogLevel.ERROR:
-                // ircv3 parser errors can quote the raw incoming line or parameter.
                 this.logger.error(
                   message.startsWith("Error parsing message: ")
                     ? "Twitch IRC message parsing failed"
@@ -161,9 +159,7 @@ export class TwitchClientManager {
           if (error) {
             try {
               client.quit();
-            } catch {
-              // Best effort: connection setup already failed.
-            }
+            } catch {}
             reject(error);
             return;
           }
@@ -229,7 +225,6 @@ export class TwitchClientManager {
           displayName: msg.userInfo.displayName,
           userId: msg.userInfo.userId,
           message: messageText,
-          // Preserve the raw callback channel; durable dispatch normalizes it.
           channel: channelName,
           id: msg.id,
           timestamp: Date.now(),
@@ -260,8 +255,6 @@ export class TwitchClientManager {
     const registration = { handler };
     this.messageHandler = registration;
     return () => {
-      // Only remove the exact registration this cleanup closure owns. A later
-      // onMessage() may reuse the same callback function for the same account.
       if (this.messageHandler === registration) {
         this.messageHandler = undefined;
       }
@@ -289,16 +282,12 @@ export class TwitchClientManager {
     try {
       const client = await this.getClient(account, cfg, accountId);
 
-      // Twurple say() does not return a provider message ID.
       const messageId = crypto.randomUUID();
 
-      // Prechunk before Twurple's raw UTF-16 fallback can split surrogate pairs.
       const chunks = chunkTextForOutbound(message, TWITCH_CHAT_MESSAGE_LIMIT);
       preparingUse = true;
       const results = await effect.initiate(() => {
         preparingUse = false;
-        // Admit the whole prechunked message before any SDK call. Twurple owns
-        // rate limiting after these synchronous handoffs; responses do not hold authority.
         return Promise.allSettled(chunks.map(async (chunk) => client.say(channel, chunk)));
       });
       const failure = results.find((result) => result.status === "rejected");

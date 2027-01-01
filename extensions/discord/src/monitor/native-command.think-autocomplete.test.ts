@@ -18,9 +18,14 @@ vi.mock("openclaw/plugin-sdk/conversation-binding-runtime", async (importOrigina
   resolveConfiguredBindingRoute: vi.fn<typeof bindings.resolveConfiguredBindingRoute>(),
 }));
 
-vi.mock("openclaw/plugin-sdk/agent-runtime", () => ({
+vi.mock("openclaw/plugin-sdk/native-command-registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/native-command-registry")>()),
+  loadCommandArgMenuModelCatalog: vi.fn(async () => []),
+}));
+
+vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
   getPreparedModelCatalogSnapshot: vi.fn(() => ({ entries: [], routeVariants: [] })),
-  loadPreparedModelCatalog: vi.fn(async () => []),
   normalizeProviderId: (value: string) => value.trim().toLowerCase(),
   resolveAgentDir: (_cfg: OpenClawConfig, agentId: string) => `/tmp/agents/${agentId}/agent`,
   resolveAgentWorkspaceDir: (_cfg: OpenClawConfig, agentId: string) => `/tmp/workspaces/${agentId}`,
@@ -92,6 +97,39 @@ it("reads configured binding choices without preparing its runtime", async () =>
 
   expect(context).toMatchObject({ provider: "openai", model: "gpt-5.4", agentId: "main" });
   expect(bindings.ensureConfiguredBindingRouteReady).not.toHaveBeenCalled();
+});
+
+it("reads choices from the agent's global chat", async () => {
+  const { resolveDiscordNativeChoiceContext } = await import("./native-command-model-picker-ui.js");
+  const reader = vi
+    .spyOn(sessions, "getSessionEntryAsync")
+    .mockImplementation(async ({ sessionKey }) => ({
+      sessionId: sessionKey,
+      updatedAt: 1,
+      providerOverride: "openai",
+      modelOverride: sessionKey === "global" ? "gpt-5.4" : "gpt-4.1",
+    }));
+  try {
+    await expect(
+      resolveDiscordNativeChoiceContext({
+        interaction: {} as AutocompleteInteraction,
+        cfg: { session: { scope: "global" } },
+        accountId: "default",
+        threadBindings: createNoopThreadBindingManager("default"),
+        route: {
+          agentId: "ops",
+          channel: "discord",
+          accountId: "default",
+          sessionKey: "agent:ops:main",
+          mainSessionKey: "agent:ops:main",
+          lastRoutePolicy: "main",
+          matchedBy: "default",
+        },
+      }),
+    ).resolves.toMatchObject({ model: "gpt-5.4", agentId: "ops" });
+  } finally {
+    reader.mockRestore();
+  }
 });
 
 installDiscordIngressTestRuntime();

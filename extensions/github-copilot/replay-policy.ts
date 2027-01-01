@@ -40,13 +40,7 @@ export function buildGithubCopilotReplayPolicy(
     return undefined;
   }
   return buildStrictAnthropicReplayPolicy({
-    // Unconditional: Copilot strips replayed thinking for every Claude model, so
-    // it never owns signed-thinking replay. The shared by-model helper would
-    // re-enable it for thinking-preserving Claude ids.
     dropThinkingBlocks: true,
-    // wrapCopilotAnthropicStream rewrites tool ids on the wire and deliberately
-    // leaves the persisted transcript untouched. Core-side rewriting would
-    // mutate that transcript instead.
     sanitizeToolCallIds: false,
   });
 }

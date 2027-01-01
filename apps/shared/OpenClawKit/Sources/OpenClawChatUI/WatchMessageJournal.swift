@@ -44,8 +44,11 @@ public actor OpenClawWatchMessageJournal {
     private var pendingSettlements: [Data: PendingSettlement] = [:]
     private static let logger = Logger(subsystem: "ai.openclaw", category: "WatchMessageJournal")
 
-    init(queue: DatabaseQueue) {
+    private let isAdmissionPaused: @Sendable (String) -> Bool
+
+    init(queue: DatabaseQueue, isAdmissionPaused: @escaping @Sendable (String) -> Bool) {
         self.queue = queue
+        self.isAdmissionPaused = isAdmissionPaused
     }
 
     public func route(gatewayStableID: String) async throws -> OpenClawWatchMessageRoute? {
@@ -108,6 +111,7 @@ public actor OpenClawWatchMessageJournal {
                 }
                 return existing
             }
+            guard !self.isAdmissionPaused(command.context.gatewayStableID) else { throw Self.gatewayRemovalPending }
             try Self.requireContext(db, context: command.context, matchRoutingContract: true)
             let unexpired = try Int.fetchOne(
                 db, sql: "SELECT COUNT(*) FROM watch_message_journal WHERE route_generation IS NOT NULL") ?? 0
@@ -136,14 +140,18 @@ public actor OpenClawWatchMessageJournal {
         }
     }
 
-    public func claim(_ command: OpenClawWatchChatDeliveryCommand, nowMs: Int64) async throws
-        -> OpenClawWatchMessageEntry?
+    public func claim(
+        _ command: OpenClawWatchChatDeliveryCommand,
+        resending previous: OpenClawWatchMessageEntry? = nil,
+        nowMs: Int64) async throws -> OpenClawWatchMessageEntry?
     {
         try await self.pruneExpired(nowMs: nowMs)
         return try await self.queue.write { db in
             // A suspended dispatcher may outlive this ID's original row.
             guard let entry = try Self.fetch(db, id: command.commandId), entry.command == command,
-                  entry.owner == OpenClawWatchMessageOwner(context: command.context), entry.phase == .queued,
+                  entry.owner == OpenClawWatchMessageOwner(context: command.context),
+                  entry.phase == (previous == nil ? .queued : .sending),
+                  entry.attemptVersion == previous?.attemptVersion ?? entry.attemptVersion,
                   entry.expiresAtMs == command.expiresAtMs, command.expiresAtMs > max(nowMs, Self.nowMs)
             else { return nil }
             do {
@@ -152,18 +160,24 @@ public actor OpenClawWatchMessageJournal {
                 try Self.storeTerminal(
                     db,
                     entry: entry,
-                    outcome: .failed(code: error.code, message: error.message),
+                    outcome: previous == nil
+                        ? .failed(code: error.code, message: error.message) : Self.unconfirmedDelivery,
                     nowMs: nowMs)
                 return nil
             }
             try db.execute(
                 sql: """
                 UPDATE watch_message_journal SET phase = 'sending', attempt_version = attempt_version + 1
-                WHERE command_id = ? AND phase = 'queued' AND attempt_version = ?
+                WHERE command_id = ? AND phase = ? AND attempt_version = ?
                 """,
-                arguments: [command.commandId, entry.attemptVersion])
+                arguments: [command.commandId, entry.phase.rawValue, entry.attemptVersion])
             return try Self.requireEntry(db, id: command.commandId)
         }
+    }
+
+    private static var unconfirmedDelivery: OpenClawWatchChatDeliveryOutcome {
+        .uncertain(message: String(
+            localized: "Delivery could not be confirmed. Check Chat on iPhone before sending again."))
     }
 
     /// Only the transport's typed notDispatched result permits this transition.
@@ -191,6 +205,7 @@ public actor OpenClawWatchMessageJournal {
     public func recordTerminal(
         _ entry: OpenClawWatchMessageEntry,
         outcome: OpenClawWatchChatDeliveryOutcome,
+        isSideAnswer: Bool = false,
         nowMs: Int64) async throws -> OpenClawWatchMessageMutation
     {
         let bounded: OpenClawWatchChatDeliveryOutcome
@@ -219,7 +234,7 @@ public actor OpenClawWatchMessageJournal {
             case .failed, .uncertain:
                 break
             }
-            try Self.storeTerminal(db, entry: current, outcome: bounded, nowMs: nowMs)
+            try Self.storeTerminal(db, entry: current, outcome: bounded, isSideAnswer: isSideAnswer, nowMs: nowMs)
             return .applied
         }
     }
@@ -259,6 +274,9 @@ public actor OpenClawWatchMessageJournal {
                     // Retirement grants no dispatch authority. Cancellable Forget
                     // must not block recovery of this or another Gateway's work.
                     _ = try Self.requirePersistedGeneration(db, context: command.context)
+                    if command.canSendAgain,
+                       (try? Self.requireContext(db, context: command.context, matchRoutingContract: false)) != nil
+                    { continue }
                     try Self.storeTerminal(
                         db,
                         entry: entry,
@@ -290,10 +308,11 @@ public actor OpenClawWatchMessageJournal {
         id: String, context: OpenClawWatchChatDeliveryContext) async throws -> OpenClawWatchMessageEntry?
     {
         try await self.pruneExpired(nowMs: Self.nowMs)
+        try await self.retryPendingSettlements(nowMs: Self.nowMs)
         return try await self.queue.read { db in
             guard let entry = try Self.fetch(db, id: id),
                   entry.owner == OpenClawWatchMessageOwner(context: context), entry.command?.context == context,
-                  [.queued, .accepted].contains(entry.phase), (entry.expiresAtMs ?? 0) > Self.nowMs
+                  [.queued, .sending, .accepted].contains(entry.phase), (entry.expiresAtMs ?? 0) > Self.nowMs
             else { return nil }
             do {
                 // New observers wait for Forget to be cancelled; late settlement
@@ -323,10 +342,20 @@ public actor OpenClawWatchMessageJournal {
 
     public func pendingReceipts(owner: OpenClawWatchMessageOwner? = nil) async throws -> [OpenClawWatchMessageEntry] {
         let now = Self.nowMs
-        return try await self.entries(owner: owner).filter {
-            $0.destination == .watch && [.receiptReady, .tombstone].contains($0.phase) &&
-                $0.receipt?.terminal != nil && ($0.expiresAtMs ?? 0) > now
-        }
+        return try await self.entries(owner: owner).filter { Self.isPendingReceipt($0, nowMs: now) }
+    }
+
+    public func recoverySnapshot() async throws
+        -> (entries: [OpenClawWatchMessageEntry], pendingReceipts: [OpenClawWatchMessageEntry])
+    {
+        let now = Self.nowMs
+        let entries = try await self.entries()
+        return (entries, entries.filter { Self.isPendingReceipt($0, nowMs: now) })
+    }
+
+    private static func isPendingReceipt(_ entry: OpenClawWatchMessageEntry, nowMs: Int64) -> Bool {
+        entry.destination == .watch && [.receiptReady, .tombstone].contains(entry.phase) &&
+            entry.receipt?.terminal != nil && (entry.expiresAtMs ?? 0) > nowMs
     }
 
     @discardableResult
@@ -351,7 +380,9 @@ public actor OpenClawWatchMessageJournal {
             guard entry.owner == exactOwner, entry.phase == .needsReview,
                   entry.command == nil, entry.expiresAtMs == nil
             else { return .superseded }
-            try db.execute(sql: "DELETE FROM watch_message_journal WHERE command_id = ?", arguments: [id])
+            try db.execute(
+                sql: "DELETE FROM watch_message_journal WHERE command_id = ? OR kind = ?",
+                arguments: [id, "legacyReservation:\(id)"])
             return .applied
         }
     }
@@ -424,8 +455,7 @@ public actor OpenClawWatchMessageJournal {
                         try Self.storeTerminal(
                             db,
                             entry: current,
-                            outcome: .uncertain(message: String(localized:
-                                "Delivery could not be confirmed. Check Chat on iPhone before sending again.")),
+                            outcome: Self.unconfirmedDelivery,
                             nowMs: now)
                     case .routingChanged:
                         try Self.storeTerminal(

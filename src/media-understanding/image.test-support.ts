@@ -4,7 +4,7 @@ import type { PreparedModelRuntimeLeaseOptions } from "../agents/prepared-model-
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import type { ImageDescriptionRequest } from "./types.js";
+import type { ImageDescriptionRequest } from "./provider-types.js";
 
 export const API_KEY_FIELD = ["api", "Key"].join("") as "apiKey";
 const REQUIRE_API_KEY_FIELD = ["require", "ApiKey"].join("");
@@ -67,7 +67,8 @@ vi.mock("../llm/stream.js", async () => {
   };
 });
 
-vi.mock("../agents/model-auth.js", () => ({
+vi.mock("../agents/model-auth.js", async () => ({
+  ...(await vi.importActual<typeof import("../agents/model-auth.js")>("../agents/model-auth.js")),
   applySecretRefHeaderSentinels: (model: unknown) => model,
   getApiKeyForModelCore: getApiKeyForModelMock,
   resolveApiKeyForProviderCore: resolveApiKeyForProviderCoreMock,
@@ -134,8 +135,6 @@ export function installImageRuntimeTestHooks({
   });
 
   beforeEach(() => {
-    // Provider endpoint policy comes from manifests. Pin source manifests so a
-    // prior local build cannot make this source-checkout test read partial dist output.
     vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.join(process.cwd(), "extensions"));
     vi.stubGlobal("fetch", fetchMock);
     for (const mock of Object.values(imageRuntimeMocks)) {
@@ -154,8 +153,10 @@ export function installImageRuntimeTestHooks({
           workspaceDir: input.workspaceDir,
         });
         options?.deriveRuntimePluginSelections?.({ config: input.config, metadataSnapshot });
+        let current = true;
         return {
           snapshot: {
+            isCurrent: () => current,
             agentDir: input.agentDir,
             config: input.config,
             workspaceDir: input.workspaceDir,
@@ -166,7 +167,10 @@ export function installImageRuntimeTestHooks({
             }),
           },
           run: <T>(run: () => T): T => run(),
-          [Symbol.asyncDispose]: releasePreparedModelRuntimeMock,
+          [Symbol.asyncDispose]: () => {
+            current = false;
+            return releasePreparedModelRuntimeMock();
+          },
         };
       },
     );
@@ -176,7 +180,6 @@ export function installImageRuntimeTestHooks({
         content: "portal ok",
       }),
     );
-    // Guarded requests must reach fetchMock for endpoint and payload assertions.
     imageTestFetchWithSsrFGuardMock.mockImplementation(
       async (opts: { url: string; init: RequestInit; timeoutMs?: number }) => {
         const signal = AbortSignal.timeout(opts.timeoutMs ?? 60_000);

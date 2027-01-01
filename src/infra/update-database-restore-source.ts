@@ -34,7 +34,6 @@ import { updateRunLedgerSchema } from "./update-run-write.js";
 
 const cohortStorageSchema = getOpenClawStateFeatureSchemaSql("config_machine_state");
 
-/** Runs only in the inspection child; the parent keeps native exclusion until publication. */
 export async function prepareUpdateDatabaseRestoreSourceInProcess(params: {
   baseline: UpdateDatabaseBackup["databases"][number];
   currentPath: string;
@@ -42,7 +41,6 @@ export async function prepareUpdateDatabaseRestoreSourceInProcess(params: {
   stagingRoot: string;
   pluginCohortRecovery?: PluginCohortRecoveryBinding;
 }): Promise<{ sha256: string; sizeBytes: number; userVersion: number }> {
-  // Copy the physical family: opening the live database would contend with the parent's exclusion.
   const snapshot = await prepareSqliteReadOnlyCopyInProcess(params.currentPath, params.stagingRoot);
   return await withPreparedSqliteSnapshot(snapshot, async (location) => {
     const current = openNodeSqliteDatabase(location, { readOnly: true });
@@ -89,7 +87,6 @@ export async function prepareUpdateDatabaseRestoreSourceInProcess(params: {
               const insert = target.prepare(
                 `INSERT INTO update_runs (rowid, ${selected}) VALUES (${placeholders})`,
               );
-              // Copy raw history, including rowids and opaque JSON; bounded readers/codecs lose facts.
               target.exec("DELETE FROM update_runs");
               for (const row of rows.iterate()) {
                 insert.run(row.restore_rowid!, ...columns.map((column) => row[column]!));
@@ -127,7 +124,6 @@ export async function prepareUpdateDatabaseRestoreSourceInProcess(params: {
                 migrationRows(target),
                 migrationRows(current),
               );
-              // Validate the baseline's named pair too; never replace another transaction.
               const baseline = readPluginCohortRecoveryPairRows(target, binding);
               const keys = [...new Set([...retained, ...baseline].map((row) => row.state_key))];
               const state = getNodeSqliteKysely<Pick<DB, "config_machine_state">>(target);
@@ -135,7 +131,6 @@ export async function prepareUpdateDatabaseRestoreSourceInProcess(params: {
                 target,
                 state.deleteFrom("config_machine_state").where("state_key", "in", keys),
               );
-              // Exact opaque row copy, alongside raw history, before the output is hashed.
               executeSqliteQuerySync(
                 target,
                 state.insertInto("config_machine_state").values(retained),

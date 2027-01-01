@@ -27,7 +27,6 @@ import {
 import type { DiscordConfig, DiscordDispatchReplyFromConfig } from "./native-command.types.js";
 
 export async function dispatchDiscordNativeAgentReply(params: {
-  assertAuthority?: () => void;
   cfg: OpenClawConfig;
   discordConfig: DiscordConfig;
   accountId: string;
@@ -48,7 +47,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
   let finalReplyOutcome: "accepted" | "failed" | "suppressed" | undefined;
   let hiddenFinalReply: ReplyPayload | undefined;
   const turnResult = await dispatchChannelInboundTurn({
-    assertAuthority: params.assertAuthority,
     cfg: params.cfg,
     channel: "discord",
     accountId: params.effectiveRoute.accountId,
@@ -88,7 +86,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
             };
       },
       onDelivered: (payload, info, result) => {
-        // Hidden picker dispatch reuses only a real core final suppressed by this adapter.
         if (
           params.suppressReplies &&
           info.kind === "final" &&
@@ -97,7 +94,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
         ) {
           hiddenFinalReply = payload;
         }
-        // A failed final outweighs later suppression until Discord accepts a final.
         if (
           info.kind === "final" &&
           result?.visibleReplySent !== undefined &&
@@ -109,8 +105,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
       onError: (err, info) => {
         const partialDelivery = isChannelPartialDeliveryError(err);
         if (partialDelivery) {
-          // Preserve failed delivery accounting while preventing an empty fallback from
-          // obscuring the prefix that Discord already accepted for this payload.
           didReply = true;
           logVerbose("discord: interaction reply partially delivered before expiry");
         }

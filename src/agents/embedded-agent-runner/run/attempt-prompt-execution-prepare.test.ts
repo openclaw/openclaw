@@ -1,4 +1,3 @@
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const { detectAndLoadPromptImages } = vi.hoisted(() => ({
@@ -28,10 +27,7 @@ function imageResult(overrides: Partial<ImageResult> = {}): ImageResult {
 }
 const image = (data: string) => ({ type: "image" as const, data, mimeType: "image/png" });
 
-function createInput(
-  overrides: Partial<PromptExecutionInput> = {},
-  attempt: Partial<PromptExecutionInput["attempt"]> = {},
-): PromptExecutionInput {
+function createInput(overrides: Partial<PromptExecutionInput>): PromptExecutionInput {
   const fsBridge = { readFile: vi.fn() };
   return {
     attempt: {
@@ -40,7 +36,6 @@ function createInput(
       imageOrder: ["inline"],
       images: [image("data")],
       model: { input: ["text", "image"] },
-      ...attempt,
     },
     effectiveFsWorkspaceOnly: true,
     effectiveWorkspace: "/tmp/workspace",
@@ -77,20 +72,22 @@ it.each([true, false])(
 
     const result = await prepare(input);
 
-    expect(detectAndLoadPromptImages).toHaveBeenCalledWith({
-      prompt: "inspect image.png",
-      workspaceDir: "/tmp/workspace",
-      agentWorkspaceDir: "/agent/workspace",
-      model: input.attempt.model,
-      existingImages: input.attempt.images,
-      imageOrder: ["inline"],
-      maxBytes: MAX_IMAGE_BYTES,
-      maxDimensionPx: 2048,
-      workspaceOnly: true,
-      sandbox: sandbox
-        ? { root: "/sandbox/workspace", bridge: input.sandbox?.fsBridge }
-        : undefined,
-    });
+    expect(detectAndLoadPromptImages).toHaveBeenCalledWith(
+      {
+        prompt: "inspect image.png",
+        workspaceDir: "/tmp/workspace",
+        agentWorkspaceDir: "/agent/workspace",
+        model: input.attempt.model,
+        existingImages: input.attempt.images,
+        imageOrder: ["inline"],
+        maxDimensionPx: 2048,
+        workspaceOnly: true,
+        sandbox: sandbox
+          ? { root: "/sandbox/workspace", bridge: input.sandbox?.fsBridge }
+          : undefined,
+      },
+      undefined,
+    );
     expect(result).toEqual(loadedResult);
   },
 );

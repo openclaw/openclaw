@@ -4,15 +4,11 @@ import type { PluginDeclaredSurfaceGroup } from "./plugin-declared-surface-group
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** Effective operator hook-policy grant with optional explicit config value. */
 export const PluginHookGrantSchema = closedObject({
-  /** Effective policy after origin defaults and operator config. */
   effective: Type.Boolean(),
-  /** Present only when plugins.entries.<id>.hooks sets the flag explicitly. */
   configured: Type.Optional(Type.Boolean()),
 });
 
-/** Install provenance and pinned artifact integrity for one plugin. */
 export const PluginInspectSourceSchema = closedObject({
   kind: stringLiteralUnion([
     "bundled",
@@ -26,29 +22,23 @@ export const PluginInspectSourceSchema = closedObject({
   ]),
   spec: Type.Optional(NonEmptyString),
   packageName: Type.Optional(NonEmptyString),
-  /** Pinned artifact integrity recorded at install (npm SSRI, sha-256, or git commit). */
   integrity: Type.Optional(NonEmptyString),
   integrityKind: Type.Optional(stringLiteralUnion(["ssri", "sha256", "git-commit"])),
 });
 
-/** Manifest-declared capability surface in enumerable terms. All arrays sorted. */
 export const PluginDeclaredSurfaceSchema = closedObject({
   channels: Type.Array(NonEmptyString),
   providers: Type.Array(NonEmptyString),
   tools: Type.Array(NonEmptyString),
-  /** Manifest contract families and identifiers, rendered as `family: id`. */
   contracts: Type.Array(NonEmptyString),
-  /** Bundle-format hook names; code plugins register hooks at runtime and list nothing here. */
   hooks: Type.Array(NonEmptyString),
   mcpServers: Type.Array(NonEmptyString),
   cliCommands: Type.Array(NonEmptyString),
   cliBackends: Type.Array(NonEmptyString),
   skills: Type.Array(NonEmptyString),
-  /** Dot paths from configContracts.dangerousFlags. */
   dangerousConfigFlags: Type.Array(NonEmptyString),
 } satisfies Record<PluginDeclaredSurfaceGroup, TSchema>);
 
-/** Operator-granted capability flags with effective values. */
 export const PluginOperatorGrantsSchema = closedObject({
   hooks: closedObject({
     allowPromptInjection: PluginHookGrantSchema,
@@ -71,7 +61,6 @@ export const PluginOperatorGrantsSchema = closedObject({
   ),
 });
 
-/** Persisted ClawHub per-release trust verdict from the install record. */
 export const PluginInstallTrustSchema = closedObject({
   disposition: stringLiteralUnion(["clean", "review-recommended", "review-required", "blocked"]),
   reasons: Type.Optional(Type.Array(Type.String())),
@@ -81,9 +70,7 @@ export const PluginInstallTrustSchema = closedObject({
   stale: Type.Optional(Type.Boolean()),
 });
 
-/** Runtime-supported installed component lists plus detected-but-unavailable bundle facts. */
 export const PluginInstalledComponentsSchema = closedObject({
-  /** Runtime-supported capability families; item arrays may be empty when names are unavailable. */
   mapped: Type.Array(NonEmptyString),
   skills: Type.Array(NonEmptyString),
   skillDetails: Type.Optional(
@@ -105,12 +92,10 @@ export const PluginInstalledComponentsSchema = closedObject({
   }),
 });
 
-/** Instance-local decision provider health; contains no evidence or credential details. */
 export const PluginDecisionProviderStatusSchema = closedObject({
   providerId: NonEmptyString,
   pluginId: NonEmptyString,
   configured: Type.Boolean(),
-  /** V1 prepared readiness; V2 omits this because credentials are selected per call. */
   credentialReady: Type.Optional(Type.Boolean()),
   callable: Type.Boolean(),
   runtimeGeneration: NonEmptyString,

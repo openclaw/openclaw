@@ -136,15 +136,15 @@ export function registerGatewayRunStartupRecoveryTests({
   });
 
   it.each([
-    { supervised: false, transition: false, recorded: true, attempts: 1 },
-    { supervised: true, transition: false, recorded: true, attempts: 0 },
-    { supervised: true, transition: true, recorded: true, attempts: 0, cleanupFailure: "wrapped" },
+    { supervised: false, transition: false, attempts: 1 },
+    { supervised: true, transition: false, attempts: 0 },
+    { supervised: true, transition: true, attempts: 0, cleanupFailure: "wrapped" },
   ])(
     "triages failed starts once with supervisor transition gating: %j",
-    async ({ supervised, transition, recorded, attempts, cleanupFailure }) => {
+    async ({ supervised, transition, attempts, cleanupFailure }) => {
       triageAfterFailure.mockClear();
       detectRespawnSupervisor.mockReturnValue(supervised ? "systemd" : null);
-      bootLifecycle.nextBootId.mockReturnValueOnce(recorded ? "boot-id" : undefined);
+      bootLifecycle.nextBootId.mockReturnValueOnce("boot-id");
       bootLifecycle.decisions.push(bootDecision(transition));
       let failure: Error = new Error("configured plugin crashed during startup");
       if (cleanupFailure) {
@@ -159,7 +159,6 @@ export function registerGatewayRunStartupRecoveryTests({
       }
       runGatewayLoop.mockImplementationOnce(async (params: GatewayLoopParams) => {
         await params.beginBoot?.(1000);
-        // Repeated in-process failures and the terminal catch share one handoff.
         await params.onRestartStartupFailure?.(failure, new AbortController().signal);
         await params.onRestartStartupFailure?.(failure, new AbortController().signal);
         throw failure;

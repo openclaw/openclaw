@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { registerUsersCli } from "./users-cli.js";
 
 const callGatewayFromCli = vi.hoisted(() => vi.fn());
@@ -66,19 +67,40 @@ it.each([
   },
 );
 
-it.each([
-  {
-    command: "link-email",
-    args: ["Ada@example.com", "--to", "p-1"],
-    result: { profile: { id: "p-1" } },
+it.each([undefined, null, {}, { profiles: null }, { profiles: "invalid" }])(
+  "rejects malformed users.list replies %j before writing output",
+  async (response) => {
+    const { output, run } = createProgram(response);
+    const message =
+      "Gateway users.list reply did not include a profiles array. Try again, or contact the Gateway administrator if the problem persists.";
+    for (const flags of [[], ["--json"]]) {
+      await expect(run("list", ...flags)).rejects.toMatchObject({
+        message,
+        humanOutput: message,
+        machineOutput: message,
+      });
+      expect(output).not.toHaveBeenCalled();
+    }
   },
-  {
-    command: "merge",
-    args: ["p-retired", "--into", "p-survivor"],
-    result: { profile: { id: "p-survivor", emails: [] }, movedAliasKinds: ["channel"] },
-  },
-])("prints the complete $command result as JSON", async ({ command, args, result }) => {
+);
+
+it("prints a valid empty users list as JSON", async () => {
+  const { output, run } = createProgram({ profiles: [] });
+  await run("list", "--json");
+  expect(output.mock.calls).toEqual([['{\n  "profiles": []\n}\n']]);
+});
+
+it("prints the complete merge result as JSON", async () => {
+  const result = { profile: { id: "p-survivor", emails: [] }, movedAliasKinds: ["channel"] };
   const { output, run } = createProgram(result);
-  await run(command, ...args, "--json");
+  await run("merge", "p-retired", "--into", "p-survivor", "--json");
   expect(output.mock.calls).toEqual([[`${JSON.stringify(result, null, 2)}\n`]]);
+});
+
+it("prints nothing when users list settles after Ctrl+C", async () => {
+  const work = new AsyncWorkScope();
+  const { output, run } = createProgram({ profiles: [] });
+  callGatewayFromCli.mockImplementation(() => work.beginClose());
+  await work.run(() => run("list", "--json"));
+  expect(output).not.toHaveBeenCalled();
 });

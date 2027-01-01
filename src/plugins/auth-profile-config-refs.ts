@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isChannelConfigMetadataKey } from "../channels/config-metadata.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-/** Installed plugins can predate Doctor's rename map; these fields reference host credentials. */
 export function rewritePluginAuthProfileRefs(
   config: OpenClawConfig,
   profileIdMap: ReadonlyMap<string, string>,

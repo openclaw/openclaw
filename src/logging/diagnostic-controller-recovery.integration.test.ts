@@ -24,6 +24,7 @@ import { requestStuckSessionRecovery } from "./diagnostic-session-recovery-coord
 import { recoverStuckDiagnosticSession } from "./diagnostic-stuck-session-recovery.runtime.js";
 import { logSessionStateChange, startGatewayDiagnosticHeartbeat } from "./diagnostic.js";
 import { resetDiagnosticStateForTest } from "./diagnostic.test-support.js";
+import { createDiagnosticMessageLifecycle } from "./message-lifecycle.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -37,6 +38,64 @@ afterEach(() => {
   resetDiagnosticStateForTest();
   resetDiagnosticEventsForTest();
   vi.useRealTimers();
+});
+
+it("keeps a long exec processing when a queued steer finishes dispatching", async () => {
+  const ref = { sessionKey: "agent:main:steering-exec", sessionId: "steering-exec" };
+  const message = () =>
+    createDiagnosticMessageLifecycle({
+      ...ref,
+      enabled: true,
+      channel: "test",
+      source: "dispatch",
+      trackSessionState: true,
+    });
+  const original = message();
+  original.markProcessing();
+  const operation = createReplyOperation({ ...ref, resetTriggered: false });
+  operation.setPhase("running");
+  const attempt = operation.watchdog.attachAttempt({ assertCurrent() {} });
+  const finishTool = attempt.beginTool({
+    toolName: "exec",
+    toolCallId: "held-exec",
+    deadlineAtMs: 600_000,
+  });
+  const steer = message();
+  steer.markProcessing();
+  message().markProcessing();
+  steer.markIdle("message_completed");
+  const events: DiagnosticEventPayload[] = [];
+  onDiagnosticEvent((event) => events.push(event));
+  vi.setSystemTime(216_000);
+  const clock = createGatewaySchedulerClock(216_000);
+  startGatewayDiagnosticHeartbeat(
+    createTestGatewayScheduler(clock.clock),
+    { diagnostics: { enabled: true } },
+    { sampleLiveness: () => null },
+  );
+  vi.setSystemTime(246_000);
+  await clock.advanceTo(246_000);
+  await vi.advanceTimersByTimeAsync(0);
+  await waitForDiagnosticEventsDrained();
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "session.long_running",
+      state: "processing",
+      queueDepth: 1,
+      reason: "tool_execution_wait",
+      activeWorkKind: "tool_call",
+      activeToolName: "exec",
+    }),
+  );
+  finishTool();
+  original.markIdle("message_completed");
+  operation.complete();
+  await waitForDiagnosticEventsDrained();
+  expect(events.findLast((event) => event.type === "session.state")).toMatchObject({
+    state: "idle",
+    reason: "reply_operation_ended",
+    queueDepth: 1,
+  });
 });
 
 it("reports a 54-second stall without requesting recovery from an observing controller", async () => {
@@ -124,7 +183,6 @@ it.each([
     if (kind === "request") {
       attempt.beginRequest({ requestTimeoutMs: 66_000, deadlineAtMs });
     } else if (kind === "tool") {
-      // Explicit execution plus the existing 15-minute quiet-tool grace.
       attempt.beginTool({ toolName: "exec", toolCallId: "owned-command", deadlineAtMs: 396_000 });
     } else if (rateLimited) {
       beginDiagnosticRetryWait({
@@ -135,7 +193,6 @@ it.each([
         assertCurrent() {},
       });
     } else {
-      // Backend traffic cannot rearm the six-minute semantic horizon.
       attempt.beginWait({
         kind,
         deadlineAtMs: kind === "backend" ? 600_000 : deadlineAtMs,
@@ -310,4 +367,77 @@ it("projects cleanup eligibility without releasing queued work before its writer
   await operation.ownerSettlement;
   await queued;
   expect(dispatch).toHaveBeenCalledOnce();
+});
+
+it.each([undefined, Number.NaN, Number.POSITIVE_INFINITY])(
+  "rejects invalid retry deadline %s",
+  (deadlineAtMs) => {
+    const operation = createReplyOperation({
+      sessionKey: "agent:main:retry",
+      sessionId: "retry",
+      resetTriggered: false,
+    });
+    expect(() =>
+      operation.watchdog.beginWait({ kind: "retry", deadlineAtMs, isCurrent: () => true }),
+    ).toThrow("requires its deadline");
+    operation.complete();
+  },
+);
+
+it.each([
+  ["registered", 389_000, undefined, 509_000],
+  ["attempt", 389_000, "rate limited", 509_000],
+  ["short", 20_000, "", 366_000],
+  ["whitespace", 20_000, " ", 366_000],
+  ["interrupted", 389_000, undefined, 366_000],
+  ["omitted", 389_000, undefined, 366_000],
+  ["aborted", 389_000, undefined, 366_000],
+  ["replaced", 389_000, undefined, 366_000],
+  ["execution", 389_000, undefined, 390_000],
+  ["expired", 1_000, undefined, 366_000],
+  ["zero", 0, undefined, 366_000],
+] as const)("retry dispatch / %s", (scenario, deadlineAtMs, rateLimitStopMessage, stopAt) => {
+  const ref = { sessionKey: "agent:main:retry", sessionId: "retry", runId: "retry-run" };
+  const operation = createReplyOperation({ ...ref, resetTriggered: false });
+  operation.setPhase("running");
+  const { watchdog } = operation;
+  const attempt = watchdog.attachAttempt({ assertCurrent() {} });
+  const owner = createDiagnosticEmbeddedRunOwner({ ...ref, watchdogAttempt: attempt });
+  if (scenario !== "attempt") {
+    markDiagnosticEmbeddedRunStarted({ ...ref, owner });
+  }
+  if (scenario === "execution") {
+    watchdog.beginExecution(() => stopAt);
+  }
+  const controller = new AbortController();
+  const params = {
+    owner,
+    deadlineAtMs,
+    rateLimitStopMessage,
+    signal: controller.signal,
+    assertCurrent() {},
+  };
+  const finish = beginDiagnosticRetryWait(params);
+  vi.setSystemTime(Math.max(Date.now(), deadlineAtMs));
+  if (scenario === "aborted") {
+    controller.abort();
+  }
+  if (scenario === "replaced") {
+    beginDiagnosticRetryWait(params)();
+  }
+  finish(scenario === "omitted" ? undefined : scenario !== "interrupted");
+  if (scenario === "registered") {
+    vi.setSystemTime(deadlineAtMs + 1_000);
+    expect(watchdog.decide()).toMatchObject({ action: "observe", deadlineAtMs: stopAt });
+    finish(true);
+    beginDiagnosticRetryWait({ ...params, deadlineAtMs: 600_000 })(true);
+  }
+  expect(watchdog.snapshot().semanticProgressAtMs).toBe(6_000);
+  expect(watchdog.decide(stopAt - 1).action).toBe("observe");
+  expect(watchdog.decide(stopAt)).toMatchObject({
+    action: "stop",
+    reason: scenario === "execution" ? "execution_deadline" : "semantic_stall",
+    deadlineAtMs: stopAt,
+  });
+  operation.complete();
 });

@@ -49,6 +49,9 @@ export async function sendIrcMessages(
     accountId: opts.accountId,
   });
 
+  if (!account.enabled) {
+    throw new Error(`IRC is disabled for account "${account.accountId}".`);
+  }
   if (!account.configured) {
     throw new Error(
       `IRC is not configured for account "${account.accountId}" (need host and nick in channels.irc).`,
@@ -67,8 +70,6 @@ export async function sendIrcMessages(
   if (!text) {
     return [];
   }
-  // Render the complete source before splitting: fragment parsing loses code,
-  // link, and table context and can turn a closing fence into an empty message.
   const prepared = stripMarkdown(convertMarkdownTables(text.trim(), tableMode));
   if (!prepared.trim()) {
     throw new Error("Message must be non-empty for IRC sends");

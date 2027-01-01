@@ -10,7 +10,6 @@ type BrowserElementActionTarget = {
   timeoutMs?: number;
 };
 
-/** Normalized browser action request sent to the control server. */
 export type BrowserActRequest = { targetId?: string } & (
   | (BrowserElementActionTarget & {
       kind: "click";

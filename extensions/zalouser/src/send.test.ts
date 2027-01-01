@@ -12,10 +12,10 @@ vi.mock("./zalo-js.js", async (importOriginal) => ({
 
 const mockSendText = vi.mocked(sendZaloTextMessage);
 
-function sendResult(messageId: string, threadId = "thread") {
+function sendResult(messageId: string, conversationId = "thread") {
   return {
     messageId,
-    receipt: createZalouserSendReceipt({ messageId, threadId, kind: "text" }),
+    receipt: createZalouserSendReceipt({ messageId, conversationId, kind: "text" }),
   };
 }
 

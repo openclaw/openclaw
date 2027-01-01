@@ -32,7 +32,7 @@ describe("inter-session lastRoute preservation (fixes #54441)", () => {
     expect(
       resolveSessionDeliveryRoute({
         originatingChannelRaw: "discord",
-        persistedLastChannel: "discord",
+        persistedLastChannel: "telegram",
         sessionKey: "agent:main:discord:channel:123",
         isInterSession: false,
       }).channel,
@@ -58,8 +58,35 @@ describe("inter-session lastRoute preservation (fixes #54441)", () => {
       sessionKey: "agent:samantha:main",
       isInterSession: true,
     }).to;
-    // No external route — falls through to normal resolution
     expect(["session:somekey", undefined]).toContain(result);
+  });
+});
+
+describe("internal turns on a channel-only external route (#203484)", () => {
+  it.each([false, true])(
+    "keeps the session key out of the Telegram target (inter-session: %s)",
+    (isInterSession) => {
+      expect(
+        resolveSessionDeliveryRoute({
+          originatingChannelRaw: "webchat",
+          originatingToRaw: "agent:main:build",
+          persistedLastChannel: "telegram",
+          sessionKey: "agent:main:build",
+          isInterSession,
+        }),
+      ).toEqual({ channel: "telegram", to: undefined });
+    },
+  );
+
+  it("still takes the target from an external turn on that route", () => {
+    expect(
+      resolveSessionDeliveryRoute({
+        originatingChannelRaw: "telegram",
+        originatingToRaw: "telegram:12345",
+        persistedLastChannel: "telegram",
+        sessionKey: "agent:main:build",
+      }),
+    ).toEqual({ channel: "telegram", to: "telegram:12345" });
   });
 });
 
@@ -67,8 +94,6 @@ describe("session delivery direct-session routing overrides", () => {
   it.each(["agent:main:direct:user-1", "agent:main:telegram:account-a:direct:123456:topic:ops"])(
     "preserves persisted external route when webchat accesses channel-peer session %s (fixes #47745)",
     (sessionKey) => {
-      // Webchat/dashboard viewing an external-channel session must not overwrite
-      // the delivery route — subagents must still deliver to the original channel.
       expect(
         resolveSessionDeliveryRoute({
           originatingChannelRaw: "webchat",

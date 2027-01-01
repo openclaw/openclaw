@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createPluginStateSyncKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -42,7 +43,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   try {
-    // Also release an owner leaked by a failing constructor in the pre-fix run.
     await getTelegramThreadBindingManager(accountId)?.stop();
   } finally {
     resetInboundDedupe();
@@ -89,6 +89,7 @@ async function createBot(scope: "channel" | "account" | "enabled", botToken = to
     return createNativeBot(false, true, cfg, false, accountId);
   }
   return createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
     token: botToken,
     accountId,
     config: cfg,
@@ -210,6 +211,7 @@ it.each(["getMe", "deleteWebhook"])(
       return Response.json({ ok: true, result: true });
     };
     const session = new TelegramPollingSession({
+      buildContext: buildChannelInboundEventContext,
       token,
       config: cfg,
       accountId,

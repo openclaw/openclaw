@@ -8,7 +8,6 @@ export type StatusDatabaseEngines = {
   reason?: string;
 };
 
-/** Status consumes retained facts; only Doctor performs physical inspections. */
 export async function resolveStatusDatabaseEngines(
   config: OpenClawConfig,
   stores?: DatabaseStoreDiagnostic[],
@@ -33,7 +32,6 @@ export async function resolveStatusDatabaseEngines(
       stores: describeAdmittedDatabaseStores(config),
     };
   } catch {
-    // Never include raw errors: configuration failures may contain a connection secret.
     return {
       source: "unavailable",
       stores: [],

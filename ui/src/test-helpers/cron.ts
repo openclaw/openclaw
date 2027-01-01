@@ -1,5 +1,5 @@
 import type { CronCompactJob, CronJob, CronJobsListResult, CronRunsResult } from "../api/types.ts";
-import { DEFAULT_CRON_FORM as defaultCronForm } from "../lib/cron/state.ts";
+import { DEFAULT_CRON_FORM as defaultCronForm } from "../lib/cron/editor-state.ts";
 
 const emptyPage = { offset: 0, limit: 50, hasMore: false, nextOffset: null };
 
@@ -53,6 +53,7 @@ export function compactCronJobFixture(job: CronJob): CronCompactJob {
     enabled: job.enabled,
     updatedAtMs: job.updatedAtMs,
     scheduleKind: job.schedule.kind,
+    reauthorizationRequired: job.reauthorizationRequired,
     ...(job.schedule.kind === "at" || job.schedule.kind === "every" || job.schedule.kind === "cron"
       ? { schedule: job.schedule }
       : {}),
@@ -65,6 +66,8 @@ export function compactCronJobFixture(job: CronJob): CronCompactJob {
     lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus ?? null,
     lastRunError: job.state.lastError ?? null,
     runningAtMs: job.state.runningAtMs,
+    oneShotEnded: job.state.oneShotEnded,
+    lastMeaningfulResult: job.state.lastMeaningfulResult,
     autoDisabled: job.state.autoDisabled,
     admissionDeferred: job.state.admissionDeferred,
   };

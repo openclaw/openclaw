@@ -1,12 +1,3 @@
-/**
- * Synthetic Gateway diagnostic, main isolate only. Add to team-shape-stress.ts:
- * --minutes 30 --mode timing --gateway-preload scripts/perf/main-code-space-preload.mjs
- * Writes minute V8 code/heap statistics and cumulative dynamic-compiler counts
- * to the isolated OPENCLAW_STATE_DIR/code-census.jsonl. Caller/source cardinality
- * is bounded; source text is hashed, never persisted. Stack capture adds overhead,
- * so these runs attribute compilation and retention, not timing acceptance.
- */
-
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";

@@ -12,7 +12,9 @@ export function readSessionGroupCategoryKeys(
   assertCanonicalSqliteSessionKeysCurrent(database);
   return executeSqliteQuerySync(
     database.db,
-    selectSessionEntryRows(database, "list").orderBy("session_key"),
+    selectSessionEntryRows(database, "list")
+      .where("category", "is not", null)
+      .orderBy("session_key"),
   ).rows.flatMap((row) => {
     if (isInternalSessionEffectsKey(row.session_key)) {
       return [];

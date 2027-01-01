@@ -177,7 +177,6 @@ it("shows activation Doctor progress before child completion while JSON and ledg
     const fence = await executor.enter(root, { serviceRoot });
     createUpdateRun({ trigger: "cli", runId }, { env });
     const runtime = { root, nodePath: process.execPath, version: "2026.10.9", buildId: "fixture" };
-    // The pending pair must survive the real Doctor child without granting the parent effects.
     const reservation = createRetainedUpdateRecovery(
       { runId, from: runtime, to: runtime },
       { env },
@@ -595,7 +594,6 @@ it.skipIf(process.platform === "win32").for([true, false])(
               const reporting = Promise.resolve().then(() => {
                 throw reportingError;
               });
-              // Observe the expected rejection without changing the Promise returned to its owner.
               void reporting.catch(() => {});
               return reporting;
             },
@@ -799,7 +797,6 @@ it.skipIf(process.platform === "win32").for([
   },
 );
 
-/** Hold fixture startup outside the deadline without freezing native cleanup or lease clocks. */
 function controlDoctorDeadline() {
   const nativeTimeout = processDeadline.setProcessTimeout;
   let timer: ReturnType<typeof nativeTimeout> | undefined;
@@ -858,7 +855,6 @@ async function settleBusyDoctorWriter(input: CommandProcessIdentity | undefined)
 }
 
 function busyDoctorWriterArgv(identityAvailable: boolean): string[] {
-  // Use the prepared child graph; readiness gates its per-process evaluation cost.
   const custodyModule = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.doctorCustody);
   const spawnModule = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.processSpawn);
   const executorModule = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.executor);
@@ -870,7 +866,7 @@ function busyDoctorWriterArgv(identityAvailable: boolean): string[] {
                 import { once } from 'node:events';
                 import { writeFileSync, writeSync } from 'node:fs';
                 import { retainUpdateDoctorProcesses } from ${JSON.stringify(custodyModule.href)};
-                import { withCommandProcessScope, spawnCommand } from ${JSON.stringify(spawnModule.href)};
+                import { withCommandProcessScope, spawnCommand, waitForCommandSpawn } from ${JSON.stringify(spawnModule.href)};
                 process.on('SIGTERM', () => {});
                   let input = '';
                   process.stdin.setEncoding('utf8');
@@ -895,6 +891,7 @@ function busyDoctorWriterArgv(identityAvailable: boolean): string[] {
                       "process.on('SIGTERM', () => {}); require('node:fs').writeSync(1, 'ready'); for (;;) {}"
                     ], { stdio: ['ignore', 'pipe', 'ignore'], buffer: false, reject: false });
                     await once(child.stdout, 'data');
+                    await waitForCommandSpawn(child);
                     writeSync(1, 'Doctor busy ' + child.pid + '\\n');
                     for (;;) {}
                     }, undefined, custody);

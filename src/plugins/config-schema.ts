@@ -104,7 +104,6 @@ function safeParseJsonSchema(
   };
 }
 
-/** Build a plugin config schema from JSON Schema with runtime validation/default support. */
 export function buildJsonPluginConfigSchema(
   schema: JsonSchemaObject,
   options?: BuildJsonPluginConfigSchemaOptions,
@@ -120,7 +119,6 @@ export function buildJsonPluginConfigSchema(
   };
 }
 
-/** Build a plugin config schema from Zod, exporting JSON Schema when the Zod runtime supports it. */
 export function buildPluginConfigSchema(
   schema: ZodTypeAny,
   options?: BuildPluginConfigSchemaOptions,
@@ -130,10 +128,8 @@ export function buildPluginConfigSchema(
   return {
     safeParse,
     ...(options?.uiHints ? { uiHints: options.uiHints } : {}),
-    // Normalize generated schema so plugin consumers see a stable draft-07-ish shape.
     jsonSchema: supportsJsonSchema
       ? (normalizeJsonSchema(
-          // Plugin roots can contain newer SDK schemas; the host must own their conversion context.
           z.toJSONSchema(schema, {
             target: "draft-07",
             io: "input",
@@ -144,7 +140,6 @@ export function buildPluginConfigSchema(
   };
 }
 
-/** Return a schema for plugins that intentionally accept no config keys. */
 export function emptyPluginConfigSchema(): OpenClawPluginConfigSchema {
   return {
     safeParse(value: unknown): SafeParseResult {

@@ -1,5 +1,3 @@
-// This owner propagates UTF-8 refusals and preserves bytes; the shared CLI owns
-// rendering, JSON envelopes, and exit codes (#168850, toPluginCommandFailure).
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
@@ -25,7 +23,6 @@ const ENTITY_HEADER =
 const REPORT_HEADER =
   "---\npageType: report\nid: report.lint\ntitle: Lint Report\nstatus: active\n---\n# Lint Report";
 
-/** Compile reports a vault-relative path, lint reports its absolute report path. */
 async function expectRefusal(run: Promise<unknown>, displayPathFragment: string): Promise<void> {
   const refusal = await run.then(
     () => {

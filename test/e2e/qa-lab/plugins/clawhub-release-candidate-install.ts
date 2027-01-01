@@ -1,4 +1,3 @@
-// Produces QA Lab evidence for release-candidate npm package install proof.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -360,14 +359,12 @@ function isBlockedPrerequisiteFailure(message: string) {
 
 function resolveParallelsEvidenceIdentity(options: ProducerOptions) {
   try {
-    // Match the child runner's default OpenAI route without changing its arguments.
     const models = Array.from(
       parsePlatformList(options.platform || "all"),
       (platform) =>
         resolveParallelsProviderAuth({ provider: "openai", platform }, process.env).auth.modelId,
     );
     const refs = models.map(splitQaModelRef);
-    // Malformed qualified refs must not prevent writing the blocked evidence.
     if (
       models.some(
         (value, index) =>
@@ -386,7 +383,6 @@ function resolveParallelsEvidenceIdentity(options: ProducerOptions) {
           : undefined,
     };
   } catch {
-    // Invalid metadata must not replace the producer's blocked or failure result.
     return { primaryModel: "" };
   }
 }
@@ -402,7 +398,7 @@ function createClawHubEvidenceWriter(options: ProducerOptions) {
       id: SCENARIO_ID,
       title: SCENARIO_TITLE,
       sourcePath: SOURCE_PATH,
-      docsRefs: ["docs/help/testing.md", "docs/concepts/qa-e2e-automation.md"],
+      docsRefs: ["contributing/help/testing.md", "docs/concepts/qa-e2e-automation.md"],
       codeRefs: [
         SOURCE_PATH,
         "scripts/e2e/parallels-npm-update-smoke.sh",

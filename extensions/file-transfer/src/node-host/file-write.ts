@@ -26,7 +26,7 @@ import {
 } from "./file-write-path.js";
 import { rejectCanonicalPathChange } from "./path-errors.js";
 
-const MAX_CONTENT_BYTES = 16 * 1024 * 1024; // 16 MB
+const MAX_CONTENT_BYTES = 16 * 1024 * 1024;
 
 type FileWriteParams = {
   path: string;
@@ -66,7 +66,6 @@ export async function handleFileWrite(params: Partial<FileWriteParams> & Record<
     return err("INVALID_BASE64", "contentBase64 is required");
   }
 
-  // Cap the decoded size before allocating a Buffer.
   const decodedBytes = inspectStrictBase64(contentBase64);
   if (decodedBytes === undefined) {
     return err("INVALID_BASE64", "contentBase64 is not valid base64");
@@ -78,7 +77,6 @@ export async function handleFileWrite(params: Partial<FileWriteParams> & Record<
     );
   }
 
-  // Buffer decoding is permissive; verify the round trip, including padding bits.
   const buf = Buffer.from(contentBase64, "base64");
   const reEncoded = buf.toString("base64");
   if (normalizeBase64ForCompare(reEncoded) !== normalizeBase64ForCompare(contentBase64)) {
@@ -187,7 +185,6 @@ export async function handleFileWrite(params: Partial<FileWriteParams> & Record<
     }
   }
 
-  // Reject an incorrect caller hash before overwriting the original bytes.
   const computedSha256 = sha256Hex(buf);
   if (expectedSha256 && expectedSha256.toLowerCase() !== computedSha256) {
     return err(
@@ -234,12 +231,9 @@ export async function handleFileWrite(params: Partial<FileWriteParams> & Record<
             canonicalTargetPath,
           );
         }
-        // Workspace document writes must not modify aliases outside their allowed path.
-        // Ordinary file.write retains its existing inode-preserving behavior.
         if (rejectHardlinks && stats.nlink > 1n) {
           return err("HARDLINK_TARGET_DENIED", "refusing to overwrite a file with hard links");
         }
-        // Preserve the inode authorized by the binding while fs-safe owns write rollback.
         await overwriteFileHandle(handle, buf);
         await handle.sync();
         return {

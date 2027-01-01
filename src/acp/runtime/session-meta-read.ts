@@ -19,14 +19,12 @@ export type {
   PreparedAcpSessionEntryRead,
 } from "./session-meta-read.types.js";
 
-/** Retain the canonical session source through its lifecycle-bound ACP metadata join. */
 export async function readAcpSessionEntryAsync(
   params: AcpSessionEntryReadInput,
 ): Promise<AcpSessionStoreEntry | null> {
   return withAcpSessionEntryRead(params, (entry) => entry);
 }
 
-/** Retain a private source through the caller's asynchronous cleanup operation. */
 export function prepareAcpSessionEntryRead(
   params: AcpSessionEntryReadInput,
 ): Promise<PreparedAcpSessionEntryRead> | undefined {
@@ -35,7 +33,6 @@ export function prepareAcpSessionEntryRead(
     : undefined;
 }
 
-/** The consuming owner can verify the exact selected physical source before custody ends. */
 export async function withAcpSessionEntryRead<T>(
   params: AcpSessionEntryReadInput,
   consume: (
@@ -44,7 +41,6 @@ export async function withAcpSessionEntryRead<T>(
   ) => T | Promise<T>,
   options: {
     currentMetadata?: true;
-    /** Skip the join when the consuming projection cannot use ACP metadata. */
     includeMetadata?: (entry: SessionEntry | undefined) => boolean;
   } = {},
 ): Promise<T> {

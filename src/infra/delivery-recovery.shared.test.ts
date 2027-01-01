@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
   createDeliveryRecoveryCoordinator,
   isDeliveryRecoveryRetryEligible,
@@ -106,8 +106,11 @@ describe("typed no-send retryability", () => {
 });
 
 describe("shared durable delivery recovery coordinator", () => {
-  it("recovers independent domains while keeping each domain's attempts sequential", async () => {
-    vi.useFakeTimers();
+  it("recovers independent domains while keeping each domain's attempts sequential", async ({
+    signal,
+  }) => {
+    const heldDelivery = createDeferred();
+    const independentStarted = createDeferred();
     const coordinator = createDeliveryRecoveryCoordinator<RecoveryTestEntry>({
       maxConcurrentLanes: 2,
     });
@@ -120,27 +123,30 @@ describe("shared durable delivery recovery coordinator", () => {
       onEntry: async (entry) => {
         started.push(entry.id);
         if (entry.id === "a-first") {
-          await new Promise((resolve) => {
-            setTimeout(resolve, 1_000);
-          });
+          await heldDelivery.promise;
+        }
+        if (entry.id === "b") {
+          independentStarted.resolve();
         }
       },
     });
     try {
-      await vi.advanceTimersByTimeAsync(0);
+      await withinTest(independentStarted.promise, signal);
       expect([...started]).toEqual(["a-first", "b"]);
-      await vi.advanceTimersByTimeAsync(1_000);
+      heldDelivery.resolve();
       await scan;
       expect(started).toEqual(["a-first", "b", "a-next"]);
     } finally {
-      await vi.runAllTimersAsync();
+      heldDelivery.resolve();
       await scan;
-      vi.useRealTimers();
     }
   });
 
-  it("shares lane ownership and capacity across competing scans without consuming busy work", async () => {
-    vi.useFakeTimers();
+  it("shares lane ownership and capacity across competing scans without consuming busy work", async ({
+    signal,
+  }) => {
+    const heldDeliveries = createDeferred();
+    const initialStarted = createDeferred();
     const coordinator = createDeliveryRecoveryCoordinator<RecoveryTestEntry>({
       maxConcurrentLanes: 2,
     });
@@ -151,29 +157,28 @@ describe("shared durable delivery recovery coordinator", () => {
       loadEntry: async (id: string) => entries.find((entry) => entry.id === id) ?? null,
       onEntry: async (entry: RecoveryTestEntry) => {
         started.push(entry.id);
-        await new Promise((resolve) => {
-          setTimeout(resolve, 1_000);
-        });
+        if (entry.id !== "c") {
+          if (started.length === 2) {
+            initialStarted.resolve();
+          }
+          await heldDeliveries.promise;
+        }
       },
     };
     const first = coordinator.scan({ ...scanOptions, entries: entries.slice(0, 2) });
     let second: Promise<void> | undefined;
     try {
-      await vi.advanceTimersByTimeAsync(0);
+      await withinTest(initialStarted.promise, signal);
       second = coordinator.scan({ ...scanOptions, entries });
-      await vi.advanceTimersByTimeAsync(0);
+      await withinTest(second, signal);
       expect([...started]).toEqual(["a", "b"]);
-      await second;
-      await vi.advanceTimersByTimeAsync(1_000);
+      heldDeliveries.resolve();
       await first;
-      const next = coordinator.scan({ ...scanOptions, entries: entries.slice(2) });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await next;
+      await coordinator.scan({ ...scanOptions, entries: entries.slice(2) });
       expect(started).toEqual(["a", "b", "c"]);
     } finally {
-      await vi.runAllTimersAsync();
+      heldDeliveries.resolve();
       await Promise.all([first, second]);
-      vi.useRealTimers();
     }
   });
 

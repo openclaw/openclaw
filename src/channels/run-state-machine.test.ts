@@ -1,4 +1,3 @@
-// Run state machine tests cover channel run lifecycle transitions and terminal states.
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createRunStateMachine } from "./run-state-machine.js";

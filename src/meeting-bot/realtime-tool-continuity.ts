@@ -25,8 +25,6 @@ export function createMeetingRealtimeToolContinuity<
 >(handleToolCall: (call: TCall) => Promise<void>) {
   const activeControllers = new Set<AbortController>();
 
-  // Reset invalidates provider submissions and Talk events together so late
-  // async completions cannot leak into the replacement provider generation.
   const reset = (reason: string) => {
     for (const controller of activeControllers) {
       controller.abort(reason);

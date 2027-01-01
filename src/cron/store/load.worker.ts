@@ -55,7 +55,6 @@ export function loadMutableCronStoreInWorker(
       repairCommits,
     };
   } catch (error) {
-    // Earlier repair transactions remain committed if a later load stage fails.
     return { ok: false, storeKey, error: serializeCronLoadError(error), repairCommits };
   }
 }

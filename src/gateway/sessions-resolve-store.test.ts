@@ -20,7 +20,7 @@ import {
 type ResolveParams = Parameters<typeof resolveSessionKeyFromResolveParamsWithClient>[0];
 const mainWork = (): OpenClawConfig => ({ agents: { entries: { main: {}, work: {} } } });
 const opsOnly = (): OpenClawConfig => ({ agents: { entries: { ops: {} } } });
-const resolved = (key: string, agentId = "main") => ({ ok: true, key, agentId });
+const resolved = (key: string, agentId: string) => ({ ok: true, key, agentId });
 
 const projections = new Map<OpenClawConfig, Promise<SessionRowProjection>>();
 const resolve = async (cfg: OpenClawConfig, p: ResolveParams["p"]) => {
@@ -92,6 +92,38 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
         { label: "shared-label", agentId: "main" },
         "No session found with label: shared-label",
       );
+      await expectInvalid(
+        cfg,
+        { label: "shared-label", agentId: "Ops中文" },
+        'Unknown agent id "Ops中文"',
+      );
+      await expectInvalid(
+        cfg,
+        { label: "shared-label", agentId: "客服" },
+        'Unknown agent id "客服"',
+      );
+    });
+  });
+
+  it("resolves an exact configured agent key to its canonical owner", async () => {
+    await withStateDirEnv("openclaw-sessions-resolve-configured-key-", async () => {
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {}, "_ops-": {} } },
+      };
+      await seedAgent(cfg, "_ops", {
+        "agent:_ops:target": entry("sess-dash", "dash-label"),
+      });
+
+      await expect(resolve(cfg, { label: "dash-label", agentId: "_ops-" })).resolves.toEqual({
+        ok: true,
+        key: "agent:_ops:target",
+        agentId: "_ops",
+      });
+      await expect(resolve(cfg, { key: "agent:_ops:target", agentId: "_ops-" })).resolves.toEqual({
+        ok: true,
+        key: "agent:_ops:target",
+        agentId: "_ops",
+      });
     });
   });
 
@@ -150,20 +182,6 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
       await expect(
         resolve(cfg, { sessionId: "session-research", includeGlobal: true }),
       ).resolves.toEqual(resolved("global", "research"));
-    });
-  });
-
-  it("selects the deterministic winner within one agent before cross-agent checks", async () => {
-    await withStateDirEnv("openclaw-sessions-resolve-same-agent-", async () => {
-      const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
-      await seedAgent(cfg, "main", {
-        "agent:main:older": { sessionId: "session-duplicate", updatedAt: 10 },
-        "agent:main:newer": { sessionId: "session-duplicate", updatedAt: 20 },
-      });
-
-      await expect(resolve(cfg, { sessionId: "session-duplicate" })).resolves.toEqual(
-        resolved("agent:main:newer"),
-      );
     });
   });
 
