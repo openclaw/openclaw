@@ -15,20 +15,21 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { ProcessesPanelData } from "../processes-panel-data.ts";
 import type { ChatProcessShowRequest } from "./chat-details-types.ts";
 import { createProcessesPresentation } from "./chat-processes-presentation.ts";
+import "../../../styles/session-panel-rail.css";
+import "./chat-session-panels.css";
+import "./chat-processes-panel.css";
 import {
   syncSessionPanelInputs,
   useSessionPanel,
   type SessionPanelProps,
 } from "./chat-session-panel.tsx";
-import "../../../styles/session-panel-rail.css";
-import "./chat-session-panels.css";
-import "./chat-processes-panel.css";
 
 type ChatProcessesPanelProps = SessionPanelProps & {
   mobile: boolean;
@@ -239,6 +240,10 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                         {data().stopping.has(row().instanceId)
                           ? status(row())
                           : t("chat.processesPanel.runningFor")}
+                        <ShimmerLight
+                          active={!data().stopping.has(row().instanceId)}
+                          text={t("chat.processesPanel.runningFor")}
+                        />
                       </span>{" "}
                       {elapsed(row())}
                     </span>

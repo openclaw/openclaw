@@ -13,6 +13,12 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import {
+  getSessionActorStorageBinding,
+  runWithSessionActorStorage,
+} from "../../config/sessions/session-actor-storage-binding.js";
 import {
   clearAgentRunContext,
   getAgentRunLifecycleGeneration,
@@ -32,11 +38,13 @@ import {
   getRpcSourceProjectSessionActive,
   isRpcSourceExecuting,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import {
   resetSessionControllerStateForTest,
   rpcSourceTesting,
 } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { isWebchatClient } from "../../utils/message-channel.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
@@ -44,6 +52,11 @@ import { createChatAbortContext } from "../server-methods/chat.abort.test-helper
 import * as sessionChange from "../server-methods/session-change-event.js";
 import { prepareSessionLifecycleDrain } from "../server-methods/sessions-lifecycle-drain.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import {
+  acquireIncognitoInput,
+  createTestProjection,
+} from "../session-row-projection.read-fixture.test-support.js";
 import { expectSuccessorWorkspaceRead } from "../workspace-readiness.test-support.js";
 import { replayAgentTurnIfCached } from "./agent-dedupe.js";
 import { resolveAgentDeliveryPhase } from "./agent-delivery-phase.js";
@@ -254,6 +267,51 @@ describe("startAgentRunExecution Gateway ownership", () => {
     }
   });
 
+  it("cancels pre-start command work when the watchdog stops a stalled queued turn", async () => {
+    const execution = createExecution();
+    const sessionKey = "agent:main:stalled-queued-turn";
+    const registration = await bindRegisteredExecution(
+      execution,
+      sessionKey,
+      "stalled-queued-turn-session",
+    );
+    const commandEntered = createDeferred<AbortSignal>();
+    agentCommand.mockImplementationOnce(async (opts: { abortSignal: AbortSignal }) => {
+      commandEntered.resolve(opts.abortSignal);
+      await new Promise((resolve) => {
+        opts.abortSignal.addEventListener("abort", resolve, { once: true });
+      });
+      opts.abortSignal.throwIfAborted();
+    });
+    const actualDispatch =
+      await vi.importActual<typeof import("./agent-run-dispatch.js")>("./agent-run-dispatch.js");
+    dispatchAgentRunFromGateway.mockImplementationOnce(actualDispatch.dispatchAgentRunFromGateway);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const completion = registration.run().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const commandSignal = await commandEntered.promise;
+    const operation = expectDefined(getSessionControllerOperation(sessionKey), "queued turn");
+    expect(operation.phase).toBe("queued");
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    await operation.watchdog.tick();
+    expect(operation.result).toMatchObject({ kind: "failed", code: "run_stalled" });
+    expect(commandSignal.aborted).toBe(true);
+    await completion;
+    const [frame] = vi.mocked(execution.params.io.emitFinal).mock.calls[0] ?? [];
+    expect(frame).toEqual([
+      false,
+      expect.objectContaining({ status: "error" }),
+      expect.objectContaining({ message: "Reply operation stalled | OPENCLAW_SESSION_WATCHDOG" }),
+    ]);
+    await operation.ownerSettlement;
+    expect(getSessionControllerOperation(sessionKey)).toBeUndefined();
+  });
+
   it("lets a disposer drain its real session without waiting on its own retained execution", async () => {
     const execution = createExecution();
     setRuntimeConfigSnapshot(execution.params.cfg);
@@ -349,6 +407,65 @@ describe("startAgentRunExecution Gateway ownership", () => {
       completion.close();
     }
     expect(source.input.claim?.released).toBe(true);
+  });
+
+  it("publishes incognito settlement after the pending input releases its actor", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params } = createVisibleExecution();
+      const agentId = "main";
+      const sessionKey = "agent:main:dashboard:incognito-test";
+      const sessionId = "private-input";
+      const path = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      await using cleanup = new AsyncDisposableStack();
+      cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path }));
+      const entry = { sessionId, updatedAt: 1, incognito: true } as const;
+      await replaceSessionEntry({ agentId, sessionKey, storePath: path }, entry);
+      using rows = await createTestProjection({ cfg, modelCatalog: [] });
+      const turn = await acquireIncognitoInput(agentId, sessionKey, path);
+      cleanup.defer(() => turn.release());
+      const input = await acquireIncognitoInput(agentId, sessionKey, path);
+      cleanup.defer(() => input.release());
+      const recorder = expectDefined(params.prepared.userTurn.recorder, "pending input recorder");
+      recorder.withPendingInput = (run) => runWithSessionActorStorage(input.binding, run);
+      recorder.waitForPendingInputSettlement = () => input.release();
+      Object.assign(params, {
+        requestedSessionKey: sessionKey,
+        resolvedSessionKey: sessionKey,
+        resolvedSessionId: sessionId,
+        sessionEntry: entry,
+      });
+      const broadcast = vi.fn();
+      params.context.getRuntimeConfig = () => cfg;
+      params.context.getSessionEventSubscriberConnIds = () => new Set(["listener"]);
+      params.context.broadcastToConnIds = broadcast;
+      bindSessionRowProjection(params.context, () => rows);
+      let dispatchBinding: ReturnType<typeof getSessionActorStorageBinding>;
+      dispatchAgentRunFromGateway.mockImplementationOnce(async (dispatch) => {
+        dispatchBinding = getSessionActorStorageBinding({});
+        await dispatch.cleanupAbortController();
+      });
+
+      try {
+        await runWithSessionActorStorage(turn.binding, () => startAgentRunExecution(params));
+      } finally {
+        await sessionChange.flushPendingSessionsChangedEvents(params.context);
+      }
+
+      expect(dispatchBinding).toBe(input.binding);
+      expect(() => input.binding.actor.assertReadable()).toThrow("released");
+      expect(broadcast).toHaveBeenCalledWith(
+        "sessions.changed",
+        expect.objectContaining({
+          reason: "agent.input.settled",
+          sessionKey,
+          session: expect.objectContaining({ key: sessionKey, sessionId }),
+        }),
+        new Set(["listener"]),
+        expect.any(Object),
+      );
+    });
   });
 
   it("preserves access across liveness and invalidates creation", async () => {

@@ -5,7 +5,10 @@ import {
   closeDeletedAgentDatabases,
   reviveAgentDatabases,
 } from "../state/openclaw-agent-db-readers.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "../state/openclaw-agent-db.js";
 import { PROVIDER_ID } from "./prepared-model-catalog-worker.test-support.js";
 import { loadPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
 import { retirePreparedModelRuntimeAgent } from "./prepared-model-runtime.js";
@@ -42,6 +45,8 @@ describe("Gateway catalog worker agent database readers", () => {
       agentId: fixture.agentIds[0]!,
       agentDirs: [path.dirname(deleted!)],
     });
+    // Drain host writers before probing the readers still held by the shared catalog worker.
+    await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
 
     try {

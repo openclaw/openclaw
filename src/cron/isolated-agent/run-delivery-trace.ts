@@ -10,13 +10,16 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, type CronDeliveryPlan } from "../delivery-plan.js";
-import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
+import {
+  cronChatTarget,
+  hasExplicitCronDeliveryTarget,
+  shouldResolveCronChatTarget,
+} from "../delivery-target-validation.js";
 import {
   createCronRunDiagnosticsFromMissingWebSearchProvider,
   toolsAllowRequestsWebSearch,
 } from "../run-diagnostics.js";
 import { resolveCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
-import { resolveCronDeliverySessionKey } from "../session-target.js";
 import type {
   CronDeliveryTrace,
   CronDeliveryTraceMessageTarget,
@@ -248,30 +251,25 @@ export async function resolveCronDeliveryContext(params: {
     resolveDeliveryTarget,
     resolveMessageToolDeliveryFormatPrompt,
   } = await loadCronDeliveryRuntime();
-  const resolvedDelivery =
-    deliveryPlan.mode === "webhook" ||
-    (deliveryPlan.mode === "none" && !hasExplicitCronDeliveryTarget(deliveryPlan))
-      ? {
-          ok: false as const,
-          channel: undefined,
-          to: undefined,
-          accountId: undefined,
-          threadId: undefined,
-          mode: "implicit" as const,
-          error: new Error(
-            deliveryPlan.mode === "webhook"
-              ? "webhook delivery has no chat target"
-              : "delivery is disabled",
-          ),
-        }
-      : await resolveDeliveryTarget(params.cfg, params.agentId, {
-          ...deliveryPlan,
-          sessionTarget:
-            params.job.payload.kind === "agentTurn" ? params.job.sessionTarget : undefined,
-          sourceConversation:
-            deliveryPlan.mode === "announce" ? params.job.sourceConversation : undefined,
-          sessionKey: resolveCronDeliverySessionKey(params.job),
-        });
+  const resolvedDelivery = !shouldResolveCronChatTarget(deliveryPlan)
+    ? {
+        ok: false as const,
+        channel: undefined,
+        to: undefined,
+        accountId: undefined,
+        threadId: undefined,
+        mode: "implicit" as const,
+        error: new Error(
+          deliveryPlan.mode === "webhook"
+            ? "webhook delivery has no chat target"
+            : "delivery is disabled",
+        ),
+      }
+    : await resolveDeliveryTarget(
+        params.cfg,
+        params.agentId,
+        cronChatTarget(params.job, deliveryPlan),
+      );
   const deliveryRequested = deliveryPlan.mode !== "none" && deliveryPlan.requested;
   const sourceDelivery = resolveCronSourceDeliveryPlan({ deliveryPlan, resolvedDelivery });
   const replyRouted = deliveryRequested && resolvedDelivery.ok;
@@ -314,7 +312,7 @@ export function finalizeCronPromptForResolvedTools(params: {
   execution: "conversation" | "detached";
   messageToolAvailable: boolean;
   deliveryRequested: boolean;
-  resolvedDelivery: SourceDeliveryPlan["target"] & { ok: boolean };
+  resolvedDelivery: ResolvedCronDeliveryTarget;
   sourceDelivery: SourceDeliveryPlan;
   messageToolFormatPrompt?: string;
 }): string {
@@ -345,7 +343,11 @@ export function finalizeCronPromptForResolvedTools(params: {
         : `Your final reply is not sent to anyone.${messageToolAvailable ? " Use the message tool to reach a person." : ""}`;
     promptWithDeliveryGuidance = `${params.prompt}\n\n${guidance}`.trim();
   }
+  const audience = resolvedDelivery.ok ? resolvedDelivery.sessionRoute?.chatType : undefined;
   const appended = [
+    params.deliveryRequested && (audience === "group" || audience === "channel")
+      ? "This reply goes to a shared chat. If the task explicitly asks about the user's projects, including project updates, use the relevant project names. Keep registered project names private in all other replies unless the task itself identifies the project."
+      : undefined,
     buildCronDeliveryTargetRuntimeContext({
       resolvedDeliveryOk: resolvedDelivery.ok,
       messageToolAvailable,

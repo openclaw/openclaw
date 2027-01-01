@@ -327,10 +327,19 @@ export function createCliEventHandlers(params: {
     }
     if (emitLiveEvents) {
       const strippedName = stripOpenClawMcpToolPrefix(event.name);
-      const resultContentSource = tracked
-        ? (context.resultContentSourceByToolName?.get(strippedName) ??
-          loopbackOutcome?.resultContentSource)
-        : undefined;
+      const resultContentSource =
+        tracked && loopbackOutcome?.outcome !== "blocked"
+          ? (context.resultContentSourceByToolName?.get(strippedName) ??
+            loopbackOutcome?.resultContentSource ??
+            (context.backendResolved
+              .projectNativeToolAuthority?.([event.name])
+              .some((capability) => capability === "web_search" || capability === "web_fetch")
+              ? "network"
+              : undefined))
+          : undefined;
+      if (resultContentSource && context.turnTaint) {
+        context.turnTaint.observed = true;
+      }
       const startedArgs = startedCall?.args;
       const planUpdate =
         tracked &&
@@ -547,11 +556,13 @@ export function createCliEventHandlers(params: {
       observedCliActivity = true;
       signalExecutionPhase("assistant_output_started");
     }
-    const candidate = text.trimStart().toUpperCase();
+    const candidate = text.trimStart();
     const stripped = stripMixedSilentReplyTokens(text);
     const hidden =
       stripped === null &&
-      (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate));
+      (isSilentReplyText(candidate) ||
+        (candidate.length <= SILENT_REPLY_TOKEN.length &&
+          SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())));
     if (hidden && !replace) {
       return;
     }

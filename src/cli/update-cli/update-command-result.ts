@@ -115,9 +115,12 @@ export function recordServiceReconciliationWarning(
   result: UpdateRunResult,
   env: NodeJS.ProcessEnv,
   message: string,
-  port?: number,
+  {
+    port,
+    report = defaultRuntime.error,
+  }: { port?: number; report?: (message: string) => void } = {},
 ): void {
-  defaultRuntime.error(message);
+  report(message);
   result.steps.push({
     name: "managed-service-reconciliation",
     command: formatDaemonServiceInstallCommand(env, port),
@@ -203,7 +206,7 @@ export function prepareUpdateServiceResult(
       serviceEnv,
       `Gateway service still targets ${verdict.root}; the active installation is ${params.result.root ?? params.root}. ` +
         `Service reconciliation was skipped because restart is disabled or the service is stopped. ${resolveDaemonServiceInstallGuidance(undefined, serviceEnv, { stopped: params.preManagedServiceStop?.running === false, port: params.preManagedServiceStop?.servicePort })}`,
-      params.preManagedServiceStop?.servicePort,
+      { port: params.preManagedServiceStop?.servicePort },
     );
   }
   return shouldRestart;

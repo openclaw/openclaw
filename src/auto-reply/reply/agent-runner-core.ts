@@ -170,13 +170,15 @@ export function resolveReplyRunDeliveryContext(
   ) {
     return undefined;
   }
+  const replyRoute = resolveEffectiveReplyRoute({
+    ctx: params.sessionCtx,
+    entry: params.sessionEntry,
+  });
   return normalizeDeliveryContext({
-    ...resolveEffectiveReplyRoute({
-      ctx: params.sessionCtx,
-      entry: params.sessionEntry,
-    }),
+    ...replyRoute,
     threadId: resolveRoutedDeliveryThreadId({
       ctx: params.sessionCtx,
+      replyChannel: replyRoute.channel,
       sessionKey: params.sessionCtx.SessionKey ?? params.sessionKey,
     }),
   });
@@ -361,10 +363,7 @@ export async function handleReplyAgentRunError(
   if (isReplyOperationSuperseded(replyOperation)) {
     return {};
   }
-  if (
-    replyOperation.result?.kind === "aborted" &&
-    replyOperation.result.code === "aborted_by_user"
-  ) {
+  if (replyOperation.result?.kind === "aborted") {
     return returnWithQueuedFollowupDrain({});
   }
   if (resolveReplyOperationAbortReason(replyOperation, error) === "restart") {

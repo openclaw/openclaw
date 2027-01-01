@@ -26,33 +26,36 @@ After changing these declarations in the OpenClaw repository, run `pnpm native-c
 
 Each `providerAuthChoices` entry describes one onboarding or auth choice. Setup resolves the entry's `provider` and `method` in your plugin; runtime wizard metadata does not need to repeat `choiceId`.
 
-| Field                                | Type                                                                  | What it means                                                                                                                               |
-| ------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                           | `string`                                                              | Required. Provider id this choice belongs to.                                                                                               |
-| `method`                             | `string`                                                              | Required. Auth method id to dispatch to.                                                                                                    |
-| `choiceId`                           | `string`                                                              | Required. Stable id used by onboarding and CLI flows.                                                                                       |
-| `choiceLabel`                        | `string`                                                              | Method label and default action text. Falls back to `choiceId`.                                                                             |
-| `choiceHint`                         | `string`                                                              | Short helper text for the picker.                                                                                                           |
-| `icon`, `website`, `docsUrl`         | HTTPS URL                                                             | Artwork; product, sign-in, or installation page; guide comparing connection methods.                                                        |
-| `platforms`                          | `string[]`                                                            | Gateway host platforms (Node.js names), such as `["darwin"]`. Omit for every platform; an empty or invalid value offers the choice on none. |
-| `assistantPriority`                  | `number`                                                              | Lower values sort earlier in interactive pickers.                                                                                           |
-| `assistantVisibility`                | `"visible"` \| `"manual-only"` \| `"detected-only"`                   | `manual-only` permits manual selection. `detected-only` offers the choice only after [local discovery](#local-discovery) succeeds.          |
-| `deprecatedChoiceIds`                | `string[]`                                                            | Retired choice IDs. Setup rejects them and names this `choiceId`.                                                                           |
-| `groupId`, `groupLabel`, `groupHint` | `string`                                                              | Grouping of related choices. `groupLabel` is the picker heading.                                                                            |
-| `onboardingFeatured`                 | `boolean`                                                             | Show the group before the "More..." entry.                                                                                                  |
-| `onboardingScopes`                   | `Array<"text-inference" \| "image-generation" \| "music-generation">` | Onboarding surfaces for this choice. Default `["text-inference"]`.                                                                          |
-| `optionKey`                          | `string`                                                              | Internal option key for one-flag auth flows.                                                                                                |
-| `cliFlag`                            | `string`                                                              | CLI flag name, such as `--openrouter-api-key`.                                                                                              |
-| `cliOption`                          | `string`                                                              | Full option shape, such as `--openrouter-api-key <key>`.                                                                                    |
-| `cliDescription`                     | `string`                                                              | Description used in CLI help.                                                                                                               |
-| `appGuidedSecret`                    | `boolean`                                                             | One pasted secret plus provider defaults is sufficient for app-guided setup.                                                                |
-| `appGuidedActionLabel`               | `string`                                                              | Text for the native sign-in or local model setup button, if different from `choiceLabel`.                                                   |
-| `appGuidedDiscovery`                 | `boolean`                                                             | The runtime auth method supports read-only [local discovery](#local-discovery) through `appGuidedSetup`.                                    |
-| `appGuidedAuth`                      | `"oauth"` \| `"device-code"`                                          | Interactive login that native setup clients can render.                                                                                     |
-| `credentialOnly`                     | `boolean`                                                             | The method can save credentials without choosing or activating a starter model.                                                             |
-| `channelLogin`                       | `{ aliases?: string[] }`                                              | Sign-in from private chat. Requires `credentialOnly`; see [Login choices](#login-choices).                                                  |
-| `personalAccount`                    | `boolean`                                                             | Offer this method in Connected accounts; see [Personal accounts](#personal-accounts).                                                       |
-| `modelTarget`                        | `"utility"`                                                           | Set up the `utilityModel` instead of the primary model; see [Utility model choices](#utility-model-choices).                                |
+| Field                                | Type                                                                  | What it means                                                                                                                                               |
+| ------------------------------------ | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                           | `string`                                                              | Required. Provider id this choice belongs to.                                                                                                               |
+| `method`                             | `string`                                                              | Required. Auth method id to dispatch to.                                                                                                                    |
+| `choiceId`                           | `string`                                                              | Required. Stable id used by onboarding and CLI flows.                                                                                                       |
+| `choiceLabel`                        | `string`                                                              | Method label and default action text. Falls back to `choiceId`.                                                                                             |
+| `choiceHint`                         | `string`                                                              | Short helper text for the picker.                                                                                                                           |
+| `icon`, `website`, `docsUrl`         | HTTPS URL                                                             | Artwork; product, sign-in, or installation page; guide comparing connection methods.                                                                        |
+| `platforms`                          | `string[]`                                                            | Gateway host platforms (Node.js names), such as `["darwin"]`. Omit for every platform; an empty or invalid value offers the choice on none.                 |
+| `assistantPriority`                  | `number`                                                              | Lower values sort earlier in interactive pickers.                                                                                                           |
+| `assistantVisibility`                | `"visible"` \| `"manual-only"` \| `"detected-only"`                   | `manual-only` permits manual selection. `detected-only` offers the choice only after [local discovery](#local-discovery) succeeds.                          |
+| `deprecatedChoiceIds`                | `string[]`                                                            | Retired choice IDs. Setup rejects them and names this `choiceId`.                                                                                           |
+| `groupId`, `groupLabel`, `groupHint` | `string`                                                              | Grouping of related choices. `groupLabel` is the picker heading.                                                                                            |
+| `onboardingFeatured`                 | `boolean`                                                             | Show the group before the "More..." entry.                                                                                                                  |
+| `onboardingFree`                     | `boolean`                                                             | Offer this choice as the free start in first-run setup. Its sign-in must return a `defaultModel` that costs nothing; setup never substitutes another model. |
+| `onboardingScopes`                   | `Array<"text-inference" \| "image-generation" \| "music-generation">` | Onboarding surfaces for this choice. Default `["text-inference"]`.                                                                                          |
+| `optionKey`                          | `string`                                                              | Internal option key for one-flag auth flows.                                                                                                                |
+| `cliFlag`                            | `string`                                                              | CLI flag name, such as `--openrouter-api-key`.                                                                                                              |
+| `cliOption`                          | `string`                                                              | Full option shape, such as `--openrouter-api-key <key>`.                                                                                                    |
+| `cliDescription`                     | `string`                                                              | Description used in CLI help.                                                                                                                               |
+| `appGuidedSecret`                    | `boolean`                                                             | One pasted secret plus provider defaults is sufficient for app-guided setup.                                                                                |
+| `appGuidedActionLabel`               | `string`                                                              | Text for the native sign-in or local model setup button, if different from `choiceLabel`.                                                                   |
+| `appGuidedDiscovery`                 | `boolean`                                                             | The runtime auth method supports read-only [local discovery](#local-discovery) through `appGuidedSetup`.                                                    |
+| `appGuidedAuth`                      | `"oauth"` \| `"device-code"`                                          | Interactive login that native setup clients can render.                                                                                                     |
+| `credentialOnly`                     | `boolean`                                                             | The method can save credentials without choosing or activating a starter model.                                                                             |
+| `channelLogin`                       | `{ aliases?: string[] }`                                              | Sign-in from private chat. Requires `credentialOnly`; see [Login choices](#login-choices).                                                                  |
+| `personalAccount`                    | `boolean`                                                             | Offer this method in Connected accounts; see [Personal accounts](#personal-accounts).                                                                       |
+| `modelTarget`                        | `"utility"`                                                           | Set up the `utilityModel` instead of the primary model; see [Utility model choices](#utility-model-choices).                                                |
+
+Setup offers one free start. Set `onboardingFree` only on a choice that signs in through `appGuidedAuth` and returns an `api_key` credential. Its auth method must declare the free model as `starterModel`. If several installed plugins declare one, setup offers the first.
 
 For `openclaw onboard --auth-choice`, `oauth` maps to `setup-token`. `claude-cli` switches to `anthropic-cli` with a warning in interactive onboarding; with `--non-interactive`, onboarding stops and asks for `--auth-choice anthropic-cli`.
 
@@ -152,6 +155,28 @@ Without an explicit `openclaw.setupEntry`, OpenClaw looks for `setup-api` at the
 `setup.providers[].authMethods` can produce simple setup choices when there is no setup entry or `requiresRuntime` is `false`. Use `providerAuthChoices` for custom labels, CLI flags, onboarding scope, and assistant metadata.
 
 Use top-level `providerUsageAuthEnvVars` for a billing or organization credential that should activate `resolveUsageAuth` but never be used for inference. These names are also blocked from workspace dotenv files and stripped from ACP child processes and sandboxes.
+
+For a provider in `contracts.usageProviders`, use `providerUsageProfileTypes` to
+list the saved credential types that can report usage for one account. Omit
+this field to keep provider-wide reporting only. This example enables account
+usage for sign-ins and saved API keys.
+
+```json
+{
+  "contracts": { "usageProviders": ["acme"] },
+  "providerUsageProfileTypes": { "acme": ["oauth", "api_key"] }
+}
+```
+
+Use `token` for saved tokens. Only list types whose [usage hooks](/plugins/sdk-provider-plugins/runtime-hooks)
+can honor `requiredAuthProfileId`. A host login or organization report cannot
+stand in for the requested account.
+
+If usage calls reuse the model request credentials, set
+`providerRequest.providers.<id>.appliesToUsage` to `true`. When an operator
+overrides the authorization header or sets a custom `request.auth`, Models
+then shows only the provider summary. The hook must also decline an account
+request if the transport replaces the selected credential.
 
 ### setup.providers reference
 

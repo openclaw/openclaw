@@ -19,6 +19,7 @@ import {
   classifySessionKeyShape,
   LEGACY_IMPLICIT_AGENT_ID,
   normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
@@ -97,6 +98,7 @@ export type ResolvedAgentConfig = {
   contextInjection?: AgentEntry["contextInjection"];
   bootstrapMaxChars?: AgentEntry["bootstrapMaxChars"];
   bootstrapTotalMaxChars?: AgentEntry["bootstrapTotalMaxChars"];
+  sharedAgentsDir?: AgentEntry["sharedAgentsDir"];
   sharedUserDir?: AgentEntry["sharedUserDir"];
   experimental?: AgentDefaultsConfig["experimental"];
   skills?: AgentEntry["skills"];
@@ -166,6 +168,32 @@ export function resolveConfiguredAgentId(cfg: OpenClawConfig, agentId: string): 
     );
   }
   return agentId;
+}
+
+function asciiLowercase(value: string): string {
+  return value.replace(/[A-Z]/g, (char) => String.fromCharCode(char.charCodeAt(0) + 32));
+}
+
+export function resolveConfiguredAgentIdSelector(
+  cfg: OpenClawConfig,
+  selector: string,
+): string | undefined {
+  const normalized = normalizeAgentIdSelectorStrict(selector);
+  if (normalized.ok) {
+    return normalized.value;
+  }
+  const requestedKey = asciiLowercase(selector.trim());
+  for (const { entry, source } of listAgentEntriesWithSource(cfg)) {
+    const configuredKey = source.kind === "entries" ? source.key : entry?.id;
+    if (
+      typeof configuredKey === "string" &&
+      asciiLowercase(configuredKey.trim()) === requestedKey
+    ) {
+      const canonical = normalizeAgentIdStrict(configuredKey);
+      return canonical.ok ? canonical.value : undefined;
+    }
+  }
+  return undefined;
 }
 
 export function resolveSoleAgentId(cfg: OpenClawConfig, context?: AgentSelectionContext): string {
@@ -459,6 +487,7 @@ export function resolveAgentConfig(
     contextInjection: entry.contextInjection,
     bootstrapMaxChars: entry.bootstrapMaxChars,
     bootstrapTotalMaxChars: entry.bootstrapTotalMaxChars,
+    sharedAgentsDir: entry.sharedAgentsDir,
     sharedUserDir: entry.sharedUserDir,
     experimental: entry.experimental
       ? { ...agentDefaults?.experimental, ...entry.experimental }

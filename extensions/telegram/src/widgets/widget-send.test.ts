@@ -56,3 +56,17 @@ it("sends a private topic on the Bot API wire and records its message origin", a
     await lookupTelegramSentWidget({ accountId: "default", chatId: "111", messageId: 42 }),
   ).toMatchObject({ name: "vote", messageThreadId: 77 });
 });
+
+it("keeps a whole widget caption up to the code point limit", async () => {
+  sendWidget.mockResolvedValue({ message_id: 42, chat: { id: 111, type: "private" } });
+  const prefix = "🍎".repeat(1023);
+  await sendTelegramWidget({
+    cfg: {},
+    accountId: "default",
+    to: "111",
+    source: "<p>Report</p>",
+    title: prefix + "e\u0301",
+    name: "report",
+  });
+  expect(sendWidget).toHaveBeenLastCalledWith(expect.objectContaining({ caption: prefix }));
+});

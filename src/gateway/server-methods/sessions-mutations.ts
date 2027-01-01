@@ -179,6 +179,7 @@ function createSessionPatchHandler(
         });
         void preparingOperator.catch(() => {});
       }
+      let responseBaseline: string | undefined;
       const executed = await executeSessionPatchMutations({
         client,
         context,
@@ -190,6 +191,12 @@ function createSessionPatchHandler(
         operatorAuthority: preparingOperator,
         followSharingRegistration: sessionMutationAuthorization?.followRegistration,
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
+        onResponseBaseline: request.many
+          ? undefined
+          : (json) => {
+              responseBaseline = json;
+            },
+        onLabelCommitted: request.many ? undefined : options.onSessionLabelCommitted,
         onCreatedSessionCommitted: request.many
           ? undefined
           : sessionMutationAuthorization?.recordCreatedSession,
@@ -216,12 +223,20 @@ function createSessionPatchHandler(
       }
       archivedSessionsCommitted = executed.archivedSessionsCommitted;
       if (request.many) {
+        options.onSessionLabelCommitted?.();
         if (archive.caller) {
           assertCurrent();
           archive.caller.assertCurrent();
         }
         diagnostics?.scope("response");
-        respond(true, projectSessionPatchManyResult(targets, executed.outcomes), undefined);
+        respond(
+          true,
+          {
+            ...projectSessionPatchManyResult(targets, executed.outcomes),
+            ...(executed.automationPause ? { automationPause: executed.automationPause } : {}),
+          },
+          undefined,
+        );
         return;
       }
       const outcome = executed.outcomes[0]!;
@@ -291,15 +306,34 @@ function createSessionPatchHandler(
         modelCatalog: catalog?.entries,
         modelCatalogRouteVariants: catalog?.routeVariants,
       });
+      const baseline = responseBaseline;
+      if (baseline) {
+        Object.defineProperty(result.entry, "sessionDiffBaseline", {
+          configurable: true,
+          enumerable: true,
+          get() {
+            const value: unknown = JSON.parse(baseline);
+            Object.defineProperty(this, "sessionDiffBaseline", {
+              configurable: true,
+              enumerable: true,
+              writable: true,
+              value,
+            });
+            return value;
+          },
+        });
+      }
       filterSidebarParent(result.entry, agentId, { context, client });
       if (!usesLegacySessionPins(client)) {
         delete result.entry.pinnedAt;
       }
       respond(
         true,
-        outcome.archiveUndoToken
-          ? { ...result, archiveUndoToken: outcome.archiveUndoToken }
-          : result,
+        {
+          ...result,
+          ...(outcome.archiveUndoToken ? { archiveUndoToken: outcome.archiveUndoToken } : {}),
+          ...(executed.automationPause ? { automationPause: executed.automationPause } : {}),
+        },
         undefined,
       );
     } finally {

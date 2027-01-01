@@ -92,6 +92,10 @@ Run an always-on OpenClaw Gateway on a Raspberry Pi. Models run in the cloud, so
     ```bash
     curl -fsSL https://openclaw.ai/install.sh | bash -s -- --no-onboard
     ```
+
+    If the installer prints an `export PATH=...` line, run it before the next step. Reconnecting over SSH
+    usually works too. If `openclaw` is still not found, see [Node.js troubleshooting](/install/node#troubleshooting).
+
   </Step>
 
   <Step title="Run onboarding">
@@ -148,10 +152,9 @@ NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache openclaw status
 
 Use `/var/tmp`, because some distros clear `/tmp` on boot.
 
-**Reduce memory usage** -- For headless setups, free GPU memory and disable unused services:
+**Reduce memory usage** -- For headless setups, disable unused services:
 
 ```bash
-echo 'gpu_mem=16' | sudo tee -a /boot/config.txt
 sudo systemctl disable bluetooth
 ```
 

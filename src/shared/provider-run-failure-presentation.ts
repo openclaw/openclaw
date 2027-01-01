@@ -103,6 +103,11 @@ export function describeRunFailureRecovery(presentation: RunFailurePresentation 
 
 const SIGN_IN_GUIDANCE =
   "Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
+const INTERRUPTED_REQUEST_RECOVERY = {
+  description: "Check the conversation for completed work.",
+  legacyDescription: "Check the conversation for any completed work before trying again.",
+  recoveries: ["retry"],
+} satisfies Omit<RequestFailureCopy, "title">;
 const FORMAT_REJECTION_COPY = {
   title: "Request not accepted",
   description: "The AI service rejected the format of this request.",
@@ -153,13 +158,15 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   },
   connection: {
     title: "Couldn't connect to the AI service.",
-    description: "Check the conversation for any completed work before trying again.",
-    recoveries: ["retry"],
+    ...INTERRUPTED_REQUEST_RECOVERY,
   },
   timeout: {
     title: "The request took too long.",
-    description: "Check the conversation for any completed work before trying again.",
-    recoveries: ["retry"],
+    ...INTERRUPTED_REQUEST_RECOVERY,
+  },
+  interrupted: {
+    title: "The request was interrupted.",
+    ...INTERRUPTED_REQUEST_RECOVERY,
   },
   tls_certificate: {
     title: TLS_CERTIFICATE_INLINE_TITLE,
@@ -221,6 +228,12 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
     legacyDescription: "",
     recoveries: ["retry"],
   },
+  invalid_provider_content_type: {
+    title: "The provider didn't return a model response.",
+    description:
+      "Its address returned something else, such as a web page. Check the provider's base URL. OpenAI-compatible servers usually need /v1 at the end. If you can't change it, choose another model or ask whoever manages OpenClaw.",
+    recoveries: ["retry", "choose_model"],
+  },
   persistent_chain_lost: {
     title: "Persistent lost the response chain",
     description:
@@ -250,6 +263,7 @@ export const API_KEY_EXPIRED_USER_TEXT = formatLegacyRequestFailureText(
   REQUEST_FAILURE_COPY[API_KEY_EXPIRED_ERROR_CODE],
 );
 export const ITEM_CONFLICT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.item_conflict)}`;
+export const REQUEST_TIMEOUT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.timeout)}`;
 export const ASSISTANT_REQUEST_FAILURE_COPY = REQUEST_REASONS.map((id) =>
   formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]),
 );
@@ -271,6 +285,9 @@ function readRequestFailureId({
     reason === "timeout" && (status ?? 0) >= 500 ? "server_error" : reason,
     code,
   );
+  if (id === "timeout" && providerRuntimeFailureKind === "interrupted" && status === undefined) {
+    return "interrupted";
+  }
   return id === "timeout" &&
     (providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns")
     ? "connection"

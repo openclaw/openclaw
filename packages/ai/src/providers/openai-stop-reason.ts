@@ -14,6 +14,7 @@ export function mapOpenAIStopReason(
     case "stop":
     case "STOP":
     case "end":
+    case "eos":
       return { stopReason: "stop" };
     case "length":
     case "MAX_TOKENS":

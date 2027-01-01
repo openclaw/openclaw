@@ -46,6 +46,7 @@ import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
 import * as shared from "./shared.js";
 import { updateStatusCommand as updateStatus } from "./status.js";
 import { registerUpdateStatusWarningTests } from "./status.warnings.test-support.js";
+import * as serviceAccount from "./update-command-admit-service-account.js";
 import * as refusedRestartRecovery from "./update-refused-restart-recovery.js";
 
 const runtime = vi.hoisted(() => ({
@@ -69,11 +70,8 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
 vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: service.readCommand }),
 }));
-// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
 vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
-  reportableDefinitionError: (
-    await importOriginal<typeof import("../../daemon/service-audit.js")>()
-  ).reportableDefinitionError,
+  ...(await importOriginal<typeof import("../../daemon/service-audit.js")>()),
   auditGatewayServiceConfig: service.audit,
 }));
 vi.mock("../../daemon/runtime-paths.js", () => ({
@@ -149,7 +147,25 @@ it("keeps the selected profile in the config repair command in text and JSON", a
   expect((await jsonStatus()).configWarnings).toContain(hint);
 });
 
-it("names the service-account write refusal and the selected root update command", async () => {
+it.each([
+  {
+    label: "a newer release and a system service",
+    latest: "9999.0.0",
+    advice: "Run: root command",
+  },
+  { label: "a newer release without one", latest: "9999.0.0", advice: undefined },
+  { label: "no newer release", latest: "2026.9.2", advice: "Run: root command" },
+])("names the way to update an unwritable package with $label", async ({ latest, advice }) => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.spyOn(updateCheck, "checkUpdateStatus").mockResolvedValue({
+    root: "/fixture/openclaw",
+    installKind: "package",
+    packageManager: "npm",
+    registry: { latestVersion: latest },
+  });
+  const rootCommand = vi
+    .spyOn(serviceAccount, "systemServiceUpdateAdvice")
+    .mockResolvedValue(advice);
   vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
     update: { channel: "beta", auto: { enabled: true } },
   });
@@ -158,9 +174,13 @@ it("names the service-account write refusal and the selected root update command
   await textStatus();
 
   expectOutput(
-    "Automatic core updates cannot apply",
-    "package is not writable by the service account",
-    "sudo openclaw update --yes --tag beta",
+    "the package is not writable by this account",
+    latest === "9999.0.0" && advice
+      ? advice
+      : "openclaw --profile work update shows the steps for this installation",
+  );
+  expect(rootCommand.mock.calls).toEqual(
+    latest === "9999.0.0" ? [[process.env, "/fixture/openclaw", "9999.0.0"]] : [],
   );
 });
 
@@ -454,6 +474,36 @@ it.each([
     expectOutput(drift[0]!.message);
   }
 });
+
+it.each([false, true])(
+  "reports the host shutdown limit without service drift (JSON: %s)",
+  async (json) => {
+    const message = "Host shutdown or reboot limits the Gateway drain to 5s.";
+    const unrelated = "Agent exec isolation is unavailable.";
+    service.readCommand.mockResolvedValue({ programArguments: ["/fixture/gateway"] });
+    service.audit.mockResolvedValue({
+      ok: false,
+      issues: [
+        { code: "systemd-exec-delegation", repair: "host", message: unrelated },
+        {
+          code: "systemd-user-manager-stop-timeout",
+          repair: "host",
+          message: `\x1b[31m${message}\x1b[0m`,
+        },
+      ],
+    });
+
+    await updateStatus({ json });
+
+    expect(service.audit).toHaveBeenCalledOnce();
+    if (json) {
+      expect(jsonResult().serviceDefinition).toEqual({ drift: [], warnings: [message] });
+    } else {
+      expect(outputText().split(`Warning: ${message}`)).toHaveLength(2);
+      expect(outputText()).not.toContain(unrelated);
+    }
+  },
+);
 
 it.each(["late failure", "already reported", "not applicable"] as const)(
   "reports refused restart recovery inspection once (%s)",

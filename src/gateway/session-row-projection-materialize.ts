@@ -8,6 +8,7 @@ import {
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
   runWithSessionActorStorage,
+  runWithoutSessionActorStorage,
 } from "../config/sessions/session-actor-storage-binding.js";
 import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
 import { getProviderRegistryIndex } from "../plugins/provider-registry-index.js";
@@ -18,6 +19,8 @@ import {
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { getPluginRuntimeLoadContextState } from "../plugins/runtime/load-context-state.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
 import { projectSessionDeliveryFields } from "../utils/delivery-context.shared.js";
 import { readSessionRowFacts } from "./server-methods/session-placement-read-projection.js";
@@ -130,6 +133,7 @@ export function createSessionRowModelFactsReader(params: {
       row.entry === row.storedEntry &&
       !entry.parentSessionKey &&
       !resolveSessionParentSessionKey(key) &&
+      !isAcpSessionKey(key) &&
       preparedRuntimeOwnership === null &&
       !preparedAcpMeta &&
       !entry.acp;
@@ -184,7 +188,7 @@ export function createSessionRowModelFactsReader(params: {
   };
   return {
     modelFacts: read,
-    modelSearchMayMatch(search: string, mode?: "prepared-only") {
+    modelSearchMayMatch(search: string) {
       const state = params.state();
       const scope = getPluginRuntimeGatewayRequestScope();
       const registry = getPluginRuntimeGenerationRegistry() ?? getPluginRegistryForContext();
@@ -198,20 +202,12 @@ export function createSessionRowModelFactsReader(params: {
         (scope?.pluginRegistry === registry ? scope?.declaredProviderOwners : undefined) ??
           (registry && getPluginRuntimeLoadContextState(registry)?.declaredProviderOwners),
       ];
-      const reusable = searchVocabulary?.dependencies.every(
-        (value, index) => value === dependencies[index],
-      );
       if (
-        reusable &&
-        searchVocabulary!.subagentRevision !== subagentRevision &&
-        !searchVocabulary!.matches.coversRuns(subagentInputs)
+        !searchVocabulary ||
+        dependencies.some((value, index) => value !== searchVocabulary!.dependencies[index]) ||
+        (searchVocabulary.subagentRevision !== subagentRevision &&
+          !searchVocabulary.matches.coversRuns(subagentInputs))
       ) {
-        searchVocabulary = undefined;
-      }
-      if (!searchVocabulary || !reusable) {
-        if (mode === "prepared-only") {
-          return true;
-        }
         searchVocabulary = {
           dependencies,
           subagentRevision,
@@ -648,6 +644,33 @@ export function createSessionRowLookup(owner: {
           );
         },
       };
+    },
+    captureIncognitoEvent({ agentId, key }: records.Lookup) {
+      const { cfg, disposed } = owner.state();
+      if (disposed) {
+        return undefined;
+      }
+      const source = captureSessionActorStorageOwner({ agentId, sessionKey: key });
+      const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env: owner.env });
+      if (source && source.path !== storePath) {
+        return undefined;
+      }
+      if (source?.binding.actor.target.sessionKey === key) {
+        try {
+          source.binding.actor.assertReadable();
+        } catch {
+          return undefined;
+        }
+      }
+      return runWithoutSessionActorStorage(() =>
+        readIncognitoSessionRow({
+          cfg,
+          key,
+          agentId,
+          storePath,
+          assertCurrent: owner.assertCurrent,
+        }),
+      );
     },
     capture(query: records.Lookup) {
       const row = owner.lookup(query);

@@ -58,6 +58,13 @@ describe("cronFailureDetailLines", () => {
 
   it.each([
     [{ kind: "command-exit", exitCode: 7 } as const, ["Cause: command exited with code 7"]],
+    [
+      { kind: "token-budget", tokenBudget: 50_000 } as const,
+      [
+        "Cause: the run reached its token budget of 50,000 tokens.",
+        "To let it do more, raise the budget in this automation’s Advanced settings.",
+      ],
+    ],
     [{ kind: "command-timeout", mode: "wall-clock" } as const, ["Cause: command timed out"]],
     [
       { kind: "command-timeout", mode: "no-output" } as const,
