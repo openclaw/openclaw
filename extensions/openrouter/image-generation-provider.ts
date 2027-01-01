@@ -16,15 +16,18 @@ import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-au
 import { postJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveOpenRouterGenerationRequestContext } from "./generation-request-context.js";
-import { normalizeOpenRouterBaseUrl, OPENROUTER_BASE_URL } from "./provider-catalog.js";
+import { normalizeOpenRouterBaseUrl } from "./provider-catalog.js";
 
+const DEFAULT_MODEL = "google/gemini-3.1-flash-image";
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_IMAGE_RESULTS = 4;
 const CHAT_ENCODED_PAYLOADS_PER_IMAGE = 2;
-const HOSTED_GEMINI = ["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"] as const;
-const CUSTOM_GEMINI = [
+const SUPPORTED_MODELS = [
+  DEFAULT_MODEL,
+  "google/gemini-3-pro-image",
   "google/gemini-3.1-flash-image-preview",
   "google/gemini-3-pro-image-preview",
+  "openai/gpt-5.4-image-2",
 ] as const;
 const SUPPORTED_ASPECT_RATIOS = [
   "1:1",
@@ -189,20 +192,12 @@ function buildImageConfig(req: ImageGenerationRequest, model: string): Record<st
   return imageConfig;
 }
 
-function resolveImageRoute(baseUrl?: string) {
-  const canonicalBaseUrl = normalizeOpenRouterBaseUrl(baseUrl?.trim() || OPENROUTER_BASE_URL);
-  return { canonicalBaseUrl, gemini: canonicalBaseUrl ? HOSTED_GEMINI : CUSTOM_GEMINI };
-}
-
-export function buildOpenRouterImageGenerationProvider(
-  configuredBaseUrl?: string,
-): ImageGenerationProvider {
-  const { gemini: registered } = resolveImageRoute(configuredBaseUrl);
+export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvider {
   return {
     id: "openrouter",
     label: "OpenRouter",
-    defaultModel: registered[0],
-    models: [...registered, "openai/gpt-5.4-image-2"],
+    defaultModel: DEFAULT_MODEL,
+    models: [...SUPPORTED_MODELS],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "openrouter", ...ctx }),
     capabilities: {
       generate: {
@@ -234,11 +229,11 @@ export function buildOpenRouterImageGenerationProvider(
           jsonContentType: false,
         });
 
-      const { canonicalBaseUrl, gemini } = resolveImageRoute(baseUrl);
-      const model = normalizeOptionalString(req.model) ?? gemini[0];
+      const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
       const imageConfig = buildImageConfig(req, model);
       const aspectRatio = normalizeOptionalString(req.aspectRatio);
       const count = resolveIntegerOption(req.count, 1, { min: 1, max: MAX_IMAGE_RESULTS });
+      const canonicalBaseUrl = normalizeOpenRouterBaseUrl(baseUrl);
       const inputReferences = (req.inputImages ?? []).map((image) => ({
         type: "image_url",
         image_url: { url: toImageDataUrl(image) },

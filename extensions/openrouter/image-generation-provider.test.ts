@@ -35,9 +35,7 @@ type ImageRequest = Parameters<
   ReturnType<typeof buildOpenRouterImageGenerationProvider>["generateImage"]
 >[0];
 function generateImage(overrides: Partial<ImageRequest> = {}) {
-  const provider = buildOpenRouterImageGenerationProvider(
-    overrides.cfg?.models?.providers?.openrouter?.baseUrl,
-  );
+  const provider = buildOpenRouterImageGenerationProvider();
   if (!provider.defaultModel) {
     throw new Error("expected an OpenRouter default image model");
   }
@@ -93,7 +91,7 @@ describe("openrouter image generation provider", () => {
       ],
     });
     postJsonRequestMock.mockImplementationOnce((request) => {
-      expect(request).toMatchObject({ body: { model: "google/gemini-3.1-flash-image-preview" } });
+      expect(request).toMatchObject({ body: { model: "google/gemini-3.1-flash-image" } });
       return response;
     });
     const result = await generateImage({
@@ -115,7 +113,7 @@ describe("openrouter image generation provider", () => {
       url: "https://custom.openrouter.test/api/v1/chat/completions",
       headers,
       body: {
-        model: "google/gemini-3.1-flash-image-preview",
+        model: "google/gemini-3.1-flash-image",
         messages: [{ role: "user", content }],
         modalities: ["image", "text"],
         n: 2,
@@ -134,8 +132,31 @@ describe("openrouter image generation provider", () => {
     expect(response.release).toHaveBeenCalledOnce();
   });
 
+  it("keeps stable Flash when a retained custom registration switches to hosted", async () => {
+    const provider = buildOpenRouterImageGenerationProvider();
+    const request = {
+      provider: "openrouter",
+      prompt: "draw a sticker",
+      model: provider.defaultModel ?? "",
+    };
+    respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
+    await provider.generateImage({ ...request, cfg: customConfig() });
+    expect(postRequest().url).toBe("https://custom.openrouter.test/api/v1/chat/completions");
+    postJsonRequestMock.mockClear();
+    respond({ data: [{ b64_json: "cG5n" }] });
+    await provider.generateImage({ ...request, cfg: {} });
+    expect(postRequest()).toMatchObject({
+      url: "https://openrouter.ai/api/v1/images",
+      body: { model: "google/gemini-3.1-flash-image" },
+    });
+  });
+
   it.each([
-    { model: "", expected: "google/gemini-3.1-flash-image-preview" },
+    { model: "", expected: "google/gemini-3.1-flash-image" },
+    {
+      model: "google/gemini-3.1-flash-image-preview",
+      expected: "google/gemini-3.1-flash-image-preview",
+    },
     { model: "google/gemini-3.1-flash-image", expected: "google/gemini-3.1-flash-image" },
   ])("uses the custom endpoint selection for model '$model'", async ({ model, expected }) => {
     respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });

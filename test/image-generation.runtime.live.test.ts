@@ -10,7 +10,10 @@ import { isLiveProfileKeyModeEnabled, isLiveTestEnabled } from "../src/agents/li
 import { resolveApiKeyForProviderCore } from "../src/agents/model-auth.js";
 import { loadConfig, type OpenClawConfig } from "../src/config/config.js";
 import { DEFAULT_LIVE_IMAGE_MODELS } from "../src/image-generation/live-test-helpers.js";
-import { resolveImageGenerationModelCapabilities } from "../src/image-generation/runtime.js";
+import {
+  generateImage,
+  resolveImageGenerationModelCapabilities,
+} from "../src/image-generation/runtime.js";
 import { isTruthyEnvValue } from "../src/infra/env.js";
 import { getShellEnvAppliedKeys } from "../src/infra/shell-env.js";
 import {
@@ -366,11 +369,48 @@ describe("image generation live provider filter coverage", () => {
     };
     const stable = "google/gemini-3.1-flash-image";
     expect((await resolveLiveImageProvider(entry, {})).providerModel).toBe(stable);
-    expect((await resolveLiveImageProvider(entry, cfg)).providerModel).toBe(`${stable}-preview`);
-    expect((await resolveLiveImageProvider(entry, cfg, `openrouter/${stable}`)).providerModel).toBe(
-      stable,
-    );
+    expect((await resolveLiveImageProvider(entry, cfg)).providerModel).toBe(stable);
+    expect(
+      (await resolveLiveImageProvider(entry, cfg, `openrouter/${stable}-preview`)).providerModel,
+    ).toBe(`${stable}-preview`);
   });
+
+  it.each(["saved", "override"])(
+    "routes the .25 %s stable Flash shorthand to a custom OpenRouter endpoint",
+    async (source) => {
+      const entry = PROVIDER_CASES.find((row) => row.providerId === "openrouter");
+      assert(entry);
+      const stable = "google/gemini-3.1-flash-image";
+      const cfg = {
+        models: {
+          providers: {
+            openrouter: { baseUrl: "https://custom.openrouter.test/api/v1", models: [] },
+          },
+        },
+        agents: {
+          defaults: {
+            mediaModels: { image: { primary: source === "saved" ? stable : undefined } },
+          },
+        },
+      };
+      const { provider } = await resolveLiveImageProvider(entry, cfg);
+      const local = {
+        ...provider,
+        generateImage: async ({ model }: { model: string }) => ({
+          model,
+          images: [{ buffer: Buffer.from("png"), mimeType: "image/png" }],
+        }),
+      };
+      const result = await generateImage(
+        { cfg, prompt: "sticker", modelOverride: source === "override" ? stable : undefined },
+        {
+          getProvider: (id) => (id === "openrouter" ? local : undefined),
+          listProviders: () => [local],
+        },
+      );
+      expect(result).toMatchObject({ provider: "openrouter", model: stable });
+    },
+  );
 
   it("fails filtered sweeps when no requested provider is attempted", () => {
     expect(() =>
