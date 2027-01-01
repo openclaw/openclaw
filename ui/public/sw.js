@@ -206,14 +206,15 @@ function updateMissingBundle(path, response) {
   if (response.status !== 404 && !missingBundles.has(path)) {
     return;
   }
-  // A private response can update the browser's copy. A no-store response can leave it untouched.
-  const vary = response.headers.get("Vary");
-  if (!permitsHttpStorage(response) || (vary && !/^accept-encoding$/i.test(vary))) {
+  // A URL alone can't identify a missing variant. After a repair, let the browser
+  // match Vary itself so a reload doesn't bypass a usable private copy.
+  const vary = response.headers.get("Vary") || "";
+  if (!permitsHttpStorage(response) || /(?:^|,)\s*\*\s*(?:,|$)/u.test(vary)) {
     return;
   }
   if (response.status === 200) {
     missingBundles.delete(path);
-  } else if (response.status === 404) {
+  } else if (response.status === 404 && (!vary || /^accept-encoding$/i.test(vary))) {
     const matches = (asset) => asset.path === path;
     if (OFFLINE_BOOT?.assets.some(matches) || OFFLINE_BOOT?.deferredAssets.some(matches)) {
       missingBundles.add(path);

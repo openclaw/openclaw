@@ -302,7 +302,8 @@ describe("Control UI service worker HTTP recovery", () => {
       assets: [{ ...offlineBootFixture.assets[1], path }],
     });
     const url = scope + path;
-    const cached = () => new Response("theme", { headers: { "Cache-Control": "private" } });
+    const cached = () =>
+      new Response("theme", { headers: { "Cache-Control": "private", Vary: "Cookie" } });
     worker.fetch
       .mockResolvedValueOnce(
         new Response("missing", {
@@ -362,9 +363,14 @@ describe("Control UI service worker HTTP recovery", () => {
     expect(worker.cachePut).not.toHaveBeenCalled();
   });
 
-  it.each(["private", "no-store"])(
-    "handles a %s background download after a miss",
-    async (policy) => {
+  it.each([
+    { policy: "private", vary: "Accept-Encoding", repaired: true },
+    { policy: "private", vary: "Accept-Encoding, Cookie", repaired: true },
+    { policy: "private", vary: "*", repaired: false },
+    { policy: "no-store", vary: "Accept-Encoding", repaired: false },
+  ])(
+    "handles a $policy background download with Vary: $vary after a miss",
+    async ({ policy, vary, repaired }) => {
       vi.useFakeTimers();
       try {
         const scope = "https://control.example/openclaw/";
@@ -378,7 +384,8 @@ describe("Control UI service worker HTTP recovery", () => {
         worker.fetch.mockResolvedValueOnce(new Response("missing", { status: 404 }));
         expect((await worker.dispatch({ url }))?.status).toBe(404);
 
-        const cached = () => new Response("build asset", { headers: { "Cache-Control": policy } });
+        const cached = () =>
+          new Response("build asset", { headers: { "Cache-Control": policy, Vary: vary } });
         worker.fetch.mockImplementation(async () => cached());
         const background = worker.probe({ saveData: false });
         await vi.runAllTimersAsync();
@@ -390,10 +397,14 @@ describe("Control UI service worker HTTP recovery", () => {
         expect(worker.cache.has(url)).toBe(false);
 
         worker.fetch.mockImplementation(async (_, options) => {
-          const reload = options?.cache === "reload";
-          return reload === (policy === "no-store") ? cached() : Response.error();
+          if (options?.cache === "reload") {
+            return repaired ? Response.error() : new Response("downloaded");
+          }
+          return repaired ? cached() : new Response("missing", { status: 404 });
         });
-        expect(await (await worker.dispatch({ url }))?.text()).toBe("build asset");
+        expect(await (await worker.dispatch({ url }))?.text()).toBe(
+          repaired ? "build asset" : "downloaded",
+        );
       } finally {
         vi.useRealTimers();
       }
