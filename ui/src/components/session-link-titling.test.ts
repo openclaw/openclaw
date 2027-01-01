@@ -947,7 +947,7 @@ describe("agent-owned link titles", () => {
       },
     };
     const expected = {
-      "/chat/main": "Main conversation",
+      "/chat/main": rosterAgent === "main" ? "Roster title" : "Main conversation",
       "/chat/work": "Work conversation",
       "/chat/work/~key/global": "Literal conversation",
     };
@@ -964,7 +964,7 @@ describe("agent-owned link titles", () => {
             agentId: rosterAgent,
             kind: "global",
             updatedAt: 1,
-            displayName: `${rosterAgent === "main" ? "Main" : "Work"} conversation`,
+            displayName: "Roster title",
           },
         ]
       : [];
