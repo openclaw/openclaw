@@ -245,6 +245,30 @@ it("checks asserted production results irrespective of module names, not unused 
   expect(check(1)).toContain("observable-model-profile.test.ts: 1 > 0");
 });
 
+it("distinguishes a YAML-fed selector with independent inputs from a fixture-only copy", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/fallback-model-profile.test.ts";
+  write(
+    file,
+    `import { resolveThinkingSelectionForModel } from './thinking.js';
+    it('uses the supported fallback', () => {
+      const authored = parseYaml(input).spec.level;
+      const options = { ...params, level: authored };
+      expect(resolveThinkingSelectionForModel(options).level).toBe('off');
+    });`,
+  );
+  check(0);
+  write(
+    file,
+    `import { copy } from './copy.js';
+    it('wraps a literal', () => {
+      const authored = parseYaml(input).spec.level;
+      expect(copy({ level: authored }).level).toBe('high');
+    });`,
+  );
+  expect(check(1)).toContain("fallback-model-profile.test.ts: 1 > 0");
+});
+
 it("follows namespace imports through a local profile selector", () => {
   const { write, check } = repo();
   write(
@@ -747,6 +771,19 @@ it("runs the profile guard once in changed, hosted central and full lint plans",
     [...guard, "--base", "prepared", "--no-merge-base"],
   ]);
   expect(lint(createChangedCheckPlan(full, hosted))).toEqual([
+    [...guard, "--base", "prepared", "--no-merge-base"],
+  ]);
+  const delegated = {
+    ...hosted,
+    env: { ...hosted.env, GITHUB_ACTIONS: "true", PROFILE_RATCHET_JOB: "true" },
+  };
+  for (const lanes of [changed, scopeOnly, full]) {
+    expect(lint(createChangedCheckPlan(lanes, delegated))).toEqual([]);
+  }
+  expect(lint(createChangedCheckPlan(changed, { ...delegated, staged: true }))).toEqual([
+    [...guard, "--staged"],
+  ]);
+  expect(lint(createChangedCheckPlan(changed, { ...delegated, base: "prepared" }))).toEqual([
     [...guard, "--base", "prepared", "--no-merge-base"],
   ]);
   expect(lint(createChangedCheckPlan(full, { env: {} }))).toEqual([["lint"]]);

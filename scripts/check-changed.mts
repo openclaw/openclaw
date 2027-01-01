@@ -501,6 +501,13 @@ export function createChangedCheckPlan(
         : []),
   ];
   const controllerGuardArgs = ["check:control-ui-controllers", ...ratchetArgs];
+  const hostedProfileInventory =
+    options.lintOnly &&
+    options.lintSelection?.central &&
+    !options.staged &&
+    !options.base &&
+    baseEnv.GITHUB_ACTIONS === "true" &&
+    baseEnv.PROFILE_RATCHET_JOB === "true";
   const profileGuardArgs = [
     "exec",
     "node",
@@ -645,7 +652,9 @@ export function createChangedCheckPlan(
             }
             if (command.args[0] === "lint") {
               return [
-                { ...command, name: "model profile lint", args: profileGuardArgs },
+                ...(hostedProfileInventory
+                  ? []
+                  : [{ ...command, name: "model profile lint", args: profileGuardArgs }]),
                 { ...command, name: "Control UI controller guard", args: controllerGuardArgs },
                 {
                   ...command,
@@ -873,6 +882,7 @@ export function createChangedCheckPlan(
   }
   if (
     !runAll &&
+    !hostedProfileInventory &&
     result.paths.some(
       (file) =>
         file === SHRINK_RATCHET_OWNER_PATH ||

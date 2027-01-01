@@ -258,6 +258,30 @@ function mirrorTests(file: string, source: string) {
       }
     },
   });
+  function hasIndependentInput(
+    value: Node,
+    scope: Scope,
+    assertion: NodePath,
+    seen = new Set<Node>(),
+  ): boolean {
+    const origin = originOf(value, scope);
+    if (seen.has(origin)) {
+      return false;
+    }
+    seen.add(origin);
+    if (origin.type === "ObjectExpression") {
+      return origin.properties.some((property) => {
+        if (property.type === "SpreadElement") {
+          return hasIndependentInput(property.argument, scope, assertion, seen);
+        }
+        return (
+          property.type === "ObjectProperty" &&
+          hasIndependentInput(property.value, scope, assertion, seen)
+        );
+      });
+    }
+    return !usesProfile(value, scope, "input", assertion);
+  }
   function usesProfile(
     value: Node,
     scope: Scope,
@@ -309,7 +333,7 @@ function mirrorTests(file: string, source: string) {
         ) {
           found =
             part.arguments.length === 0 ||
-            part.arguments.some((arg) => !usesProfile(arg, scope, "input", assertion));
+            part.arguments.some((arg) => hasIndependentInput(arg, scope, assertion));
         } else if (
           mode === "result" &&
           receiver.type === "Identifier" &&
