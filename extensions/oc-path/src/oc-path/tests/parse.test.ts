@@ -78,6 +78,7 @@ describe("parseMd", () => {
     ["# reviewers\n  !!map {team: Alice\n}", "!!map {team: Alice\n}"],
     ['&ids ["Alice # Bob",Carol]', '&ids ["Alice # Bob",Carol]'],
     ['!!seq ["Alice # Bob",Carol]', '!!seq ["Alice # Bob",Carol]'],
+    ["# reviewers\n  [Alice, Bob]\n  ]", "[Alice, Bob]"],
     ["# reviewers\n  [Alice, Bob\n]\n]", "[Alice, Bob\n]"],
     ["# reviewers\n  [Alice, Bob\n]]", "[Alice, Bob\n]"],
     ['&ids ["Alice # Bob",\n  Carol]', '&ids ["Alice # Bob",\n  Carol]'],

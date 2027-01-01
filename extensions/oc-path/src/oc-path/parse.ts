@@ -158,12 +158,17 @@ function readIndentedValue(
     doc = parseDocument(source, options);
   }
   const error = doc.errors[0];
-  if (error && (addCloser || boundary < stop)) {
-    const firstValue = isMap(doc.contents) ? doc.contents.items[0]?.value : undefined;
+  if (error) {
+    const firstPair = isMap(doc.contents) ? doc.contents.items[0] : undefined;
+    const firstValue = firstPair?.value;
+    const token = source[error.pos[0]];
+    const unexpectedCloser = error.code === "UNEXPECTED_TOKEN" && (token === "]" || token === "}");
     const end =
-      addCloser && isCollection(firstValue) && firstValue.flow
+      isCollection(firstValue) &&
+      firstValue.flow &&
+      (addCloser || (unexpectedCloser && firstPair && keyLineComment(firstPair)))
         ? firstValue.range?.[1]
-        : isCollection(firstValue) || isScalar(firstValue)
+        : (addCloser || boundary < stop) && (isCollection(firstValue) || isScalar(firstValue))
           ? firstValue.range?.[2]
           : undefined;
     if (end !== undefined && end < source.length && end <= error.pos[0]) {
