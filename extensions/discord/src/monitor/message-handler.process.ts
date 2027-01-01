@@ -577,7 +577,7 @@ async function processDiscordMessageWithHistory(
       },
       onNormalDelivered: isStatusNotice ? undefined : () => sourceReplyReference.markSent(),
     });
-    if (info.completedReply && deliveryResult.visibleReplySent) {
+    if (!draftPreview.isProgressMode && info.completedReply && deliveryResult.visibleReplySent) {
       await draftStream?.deleteCurrentMessage();
     }
     return deliveryResult;

@@ -551,6 +551,7 @@ describe("processDiscordMessage draft streaming recovery", () => {
     { mode: "block", previewFirst: true, delivered: true },
     { mode: "partial", previewFirst: true, delivered: true },
     { mode: "block", previewFirst: false, delivered: true },
+    { mode: "progress", previewFirst: true, delivered: true },
   ] as const)(
     "keeps live previews after completed delivery ($mode, preview=$previewFirst, delivered=$delivered)",
     async ({ mode, previewFirst, delivered }) => {
@@ -592,6 +593,8 @@ describe("processDiscordMessage draft streaming recovery", () => {
       });
       const first = "First completed answer. ".repeat(12).trim();
       const second = "Second completed answer. ".repeat(12).trim();
+      const statusText = "Finish both requests";
+      const media = mode === "progress" ? { mediaUrl: "https://example.test/report.txt" } : {};
       const send = async (params: unknown) => {
         if (
           !params ||
@@ -609,6 +612,9 @@ describe("processDiscordMessage draft streaming recovery", () => {
           typeof reply.text !== "string"
         ) {
           throw new Error("Expected Discord reply text");
+        }
+        if (mode === "progress" && reply.text === first) {
+          expect(reply).toMatchObject(media);
         }
         if (reply.text === first && !delivered) {
           return { visibleReplySent: false };
@@ -635,25 +641,40 @@ describe("processDiscordMessage draft streaming recovery", () => {
         }
         expect(params?.replyOptions?.disableBlockStreaming).toBe(true);
         if (previewFirst) {
-          await params?.replyOptions?.onPartialReply?.({ text: first });
+          if (mode === "progress") {
+            await params?.replyOptions?.onPlanUpdate?.({
+              steps: [{ step: statusText, status: "in_progress" }],
+            });
+          } else {
+            await params?.replyOptions?.onPartialReply?.({ text: first });
+          }
           await stream.flush();
           originalId = stream.messageId();
           expect(originalId).toBeDefined();
-          expect(visible.get(originalId!)).toBe(first);
+          if (mode === "progress") {
+            expect(visible.get(originalId!)).toContain(statusText);
+          } else {
+            expect(visible.get(originalId!)).toBe(first);
+          }
         }
         await dispatch.dispatcherOptions.deliver(
-          { text: first },
+          { text: first, ...media },
           { kind: "block", completedReply: true },
         );
         await params?.replyOptions?.onAssistantMessageStart?.();
         await params?.replyOptions?.onPartialReply?.({ text: second });
         await stream.flush();
-        expect([...visible.values()].filter((text) => text === second)).toEqual([second]);
+        if (mode === "progress") {
+          expect(visible.get(originalId!)).toContain(statusText);
+        } else {
+          expect([...visible.values()].filter((text) => text === second)).toEqual([second]);
+        }
         await sendFinal(params, { text: second });
       });
       await runDraft({
         ...createDirectMessageContextOverrides(),
-        discordConfig: { streaming: { mode, block: { enabled: false } } },
+        discordConfig:
+          mode === "progress" ? {} : { streaming: { mode, block: { enabled: false } } },
       });
       if (originalId !== undefined) {
         expect(visible.has(originalId)).toBe(!delivered);
