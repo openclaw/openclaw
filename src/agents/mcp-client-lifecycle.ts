@@ -27,8 +27,6 @@ export function isMcpConnectTimeout(error: unknown): boolean {
   );
 }
 
-const REMOTE_SESSION_TERMINATION_BUDGET_MS = 1_000;
-
 export function isMcpHttpSessionExpired(
   session: Pick<LifecycleSession, "transport" | "transportType">,
   error: unknown,
@@ -181,12 +179,11 @@ export async function disposeMcpClient(
     }
   };
   try {
-    const graceful = (async () => {
+    const remote = (async () => {
       if (session.transportType === "streamable-http") {
         try {
           const termination = session.transport.terminateSession?.();
-          const budgetMs = Math.min(timeoutMs, REMOTE_SESSION_TERMINATION_BUDGET_MS);
-          if (termination && !(await settlesWithin(termination, budgetMs))) {
+          if (termination && !(await settlesWithin(termination, timeoutMs))) {
             logWarn(
               "bundle-mcp: remote session termination did not settle in time; continuing local cleanup",
             );
@@ -197,10 +194,12 @@ export async function disposeMcpClient(
           );
         }
       }
+    })();
+    const graceful = (async () => {
       await ignoreCloseFailure(() => session.transport.close());
       await ignoreCloseFailure(() => session.client.close());
     })();
-    const closed = await settlesWithin(graceful, timeoutMs);
+    const [closed] = await Promise.all([settlesWithin(graceful, timeoutMs), remote]);
     if (closed) {
       return failed ? "uncertain" : "closed";
     }

@@ -2521,30 +2521,32 @@ describe("disposeSession timeout", () => {
         );
         expect((await runtime.getCatalog()).tools).toHaveLength(1);
         const materialized = await materializeTools({ runtime });
-        if (rejectLocalClose) {
-          const dispose = mcpClientLifecycle.disposeMcpClient;
-          const disposing = vi
-            .spyOn(mcpClientLifecycle, "disposeMcpClient")
-            .mockImplementationOnce((session, timeoutMs) =>
-              dispose(
-                {
-                  ...session,
-                  client: {
-                    close: async () => {
-                      await session.client.close();
-                      throw new Error("local MCP client close rejected");
-                    },
+        const dispose = mcpClientLifecycle.disposeMcpClient;
+        const disposing = vi
+          .spyOn(mcpClientLifecycle, "disposeMcpClient")
+          .mockImplementationOnce((session) => {
+            if (!rejectLocalClose) {
+              return dispose(session, 50);
+            }
+            return dispose(
+              {
+                ...session,
+                client: {
+                  close: async () => {
+                    await session.client.close();
+                    throw new Error("local MCP client close rejected");
                   },
                 },
-                timeoutMs,
-              ),
+              },
+              50,
             );
-          onTestFinished(() => disposing.mockRestore());
-        }
+          });
+        onTestFinished(() => disposing.mockRestore());
         const start = Date.now();
         await runtime.dispose();
         expect(Date.now() - start).toBeLessThan(2_500);
         expect(server.terminationCount()).toBe(1);
+        await expect(server.terminationStarted).resolves.toBe("hanging-delete-server-1");
         await manager.disposeSession(runtime.sessionId);
         expect(manager.listRuntimeKeys()).toEqual([]);
         const cleanupScope = createAgentCleanupScope();

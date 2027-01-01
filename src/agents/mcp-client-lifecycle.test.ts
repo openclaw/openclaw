@@ -39,11 +39,18 @@ describe("disposeMcpClient", () => {
     onTestFinished(() => {
       vi.useRealTimers();
     });
+    const terminateSession = vi.fn(() => termination.promise);
     const pending = disposeMcpClient(
-      session({ terminateSession: () => termination.promise, closeTransport, closeClient }),
+      session({ terminateSession, closeTransport, closeClient }),
+      1_400,
     );
-    await vi.advanceTimersByTimeAsync(999);
-    expect(closeTransport).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(closeTransport).toHaveBeenCalledOnce();
+    expect(closeClient).toHaveBeenCalledOnce();
+    expect(terminateSession).toHaveBeenCalledBefore(closeTransport);
+    expect(closeTransport).toHaveBeenCalledBefore(closeClient);
+    await vi.advanceTimersByTimeAsync(1_399);
+    expect(warn).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     const outcome = await pending;
     expect(outcome).toBe("closed");
