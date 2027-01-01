@@ -554,8 +554,12 @@ it("keeps that ID on every Retry when the Gateway already knows the message", as
     await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(attempt));
     await waitForFast(() => expect(host.chatQueue[0]?.sendError).toContain("already used"));
   }
-  const ids = requestCalls(host.request, "chat.send").map(([, params]) => params);
-  expect(ids).toMatchObject(Array(3).fill({ idempotencyKey: started.sendRunId }));
+  const same = { idempotencyKey: started.sendRunId };
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    same,
+    same,
+    same,
+  ]);
 });
 
 it("drops a message that an earlier page had sent once its receipt arrives", async () => {
