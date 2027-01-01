@@ -2094,19 +2094,26 @@ test.for([
 );
 
 test.for([
-  { id: "start", why: "its start arrived", route: { delivered: true } },
+  {
+    id: "start",
+    why: "its start arrived",
+    answer: ["Finished."],
+    route: { delivered: true },
+  },
   {
     id: "first",
     why: "the first of two messages arrived",
+    answer: ["Finished.", "Full report."],
     firstRoute: { ok: true, delivered: true },
     route: { delivered: false },
   },
   {
     id: "held",
     why: "the send queue still holds it",
+    answer: ["Finished."],
     route: { delivered: false, queueCustody: "held" as const },
   },
-])("an answer is not repeated when $why", async ({ id, firstRoute, route }, { signal }) => {
+])("an answer is not repeated when $why", async ({ id, answer, firstRoute, route }, { signal }) => {
   const wait = await startYieldedWait(`part-${id}`, ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
   if (firstRoute) {
@@ -2118,7 +2125,7 @@ test.for([
     await admitModelTurn(params);
     tries++;
     return {
-      payloads: [{ text: "Finished." }, { text: "Full report." }],
+      payloads: answer.map((text) => ({ text })),
       meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
     };
   });
