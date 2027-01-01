@@ -31,7 +31,24 @@ type WithOwnedTranscriptWrite = <T>(operation: () => Promise<T> | T) => Promise<
 
 export async function prepareEmbeddedAttemptTranscriptLifecycle({
   runAbortController,
-  attempt,
+  attempt: {
+    abortSignal,
+    admittedRunContext,
+    config,
+    runId,
+    replyOperation,
+    sessionFile,
+    sessionId,
+    sessionKey,
+    sessionManager,
+    sessionPersistence,
+    toolUsageRecorder,
+    sessionTarget: originalSessionTarget,
+    preparedSessionTarget: preparedTarget,
+    onAgentEvent,
+    messageChannel,
+    messageProvider,
+  },
   externalAbortController,
 }: {
   runAbortController?: AbortController;
@@ -66,21 +83,6 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
   transcriptLifecycle: ReturnType<typeof createEmbeddedAttemptTranscriptLifecycle>;
   withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
 }> {
-  const {
-    abortSignal,
-    admittedRunContext,
-    config,
-    runId,
-    replyOperation,
-    sessionFile,
-    sessionId,
-    sessionKey,
-    sessionManager,
-    sessionPersistence,
-    toolUsageRecorder,
-    sessionTarget: originalSessionTarget,
-    preparedSessionTarget: preparedTarget,
-  } = attempt;
   preparedTarget?.assertCurrent();
   const initialWriter = getOwnedSessionTranscriptInitialWriter({
     sessionFile,
@@ -120,9 +122,13 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
     runId,
     sessionId,
     onDrained: async () => {
+      const binding = ownedTranscriptWriteContext.sessionActor;
       try {
-        await ownedTranscriptWriteContext.sessionActor?.actor.release();
+        await binding?.actor.release();
       } finally {
+        if (binding) {
+          binding.storageWait = undefined;
+        }
         generation?.release();
       }
     },
@@ -243,10 +249,10 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
     await toolUsageRecorder?.bindTranscript(ownedTranscriptWriteContext.sessionActor?.database);
     if (ownedTranscriptWriteContext.sessionActor) {
       ownedTranscriptWriteContext.sessionActor.toolUsageRecorder = toolUsageRecorder;
-      ownedTranscriptWriteContext.sessionActor.storageWait = createStorageWait(attempt, [
-        abortSignal,
-        runAbortController?.signal,
-      ]);
+      ownedTranscriptWriteContext.sessionActor.storageWait = createStorageWait(
+        { runId, sessionKey, replyOperation, onAgentEvent, messageChannel, messageProvider },
+        [abortSignal, runAbortController?.signal],
+      );
     }
     externalAbortController.arm();
     await externalAbortController.throwIfFiredAfterPrepCleanup();

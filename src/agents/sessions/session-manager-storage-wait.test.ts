@@ -4,6 +4,7 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { getOwnedSessionTranscriptActor } from "../../config/sessions/transcript-write-context.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
+import { prepareEmbeddedAttemptTranscriptLifecycle } from "../embedded-agent-runner/run/attempt-transcript-lifecycle-prepare.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import { SessionManager } from "./session-manager.js";
@@ -91,5 +92,29 @@ it("stops waiting for space once the turn is stopped", async () => {
     await expect(manager.appendMessageAsync(makeUserMessage("hi", 2))).rejects.toThrow("full");
     expect(write).toHaveBeenCalledOnce();
     expect(await saved()).not.toContainEqual(expect.objectContaining({ type: "message" }));
+  });
+});
+
+it("lets go of a finished turn's callbacks", async () => {
+  await withSessionState("storage-wait-release", async ({ scope }) => {
+    const prepared = await prepareEmbeddedAttemptTranscriptLifecycle({
+      attempt: {
+        config: {},
+        runId: "storage-wait-release",
+        sessionId: scope.sessionId,
+        sessionFile: scope.sessionKey,
+        sessionKey: scope.sessionKey,
+        sessionTarget: scope,
+      },
+      runAbortController: new AbortController(),
+      externalAbortController: { arm() {}, async throwIfFiredAfterPrepCleanup() {} },
+    });
+    const binding = expectDefined(
+      prepared.ownedTranscriptWriteContext.sessionActor,
+      "session actor",
+    );
+    expect(binding.storageWait).toBeDefined();
+    await prepared.transcriptLifecycle.dispose();
+    expect(binding.storageWait).toBeUndefined();
   });
 });

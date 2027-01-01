@@ -55,6 +55,7 @@ export function createRunToolUsageRecorder(params: {
   const startedAt = now();
   const pending = new Map<string, ToolUsageRow>();
   let generation: number | undefined;
+  let takenAppends = new WeakSet<AgentToolUsageAppend>();
   let coCommit = false;
   let closed = false;
   let unavailable = false;
@@ -68,6 +69,7 @@ export function createRunToolUsageRecorder(params: {
     discard(nextGeneration) {
       generation = nextGeneration;
       pending.clear();
+      takenAppends = new WeakSet();
     },
   };
   recorders.add(active);
@@ -119,10 +121,12 @@ export function createRunToolUsageRecorder(params: {
       }
       const rows = [...pending.values()];
       pending.clear();
-      return { kind: "flush", runId: params.runId, generation, rows, now: now() };
+      const append = { kind: "flush", runId: params.runId, generation, rows, now: now() } as const;
+      takenAppends.add(append);
+      return append;
     },
     rolledBack(append) {
-      if (closed || append?.kind !== "flush" || append.generation !== generation) {
+      if (closed || append?.kind !== "flush" || !takenAppends.delete(append)) {
         return;
       }
       for (const row of append.rows) {
