@@ -446,22 +446,28 @@ export async function processGatewayAllowlist(
     cronExecutionSource !== undefined &&
     cronExecutionSource.agentId === params.agentId &&
     Boolean(cronExecutionSource.jobId.trim() && cronExecutionSource.jobConfigRevision.trim());
-  const renewalHint = (canSave: boolean) =>
-    login?.oneShotDirectory
-      ? `\n${LOGIN_DIRECTORY_WARNING}`
-      : login?.openLoginInput
-        ? "\nThis terminal accepts additional commands. Review it for one run or specify the command to run with -c."
-        : login
-          ? scheduledLogin && !verifiedJob
-            ? "\nConnect a reviewer for one run. To save permission, retry from the registered scheduled job."
-            : !canSave
-              ? "\nConnect a reviewer in Control UI and retry for one run. This command needs approval each time."
-              : cronExecutionSource
-                ? "\nConnect a reviewer and rerun the same job revision. Review login startup and choose Always allow if policy permits."
-                : "\nReview this login operation interactively with the same agent, command, directory and environment. Choose Always allow if policy permits."
-          : hasAllowlistMiss
-            ? execApprovalRenewalHint(approvals.allowlist)
-            : "";
+  const renewalHint = (canSave: boolean) => {
+    if (!login) {
+      return hasAllowlistMiss ? execApprovalRenewalHint(approvals.allowlist) : "";
+    }
+    if (login.oneShotDirectory) {
+      return `\n${LOGIN_DIRECTORY_WARNING}`;
+    }
+    if (login.openLoginInput) {
+      return "\nThis terminal accepts additional commands. Review it for one run or specify the command to run with -c.";
+    }
+    if (!scheduledLogin) {
+      return canSave
+        ? "\nReview this login operation interactively with the same agent, command, directory and environment. Choose Always allow if policy permits."
+        : "\nReview this login operation interactively for one run. This command needs approval each time.";
+    }
+    if (!verifiedJob) {
+      return "\nConnect a reviewer for one run. To save permission, retry from the registered scheduled job.";
+    }
+    return canSave
+      ? "\nConnect a reviewer and rerun the same job revision. Review login startup and choose Always allow if policy permits."
+      : "\nConnect a reviewer in Control UI and retry for one run. This command needs approval each time.";
+  };
   const denyHeadlessApproval = (canSave = false): ProcessGatewayAllowlistResult => {
     const text = params.approvalFollowupText
       ? `${params.approvalFollowupText}\nCommand: ${params.command}`
