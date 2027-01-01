@@ -1,13 +1,18 @@
 /* @vitest-environment jsdom */
 import { expect, it, onTestFinished } from "vitest";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
+import { capability, loginOption } from "../../test-helpers/model-providers.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { persistFirstRunActivationReceipt } from "../model-setup/first-run-activation-receipt.ts";
-import { useFirstRunFixtures } from "../model-setup/model-setup-first-run.test-support.ts";
+import {
+  detection,
+  useFirstRunFixtures,
+} from "../model-setup/model-setup-first-run.test-support.ts";
 import { createModelProviders } from "./model-providers-controller.ts";
 import {
+  appendPage,
   createHarness,
   createEmptyModelProvidersRouteData,
 } from "./model-providers-page.test-support.tsx";
@@ -366,3 +371,79 @@ it.each([
     }
   },
 );
+
+async function openDetectedCatalog(options: Partial<typeof detection> = {}) {
+  const harness = createHarness("main");
+  harness.snapshot.hello!.features!.methods!.push(
+    "openclaw.setup.detect",
+    "openclaw.setup.activate.start",
+  );
+  const original = harness.request.getMockImplementation()!;
+  harness.request.mockImplementation(async (method, ...args) => {
+    if (method === "models.authStatus") {
+      return {
+        ts: 1,
+        providers: [],
+        providerCapabilities: [
+          capability("ollama", {
+            quickApiKeySetup: true,
+            apiKeySupported: true,
+            loginOptions: [loginOption("ollama/login", "ollama", "Ollama sign-in", "oauth")],
+          }),
+        ],
+      };
+    }
+    if (method === "openclaw.setup.detect" || method === "openclaw.setup.options") {
+      return { ...detection, ...options };
+    }
+    return original(method, ...args);
+  });
+  const page = appendPage(harness.context);
+  const trigger = () => page.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+  await waitForSolid(() => expect(trigger()?.disabled).toBe(false));
+  trigger()!.click();
+  await waitForSolid(() =>
+    expect(page.querySelector("[data-models-catalog-search]")).not.toBeNull(),
+  );
+  return { page, ...harness };
+}
+
+const localModel = {
+  kind: "provider-auto:ollama",
+  brandId: "ollama",
+  label: "Ollama",
+  modelRef: "ollama/example",
+  detail: "Installed",
+  recommended: false,
+  credentials: true,
+};
+
+it("returns from account methods to the same filtered catalog and local results", async () => {
+  const { page } = await openDetectedCatalog({ candidates: [localModel] });
+  const catalog = page.querySelector<HTMLElement>("[data-models-catalog]")!;
+  const search = catalog.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+  const local = Array.from(catalog.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+    (tab) => tab.textContent?.includes("Local models"),
+  )!;
+  local.click();
+  search.value = "ollama";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitForSolid(() => expect(local.getAttribute("aria-selected")).toBe("true"));
+  const result = catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]');
+  expect(result).not.toBeNull();
+  catalog
+    .querySelector<HTMLButtonElement>('[data-models-catalog-provider="account:ollama"] button')!
+    .click();
+  await waitForSolid(() =>
+    expect(page.querySelector("[data-models-login-api-key]")).not.toBeNull(),
+  );
+  expect(catalog.hidden).toBe(true);
+  page.querySelector<HTMLButtonElement>(".model-provider-flow__breadcrumbs button")!.click();
+  await waitForSolid(() => expect(catalog.hidden).toBe(false));
+  expect(page.querySelector("[data-models-catalog]")).toBe(catalog);
+  expect(page.querySelector("[data-models-catalog-search]")).toBe(search);
+  expect(search.value).toBe("ollama");
+  expect(local.getAttribute("aria-selected")).toBe("true");
+  expect(catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]')).toBe(result);
+  expect(page.querySelector("[data-models-login-api-key]")).toBeNull();
+});

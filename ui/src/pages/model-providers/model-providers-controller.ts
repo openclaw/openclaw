@@ -285,6 +285,7 @@ export function createModelProviders(
       };
     },
     canStart: canMutate,
+    onDiscover: () => discovery.open(inputs.routeData?.firstRun === true),
     onApiKey: openApiKey,
     canContinue: () => mutationBlockedReason() === null,
     refresh: (providerId) => {
