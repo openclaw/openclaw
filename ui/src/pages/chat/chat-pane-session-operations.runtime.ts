@@ -318,8 +318,8 @@ export async function createCapturedChatSession({
   }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner([
-      ...state.chatAttachments.filter((attachment) => !referenceIds.has(attachment.id)),
-      ...newCommandAttachments,
+      ...state.chatAttachments,
+      ...newCommandAttachments.filter((attachment) => !attachment.workContext),
     ]),
     draft: newCommandText ?? state.chatMessage,
     ...(!newCommandText && state.chatMentions?.length

@@ -51,6 +51,7 @@ function startNewChat({
   historyLoad,
   submitFromComposer = false,
   prepare,
+  createSession,
 }: {
   newCommandText?: string;
   newCommandAttachments?: ChatAttachment[];
@@ -58,6 +59,7 @@ function startNewChat({
   historyLoad?: "refresh" | "first" | "first-failed";
   submitFromComposer?: boolean;
   prepare?: (state: ReturnType<typeof makeChatHost>) => void;
+  createSession?: () => Promise<string>;
 } = {}) {
   const state = Object.assign(
     makeChatHost({
@@ -103,7 +105,7 @@ function startNewChat({
       phase: "pending-presentation",
     });
   }
-  const create = vi.fn(async () => "agent:main:new-chat");
+  const create = vi.fn(createSession ?? (async () => "agent:main:new-chat"));
   const onSessionChange = vi.fn(() => true);
   const context = { gateway: createApplicationGateway().gateway } as ApplicationContext;
   const params: Parameters<typeof createCapturedChatSession>[0] = {
@@ -246,6 +248,57 @@ describe("createCapturedChatSession on a chat with a board", () => {
 });
 
 describe("createCapturedChatSession on a chat without a board", () => {
+  it("does not send a work reference removed while an ordinary chat is being created", async () => {
+    const text = "Write a checklist for moving house";
+    const nextSessionKey = "agent:main:new-chat";
+    const started = Promise.withResolvers<void>();
+    const created = Promise.withResolvers<string>();
+    const reference = createChatWorkContextAttachment({
+      page: "workboard",
+      title: "Removed work reference",
+      selection: "Do not send this selection",
+    });
+    const { state, run, context } = startNewChat({
+      preservesBoard: false,
+      submitFromComposer: true,
+      newCommandText: text,
+      newCommandAttachments: [createStagedAttachment("original-file"), reference],
+      createSession: () => {
+        started.resolve();
+        return created.promise;
+      },
+    });
+    await started.promise;
+    expect(state.chatAttachments).toEqual([reference]);
+    state.chatAttachments = [];
+    state.composerDraftChanged();
+    created.resolve(nextSessionKey);
+    await run;
+    const handoff = expectDefined(
+      consumePaneSessionHandoff(context, "pane", nextSessionKey),
+      "ordinary new-chat handoff",
+    );
+    expect(handoff.send).toBe(true);
+    const destination = makeChatHost({
+      sessionKey: nextSessionKey,
+      currentSessionId: "new-session",
+      chatMessage: handoff.draft ?? "",
+      chatAttachments: handoff.attachments ?? [],
+      requestHandlers: {
+        "chat.history": () => idleChatHistory(nextSessionKey),
+        "chat.send": { status: "ok" },
+      },
+    });
+    await handleSendChat(destination);
+    const sends = requestCalls(destination.request, "chat.send");
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.[1]).toMatchObject({
+      message: text,
+      attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+    });
+    expect(sends[0]?.[1]?.workContext).toBeUndefined();
+  });
+
   it.each([
     ["while history it already loaded refreshes after a reply", "refresh"],
     ["after the first history load failed", "first-failed"],
