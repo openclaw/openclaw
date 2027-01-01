@@ -665,3 +665,148 @@ it("refuses an absent-store capture during receipt-less publication through a di
     sql.restore();
   }
 });
+
+it.each(["sqlite", "sessions-json"] as const)(
+  "avoids synchronous path polling on prepared same-store conversation sources (%s)",
+  async (storeKind) => {
+    const scope = makeScope(`prepared-conv-polling-${storeKind}-`, `agent:main:conv-${storeKind}`);
+    const { env } = scope;
+    const storePath =
+      storeKind === "sqlite"
+        ? scope.storePath
+        : path.join(env.OPENCLAW_STATE_DIR, "agents", "main", "sessions", "sessions.json");
+    const baseEntry: InternalSessionEntry = {
+      ...conversationEntry("chosen", 10),
+      lifecycleRevision: "rev-1",
+      execHost: "node",
+    };
+    await replaceSessionEntry(scope, baseEntry);
+
+    let callerActive = true;
+    let altActive = true;
+    const check = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+      storePath,
+      env,
+      fields: ["execHost"],
+      isActive: () => callerActive,
+      alternatives: [
+        {
+          isActive: () => altActive,
+          conversations: [{ ...conversationAddress, storePath, sessionKey: scope.sessionKey }],
+        },
+      ],
+    });
+    const prepared = await check.source.prepareSessionSource!();
+    try {
+      const statSpy = vi.spyOn(fs, "statSync");
+      const realpathSpy = vi.spyOn(fs.realpathSync, "native");
+      try {
+        withoutHostIo(() => {
+          for (let i = 0; i < 10; i++) {
+            prepared.assertCurrent();
+          }
+        });
+        expect(statSpy).not.toHaveBeenCalled();
+        expect(realpathSpy).not.toHaveBeenCalled();
+      } finally {
+        statSpy.mockRestore();
+        realpathSpy.mockRestore();
+      }
+
+      await replaceSessionEntry(scope, { ...baseEntry, updatedAt: 20, displayName: "Updated" });
+      prepared.assertCurrent();
+
+      altActive = false;
+      expect(() => prepared.assertCurrent()).toThrow("selected session changed");
+      altActive = true;
+      prepared.assertCurrent();
+
+      callerActive = false;
+      expect(() => prepared.assertCurrent()).toThrow("selected session changed");
+      callerActive = true;
+      prepared.assertCurrent();
+
+      await replaceSessionEntry(scope, { ...baseEntry, updatedAt: 30, execHost: "gateway" });
+      expect(() => prepared.assertCurrent()).toThrow("selected session changed");
+    } finally {
+      await prepared.release?.();
+      check.release();
+    }
+
+    const releaseCheck = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+      storePath,
+      env,
+      alternatives: [
+        { conversations: [{ ...conversationAddress, storePath, sessionKey: scope.sessionKey }] },
+      ],
+    });
+    const releasePrepared = await releaseCheck.source.prepareSessionSource!();
+    try {
+      releasePrepared.assertCurrent();
+      releaseCheck.release();
+      expect(() => releasePrepared.assertCurrent()).toThrow("selected session changed");
+    } finally {
+      await releasePrepared.release?.();
+    }
+
+    const retireCheck = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+      storePath,
+      env,
+      alternatives: [
+        { conversations: [{ ...conversationAddress, storePath, sessionKey: scope.sessionKey }] },
+      ],
+    });
+    const retirePrepared = await retireCheck.source.prepareSessionSource!();
+    try {
+      retirePrepared.assertCurrent();
+      await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+      expect(() => retirePrepared.assertCurrent()).toThrow();
+    } finally {
+      await retirePrepared.release?.();
+      retireCheck.release();
+    }
+
+    const replaceCheck = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+      storePath,
+      env,
+      alternatives: [
+        { conversations: [{ ...conversationAddress, storePath, sessionKey: scope.sessionKey }] },
+      ],
+    });
+    try {
+      await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+      const copyPath = `${scope.storePath}.copy`;
+      fs.copyFileSync(scope.storePath, copyPath);
+      fs.unlinkSync(scope.storePath);
+      fs.renameSync(copyPath, scope.storePath);
+      await expect(replaceCheck.isCurrent()).resolves.toBe(false);
+      const updater = vi.fn((entry: InternalSessionEntry | undefined) => ({
+        ...entry!,
+        displayName: "should-not-write",
+      }));
+      await expect(
+        patchSessionEntryCore(
+          {
+            agentId: scope.agentId,
+            sessionKey: scope.sessionKey,
+            storePath,
+            env,
+          },
+          updater,
+          { workerGuard: { source: replaceCheck.source }, skipMaintenance: true },
+        ),
+      ).rejects.toThrow();
+      expect(updater).not.toHaveBeenCalled();
+    } finally {
+      replaceCheck.release();
+    }
+  },
+);
