@@ -201,6 +201,22 @@ test("application close code and reason reach the peer", async () => {
   }
 });
 
+test("stream read enforces buffer size bounds", async () => {
+  const { server, client, conn, sconn } = await directPair();
+  try {
+    const peerStream = sconn.acceptBi();
+    const { send } = await conn.openBi();
+    await send.write(Buffer.from("x"));
+    const { recv } = await peerStream;
+    await assert.rejects(recv.read(0), /1048576/);
+    await assert.rejects(recv.read(1_048_577), /1048576/);
+    assert.equal((await recv.read(1)).toString(), "x");
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test("stream reset code is visible to the reader", async () => {
   const { server, client, conn, sconn } = await directPair();
   try {
