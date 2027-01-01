@@ -49,6 +49,13 @@ function formatAgentRunModelRef(value: AgentRunTerminalModelRef): string | undef
   return route ? truncateUtf16Safe(route, 128) : undefined;
 }
 
+export function formatExecutedModel(value: AgentRunTerminalModelRef) {
+  const route = formatAgentRunModelRef(value);
+  const prefix = `${value.provider}/`;
+  const model = route?.startsWith(prefix) ? route.slice(prefix.length) : undefined;
+  return model ? { provider: value.provider, model } : undefined;
+}
+
 export function normalizeAgentRunRouteChange(value: unknown): string | undefined {
   const normalized =
     typeof value === "string"

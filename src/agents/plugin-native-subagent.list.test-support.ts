@@ -99,6 +99,7 @@ function readWithReleasedReader(databasePath: string) {
 async function withListing(
   run: (
     list: NonNullable<ReturnType<typeof createRequestNativeSubagentRuntime>["list"]>,
+    collect: ReturnType<typeof createRequestNativeSubagentRuntime>["collect"],
   ) => Promise<void>,
 ) {
   await withOpenClawTestState(
@@ -140,7 +141,7 @@ async function withListing(
                 assertCurrent: () => source.authority.signal?.throwIfAborted(),
               },
             );
-            await run(expectDefined(native.list, "native list"));
+            await run(expectDefined(native.list, "native list"), native.collect);
           },
         );
       } finally {
@@ -155,6 +156,29 @@ async function withListing(
 
 export function registerNativePluginListCases() {
   describe("persisted native plugin child listing", () => {
+    it("keeps the answering model out of native collection receipts", async () => {
+      await withListing(async (_, collect) => {
+        const child = record("done", {
+          swarmRequesterSessionKey: "agent:main:main",
+          groupId: "batch",
+          execution: { status: "terminal", startedAt: 100, endedAt: 200 },
+          collectorCompletion: {
+            status: "failed",
+            reason: "yielded_without_result",
+            executedModel: { provider: "second", model: "fallback" },
+          },
+        });
+        saveSubagentRegistryToSqlite(new Map([[child.runId, child]]));
+        const { completed } = await collect({ ids: [child.runId], timeoutSeconds: 0 });
+        expect(completed[0]).toMatchObject({
+          groupId: "batch",
+          runtimeMs: 100,
+          reason: "yielded_without_result",
+        });
+        expect(completed[0]).not.toHaveProperty("executedModel");
+      });
+    });
+
     it("hydrates canonical custody of the chat across resets, excludes legacy and unrelated owners, and returns no private payload", async () => {
       await withListing(async (list) => {
         const future = record("future-owner-version");

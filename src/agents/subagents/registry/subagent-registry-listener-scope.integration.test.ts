@@ -89,9 +89,25 @@ async function registerChild(
   return { childSessionKey, sessionId };
 }
 
-it.each(["keep", "delete", "structured", "unknown", "gateway"] as const)(
+const ordinaryModel = "vendor/chat.v2:free-2026-12-25";
+it.each([
+  ["keep"],
+  ["delete"],
+  ["structured"],
+  ["unknown"],
+  ["gateway"],
+  ["secret", "sk-fake-test-only-1234567890", "sk-fak…7890"],
+  ["long", "m".repeat(200), "m".repeat(128 - "second/".length)],
+  ["split", "ONLY123456789", undefined, "Bearer FAKE12345"],
+  ["split with later slash", "ONLY123456789:vendor/chat", undefined, "Bearer FAKE12345"],
+])(
   "reports the answering model to agents_wait: %s",
-  async (scenario) => {
+  async (
+    scenario,
+    responseModel = ordinaryModel,
+    expectedModel = ordinaryModel,
+    provider = "second",
+  ) => {
     const runId = "collector-model";
     const agentSessionKey = "agent:main:main";
     const structured = scenario === "structured";
@@ -100,7 +116,7 @@ it.each(["keep", "delete", "structured", "unknown", "gateway"] as const)(
       sessionId: `${runId}-session`,
       turnId: runId,
       requested: { provider: "first", model: "requested" },
-      effective: { provider: "second", model: "configured", responseModel: "fallback" },
+      effective: { provider, model: "configured", responseModel },
       successfulToolNames: structured ? ["structured_output"] : [],
       rerouted: true,
       terminalDisposition: structured ? "not-visible" : "visible",
@@ -161,12 +177,12 @@ it.each(["keep", "delete", "structured", "unknown", "gateway"] as const)(
         { status: "done", ...(structured ? { structured: { ok: true } } : { result: "checked" }) },
       ],
     });
-    if (scenario === "unknown") {
+    if (scenario === "unknown" || scenario.startsWith("split")) {
       expect(details).not.toHaveProperty("completed.0.executedModel");
     } else {
       expect(details).toHaveProperty("completed.0.executedModel", {
         provider: "second",
-        model: "fallback",
+        model: expectedModel,
       });
     }
   },

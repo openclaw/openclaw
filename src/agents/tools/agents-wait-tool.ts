@@ -20,6 +20,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { retireAcceptedSessionSpawnCollectionForRun } from "../accepted-session-spawn.js";
+import { formatExecutedModel } from "../agent-run-terminal-receipt.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import { resolveSubagentCompletionResultText } from "../subagents/completion/subagent-completion-result.js";
 import { capFrozenResultText } from "../subagents/registry/subagent-registry-helpers.js";
@@ -201,6 +202,7 @@ function completionResult(
   if (!completion) {
     return undefined;
   }
+  const executedModel = completion.executedModel && formatExecutedModel(completion.executedModel);
   const elapsed =
     (entry.execution.endedAt ?? Number.NaN) - (entry.execution.startedAt ?? Number.NaN);
   const runtimeMs =
@@ -221,7 +223,7 @@ function completionResult(
     ...(entry.label ? { label: entry.label } : {}),
     ...(entry.groupId ? { groupId: entry.groupId } : {}),
     ...(runtimeMs !== undefined ? { runtimeMs } : {}),
-    ...(completion.executedModel ? { executedModel: completion.executedModel } : {}),
+    ...(executedModel ? { executedModel } : {}),
     ...(completion.usage ? { usage: completion.usage } : {}),
   };
 }
