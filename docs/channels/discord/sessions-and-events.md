@@ -175,7 +175,7 @@ How Discord threads map to sessions, which events wake an agent, and how OpenCla
     | `presenceEvents.burstLimit`               | `8`     | Maximum events per guild in each burst window.                              |
     | `presenceEvents.burstWindowSeconds`       | `60`    | Sliding burst window.                                                       |
 
-    Requirements: an enabled heartbeat for the routed agent, `intents.presence: true`, and the privileged **Presence Intent** on the application's Bot page in the Discord Developer Portal.
+    Requirements: `intents.presence: true` and the privileged **Presence Intent** on the application's Bot page in the Discord Developer Portal.
 
     - Members must be able to view `channelId` (**View Channel** on the channel or parent; private threads also need membership or **Manage Threads**) and pass the guild or channel `users`/`roles` sender allowlist.
     - A member counts as newly online when they go from offline to online. In guilds above 75,000 members, the bot must first see them go offline.

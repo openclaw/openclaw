@@ -198,9 +198,9 @@ Levels: `on|off|stream`. Alias: `/reason`. `/reasoning` with no argument shows t
 
 If a reply hits its output token limit before any visible answer, OpenClaw reports that instead of showing unfinished reasoning.
 
-## Heartbeats
+## Scheduled jobs
 
-Directives in a [heartbeat](/gateway/heartbeat) prompt apply as usual. Avoid changing session defaults from a heartbeat. A heartbeat that produces only reasoning sends no alert.
+Directives in a scheduled job's prompt apply as usual. Avoid changing session defaults from a scheduled job. A scheduled job that produces only reasoning sends no alert.
 
 ## Web chat UI
 

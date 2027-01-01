@@ -146,8 +146,7 @@ Keys are under `channels.discord`. Most also work under `channels.discord.accoun
 `presenceEvents` posts arrivals to the agent for one `channelId`. Members must be
 able to view that channel and pass the `users`/`roles` allowlist.
 `presenceEvents.users` narrows it further. It requires
-`intents.presence: true`, the Presence Intent in Discord's Developer Portal, and
-an enabled agent heartbeat.
+`intents.presence: true` and the Presence Intent in Discord's Developer Portal.
 
 - The same person is greeted at most once every eight hours.
 - `burstLimit` and `burstWindowSeconds` limit events per server. Default: 8 per 60 seconds.
