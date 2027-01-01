@@ -841,6 +841,30 @@ describe("protected contributor capacity", () => {
       });
     }
   }
+  for (const label of ["security-review-required", "clawsweeper:needs-security-review"]) {
+    it(`counts explicit security review hold ${label} as active without optional checks`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.pr.labels.push({ name: label });
+      assert.equal((await h.read()).protected, 0);
+      const checks = h.github.rest.checks.listForRef;
+      let reads = 0;
+      h.github.rest.checks.listForRef = async () => {
+        reads++;
+        throw new Error("checks unavailable");
+      };
+      assert.equal((await h.read()).status, "restrict");
+      assert.equal(reads, 0);
+      h.github.rest.checks.listForRef = checks;
+      s.pr.labels = s.pr.labels.filter((item) => item.name !== label);
+      s.pr.labels.push({ name: "security-sensitive-changed" });
+      assert.equal((await h.read()).status, "admit");
+      s.pr.labels.push({ name: label });
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+      assert.equal(s.pr.state, "open");
+    });
+  }
   it("withholds the entire allowance when evidence is incomplete", async () => {
     const h = harness(inventory(21, 8));
     h.github.rest.checks.listForRef = async () => {

@@ -219,6 +219,8 @@ export function quotaIneligibility(pr) {
         "status: 🛠️ actively grinding",
         "status: 📣 needs proof",
         "status: 🔁 re-review loop",
+        "security-review-required",
+        "clawsweeper:needs-security-review",
       ].includes(name),
     )
   ) {
