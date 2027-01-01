@@ -494,7 +494,7 @@ describe("ClawRouter plugin", () => {
 
   it("returns the granted chat model to Quick start after key confirmation", async () => {
     const fetchMock = mockCatalogAuth();
-    const { prompter } = createQueuedWizardPrompter();
+    const { prompter, progress } = createQueuedWizardPrompter();
     const ctx = {
       config: {},
       env: {},
@@ -515,7 +515,10 @@ describe("ClawRouter plugin", () => {
       profiles: [],
       setupError: expect.stringContaining("retry"),
     });
+    expect(progress).toHaveBeenCalledBefore(fetchMock);
+    expect(progress.mock.results[0]?.value.stop).toHaveBeenCalledOnce();
     const result = await method.run({ ...ctx, selectSetupModel: true });
+    expect(progress.mock.results[1]?.value.stop).toHaveBeenCalledOnce();
     expect(result.defaultModel).toBe("clawrouter/openai/gpt-5.5");
   });
 

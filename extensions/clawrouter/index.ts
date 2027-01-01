@@ -427,12 +427,17 @@ export default defineSingleProviderPluginEntry({
       },
       manifestAuth: {
         async selectModel(ctx, apiKey) {
+          const progress = ctx.prompter.progress(
+            "Loading models available to your ClawRouter key…",
+          );
           const catalog = await buildClawRouterProviderConfig({
             apiKey,
             discoveryApiKey: apiKey,
             baseUrl: configuredBaseUrl(ctx.config),
             signal: ctx.signal,
-          }).catch(() => undefined);
+          })
+            .catch(() => undefined)
+            .finally(() => progress.stop());
           ctx.signal?.throwIfAborted();
           ctx.assertCurrent?.();
           if (!catalog) {
