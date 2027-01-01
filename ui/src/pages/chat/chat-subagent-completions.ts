@@ -257,7 +257,7 @@ export function projectSubagentCompletions(
   const projected: ChatItem[] = [];
   let continuation:
     | {
-        runId: string;
+        runId: string | undefined;
         source: ProjectedContinuationSource;
         key: string;
         timestamp: number;
@@ -298,10 +298,9 @@ export function projectSubagentCompletions(
       : undefined;
     if (completions?.length === 0) {
       const source = readProjectedContinuation(item.message);
-      const runId = source && transcriptRunId(item.message);
-      if (runId && source) {
+      if (source) {
         continuation = {
-          runId,
+          runId: transcriptRunId(item.message),
           source,
           key: item.key,
           timestamp: rawMessageTimestamp(item.message) ?? 0,
@@ -312,7 +311,12 @@ export function projectSubagentCompletions(
     if (continuation) {
       const runId = transcriptRunId(item.message);
       const boundary = chatItemStartsUserTurn(item);
-      if (runId === continuation.runId && !boundary && !readProjectedContinuation(item.message)) {
+      if (
+        runId &&
+        runId === (continuation.runId ?? runId) &&
+        !boundary &&
+        !readProjectedContinuation(item.message)
+      ) {
         const message = asOptionalRecord(item.message);
         item = {
           ...item,
