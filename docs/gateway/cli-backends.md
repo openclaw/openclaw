@@ -7,7 +7,7 @@ read_when:
 title: "CLI backends"
 ---
 
-OpenClaw can run agent turns through a local AI CLI, such as Claude Code or Gemini CLI, instead of calling the provider API itself. A CLI backend can be an agent's primary runtime or a fallback. A backend with `bundleMcp: true` receives Gateway tools through a loopback MCP bridge.
+Use a local AI CLI, such as Claude Code or Gemini CLI, as an agent's primary runtime or fallback. Backends with `bundleMcp: true` receive Gateway tools through a loopback MCP bridge.
 
 CLI backends are not ACP. For ACP session controls, thread binding, and persistent external coding sessions, use [ACP Agents](/tools/acp-agents). To build a backend, see [CLI backend plugins](/plugins/cli-backend-plugins).
 
@@ -73,7 +73,7 @@ Keep the model ref in its standard form and select the CLI runtime per model:
 }
 ```
 
-Credentials stay in OpenClaw auth profiles or the owning plugin's config. The command, arguments, and output format are set by the backend plugin, not in `openclaw.json`.
+Credentials stay in OpenClaw auth profiles or plugin config. Set commands, arguments and output formats in the backend plugin, not `openclaw.json`.
 
 ## Using it as a fallback
 
@@ -173,7 +173,7 @@ Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; nat
 OpenClaw runs Claude Code, which manages login and subscriptions. Agent turns never read or forward tokens. [Usage tracking](/concepts/usage-tracking) polls separately.
 
 - **Version.** Requires Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
-- **Capacity.** 16–64 sessions: the lower of two per CPU or one per 2 GiB. Above 16, users get one reserved slot.
+- **Capacity.** `agents.defaults.cliLiveSessionMax` (positive integer) overrides automatic sizing: 16–64 sessions, the lower of two per CPU or one per 2 GiB. Above 16, users get one reserved slot.
 - **When busy.** User messages wait and start before internal turns, which wait [10 seconds](/gateway/configuration-reference#operation-timeouts) by default. **Stop** cancels. `agent` RPCs keep half the queue time for a configured fallback.
 - **Memory.** OpenClaw closes idle sessions to keep 1024 MiB free, plus 2 GiB per process starting above 16. Lowering `agents.defaults.cliLiveSessionMinFreeMiB` (`0` skips the check) risks running out.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.
@@ -216,9 +216,9 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 
 **Reset.** Automatic reset is disabled by default. `/reset` and daily or idle `session.reset` policies start a new CLI session. So does a changed auth profile id, static API key, static token, or OAuth account identity, but not token rotation. Changed MCP tool names also do, logged as `cli session reset: provider=<backend> reason=prompt-tools`.
 
-**Fork.** Forking a conversation branches the parent's CLI session. A changed auth profile or environment, or a backend without fork support, starts fresh. If a Claude fork uses a different account, send a regular message before running `/compact`.
+**Fork.** A fork branches the parent's CLI session, or starts fresh if the auth profile or environment changes or the backend lacks fork support. For a Claude fork on another account, send a regular message before `/compact`.
 
-**History.** Fresh CLI sessions replay saved history without rerunning tools, subject to the account boundary below. Same-agent Gemini forks also recover completed tool results from compatible native recordings. See [History after a switch](/concepts/model-failover#history-after-a-switch).
+**History.** Fresh sessions replay saved history without rerunning tools, within the account boundary below. Same-agent Gemini forks recover completed tool results from compatible native recordings. See [History after a switch](/concepts/model-failover#history-after-a-switch).
 
 ### History account boundaries
 
