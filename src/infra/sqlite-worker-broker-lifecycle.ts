@@ -1,3 +1,4 @@
+import os from "node:os";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
 import { getChildLogger } from "../logging/logger.js";
@@ -253,6 +254,11 @@ export function createSqliteWorkerLifecycle({
               execArgv: resolveRuntimeWorkerThreadExecArgv(carrierUrl),
               workerData: {
                 postgresPool,
+                lowerPostgresWriterPriority:
+                  postgresWriter !== undefined &&
+                  process.platform === "linux" &&
+                  !process.versions.bun &&
+                  os.availableParallelism() <= 2,
                 dedicatedPostgresWriter:
                   !explicitSqliteCloseReleasesNativeResources && postgresWriter !== undefined,
               },

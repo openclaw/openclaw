@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs, { linkSync, symlinkSync } from "node:fs";
+import os from "node:os";
 import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
@@ -245,11 +246,24 @@ it("charges PostgreSQL clients and dedicated slots by store", async ({ onTestFin
   const moduleUrl = new URL("./sqlite-worker-store.test-support.ts", import.meta.url);
   const open = (postgresStore: object, postgresWriter: number) => {
     const input = { moduleUrl, databasePath: databasePath(), input: undefined };
-    return broker.open(input, undefined, undefined, { postgresStore, postgresWriter });
+    return broker.open<FixtureOperations>(input, undefined, undefined, {
+      postgresStore,
+      postgresWriter,
+    });
   };
   onTestFinished(() => broker.close());
+  using _ = vi.spyOn(os, "availableParallelism").mockReturnValue(2);
+  const priority =
+    process.platform === "linux" && !process.versions.bun ? os.getPriority(0) : undefined;
   for (const index of [0, 1, 2]) {
-    expect(await open(store, index)).toBeDefined();
+    const writer = await open(store, index);
+    assert(writer);
+    if (priority !== undefined) {
+      expect(await writer.execute({ type: "priority", input: undefined })).toBe(
+        Math.min(19, priority + 2),
+      );
+      expect(os.getPriority(0)).toBe(priority);
+    }
   }
   await expect(open({}, 0)).rejects.toMatchObject({ code: "overloaded" });
 });
