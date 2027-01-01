@@ -242,14 +242,16 @@ class ProviderModelStatusTest {
         Json
           .parseToJsonElement(
             """[{"provider":"openai","apiKeySupported":true,"quickApiKeySetup":true,"loginOptions":[{"id":"openai/browser","label":"ChatGPT","kind":"oauth"}]},
+            {"provider":"celeris","apiKeySupported":true,"quickApiKeySetup":true,"quickApiKeyLabel":"Celeris API key","loginOptions":[
+              {"id":"celeris/key","label":"Celeris API key","kind":"secret"},{"id":"celeris/team","label":"Celeris team key","kind":"secret"}]},
             {"provider":"local","apiKeySupported":true,"quickApiKeySetup":false}]""",
           ).jsonArray,
       )
     val connected = GatewayModelProviderSummary("openai", "OpenAI", "ok", 1, accounts = listOf(GatewayProviderAccount("profile:one", GatewayProviderAccess.BrowserSignIn, "ok", "one")))
     val rows = providerMethodRows(listOf(connected), methods)
 
-    assertEquals(listOf("View connected accounts", "Sign in with your browser", "API key"), rows.map { it.detail })
-    assertEquals(listOf("API key"), rows.filter { it.matches("api key") }.map { it.detail })
+    assertEquals(listOf("Celeris team key", "API key", "View connected accounts", "Sign in with your browser", "API key"), rows.map { it.detail })
+    assertEquals(listOf("celeris", "openai"), rows.filter { it.matches("api key") }.map { it.provider })
   }
 
   private fun model(
