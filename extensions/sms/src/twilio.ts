@@ -265,6 +265,7 @@ async function requestTwilioApi(params: {
   account: ResolvedSmsAccount;
   init?: Omit<RequestInit, "headers"> & { headers?: Record<string, string> };
   timeoutMs?: number;
+  beforeRequest?: () => void;
 }): Promise<string> {
   const baseUrl =
     params.api === "accounts"
@@ -291,6 +292,7 @@ async function requestTwilioApi(params: {
         return;
       }
       assertTwilioRequestCredentialsAvailable(params.account);
+      params.beforeRequest?.();
       requestDispatched = true;
     },
     auditContext: "sms-twilio-api",
@@ -419,6 +421,7 @@ export async function sendSmsViaTwilio(params: {
   text?: string;
   mediaUrls?: readonly string[];
   onPlatformSendDispatch?: () => Promise<void>;
+  beforeRequest?: () => void;
 }): Promise<SmsSendResult> {
   assertSmsCredentialOwnerAvailable(params.account);
   if (!params.account.fromNumber && !params.account.messagingServiceSid) {
@@ -467,6 +470,7 @@ export async function sendSmsViaTwilio(params: {
     path: "/Messages.json",
     api: "accounts",
     init,
+    beforeRequest: params.beforeRequest,
   });
   const payload = parseTwilioSuccessPayload(text);
   const sid = payload.sid?.trim();

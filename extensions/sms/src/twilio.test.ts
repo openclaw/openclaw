@@ -477,6 +477,23 @@ describe("Twilio SMS helpers", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("sends nothing when the caller's last check refuses the request", async () => {
+    const fetchImpl = mockTwilioFetch();
+    const refusal = new PlatformMessageNotDispatchedError("stopped", { cause: undefined });
+
+    await expect(
+      sendSmsViaTwilio({
+        account: createAccount(),
+        to: "+15551234567",
+        text: "hello",
+        beforeRequest: () => {
+          throw refusal;
+        },
+      }),
+    ).rejects.toBe(refusal);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("sends MMS with repeated MediaUrl fields and no required text body", async () => {
     const fetchImpl = mockJson({ sid: "MM456" });
 

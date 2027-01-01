@@ -186,8 +186,10 @@ describe("SMS replies with attachments", () => {
   const cfg: OpenClawConfig = {
     channels: { sms: { ...baseAccount, dmPolicy: "allowlist", allowFrom: [from] } },
   };
+  const settled: unknown[] = [];
   const stored: Array<() => Promise<unknown[]>> = [];
   let onStore: () => void | Promise<unknown>;
+  let onRequestSetup: (params: Parameters<typeof sendSmsViaTwilioType>[0]) => unknown;
   const warn = vi.fn();
   let messageSid: string;
   let state: OpenClawTestState;
@@ -197,7 +199,9 @@ describe("SMS replies with attachments", () => {
     state = await createOpenClawTestState({ label: "sms-reply-media" });
     const runtime = createPluginRuntimeMock();
     stored.length = 0;
+    settled.length = 0;
     onStore = () => undefined;
+    onRequestSetup = () => undefined;
     runtime.state.openKeyedStore = <T>(
       options: Parameters<typeof runtime.state.openKeyedStore>[0],
     ) => {
@@ -220,8 +224,11 @@ describe("SMS replies with attachments", () => {
     setRuntimeConfigSnapshot(cfg);
     messageSid = `MM${randomUUID().replaceAll("-", "")}`;
     warn.mockReset();
-    sendSmsViaTwilio.mockReset().mockImplementation(async ({ to, onPlatformSendDispatch }) => {
-      await onPlatformSendDispatch?.();
+    sendSmsViaTwilio.mockReset().mockImplementation(async (params) => {
+      const { to } = params;
+      await params.onPlatformSendDispatch?.();
+      await onRequestSetup(params);
+      params.beforeRequest?.();
       return { sid: `SM${sendSmsViaTwilio.mock.calls.length}`, to };
     });
     const media = path.join(state.stateDir, "media", "outbound");
@@ -287,7 +294,13 @@ describe("SMS replies with attachments", () => {
               throw new Error("expected a routed turn with a direct deliverer");
             }
             const { delivery } = turn;
-            return { ...turn, delivery };
+            return {
+              ...turn,
+              delivery: {
+                ...delivery,
+                onDelivered: (_payload, _info, result) => void settled.push(result),
+              },
+            };
           },
         },
       });
@@ -443,6 +456,67 @@ describe("SMS replies with attachments", () => {
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("turn was stopped"));
     await vi.waitFor(async () => expect(await kept()).toBe(0));
   });
+
+  it.each(stops)("sends no picture when %s lands during request setup", async (_name, stop) => {
+    let stopping: unknown;
+    onRequestSetup = async ({ mediaUrls }) => {
+      if (mediaUrls) {
+        await (stopping = stop());
+      }
+    };
+    await receiveText("block", { text, mediaUrl: files.fits });
+
+    expect(stopping).toBeDefined();
+    const media = sendSmsViaTwilio.mock.calls.findIndex(([call]) => call.mediaUrls);
+    expect(sendSmsViaTwilio.mock.settledResults[media]?.type).toBe("rejected");
+    expect(sent()).not.toContainEqual([notSentNote, 0]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("turn was stopped"));
+    await vi.waitFor(async () => expect(await kept()).toBe(0));
+  });
+
+  it("sends no picture when the limit passes during request setup", async () => {
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    onRequestSetup = () => deadline.abort(new DOMException("late", "TimeoutError"));
+    await reply(files.fits);
+
+    expect(sendSmsViaTwilio.mock.settledResults[0]?.type).toBe("rejected");
+    expect(sent().at(-1)).toEqual([notSentNote, 0]);
+    await vi.waitFor(async () => expect(await kept()).toBe(0));
+  });
+
+  it("does not claim a picture was held back when its request had already left", async () => {
+    const turn = new AbortController();
+    sendSmsViaTwilio.mockImplementationOnce(async ({ onPlatformSendDispatch }) => {
+      await onPlatformSendDispatch?.();
+      turn.abort();
+      throw new Error("socket closed");
+    });
+    await reply(files.fits, {}, undefined, turn.signal);
+
+    expect(pictures()).toBe(1);
+    expect(sent()).toHaveLength(1);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("outcome unknown"));
+    expect(await kept()).toBeGreaterThan(0);
+  });
+
+  it.each(["final", "block"] as const)(
+    "keeps a %s delivered when its caption is accepted and the note is refused",
+    async (kind) => {
+      onRequestSetup = ({ text: body }) => {
+        if (body === tooBigNote) {
+          throw Object.assign(new Error("refused"), { httpStatus: 400 });
+        }
+      };
+      await receiveText(kind, { text, mediaUrl: files.tooBig });
+
+      expect(sent()).toEqual([
+        [text, 0],
+        [tooBigNote, 0],
+      ]);
+      expect(settled).toEqual([expect.objectContaining({ visibleReplySent: true })]);
+    },
+  );
 
   it("sends no note when a reset lands while a file is prepared", async () => {
     const turn = new AbortController();

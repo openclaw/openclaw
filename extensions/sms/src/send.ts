@@ -128,6 +128,7 @@ type SmsSendContext = {
   account: ResolvedSmsAccount;
   to: string;
   onPlatformSendDispatch?: () => Promise<void>;
+  beforeRequest?: () => void;
   onDeliveryResult?: SmsDeliveryProgress;
 };
 
@@ -168,6 +169,7 @@ async function sendSmsMessages(
             await params.onPlatformSendDispatch?.();
             platformDispatchStarted = true;
           },
+          beforeRequest: params.beforeRequest,
         });
       } catch (error) {
         if (platformDispatchStarted || error instanceof PlatformMessageNotDispatchedError) {

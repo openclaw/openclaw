@@ -57,6 +57,12 @@ function describeFailure(error: unknown, expired: boolean): Failure {
     : ["⚠️ A file may not have arrived. If not, ask for it as text.", `outcome unknown (${name})`];
 }
 
+const stopRequestOn = (signal?: AbortSignal) => () => {
+  if (signal?.aborted) {
+    throw new PlatformMessageNotDispatchedError("stopped", { cause: signal.reason });
+  }
+};
+
 export async function sendSmsReply(
   target: { account: ResolvedSmsAccount; to: string },
   reply: { text?: string; mediaUrls: readonly string[] },
@@ -92,28 +98,33 @@ export async function sendSmsReply(
       await sendPreparedSmsMediaAttempt({
         ...target,
         attempt,
-        onPlatformSendDispatch: async () => signal.throwIfAborted(),
+        beforeRequest: stopRequestOn(signal),
       });
       visibleReplySent = true;
     } catch (error) {
-      if (error instanceof PlatformMessageNotDispatchedError) {
+      const unsent = error instanceof PlatformMessageNotDispatchedError;
+      if (unsent) {
         void preparing?.then((late) => late.cleanupHostedMedia()).catch(() => undefined);
       }
-      if (turnSignal?.aborted) {
-        warn("SMS reply attachment held back: the turn was stopped");
+      const stopped = turnSignal?.aborted;
+      const [note, reason] = describeFailure(error, deadline.aborted);
+      warn(
+        stopped && unsent
+          ? "SMS reply attachment held back: the turn was stopped"
+          : `SMS reply attachment failed: ${reason}`,
+      );
+      if (stopped) {
         return { visibleReplySent };
       }
       failures.push(error);
-      const [note, reason] = describeFailure(error, deadline.aborted);
       notes.add(note);
-      warn(`SMS reply attachment failed: ${reason}`);
     }
   }
   if (failures.length > 0) {
     const noted = await sendSmsTextChunks({
       ...target,
       text: [...notes].join("\n"),
-      onPlatformSendDispatch: async () => turnSignal?.throwIfAborted(),
+      beforeRequest: stopRequestOn(turnSignal),
     }).then(() => true, isChannelPartialDeliveryError);
     visibleReplySent ||= noted;
     if (!visibleReplySent && !turnSignal?.aborted) {
