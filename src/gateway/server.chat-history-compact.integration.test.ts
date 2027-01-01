@@ -591,15 +591,21 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   }
   expect(afterFirstLookup).toEqual([answer, answer]);
   const previousReply = { role: "assistant", content: [text("Cached reply")] };
-  const visibleReply = { role: "assistant", content: [text("Reply after the heartbeat")] };
-  await save([previousReply]);
-  const priorPage = (await subscribe({ limit: 1 })).page;
-  await save([
+  const visibleReply = { role: "assistant", content: [text("Missing reply")] };
+  const heartbeat = [
     { role: "user", content: [text(HEARTBEAT_PROMPT)] },
     { role: "assistant", content: [text("HEARTBEAT_OK")] },
-    visibleReply,
-    newest,
-  ]);
+  ];
+  await save([previousReply]);
+  const priorPage = (await subscribe({ limit: 1 })).page;
+  await save(heartbeat);
+  const cachedThroughHeartbeat = (await subscribe({ limit: 1 })).page;
+  expect(cachedThroughHeartbeat).toMatchObject({
+    messages: [previousReply],
+    olderCursor: priorPage.olderCursor,
+    nextOffset: 3,
+  });
+  await save([visibleReply, newest]);
   const openingPage = (await subscribe({ limit: 1 })).page;
   const gapPage = await read("chat.history", {
     sessionKey: key,
@@ -618,41 +624,50 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   };
   for (const messages of [gapPage.messages.slice(1), [unrelated, gapPage.messages[1]]]) {
     const rejected = makeChatHost({ sessionKey: key, requestHandlers: {} });
-    await hydrate(priorPage, rejected);
+    await hydrate(cachedThroughHeartbeat, rejected);
     rejected.request.mockResolvedValue({ ...gapPage, messages });
     await hydrate(openingPage, rejected);
     await vi.waitUntil(() => !chatHistoryRequests(rejected).historyRead);
     expect(rejected.chatMessages).toMatchObject([newest]);
-    expect(
-      readChatSessionSnapshot(rejected.chatMessagesBySession!, rejected, { sessionKey: key }),
-    ).toMatchObject({
-      messages: [previousReply],
-      deltaCursor: priorPage.deltaCursor,
-    });
+    expect
+      .soft(readChatSessionSnapshot(rejected.chatMessagesBySession!, rejected, { sessionKey: key }))
+      .toMatchObject({
+        messages: [previousReply],
+        deltaCursor: cachedThroughHeartbeat.deltaCursor,
+        pagination: { olderCursor: priorPage.olderCursor, nextOffset: 3 },
+      });
   }
-  const hidden = makeChatHost({ sessionKey: key, requestHandlers: {} });
-  await hydrate(priorPage, hidden);
-  hidden.request.mockImplementation(read);
-  await hydrate(openingPage, hidden);
-  await vi.waitUntil(() => !chatHistoryRequests(hidden).historyRead);
-  expect
-    .soft(hidden.request.mock.calls)
-    .toMatchObject([
-      [
-        "chat.history",
-        { cursor: openingPage.olderCursor, limit: 4, maxBytes: 8192 },
-        expect.anything(),
-      ],
-    ]);
-  const joined = [previousReply, visibleReply, newest];
-  expect.soft(hidden.chatMessages).toMatchObject(joined);
-  expect(
-    readChatSessionSnapshot(hidden.chatMessagesBySession!, hidden, { sessionKey: key }),
-  ).toMatchObject({
-    messages: joined,
-    deltaCursor: openingPage.deltaCursor,
-    pagination: { olderCursor: priorPage.olderCursor, nextOffset: 5 },
-  });
+  const checkJoin = async (cached: Page, opening: Page) => {
+    const hidden = makeChatHost({ sessionKey: key, requestHandlers: {} });
+    await hydrate(cached, hidden);
+    hidden.request.mockImplementation(read);
+    await hydrate(opening, hidden);
+    await vi.waitUntil(() => !chatHistoryRequests(hidden).historyRead);
+    expect
+      .soft(hidden.request.mock.calls)
+      .toMatchObject([
+        [
+          "chat.history",
+          { cursor: opening.olderCursor, limit: 4, maxBytes: 8192 },
+          expect.anything(),
+        ],
+      ]);
+    const joined = [previousReply, visibleReply, newest];
+    expect.soft(hidden.chatMessages).toMatchObject(joined);
+    expect
+      .soft(readChatSessionSnapshot(hidden.chatMessagesBySession!, hidden, { sessionKey: key }))
+      .toMatchObject({
+        messages: joined,
+        deltaCursor: opening.deltaCursor,
+        pagination: { olderCursor: cached.olderCursor, nextOffset: 5 },
+      });
+  };
+  await checkJoin(priorPage, openingPage);
+  await checkJoin(cachedThroughHeartbeat, openingPage);
+  await save([previousReply]);
+  const beforeReply = (await subscribe({ limit: 1 })).page;
+  await save([visibleReply, ...heartbeat, newest]);
+  await checkJoin(beforeReply, (await subscribe({ limit: 1 })).page);
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());
   ui.request.mockClear().mockResolvedValue(next);

@@ -39,6 +39,7 @@ export type ChatHistoryResult = {
   offset?: number;
   nextOffset?: number;
   olderCursor?: string;
+  newerCursor?: string;
   hasMore?: boolean;
   boundedTail?: true;
   totalMessages?: number;

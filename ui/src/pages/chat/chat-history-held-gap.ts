@@ -422,7 +422,7 @@ const rawAt = (rows: unknown[], i = 0) => rows.at(chatHistoryTrimOrder(rows)?.at
 
 function savedEnd(last: unknown, first: unknown, start: number | null, total = 0) {
   const end = savedEntry(last);
-  if (!total || !end || end.seq < total || end.messageId !== nativeHistoryMessageSourceId(last)) {
+  if (!total || !end || end.messageId !== nativeHistoryMessageSourceId(last)) {
     return null;
   }
   const sameSource = nativeHistoryMessagePosition(first)?.source === end.source;
@@ -715,7 +715,9 @@ function reconcileHistoryTail(
       ? nextStart <= previousTotal + 1
       : nextStart - 1 === previousEnd);
   if (overlap < 0 && !adjoining) {
-    const first = previousEnd ? previousEnd + Number(options.sameLeaf) : 0;
+    const first = previousEnd
+      ? previousEnd + Number(options.sameLeaf && previousEnd >= (previousTotal ?? 0))
+      : 0;
     const limit = nextStart && first ? nextStart - first : 0;
     if (!boundedTail || !cursor || !offset || limit < 1 || limit > 8) {
       return reconciled;
@@ -751,28 +753,30 @@ function reconcileHistoryTail(
       const older = page.result;
       if (
         older.windowReset ||
+        older.olderCursor === cursor ||
         historySessionId(older) !== options.nextSessionId ||
         (!older.olderCursor && (first !== 1 || older.hasMore))
       ) {
         return;
       }
       const rows = older.messages?.map(boundedHistoryRow) ?? [];
-      let previous: string | undefined;
-      let end = 0;
+      let previous: ReturnType<typeof savedEntry>;
       for (const index of chatHistoryTrimOrder(rows) ?? rows.keys()) {
-        const row = rows[index];
-        const at = nativeHistoryMessagePosition(row);
-        const seq = readSessionMessageSequence(row);
-        const key = JSON.stringify([seq, nativeHistoryMessageSourceId(row), at?.rawSeq]);
+        const entry = savedEntry(rows[index]);
         if (
-          !seq ||
-          at?.source !== edge?.position.source ||
-          (end === 0 ? seq !== first : seq < end || (seq === end && key !== previous))
+          !entry ||
+          entry.source !== edge?.position.source ||
+          entry.seq >= first + limit ||
+          (previous
+            ? entry.seq < previous.seq || (entry.seq === previous.seq && entry.key !== previous.key)
+            : entry.seq !== first)
         ) {
           return;
         }
-        previous = key;
-        end = seq;
+        previous = entry;
+      }
+      if (!previous || (previous.seq + 1 !== nextStart && !older.newerCursor)) {
+        return;
       }
       const nextPagination = { ...options.nextPagination, nextOffset: offset + limit };
       const joined = reconcileHistoryTail(state, {
@@ -780,7 +784,7 @@ function reconcileHistoryTail(
         nextMessages: rows,
         nextPagination,
       });
-      if (end + 1 !== nextStart || !joined?.retainedBoundary) {
+      if (!joined?.retainedBoundary) {
         return;
       }
       const saved = rows.map((row) => readSessionMessageIdentity(row));
