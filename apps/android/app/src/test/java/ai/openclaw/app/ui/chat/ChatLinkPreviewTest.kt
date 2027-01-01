@@ -260,12 +260,23 @@ class ChatLinkPreviewTest {
     }
 
   @Test
-  fun rejectsNonHtmlAndTimesOutQuickly() {
+  fun previewsXhtmlButRejectsGenericXmlAndJson() =
     withServer { server ->
-      server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("{}"))
-      assertSame(LinkPreviewResult.Failed, fetcher().fetch(server.url("/json").toString()))
+      val preview = LinkPreviewResult.Loaded(LinkPreviewMetadata("Café", null, null))
+      val fetcher = fetcher()
+      for ((contentType, expected) in listOf(
+        "application/xhtml+xml; charset=utf-8" to preview,
+        "application/xhtml+xml" to preview,
+        "application/xml" to LinkPreviewResult.Failed,
+        "application/json" to LinkPreviewResult.Failed,
+      )) {
+        server.enqueue(MockResponse().setHeader("Content-Type", contentType).setBody("<title>Café</title>"))
+        assertEquals(contentType, expected, fetcher.fetch(server.url("/page").toString()))
+      }
     }
 
+  @Test
+  fun timesOutQuickly() =
     withServer { server ->
       server.enqueue(
         MockResponse()
@@ -275,7 +286,6 @@ class ChatLinkPreviewTest {
       )
       assertSame(LinkPreviewResult.Failed, fetcher(timeoutMillis = 75).fetch(server.url("/slow").toString()))
     }
-  }
 
   @Test
   fun responseBodyDisconnectReturnsFailed() =
