@@ -60,7 +60,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@solidjs/compiler": "2.0.4",
+    "@solidjs/compiler": "2.0.5",
     "@solidjs/testing-library": "1.0.0-rc.2",
     "@solidjs/vite-plugin": "3.0.1",
     "@types/markdown-it": "14.2.0",
@@ -72,8 +72,8 @@
     "openclaw": "workspace:*",
     "pako": "3.0.3",
     "playwright": "1.66.0",
-    "postcss": "8.5.33",
-    "vite": "8.3.7",
+    "postcss": "8.5.35",
+    "vite": "8.4.6",
     "vitest": "5.1.2"
   }
 }
