@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","上次派发","2026-10-14T14:15:17.328Z"]
 ["workboard.detailLastSeen","Last seen {time}","上次出现于 {time}","2026-10-14T14:15:08.069Z"]
 ["workboard.detailNoSessionYet","No session yet","暂无会话","2026-10-14T14:15:08.069Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","备注尚未确认。再次发布前请查看动态。","2027-01-01T04:30:16.441Z"]
 ["workboard.detailNotifications","Notifications","通知","2026-10-14T14:15:08.069Z"]
 ["workboard.detailOccurrences","{count} occurrences","出现 {count} 次","2026-10-14T14:15:08.069Z"]
 ["workboard.detailOpenManually","Open a session manually","手动开启会话","2026-10-14T14:15:08.069Z"]

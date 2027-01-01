@@ -2,6 +2,7 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as resourceProfile from "../../infra/gateway-resource-profile.js";
 import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
@@ -336,18 +337,21 @@ describe("plugin-owned CLI execution host boundary", () => {
   it.each([
     { gib: 8, cpus: 4, total: 16 },
     { gib: 64, cpus: 16, total: 32 },
-    { gib: 512, cpus: 32, total: 64 },
+    { gib: 512, cpus: 64, total: 64 },
+    { gib: 8, cpus: 4, total: 17, max: 17 },
   ])(
     "sizes capacity to $total sessions ($gib GiB, $cpus CPUs) and reserves extra capacity for addressed user turns",
-    async ({ gib, cpus, total }) => {
+    async ({ gib, cpus, total, max }) => {
       vi.useFakeTimers();
       setCapacity(gib, cpus);
-      const { context: owner } = await createExecution();
+      const config =
+        max === undefined ? undefined : { agents: { defaults: { cliLiveSessionMax: max } } };
+      const { context: owner } = await createExecution({ config });
       const [first] = await fillLiveSessions(owner, total > 16 ? total - 1 : total);
       assert(first);
       const starts: string[] = [];
       const queue = async (name: string, overrides: Partial<PreparedCliRunContext["params"]>) => {
-        const { context } = await createExecution({ runId: name });
+        const { context } = await createExecution({ runId: name, config });
         context.params.sessionId = name;
         Object.assign(context.params, overrides);
         return runTurn(context, () => starts.push(name), { liveSession: true });
@@ -370,10 +374,115 @@ describe("plugin-owned CLI execution host boundary", () => {
         currentInboundEventKind: "user_request",
       });
       await vi.advanceTimersByTimeAsync(1);
-      expect(starts).toEqual(total > 16 ? ["user"] : []);
-      first.handle.close("abort");
-      await Promise.all([user, passive, internal]);
+      try {
+        expect(starts).toEqual(total > 16 ? ["user"] : []);
+      } finally {
+        first.handle.close("abort");
+        await Promise.all([user, passive, internal]);
+      }
       expect(starts).toEqual(["user", "room", "internal"]);
+    },
+  );
+
+  it("waits at a fixed cap of two and launches the third user turn once after release", async () => {
+    vi.useFakeTimers();
+    const config = { agents: { defaults: { cliLiveSessionMax: 2 } } };
+    const { context: owner } = await createExecution({ config });
+    const [first, second] = await fillLiveSessions(owner, 2);
+    assert(first && second);
+    const { context } = await createExecution({ config });
+    context.params.trigger = "user";
+    const launch = vi.fn(() => "answer");
+    const pending = runTurn(context, launch, { liveSession: true });
+    await vi.advanceTimersByTimeAsync(1);
+    try {
+      expect(launch).not.toHaveBeenCalled();
+      expect(second.close).not.toHaveBeenCalled();
+    } finally {
+      first.handle.close("abort");
+      await pending;
+    }
+    await expect(pending).resolves.toBe("answer");
+    expect(launch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { before: 2, after: 1 },
+    { before: 1, after: 2 },
+    { before: 1, after: undefined },
+  ])("applies a cap change from $before to $after to queued starts", async ({ before, after }) => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const busy = await fillLiveSessions(owner, before);
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMax: before } } },
+    });
+    context.params.trigger = "user";
+    const launched = vi.fn(() => "answer");
+    const pending = runTurn(context, launched, { liveSession: true });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(launched).not.toHaveBeenCalled();
+      setRuntimeConfigSnapshot(
+        after === undefined ? {} : { agents: { defaults: { cliLiveSessionMax: after } } },
+      );
+      if (before === 2) {
+        busy[0]!.handle.close("abort");
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(launched).toHaveBeenCalledTimes(after === 1 ? 0 : 1);
+      expect(busy.at(-1)?.close).not.toHaveBeenCalled();
+    } finally {
+      busy.at(-1)?.handle.close("abort");
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+    }
+    await expect(pending).resolves.toBe("answer");
+  });
+
+  it.each([
+    { trigger: "event", max: 2, first: "chat" },
+    { trigger: "user", max: 2, first: "waiting" },
+    { trigger: "event", max: 3, first: "both" },
+  ] as const)(
+    "ranks a new chat with a queued $trigger turn when the cap rises from one to $max",
+    async ({ trigger, max, first }) => {
+      vi.useFakeTimers();
+      const config = { agents: { defaults: { cliLiveSessionMax: 1 } } };
+      const { context: owner } = await createExecution({ config });
+      const [busy] = await fillLiveSessions(owner, 1);
+      assert(busy);
+      const { context: waiting } = await createExecution({ config });
+      waiting.params.trigger = trigger;
+      waiting.params.sessionId = "waiting";
+      const { context: chat } = await createExecution({ config });
+      chat.params.trigger = "user";
+      chat.params.sessionId = "chat";
+      const release = createDeferred();
+      const starts: string[] = [];
+      const start = (context: PreparedCliRunContext) =>
+        runTurn(
+          context,
+          async () => {
+            starts.push(context.params.sessionId);
+            await release.promise;
+          },
+          { liveSession: true },
+        );
+      const queued = start(waiting);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(starts).toEqual([]);
+      setRuntimeConfigSnapshot({ agents: { defaults: { cliLiveSessionMax: max } } });
+      const arriving = start(chat);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(starts.toSorted()).toEqual(first === "both" ? ["chat", "waiting"] : [first]);
+      } finally {
+        release.resolve();
+        busy.handle.close("abort");
+        await Promise.all([queued, arriving]);
+      }
+      expect(starts.toSorted()).toEqual(["chat", "waiting"]);
     },
   );
 

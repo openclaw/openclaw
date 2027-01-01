@@ -33,6 +33,7 @@ import {
   getRpcSourceLifecycleGeneration,
   getRpcSourceStartedAt,
   getRpcSourceForGateway,
+  isRpcSourceQueued,
   listRpcSourceEntries,
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
@@ -90,11 +91,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsAbortParams, "sessions.abort", respond)) {
       return;
     }
-    if (params.pauseQueued && (params.runId || params.clearQueued)) {
+    if (params.pauseQueued && (params.clearQueued || (params.runId && !params.key))) {
       respondError(
         respond,
         ErrorCodes.INVALID_REQUEST,
-        "pauseQueued stops the whole session; it cannot be combined with runId or clearQueued",
+        "pauseQueued needs a session key with runId and cannot be combined with clearQueued",
       );
       return;
     }
@@ -112,11 +113,23 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         | "response"
       >(context.logGateway, "slow session abort", "sessions.abort", "preflight");
     context.logGateway.info(formatStopRequest("sessions.abort", client, params));
-    const p = params;
     const cfg = context.getRuntimeConfig();
     const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
     const scopedSources = () =>
       listRpcSourceEntries().filter(([, ref]) => matchesGateway(ref.input));
+    const sessionOf = (sessionKey = "", agentId = params.agentId) =>
+      `${normalizeAgentId(agentId)} ${resolveSessionStoreKey({ cfg, sessionKey, storeAgentId: agentId })}`;
+    const namedRun =
+      params.pauseQueued && params.runId
+        ? getRpcSourceForGateway(params.runId, context.resolveGatewayContext)
+        : undefined;
+    const namedIdentity =
+      namedRun && !isRpcSourceQueued(namedRun) ? getRpcSourceIdentity(namedRun) : undefined;
+    const stopsSessionOfRun =
+      namedIdentity &&
+      sessionOf(namedIdentity.sessionKey, params.agentId && namedIdentity.agentId) ===
+        sessionOf(params.key);
+    const p = stopsSessionOfRun ? { ...params, runId: undefined } : params;
     const requestedRunId = typeof p.runId === "string" ? p.runId : undefined;
     const requestedKey = normalizeOptionalString(p.key);
     const requestedParamAgentId = normalizeOptionalString(p.agentId);
@@ -505,10 +518,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     let pausePersistence: Promise<unknown> | undefined;
     const pauseQueued =
       p.pauseQueued && loadedSession
-        ? (queued: readonly SessionControllerInput[]) => {
-            if (!queued.length) {
-              return;
-            }
+        ? (queued: readonly SessionControllerInput[], senders?: readonly string[]) => {
             const queuePausedAt = Date.now();
             const held = queued.filter((input) => !input.paused);
             for (const input of held) {
@@ -520,7 +530,15 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
                 sessionKey: canonicalKey,
                 storePath: loadedSession.storePath,
               },
-              () => ({ queuePausedAt }),
+              ({ queuePausedFor }) =>
+                senders
+                  ? {
+                      queuePausedFor: {
+                        ...queuePausedFor,
+                        ...Object.fromEntries(senders.map((sender) => [sender, queuePausedAt])),
+                      },
+                    }
+                  : { queuePausedAt },
               { preserveActivity: true, ...sessionEntryCommitGuardOptions(assertAbortCurrent) },
             );
             void pausePersistence.catch(() => {
@@ -569,7 +587,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           sessionAbortResult(
             result.value.runIds[0] ?? null,
             result.value.aborted,
-            p.pauseQueued && pausePersistence !== undefined,
+            p.pauseQueued ? pausePersistence !== undefined : undefined,
           ),
           undefined,
           undefined,
@@ -675,7 +693,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       sessionAbortResult(
         abortedRunIds[0] ?? null,
         aborted,
-        p.pauseQueued && pausePersistence !== undefined,
+        p.pauseQueued ? pausePersistence !== undefined : undefined,
       ),
       undefined,
       responseMeta,

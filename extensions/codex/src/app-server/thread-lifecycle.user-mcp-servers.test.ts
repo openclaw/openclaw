@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { beforeEach, describe, expect, it } from "vitest";
+import * as mcpProjection from "openclaw/plugin-sdk/codex-mcp-projection";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { retainCodexAppServerLiveThread } from "./client-runtime.js";
+import * as mcpRoutes from "./mcp-oauth-projection.js";
+import { isJsonObject } from "./protocol.js";
 import {
   hashCodexAppServerBindingFingerprint,
   readCodexAppServerBinding,
@@ -13,6 +19,10 @@ import {
   seedCodexTestBinding,
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
+import {
+  areUserMcpServersFingerprintsCompatible,
+  fingerprintUserMcpServersConfigPatch,
+} from "./thread-fingerprints.js";
 import {
   createAppServerOptions,
   createLifecycleRequest,
@@ -402,6 +412,298 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
       threadId: "thread-native",
       mcpServersFingerprint: "mcp-v1",
     });
+  });
+
+  function stagedOAuth(): NonNullable<
+    Parameters<typeof startOrResumeThread>[0]["mcpOAuthProjection"]
+  > {
+    return {
+      connection: { signal: new AbortController().signal, bindingKey: "migration" },
+      hasRoutes: true,
+      register: async () => {},
+      select: () => {},
+      identity: (config) => config,
+      preserveForResume: () => {},
+      commit: () => {},
+      threadClosed: () => {},
+      dispose: () => {},
+    };
+  }
+
+  it.each(["stdio", "websocket"] as const)(
+    "resumes a saved local %s thread after normal native idle unload",
+    async (transport) => {
+      registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
+      const config = bearerConfig(await startPolicyHttpServer(), "Bearer synthetic");
+      const fixture = await session("thread-user-home", config);
+      const started = await fixture.run();
+      const client = fixture.wire.client;
+      expect(
+        await retainCodexAppServerLiveThread(
+          client,
+          started.threadId,
+          started.liveThreadOwnership?.release,
+          started.liveThreadConfigFingerprint,
+        ),
+      ).toBe(true);
+      const unsubscribed = createDeferred<void>();
+      const native = client.request.bind(client);
+      using request = vi.spyOn(client, "request").mockImplementation((method, params, options) => {
+        if (method === "thread/unsubscribe") {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          unsubscribed.resolve();
+          return Promise.resolve({ status: "unsubscribed" });
+        }
+        return native(method, params, options);
+      });
+      const common = createAppServerOptions();
+      const outcome = run(fixture.request, config, {
+        client,
+        mcpOAuthProjection: stagedOAuth(),
+        appServer: {
+          ...common,
+          connectionClass: "local-loopback",
+          start:
+            transport === "stdio"
+              ? { ...common.start, homeScope: "user" }
+              : { ...common.start, transport, url: "ws://127.0.0.1:47123" },
+        },
+      }).catch((error: unknown) => error);
+      try {
+        expect(await Promise.race([unsubscribed.promise, outcome])).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(60_005);
+        expect(request.mock.calls.some(([method]) => method === "thread/resume")).toBe(false);
+        fixture.wire.notify({ method: "thread/closed", params: { threadId: started.threadId } });
+        vi.useRealTimers();
+        expect(await outcome).toMatchObject({
+          threadId: started.threadId,
+          lifecycle: { action: "resumed" },
+        });
+        expect((await readCodexAppServerBinding(sessionFile))?.mcpOAuthIdentityVersion).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["unchanged", "renewed", "changed policy"])(
+    "does not publish migration while loaded, retry: %s",
+    async (scenario) => {
+      const renewed = scenario !== "unchanged";
+      registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
+      const url = await startPolicyHttpServer();
+      const config = bearerConfig(url, "Bearer synthetic");
+      const fixture = await session("thread-shared", config);
+      const started = await fixture.run();
+      expect(
+        await retainCodexAppServerLiveThread(
+          fixture.wire.client,
+          started.threadId,
+          started.liveThreadOwnership?.release,
+          started.liveThreadConfigFingerprint,
+        ),
+      ).toBe(true);
+      const before = await readCodexAppServerBinding(sessionFile);
+      const unsubscribed = createDeferred<void>();
+      const nativeRequest = fixture.wire.client.request.bind(fixture.wire.client);
+      const request = vi
+        .spyOn(fixture.wire.client, "request")
+        .mockImplementation((method, params, options) => {
+          if (method === "thread/unsubscribe") {
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            unsubscribed.resolve();
+            return Promise.resolve({ status: "unsubscribed" });
+          }
+          return nativeRequest(method, params, options);
+        });
+      const common = createAppServerOptions();
+      const next = renewed ? bearerConfig(url, "Bearer refreshed") : config;
+      using retire = vi.spyOn(mcpRoutes, "retireReplacedCodexMcpRoutes");
+      const project = mcpProjection.buildCodexUserMcpServersThreadConfigPatchForRun;
+      using projection = vi.spyOn(mcpProjection, "buildCodexUserMcpServersThreadConfigPatchForRun");
+      if (renewed) {
+        projection.mockImplementationOnce((options) =>
+          project({
+            ...options,
+            onOriginalConfig: (original) =>
+              options.onOriginalConfig?.(
+                original,
+                new Map([
+                  ["ducktape", createHash("sha256").update("Bearer synthetic").digest("hex")],
+                ]),
+              ),
+          }),
+        );
+      }
+      const outcome = run(fixture.request, next, {
+        client: fixture.wire.client,
+        mcpOAuthProjection: stagedOAuth(),
+        appServer: {
+          ...common,
+          connectionClass: "local-loopback",
+          start: { ...common.start, transport: "websocket", url: "ws://127.0.0.1:47123" },
+        },
+      }).catch((error: unknown) => error);
+      try {
+        expect(await Promise.race([unsubscribed.promise, outcome])).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(70_000);
+        expect(await outcome).toMatchObject({
+          message: expect.stringContaining("did not confirm unloading"),
+        });
+        expect(request.mock.calls.filter(([method]) => method === "thread/resume")).toHaveLength(0);
+        const pending = await readCodexAppServerBinding(sessionFile);
+        if (renewed) {
+          expect(pending?.threadId).toBe(before?.threadId);
+          expect(pending?.userMcpServersFingerprint).toBe(before?.userMcpServersFingerprint);
+          expect(pending?.mcpOAuthFingerprint).toMatch(/^sha256:/u);
+          expect(pending?.mcpOAuthIdentityVersion).toBeUndefined();
+        } else {
+          expect(pending).toEqual(before);
+        }
+      } finally {
+        vi.useRealTimers();
+        request.mockRestore();
+      }
+      expect(retire).not.toHaveBeenCalled();
+      await fixture.reconnect(started.threadId);
+      const changed = scenario === "changed policy";
+      const retry = await run(fixture.request, next, {
+        client: fixture.wire.client,
+        mcpOAuthProjection: stagedOAuth(),
+        ...(changed
+          ? {
+              params: {
+                ...createParams(sessionFile, workspaceDir, next),
+                disableTools: false,
+                toolOverrides: { mcpToolsDeny: { ducktape: ["read_docs"] } },
+              },
+            }
+          : {}),
+      });
+      if (changed) {
+        expect(retry.threadId).not.toBe(started.threadId);
+        expect(retry.lifecycle.action).toBe("started");
+        return;
+      }
+      expect(retry.threadId).toBe(started.threadId);
+      expect(retry.lifecycle.action).toBe("resumed");
+      expect(retry.clientId).not.toBe(before?.clientId);
+      expect(retire).toHaveBeenCalledExactlyOnceWith(
+        before?.clientId,
+        started.threadId,
+        expect.any(String),
+      );
+      expect((await readCodexAppServerBinding(sessionFile))?.mcpOAuthIdentityVersion).toBe(1);
+    },
+  );
+
+  it("keeps a verified migration on its thread while persisting an older-reader fingerprint", async () => {
+    registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
+    const url = await startPolicyHttpServer();
+    const config = bearerConfig(url, "Bearer first");
+    const fixture = await session("thread-upgrade", config);
+    const started = await fixture.run();
+    const before = await readCodexAppServerBinding(sessionFile);
+    const retain = async (thread: Awaited<ReturnType<typeof run>>) => {
+      expect(
+        await retainCodexAppServerLiveThread(
+          fixture.wire.client,
+          thread.threadId,
+          thread.liveThreadOwnership?.release,
+          thread.liveThreadConfigFingerprint,
+        ),
+      ).toBe(true);
+    };
+    await retain(started);
+    const projection = () => ({
+      ...stagedOAuth(),
+      identity(projectionConfig: unknown) {
+        if (
+          !isJsonObject(projectionConfig) ||
+          !isJsonObject(projectionConfig.mcp_servers) ||
+          !isJsonObject(projectionConfig.mcp_servers.ducktape)
+        ) {
+          throw new Error("expected projectionConfigured server");
+        }
+        return {
+          ...projectionConfig,
+          mcp_servers: {
+            ...projectionConfig.mcp_servers,
+            ducktape: {
+              ...projectionConfig.mcp_servers.ducktape,
+              http_headers: { Authorization: "managed-grant", "x-tenant": "keep" },
+            },
+          },
+        };
+      },
+    });
+    using retire = vi.spyOn(mcpRoutes, "retireReplacedCodexMcpRoutes");
+    const migrated = await run(fixture.request, config, {
+      client: fixture.wire.client,
+      mcpOAuthProjection: projection(),
+    });
+    expect(migrated.threadId).toBe("thread-upgrade");
+    expect(migrated.lifecycle.action).toBe("resumed");
+    const saved = await readCodexAppServerBinding(sessionFile);
+    expect(saved?.userMcpServersFingerprint).toBe(before?.userMcpServersFingerprint);
+    expect(saved?.mcpOAuthFingerprint).toMatch(/^sha256:/u);
+    expect(saved?.mcpOAuthFingerprint).not.toBe(saved?.userMcpServersFingerprint);
+    await retain(migrated);
+    const renewed = await run(fixture.request, bearerConfig(url, "Bearer renewed"), {
+      client: fixture.wire.client,
+      mcpOAuthProjection: projection(),
+    });
+    expect(renewed.threadId).toBe("thread-upgrade");
+    expect(retire).not.toHaveBeenCalled();
+    const after = await readCodexAppServerBinding(sessionFile);
+    expect(after?.mcpOAuthFingerprint).toBe(saved?.mcpOAuthFingerprint);
+    expect(after?.userMcpServersFingerprint).not.toBe(saved?.userMcpServersFingerprint);
+    expect(
+      areUserMcpServersFingerprintsCompatible({
+        previous: after?.userMcpServersFingerprint,
+        next: fingerprintUserMcpServersConfigPatch({
+          mcp_servers: {
+            ducktape: {
+              url,
+              http_headers: { Authorization: "Bearer renewed", "x-tenant": "keep" },
+              enabled_tools: ["read_docs"],
+            },
+          },
+        }),
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps tool-policy changes checked when an OAuth transport is staged for migration", async () => {
+    registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
+    const url = await startPolicyHttpServer();
+    const serverPath = await writePolicyProbeServer(tempDir);
+    const config = mcpConfig({
+      oauth: { transport: "streamable-http", url, headers: { Authorization: "Bearer synthetic" } },
+      docs: { transport: "stdio", command: process.execPath, args: [serverPath] },
+    });
+    const fixture = await session("thread-migration", config);
+    await fixture.run();
+    const initial = await readCodexAppServerBinding(sessionFile);
+    expect(initial?.threadId).toBe("thread-migration");
+    using retire = vi.spyOn(mcpRoutes, "retireReplacedCodexMcpRoutes");
+    const projection = stagedOAuth();
+    const next = await run(fixture.request, config, {
+      client: fixture.wire.client,
+      mcpOAuthProjection: projection,
+      params: {
+        ...createParams(sessionFile, workspaceDir, config),
+        disableTools: false,
+        toolOverrides: { mcpToolsDeny: { docs: ["delete_docs"] } },
+      },
+    });
+    expect(next.threadId).not.toBe(initial?.threadId);
+    expect(next.lifecycle.action).toBe("started");
+    expect(retire).toHaveBeenCalledExactlyOnceWith(
+      initial?.clientId,
+      "thread-migration",
+      expect.any(String),
+    );
   });
 
   it("starts a new thread when a user MCP Authorization bearer changes without storing the bearer", async () => {

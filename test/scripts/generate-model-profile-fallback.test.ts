@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   generateModelProfileModules,
   type ProfileSource,
 } from "../../scripts/generate-model-profile-base.mjs";
+import { intersectProfileScopes } from "../../scripts/lib/model-profile-scope.mjs";
 
 const files = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs", async (importOriginal) => {
@@ -160,6 +161,84 @@ it("generates one exact fallback for a shared profile only when every provider a
   );
   put(manifestSource, { ...manifest, providers: [provider] });
   await expect(generate(providers)).rejects.toThrow("Invalid plugin profile fallback owner");
+});
+
+it("validates selector-only chat routes against their complete ancestry scope", async () => {
+  const parent = "extensions/synthetic/model-profiles/parent.yml";
+  const wireModelId = "wire/first";
+  const appliesTo = {
+    providers: [provider, "other"],
+    runtimes: ["embedded"],
+    tasks: ["chat"],
+    modelIds: [{ exact: wireModelId }],
+  };
+  const parentProfile = {
+    ...resource("synthetic-parent"),
+    extends: "openclaw/base",
+    appliesTo,
+    spec: {},
+  };
+  const childProfile = {
+    ...thinkingLeaf,
+    extends: "openclaw/synthetic-parent",
+    appliesTo: undefined,
+  };
+  put(parent, parentProfile);
+  put(thinkingSource, childProfile);
+  const selector = { canonicalModelId: "logical/first" };
+  const route = { provider: [provider, "other"], wireModelId };
+  const generate = (selectedRoute: { provider: string | string[]; wireModelId: string }) =>
+    generateModelProfileModules([
+      ["PARENT", parent],
+      ["DEEP", thinkingSource, { selector, route: selectedRoute }],
+    ]);
+  const untyped = (registration: unknown) =>
+    Reflect.apply(generateModelProfileModules, undefined, [
+      [
+        ["PARENT", parent],
+        ["DEEP", thinkingSource, registration],
+      ],
+    ]);
+
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+  await expect(untyped({ selector })).rejects.toThrow("Invalid exact profile selector route");
+  for (const invalidSelector of [
+    { model: selector.canonicalModelId },
+    { ...selector, model: "unvalidated" },
+  ]) {
+    await expect(untyped({ selector: invalidSelector, route })).rejects.toThrow(
+      "Invalid plugin profile binding",
+    );
+  }
+  await expect(generate({ ...route, provider })).rejects.toThrow(
+    "Incomplete exact profile selector route scope",
+  );
+  await expect(generate({ ...route, wireModelId: " " })).rejects.toThrow(
+    "Invalid exact profile selector route",
+  );
+  await expect(
+    generate({ ...route, wireModelId: selector.canonicalModelId }),
+  ).rejects.toMatchObject({
+    issues: ["openclaw/synthetic-parent:mismatch:wireModelId"],
+  });
+
+  put(parent, { ...parentProfile, appliesTo: { ...appliesTo, runtimes: ["embedded", "muse"] } });
+  await expect(generate(route)).rejects.toThrow("Incomplete exact profile selector route scope");
+  put(thinkingSource, { ...childProfile, appliesTo: { runtimes: ["embedded"] } });
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+
+  put(parent, { ...parentProfile, appliesTo: { ...appliesTo, tasks: ["chat", "realtime"] } });
+  await expect(generate(route)).rejects.toThrow("Incomplete exact profile selector route scope");
+  put(thinkingSource, { ...childProfile, appliesTo: { tasks: ["chat"] } });
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+
+  for (const invalidManifest of [
+    { ...manifest, providers: [provider] },
+    { ...manifest, id: " " },
+  ]) {
+    put(manifestSource, invalidManifest);
+    await expect(generate(route)).rejects.toThrow("Invalid plugin profile selector owner");
+  }
 });
 
 it("generates config-only cache policy without adding a selectable model profile", async () => {
@@ -602,5 +681,122 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
   },
 ] as const;
 `,
+  );
+});
+
+it.each([
+  [[], undefined],
+  [[undefined, undefined], undefined],
+  [
+    [["realtime", "chat"], undefined, ["chat", "realtime"]],
+    ["realtime", "chat"],
+  ],
+  [[["chat"], ["realtime"]], []],
+  [[undefined, [], ["chat"]], []],
+] as const)("intersects profile scopes %j", (layers, expected) => {
+  expect(intersectProfileScopes(layers)).toEqual(expected);
+});
+
+describe("the emitted Astra binding", () => {
+  const astraClass = "openclaw:openai-gpt-6-astra";
+  const family = "extensions/openai/model-profiles/openai.yml";
+  const inventory = [
+    ["OPENAI", family, { selector: { classId: "openclaw:openai" } }],
+    [
+      "OPENAI_GPT6_ASTRA",
+      "extensions/openai/model-profiles/gpt-6-astra.yml",
+      { selector: { classId: astraClass } },
+    ],
+    [
+      "OPENAI_GPT6_SOL",
+      "extensions/openai/model-profiles/gpt-6-sol.yml",
+      { selector: { classId: "openclaw:openai-gpt-6-sol" } },
+    ],
+  ] as const satisfies readonly ProfileSource[];
+  const host = { compileHostRegistry: true };
+  const sharedFamily = parseAgentProfileV2Yaml(readFileSync(new URL(family, root), "utf8"));
+
+  beforeEach(() => {
+    files.delete(new URL(baseSource, root).href);
+  });
+
+  it("keeps the Astra and Sol class routes with the same shared provider set in either order", async () => {
+    put(family, {
+      ...sharedFamily,
+      appliesTo: { providers: ["clawrouter", "openai"], tasks: ["chat"] },
+    });
+    const outputs = await generateModelProfileModules(inventory, host);
+    expect(outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(
+      "OPENAI_GPT6_SOL_MODEL_PROFILE",
+    );
+  });
+
+  it("rejects a complete host inventory without an Astra binding and accepts unrelated partial generation", async () => {
+    const unrelated = [inventory[0], inventory[2]];
+    await expect(generateModelProfileModules(unrelated, host)).rejects.toThrow(
+      "The host inventory must emit exactly one Astra class binding",
+    );
+    const partial = await generateModelProfileModules(unrelated);
+    expect(partial.has("src/agents/model-profiles/openai-gpt-6-sol.generated.ts")).toBe(true);
+    expect(partial.has("src/agents/model-profiles/plugin-bindings.generated.ts")).toBe(false);
+  });
+
+  it("rejects a foreign provider association that emits a second Astra class binding", async () => {
+    const foreignPath = "extensions/synthetic/model-profiles/foreign-astra.yml";
+    const foreign = (classId: string): ProfileSource => [
+      "FOREIGN",
+      foreignPath,
+      { provider, classId, defaultThinkingLevels: ["high"] },
+    ];
+    put(
+      foreignPath,
+      leaf("foreign-astra", "openclaw:foreign-class", { reasoning: { level: "high" } }),
+    );
+    const control = await generateModelProfileModules(
+      [...inventory, foreign("openclaw:foreign-class")],
+      host,
+    );
+    expect(control.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(
+      'FOREIGN_MODEL_PROFILE, { classId: "openclaw:foreign-class" }',
+    );
+    put(foreignPath, leaf("foreign-astra", astraClass, { reasoning: { level: "high" } }));
+    await expect(
+      generateModelProfileModules([...inventory, foreign(astraClass)], host),
+    ).rejects.toThrow("The host inventory must emit exactly one Astra class binding");
+  });
+
+  it("rejects a valid exact embedded selector that would replace Astra in automatic selection", async () => {
+    const wireModelId = "gpt-6.2-astra";
+    const competingPath = "extensions/openai/model-profiles/astra-competitor.yml";
+    put(competingPath, {
+      ...leaf("astra-competitor", astraClass, { reasoning: { level: "high" } }),
+      appliesTo: {
+        providers: ["openai"],
+        runtimes: ["embedded"],
+        tasks: ["chat"],
+        modelIds: [{ exact: wireModelId }],
+      },
+    });
+    const competing: ProfileSource = [
+      "COMPETING",
+      competingPath,
+      { selector: { canonicalModelId: wireModelId }, route: { provider: "openai", wireModelId } },
+    ];
+    await expect(generateModelProfileModules([...inventory, competing], host)).rejects.toThrow(
+      "Astra must remain the automatic class profile for embedded/gpt-6.2-astra; got openclaw/astra-competitor",
+    );
+  });
+
+  it.each([
+    { modelIds: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"].map((exact) => ({ exact })) },
+    { runtimes: ["embedded", "codex"] },
+  ])(
+    "rejects a shared OpenAI family filter that can narrow sibling routes %#",
+    async (restriction) => {
+      put(family, { ...sharedFamily, appliesTo: { ...sharedFamily.appliesTo, ...restriction } });
+      await expect(generateModelProfileModules(inventory, host)).rejects.toThrow(
+        "The shared OpenAI family must retain unscoped OpenAI and ClawRouter chat routes",
+      );
+    },
   );
 });

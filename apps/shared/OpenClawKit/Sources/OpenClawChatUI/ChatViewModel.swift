@@ -176,6 +176,8 @@ public final class OpenClawChatViewModel {
     public var errorText: String?
     /// The last failed history read, while `errorText` still shows its text.
     var chatLoadFailure: ChatLoadFailure?
+    @ObservationIgnored var chatLoadRecovery: UUID?
+    @ObservationIgnored var chatLoadRecoveryDelay: Duration = .seconds(10)
     public var hasChatLoadFailure: Bool {
         self.errorText != nil && self.chatLoadFailure?.errorText == self.errorText
     }
@@ -415,7 +417,7 @@ public final class OpenClawChatViewModel {
     /// True while the visible transcript came from the offline cache and no
     /// live history response has replaced it yet (possibly stale).
     public internal(set) var isShowingCachedTranscript = false
-    @ObservationIgnored var displayedRecentPage: OpenClawChatRecentPage?
+    @ObservationIgnored var displayedRecentPage: (page: OpenClawChatRecentPage, messageIDs: Set<UUID>)?
     @ObservationIgnored var recentPageDenied = false
     @ObservationIgnored public var recentPageForSelection: (@MainActor (String) -> OpenClawChatRecentPage?)?
     @ObservationIgnored public var confirmedRecentPage: (@MainActor (String) async -> OpenClawChatRecentPage?)?
@@ -510,6 +512,8 @@ public final class OpenClawChatViewModel {
     var outboxFirstSendDates: [String: Date] = [:]
     @ObservationIgnored
     var answeredOutboxCommandIDs = Set<String>()
+    @ObservationIgnored
+    var rechecksOpenChatCommands = false
     @ObservationIgnored
     var outboxFailedReceiptChecks: [String: Int] = [:]
     @ObservationIgnored
@@ -892,10 +896,9 @@ public final class OpenClawChatViewModel {
         self.diagnosticsLog = diagnosticsLog
         self.attachmentOwnerIsActive = attachmentOwnerIsActive
 
-        let transport = self.transport
-        self.eventTask = Task { [weak self, transport] in
-            let stream = transport.events()
-            for await evt in stream {
+        let events = self.transport.events()
+        self.eventTask = Task { [weak self] in
+            for await evt in events {
                 guard !Task.isCancelled else { return }
                 self?.handleTransportEvent(evt)
             }
@@ -1261,7 +1264,12 @@ extension OpenClawChatViewModel {
         self.invalidateSessionMetadataReadiness()
         self.resetSessionReactions()
         self.invalidateProgressCardTarget()
+        let answeredCommandIDs = self.answeredOutboxCommandIDs
         self.invalidateOutboxBranchReconciliation()
+        if requestedSessionKey != nil {
+            self.answeredOutboxCommandIDs = answeredCommandIDs
+            self.rechecksOpenChatCommands = true
+        }
         self.healthOK = false
         clearPendingRuns()
         self.clearStreamingActivity()
@@ -1288,10 +1296,23 @@ extension OpenClawChatViewModel {
             #endif
         }
         restoreOutboxMessages(session: context.session)
-        self.bootstrapTask = Task { [weak self] in
-            guard let self else { return }
-            await self.bootstrap(context: context)
+        let bootstrap: @MainActor @Sendable () async -> Void = { [weak self] in
+            await self?.bootstrap(context: context)
         }
+        self.bootstrapTask = if #available(iOS 26, macOS 26, *) {
+            Task.immediate(operation: bootstrap)
+        } else {
+            Task(operation: bootstrap)
+        }
+    }
+
+    private func refreshSessionBranches(
+        context: BootstrapContext,
+        after capture: Task<OpenClawChatOutboxBranchState?, Never>) async -> Bool
+    {
+        let state = await capture.value
+        guard self.isCurrentBootstrap(context) else { return false }
+        return await self.refreshSessionBranches(for: context.session, preBootstrapBranchState: state)
     }
 
     private func bootstrap(context: BootstrapContext) async {
@@ -1304,11 +1325,7 @@ extension OpenClawChatViewModel {
         guard let capture = self.bootstrapOutboxBranchStateCapture,
               capture.generation == context.id
         else { return }
-        let preBootstrapBranchState = await capture.task.value
-        guard self.isCurrentBootstrap(context) else { return }
-        async let branchRefresh = self.refreshSessionBranches(
-            for: context.session,
-            preBootstrapBranchState: preBootstrapBranchState)
+        async let branchRefresh = self.refreshSessionBranches(context: context, after: capture.task)
 
         let request = context.historyRequest
         #if os(iOS)
@@ -1318,6 +1335,7 @@ extension OpenClawChatViewModel {
             startingWith: context.session.key,
             requestingOpeningPage: request.outboxReceiptIDs.isEmpty,
             cursor: request.deltaCursor)
+        _ = await capture.task.value
         guard self.isCurrentBootstrap(context) else { return }
 
         Task { [weak self] in await self?.refreshQuestions() }
@@ -1572,7 +1590,7 @@ extension OpenClawChatViewModel {
         newChat: (draft: NewChatDraft, composer: NewChatComposer?)? = nil,
         agentID: String? = nil,
         cachedMessages: [OpenClawChatMessage]? = nil,
-        recentPage: OpenClawChatRecentPage? = nil)
+        recentPage: (page: OpenClawChatRecentPage, messageIDs: Set<UUID>)? = nil)
     {
         let next = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !next.isEmpty else { return }
@@ -1628,12 +1646,13 @@ extension OpenClawChatViewModel {
                     sessionKey: next, agentID: cacheAgentID, recentPage: candidate)
                 await MainActor.run { [weak self] in
                     guard !Task.isCancelled, let self, self.isCurrentSession(source) else { return }
-                    let current = selection.page == nil || self.recentPageForSelection?(next) == selection.page
+                    let recent = selection.page == nil || self.recentPageForSelection?(next) != selection.page
+                        ? [] : selection.recent
                     self.applySessionSwitch(
                         to: next,
                         intent: .externalSync,
-                        cachedMessages: current ? selection.messages : [],
-                        recentPage: current ? selection.page : nil)
+                        cachedMessages: selection.saved + recent,
+                        recentPage: selection.page.map { ($0, Set(recent.map(\.id))) })
                 }
             }
             self.pendingCachedSelection = (next, task)

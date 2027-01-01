@@ -28,12 +28,19 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+  runWithDiagnosticSpanParent,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { captureGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { withBeforeAgentReplyObserver } from "../plugins/before-agent-reply.js";
 import { readClaimingHookAdmission } from "../plugins/hook-claim-admission.js";
 import type { HookRunner } from "../plugins/hooks.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { reserveSessionControllerSource } from "../sessions/session-controller.mailbox.js";
 import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
@@ -366,6 +373,80 @@ describe("runCliAgent before_agent_reply seam", () => {
       });
     },
   );
+
+  it.each([
+    "earlier message",
+    "unrelated tool",
+    "no message trace",
+    "sessions_send",
+    "inter-session input",
+    "tracing off",
+  ] as const)("uses the Claude CLI user turn's trace with %s", async (scenario) => {
+    const message = scenario === "no message trace" ? undefined : createDiagnosticTraceContext();
+    const ambient = createDiagnosticTraceContext();
+    const runId = "cli-user-turn";
+    const input = runWithDiagnosticTraceContext(message, () =>
+      reserveSessionControllerSource(runParams.sessionKey, {
+        policy: { mode: "followup" },
+        protocolRunId: runId,
+      }),
+    );
+    if (scenario !== "tracing off") {
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          prepareEvent: () => {},
+          resolveTraceContext: () => undefined,
+        }),
+      );
+    }
+    executeMock.mockResolvedValueOnce({ text: "ok" });
+    const harness: DiagnosticTraceContext[] = [];
+    onTestFinished(
+      onTrustedInternalDiagnosticEvent((event) => {
+        if (event.type === "harness.run.started" && event.runId === runId && event.trace) {
+          harness.push(event.trace);
+        }
+      }),
+    );
+    await withSessionTurn(
+      { sessionId: runParams.sessionId, sessionKey: runParams.sessionKey, controllerInput: input },
+      async (operation) => {
+        assert(operation);
+        const launch = () =>
+          runCliAgent({
+            provider: "claude-cli",
+            trigger: "user",
+            runId,
+            replyOperation: operation,
+            inputProvenance:
+              scenario === "sessions_send"
+                ? { kind: "external_user", sourceTool: "sessions_send" }
+                : scenario === "inter-session input"
+                  ? { kind: "inter_session" }
+                  : undefined,
+          });
+        return scenario === "unrelated tool"
+          ? runWithDiagnosticSpanParent(ambient, "01", launch)
+          : runWithDiagnosticTraceContext(ambient, launch);
+      },
+    );
+    await waitForDiagnosticEventsDrained();
+    expect(harness).toHaveLength(1);
+    const [trace] = harness;
+    assert(trace);
+    if (
+      scenario === "sessions_send" ||
+      scenario === "inter-session input" ||
+      scenario === "tracing off"
+    ) {
+      expect(trace).toMatchObject({ traceId: ambient.traceId, parentSpanId: ambient.spanId });
+    } else if (message) {
+      expect(trace).toMatchObject({ traceId: message.traceId, parentSpanId: message.spanId });
+    } else {
+      expect(trace.traceId).not.toBe(ambient.traceId);
+      expect(trace.parentSpanId).toBeUndefined();
+    }
+  });
 
   it("links a restarted Claude CLI harness and captures its own span for the next restart", async () => {
     const runId = "cli-resume";
