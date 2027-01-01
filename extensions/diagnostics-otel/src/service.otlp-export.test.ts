@@ -43,6 +43,7 @@ import {
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
   captureCronNoticeTrace,
+  createGatewayStartupTrace,
   logMessageDispatchStarted,
   logMessageProcessed,
   runOtelBackgroundCompletion,
@@ -1715,6 +1716,121 @@ test.each(["missing", "default-endpoint", "untrimmed", "empty", "mTLS"] as const
         ? "Configured OpenTelemetry mTLS requires both a client certificate and private key; refusing insecure export"
         : UNREADABLE_TLS_ERROR,
     );
+  },
+);
+
+test("parents only measured startup phases when other diagnostics overlap a boot", async () => {
+  await startOtelService({ traces: true });
+  const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+  await startup.measure("sidecars.total", () => {
+    emitDiagnosticEvent({
+      type: "diagnostic.liveness.warning",
+      reasons: ["cpu"],
+      intervalMs: 30_000,
+      active: 1,
+      waiting: 0,
+      queued: 0,
+    });
+    emit({
+      type: "diagnostic.phase.completed",
+      name: "gateway.plugin_reload",
+      startedAt: Date.now(),
+    });
+  });
+  startup.mark("sidecars.ready");
+  await startup.measure("post-ready.startup-maintenance", () => {});
+  await waitForDiagnosticEventsDrained();
+
+  const spans = sdk.exporter.getFinishedSpans();
+  const name = (span: (typeof spans)[number]) => {
+    const phase = span.attributes["openclaw.phase"];
+    return typeof phase === "string" ? phase : span.name;
+  };
+  const roots = spans.filter((span) => !span.parentSpanContext);
+  expect(roots.map(name).toSorted()).toEqual([
+    "gateway.plugin_reload",
+    "gateway.startup",
+    "openclaw.liveness.warning",
+  ]);
+  expect(new Set(roots.map((span) => span.spanContext().traceId)).size).toBe(3);
+  expect(spans.some((span) => span.attributes["openclaw.parent_missing"])).toBe(false);
+  const warning = roots.find((span) => span.name === "openclaw.liveness.warning");
+  expect(warning?.status.code).toBe(SpanStatusCode.ERROR);
+  const boot = roots.find((span) => name(span) === "gateway.startup")?.spanContext();
+  expect(boot).toBeDefined();
+  const children = spans.filter((span) => span.parentSpanContext);
+  expect(children.map(name).toSorted()).toEqual([
+    "post-ready.startup-maintenance",
+    "sidecars.total",
+  ]);
+  for (const child of children) {
+    expect(child.parentSpanContext?.spanId).toBe(boot?.spanId);
+    expect(child.spanContext().traceId).toBe(boot?.traceId);
+  }
+});
+
+test.each(["sampler", "client certificate"] as const)(
+  "discards startup parents and pending phases on a %s reload at the same URL",
+  async (change) => {
+    releasePreloadedOtelGlobals();
+    const exported = vi
+      .spyOn(OTLPTraceExporter.prototype, "export")
+      .mockImplementation((_batch, done) => done({ code: 0 }));
+    onTestFinished(() => exported.mockRestore());
+    const ctx = createOtelContext(collector, { traces: true });
+    const service = startupService(ctx);
+    const otel = ctx.config.diagnostics!.otel!;
+    const log = createSubsystemLogger("gateway-startup-test");
+    const ready = createGatewayStartupTrace(log);
+    const pending = createGatewayStartupTrace(log);
+    const changeSampler = change === "sampler";
+    let rotate: () => void;
+    if (changeSampler) {
+      otel.sampleRate = 0;
+      rotate = () => {
+        delete otel.sampleRate;
+        vi.stubEnv("OTEL_TRACES_SAMPLER", "always_on");
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      };
+    } else {
+      const dir = mkdtempSync(path.join(tmpdir(), "openclaw-otel-client-"));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const cert = path.join(dir, "client.pem");
+      const key = path.join(dir, "client-key.pem");
+      process.env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE = cert;
+      process.env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY = key;
+      const replace = (label: string) => {
+        writeFileSync(cert, "fixture certificate " + label);
+        writeFileSync(key, "fixture key " + label);
+      };
+      replace("first");
+      rotate = () => replace("second");
+    }
+    await service.start(ctx);
+    ready.mark("sidecars.ready");
+    await pending.measure("sidecars.total", () => {});
+    await service.stop?.(ctx);
+    const spans = () =>
+      exported.mock.calls
+        .flatMap(([batch]) => batch)
+        .filter((span) => span.name === "openclaw.diagnostic.phase");
+    expect(spans()).toHaveLength(changeSampler ? 0 : 1);
+    exported.mockClear();
+    rotate();
+    await service.start(ctx);
+    await ready.measure("post-ready.startup-maintenance", () => {});
+    pending.mark("sidecars.ready");
+    await service.stop?.(ctx);
+    expect(spans().map((span) => span.attributes["openclaw.phase"])).toEqual([
+      "post-ready.startup-maintenance",
+      "gateway.startup",
+    ]);
+    for (const span of spans()) {
+      expect(span.parentSpanContext).toBeUndefined();
+      expect(span.attributes["openclaw.parent_missing"]).toBeUndefined();
+    }
   },
 );
 

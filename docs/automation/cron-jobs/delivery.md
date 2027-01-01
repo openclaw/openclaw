@@ -110,7 +110,7 @@ Channel announcements retry temporary failures only when nothing may have reache
 ### Automations editor
 
 - **Runs in → Its own session** starts with fresh history; choose a chat under **Report to** to send the result there. Choosing a chat under **Runs in** continues that chat with its history.
-- **Send results → To a chat** takes a **Recipient**, or **The owner’s direct messages** when offered. To redirect, use **Advanced → Results → Send to → A chat or person**. Pick a channel and **Account ID** under **Advanced** to see suggested recipients; you can still enter any target.
+- **Send results → To a chat** takes a **Recipient**, or **The owner’s direct messages** when offered. To redirect, use **Advanced → Results → Send to → A chat or person**. Pick a channel and **Account ID** under **Advanced** for suggested recipients, or enter any target.
 - Changing the agent, delivery mode, channel, account, or recipient clears the previous topic on save.
 
 ### Message tool sends
@@ -155,7 +155,7 @@ Failure alerts have the same layers. `cron.creators.<profileId>.failureAlert` an
 
 ### Owner delivery and direct messages
 
-Set `delivery.target: "owner"` (`--delivery-target owner`) to deliver to the owner's DM. If the owner cannot be identified, the job still runs and records the unavailable destination; the result does not go anywhere else. `delivery.directPolicy: "block"` (`--direct-policy block`) blocks DM delivery for the job; the default is `allow`.
+Set `delivery.target: "owner"` (`--delivery-target owner`) to deliver to the owner's DM. If the owner cannot be identified, the job still runs and records the unavailable destination; the result goes nowhere else. `delivery.directPolicy: "block"` (`--direct-policy block`) blocks DM delivery for the job; the default is `allow`.
 
 ```bash
 openclaw automations edit <job-id> \
@@ -170,15 +170,15 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 Jobs with a failure destination or primary announce target alert on the first failure. Others need a per-job or global `failureAlert`.
 
-- The same unresolved failure repeats at most once daily. A different failure can alert after the cooldown (default 1 hour). Success clears the failure silently.
+- The same unresolved failure repeats at most once daily. A different failure can alert after the cooldown (default 1 hour). A stream without an owner alerts right away. Success clears the failure silently.
 - A reply reporting a blocked task counts as success and follows normal delivery without a failure alert. Provider failures and timeouts trigger alerts.
 - When delivery is requested, chat alerts say whether any message reached the primary channel. Progress updates count.
-- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the raw error and start time (`runAtMs`).
+- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the start time (`runAtMs`) and raw error, with adapted advice for a stream without an owner.
 - The "times in a row" count covers failures with the same cause. `failureAlert.after` counts every consecutive failure.
 - Sign-in failures can post a notice in the agent's conversation even without an alert route.
-- A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. An `on-exit` job ends on any execution error.
+- A timed one-shot alerts on its final failure regardless of threshold or cooldown. An `on-exit` job ends on any execution error.
 - Failure webhooks require HTTP or HTTPS. A lost response records **Unknown** without an in-app notice. A rejection normally records **Not delivered** and triggers an in-app notice.
-- If a webhook rejects a notice about a missing creator channel, the HTTP error remains visible. Status tracks the creator's notice. **Unknown** means pending or unconfirmed, **Delivered** means posted, and **Not delivered** confirms the notice wasn’t posted.
+- If a webhook rejects a notice about a missing creator channel, the HTTP error remains visible. Status tracks the creator's notice. **Unknown** means pending or unconfirmed, **Delivered** posted, **Not delivered** not posted.
 
 Failure notification routes resolve in this order:
 
