@@ -433,6 +433,7 @@ describe("runNodeDaemonInstall", () => {
   it.each([
     ["saved", "inline", undefined, path.resolve("saved")],
     ["override", "file", path.resolve("selected"), path.resolve("selected")],
+    ["cleared", "inline", "", undefined],
     ["file", "file", undefined, undefined],
   ] as const)(
     "node reinstall keeps the include selection: %s",

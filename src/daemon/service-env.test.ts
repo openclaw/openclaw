@@ -251,7 +251,7 @@ describe("service environment", () => {
     );
   });
   it("refuses node include roots that would authorize another directory after serialization", () => {
-    const cwd = path.join(tempDirs.make("node-service-delimiter-"), `working${path.delimiter}part`);
+    const cwd = path.resolve(`working${path.delimiter}part`);
     vi.spyOn(process, "cwd").mockReturnValue(cwd);
     const env = { HOME: home, OPENCLAW_INCLUDE_ROOTS: "./shared" };
     expect(resolveIncludeRoots(env)).toEqual([path.join(cwd, "shared")]);
