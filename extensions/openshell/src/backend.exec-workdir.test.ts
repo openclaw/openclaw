@@ -770,6 +770,20 @@ it("refreshes materialized skills once per handle, not between remote operations
   });
 });
 
+it("keeps a nonempty unregistered shared remote workspace untouched", async () => {
+  const dir = await createWorkspace("shared-remote");
+  const create = (registeredRuntimeIds?: string[]) =>
+    createBackend("shared", dir, { mode: "remote", workspaceAccess: "none", registeredRuntimeIds });
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("1\n"));
+  await expect(create()).rejects.toThrow(/shared.*backup|shared.*save/i);
+  expect(seedUploadCalls()).toHaveLength(0);
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("0\n"));
+  const fresh = await create();
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("1\n"));
+  await withExec(await create([fresh.runtimeId]), undefined, "keep");
+  expect(seedUploadCalls()).toHaveLength(0);
+});
+
 it("keeps publication metadata off the remote-mode initialization path", async () => {
   const skillsWorkspaceDir = await createWorkspace("remote-publication");
   await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Remote\n" });

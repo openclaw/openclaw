@@ -473,6 +473,54 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       await expect(fs.stat(missing)).rejects.toMatchObject({ code: "ENOENT" });
     });
 
+    it("requires a known shared SSH source before adopting remote edits", async () => {
+      const root = await fs.realpath(tempDirs.make("remote-shared-"));
+      const local = path.join(root, "sandboxes", "shared");
+      await writeFile(path.join(local, "seed.txt"), "seed");
+      const create = (registeredRuntimeIds?: string[]) =>
+        createBackend(local, async () => sessionFor(root), {
+          scopeKey: "shared",
+          registeredRuntimeIds,
+          skillsWorkspaceDir: undefined,
+          cfg: { ...sandboxConfig(path.join(root, "remote")), workspaceAccess: "none" },
+        });
+      const first = await create();
+      await run(first);
+      const file = path.join(first.workdir, "remote-only.txt");
+      await writeFile(file, "edited");
+      await expect(create()).rejects.toThrow(/shared.*backup|shared.*save/i);
+      await run(await create([first.runtimeId]));
+      await expectText(file, "edited");
+    });
+
+    it("preserves an unverified concurrent shared SSH publication on retry", async () => {
+      const root = await fs.realpath(tempDirs.make("remote-shared-race-"));
+      const local = path.join(root, "sandboxes", "shared");
+      const remote = path.join(root, "remote");
+      await writeFile(path.join(local, "seed.txt"), "seed");
+      const create = () =>
+        createBackend(
+          local,
+          async () => {
+            const session = sessionFor(root);
+            return {
+              ...session,
+              uploadDirectory: async (params) => {
+                await session.uploadDirectory(params);
+                const runtime = path.dirname(params.remoteDir).split(".bootstrap-")[0]!;
+                await writeFile(path.join(runtime, "workspace", "winner.txt"), "remote edit");
+              },
+            };
+          },
+          { scopeKey: "shared", cfg: { ...sandboxConfig(remote), workspaceAccess: "none" } },
+        );
+      await expect(create()).rejects.toThrow(/shared SSH workspace appeared/i);
+      await expect(create()).rejects.toThrow(/verify the shared SSH/i);
+      const entries = await fs.readdir(remote);
+      expect(entries).toHaveLength(1);
+      await expectText(path.join(remote, entries[0]!, "workspace", "winner.txt"), "remote edit");
+    });
+
     it("adopts existing unmarked remote workspaces without reseeding them", async () => {
       const fixture = await createFixture();
       const backend = await fixture.createBackend("source");

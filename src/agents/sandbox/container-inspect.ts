@@ -200,9 +200,14 @@ function isPodmanContainerNotFound(stderr: string): boolean {
   );
 }
 
-export async function recordedPodmanContainerState(engine: SandboxContainerEngine, name: string) {
+export async function recordedPodmanContainerState(
+  engine: SandboxContainerEngine,
+  name: string,
+  signal?: AbortSignal,
+) {
   const result = await execContainer(engine, ["inspect", "-f", "{{.State.Running}}", name], {
     allowFailure: true,
+    signal,
   });
   if (result.code === 0) {
     return { exists: true };

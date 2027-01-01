@@ -439,6 +439,25 @@ describe("durable sandbox runtime generations", () => {
     },
   );
 
+  it("keeps an unknown shared provider source unknown before allocation", async () => {
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.scope = "shared";
+    sandbox.workspaceAccess = "none";
+    const factory = vi.fn<ReservedSandboxBackendFactoryV1>(async (params) => handle(params));
+    install(factory);
+    await updateRegistry({
+      containerName: "unknown",
+      backendId: "reserved-test",
+      sessionKey: "shared",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+    });
+    await expect(resolve()).rejects.toThrow(/unknown.*recreate/i);
+    expect(factory).not.toHaveBeenCalled();
+    expect((await readRegistryEntry("unknown"))?.workspaceDir).toBeUndefined();
+  });
+
   it("replays a shared reservation from its original provider workspace", async () => {
     config.agents!.defaults!.sandbox!.scope = "shared";
     const originalWorkspace = workspaceDir;

@@ -178,7 +178,9 @@ it.each([
         }
         await recreate();
 
-        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(removedName));
+        expect(runtime.log).toHaveBeenCalledWith(
+          expect.stringContaining(browser ? removedName : "old-label (old-runtime) [podman]"),
+        );
         expect(calls.filter((call) => call.includes("rm"))).toEqual([
           browser
             ? ["docker", "rm", "-f", removedName]

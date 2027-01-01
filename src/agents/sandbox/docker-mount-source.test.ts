@@ -5,6 +5,7 @@ import { unstubGlobalsAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer, PODMAN_SANDBOX_ENGINE } from "./container-engine.js";
 import {
   parseInspectedSandboxMounts,
+  sharedSourcesOverlapWorkspace,
   resolveDockerSourceNamespace,
   translateSandboxMountSources,
 } from "./docker-mount-source.js";
@@ -71,6 +72,38 @@ beforeEach(() => {
 afterEach(unstubGlobalsAndEnvs);
 
 describe("Docker source namespace", () => {
+  it("checks nested private projections while allowing the shared workspace and unrelated binds", async () => {
+    const root = "/gateway/workspace";
+    const privateDir = root + "/workspace-" + "a".repeat(32);
+    const shared = root + "/shared";
+    const mounts = parseInspectedSandboxMounts([
+      wireMount,
+      { ...wireMount, Source: "/assets", Destination: privateDir + "/assets" },
+      { ...wireMount, Source: "/team", Destination: shared + "/team" },
+    ]);
+    for (const source of [
+      "/assets",
+      "/assets/nested",
+      "/host/project",
+      "/host/project/workspace-" + "a".repeat(32),
+    ]) {
+      await expect(sharedSourcesOverlapWorkspace([source], shared, true, mounts)).resolves.toBe(
+        true,
+      );
+      await expect(
+        sharedSourcesOverlapWorkspace([source], privateDir, false, mounts),
+      ).resolves.toBe(true);
+    }
+    await expect(
+      sharedSourcesOverlapWorkspace(
+        ["/team", "/host/project/shared", "/other"],
+        shared,
+        true,
+        mounts,
+      ),
+    ).resolves.toBe(false);
+  });
+
   it("proves a custom hostname on private cgroup v2 before accepting mounts, and shares the snapshot", async () => {
     const [first, second] = await Promise.all([resolveNamespace(), resolveNamespace()]);
     expect(first).toEqual(parseInspectedSandboxMounts([wireMount]));

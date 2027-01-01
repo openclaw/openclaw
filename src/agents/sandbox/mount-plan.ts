@@ -7,6 +7,7 @@ import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import {
   parseInspectedSandboxMounts,
+  sharedSourcesOverlapWorkspace,
   resolveDockerSourceNamespace,
   translateSandboxMountSources,
   type InspectedSandboxMount,
@@ -32,6 +33,39 @@ export async function prepareSandboxMountPlan(
     assertCurrent,
     engine.stateGuard?.stateOwnerPath,
   );
+}
+
+export async function assertSharedSandboxMountPlan(
+  params: {
+    scopeKey: string;
+    workspaceDir: string;
+    cfg: Pick<SandboxMountPlanInput, "workspaceAccess">;
+  },
+  engine: SandboxContainerEngine,
+  plan: SandboxMountPlan,
+  retained?: readonly InspectedSandboxMount[],
+) {
+  if (params.scopeKey !== "shared" || params.cfg.workspaceAccess === "rw") {
+    return;
+  }
+  const sources = plan.binds.flatMap((bind) => splitSandboxBindSpec(bind)?.host ?? []);
+  for (const mount of retained ?? []) {
+    if (mount.type === "bind") {
+      sources.push(mount.source);
+    }
+  }
+  if (
+    await sharedSourcesOverlapWorkspace(
+      sources,
+      params.workspaceDir,
+      true,
+      await resolveDockerSourceNamespace(engine),
+    )
+  ) {
+    throw new Error(
+      "A shared sandbox mount overlaps private workspaces. Keep workspaceRoot outside the agent workspace and shared binds. Back up any runtime-only files before recreating an existing sandbox.",
+    );
+  }
 }
 
 async function inspectSandboxMounts(params: {

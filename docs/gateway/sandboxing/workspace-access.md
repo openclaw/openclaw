@@ -31,9 +31,15 @@ shared sandboxes at the root. It won't move them into the shared folder automati
 
 Before the first shared chat after an upgrade, run `openclaw sandbox explain --session "<session key>"`
 for that chat. Check `effectiveHostWorkspaceRoot` and any refused bind mounts. Review
-`browser.binds` separately. If a bind points to assets under the old root, put only the files
-you intend to share in a directory under the new shared folder. Update the source of that bind
-and keep its target and access mode, such as `:ro`. Don't mount the whole root.
+`browser.binds` separately. Keep `workspaceRoot` outside directories mounted into the shared
+sandbox, including the agent workspace with `ro` access. Recreating a container with the same
+overlapping mounts won't fix the problem.
+
+Review files from the old root individually. Copy only the files meant for everyone into the
+new shared folder. For a separate read-only bind, put reviewed assets in their own directory
+under the agent workspace, outside the writable shared folder. Update the source and keep the
+destination and `:ro` mode. Files inside a writable shared folder remain writable through
+`/workspace` even if you also mount them read-only at `/team`.
 
 If an old runtime still mounts the root or uses a different workspace, OpenClaw can block access
 until you [recreate that runtime](/cli/sandbox#openclaw-sandbox-recreate).
@@ -44,6 +50,16 @@ until you [recreate that runtime](/cli/sandbox#openclaw-sandbox-recreate).
    `--browser`. Without `--runtime`, the command selects **every** match of that kind. Cancel
    if you see an unexpected runtime.
 4. Restart the Gateway and open the chat. Leave private folders in place.
+
+If SSH or OpenShell has files but no matching local record, back up the remote workspace and
+verify the backup. Have its owner move the SSH runtime directory aside or archive the
+OpenShell sandbox before retrying. Leave unrelated remote files and private folders in place.
+
+A saved Docker stream still refers to the workspace its creator approved. If it stops after
+the switch, open the original conversation. Ask the agent to disable the watcher, then
+re-enable that same watcher. Review its command, working directory and new sandbox before
+approving. Cancel to leave the watcher disabled. Recreating the container alone doesn't
+authorize a changed workspace.
 
 If OpenClaw can't check a mount, restore the original engine connection and retry. If it reports a
 symbolic link in place of a workspace folder, move the link aside before retrying.

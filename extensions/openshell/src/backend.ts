@@ -403,6 +403,13 @@ export function createOpenShellSandboxBackendFactory(
       remoteAgentWorkspaceDir: params.pluginConfig.remoteAgentWorkspaceDir,
       ...(publicationStore === undefined ? {} : { publicationStore }),
     });
+    if (
+      createParams.scopeKey === "shared" &&
+      createParams.cfg.workspaceAccess !== "rw" &&
+      !registeredRuntime
+    ) {
+      await impl.ensureSandboxExists();
+    }
     return impl.asHandle();
   };
 }
@@ -1189,7 +1196,7 @@ class OpenShellSandboxBackendImpl {
     throw new Error(`Remote path escapes OpenShell managed roots: ${remotePath}`);
   }
 
-  private async ensureSandboxExists(): Promise<void> {
+  async ensureSandboxExists(): Promise<void> {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
@@ -1241,11 +1248,19 @@ class OpenShellSandboxBackendImpl {
           throw this.buildLegacyRuntimeUnavailableError(`OpenShell reports phase "${phase}".`);
         }
       }
-      if (
-        this.params.execContext.config.mode === "remote" &&
-        (await this.remoteManagedRootsEmpty())
-      ) {
-        this.remoteSeedPending = true;
+      const { createParams, execContext } = this.params;
+      const unregisteredShared =
+        createParams.scopeKey === "shared" &&
+        createParams.cfg.workspaceAccess !== "rw" &&
+        !createParams.registeredRuntimeIds?.includes(execContext.sandboxName);
+      if (execContext.config.mode === "remote" || unregisteredShared) {
+        const empty = await this.remoteManagedRootsEmpty();
+        if (unregisteredShared && !empty) {
+          throw new Error(
+            `Cannot verify the shared OpenShell workspace in ${execContext.sandboxName}. Save remote files with openshell sandbox download and set the existing sandbox aside before retrying.`,
+          );
+        }
+        this.remoteSeedPending = empty && execContext.config.mode === "remote";
       }
       return;
     }

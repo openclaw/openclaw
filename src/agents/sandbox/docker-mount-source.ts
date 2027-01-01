@@ -3,9 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
+import { isSandboxRuntimeWorkspaceSlug } from "./shared.js";
 import {
   normalizeMountContainerPath,
   sandboxMountOptionsReadOnly,
@@ -191,6 +193,60 @@ export async function resolveDockerSourceNamespace(
   }
 }
 
+function sourceMounts(source: string, mounts: readonly InspectedSandboxMount[]) {
+  const mount = mounts
+    .filter((entry) => isPathInside(entry.destination, source))
+    .toSorted((a, b) => b.destination.length - a.destination.length)[0];
+  const children = mounts
+    .filter((entry) => entry.destination !== source && isPathInside(source, entry.destination))
+    .toSorted((a, b) =>
+      a.destination < b.destination ? -1 : a.destination > b.destination ? 1 : 0,
+    );
+  return { mount, children };
+}
+
+export async function sharedSourcesOverlapWorkspace(
+  sources: readonly string[],
+  workspaceDir: string,
+  shared: boolean,
+  namespace?: readonly InspectedSandboxMount[],
+): Promise<boolean> {
+  const target = shared ? path.dirname(workspaceDir) : workspaceDir;
+  const resolved = await resolveIdentityPathViaExistingAncestor(target);
+  const privateSubtree = (root: string, source: string) =>
+    isPathInside(root, source) &&
+    (!shared ||
+      isSandboxRuntimeWorkspaceSlug(path.relative(root, source).split(path.sep)[0] ?? ""));
+  const overlaps = (root: string, source: string) =>
+    isPathInside(source, root) || privateSubtree(root, source);
+  if (!namespace) {
+    for (const source of sources) {
+      if (
+        overlaps(target, source) ||
+        overlaps(resolved, await resolveIdentityPathViaExistingAncestor(source))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const { mount, children } = sourceMounts(resolved, namespace);
+  if (mount?.type !== "bind") {
+    throw new Error("Cannot identify the sandbox workspace on the Docker host.");
+  }
+  const host = path.posix.join(mount.source, path.posix.relative(mount.destination, resolved));
+  return sources.some(
+    (source) =>
+      overlaps(host, source) ||
+      children.some(
+        (child) =>
+          child.type === "bind" &&
+          privateSubtree(resolved, child.destination) &&
+          (isPathInside(child.source, source) || isPathInside(source, child.source)),
+      ),
+  );
+}
+
 export function translateSandboxMountSources(params: {
   source: string;
   containerPath: string;
@@ -203,9 +259,7 @@ export function translateSandboxMountSources(params: {
   if (!params.allowedRoots.some((root) => isPathInside(fs.realpathSync(root), source))) {
     throw new Error(`Sandbox mount source ${params.source} escapes its Gateway workspace roots.`);
   }
-  const mount = params.mounts
-    .filter((entry) => isPathInside(entry.destination, source))
-    .toSorted((a, b) => b.destination.length - a.destination.length)[0];
+  const { mount, children } = sourceMounts(source, params.mounts);
   if (!mount || mount.type !== "bind") {
     throw new Error(
       `Sandbox mount source ${params.source} ${mount ? `uses an unsupported ${mount.type} mount` : "is not backed by a Gateway bind mount"}. Bind-mount the workspace and OpenClaw state directories from the Docker host into the Gateway, then restart the Gateway.`,
@@ -224,12 +278,7 @@ export function translateSandboxMountSources(params: {
       readOnly: params.readOnly,
     },
   ];
-  for (const child of params.mounts.toSorted((a, b) =>
-    a.destination < b.destination ? -1 : a.destination > b.destination ? 1 : 0,
-  )) {
-    if (child.destination === source || !isPathInside(source, child.destination)) {
-      continue;
-    }
+  for (const child of children) {
     const target = normalizeMountContainerPath(
       path.posix.join(containerPath, path.posix.relative(source, child.destination)),
     );

@@ -1,8 +1,7 @@
-import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
-import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
@@ -10,11 +9,15 @@ import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
 import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
+import { resolveAgentTimeoutMs } from "../timeout.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
-import { containerState } from "./container-inspect.js";
-import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
+import { containerState, recordedPodmanContainerState } from "./container-inspect.js";
+import {
+  resolveDockerSourceNamespace,
+  sharedSourcesOverlapWorkspace,
+} from "./docker-mount-source.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
@@ -33,56 +36,70 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
 
 async function sharedMountCoversWorkspace(
   runtime: Awaited<ReturnType<typeof readSharedSandboxMounts>>[number],
-  target: string,
+  dir: string,
+  shared: boolean,
+  signal: AbortSignal,
 ): Promise<boolean> {
   const { localWorkspaceRuntimeEngine } = await import("./local-workspace-quiescence.js");
   const { engine, backendTarget, containerName } = localWorkspaceRuntimeEngine(runtime);
-  await validateSandboxContainerEngineTarget(engine, backendTarget);
-  const state = await containerState(engine, containerName, { strict: true });
+  signal.throwIfAborted();
+  try {
+    await validateSandboxContainerEngineTarget(engine, backendTarget);
+  } catch (error) {
+    if (
+      engine.id === "podman" &&
+      backendTarget?.globalArgs.length &&
+      !(await recordedPodmanContainerState(engine, containerName, signal)).exists
+    ) {
+      return false;
+    }
+    throw error;
+  }
+  signal.throwIfAborted();
+  const state = await containerState(engine, containerName, { strict: true, signal });
   if (!state.exists) {
     return false;
   }
-  const namespace = await resolveDockerSourceNamespace(engine);
-  const resolved = await resolveIdentityPathViaExistingAncestor(target);
-  if (namespace) {
-    const mount = namespace
-      .filter((entry) => isPathInside(entry.destination, resolved))
-      .toSorted((a, b) => b.destination.length - a.destination.length)[0];
-    if (mount?.type !== "bind") {
-      throw new Error("Cannot identify the sandbox workspace on the Docker host.");
-    }
-    const host = path.join(mount.source, path.relative(mount.destination, resolved));
-    return state.mounts.some((entry) => entry.type === "bind" && isPathInside(entry.source, host));
-  }
-  for (const mount of state.mounts) {
-    if (
-      mount.type === "bind" &&
-      (isPathInside(mount.source, target) ||
-        isPathInside(await resolveIdentityPathViaExistingAncestor(mount.source), resolved))
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return sharedSourcesOverlapWorkspace(
+    state.mounts.filter((entry) => entry.type === "bind").map((entry) => entry.source),
+    dir,
+    shared,
+    await resolveDockerSourceNamespace(engine),
+  );
 }
 
 export async function resolveSandboxWorkspaceRefusal(
   dir: string,
   scopeKey?: string,
+  options: { config?: OpenClawConfig; abortSignal?: AbortSignal } = {},
 ): Promise<string | undefined> {
+  options.abortSignal?.throwIfAborted();
   if (await isSandboxWorkspaceLink(dir)) {
     return `The sandbox workspace at ${dir} is a symbolic link. Move the link aside and retry to create a separate workspace.`;
   }
-  const target = scopeKey === "shared" ? path.dirname(dir) : dir;
-  for (const runtime of await readSharedSandboxMounts()) {
+  const runtimes = await readSharedSandboxMounts();
+  if (!runtimes.length) {
+    return undefined;
+  }
+  const deadline = AbortSignal.timeout(
+    resolveAgentTimeoutMs({
+      overrideSeconds: options.config?.agents?.defaults?.timeoutSeconds || 5,
+    }),
+  );
+  const signal = options.abortSignal ? AbortSignal.any([options.abortSignal, deadline]) : deadline;
+  for (const runtime of runtimes) {
     const label = `shared ${runtime.kind} "${runtime.entry.containerName}"`;
     try {
-      const covers = await sharedMountCoversWorkspace(runtime, target);
+      const covers = await racePromiseWithAbortSignal(
+        () => sharedMountCoversWorkspace(runtime, dir, scopeKey === "shared", signal),
+        signal,
+      );
       assertSandboxRegistryRetirementCurrent(runtime.kind, runtime.entry);
       if (covers) {
-        return `The ${label} still mounts this workspace or its parent. ${sharedSandboxRecovery(runtime.kind === "browser")}`;
+        return `The ${label} still mounts a private workspace or its parent. Keep workspaceRoot separate from shared mounts. ${sharedSandboxRecovery(runtime.kind === "browser")}`;
       }
     } catch {
+      options.abortSignal?.throwIfAborted();
       return `Cannot verify mounts for the ${label}. Check the original container engine connection and retry.`;
     }
   }
@@ -92,6 +109,7 @@ export async function resolveSandboxWorkspaceRefusal(
 export async function ensureSandboxWorkspaceLayout(
   params: {
     config?: OpenClawConfig;
+    abortSignal?: AbortSignal;
     workspaceDir?: string;
     skillsSnapshot?: SkillSnapshot;
     execOverrides?: ExecPolicyOverrides;
@@ -137,7 +155,7 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
   if (cfg.workspaceAccess !== "rw") {
-    const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir, scopeKey);
+    const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir, scopeKey, params);
     assertCurrent?.();
     if (refusal) {
       throw new Error(refusal);

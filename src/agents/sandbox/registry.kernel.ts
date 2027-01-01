@@ -68,6 +68,9 @@ export function reserveSandboxRegistryInDatabase(
   const existing = rows.map((row) => rowToContainerEntry(row)).find((entry) => entry !== null);
   if (existing) {
     assertSandboxRegistryReservationCurrent(existing, candidate);
+    if (existing.sessionKey === "shared" && !existing.workspaceDir) {
+      return existing;
+    }
     if (!existing.runtimeState || !existing.workspaceDir) {
       existing.runtimeState ??= "pending";
       existing.workspaceDir ??= candidate.workspaceDir;

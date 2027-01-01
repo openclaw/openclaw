@@ -38,6 +38,7 @@ const spawnState = freshSpawnState();
 const registryMocks = vi.hoisted(() => ({
   readRegistryEntry: vi.fn(),
   readRegisteredSandboxRuntimeIds: vi.fn(),
+  removeSandboxRegistryGeneration: vi.fn(),
   removeRegistryEntry: vi.fn(),
   updateRegistry: vi.fn(),
   completeSandboxRegistryReservation: vi.fn(),
@@ -71,6 +72,7 @@ async function createNamespaceMock() {
   );
   return {
     parseInspectedSandboxMounts: actual.parseInspectedSandboxMounts,
+    sharedSourcesOverlapWorkspace: actual.sharedSourcesOverlapWorkspace,
     translateSandboxMountSources: actual.translateSandboxMountSources,
     resolveDockerSourceNamespace,
   };
@@ -271,6 +273,7 @@ export function createSandboxContainerTestHarness() {
     resolveDockerSourceNamespace.mockResolvedValue(undefined);
     registryMocks.readRegistryEntry.mockClear();
     registryMocks.readRegisteredSandboxRuntimeIds.mockClear().mockResolvedValue([]);
+    registryMocks.removeSandboxRegistryGeneration.mockReset().mockResolvedValue(undefined);
     registryMocks.removeRegistryEntry.mockClear().mockResolvedValue(undefined);
     registryMocks.updateRegistry.mockClear().mockResolvedValue(undefined);
     registryMocks.completeSandboxRegistryReservation.mockClear().mockResolvedValue(undefined);

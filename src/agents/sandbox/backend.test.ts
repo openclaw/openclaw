@@ -101,6 +101,35 @@ describe("sandbox backend registry", () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
+  it.each([undefined, "/previous"])(
+    "checks the retained source %s before a shared factory runs",
+    async (workspaceDir) => {
+      const factory = vi.fn(async () => {
+        throw new Error("provider reached");
+      });
+      registerSandboxBackend("retained", factory);
+      vi.spyOn(registry, "readRegistryEntry").mockResolvedValue({
+        containerName: "remote",
+        sessionKey: "shared",
+        backendId: "retained",
+        image: "test",
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        workspaceDir,
+      });
+      await expect(
+        backend.createSandboxBackend({
+          ...paramsFor(
+            { ...resolveTestSandboxConfig(), backend: "retained", workspaceAccess: "none" },
+            "shared",
+          ),
+          registeredRuntimeIds: ["remote"],
+        }),
+      ).rejects.toThrow(/remote.*recreate/i);
+      expect(factory).not.toHaveBeenCalled();
+    },
+  );
+
   it("rechecks runtime authority after custom backend selection", async () => {
     let current = true;
     vi.spyOn(registry, "readRegisteredSandboxRuntimeIds").mockImplementation(async () => {

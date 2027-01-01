@@ -145,7 +145,7 @@ export async function prepareSessionFileWorkspace(
       : selected.sandbox.workspaceAccess) === "none"
   ) {
     const root = layout?.workspaceDir;
-    if (root && (await resolveSandboxWorkspaceRefusal(root, layout?.scopeKey))) {
+    if (root && (await resolveSandboxWorkspaceRefusal(root, layout?.scopeKey, { config: cfg }))) {
       throw sessionMutationForbiddenError(
         "Ask an administrator to check the sandbox workspace folder and shared mounts before opening files.",
       );

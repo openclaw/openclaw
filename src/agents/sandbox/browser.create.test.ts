@@ -260,6 +260,20 @@ function latestBridgeResolved(): Record<string, unknown> {
   );
 }
 
+it("refuses a covering shared browser mount before creation", async () => {
+  const child = path.join(testWorkspaceDir, "sandboxes", "shared");
+  mkdirSync(child, { recursive: true });
+  await expect(
+    ensureTestSandboxBrowser({
+      cfg: { ...buildConfig(false), scope: "shared", workspaceAccess: "ro" },
+      scopeKey: "shared",
+      workspaceDir: child,
+      agentWorkspaceDir: testWorkspaceDir,
+    }),
+  ).rejects.toThrow(/workspaceRoot/i);
+  expect(dockerMocks.execDocker).not.toHaveBeenCalled();
+});
+
 beforeEach(() => {
   testWorkspaceDir = tempDirs.make("openclaw-browser-workspace-");
   vi.restoreAllMocks();

@@ -22,11 +22,14 @@ import {
   dockerSandboxBackendManager,
   podmanSandboxBackendManager,
 } from "./docker-backend.js";
+import { sharedSourcesOverlapWorkspace } from "./docker-mount-source.js";
+import { hashTextSha256 } from "./hash.js";
 import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
 import {
   assertSandboxRegistryEntryCurrent,
   completeSandboxRegistryReservation,
   readRegisteredSandboxRuntimeIds,
+  readRegistryEntry,
   reserveSandboxRegistryEntry,
   updateRegistry,
   withSandboxRegistryEntryLock,
@@ -213,6 +216,45 @@ export async function createSandboxBackend(
   }
   const reserveRuntimeId = resolveSandboxBackendRegistration(params.cfg.backend)?.reserveRuntimeId;
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.factory");
+  const shared = params.scopeKey === "shared" && params.cfg.workspaceAccess !== "rw";
+  if (
+    shared &&
+    params.cfg.workspaceAccess === "ro" &&
+    (await sharedSourcesOverlapWorkspace([params.agentWorkspaceDir], params.workspaceDir, true))
+  ) {
+    throw new Error(
+      "Keep workspaceRoot outside the agent workspace before sharing a remote sandbox.",
+    );
+  }
+  const sshSource =
+    shared && factory === createSshSandboxBackend
+      ? hashTextSha256(JSON.stringify([params.cfg.ssh.target, params.cfg.ssh.workspaceRoot]))
+      : undefined;
+  const verifySource = async (name: string, entry: SandboxRegistryEntry | null) => {
+    if (!shared) {
+      return;
+    }
+    if (
+      entry?.workspaceDir &&
+      entry.backendId === params.cfg.backend &&
+      entry.sessionKey === params.scopeKey &&
+      (!sshSource || entry.configHash === sshSource)
+    ) {
+      if (entry.workspaceDir === params.workspaceDir) {
+        return;
+      }
+      const paths = await Promise.all([
+        fs.realpath(entry.workspaceDir),
+        fs.realpath(params.workspaceDir),
+      ]).catch(() => undefined);
+      if (paths && path.relative(paths[0], paths[1]) === "") {
+        return;
+      }
+    }
+    throw new Error(
+      `Cannot reuse shared ${params.cfg.backend} runtime "${name}" with this workspace. ${sharedSandboxRecovery()}`,
+    );
+  };
   const toEntry = (backend: SandboxBackendHandle): SandboxRegistryEntry => ({
     containerName: backend.runtimeId,
     backendId: backend.id,
@@ -224,13 +266,24 @@ export async function createSandboxBackend(
     configLabelKind: backend.configLabelKind ?? "Image",
   });
   if (!reserveRuntimeId) {
+    if (shared) {
+      for (const name of preparedParams.registeredRuntimeIds ?? []) {
+        await verifySource(name, await readRegistryEntry(name));
+      }
+    }
     assertRuntimeCurrent?.();
     const backend =
       factory === createSshSandboxBackend
         ? await createSshSandboxBackend(preparedParams, guard)
         : await factory(preparedParams);
     phases.mark("attempt.setup.sandbox.backend.registry_publish");
-    await updateRegistry(toEntry(backend), {
+    assertRuntimeCurrent?.();
+    const entry = toEntry(backend);
+    if (shared) {
+      entry.workspaceDir = await fs.realpath(params.workspaceDir);
+      entry.configHash = sshSource;
+    }
+    await updateRegistry(entry, {
       ...guard,
       beforeLegacyApply: assertRuntimeCurrent,
     });
@@ -260,23 +313,8 @@ export async function createSandboxBackend(
           assertSandboxRegistryEntryCurrent(reservation);
         };
         try {
-          if (
-            params.scopeKey === "shared" &&
-            params.cfg.workspaceAccess !== "rw" &&
-            reservation.workspaceDir !== undefined &&
-            reservation.workspaceDir !== params.workspaceDir
-          ) {
-            const paths = await Promise.all([
-              fs.realpath(reservation.workspaceDir),
-              fs.realpath(params.workspaceDir),
-            ]).catch(() => undefined);
-            assertCurrent();
-            if (!paths || path.relative(paths[0], paths[1]) !== "") {
-              throw new Error(
-                `Cannot reuse shared ${params.cfg.backend} runtime "${reservation.containerName}" with this workspace. ${sharedSandboxRecovery()}`,
-              );
-            }
-          }
+          await verifySource(reservation.containerName, reservation);
+          assertCurrent();
           const backend = await factory({
             ...preparedParams,
             workspaceDir: reservation.workspaceDir ?? params.workspaceDir,

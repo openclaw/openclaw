@@ -142,6 +142,21 @@ describe("sandbox workspace preparation", () => {
     ]);
     inspect.mockResolvedValue(mounted("c", host));
     await expect(prepare()).rejects.toThrow(/previous-shared.*recreate/i);
+    const assets = path.join(host, "assets");
+    inspect.mockResolvedValue(mounted("d", path.join(dir, "assets")));
+    await expect(prepare()).rejects.toThrow(/previous-shared.*recreate/i);
+    const root = await fs.realpath(sandbox);
+    namespace.mockResolvedValueOnce([
+      { type: "bind", source: host, destination: root, writable: true },
+      {
+        type: "bind",
+        source: assets,
+        destination: path.join(root, path.basename(dir), "assets"),
+        writable: true,
+      },
+    ]);
+    inspect.mockResolvedValue(mounted("e", assets));
+    await expect(prepare()).rejects.toThrow(/previous-shared.*recreate/i);
     inspect.mockResolvedValue({ stdout: "", stderr: "permission denied", code: 1 });
     await expect(prepare()).rejects.toThrow(/verify.*previous-shared/i);
     await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
@@ -151,6 +166,44 @@ describe("sandbox workspace preparation", () => {
       code: 1,
     });
     await expect(prepare()).resolves.toMatchObject({ workspaceDir: dir });
+  });
+
+  it("cancels a stalled shared inspection and bounds requests without a caller signal", async () => {
+    const { dir } = await setup();
+    await updateRegistry({
+      sessionKey: "shared",
+      containerName: "stalled",
+      image: "test",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+    });
+    const stop = new AbortController();
+    using inspect = vi
+      .spyOn(engine, "execContainer")
+      .mockImplementation(async (_engine, _args, options) => {
+        const signal = options?.signal;
+        if (!signal) {
+          throw new Error("Missing deadline");
+        }
+        if (inspect.mock.calls.length === 1) {
+          stop.abort(new Error("cancelled by caller"));
+        }
+        signal.throwIfAborted();
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("inspection aborted")), {
+            once: true,
+          });
+        });
+      });
+    await expect(
+      resolveSandboxWorkspaceRefusal(dir, undefined, { abortSignal: stop.signal }),
+    ).rejects.toThrow("cancelled by caller");
+    await expect(
+      resolveSandboxWorkspaceRefusal(dir, undefined, {
+        config: { agents: { defaults: { timeoutSeconds: 1 } } },
+      }),
+    ).resolves.toMatch(/verify.*stalled/);
+    expect(inspect.mock.calls[1]?.[2]?.signal?.aborted).toBe(true);
   });
 
   it("leaves a redirected workspace and its target alone", async () => {

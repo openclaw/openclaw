@@ -179,6 +179,18 @@ it.each([false, true])(
       image: cfg.docker.image,
       workspaceDir,
     };
+    const { resolveSandboxWorkspaceRefusal } = await import("./workspace-layout.js");
+    const probe = { ...releasedEntry, sessionKey: "shared" };
+    await updateRegistry(probe);
+    await expect(resolveSandboxWorkspaceRefusal(workspaceDir)).resolves.toMatch(/cannot verify/i);
+    physical.get(oldUri)!.delete(containerName);
+    oldUnreachable = true;
+    await expect(resolveSandboxWorkspaceRefusal(workspaceDir)).resolves.toMatch(/cannot verify/i);
+    oldUnreachable = false;
+    await expect(resolveSandboxWorkspaceRefusal(workspaceDir)).resolves.toBeUndefined();
+    const { removeSandboxRegistryGeneration } = await import("./registry.js");
+    await removeSandboxRegistryGeneration("container", probe);
+    physical.get(oldUri)!.set(containerName, oldId);
     await updateRegistry(releasedEntry);
     const unrelatedEntry = {
       ...releasedEntry,

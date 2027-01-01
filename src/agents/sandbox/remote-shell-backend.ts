@@ -62,12 +62,23 @@ export async function createRemoteShellSandboxBackend(
   const runtimePaths = options.preprovisionedWorkdir
     ? resolvePreprovisionedRuntimePaths(options.preprovisionedWorkdir)
     : resolveRemoteShellRuntimePaths(params.cfg.ssh.workspaceRoot, params.scopeKey);
-  return new RemoteShellSandboxBackendImpl({
+  const backend = new RemoteShellSandboxBackendImpl({
     ...options,
     createParams: params,
     backendId: options.backendId ?? params.cfg.backend,
     runtimePaths,
-  }).asHandle();
+  });
+  const handle = backend.asHandle();
+  if (
+    handle.id === "ssh" &&
+    !options.preprovisionedWorkdir &&
+    params.scopeKey === "shared" &&
+    params.cfg.workspaceAccess !== "rw" &&
+    !params.registeredRuntimeIds?.includes(handle.runtimeId)
+  ) {
+    await backend.ensureRuntime(true);
+  }
+  return handle;
 }
 
 class RemoteShellSandboxBackendImpl {
@@ -182,11 +193,11 @@ class RemoteShellSandboxBackendImpl {
     }
   }
 
-  private async ensureRuntime(): Promise<void> {
+  async ensureRuntime(requireFresh = false): Promise<void> {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
-    this.ensurePromise = this.ensureRuntimeInner();
+    this.ensurePromise = this.ensureRuntimeInner(requireFresh);
     try {
       await this.ensurePromise;
     } catch (error) {
@@ -195,7 +206,7 @@ class RemoteShellSandboxBackendImpl {
     }
   }
 
-  private async ensureRuntimeInner(): Promise<void> {
+  private async ensureRuntimeInner(requireFresh: boolean): Promise<void> {
     if (this.params.preprovisionedWorkdir) {
       return;
     }
@@ -211,7 +222,13 @@ class RemoteShellSandboxBackendImpl {
           this.params.runtimePaths.runtimeRootDir,
         ]),
       });
-      if (exists.stdout.toString("utf8").trim() === "1") {
+      const presence = exists.stdout.toString("utf8").trim();
+      if (requireFresh && presence !== "0") {
+        throw new Error(
+          `Cannot verify the shared SSH workspace at ${this.params.runtimePaths.runtimeRootDir}. Save remote files and move the existing runtime directory aside before retrying.`,
+        );
+      }
+      if (presence === "1") {
         return;
       }
       const candidate = `${this.params.runtimePaths.runtimeRootDir}.bootstrap-${randomUUID()}`;
@@ -252,6 +269,7 @@ class RemoteShellSandboxBackendImpl {
           PUBLISH_REMOTE_WORKSPACE,
           stagingRoot,
           this.params.runtimePaths.runtimeRootDir,
+          ...(requireFresh ? ["fresh"] : []),
         ]),
       });
       stagingRoot = undefined;

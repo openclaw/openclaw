@@ -29,6 +29,7 @@ import {
 } from "./docker-persistent-target.js";
 import {
   compareSandboxMountPlan,
+  assertSharedSandboxMountPlan,
   prepareSandboxMountPlan,
   type SandboxMountPlan,
 } from "./mount-plan.js";
@@ -45,7 +46,7 @@ import { resolvePodmanUnsyncedRootArgs } from "./podman-unsynced-root.js";
 import {
   completeSandboxRegistryReservation,
   readRegistryEntry,
-  removeRegistryEntry,
+  removeSandboxRegistryGeneration,
   updateRegistry,
 } from "./registry.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
@@ -225,7 +226,13 @@ async function ensureSandboxContainerLifecycle<T>(
         throw error;
       }
       phases.mark("attempt.setup.sandbox.backend.stale_registry_remove");
-      await removeRegistryEntry(containerName, {}, stateGuard);
+      await removeSandboxRegistryGeneration(
+        "container",
+        existingRegistryEntry,
+        params.assertCurrent,
+        {},
+        stateGuard,
+      );
       existingRegistryEntry = null;
     }
   }
@@ -277,7 +284,17 @@ async function ensureSandboxContainerLifecycle<T>(
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
     existingRegistryEntry?.runtimeState === "pending";
   phases.mark("attempt.setup.sandbox.backend.container_inspect");
-  const state = await containerState(engine, containerName, { strict: needsSetupReservation });
+  const sharedWorkspace = params.scopeKey === "shared" && params.cfg.workspaceAccess !== "rw";
+  const state = await containerState(engine, containerName, {
+    strict: needsSetupReservation || sharedWorkspace,
+  });
+  await assertSharedSandboxMountPlan(
+    params,
+    engine,
+    mountPlan,
+    state.exists ? state.mounts : undefined,
+  );
+  params.assertCurrent?.();
   phases.mark("attempt.setup.sandbox.backend.config_match");
   let containerId = state.exists ? state.id : "";
   const readOnlyRoot = state.exists && state.readOnlyRoot;
@@ -285,7 +302,7 @@ async function ensureSandboxContainerLifecycle<T>(
   let running = state.running;
   let currentHash: string | null = null;
   let hashMismatch = false;
-  const registryEntry = existingRegistryEntry;
+  let registryEntry = existingRegistryEntry;
   if (state.exists) {
     if (registryEntry?.runtimeState === "pending") {
       throw new Error(
@@ -363,6 +380,21 @@ async function ensureSandboxContainerLifecycle<T>(
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");
+  if (
+    !hasContainer &&
+    sharedWorkspace &&
+    registryEntry &&
+    registryEntry.workspaceDir !== params.workspaceDir
+  ) {
+    await removeSandboxRegistryGeneration(
+      "container",
+      registryEntry,
+      params.assertCurrent,
+      {},
+      stateGuard,
+    );
+    registryEntry = null;
+  }
   const readyEntry = {
     containerName,
     backendId: engine.id,

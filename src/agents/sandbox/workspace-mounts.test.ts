@@ -160,11 +160,24 @@ describe("resolveWorkspaceMounts", () => {
         docker,
         browser: { ...browser, binds },
       });
-      return [{ ...docker, binds }, override].map(
-        (cfg) =>
-          [...iterateSandboxBindRefusals({ ...cfg, allowedSourceRoots: [root, workspaceDir] })]
-            .length,
-      );
+      return [{ ...docker, binds }, override].map((cfg) => {
+        const refusals = [
+          ...iterateSandboxBindRefusals({ ...cfg, allowedSourceRoots: [root, workspaceDir] }),
+        ];
+        if (!refusals.length) {
+          const { mounts } = resolveSandboxMountSelection({
+            workspaceDir: root,
+            agentWorkspaceDir: workspaceDir,
+            workdir: "/workspace",
+            workspaceAccess: "none",
+            binds: cfg.binds,
+          });
+          expect(mounts).toContainEqual(
+            expect.objectContaining({ hostPath: source, containerPath: "/team", readOnly: true }),
+          );
+        }
+        return refusals.length;
+      });
     };
     const prior = path.join(workspaceRoot, "assets");
     const recovered = path.join(layout.workspaceDir, "assets");
@@ -174,6 +187,9 @@ describe("resolveWorkspaceMounts", () => {
     expect(refused(layout.workspaceDir, prior)).toEqual([1, 1]);
     expect(refused(layout.workspaceDir, workspaceRoot)).toEqual([1, 1]);
     expect(refused(layout.workspaceDir, recovered)).toEqual([0, 0]);
+    const separate = path.join(workspaceDir, "assets");
+    fs.mkdirSync(separate);
+    expect(refused(layout.workspaceDir, separate)).toEqual([0, 0]);
   });
 
   it("mounts only private case output from the business-agent deployment profile", () => {

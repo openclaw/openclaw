@@ -47,7 +47,11 @@ import {
   readDockerPort,
   resolveDockerEnvPolicyEpoch,
 } from "./docker.js";
-import { compareSandboxMountPlan, prepareSandboxMountPlan } from "./mount-plan.js";
+import {
+  assertSharedSandboxMountPlan,
+  compareSandboxMountPlan,
+  prepareSandboxMountPlan,
+} from "./mount-plan.js";
 import {
   buildNoVncObserverTokenUrl,
   consumeNoVncObserverToken,
@@ -265,6 +269,12 @@ async function ensureSandboxBrowserContainer(
     binds: browserDockerCfg.binds,
     tmpfs: browserDockerCfg.tmpfs,
   });
+  await assertSharedSandboxMountPlan(
+    params,
+    engine,
+    mountPlan,
+    state.exists ? state.mounts : undefined,
+  );
   params.assertCurrent?.();
   const expectedHash = computeSandboxBrowserConfigHash({
     docker: browserDockerCfg,
