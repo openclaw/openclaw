@@ -102,6 +102,7 @@ it("names the running announce turn, not a queued follow-up or a pending steer",
       { ...target, runId: "pending-steer", accepted: true },
     );
     registerRpcSource("pending-steer", steer);
+    expect(cut(undefined)).toMatchObject({ runId: "announce:v1:helper" });
     const injection = beginSessionControllerSourceInjection(steer.input);
     try {
       expect(cut(undefined)).toMatchObject({ runId: "announce:v1:helper" });
