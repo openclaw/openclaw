@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { waitForSessionParticipantRecording } from "../../../sessions/session-participant-recording.js";
+import { readEnclosingJobBudgetMs } from "../../../shared/abort-deadline-budget.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { buildTrajectoryRunMetadata } from "../../../trajectory/metadata.js";
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
@@ -788,6 +789,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         ),
       ),
       getRunAbortRemainingMs: () => attempt.getRunAbortRemainingMs?.(),
+      getEnclosingRemainingMs: () => readEnclosingJobBudgetMs(attempt.runId, attempt.abortSignal),
       ...(trajectoryRecorder ? { recordEvent: trajectoryRecorder.recordEvent } : {}),
     },
   });

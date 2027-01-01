@@ -169,16 +169,12 @@ export function streamWithIdleTimeout(
     const trackCleanup = captureAsyncWorkTracker();
     const streamAbortController = new AbortController();
     const firstEventTimeoutMs = clampTimeoutMs(getFirstStreamEventTimeoutMs(options) ?? timeoutMs);
-    // An earlier idle silence limit (cloud cron 60 s vs 120 s first-event)
-    // consumes the response window on the first read; optional recovery must
-    // not claim time from that shorter bound.
     const firstEventCapacityWaitMs =
       firstEventTimeoutMs >= 20_000 && timeoutMs >= firstEventTimeoutMs
         ? SESSION_READ_CAPACITY_WAIT_MS
         : 0;
     let watchdogDeadlineAtMs: number | undefined = Date.now() + firstEventTimeoutMs;
-    let firstEventDeadlineMonotonicMs: number | undefined =
-      performance.now() + firstEventTimeoutMs;
+    let firstEventDeadlineMonotonicMs: number | undefined = performance.now() + firstEventTimeoutMs;
     const endWatchdogRequest = opts?.watchdogAttempt?.beginRequest({
       get deadlineAtMs() {
         return watchdogDeadlineAtMs === undefined
@@ -329,13 +325,9 @@ export function streamWithIdleTimeout(
               : Math.max(0, firstEventDeadlineMonotonicMs - performance.now());
           },
           get capacityWaitMs() {
-            // When the earlier idle silence bound is armed on the first read,
-            // refunds no longer apply and optional recovery must not spend
-            // that shorter response window.
             return iterationWatchdogActive ? 0 : firstEventCapacityWaitMs;
           },
           get remainingCapacityWaitMs() {
-            // One shared allowance across all encodings under this watchdog.
             return iterationWatchdogActive
               ? 0
               : Math.max(0, firstEventCapacityWaitMs - refundedCapacityWaitMs);
@@ -426,11 +418,7 @@ export function streamWithIdleTimeout(
           // A longer first-response deadline owns the initial read. When an
           // earlier idle silence limit exists (cloud cron 60 s vs 120 s), keep
           // arming that shorter bound as before.
-          if (
-            requestDeadline &&
-            !requestDeadline.accepted &&
-            timeoutMs >= firstEventTimeoutMs
-          ) {
+          if (requestDeadline && !requestDeadline.accepted && timeoutMs >= firstEventTimeoutMs) {
             return;
           }
           const now = performance.now();

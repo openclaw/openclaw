@@ -341,6 +341,7 @@ async function recordProviderPrompt(params: {
   payload: unknown;
   signal?: AbortSignal;
   getRunAbortRemainingMs?: () => number | undefined;
+  getEnclosingRemainingMs?: () => number | undefined;
   effectiveContextTokenBudget: number;
   encode?: boolean;
   preparedRequest?: PreparedProviderRequest;
@@ -374,13 +375,16 @@ async function recordProviderPrompt(params: {
     if (attemptRemainingMs === undefined) {
       return allowance;
     }
-    // The attempt deadline cannot move while the watchdog refunds the recovery
-    // wait. On the base path the provider's effective response window is
-    // min(attemptRemainingMs, watchdogRemainingMs); only spend capacity time
-    // the attempt can spare beyond that window plus a dispatch reserve.
-    const effectiveResponseWindowMs = Math.min(remainingMs, attemptRemainingMs);
-    const spendableMs =
-      attemptRemainingMs - effectiveResponseWindowMs - PROVIDER_DISPATCH_RESERVE_MS;
+    // The earliest enclosing deadline (attempt timer or scheduler job timer)
+    // must cover the recovery wait plus the provider's effective response
+    // window; only spend capacity time that deadline can spare.
+    const enclosingRemainingMs = params.getEnclosingRemainingMs?.();
+    const budgetMs =
+      enclosingRemainingMs === undefined
+        ? attemptRemainingMs
+        : Math.min(attemptRemainingMs, enclosingRemainingMs);
+    const effectiveResponseWindowMs = Math.min(remainingMs, budgetMs);
+    const spendableMs = budgetMs - effectiveResponseWindowMs - PROVIDER_DISPATCH_RESERVE_MS;
     return Math.min(allowance, Math.max(0, spendableMs));
   };
   const deferRecoveryDeadline = (recoveryStartedAt: number | undefined) => {
@@ -554,6 +558,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
   ) => Promise<unknown>;
   finalizePayload?: (payload: Record<string, unknown>) => void;
   getRunAbortRemainingMs?: () => number | undefined;
+  getEnclosingRemainingMs?: () => number | undefined;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const summary = checkpointSummaryRequest.getStore();
@@ -618,7 +623,8 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           payload: finalPayload,
           preparedRequest,
           signal: options?.signal,
-                    getRunAbortRemainingMs: params.getRunAbortRemainingMs,
+          getRunAbortRemainingMs: params.getRunAbortRemainingMs,
+          getEnclosingRemainingMs: params.getEnclosingRemainingMs,
           effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         });
         return finalPayload;
@@ -685,7 +691,8 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
         payload: wirePayload,
         preparedRequest,
         signal: options?.signal,
-                  getRunAbortRemainingMs: params.getRunAbortRemainingMs,
+        getRunAbortRemainingMs: params.getRunAbortRemainingMs,
+        getEnclosingRemainingMs: params.getEnclosingRemainingMs,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
         thinking,

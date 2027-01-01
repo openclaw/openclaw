@@ -13,10 +13,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { attachAbortRemainingBudgetMs } from "../../shared/abort-deadline-budget.js";
-import {
-  optionalHistoryCapacityWaitMs,
-} from "./run/attempt-prompt-submit.js";
 import { SESSION_READ_CAPACITY_WAIT_MS } from "../../infra/worker-task-capacity-wait.js";
 import {
   DEFAULT_WORKER_PENDING_BYTES,
@@ -24,6 +20,10 @@ import {
 } from "../../infra/worker-task-capacity.js";
 import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
+import {
+  attachAbortRemainingBudgetMs,
+  runWithJobBudget,
+} from "../../shared/abort-deadline-budget.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
@@ -46,6 +46,7 @@ import {
   type ProviderPromptState,
   wrapStreamFnWithProviderPromptState,
 } from "./provider-prompt-state.js";
+import { optionalHistoryCapacityWaitMs } from "./run/attempt-prompt-submit.js";
 import { streamWithIdleTimeout } from "./run/llm-idle-timeout.js";
 import { estimateProjectedRequestTokenPressure } from "./run/preemptive-compaction.js";
 import { applySessionForkRequest } from "./session-fork-request.js";
@@ -84,14 +85,15 @@ function observe(
   effectiveContextTokenBudget = 128_000,
   getRunAbortDeadlineAtMs?: () => number | undefined,
   getRunAbortRemainingMs?: () => number | undefined,
+  getEnclosingRemainingMs?: () => number | undefined,
 ) {
   return wrapStreamFnWithProviderPromptState({
     state: promptState,
     streamFn,
     recordEvent,
     effectiveContextTokenBudget,
-    ...(getRunAbortDeadlineAtMs ? { getRunAbortDeadlineAtMs } : {}),
     ...(getRunAbortRemainingMs ? { getRunAbortRemainingMs } : {}),
+    ...(getEnclosingRemainingMs ? { getEnclosingRemainingMs } : {}),
   });
 }
 
@@ -819,6 +821,7 @@ describe("provider prompt worker capacity handling", () => {
       firstEventTimeoutMs?: number;
       getRunAbortDeadlineAtMs?: () => number | undefined;
       getRunAbortRemainingMs?: () => number | undefined;
+      getEnclosingRemainingMs?: () => number | undefined;
       capacityWaitMs?: number;
     },
   ) {
@@ -835,6 +838,7 @@ describe("provider prompt worker capacity handling", () => {
         (opts?.getRunAbortDeadlineAtMs
           ? () => Math.max(0, (opts.getRunAbortDeadlineAtMs?.() ?? 0) - Date.now())
           : undefined),
+      opts?.getEnclosingRemainingMs,
     );
     const turnDeadlineAtMs = opts?.getRunAbortDeadlineAtMs?.();
     const capacityWaitMs =
@@ -1453,6 +1457,62 @@ describe("provider prompt worker capacity handling", () => {
       expect(worker.mock.calls[1]?.[1]?.timeoutMs).toBeGreaterThan(0);
       expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
       expect(state.lastAttempt?.digest).toBe(expected.digest);
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("carries the scheduler job budget through async run context composition", () => {
+    const input = {
+      attemptRemainingMs: 61_900,
+      responseWindowMs: 60_000,
+      trigger: "cron" as const,
+      signal: AbortSignal.any([new AbortController().signal, new AbortController().signal]),
+    };
+    expect(optionalHistoryCapacityWaitMs(input)).toBe(0);
+    runWithJobBudget(
+      () => 60_400,
+      () => {
+        expect(optionalHistoryCapacityWaitMs(input)).toBe(150);
+      },
+    );
+  });
+
+  it("reserves the enclosing job deadline during provider encoding", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "enclosing job provider budget", model: model.id };
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValueOnce(overloadedError(capacity.promise))
+      .mockResolvedValue({
+        kind: "provider",
+        prompt: prepareProviderPrompt({ payload, encode: false }),
+      });
+    vi.mocked(prepareProviderPrompt).mockClear();
+    setTimeout(() => capacity.resolve(), 1_000);
+    try {
+      const startedAt = performance.now();
+      const attemptDeadlineAtMs = Date.now() + 29_000;
+      let completedAt: number | undefined;
+      const pending = submitProviderPrompt(payload, {
+        firstEventTimeoutMs: 20_000,
+        getRunAbortDeadlineAtMs: () => attemptDeadlineAtMs,
+        getEnclosingRemainingMs: () => 20_500,
+      }).then((result) => {
+        completedAt = performance.now() - startedAt;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await pending;
+
+      // 20.5 s job - 20 s provider window - 250 ms dispatch reserve = 250 ms.
+      expect(completedAt).toBe(250);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
     } finally {
       capacity.resolve();
       worker.mockRestore();

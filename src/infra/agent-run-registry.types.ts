@@ -57,6 +57,7 @@ export type AgentRunContext = {
   webchatCompactionNotices?: boolean;
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;
+  getRemainingJobBudgetMs?: () => number | undefined;
   projectSessionMessages?: boolean;
   projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;

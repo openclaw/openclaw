@@ -396,6 +396,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectiveContextTokenBudget: number;
     recordEvent?: (type: string, data?: Record<string, unknown>) => void;
     getRunAbortRemainingMs?: () => number | undefined;
+    getEnclosingRemainingMs?: () => number | undefined;
   };
 }) {
   const attempt = input.attempt;

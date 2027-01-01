@@ -6,11 +6,11 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import { SESSION_READ_CAPACITY_WAIT_MS } from "../../../infra/worker-task-capacity-wait.js";
-import { readAbortRemainingBudgetMs } from "../../../shared/abort-deadline-budget.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
+import { readEnclosingJobBudgetMs } from "../../../shared/abort-deadline-budget.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
 import {
@@ -18,6 +18,7 @@ import {
   emitContextHandoff,
   withContextHandoff,
 } from "../../harness/context-handoff.js";
+import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -59,7 +60,6 @@ import {
   buildRepetitionRecoveryReminder,
   TRANSCRIPT_CONTINUATION_PROMPT,
 } from "./transcript-continuation-prompt.js";
-import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptSubmissionSession = {
@@ -90,15 +90,13 @@ export function optionalHistoryCapacityWaitMs(input: {
   attemptRemainingMs: number | undefined;
   responseWindowMs: number | undefined;
   trigger?: EmbeddedRunTrigger;
+  runId?: string;
   signal?: AbortSignal;
 }): number {
-  if (
-    checkpointSummaryRequest.getStore() === true ||
-    input.responseWindowMs === undefined
-  ) {
+  if (checkpointSummaryRequest.getStore() === true || input.responseWindowMs === undefined) {
     return 0;
   }
-  const externalRemainingMs = readAbortRemainingBudgetMs(input.signal);
+  const externalRemainingMs = readEnclosingJobBudgetMs(input.runId, input.signal);
   // A cron job's watchdog starts outside the embedded attempt. If that
   // enclosing budget is unavailable for a cron run, skip optional recovery.
   if (input.trigger === "cron" && externalRemainingMs === undefined) {
@@ -134,7 +132,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "inputAlreadyDelivered"
     | "abortSignal"
     | "trigger"
-  >;
+  > &
+    Partial<Pick<EmbeddedRunAttemptParams, "runId">>;
   beforePrompt?: () => Promise<void>;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
@@ -275,6 +274,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
                   attemptRemainingMs: input.getRunAbortRemainingMs?.(),
                   responseWindowMs: input.effectiveResponseWindowMs,
                   trigger: input.attempt.trigger,
+                  runId: input.attempt.runId,
                   signal: input.attempt.abortSignal,
                 }),
               )
@@ -317,11 +317,12 @@ export async function submitEmbeddedAttemptPrompt(input: {
                   input.prepareRequestTokenPressure?.(fitted, model),
                   undefined,
                   optionalHistoryCapacityWaitMs({
-                  attemptRemainingMs: input.getRunAbortRemainingMs?.(),
-                  responseWindowMs: input.effectiveResponseWindowMs,
-                  trigger: input.attempt.trigger,
-                  signal: input.attempt.abortSignal,
-                }),
+                    attemptRemainingMs: input.getRunAbortRemainingMs?.(),
+                    responseWindowMs: input.effectiveResponseWindowMs,
+                    trigger: input.attempt.trigger,
+                    runId: input.attempt.runId,
+                    signal: input.attempt.abortSignal,
+                  }),
                 );
                 declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
                 assertRequestCurrent();

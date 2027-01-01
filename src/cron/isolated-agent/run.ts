@@ -48,6 +48,7 @@ import { isCommandLaneTaskTimeoutError } from "../../process/command-queue.js";
 import { CommandLane } from "../../process/lanes.js";
 import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.lifecycle.js";
 import { finishReplyOperationBackend } from "../../sessions/session-controller.state.js";
+import { readJobRemainingBudgetMs } from "../../shared/abort-deadline-budget.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isCronWithinActiveHours } from "../active-hours.js";
 import { shouldResolveCronChatTarget } from "../delivery-target-validation.js";
@@ -438,6 +439,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   sessionId: initialSessionId,
                   agentId: prepared.context.agentId,
                   lifecycleGeneration: runLifecycleGeneration,
+                  getRemainingJobBudgetMs: readJobRemainingBudgetMs,
                   cronRunsByJobId: new Map([
                     [
                       params.job.id,
