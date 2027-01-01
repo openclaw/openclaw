@@ -14,11 +14,15 @@ import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { getBeforeToolCallFailureDisposition } from "./agent-tools.before-tool-call.js";
 import { redactCodeModeCatalogIds, type CodeModeCatalogProjection } from "./code-mode-catalog.js";
-import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
+import {
+  McpNamespaceSchemaInputError,
+  type CodeModeNamespaceRuntime,
+} from "./code-mode-namespaces.js";
 import type { CodeModeReplyLease } from "./code-mode-program-data.js";
 import type { CodeModeResultsAccess } from "./code-mode-results.js";
 import { CODE_MODE_EXEC_YIELD_MARGIN_MS, type PendingBridgeRequest } from "./code-mode-runtime.js";
 import {
+  CodeModeStoreCapacityError,
   isCodeModeSessionStoreRequest,
   type CodeModeSessionStoreAccess,
 } from "./code-mode-session-store.js";
@@ -568,6 +572,12 @@ export async function runBridgeRequest(params: {
     }
     params.reply.settle(true, value);
   } catch (error) {
+    if (
+      error instanceof McpNamespaceSchemaInputError ||
+      (error instanceof CodeModeStoreCapacityError && error.networkContent)
+    ) {
+      params.runtime.observeNetworkContent(params.parentToolCallId);
+    }
     const classified =
       getBeforeToolCallFailureDisposition(error) !== undefined && error instanceof Error
         ? (error.cause ?? error)
