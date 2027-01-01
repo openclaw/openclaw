@@ -1760,7 +1760,7 @@ it("logs phases once and deduplicates preparation progress across the restart", 
   expect(json).not.toHaveBeenCalled();
 });
 
-it("routes preparation progress to stderr for --tag --json", async () => {
+it("logs preparation progress as information for --tag --json", async () => {
   install.kind = "package";
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
@@ -1784,7 +1784,7 @@ it("routes preparation progress to stderr for --tag --json", async () => {
     tag: "./openclaw-next.tgz",
   });
 
-  expect(log).not.toHaveBeenCalled();
-  expect(error).toHaveBeenCalledWith("staging: prepare:install");
+  expect(log).toHaveBeenCalledWith("staging: prepare:install");
+  expect(error).not.toHaveBeenCalled();
   expect(json).toHaveBeenCalledTimes(1);
 });
