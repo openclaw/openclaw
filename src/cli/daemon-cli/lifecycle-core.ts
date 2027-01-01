@@ -89,7 +89,11 @@ async function failServiceNotLoaded(
   if (process.platform === "linux" && !(await isSystemdUserServiceAvailable().catch(() => false))) {
     hints = [
       ...hints,
-      ...renderSystemdUnavailableHints({ wsl: await isWSL(), kind: "generic_unavailable" }),
+      ...renderSystemdUnavailableHints({
+        wsl: await isWSL(),
+        kind: "generic_unavailable",
+        serviceNoun: params.serviceNoun,
+      }),
     ];
   }
   fail(

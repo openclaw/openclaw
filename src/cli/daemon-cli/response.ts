@@ -45,10 +45,7 @@ const DAEMON_HINT_PREFIXES: readonly (readonly [string, DaemonHintKind])[] = [
   ["systemd user services are unavailable;", "systemd-unavailable"],
   ["On a headless server (SSH/no desktop session):", "systemd-headless"],
   ["Also check that XDG_RUNTIME_DIR is set:", "systemd-headless"],
-  [
-    "If you're in a container, run the gateway in the foreground instead of",
-    "container-foreground",
-  ],
+  ["If you're in a container, run the ", "container-foreground"],
   ["WSL2 needs systemd enabled:", "wsl-systemd"],
   ["Then run: wsl --shutdown", "wsl-systemd"],
   ["Verify: systemctl --user status", "wsl-systemd"],
@@ -140,7 +137,10 @@ export function createDaemonActionContext(params: {
   return { stdout, warnings, emit, emitMessage, fail };
 }
 
-async function buildInstallFailureHints(error: unknown): Promise<string[] | undefined> {
+async function buildInstallFailureHints(
+  error: unknown,
+  serviceNoun: string,
+): Promise<string[] | undefined> {
   const detail = String(error);
   if (process.platform !== "linux" || !isSystemdUnavailableDetail(detail)) {
     return undefined;
@@ -148,6 +148,7 @@ async function buildInstallFailureHints(error: unknown): Promise<string[] | unde
   return renderSystemdUnavailableHints({
     wsl: await isWSL(),
     kind: classifySystemdUnavailableDetail(detail),
+    serviceNoun,
   });
 }
 
@@ -170,7 +171,7 @@ export async function installDaemonServiceAndEmit(params: {
   } catch (err) {
     params.fail(
       `${params.serviceNoun} ${phase} failed: ${String(err)}`,
-      await buildInstallFailureHints(err),
+      await buildInstallFailureHints(err, params.serviceNoun),
     );
     return;
   }
