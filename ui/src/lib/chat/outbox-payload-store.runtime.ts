@@ -11,6 +11,7 @@ import type { ChatQueueItem } from "./chat-types.ts";
 import {
   openControlUiDatabase,
   OUTBOX_BACKFILL_PENDING,
+  OUTBOX_OWNER_INDEX,
   OUTBOX_PAYLOAD_STORE,
   OUTBOX_TOTALS_KEY,
   OUTBOX_USAGE_STORE,
@@ -219,15 +220,9 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
     }
     await updatePayloadUsage(async (payloads, usage, totals) => {
       if (totals === OUTBOX_BACKFILL_PENDING) {
+        const owners = payloads.index(OUTBOX_OWNER_INDEX);
         for (const { key, recoveryScope } of owned) {
-          const row: unknown = await requestResult(payloads.get(key));
-          if (
-            isRecord(row) &&
-            isRecord(row.owner) &&
-            row.owner.tabId === tabId &&
-            typeof row.owner.recoveryScope === "string" &&
-            row.owner.recoveryScope === recoveryScope
-          ) {
+          if ((await requestResult(owners.getKey([tabId, recoveryScope, key]))) === key) {
             payloads.delete(key);
           }
         }

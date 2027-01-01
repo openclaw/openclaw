@@ -397,6 +397,36 @@ it("releases only committed charges for distinct owned rows across handles", asy
   });
 });
 
+it("discards an unreadable owned legacy attachment without loading its value", async () => {
+  const mine = { ...owner, tabId: await outboxPayloadTab() };
+  await seed([2, 3], mine);
+  const database = await openControlUiDatabase();
+  const get = IDBObjectStore.prototype.get;
+  const unreadable = vi.fn(() => {
+    throw new DOMException("Cannot load the attachment", "UnknownError");
+  });
+  vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+    this: IDBObjectStore,
+    key,
+  ) {
+    const request = get.call(this, key);
+    if (this.name === "outboxPayloads" && key === "0000") {
+      Object.defineProperty(request, "result", { get: unreadable });
+    }
+    return request;
+  });
+
+  await removeOutboxPayloads([
+    { key: "0000", tabId: mine.tabId, recoveryScope: mine.recoveryScope },
+  ]);
+  const keys = database.transaction("outboxPayloads").objectStore("outboxPayloads").getAllKeys();
+  expect(await requestResult(keys)).toEqual(["0001"]);
+  expect(unreadable).not.toHaveBeenCalled();
+  expect(await storedTotals()).toBe("backfill-pending");
+  expect((await writeOutboxPayload(mine, attachment(1))).status).toBe("ready");
+  expect(await storedTotals()).toEqual({ count: 2, bytes: 4n });
+});
+
 it("discards an owned legacy payload when an unrelated row blocks backfill", async () => {
   const mine = { ...owner, tabId: await outboxPayloadTab() };
   const owners = [
