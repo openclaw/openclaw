@@ -3,13 +3,14 @@
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
+import { resolveApprovalRequest } from "../app/approval-records.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import {
   parseApprovalRequestedEvent,
-  resolveApprovalRequest,
   type ExecApprovalDecision,
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
+import { approvalRecord } from "../app/overlays-access.test-support.ts";
 import { i18n } from "../i18n/index.ts";
 import { ApplicationProvider } from "../lib/reactive/context.ts";
 import { projectSessionApprovalReplay } from "../pages/chat/session-approval-projection.ts";
@@ -97,8 +98,9 @@ function renderSurface(
   presentation?: "mobile",
   canGrant = true,
   application?: ApplicationContext,
+  error: string | null = null,
 ) {
-  const props = { ...ready, approval: request, canGrant };
+  const props = { ...ready, approval: request, canGrant, error };
   const surface = () =>
     variant === "sidebar"
       ? createComponent(SidebarApprovalRow, {
@@ -476,10 +478,18 @@ describe("exec approval card", () => {
         },
         true,
       );
-      const client = { request: vi.fn(async () => ({})) };
-      const onDecision = vi.fn((id: string, decision: ExecApprovalDecision) => {
+      const client = {
+        request: vi.fn(async (_method: string, params?: unknown) => {
+          const { id, decision } = params as { id: string; decision: string };
+          return {
+            applied: true,
+            ...approvalRecord(id, decision === "deny" ? "denied" : "allowed", decision),
+          };
+        }),
+      };
+      const onDecision = vi.fn(async (id: string, decision: ExecApprovalDecision) => {
         expect(id).toBe(request.id);
-        return resolveApprovalRequest(client, request, decision);
+        await resolveApprovalRequest(client, request, decision);
       });
       renderSurface(request, variant, onDecision);
       const actions = buttons();
@@ -504,6 +514,40 @@ describe("exec approval card", () => {
       );
     },
   );
+
+  it.each([
+    ["inline", "exec"],
+    ["modal", "exec"],
+    ["modal", "plugin"],
+    ["sidebar", "exec"],
+  ] as const)("only offers to check an unknown decision (%s, %s)", (variant, kind) => {
+    const request = plugin({ title: "Review command", description: "Run the test suite" }, true);
+    const unsettled = { ...request, kind } as ExecApprovalRequest;
+    const checkDecision = vi.fn(async () => undefined);
+    const onDecision = vi.fn();
+    renderSurface(
+      unsettled,
+      variant,
+      onDecision,
+      undefined,
+      true,
+      { overlays: { checkDecision } } as unknown as ApplicationContext,
+      "Couldn’t check whether your decision was saved.",
+    );
+    const check = buttons().find((button) => button.textContent?.trim() === "Check again");
+    expect(check?.getAttribute("aria-label")).toBe(`Check again: ${unsettled.request.command}`);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Couldn’t check whether your decision was saved.",
+    );
+    for (const button of buttons()) {
+      if (/Allow|Deny/u.test(button.textContent ?? "")) {
+        expect(button.disabled).toBe(true);
+      }
+    }
+    check!.click();
+    expect(checkDecision).toHaveBeenCalledExactlyOnceWith(unsettled.id);
+    expect(onDecision).not.toHaveBeenCalled();
+  });
 
   it("shows the full plugin request detail as plain text in the modal card", () => {
     const detail = `  Command: pnpm test\n${"review context\n".repeat(700)}<script>blocked()</script>`;
@@ -681,7 +725,7 @@ describe("exec approval card", () => {
 
     view.update({ busy: false, error: "Approval failed: connection lost" });
     flush();
-    expect(view.getByRole("alert").textContent?.trim()).not.toBe("");
+    expect(view.getByRole("alert").textContent?.trim()).toBe("Approval failed: connection lost");
     expect(container.querySelector(".exec-approval-mobile-metadata")?.textContent).toContain(
       "Approval failed: connection lost",
     );

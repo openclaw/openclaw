@@ -117,6 +117,7 @@ async function sendSubagentAnnounceDirectlyBound(
     const requester = await loadRequesterSessionEntry(
       params.targetRequesterSessionKey,
       params.requesterAgentId,
+      params.preparedRequester,
     );
     const requesterEntry = requester.entry;
     const requesterAgentId = requester.agentId;

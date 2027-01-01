@@ -8,6 +8,7 @@ import {
   loadOrCreateDeviceIdentity,
   storeDeviceAuthToken,
 } from "../lib/nodes/index.ts";
+import { sessionPlacementRecoveryScopeStoragePrefix } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { clearStoredChatSnapshots } from "../pages/chat/session-snapshot-invalidation.ts";
 import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import { writeSnapshotFixture } from "../pages/chat/session-snapshot.test-support.ts";
@@ -17,6 +18,7 @@ import {
   GATEWAY_STORE_TEST_HELLO,
   stubGatewayStoreTestGlobals,
 } from "./gateway-store.test-support.ts";
+import { savedOutboxPrefix } from "./plugin-recovery-storage.ts";
 import { loadSettings, persistSessionToken } from "./settings.ts";
 
 const DEVICE_ID = "device-1";
@@ -56,7 +58,7 @@ describe("createApplicationGateway stored device credential", () => {
     { running: false, alias: false },
   ])(
     "forgets only the live credential and its session (running=$running, alias=$alias)",
-    ({ running, alias }) => {
+    async ({ running, alias }) => {
       const { gateway, current, clients } = createStore();
       const firstUrl = gateway.connection.gatewayUrl;
       if (running) {
@@ -74,6 +76,8 @@ describe("createApplicationGateway stored device credential", () => {
       seedIdentity();
       seedToken(gatewayUrl, "current-gateway-token");
       seedToken(otherUrl, "other-gateway-token");
+      const queues = [gatewayUrl, otherUrl].map((url) => `${savedOutboxPrefix(url, "a")}tab`);
+      queues.forEach((queue) => localStorage.setItem(queue, "{}"));
       if (alias) {
         const key = Array.from({ length: localStorage.length }, (_, index) =>
           localStorage.key(index),
@@ -92,15 +96,26 @@ describe("createApplicationGateway stored device credential", () => {
       persistSessionToken(gatewayUrl, "persisted-shared-token");
       expect(loadSettings().token).toBe("persisted-shared-token");
       expect(gateway.hasStoredDeviceToken?.()).toBe(true);
+      const swPostMessage = vi.fn();
+      vi.stubGlobal("navigator", {
+        serviceWorker: { controller: { postMessage: swPostMessage } },
+      });
       const clientsBefore = clients.length;
 
       expect(gateway.forgetDeviceToken?.()).toBe(true);
 
       expect(loadDeviceAuthToken(credential(gatewayUrl))).toBeNull();
       expect(loadDeviceAuthToken(credential(otherUrl))?.token).toBe("other-gateway-token");
+      await vi.waitFor(() =>
+        expect(queues.map((queue) => localStorage.getItem(queue))).toEqual([null, "{}"]),
+      );
       expect(localStorage.getItem(IDENTITY_KEY)).not.toBeNull();
       expect(loadSettings().token).toBe("");
       expect(gateway.hasStoredDeviceToken?.()).toBe(false);
+      expect(swPostMessage).toHaveBeenCalledTimes(running ? 0 : 1);
+      if (!running) {
+        expect(swPostMessage).toHaveBeenCalledWith({ type: "openclaw-retire-early-open" }, []);
+      }
       expect(clients.length).toBe(clientsBefore + Number(running));
       if (running) {
         expect(current().testOptions.token).toBeUndefined();
@@ -158,6 +173,37 @@ describe("createApplicationGateway stored device credential", () => {
     expect(clients.length).toBe(clientsBefore);
     gateway.stop();
   });
+
+  it.each(["recoveryScope", "offlineRecoveryScope"])(
+    "clears only this account's unsent cloud starts when forgetting the browser (%s)",
+    async (scopeField) => {
+      const { gateway, current } = createStore();
+      const { gatewayUrl } = gateway.connection;
+      const rowKey = (account: string) =>
+        `${sessionPlacementRecoveryScopeStoragePrefix(gatewayUrl, account)}start`;
+      gateway.start();
+      const { deviceId } = await loadOrCreateDeviceIdentity();
+      storeDeviceAuthToken({
+        ...credential(gatewayUrl),
+        deviceId,
+        token: "saved-device-token",
+        scopes: ["operator.read"],
+      });
+      const locks = { request: () => new Promise(() => {}) };
+      vi.stubGlobal("navigator", { language: "en-US", locks });
+      Object.defineProperty(current(), scopeField, { configurable: true, value: "account-a" });
+      localStorage.setItem(rowKey("account-a"), "unsent");
+      localStorage.setItem(rowKey("account-b"), "unsent");
+      sessionStorage.setItem(rowKey("account-a"), "unsent");
+
+      expect(gateway.forgetDeviceToken?.()).toBe(true);
+
+      expect(localStorage.getItem(rowKey("account-a"))).toBeNull();
+      expect(sessionStorage.getItem(rowKey("account-a"))).toBeNull();
+      expect(localStorage.getItem(rowKey("account-b"))).toBe("unsent");
+      gateway.stop();
+    },
+  );
 
   it("clears only this account's persisted chats when forgetting a saved device credential", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory());

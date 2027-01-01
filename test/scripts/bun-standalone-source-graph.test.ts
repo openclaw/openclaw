@@ -25,7 +25,7 @@ function supportsAot(): boolean {
 }
 const hasAotBun = supportsAot();
 
-function fixture() {
+function fixture(rootPackage = '{"type":"module"}\n') {
   const root = tempDirs.make("openclaw-source-graph-");
   const sourceRoot = path.join(root, "source");
   const outputRoot = path.join(root, "output");
@@ -36,7 +36,7 @@ function fixture() {
     fs.writeFileSync(filename, contents);
     return filename;
   };
-  write(sourceRoot, "package.json", '{"type":"module"}\n');
+  write(sourceRoot, "package.json", rootPackage);
   fs.mkdirSync(path.join(runtimeRoot, "node_modules"), { recursive: true });
   return { root, sourceRoot, outputRoot, runtimeRoot, write };
 }
@@ -211,14 +211,13 @@ console.log(JSON.stringify({ hiddenRequested: requested.includes("hidden-tool"),
   });
 
   it("shares the application package across synthetic contexts and preserves real child packages", () => {
-    const fixtureRoot = fixture();
-    const { sourceRoot, runtimeRoot, write } = fixtureRoot;
     const rootPackage = JSON.stringify({
       name: "openclaw",
       type: "module",
       exports: { "./plugin-sdk/contracts": "./src/plugin-sdk/contracts.ts" },
     });
-    write(sourceRoot, "package.json", rootPackage);
+    const fixtureRoot = fixture(rootPackage);
+    const { sourceRoot, runtimeRoot, write } = fixtureRoot;
     write(runtimeRoot, "package.json", rootPackage);
     write(sourceRoot, "src/index.ts", "export const value: number = 42;\n");
     const childPackage = '{"name":"@fixture/child","type":"module"}\n';
@@ -738,7 +737,8 @@ console.log(JSON.stringify({ hiddenRequested: requested.includes("hidden-tool"),
     const writePackage = (base: string, name: string, version: string) => {
       const packageRoot = path.join(base, name);
       write(packageRoot, "package.json", JSON.stringify({ name, version, main: "index.js" }));
-      const filename = write(packageRoot, "index.js", `export const version = "${version}";\n`);
+      const filename = path.join(packageRoot, "index.js");
+      fs.writeFileSync(filename, `export const version = "${version}";\n`);
       return { packageRoot, filename };
     };
     const sharedRoot = path.join(sourceRoot, "node_modules/.pnpm/node_modules");
@@ -819,11 +819,7 @@ console.log(JSON.stringify({ hiddenRequested: requested.includes("hidden-tool"),
   ] as const)(
     "shares %s dependency registries across host/plugin contexts and isolates sealed bundles",
     async (declaration) => {
-      const fixtureRoot = fixture();
-      const { sourceRoot, runtimeRoot, write } = fixtureRoot;
-      write(
-        sourceRoot,
-        "package.json",
+      const fixtureRoot = fixture(
         JSON.stringify({
           type: "module",
           ...(declaration === "explicit"
@@ -833,6 +829,7 @@ console.log(JSON.stringify({ hiddenRequested: requested.includes("hidden-tool"),
               }),
         }),
       );
+      const { sourceRoot, runtimeRoot, write } = fixtureRoot;
       const registry = `const formats = new Map();
 export const Format = { Set: (name, value) => formats.set(name, value), Get: name => formats.get(name) };
 export const Settings = { acceleration: true };
@@ -921,16 +918,13 @@ export const Settings = { acceleration: true };
   );
 
   it("uses the build cwd package for dependency and published source ownership", () => {
-    const fixtureRoot = fixture();
-    const { sourceRoot, runtimeRoot, write } = fixtureRoot;
-    write(
-      sourceRoot,
-      "package.json",
+    const fixtureRoot = fixture(
       JSON.stringify({
         type: "module",
         dependencies: { "@fixture/leaf": "workspace:*", "root-only": "1" },
       }),
     );
+    const { sourceRoot, runtimeRoot, write } = fixtureRoot;
     write(sourceRoot, "src/app.ts", 'import "@fixture/leaf";\n');
     write(
       sourceRoot,
@@ -983,11 +977,7 @@ export const Settings = { acceleration: true };
   });
 
   it("resolves published source owners before package lookup while preserving explicit aliases", () => {
-    const fixtureRoot = fixture();
-    const { sourceRoot, write } = fixtureRoot;
-    write(
-      sourceRoot,
-      "package.json",
+    const fixtureRoot = fixture(
       JSON.stringify({
         name: "openclaw",
         type: "module",
@@ -1000,6 +990,7 @@ export const Settings = { acceleration: true };
         },
       }),
     );
+    const { sourceRoot, write } = fixtureRoot;
     const source = write(sourceRoot, "src/contract.ts", "export const owner: string = 'host';\n");
     const overridden = write(
       sourceRoot,

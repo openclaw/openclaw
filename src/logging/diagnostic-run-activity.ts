@@ -641,6 +641,7 @@ export function startDiagnosticRunActivityTracking(): void {
     },
     {
       includePromptStats: false,
+      includeOutputTiming: false,
       include: [
         "tool.execution.started",
         "tool.execution.completed",

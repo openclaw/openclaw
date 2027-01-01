@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   modelsAliasesListCommand: vi.fn().mockResolvedValue(undefined),
   modelsAliasesAddCommand: vi.fn().mockResolvedValue(undefined),
   modelsAliasesRemoveCommand: vi.fn().mockResolvedValue(undefined),
+  listFallbacksCommand: vi.fn().mockResolvedValue(undefined),
+  changeFallbacksCommand: vi.fn().mockResolvedValue(undefined),
+  clearFallbacksCommand: vi.fn().mockResolvedValue(undefined),
   modelsAuthListCommand: vi.fn().mockResolvedValue(undefined),
   modelsAuthLoginCommand: vi.fn().mockResolvedValue(undefined),
   modelsAuthLogoutCommand: vi.fn().mockResolvedValue(undefined),
@@ -57,6 +60,12 @@ vi.mock("../commands/models/aliases.js", () => ({
   modelsAliasesListCommand: mocks.modelsAliasesListCommand,
   modelsAliasesAddCommand: mocks.modelsAliasesAddCommand,
   modelsAliasesRemoveCommand: mocks.modelsAliasesRemoveCommand,
+}));
+// mock-isolation: Observe fallback command routing without changing stored model configuration.
+vi.mock("../commands/models/fallbacks-shared.js", () => ({
+  listFallbacksCommand: mocks.listFallbacksCommand,
+  changeFallbacksCommand: mocks.changeFallbacksCommand,
+  clearFallbacksCommand: mocks.clearFallbacksCommand,
 }));
 // mock-isolation: Observe CLI routing without changing stored model configuration.
 vi.mock("../commands/models/set.js", () => ({ modelsSetCommand: mocks.modelsSetCommand }));
@@ -176,6 +185,32 @@ describe("models cli", () => {
   });
 
   it.each([
+    ["paste-token", ""],
+    ["paste-token", "   "],
+    ["paste-api-key", ""],
+    ["paste-api-key", "   "],
+  ] as const)(
+    "rejects blank %s --profile-id %j during option parsing",
+    async (subcommand, profileId) => {
+      const program = new Command()
+        .enablePositionalOptions()
+        .exitOverride()
+        .configureOutput({ writeOut: () => {}, writeErr: () => {} });
+      registerModelsCli(program);
+      await expect(
+        program.parseAsync(
+          ["models", "auth", subcommand, "--provider", "openai", "--profile-id", profileId],
+          { from: "user" },
+        ),
+      ).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        message: "--profile-id must not be blank",
+      });
+      expect(mocks.modelsAuthLoginCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     [
       "models --agent poe set anthropic/claude-sonnet-4-6",
       "Remove --agent",
@@ -210,13 +245,15 @@ describe("models cli", () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 
-  it("selects the image model field for set-image", async () => {
-    await runModelsCommand("models set-image openai/gpt-image-1");
-    expect(mocks.modelsSetCommand).toHaveBeenCalledWith(
-      "openai/gpt-image-1",
-      defaultRuntime,
-      "imageModel",
-    );
+  it.each([
+    ["models set-image fixture/tiny", "imageModel", false],
+    ["models --json set fixture/tiny", "model", true],
+    ["models set-image fixture/tiny --json", "imageModel", true],
+  ] as const)("selects the field and output for %s", async (args, field, json) => {
+    await runModelsCommand(args);
+    expect(mocks.modelsSetCommand).toHaveBeenCalledWith("fixture/tiny", defaultRuntime, field, {
+      json,
+    });
   });
 
   it("shows help for models auth without error exit", async () => {
@@ -360,5 +397,85 @@ describe("models cli", () => {
     expect(mocks[command]).toHaveBeenCalledExactlyOnceWith(...expectedArgs, expect.any(Object), {
       json,
     });
+  });
+
+  it.each([
+    {
+      args: ["models", "fallbacks", "add", "openai/gpt-5.4", "--json"],
+      command: "changeFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ action: "add" }), "openai/gpt-5.4"],
+      json: true,
+    },
+    {
+      args: ["models", "image-fallbacks", "remove", "openai/gpt-image-1", "--json"],
+      command: "changeFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ action: "remove" }), "openai/gpt-image-1"],
+      json: true,
+    },
+    {
+      args: ["models", "fallbacks", "clear", "--json"],
+      command: "clearFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ name: "fallbacks" })],
+      json: true,
+    },
+    {
+      args: ["models", "--json", "image-fallbacks", "clear"],
+      command: "clearFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ name: "image-fallbacks" })],
+      json: true,
+    },
+    {
+      args: ["models", "--json", "fallbacks", "add", "openai/gpt-5.4"],
+      command: "changeFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ action: "add" }), "openai/gpt-5.4"],
+      json: true,
+    },
+    {
+      args: ["models", "fallbacks", "clear"],
+      command: "clearFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ name: "fallbacks" })],
+      json: false,
+    },
+  ])(
+    "forwards JSON mode for fallback write $args",
+    async ({ args, command, expectedArgs, json }) => {
+      await runModelsCommand(args);
+      expect(mocks[command]).toHaveBeenCalledExactlyOnceWith(...expectedArgs, expect.any(Object), {
+        json,
+      });
+    },
+  );
+
+  it.each(["", "help"])("prints help for models aliases %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerModelsCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["models", "aliases", subcommand] : ["models", "aliases"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw models aliases [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(mocks.modelsAliasesListCommand).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
   });
 });

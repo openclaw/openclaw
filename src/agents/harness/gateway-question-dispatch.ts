@@ -97,7 +97,7 @@ export type AgentQuestionDispatcher = {
       | { kind: "unscoped" }
       | {
           kind: "source-bound";
-          /** @deprecated For preparation, await assertCurrentAsync; keep the final effect assertion. Sync preparation is supported through 2026-12-31. Removal in the first January 2027 stable release. */
+          /** @deprecated For preparation, await assertCurrentAsync; keep the final effect assertion. Removal of sync preparation is pending until published plugins have migrated. */
           assertCurrent: () => void;
           assertCurrentAsync?: () => Promise<void>;
         };

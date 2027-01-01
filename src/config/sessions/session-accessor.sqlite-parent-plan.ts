@@ -1,13 +1,14 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   extractToolCallsFromAssistant,
   isSyntheticMissingToolResult,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
-import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import { createSessionTranscriptActiveContextReader } from "./session-accessor.sqlite-active-context-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { iterateForkLabels } from "./session-accessor.sqlite-parent-fork-read.js";
 import {
   resolveParentForkContextSource,
   resolveParentForkSourceTranscript,
@@ -22,6 +23,7 @@ import { transcriptEventJsonSql } from "./transcript-payload.js";
 import { relinkSelectedTranscriptEntry } from "./transcript-tree.js";
 
 const MAX_CONTEXT_FORK_BYTES = 16 * 1024 * 1024;
+const MAX_THREAD_FORK_BYTES = 32 * 1024 * 1024;
 const sourceSeq = Symbol("parent-fork-source-seq");
 type PlannedRecord = Record<string, unknown> & { [sourceSeq]?: number };
 
@@ -67,7 +69,7 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
     entry.content = indexed ? [] : null;
   }
   if (isRecord(event.data)) {
-    entry.data = pick(event.data, ["restart", "afterEntryId", "resultEntryIds"]);
+    entry.data = pick(event.data, ["restart", "afterEntryId", "resultEntryIds", "omissions"]);
   }
   if (isRecord(event.details)) {
     entry.details = pick(event.details, ["kind"]);
@@ -127,7 +129,7 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
 }
 
 export function planSqliteParentForkSource(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   forkFrom?: "last-completed",
 ) {
@@ -150,24 +152,39 @@ export function planSqliteParentForkSource(
 }
 
 export function readSqliteParentForkContextSource(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   scope: ResolvedTranscriptReadScope,
+  options: {
+    forkFrom?: "last-completed";
+    threadFork?: boolean;
+    skipLabels?: boolean;
+    onOlderOmitted?: (omitted: { reason: string; bytes: number }) => void;
+  } = {},
 ) {
   try {
-    const snapshot = readCurrentProjectionSnapshot(
-      database,
-      scope,
-      createSessionTranscriptActiveContextReader(
-        {
-          compaction: true,
-          forkFrom: "current",
-          ignoreReadFence: true,
-          maxMaterializedBytes: MAX_CONTEXT_FORK_BYTES,
-        },
-        true,
+    const positions = new Map<unknown, number>();
+    const readContext = createSessionTranscriptActiveContextReader(
+      {
+        compaction: true,
+        carryCustomEntries: true,
+        threadFork: options.threadFork,
+        onOlderOmitted: options.onOlderOmitted,
+        forkFrom: options.forkFrom ?? "current",
+        ignoreReadFence: true,
+        maxMaterializedBytes: options.threadFork ? MAX_THREAD_FORK_BYTES : MAX_CONTEXT_FORK_BYTES,
+        onEntry: (event, { rawSeq }) => void positions.set(asOptionalRecord(event)?.id, rawSeq),
+      },
+      true,
+    );
+    const snapshot = readCurrentProjectionSnapshot(database, scope, (projection) =>
+      resolveParentForkContextSource(
+        readContext(projection),
+        options.threadFork && !options.skipLabels
+          ? iterateForkLabels(projection, positions)
+          : undefined,
       ),
     );
-    return snapshot.kind === "value" ? resolveParentForkContextSource(snapshot.value) : null;
+    return snapshot.kind === "value" ? snapshot.value : null;
   } catch (error) {
     if (error instanceof SqliteJsonlReadBudgetExceededError) {
       return null;
@@ -177,7 +194,7 @@ export function readSqliteParentForkContextSource(
 }
 
 export function hydrateSqliteParentForkEvent(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   planned: TranscriptEvent,
 ): TranscriptEvent {

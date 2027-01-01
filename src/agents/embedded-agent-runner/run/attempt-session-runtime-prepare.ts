@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { waitForSessionParticipantRecording } from "../../../sessions/session-participant-recording.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { buildTrajectoryRunMetadata } from "../../../trajectory/metadata.js";
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
@@ -9,11 +10,13 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import { createAnthropicPayloadLogger } from "../../anthropic-payload-log.js";
+import { preparePrivateChatAudience } from "../../automations-prompt.js";
 import { createCacheTrace } from "../../cache-trace.js";
 import { bindCodeModeSessionStore } from "../../code-mode-session-store.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { getOpenClawSystemUpdateKind } from "../../internal-runtime-context.js";
 import { MODEL_WITHOUT_TOOLS_SURFACE } from "../../model-tool-support.js";
+import { resolveSessionPromptRoute } from "../../runtime-capabilities.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import {
@@ -86,6 +89,7 @@ type EmbeddedAttemptSessionRuntimeState = {
   systemPromptSeries?: ReturnType<typeof prepareSessionSystemPrompt>["seriesStatus"];
   /** Saved tool definitions that this turn reuses unchanged. */
   restoredTools?: { names: ReadonlySet<string>; savedAt?: string };
+  toolPolicy?: string;
 };
 
 export async function prepareEmbeddedAttemptSessionRuntime(input: {
@@ -101,7 +105,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   prepareSystemPrompt: (
     promptInputs: Pick<
       Parameters<typeof prepareEmbeddedAttemptSystemPrompt>[0],
-      "getUsageRanking" | "supportsTurnInstructionReferences" | "toolUsageRankingReady"
+      | "automationProfileIds"
+      | "getUsageRanking"
+      | "supportsTurnInstructionReferences"
+      | "toolUsageRankingReady"
     >,
   ) => Promise<Awaited<ReturnType<typeof prepareEmbeddedAttemptSystemPrompt>>>;
   sessionLock: Awaited<ReturnType<typeof prepareEmbeddedAttemptTranscriptLifecycle>>;
@@ -185,6 +192,28 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       isRecord(tool.parameters.properties) &&
       !Object.hasOwn(tool.parameters.properties, "user"),
   );
+  const { sessionReader } = sessionLock.ownedTranscriptWriteContext;
+  const chatAudience =
+    usesSystemPromptSeries && sessionReader
+      ? await preparePrivateChatAudience({
+          chatType: resolveSessionPromptRoute(attempt.sessionPromptDelivery, {
+            chatType: attempt.chatType,
+          }).chatType,
+          config: attempt.config ?? {},
+          account: { channel: attempt.messageChannel, accountId: attempt.agentAccountId },
+          actorProfileId:
+            attempt.bootstrapContextRunKind === "cron"
+              ? readRunOperatorAuthority(attempt)?.profileId
+              : undefined,
+          readParticipants: async () => {
+            await waitForSessionParticipantRecording(
+              sessionLock.ownedTranscriptWriteContext.sessionTarget,
+            );
+            const read = await sessionReader.readEntry(sessionPreparation.assertCurrent, "list");
+            return read.entry.participants;
+          },
+        })
+      : undefined;
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
@@ -193,7 +222,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}`,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${chatAudience?.size === 0 || attempt.sessionForkRequest?.sharedAudience ? ":shared" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
@@ -290,6 +319,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     await settleCurrentReadPreparations([
       history,
       input.prepareSystemPrompt({
+        automationProfileIds: chatAudience,
         getUsageRanking: () => usageRanking,
         supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
         toolUsageRankingReady: usesSystemPromptSeries ? history : undefined,
@@ -441,6 +471,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
           tools,
+          mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
+          absentPluginNodeOffers: input.bundleTools.absentPluginNodeOffers,
           sessionToolDenylist: toolBase.runtimeCapabilityProfile.policy.sessionToolDenylist,
           legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
           clientTools,
@@ -453,6 +485,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       }
     : undefined;
   const state: EmbeddedAttemptSessionRuntimeState = {
+    toolPolicy: toolPolicyDigest,
     currentTurnImageFailureCount: 0,
     prePromptMessageCount: 0,
     promptCache: undefined,
@@ -479,6 +512,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               codeModeControlsEnabledForRun,
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
+              mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
+              absentPluginNodeOffers: input.bundleTools.absentPluginNodeOffers,
               pinTools,
               readReservedMcpNames: usesSystemPromptSeries
                 ? () => readReservedMcpNames(forkPin ?? toolScope())
@@ -541,6 +576,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             transcriptPolicy.preserveSignedThinkingBeforeCompaction,
           abortSignal: runAbortSignal,
           activeSession,
+          historyGuard: preparedAgentSession.historyGuard,
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,

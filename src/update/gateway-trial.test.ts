@@ -130,8 +130,8 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
     },
   };
 });
-vi.mock("../gateway/update-run-notice.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof UpdateNotices>()),
+// mock-isolation: The real notifier imports runtime state asynchronously and races the isolated watcher test; this mock only records emissions.
+vi.mock("../gateway/update-run-notice.runtime.js", () => ({
   notifyUpdateRunPhase: async (run: { runId: string; phase: string; status: string }) => {
     notices.push({ runId: run.runId, kind: run.phase, status: run.status });
   },
@@ -226,6 +226,7 @@ async function seedDeadPreparationLock(runId: string) {
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
+  vi.spyOn(daemonService, "resolveGatewayService").mockReturnValue(createMockGatewayService());
 });
 afterEach(async () => {
   try {
@@ -589,39 +590,67 @@ it.each([false, true])(
   },
 );
 
-it("logs consent advice when boot maintenance has no update history", async () => {
-  await useState("openclaw-boot-plugin-consent-");
-  vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
-    stdout: JSON.stringify(
-      createPostCorePluginUpdateResult({
-        status: "error",
-        npm: {
-          changed: false,
-          outcomes: [
-            {
-              pluginId: "linear",
-              status: "error",
-              code: PLUGIN_CAPABILITY_CONSENT_REQUIRED,
-              message: "Plugin linear requires capability consent.",
-            },
-          ],
-        },
-      }),
-    ),
-    stderr: "",
-    code: 1,
-    signal: null,
-    killed: false,
-    termination: "exit",
-  });
+it.each(["no history", "pending plugin step"])(
+  "reports consent advice once with %s",
+  async (history) => {
+    await useState("openclaw-boot-plugin-consent-");
+    const run =
+      history === "pending plugin step"
+        ? await writes.createUpdateRunAsync({ trigger: "cli" })
+        : undefined;
+    if (run) {
+      await writes.recordUpdateRunStepAsync(run.runId, {
+        step: "plugins",
+        status: "pending",
+        detail: "Waiting for plugin maintenance.",
+      });
+      await writes.finishUpdateRunAsync(run.runId, {
+        status: "succeeded",
+        after: { version: VERSION },
+      });
+    }
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({
+          status: "error",
+          npm: {
+            changed: false,
+            outcomes: [
+              {
+                pluginId: "linear",
+                status: "error",
+                code: PLUGIN_CAPABILITY_CONSENT_REQUIRED,
+                message: "Plugin linear requires capability consent.",
+              },
+            ],
+          },
+        }),
+      ),
+      stderr: "",
+      code: 1,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
 
-  await bootReady();
-  await Promise.all(backgroundWork);
+    await bootReady();
+    await Promise.all(backgroundWork);
 
-  expect(maintenanceWarning).toHaveBeenCalledExactlyOnceWith(
-    "linear wants new permissions. Stop the Gateway, run `openclaw plugins update linear` to review and approve, then start the Gateway again, even if the update fails.",
-  );
-});
+    const advice =
+      "linear wants new permissions. Stop the Gateway, run `openclaw plugins update linear` to review and approve, then start the Gateway again, even if the update fails.";
+    if (!run) {
+      expect(maintenanceWarning).toHaveBeenCalledExactlyOnceWith(advice);
+      return;
+    }
+    const saved = await getUpdateRunAsync(run.runId);
+    expect(saved?.status).toBe("succeeded");
+    const plugins = saved?.steps.find((step) => step.step === "plugins");
+    expect(plugins?.status).toBe("failed");
+    expect(plugins?.failureFacts?.map((fact) => fact.message)).toEqual([advice]);
+    expect(plugins?.detail).toBeUndefined();
+    expect(maintenanceWarning).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   { serving: "a plugin that failed to load", status: "error", activated: true, failed: true },
@@ -1111,7 +1140,8 @@ it.for([
       ],
       environment: { OPENCLAW_PROFILE: "work" },
     };
-    if (process.platform === "win32") {
+    const publishesTerminal = process.platform === "win32" || process.platform === "linux";
+    if (publishesTerminal) {
       vi.spyOn(daemonService, "resolveGatewayService").mockReturnValue(
         createMockGatewayService({ readCommand: vi.fn(async () => serviceCommand) }),
       );
@@ -1145,7 +1175,7 @@ it.for([
     const historical = reported === undefined ? undefined : await settleTrialHistory(trial);
     await seedDeadPreparationLock(run.runId);
     const work = new AsyncWorkScope();
-    const terminalPending = process.platform === "win32" && status === "succeeded";
+    const terminalPending = publishesTerminal && status === "succeeded";
     const terminalStarted = Promise.withResolvers<void>();
     const terminalRelease = Promise.withResolvers<void>();
     if (terminalPending) {
@@ -1237,13 +1267,14 @@ it.for([
       expect(startup?.stderrTail).toContain("failed with token");
     }
     expect(await readTrial(resolvePrefix())).toMatchObject({ reported: true });
-    const terminalPublications = process.platform === "win32" && status === "succeeded" ? 1 : 0;
+    const terminalPublications = terminalPending ? 1 : 0;
     expect(installGatewayTerminalCli).toHaveBeenCalledTimes(terminalPublications);
     if (terminalPublications) {
       expect(installGatewayTerminalCli).toHaveBeenCalledWith({
         env: process.env,
         command: serviceCommand,
         warn: expect.any(Function),
+        refreshOnly: process.platform !== "win32",
       });
     }
     await announceReady(null);

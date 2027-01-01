@@ -8,9 +8,11 @@ import {
   installMockGateway,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Home sidebar beside split chats" });
 const home = { key: "agent:main:main", kind: "direct", label: "Main session", updatedAt: 1 };
@@ -131,10 +133,15 @@ suite.define(() => {
       const thread = panel.locator(".chat-thread");
       const scrollTop = () => thread.evaluate((element) => element.scrollTop);
       await draft.fill("Home draft");
-      const latest = await scrollTop();
       await thread.hover();
+      await waitForTranscriptScrollIdle(thread);
+      const latest = await scrollTop();
       await page.mouse.wheel(0, -2000);
-      await expect.poll(scrollTop).toBe(latest - 2000);
+      await waitForTranscriptScrollIdle(thread);
+      const readingPosition = await scrollTop();
+      const readingAnchor = await captureTopVisibleVirtualRow(thread);
+      expect(readingPosition).toBeGreaterThan(0);
+      expect(readingPosition).toBeLessThan(latest);
       await draft.focus();
 
       await command({ kind: "split", direction: "right", sessionKey: home.key });
@@ -151,7 +158,12 @@ suite.define(() => {
       expect(await cells.first().getByText("Release notes 39.").isVisible()).toBe(true);
 
       await select(0);
-      await selectTextAndReleasePointer(cells.first().getByText("Release notes 39."));
+      const workThread = cells.first().locator(".chat-thread");
+      const passage = cells.first().getByText("Release notes 39.");
+      await waitForTranscriptScrollIdle(workThread);
+      await passage.scrollIntoViewIfNeeded();
+      await waitForTranscriptScrollIdle(workThread);
+      await selectTextAndReleasePointer(passage);
       await page
         .getByRole("toolbar", { name: "Selection actions" })
         .getByRole("button", { name: "Add to Home agent", exact: true })
@@ -164,7 +176,12 @@ suite.define(() => {
       await cells.nth(1).getByRole("button", { name: "Close pane", exact: true }).click();
       await sheet.waitFor();
       await expect.poll(() => draft.inputValue()).toBe("Home draft");
-      await expect.poll(scrollTop).toBe(latest - 2000);
+      await waitForTranscriptScrollIdle(thread);
+      const restoredAnchor = await captureTopVisibleVirtualRow(thread);
+      expect(restoredAnchor.key).toBe(readingAnchor.key);
+      expect(Math.abs(restoredAnchor.viewportTop - readingAnchor.viewportTop)).toBeLessThanOrEqual(
+        1,
+      );
     });
   });
 

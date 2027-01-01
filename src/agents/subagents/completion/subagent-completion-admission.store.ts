@@ -62,6 +62,7 @@ import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import {
   captureRequesterSettleWakeProgress,
   sameRequesterSettleRunIdentity,
+  settledCompletions,
 } from "../registry/subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "../registry/subagent-requester-turn-custody.js";
 import {
@@ -333,6 +334,15 @@ async function appendChildStatusToRequester(
   return undefined;
 }
 
+function isVisibleChild(child: SubagentRunRecord): boolean {
+  const privateInput = child.requesterSettleWake?.privateInput;
+  return (
+    child.completionTarget !== "parent" &&
+    (!privateInput || privateInput.privateOnly === false) &&
+    !isIncognitoSessionKey(child.childSessionKey)
+  );
+}
+
 async function appendChildStatusNotice(
   target: ChildStatusTarget,
   { runId, noticeChildren }: Awaited<ReturnType<typeof prepareChildStatus>>,
@@ -373,22 +383,25 @@ async function appendChildStatusNotice(
               return undefined;
             }
           }
-          const wake = child.requesterSettleWake;
           const childSessionKey =
             singleChild &&
-            (wake?.batchRunIds?.length ?? 1) === 1 &&
+            (child.requesterSettleWake?.batchRunIds?.length ?? 1) === 1 &&
             child.cleanup === "keep" &&
-            child.completionTarget !== "parent" &&
-            (!wake?.privateInput || wake.privateInput.privateOnly === false) &&
-            !isIncognitoSessionKey(child.childSessionKey)
+            isVisibleChild(child)
               ? child.childSessionKey
               : undefined;
+          const completions = waiting ? [] : settledCompletions(unresolved.filter(isVisibleChild));
           return {
             customType: CHILD_STATUS_NOTICE_CUSTOM_TYPE,
             display: true,
             excludeFromContext: true,
             content: waiting ? "A task needs your input." : "Task update saved.",
-            details: { runId, waiting, ...(childSessionKey ? { childSessionKey } : {}) },
+            details: {
+              runId,
+              waiting,
+              ...(childSessionKey ? { childSessionKey } : {}),
+              ...(completions.length ? { completions } : {}),
+            },
           };
         },
       }),
@@ -763,6 +776,10 @@ function assertHistoryDeliveryGeneration(
 }
 
 const historySaves = createKeyedPendingPromiseTracker<unknown>();
+
+export function listPendingSubagentHistorySaveRunIds(): string[] {
+  return [...new Set([...historyWrites.keys(), ...historySaves.keys()])];
+}
 
 export async function waitForSubagentHistorySaves(
   runIds: Iterable<string>,
