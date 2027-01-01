@@ -23,6 +23,7 @@ import type {
 } from "./config-reload.types.js";
 import {
   PluginAdmittedWorkDeferredError,
+  pluginRetryTimeouts,
   PluginAdmittedWorkTimeoutError,
 } from "./server-plugin-reload-cleanup.js";
 import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js";
@@ -76,7 +77,6 @@ export async function promoteAcceptedConfigSnapshot(
 }
 
 const MAX_HELD_RETRIES = 3;
-const heldRetries = new WeakMap<PluginInstanceHandle, number>();
 
 export function reportConfigReloadFailure(params: {
   error: unknown;
@@ -104,9 +104,9 @@ export function reportConfigReloadFailure(params: {
     return retry;
   }
   const held = automatic && deferred instanceof PluginAdmittedWorkTimeoutError;
-  for (const instance of held ? deferred.instances : []) {
-    const holds = (heldRetries.get(instance) ?? 0) + 1;
-    heldRetries.set(instance, holds);
+  for (const instance of held ? deferred.blockingInstances : []) {
+    const holds = (pluginRetryTimeouts.get(instance) ?? 0) + 1;
+    pluginRetryTimeouts.set(instance, holds);
     if (holds === MAX_HELD_RETRIES) {
       log.warn(
         `plugin updates waited three times for running work; plugin ${instance.pluginId} now updates once it is unused`,
@@ -115,7 +115,7 @@ export function reportConfigReloadFailure(params: {
   }
   const handsOver = (instance: PluginInstanceHandle) =>
     pluginHandsOverTurns(instance.owner?.record) &&
-    (heldRetries.get(instance) ?? 0) < MAX_HELD_RETRIES;
+    (pluginRetryTimeouts.get(instance) ?? 0) < MAX_HELD_RETRIES;
   const observation = new AbortController();
   const retrySignal = AbortSignal.any([signal, observation.signal]);
   const busy = deferred.instances.filter(
@@ -126,7 +126,8 @@ export function reportConfigReloadFailure(params: {
       handsOver(instance)
         ? instance.waitForCurrentWork(retrySignal, {
             beforeReservation:
-              !heldRetries.has(instance) && !(deferred instanceof PluginAdmittedWorkTimeoutError),
+              !pluginRetryTimeouts.has(instance) &&
+              !(deferred instanceof PluginAdmittedWorkTimeoutError),
           })
         : instance.waitForIdle(retrySignal),
     ),

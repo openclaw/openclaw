@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
+import { applyAllowAlwaysDecision } from "./exec-approvals-allow-always.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
   makeExecutable,
@@ -419,6 +420,77 @@ it("keeps argument grant precedence and rechecks mutable argv on each call", () 
   expect(matchAllowlist(entries, resolution, argv, "linux")).toBe(fallback);
 });
 
+it("saves a wrapped PowerShell grant for the same direct absolute payload only", async () => {
+  const f = fixture();
+  const launcher = f.exe("nice");
+  const shell = f.exe("pwsh");
+  const child = f.exe("report");
+  const payload = `& "${child}" ok`;
+  const context = { cwd: f.dir, env: f.env, platform: "win32", safeBins: new Set<string>() };
+  const evaluate = (command: string, allowlist: Allowlist = [], priority = "3") => {
+    const shellArgv = [shell, "-NoProfile", "-NonInteractive", "-Command", command];
+    const transportArgv = [launcher, "-n", priority, ...shellArgv];
+    return evaluateShellAllowlistWithAuthorization({
+      ...context,
+      command,
+      allowlist,
+      shellArgv,
+      transportArgv,
+    });
+  };
+  const save = async (command: string) => {
+    const { segments, authorizationPlan } = await evaluate(command);
+    return resolveAllowAlwaysPersistenceDecision({ ...context, segments, authorizationPlan });
+  };
+  const decision = await save(payload);
+  expect(resolveExecApprovalAllowedDecisions({ allowAlwaysPersistence: decision })).toContain(
+    "allow-always",
+  );
+  if (decision.kind !== "patterns") {
+    throw new Error("expected a reusable grant");
+  }
+  const saved = applyAllowAlwaysDecision({ file: { version: 1 }, agentId: "main", decision });
+  const rules = saved?.agents?.main?.allowlist ?? [];
+  expect((await evaluate(payload, rules)).allowlistSatisfied).toBe(true);
+  for (const pattern of [launcher, shell, child]) {
+    const remaining = rules.filter((entry) => entry.pattern !== pattern);
+    expect((await evaluate(payload, remaining)).allowlistSatisfied).toBe(false);
+  }
+  expect((await evaluate(payload, rules, "4")).allowlistSatisfied).toBe(false);
+  expect((await evaluate(payload + " changed", rules)).allowlistSatisfied).toBe(false);
+  for (const command of [
+    "report ok",
+    `& pwsh -Command "${child}" ok`,
+    `& "${f.exe("report-wrapper")}" ok`,
+    `& "${f.exe("python3")}" -c pass`,
+  ]) {
+    expect((await save(command)).kind).toBe("one-shot");
+  }
+});
+
+it("binds the private receiver and empty PowerShell file argument after dispatch", async () => {
+  const f = fixture();
+  const wrapper = f.exe("env");
+  const receiver = f.exe("pwsh");
+  const script = f.write("script.ps1", "", true);
+  const argv = ["env", "pwsh", "/file", script, ""];
+  const analysis = await f.analyze(argv);
+  const entries = await f.patterns(analysis, "win32");
+  const prefix = { pattern: wrapper, argPattern: f.hash(argv, "win32") };
+  const child = { pattern: receiver, argPattern: f.hash(argv.slice(1), "win32") };
+  expect(entries).toEqual([prefix, child]);
+  const scriptGrant = { pattern: script, argPattern: f.hash([script, ""], "win32") };
+  for (const rules of [
+    [child],
+    [scriptGrant],
+    [prefix, scriptGrant],
+    [prefix, { ...child, argPattern: f.hash(argv.slice(1, -1), "win32") }],
+  ]) {
+    expect(await f.allowed(analysis, rules, "win32", new Set())).toBe(false);
+  }
+  expect(await f.allowed(analysis, [...entries], "win32", new Set())).toBe(true);
+});
+
 it("keeps empty arguments in a custom PowerShell receiver grant after dispatch unwrap", async () => {
   const f = fixture();
   const receiver = f.exe("pwsh");
@@ -661,14 +733,49 @@ it.each([
   ).toStrictEqual([]);
 });
 
+it.skipIf(process.platform === "win32")(
+  "keeps saved launcher and child grants specific to the authorized invocation and target",
+  async () => {
+    const f = fixture();
+    const tool = f.exe("report");
+    const launcher = f.exe("nice");
+    const selected = path.join(f.dir, "selected");
+    fs.mkdirSync(selected);
+    for (const [target, name] of [
+      [tool, "alternate"],
+      [tool, "report"],
+      [launcher, "nice"],
+      [launcher, "env"],
+    ] as const) {
+      const link = path.join(selected, name);
+      fs.symlinkSync(target, link);
+      const command = (token: string) =>
+        target === tool ? `/usr/bin/env ${token} item` : `${token} ${tool} item`;
+      const original = [...(await f.persist(command(target))).entries];
+      const alias = [...(await f.persist(command(link))).entries];
+      await f.expectAllowed(command(target), original, true);
+      await f.reject(command(link), original);
+      await f.expectAllowed(command(link), alias, true);
+      await f.reject(command(target), alias);
+      fs.unlinkSync(link);
+      fs.symlinkSync(f.exe("replacement"), link);
+      await f.reject(command(link), alias);
+      fs.unlinkSync(link);
+    }
+  },
+);
+
 it("matches persisted shell script paths through dispatch wrappers", async () => {
   if (process.platform === "win32") {
     return;
   }
   const f = scriptFixture();
   const command = "/usr/bin/nice bash scripts/save_crystal.sh";
-  expect((await f.persist(command)).persisted).toEqual([f.script]);
-  await f.expectAllowed(command, [{ pattern: f.script }], true);
+  const { entries, persisted } = await f.persist(command);
+  expect(persisted).toEqual([fs.realpathSync("/usr/bin/nice"), f.script]);
+  await f.expectAllowed(command, [{ pattern: f.script }], false);
+  await f.expectAllowed(command, [...entries], true);
+  await f.expectAllowed("/usr/bin/nice -n 4 bash scripts/save_crystal.sh", [...entries], false);
 });
 
 function systemShellFixture() {
@@ -1033,11 +1140,17 @@ it.skipIf(process.platform === "win32")(
     const wrapper = f.exe("nice");
     const script = f.write("job.sh");
     const command = "./nice /bin/sh ./job.sh report";
-    const saved = (pattern: string, ...args: string[]) => ({
-      pattern,
-      source: "allow-always" as const,
-      argPattern: f.hash([pattern, ...args]),
-    });
+    const saved = (invoked: string, ...args: string[]) => {
+      const pattern = fs.realpathSync(invoked);
+      return {
+        pattern,
+        source: "allow-always" as const,
+        argPattern: buildCwdBoundHashedArgPattern([invoked, ...args], f.dir, process.platform, {
+          ...resolvedExecutable(invoked, path.basename(invoked)),
+          resolvedRealPath: pattern,
+        }),
+      };
+    };
     const file = saved(script, "report");
     const launcher = saved(wrapper, "/bin/sh", "./job.sh", "report");
     const allowlist = [launcher, file];
@@ -1061,12 +1174,15 @@ it.skipIf(process.platform === "win32")(
     await f.reject(command, [launcher]);
     await f.reject(command, [saved(wrapper, "/bin/sh", "./job.sh", "other"), file]);
     expect((await f.persist(command)).entries).toEqual([]);
-    const inner = saved(fs.realpathSync("/bin/sh"), "-", "-x", "report");
+    const inner = saved("/bin/sh", "-", "-x", "report");
     const outer = saved(wrapper, "/bin/sh", "-", "-x", "report");
     f.write("-x");
     const terminated = "./nice /bin/sh - -x report";
     await f.reject(terminated, [inner]);
     await f.reject(terminated, [inner, launcher]);
+    if (inner.pattern !== "/bin/sh") {
+      await f.reject(terminated, [saved(inner.pattern, "-", "-x", "report"), outer]);
+    }
     const paired = await f.evaluate(terminated, [inner, outer]);
     expect(paired.allowlistSatisfied).toBe(true);
     expect(paired.allowlistMatches.map((match) => match.pattern).toSorted()).toEqual(
@@ -1510,6 +1626,29 @@ it("persists the zsh script that runs after a value-free -O option", async () =>
   ]);
 });
 
+it.skipIf(process.platform === "win32")(
+  "binds a saved sandbox policy to the selected file",
+  async () => {
+    const f = fixture();
+    const launcher = f.exe("sandbox-exec");
+    const child = f.exe("report");
+    const original = "(version 1)(deny default)";
+    const file = f.write("job.sb", original);
+    const argv = [launcher, "-D", "NAME=value", "-f", "job.sb", child, "ok"];
+    const rules = await f.patterns(await f.analyze(argv));
+    expect(rules.map((rule) => rule.pattern)).toEqual([launcher, child]);
+    const matches = async () => f.allowed(await f.analyze(argv), [...rules]);
+    expect(await matches()).toBe(true);
+    fs.writeFileSync(file, "(version 1)(allow default)");
+    expect(await matches()).toBe(false);
+    fs.writeFileSync(file, original);
+    expect(await matches()).toBe(true);
+    fs.unlinkSync(file);
+    expect(await matches()).toBe(false);
+    expect(await f.patterns(await f.analyze(argv))).toEqual([]);
+  },
+);
+
 it.each([
   ["/usr/bin/caffeinate -d -w 42"],
   [
@@ -1574,8 +1713,8 @@ it("matches package-manager exec against the package manager, not the inner exec
     bunx: f.exe("bunx"),
   };
   const tsx = f.exe("tsx");
-  f.exe("env");
-  f.exe("nice");
+  const env = f.exe("env");
+  const nice = f.exe("nice");
   const otherCwd = path.join(f.dir, "other");
   fs.mkdirSync(otherCwd);
   const innerEntries = [
@@ -1600,10 +1739,16 @@ it("matches package-manager exec against the package manager, not the inner exec
     ["npx", "npx npx tsx ./run.ts"],
   ] as const) {
     await f.expectAllowed(command, innerEntries, false);
-    await f.expectAllowed(command, [{ pattern: paths[manager] }], true);
+    const wrappers = command.startsWith("env ") ? [env] : command.startsWith("nice ") ? [nice] : [];
+    const required = [...wrappers, paths[manager]];
+    await f.expectAllowed(
+      command,
+      required.map((pattern) => ({ pattern })),
+      true,
+    );
     await f.expectAllowed(command, [{ pattern: paths[manager], source: "allow-always" }], false);
     const { entries } = await f.persist(command);
-    expect(entries.map((entry) => entry.pattern)).toEqual([paths[manager]]);
+    expect(entries.map((entry) => entry.pattern)).toEqual(required);
     await f.expectAllowed(command, [...entries], true);
     await f.expectAllowed(command.replace("./run.ts", "./other.ts"), [...entries], false);
     await f.expectAllowed("tsx ./run.ts", [...entries], false);

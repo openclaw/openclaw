@@ -61,6 +61,7 @@ import {
   resolveOperatorRolePolicyForProfile,
 } from "./operator-role-policy.js";
 import { APPROVALS_SCOPE } from "./operator-scopes.js";
+import { captureOperatorRequesterOrigin } from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -530,6 +531,13 @@ async function invokeGatewayToolWithSignal(
           ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
           : undefined,
         messageProvider: params.messageChannel,
+        requesterOrigin: captureOperatorRequesterOrigin(
+          params.senderIsOwner ? undefined : profile,
+          {
+            sessionKey,
+            agentAccountId: params.accountId,
+          },
+        ),
         accountId: params.accountId,
         agentTo: params.agentTo,
         agentThreadId: params.agentThreadId,

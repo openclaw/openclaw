@@ -75,7 +75,12 @@ import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
 import type { DurableExecOptions } from "./bash-tools.exec-types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
-import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import {
+  chunkString,
+  clampWithDefault,
+  readEnvInt,
+  resolvePendingMaxOutputChars,
+} from "./bash-tools.shared.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
@@ -101,12 +106,7 @@ export const DEFAULT_MAX_OUTPUT = clampWithDefault(
   1_000,
   200_000,
 );
-export const DEFAULT_PENDING_MAX_OUTPUT = clampWithDefault(
-  readEnvInt("OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS"),
-  30_000,
-  1_000,
-  200_000,
-);
+export const DEFAULT_PENDING_MAX_OUTPUT = resolvePendingMaxOutputChars();
 export const DEFAULT_PATH =
   process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const DEFAULT_APPROVAL_RUNNING_NOTICE_MS = 10_000;
