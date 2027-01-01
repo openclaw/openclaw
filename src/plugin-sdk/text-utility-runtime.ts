@@ -18,6 +18,7 @@ export {
   toolResultFitsBudget,
   type ToolResultBudget,
 } from "../agents/tool-result-limits.js";
+export { truncateModelText } from "../security/external-content.js";
 export { escapeHtml } from "../shared/html-escape.js";
 export { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 

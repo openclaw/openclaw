@@ -16,7 +16,6 @@ export {
 
 export {
   buildChannelMetadata,
-  buildPlainChannelMetadata,
   buildUntrustedChannelMetadata,
 } from "../security/channel-metadata.js";
 export {
@@ -31,7 +30,6 @@ export {
   parseAccessGroupAllowFromEntry,
 } from "./access-groups.js";
 export {
-  truncateModelText,
   truncateSanitizedExternalContent,
   wrapExternalContent,
   wrapWebContent,
