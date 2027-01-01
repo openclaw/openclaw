@@ -746,7 +746,8 @@ export function createUserTurnTranscriptRecorder(
         const { appended, committed } = persistence;
         admissionWrite = runInDetachedAsyncContext(() =>
           resolveRuntimeAdmission(persistedMessage, appended, committed),
-        ).catch(handlePersistenceError);
+        );
+        void admissionWrite.catch(handlePersistenceError);
       }
       if (persistedMessage && persistedResult) {
         persistedResult = {

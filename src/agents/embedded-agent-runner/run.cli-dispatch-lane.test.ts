@@ -57,6 +57,20 @@ describe("runEmbeddedAgent CLI dispatch lane admission", () => {
     runEmbeddedAgentViaCliBackendIfEligible.mockReset();
   });
 
+  it("does not fall through to the API when the selected CLI cannot run the fork", async () => {
+    runEmbeddedAgentViaCliBackendIfEligible.mockResolvedValue(undefined);
+    const params = laneRunParams();
+    setRuntimeConfigSnapshot(params.config);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    await upsertSessionEntryCore(params.sessionTarget, {
+      sessionId: params.sessionId,
+      updatedAt: 1,
+    });
+    await expect(runEmbeddedAgent({ ...params, selectedCliBackend: "claude-cli" })).rejects.toThrow(
+      "The selected CLI backend",
+    );
+  });
+
   it("resolves and executes CLI dispatch inside the global-lane task", async () => {
     const order: string[] = [];
     runEmbeddedAgentViaCliBackendIfEligible.mockImplementation(async () => {

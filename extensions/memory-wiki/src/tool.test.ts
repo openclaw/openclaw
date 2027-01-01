@@ -1,10 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  resolveToolResultBudget,
+  toolResultFitsBudget,
+} from "openclaw/plugin-sdk/text-utility-runtime";
 import { describe, expect, it } from "vitest";
 import { lintMemoryWikiVault } from "./lint.js";
 import { parseWikiMarkdown } from "./markdown.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
-import { createWikiApplyTool, createWikiLintTool } from "./tool.js";
+import { createWikiApplyTool, createWikiGetTool, createWikiLintTool } from "./tool.js";
 
 describe("memory-wiki tools", () => {
   const harness = createMemoryWikiTestHarness();
@@ -18,6 +22,97 @@ describe("memory-wiki tools", () => {
         'wiki mutation op must be one of "create_synthesis", "update_metadata"',
       );
     }
+  });
+
+  const assertCompleteResult = (text: string) => {
+    if (!toolResultFitsBudget(text, resolveToolResultBudget(65_536))) {
+      throw new Error("Too long");
+    }
+  };
+
+  it.each([
+    { lines: 201, blank: false, fromLine: undefined, lineCount: undefined, next: 201 },
+    { lines: 201, blank: true, fromLine: undefined, lineCount: 1, next: 2 },
+    { lines: 199, blank: false, fromLine: undefined, lineCount: undefined, next: undefined },
+    { lines: 200, blank: false, fromLine: undefined, lineCount: undefined, next: undefined },
+    { lines: 201, blank: false, fromLine: 201, lineCount: undefined, next: undefined },
+  ])("discloses local wiki continuation in model text (%j)", async (input) => {
+    const vault = await harness.createVault({
+      initialize: true,
+      config: { search: { backend: "local", corpus: "wiki" } },
+    });
+    const lines = Array.from({ length: input.lines }, (_, index) => `row ${index + 1}`);
+    if (input.blank) {
+      lines[0] = "";
+    }
+    await vault.write("reports/page.md", lines.join("\n"));
+    const result = await createWikiGetTool(vault.config, undefined, {
+      assertCompleteResult,
+    }).execute("read", {
+      lookup: "reports/page.md",
+      fromLine: input.fromLine,
+      lineCount: input.lineCount,
+    });
+    const text = result.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    expect(result.details).toMatchObject({ found: true, truncated: input.next !== undefined });
+    if (input.next !== undefined) {
+      const page = lines.slice(0, input.next - 1).join("\n");
+      expect(text).toBe(
+        `${page}\n\n[More content available. Use fromLine=${input.next} to continue.]`,
+      );
+    } else {
+      expect(text).toBe(input.fromLine === 201 ? "row 201" : lines.join("\n"));
+    }
+  });
+
+  it.each([15_930, 15_980, 16_000, 16_001])(
+    "preserves a %i-character slice before adding any hint",
+    async (size) => {
+      const vault = await harness.createVault({
+        initialize: true,
+        config: { search: { backend: "local", corpus: "wiki" } },
+      });
+      const text = "x".repeat(size);
+      const lookup = "reports/page.md";
+      await vault.write(lookup, text + "\nnext");
+      const tool = createWikiGetTool(vault.config, undefined, { assertCompleteResult });
+      const result = await tool.execute("read", { lookup, lineCount: 1 });
+      const hint = "\n\n[More content available. Use fromLine=2 to continue.]";
+      expect(result.content).toEqual([
+        { type: "text", text: size === 15_930 ? text + hint : text },
+      ]);
+      expect(result.details).toMatchObject({ truncated: true, lineCount: 1 });
+    },
+  );
+
+  it("walks the entire wiki page from the visible hints and keeps the slice when no budget is available", async () => {
+    const vault = await harness.createVault({
+      initialize: true,
+      config: { search: { backend: "local", corpus: "wiki" } },
+    });
+    const lookup = "reports/page.md";
+    const lines = Array.from({ length: 407 }, (_, index) => `row ${index + 1}`);
+    await vault.write(lookup, lines.join("\n"));
+    const plain = await createWikiGetTool(vault.config).execute("plain", { lookup });
+    expect(plain.content).toEqual([{ type: "text", text: lines.slice(0, 200).join("\n") }]);
+    const tool = createWikiGetTool(vault.config, undefined, { assertCompleteResult });
+    const seen: string[] = [];
+    let fromLine = 1;
+    for (const next of [201, 401, undefined]) {
+      const result = await tool.execute("read", { lookup, fromLine });
+      const text = result.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
+      const match = /\n\n\[More content available\. Use fromLine=(\d+) to continue\.\]$/.exec(text);
+      expect(match ? Number(match[1]) : undefined).toBe(next);
+      seen.push(...text.slice(0, match?.index).split("\n"));
+      if (match) {
+        fromLine = Number(match[1]);
+      }
+    }
+    expect(seen).toEqual(lines);
   });
 
   async function createApplyFixture() {

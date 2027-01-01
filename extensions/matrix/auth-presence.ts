@@ -17,7 +17,7 @@ type MatrixAuthPresenceParams =
     }
   | OpenClawConfig;
 
-/** @deprecated Use hasAnyMatrixAuthAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use hasAnyMatrixAuthAsync. Removal is pending until published plugins have migrated. */
 export function hasAnyMatrixAuth(
   params: MatrixAuthPresenceParams,
   env: NodeJS.ProcessEnv = process.env,

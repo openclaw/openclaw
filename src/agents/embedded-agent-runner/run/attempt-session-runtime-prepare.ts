@@ -89,6 +89,7 @@ type EmbeddedAttemptSessionRuntimeState = {
   systemPromptSeries?: ReturnType<typeof prepareSessionSystemPrompt>["seriesStatus"];
   /** Saved tool definitions that this turn reuses unchanged. */
   restoredTools?: { names: ReadonlySet<string>; savedAt?: string };
+  toolPolicy?: string;
 };
 
 export async function prepareEmbeddedAttemptSessionRuntime(input: {
@@ -484,6 +485,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       }
     : undefined;
   const state: EmbeddedAttemptSessionRuntimeState = {
+    toolPolicy: toolPolicyDigest,
     currentTurnImageFailureCount: 0,
     prePromptMessageCount: 0,
     promptCache: undefined,

@@ -215,6 +215,7 @@ export default definePluginEntry({
               sandboxed: ctx.sandboxed,
               privateSession: ctx.privateSession,
               conversationRecall: ctx.conversationRecall,
+              assertCompleteResult: ctx.assertCompleteResult,
               memoryContext: {
                 authority: ctx.sessionKey
                   ? {

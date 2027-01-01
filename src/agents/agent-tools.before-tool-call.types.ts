@@ -14,6 +14,8 @@ import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
 
 export type HookContext = {
   awaitSessionDiffBaseline?: () => Promise<void>;
+  /** Tools outside the sandbox can read the project folder, so they wait until it has every change. */
+  settleSandboxWorkspace?: () => Promise<void>;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
   getRunAbortDeadlineAtMs?: () => number | undefined;
   agentId?: string;

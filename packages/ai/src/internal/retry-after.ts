@@ -78,6 +78,7 @@ export function parseRetryAfterHeadersTiming(
   headers: unknown,
   nowMs = Date.now(),
   status?: number,
+  streamRateLimit = false,
 ): RetryAfterTiming | undefined {
   if (!headers || typeof headers !== "object") {
     return undefined;
@@ -122,7 +123,7 @@ export function parseRetryAfterHeadersTiming(
       }
     }
     let resetFloor: number | undefined;
-    if (status === 429) {
+    if (status === 429 || streamRateLimit) {
       const values = new Map(entries);
       for (const {
         remaining: remainingKey,
@@ -195,10 +196,15 @@ export function parseRetryAfterErrorTiming(
     const status = ownDataValue(error, "status") ?? ownDataValue(error, "statusCode");
     const response = ownDataValue(error, "response");
     const responseStatus = ownDataValue(response, "status") ?? ownDataValue(response, "statusCode");
+    const streamRateLimit =
+      status === undefined &&
+      typeof responseStatus !== "number" &&
+      ownDataValue(error, "code") === "rate_limit_exceeded";
     const direct = parseRetryAfterHeadersTiming(
       ownDataValue(error, "headers"),
       nowMs,
       typeof status === "number" ? status : undefined,
+      streamRateLimit,
     );
     const responseTiming = parseRetryAfterHeadersTiming(
       ownDataValue(response, "headers"),

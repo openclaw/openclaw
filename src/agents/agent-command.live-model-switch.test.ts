@@ -489,17 +489,11 @@ vi.mock("../runtime.js", async (importOriginal) => ({
   },
 }));
 
-vi.mock("../sessions/model-overrides.js", () => ({
+vi.mock("../sessions/model-overrides.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../sessions/model-overrides.js")>()),
   applyModelOverrideToSessionEntry: (params: unknown) =>
     state.applyModelOverrideToSessionEntryMock(params),
   isModelSelectionLocked: (entry: unknown) => state.isModelSelectionLockedMock(entry),
-  MODEL_SELECTION_LOCKED_MESSAGE: "Model selection is locked for this session.",
-  ModelSelectionLockedError: class ModelSelectionLockedError extends Error {
-    constructor() {
-      super("Model selection is locked for this session.");
-      this.name = "ModelSelectionLockedError";
-    }
-  },
   repairProviderWrappedModelOverride: (params: unknown) =>
     state.repairProviderWrappedModelOverrideMock(params),
 }));
@@ -1425,6 +1419,70 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       const [launch, retry] = state.runWithModelFallbackMock.mock.calls;
       expect(launch?.[0]).toMatchObject({ model: "gpt-5.4", fallbacksOverride: fallbacks });
       expect(retry?.[0]).toMatchObject({ model, fallbacksOverride: [] });
+    },
+  );
+
+  it.each(["live switch", "other model", "other runtime", "ACP"])(
+    "refuses %s during verified native recovery without changing the session pin",
+    async (change) => {
+      const sessionKey = "agent:main:subagent:worker";
+      state.resolvedSessionKeyMock = sessionKey;
+      const { entry } = setupStoredSession(
+        {
+          spawnDepth: 1,
+          providerOverride: "openai",
+          modelOverride: "gpt-5.4",
+          modelOverrideSource: "auto",
+          agentRuntimeOverride: change === "other runtime" ? "codex" : "openclaw",
+        },
+        commandPaths.sessions,
+        sessionKey,
+      );
+      if (change === "ACP") {
+        setupAcpSession();
+      } else if (change === "other model") {
+        state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) =>
+          runSubsequentFallbackAttempt(params, "anthropic", "claude", "rate_limit"),
+        );
+      } else if (change === "other runtime") {
+        setupSingleAttemptFallback();
+      } else {
+        setupModelSwitchRetry({ provider: "anthropic", model: "claude" }, true);
+      }
+      mockSuccessfulModelAttempts();
+      const { agentCommandFromGatewayIngress } = await import("./agent-command.js");
+      await expect(
+        agentCommandFromGatewayIngress(
+          { message: "Continue", sessionKey, lane: "subagent", allowModelOverride: false },
+          defaultRuntime,
+          undefined,
+          {
+            config: state.defaultRuntimeConfig,
+            nativeSubagentLaunch: true,
+            nativeRecoveryModel: "openai/gpt-5.4",
+            pluginGeneration: {
+              remoteCatalog: null,
+              pluginMetadataSnapshot: manifestMetadataSnapshot,
+              inlineProviderModels: [],
+              configuredCatalogEntries: [],
+            },
+          },
+        ),
+      ).rejects.toThrow(
+        change === "ACP" ? "original native runtime" : "child model or runtime changed",
+      );
+      expect(state.acpRunTurnMock).not.toHaveBeenCalled();
+      expect(state.runWithModelFallbackMock).toHaveBeenCalledTimes(change === "ACP" ? 0 : 1);
+      expect(state.runAgentAttemptMock).toHaveBeenCalledTimes(change === "live switch" ? 1 : 0);
+      if (change === "live switch") {
+        expectAttempt({
+          modelSelectionLocked: true,
+          modelFallbacksOverride: [],
+          agentHarnessRuntimeOverride: "openclaw",
+        });
+      }
+      expect(entry.modelSelectionLocked).toBeUndefined();
+      expect(state.applyModelOverrideToSessionEntryMock).not.toHaveBeenCalled();
     },
   );
 

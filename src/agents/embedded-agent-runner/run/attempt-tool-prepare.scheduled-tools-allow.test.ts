@@ -80,6 +80,7 @@ vi.mock("../../computer-use-node-capabilities.js", async (importOriginal) => ({
 }));
 
 const baseConfig: OpenClawConfig = {
+  plugins: { allow: ["openai"] },
   agents: { entries: { main: {} } },
   tools: {
     profile: "coding",
@@ -791,7 +792,6 @@ describe("embedded current-session status fallback chain", () => {
   ) {
     const config: OpenClawConfig = {
       ...baseConfig,
-      plugins: { enabled: false },
       agents: {
         entries: { main: {} },
         defaults: {

@@ -43,7 +43,11 @@ type PatchCreateOutcome = "created" | "exists";
 export type PatchFileOps = {
   readFile: (filePath: string) => Promise<string>;
   writeFile: (filePath: string, content: string) => Promise<void>;
-  createFileExclusive: (filePath: string, content: string) => Promise<PatchCreateOutcome>;
+  createFileExclusive: (
+    filePath: string,
+    content: string,
+    sourcePath?: string,
+  ) => Promise<PatchCreateOutcome>;
   remove: (filePath: string) => Promise<void>;
   mkdirp?: (dir: string) => Promise<void>;
 };
@@ -61,8 +65,13 @@ export async function createPatchTarget(params: {
   contents: string;
   ops: PatchFileOps;
   operation: "add" | "move";
+  sourcePath?: string;
 }) {
-  const outcome = await params.ops.createFileExclusive(params.target.resolved, params.contents);
+  const outcome = await params.ops.createFileExclusive(
+    params.target.resolved,
+    params.contents,
+    params.sourcePath,
+  );
   if (outcome === "exists") {
     throw patchTargetExistsError(params.target.display, params.operation);
   }
@@ -132,13 +141,14 @@ async function createPatchFileOps(options: ApplyPatchFileOptions): Promise<Patch
       writeFile: async (filePath, content) => {
         await writeHostFile(filePath, content, options.signal, options.prepareHostFileMutation);
       },
-      createFileExclusive: async (filePath, content) => {
+      createFileExclusive: async (filePath, content, sourcePath) => {
+        const executableBits = sourcePath ? (await fs.stat(sourcePath)).mode & 0o111 : undefined;
         try {
           await using effect = await prepareHostFileMutation(
             options.prepareHostFileMutation,
             options.signal,
           );
-          await createHostFileExclusive(filePath, content, effect.assertCurrent);
+          await createHostFileExclusive(filePath, content, effect.assertCurrent, executableBits);
           return "created";
         } catch (error) {
           if (error instanceof FsSafeError && error.code === "already-exists") {
@@ -198,20 +208,24 @@ async function createPatchFileOps(options: ApplyPatchFileOptions): Promise<Patch
       options.signal,
     );
   };
+  const openFile = async (filePath: string) => {
+    const selectedRoot = await resolveHostRootAsync(
+      containmentRoot,
+      filePath,
+      options.strictWorkspaceRoot,
+    );
+    const opened = await openRootFile({
+      absolutePath: filePath,
+      rootPath: selectedRoot,
+      boundaryLabel: "workspace root",
+      symlinks: "follow-parents-within-root",
+    });
+    assertBoundaryRead(opened, filePath);
+    return opened;
+  };
   return {
     readFile: async (filePath) => {
-      const selectedRoot = await resolveHostRootAsync(
-        containmentRoot,
-        filePath,
-        options.strictWorkspaceRoot,
-      );
-      const opened = await openRootFile({
-        absolutePath: filePath,
-        rootPath: selectedRoot,
-        boundaryLabel: "workspace root",
-        symlinks: "follow-parents-within-root",
-      });
-      assertBoundaryRead(opened, filePath);
+      const opened = await openFile(filePath);
       try {
         options.signal?.throwIfAborted();
         const buffer = await readFileDescriptor(opened.fd);
@@ -224,9 +238,18 @@ async function createPatchFileOps(options: ApplyPatchFileOptions): Promise<Patch
     writeFile: async (filePath, content) => {
       await mutate(filePath, { type: "write", content }).catch(rethrowHostMutationError);
     },
-    createFileExclusive: async (filePath, content) => {
+    createFileExclusive: async (filePath, content, sourcePath) => {
+      let executableBits: number | undefined;
+      if (sourcePath) {
+        const opened = await openFile(sourcePath);
+        try {
+          executableBits = opened.stat.mode & 0o111;
+        } finally {
+          await closeFileDescriptor(opened.fd);
+        }
+      }
       try {
-        await mutate(filePath, { type: "create", content });
+        await mutate(filePath, { type: "create", content, executableBits });
         return "created";
       } catch (error) {
         if (error instanceof FsSafeError && error.code === "already-exists") {

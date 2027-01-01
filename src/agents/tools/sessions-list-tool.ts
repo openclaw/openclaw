@@ -208,6 +208,7 @@ export function createSessionsListTool(opts?: {
       const search = readToolStringParam(params, "search");
       const archived = params.archived === "all" ? "all" : parseBoolean(params.archived) === true;
       const profileParams = opts?.sessionReadAgentOnly ? {} : params;
+      const activeOnly = !opts?.sessionReadAgentOnly && params.activeOnly === true;
       const relationship = readToolStringParam(profileParams, "relationship", {
         required: profileParams.relationship !== undefined,
       });
@@ -285,7 +286,7 @@ export function createSessionsListTool(opts?: {
         params.excludeSubagents === true &&
         !allowedKinds &&
         !activeMinutes &&
-        params.activeOnly !== true &&
+        !activeOnly &&
         !search &&
         !label &&
         !relationship &&
@@ -320,7 +321,7 @@ export function createSessionsListTool(opts?: {
           agentId,
           search,
           archived,
-          activeOnly: params.activeOnly === true,
+          activeOnly,
           excludeSubagents: params.excludeSubagents === true,
           ownerId,
           creatorId,

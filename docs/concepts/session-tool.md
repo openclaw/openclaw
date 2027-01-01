@@ -262,7 +262,7 @@ Who can use the `sessions` tool:
 
 Actions:
 
-- `patch`: change `label`, `icon`, `group`, pin or archive state, model, thinking level, or `snoozedUntil` of the current session or the one in `sessionKey`.
+- `patch`: edit the current session or `sessionKey` (`label`, `icon`, `group`, `sidebarRoot`, pin, archive, model, thinking level, `snoozedUntil`).
 - `reset`: reset another session.
 - `stop`: stop another session without archiving it. Needs `expectedSessionId`. Pass `runId` to stop one run. Queued messages are canceled too, unless `clearQueued: false`. `status: "settling"` means that the stop is still in progress; check the status before you retry.
 - `delete`: archive and then delete another session. The transcript is kept as a deleted archive. With `deleteTranscript: false`, the transcript is left as it is.
@@ -275,8 +275,8 @@ Details for `patch`:
 - `icon` accepts one emoji, a name (`braces`, `book`, `monitor`, `bot`, `kanban`, `coins`), or SVG up to 16 KiB with `xmlns="http://www.w3.org/2000/svg"` and a `viewBox`, without scripts or external references. An empty string clears it.
 - `group` creates a new group when the name is new. `null` or an empty string clears it.
 - `snoozedUntil` is a future Unix time in milliseconds, or `null` to wake the session. A new user message also wakes it. Waking does not start a run.
-- Subagent runs and nested children cannot be pinned. Send `pinned` in its own patch.
-- To archive, restore, snooze, wake, or delete another session, pass its `sessionId` as `expectedSessionId`. With `targets`, every target needs it for these changes. Children that the caller spawned can be deleted by `sessionKey` alone.
+- For nested chats, send `sidebarRoot: true` (promote for everyone), then `pinned: true` separately (personal pin). Neither applies to hidden subagent runs.
+- For `sidebarRoot`, archive, restore, snooze, wake, or delete, pass `expectedSessionId` for other sessions and each batch target. Deleting your own spawned children needs only `sessionKey`.
 - If a model chosen by an agent fails with an authentication, billing, or model-not-found error before its first successful run, OpenClaw reverts it and adds a note.
 
 An agent cannot reset, delete, or stop its own session this way.
@@ -372,24 +372,24 @@ Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can 
 | `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
 | `status: "no_reply"` | No text, or the target replied directly.                                                                           |
 | `replyTruncated`     | Incomplete reply. Ask for the rest or a file.                                                                      |
-| `note`               | Sent, not confirmed as read yet. Do not resend during that run.                                                    |
+| `note`               | Queued in the active run, not read yet. Do not resend while it runs.                                               |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
 | `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
 
 <Warning>
-Timeouts and errors can follow delivery. Check `sessions_history` before resending.
+A reply timeout or a failed run can follow delivery. Check `sentBeforeError` before resending.
 </Warning>
 
-Read late replies in `sessions_history`. Acceptance takes at most 30 seconds.
+Read late replies in `sessions_history`. An unread `steer` returns after 30 seconds and stays queued.
 `timeoutSeconds` limits the reply wait. Gateway RPC `sessions.send` limits receiver runtime
 with `timeoutMs`. See [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
-A steered message is withdrawn if the run it joined is canceled, fails, or is cut off by a
-restart. If the receiver had already taken the message when the Gateway restarted,
-OpenClaw cannot tell whether it arrived. The sending agent then gets a note that it
-may not have been delivered. Check with the recipient before sending it again.
+If the active run ends or the Gateway restarts before reading a steered message, that message
+starts its own turn, or the sending agent is told it was not delivered. If the receiver had
+already taken it, OpenClaw cannot tell whether it arrived and tells the sending agent.
+Check with the recipient before resending.
 
-After restart, the Gateway redelivers other unread messages if both sessions exist
+After restart, the Gateway redelivers unread messages if both sessions exist
 and access permits. `endpoint-replaced` means the target session was replaced.
 
 ### Authority

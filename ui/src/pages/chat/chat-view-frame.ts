@@ -17,6 +17,7 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -50,7 +51,7 @@ import { getTranscriptState, type ChatThreadProps } from "./components/chat-thre
 import type { ChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { WidgetCommentEditorScope } from "./components/widget-comment-intent.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
-import { chatFailureRunId } from "./run-lifecycle.ts";
+import { canRetryChatRun, chatFailureRunId } from "./run-lifecycle.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import {
   workspaceResultConflictFromTranscript,
@@ -305,7 +306,7 @@ export function createChatViewFrame(
   });
   const failureActionsRunId = props.runActive
     ? undefined
-    : chatFailureRunId(props.runError, props.selectedSession);
+    : chatFailureRunId(props.runError, props.selectedSession, props.messages);
   const failureReceipt = createMemo(() => {
     const runId = props.runError ? props.runError.runId : failureActionsRunId;
     if (runId) {
@@ -349,6 +350,11 @@ export function createChatViewFrame(
     },
     readUsageLimitDetails,
     failureActionsRunId,
+    get onRetryRun() {
+      return failureActionsRunId && canRetryChatRun(threadMessages(), failureActionsRunId)
+        ? props.onRetryRun
+        : undefined;
+    },
     failureRetirement: (runId) => retiredFailures()(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
@@ -426,8 +432,13 @@ export function createChatViewFrame(
       ],
       pendingInputs?.cancelling,
     ),
-    ...localQueueRows(inputDisplay.queue, unread),
+    ...localQueueRows(inputDisplay.queue, unread).filter(
+      (item) => !pendingInputs?.cancelling?.has(item.id),
+    ),
   ];
+  const hiddenPausedCount = queuedInputs.filter(
+    (input) => input.paused && !isRealUserInput(input.message),
+  ).length;
   const historyLoadState = props.historyState
     ? getChatHistoryLoadState(props.historyState)
     : undefined;
@@ -457,6 +468,7 @@ export function createChatViewFrame(
     threadProps,
     failureReceipt,
     displayQueue,
+    hiddenPausedCount,
     historyLoadState,
     historyFailed,
     get transcriptEmpty() {

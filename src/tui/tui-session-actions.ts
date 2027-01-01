@@ -172,22 +172,41 @@ export function createSessionActions(context: SessionActionContext) {
       const nextAgentId =
         state.agents[0]?.id ?? normalizeAgentId(result.defaultId ?? state.currentAgentId);
       if (nextAgentId !== state.currentAgentId) {
-        applySessionSelection(resolveSessionSelection(undefined, nextAgentId));
-        return;
+        return nextAgentId;
       }
     }
     updateHeader();
     updateFooter();
+    return undefined;
   };
+
+  let rosterRequest = 0;
+  let appliedRoster = 0;
+  let configRevision = 0;
+  const prefetchAgents = () => ({ revision: ++rosterRequest, result: client.listAgents() });
 
   const refreshAgents = async (
     ownsRefresh: () => boolean = () => true,
-    prefetched?: Promise<TuiAgentsList>,
+    options?: { prefetched?: ReturnType<typeof prefetchAgents>; event?: "config.changed" },
   ): Promise<boolean> => {
     try {
-      const result = await (prefetched ?? client.listAgents());
-      if (ownsRefresh()) {
-        applyAgentsResult(result);
+      const request = options?.prefetched ?? prefetchAgents();
+      if (options?.event === "config.changed") {
+        configRevision = request.revision;
+      }
+      const result = await request.result;
+      if (!ownsRefresh() || request.revision < appliedRoster) {
+        return true;
+      }
+      const configChanged = configRevision > appliedRoster;
+      appliedRoster = request.revision;
+      const replacement = applyAgentsResult(result);
+      if (replacement) {
+        if (configChanged && !options?.prefetched) {
+          await setSession("", replacement);
+        } else {
+          applySessionSelection(resolveSessionSelection(undefined, replacement));
+        }
       }
       return true;
     } catch (error) {
@@ -820,6 +839,7 @@ export function createSessionActions(context: SessionActionContext) {
   };
 
   return {
+    prefetchAgents,
     refreshAgents,
     applySessionSelection,
     refreshSessionInfo,

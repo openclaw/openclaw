@@ -106,7 +106,7 @@ async function loadAgentReplacementOperations() {
           result,
           current,
           {
-            captureFullFacts: true,
+            captureFullFacts: !input.fieldPatch,
             postimages,
           },
         );

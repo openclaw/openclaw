@@ -5,7 +5,6 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { mergeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
-import { withSubagentOutcomeTiming } from "../announce/subagent-announce-output.js";
 import { resolveSubagentChildAuthority } from "../registry/subagent-child-owner-match.js";
 import {
   hasSubagentKill,
@@ -14,6 +13,7 @@ import {
 import type { SubagentKillSession } from "../registry/subagent-control-session.js";
 import {
   clearDeliveryState,
+  consumeSubagentPauseNotice,
   ensureCompletionState,
   disarmDiscardedRun,
   isTerminalDiscardedSubagentRun,
@@ -53,6 +53,7 @@ import {
   resolveSubagentRunEffectiveEndedAt,
   shouldPreservePublishedExplicitRunTimeout,
 } from "../registry/subagent-run-timeout.js";
+import { withSubagentOutcomeTiming } from "../subagent-run-outcome.js";
 import { updateSwarmCollectorCompletion } from "../swarm/swarm-collector.js";
 import { isSwarmRunActive } from "../swarm/swarm-scheduler.js";
 import { readJoinedSubagentReplyText } from "./subagent-completion-result.js";
@@ -202,6 +203,10 @@ function planTerminalCompletion(
   }
   const entry = structuredClone(currentEntry);
   const heldReply = getHeldSubagentReply(currentEntry);
+  if (completeParams.parentTakeover) {
+    consumeSubagentPauseNotice(entry);
+    entry.recovery = "takeover";
+  }
   let suppressSessionEffects =
     prepared.suppressSessionEffects || entry.execution.suppressSessionEffects === true;
   let replacedProvisionalKill = false;

@@ -93,9 +93,11 @@ export type RunCliAgentParams = Pick<
   sessionTarget?: SessionTranscriptRuntimeTarget;
   publishContext?: (tokens: number) => Promise<void>;
   runtimePolicySessionKey?: string;
+  sessionReadScopeKey?: string;
   sessionEntry?: SessionEntry;
   privateSession?: true;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
+  enforceKnownForkAccount?: true;
   sessionFile: string;
   authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;
@@ -149,6 +151,8 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
+  onCommandStart?: () => Promise<void>;
+  getFallbackQueueDeadlineAtMs?: () => number | undefined;
   execCompletion?: true;
   beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
