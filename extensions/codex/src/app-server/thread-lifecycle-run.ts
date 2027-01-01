@@ -42,6 +42,7 @@ import {
   prepareCodexThreadResume,
   withCodexThreadLifecycleBinding,
 } from "./thread-lifecycle-adoption.js";
+import { CodexThreadBindingConflictError } from "./thread-lifecycle-errors.js";
 import { resumeExistingCodexThread, startFreshCodexThread } from "./thread-lifecycle-io.js";
 import {
   buildCodexThreadBindingPolicy,
@@ -559,26 +560,26 @@ export async function startOrResumeThread(
       );
       binding = undefined;
     }
+    const verifiedRenewal =
+      migratingMcpOAuth &&
+      !binding?.mcpOAuthFingerprint &&
+      preflight.migrationFingerprint !== undefined &&
+      binding?.userMcpServersFingerprint === preflight.migrationFingerprint;
     if (binding?.threadId) {
+      const compareManaged =
+        binding.mcpOAuthIdentityVersion === 1 || Boolean(binding.mcpOAuthFingerprint);
       if (
         !(
           binding.connectionScope === "supervision" &&
           binding.userMcpServersFingerprint === undefined
         ) &&
-        !(
-          migratingMcpOAuth &&
-          preflight.migrationFingerprint !== undefined &&
-          binding.userMcpServersFingerprint === preflight.migrationFingerprint
-        ) &&
+        !verifiedRenewal &&
         !areUserMcpServersFingerprintsCompatible({
-          previous:
-            binding.mcpOAuthIdentityVersion === 1
-              ? (binding.mcpOAuthFingerprint ?? binding.userMcpServersFingerprint)
-              : binding.userMcpServersFingerprint,
-          next:
-            binding.mcpOAuthIdentityVersion === 1 ? mcpOAuthFingerprint : userMcpServersFingerprint,
-          nextLegacy:
-            binding.mcpOAuthIdentityVersion === 1 ? undefined : legacyUserMcpServersFingerprint,
+          previous: compareManaged
+            ? (binding.mcpOAuthFingerprint ?? binding.userMcpServersFingerprint)
+            : binding.userMcpServersFingerprint,
+          next: compareManaged ? mcpOAuthFingerprint : userMcpServersFingerprint,
+          nextLegacy: compareManaged ? undefined : legacyUserMcpServersFingerprint,
         })
       ) {
         rotateStaleBinding(binding, "user MCP config", "tools");
@@ -661,6 +662,20 @@ export async function startOrResumeThread(
           rotateStaleBinding(binding, "dynamic tool catalog", "tools");
         }
       } else {
+        if (verifiedRenewal && mcpOAuthFingerprint) {
+          const retained = await params.bindingStore.mutate(
+            bindingIdentity,
+            { kind: "patch", threadId: binding.threadId, patch: { mcpOAuthFingerprint } },
+            assert,
+            authority,
+          );
+          if (!retained) {
+            throw new CodexThreadBindingConflictError(
+              binding.threadId,
+              "preserving a verified MCP renewal",
+            );
+          }
+        }
         const requestContext = await prepareRequestContext();
         const warmReuse: Awaited<ReturnType<typeof tryReuseCodexLiveThread>> = migratingMcpOAuth
           ? { kind: "resume" as const }
