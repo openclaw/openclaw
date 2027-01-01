@@ -1,5 +1,5 @@
 import { invertedEffects } from "@codemirror/commands";
-import { EditorState, MapMode, StateEffect, StateField } from "@codemirror/state";
+import { EditorState, MapMode, StateEffect, StateField, type Transaction } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { findMarkdownCodeSpans } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { createIconElement } from "../../../components/markdown-icon.ts";
@@ -40,21 +40,44 @@ class WebLinkChip extends WidgetType {
   }
 }
 
+function spanCursor(spans: readonly [number, number][]) {
+  let next = 0;
+  return (from: number, to: number) => {
+    while (next < spans.length && spans[next]![1] <= from) {
+      next++;
+    }
+    return next < spans.length && spans[next]![0] < to;
+  };
+}
+
+function proseEdges(text: string) {
+  const first = text.search(/[^a-zA-Z0-9 ]/u);
+  let last = text.length;
+  while (last && /[a-zA-Z0-9 ]/u.test(text[last - 1]!)) {
+    last--;
+  }
+  const space = text.indexOf(" ", last);
+  return {
+    prefixEnd: /^[a-zA-Z]/u.test(text) ? text.lastIndexOf(" ", first) : -1,
+    suffixStart: space < 0 || text.includes("]:") ? text.length + 1 : space + 1,
+  };
+}
+
 export function webLinkDecorations(
   text: string,
   editingAt?: number,
-  revealEndFrom: "any" | number | null = "any",
+  revealEndFrom: "any" | number | null | { pasteFrom: number } = "any",
 ) {
   if (!webScheme.test(text)) {
     return null;
   }
   const { matches, spans } = matchMarkdownWebLinks(text);
-  const excluded = findMarkdownCodeSpans(text);
-  excluded.push(...spans);
+  const inCode = spanCursor(findMarkdownCodeSpans(text));
+  const inLink = spanCursor(spans);
   let editing: { from: number; to: number } | undefined;
   const ranges = Decoration.set(
     matches.flatMap(({ raw, index: from, lastIndex: to }) => {
-      if (excluded.some(([start, end]) => from < end && to > start) || text[from - 1] === "\\") {
+      if (inCode(from, to) || inLink(from, to) || text[from - 1] === "\\") {
         return [];
       }
       if (
@@ -62,6 +85,10 @@ export function webLinkDecorations(
         editingAt > from &&
         (editingAt < to ||
           (editingAt === to && revealEndFrom === from) ||
+          (editingAt === to &&
+            revealEndFrom &&
+            typeof revealEndFrom === "object" &&
+            from < revealEndFrom.pasteFrom) ||
           (revealEndFrom === "any" && !/\s/u.test(text.slice(to, editingAt))))
       ) {
         editing = { from, to: Math.max(to, editingAt) };
@@ -81,7 +108,50 @@ export function webLinkDecorations(
       return [Decoration.replace({ widget: new WebLinkChip(raw, label) }).range(from, to)];
     }),
   );
-  return { ranges, editing, matches };
+  return { ranges, editing, matches, ...proseEdges(text) };
+}
+
+function mapProseEdit(
+  previous: NonNullable<ReturnType<typeof webLinkDecorations>>,
+  tr: Transaction,
+) {
+  if (previous.editing || !tr.isUserEvent("input.type")) {
+    return;
+  }
+  const { from, to } = tr.startState.selection.main;
+  if (from !== to || (from > previous.prefixEnd && from < previous.suffixStart)) {
+    return;
+  }
+  const added = tr.newDoc.length - tr.startState.doc.length;
+  if (added <= 0 || tr.newSelection.main.head !== from + added) {
+    return;
+  }
+  let insertion = true;
+  tr.changes.iterChanges((start, end, _a, _b, text) => {
+    insertion &&= start === from && end === from && /^[a-zA-Z0-9 ]+$/u.test(text.toString());
+  });
+  if (
+    !insertion ||
+    (from <= previous.prefixEnd && !/^[a-zA-Z]/u.test(tr.newDoc.sliceString(0, 1)))
+  ) {
+    return;
+  }
+  const suffixStart = previous.suffixStart;
+  if (from >= suffixStart) {
+    return previous;
+  }
+  return {
+    ...previous,
+    ranges: previous.ranges.map(tr.changes),
+    prefixEnd: previous.prefixEnd + added,
+    suffixStart: suffixStart + added,
+    matches: previous.matches.map((match) => ({
+      ...match,
+      index: match.index + added,
+      lastIndex: match.lastIndex + added,
+      sourceEnd: match.sourceEnd + added,
+    })),
+  };
 }
 
 export function outsideWebLinks(
@@ -95,6 +165,12 @@ export function outsideWebLinks(
 export const composerWebLinkExtension = StateField.define<ReturnType<typeof webLinkDecorations>>({
   create: (state) => webLinkDecorations(state.doc.toString()),
   update(previous, tr) {
+    if (previous && tr.docChanged) {
+      const mapped = mapProseEdit(previous, tr);
+      if (mapped) {
+        return mapped;
+      }
+    }
     if (!previous && tr.docChanged) {
       let found = false;
       tr.changes.iterChangedRanges((_from, _to, start, end) => {
@@ -137,7 +213,7 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
     return webLinkDecorations(
       tr.newDoc.toString(),
       editing || paste ? head : undefined,
-      editing ? "any" : null,
+      editing ? "any" : paste ? { pasteFrom: selection.from } : null,
     );
   },
   provide: (field) => [

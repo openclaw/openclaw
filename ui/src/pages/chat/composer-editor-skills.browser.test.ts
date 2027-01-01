@@ -18,6 +18,7 @@ import { createReferenceComposerBinding } from "../../lib/reactive/composer-edit
 import "../../test-helpers/load-styles.ts";
 import "./components/composer-editor-references.ts";
 import { composerSkillExtension } from "./components/composer-editor-skills.ts";
+import { composerWebLinkExtension } from "./components/composer-editor-web-links.ts";
 
 function fixture(value: string, person = false) {
   replaceSlashCommands([
@@ -116,6 +117,56 @@ it("detects a web scheme joined by deletion in a rich draft", async () => {
   await expect
     .poll(() => f.surface.querySelector(".chat-composer-web-link")?.textContent)
     .toBe("example.org");
+});
+
+it("keeps a pasted suffix editable when the author already typed the scheme", async () => {
+  const f = fixture("$clawhub ");
+  await expect.poll(f.chip).not.toBeNull();
+  focusComposerInput(f.input);
+  selectComposerInput(f.input, f.input.value.length, f.input.value.length);
+  await userEvent.keyboard("https://");
+  const data = new DataTransfer();
+  data.setData("text/plain", "example.org/notes?view=compact");
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  const raw = "https://example.org/notes?view=compact";
+  expect(f.input.value).toBe(`$clawhub ${raw}`);
+  expect(f.surface.querySelector(".chat-composer-web-link")).toBeNull();
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  await userEvent.keyboard(" ");
+  expect(f.surface.querySelector(".chat-composer-web-link")?.getAttribute("title")).toBe(raw);
+});
+
+it("maps link decorations through prose edits and rescans when Markdown changes", () => {
+  const raw = "https://example.org/notes";
+  const suffix = " [docs](https://example.org/guide)".repeat(20);
+  let state = EditorState.create({
+    doc: `Read ${raw}${suffix} today`,
+    extensions: composerWebLinkExtension,
+  });
+  const ranges = () => state.field(composerWebLinkExtension)!.ranges;
+  const widget = ranges().iter().value;
+  expect(ranges().size).toBe(1);
+  for (const insert of ["Please ", " now"]) {
+    const from = insert === " now" ? state.doc.length : 0;
+    state = state.update({ selection: { anchor: from } }).state;
+    state = state.update({
+      changes: { from, insert },
+      selection: { anchor: from + insert.length },
+      userEvent: "input.type",
+    }).state;
+    expect(ranges().iter().value).toBe(widget);
+    expect(ranges().iter().from).toBe("Please Read ".length);
+  }
+  const from = ranges().iter().from;
+  state = state.update({
+    changes: [
+      { from, insert: "`" },
+      { from: from + raw.length, insert: "`" },
+    ],
+  }).state;
+  expect(ranges().size).toBe(0);
 });
 
 it("keeps a pasted query visible at the end of an active URL edit", async () => {

@@ -15,7 +15,7 @@ import { generateUUID } from "../../lib/uuid.ts";
 import {
   CHAT_OUTBOX_RETRY_DEFAULT_MS,
   retryableGatewayDelayMs,
-} from "../../pages/chat/chat-outbox-retry.ts";
+} from "../../pages/chat/chat-outbox-retry-delay.ts";
 import {
   formatTerminalChatSendAckError,
   isActiveLeafChangedError,
