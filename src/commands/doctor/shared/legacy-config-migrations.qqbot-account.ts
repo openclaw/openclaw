@@ -222,11 +222,8 @@ export function migrateClientSecretFile(
     return;
   }
   if (!filePath) {
-    params.entry.enabled = false;
     delete params.entry.clientSecretFile;
-    params.changes.push(
-      `Removed invalid ${params.path}.clientSecretFile and disabled this QQBot account.`,
-    );
+    params.changes.push(`Removed ${params.path}.clientSecretFile because it was empty.`);
     return;
   }
   const provider = allocateFileProviderAlias({
