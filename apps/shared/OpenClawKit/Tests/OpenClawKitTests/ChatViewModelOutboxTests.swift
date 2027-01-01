@@ -21,6 +21,7 @@ func outboxTestCommand(
     text: String,
     createdAt: Double,
     sessionKey: String = "main",
+    routingContract: String = "per-sender|main|main",
     queueMode: OpenClawChatQueueMode? = nil,
     newChatSettings: OpenClawChatSessionSettingsPatch? = nil,
     expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = OpenClawChatSessionSettingsExpectation(
@@ -31,7 +32,7 @@ func outboxTestCommand(
         id: id,
         sessionKey: sessionKey,
         deliverySessionKey: "agent:main:\(sessionKey)",
-        routingContract: "per-sender|main|main",
+        routingContract: routingContract,
         agentID: "main",
         text: text,
         thinking: "off",
@@ -105,6 +106,8 @@ actor OutboxTransportState {
     }
 
     var sessionRoutingContract = "per-sender|main|main"
+    var routingContractLoads: Int?
+    var onRoutingContractLoad: (@Sendable () async -> Void)?
     var healthy: Bool
     var withdrawsPendingInput = true
     var withdrawnRunIDs: [String] = []
@@ -218,6 +221,7 @@ actor OutboxTransportState {
     var patchedModels: [String?] = []
     var sentSessionKeys: [String] = []
     var sentAgentIDs: [String?] = []
+    var sentRoutingContracts: [String: String] = [:]
     var historyRequestSessionKeys: [String] = []
     var historyRequestAgentIDs: [String?] = []
     var sentThinkingLevels: [String] = []
@@ -621,11 +625,15 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         }
         let expectedRoute = await state.routeGeneration
         let routingContract = await state.sessionRoutingContract
+        let loadsRoutingContract = await state.routingContractLoads != nil
         let transport = self
         return await .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: {
                 sessionKey, target, message, thinking, idempotencyKey, attachments in
-                await transport.state.update { $0.sentAttachmentFileNames.append(attachments.map(\.fileName)) }
+                await transport.state.update {
+                    $0.sentAttachmentFileNames.append(attachments.map(\.fileName))
+                    $0.sentRoutingContracts[idempotencyKey] = target.expectedSessionRoutingContract
+                }
                 if let entryID = target.expectedLeafEntryID,
                    await transport.state.activePathEntryIDs?.contains(entryID) == false
                 {
@@ -654,7 +662,12 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                     expectedRoute: expectedRoute)
                 return try await transport.state.takeReceiptHistory(for: ids) ?? history
             },
-            sessionRoutingContract: routingContract,
+            sessionRoutingContract: loadsRoutingContract ? nil : routingContract,
+            loadSessionRoutingContract: {
+                await transport.state.update { $0.routingContractLoads? += 1 }
+                await transport.state.onRoutingContractLoad?()
+                return routingContract
+            },
             supportsSessionSettingsCAS: self.supportsSessionSettingsCAS,
             supportsInputCustody: self.state.supportsInputCustody,
             inlineLimit: self.state.inlineLimit,

@@ -558,9 +558,9 @@ describe("browser sign-in recovery", () => {
     expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
   });
 
-  it.each(["navigation", "probe"])("discards credentials replaced during %s", async (phase) => {
+  it.each(["navigation", "probe", "reconnect"])("ignores stale %s results", async (phase) => {
     let token = "original-token";
-    if (phase === "probe") {
+    if (phase !== "navigation") {
       vi.spyOn(window, "open").mockReturnValue(null);
     }
     getAuth = () => ({ settings: { token } });
@@ -596,6 +596,16 @@ describe("browser sign-in recovery", () => {
     const { dialog } = await getRenderedModalDialog(document.body);
     await waitForSolid(() => expect(dialog.querySelector('[role="status"]')?.textContent).toBe(""));
     button("Sign in").click();
+    if (phase === "reconnect") {
+      button("Check again").click();
+      await waitForSolid(() => expect(probes).toBe(3));
+      const hello = { auth: { deviceToken: "replacement-token" } };
+      getAuth = () => ({ hello, settings: { token } });
+      probe.resolve(success());
+      await expect.poll(() => restored.mock.calls.length).toBe(1);
+      expect(probes).toBe(4);
+      return;
+    }
     window.dispatchEvent(new Event("focus"));
     await waitForSolid(() => expect(probes).toBe(3));
     token = "replacement-token";

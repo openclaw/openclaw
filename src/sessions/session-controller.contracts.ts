@@ -526,6 +526,7 @@ export type SessionControllerInput = {
   sourceAdapter?: SessionControllerSourceAdapter;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
+  sentByChat?: boolean;
   /** The chat still waits for a result of its own, so its last message has not come yet. */
   chatAwaitsResult?: () => boolean;
   /** Stop held it back until someone resumes the queue. */
@@ -705,6 +706,7 @@ export type SessionControllerSourceAdapter = {
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Sender ceiling of the admitted run, kept for restart recovery. */
   permissionCeiling?: SessionPermissionMode;
+  toolsAllow?: string[];
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };
