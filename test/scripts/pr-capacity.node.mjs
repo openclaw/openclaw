@@ -68,7 +68,7 @@ function entry(number, ready = false) {
     changeRequestedAt: 0,
     runs: [],
     workflowRuns: [],
-    ciGateJobs: [],
+    requiredCheckJobs: new Map(),
     statuses: [],
     checkRollup: "SUCCESS",
     requiredChecks: [{ context: "openclaw/ci-gate", integration_id: 15368 }],
@@ -118,16 +118,18 @@ function entry(number, ready = false) {
     });
   }
   if (ready) {
-    snapshot.ciGateJobs.push({
-      id: number,
-      check_run_url: `https://api.github.com/repos/openclaw/openclaw/check-runs/${number}`,
-      name: "openclaw/ci-gate",
-      run_id: number,
-      run_attempt: 1,
-      head_sha: sha,
-      status: "completed",
-      conclusion: "success",
-    });
+    snapshot.requiredCheckJobs.set(`${number}:1`, [
+      {
+        id: number,
+        check_run_url: `https://api.github.com/repos/openclaw/openclaw/check-runs/${number}`,
+        name: "openclaw/ci-gate",
+        run_id: number,
+        run_attempt: 1,
+        head_sha: sha,
+        status: "completed",
+        conclusion: "success",
+      },
+    ]);
     snapshot.workflowRuns.push({
       id: number,
       run_number: number,
@@ -574,14 +576,14 @@ describe("protected contributor capacity", () => {
     [
       "failed gate",
       (s) => {
-        s.ciGateJobs[0].conclusion = "failure";
+        s.requiredCheckJobs.get(`${s.workflowRuns[0].id}:1`)[0].conclusion = "failure";
         s.runs[0].conclusion = "failure";
       },
     ],
     [
       "pending gate",
       (s) => {
-        s.ciGateJobs[0].status = "in_progress";
+        s.requiredCheckJobs.get(`${s.workflowRuns[0].id}:1`)[0].status = "in_progress";
         s.runs[0].status = "in_progress";
       },
     ],
@@ -3305,7 +3307,7 @@ describe("protected contributor capacity", () => {
       let verified = false;
       h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
         const response = await read(params);
-        if (verified || params.attempt_number !== 2) {
+        if (verified || (params.attempt_number !== 2 && failure !== "missing-gate")) {
           return response;
         }
         if (failure === "unavailable") {
@@ -5010,13 +5012,22 @@ describe("protected contributor capacity", () => {
     }
   }
 
-  for (const merge of [false, true]) {
+  for (const source of ["head", "merge", "primary", "primary-non-default"]) {
     for (const conclusion of ["success", "failure"]) {
-      it(`retains a verified ${merge ? "merge" : "head"} check after a completed partial rerun with ${conclusion}`, async () => {
+      it(`retains a verified ${source} check after a completed partial rerun with ${conclusion}`, async () => {
         const h = harness(inventory(21, 1));
         const s = h.state.get(1);
-        const check = workflowCheck(s, { merge });
-        (merge ? s.mergeResults.runs : s.runs).push(check);
+        const primary = source.startsWith("primary");
+        const merge = source === "merge";
+        if (source === "primary-non-default") {
+          s.pr.base.ref = "release";
+          s.workflowRuns[0].pull_requests[0].base.ref = "release";
+          s.statuses = [];
+        }
+        const check = primary ? s.runs[0] : workflowCheck(s, { merge });
+        if (!primary) {
+          (merge ? s.mergeResults.runs : s.runs).push(check);
+        }
         const run = s.workflowRuns.at(-1);
         run.run_attempt = 3;
         run.status = "queued";
@@ -5027,7 +5038,7 @@ describe("protected contributor capacity", () => {
               type: "required_status_checks",
               parameters: {
                 strict_required_status_checks_policy: false,
-                required_status_checks: [{ context: "extra", integration_id: 15368 }],
+                required_status_checks: [{ context: check.name, integration_id: 15368 }],
               },
             },
           ],
@@ -5045,7 +5056,7 @@ describe("protected contributor capacity", () => {
           attempts.push(params.attempt_number);
           if (params.attempt_number === 1 || (replaced && params.attempt_number === 3)) {
             for (const job of response.data.jobs) {
-              if (job.name === "extra") {
+              if (job.name === check.name) {
                 job.check_run_url = replaced
                   ? "https://api.github.com/repos/openclaw/openclaw/check-runs/1900"
                   : retained
@@ -5054,7 +5065,7 @@ describe("protected contributor capacity", () => {
               }
             }
           } else {
-            response.data.jobs = response.data.jobs.filter((job) => job.name !== "extra");
+            response.data.jobs = response.data.jobs.filter((job) => job.name !== check.name);
             if (incomplete) {
               delete response.data.jobs[0].name;
             }
@@ -5062,14 +5073,16 @@ describe("protected contributor capacity", () => {
           response.data.total_count = response.data.jobs.length;
           return response;
         };
-        assert.equal((await h.read()).status, "reconcile");
-        assert.deepEqual([...new Set(attempts)], [3]);
-        await h.run();
-        assert.deepEqual(closed(h), []);
-        assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+        assert.equal((await h.read()).status, primary ? "restrict" : "reconcile");
+        if (!primary) {
+          assert.deepEqual([...new Set(attempts)], [3]);
+        }
         run.status = "completed";
         run.conclusion = conclusion;
         assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(closed(h), []);
+        assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
         retained = true;
         incomplete = true;
         assert.equal((await h.read()).status, "reconcile");
@@ -5181,11 +5194,13 @@ describe("protected contributor capacity", () => {
     newer.conclusion = "failure";
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
     s.runs[0].check_suite.id = newer.check_suite_id;
-    s.ciGateJobs[0].run_id = newer.id;
+    const jobs = s.requiredCheckJobs.get(`${s.workflowRuns[0].id}:1`);
+    jobs[0].run_id = newer.id;
+    s.requiredCheckJobs.set(`${newer.id}:1`, jobs);
     newer.updated_at = newer.created_at;
     s.statuses[0].created_at = newer.updated_at;
     assert.equal(quotaReadiness(s, NOW).state, "ready");
-    s.ciGateJobs[0].conclusion = "failure";
+    jobs[0].conclusion = "failure";
     s.runs[0].conclusion = "failure";
     assert.equal(quotaReadiness(s, NOW).state, "not-ready");
   });

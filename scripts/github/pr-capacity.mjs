@@ -853,19 +853,6 @@ async function completeCapacityGates(snapshot, io, checksGithub) {
     snapshot.runs.push(...data.check_runs);
   }
   snapshot.requiredCheckJobs ??= new Map();
-  if (quotaReadiness(snapshot).reason === "unverified-ci-gate-attempt") {
-    const run = quotaCiRun(snapshot);
-    if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0) {
-      return;
-    }
-    snapshot.ciGateJobs = await io.pages(
-      checksGithub.rest.actions.listJobsForWorkflowRunAttempt,
-      { run_id: run.id, attempt_number: run.run_attempt },
-      "jobs",
-      "checks",
-    );
-    snapshot.requiredCheckJobs.set(`${run.id}:${run.run_attempt}`, snapshot.ciGateJobs);
-  }
   for (;;) {
     const run = quotaReadiness(snapshot).requiredActionsRun;
     if (

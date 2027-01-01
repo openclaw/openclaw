@@ -423,8 +423,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return { state: "unknown", reason: "incomplete-ci-gate-result" };
   }
-  if (!verifiedActionsAttempt(gate, ciRun, snapshot.ciGateJobs)) {
-    return { state: "unknown", reason: "unverified-ci-gate-attempt" };
+  const gateAttempt = requiredActionsAttempt(snapshot, gate, ciRun);
+  if (gateAttempt) {
+    return gateAttempt;
   }
   if (gate.status !== "completed" || gate.conclusion !== "success") {
     return no("ci-gate-not-passing");
@@ -534,6 +535,41 @@ function verifiedActionsAttempt(check, run, jobs) {
     job.status === check.status &&
     job.conclusion === check.conclusion
   );
+}
+
+function requiredActionsAttempt(snapshot, check, selectedRun) {
+  const run = { ...selectedRun };
+  const unknown = () => ({
+    state: "unknown",
+    reason: `unverified-required-check-attempt:${check.name}`,
+  });
+  let jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
+  while (
+    Array.isArray(jobs) &&
+    !jobs.some((job) => job.name === check.name) &&
+    run.status === "completed" &&
+    run.conclusion &&
+    run.run_attempt > 1
+  ) {
+    if (
+      !jobs.every(
+        (job) =>
+          typeof job.name === "string" &&
+          job.name &&
+          job.run_id === run.id &&
+          job.head_sha === run.head_sha &&
+          (job.run_attempt === undefined || job.run_attempt === run.run_attempt) &&
+          job.status === "completed",
+      )
+    ) {
+      return unknown();
+    }
+    run.run_attempt -= 1;
+    jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
+  }
+  return verifiedActionsAttempt(check, run, jobs)
+    ? null
+    : { ...unknown(), requiredActionsRun: run };
 }
 
 function currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt) {
@@ -782,36 +818,13 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
       return unknown(`incomplete-required-check:${requirement.context}`);
     }
     if (!primary && check.app?.slug === "github-actions") {
-      const run = { ...currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt) };
-      let jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
-      while (
-        Array.isArray(jobs) &&
-        !jobs.some((job) => job.name === check.name) &&
-        run.status === "completed" &&
-        run.conclusion &&
-        run.run_attempt > 1
-      ) {
-        if (
-          !jobs.every(
-            (job) =>
-              typeof job.name === "string" &&
-              job.name &&
-              job.run_id === run.id &&
-              job.head_sha === run.head_sha &&
-              (job.run_attempt === undefined || job.run_attempt === run.run_attempt) &&
-              job.status === "completed",
-          )
-        ) {
-          return unknown(`unverified-required-check-attempt:${requirement.context}`);
-        }
-        run.run_attempt -= 1;
-        jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
-      }
-      if (!verifiedActionsAttempt(check, run, jobs)) {
-        return {
-          ...unknown(`unverified-required-check-attempt:${requirement.context}`),
-          requiredActionsRun: run,
-        };
+      const attempt = requiredActionsAttempt(
+        snapshot,
+        check,
+        currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt),
+      );
+      if (attempt) {
+        return attempt;
       }
     }
     if (
