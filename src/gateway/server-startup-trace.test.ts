@@ -165,68 +165,43 @@ describe("gateway startup trace", () => {
     },
   );
 
-  it.each(["same", "changed", "initially off"])(
-    "only reuses a startup parent from the same collector (%s)",
-    async (destination) => {
-      const exported = { traceId: "1234567890abcdef1234567890abcdef", spanId: "fedcba0987654321" };
-      const first =
-        destination !== "initially off"
-          ? registerDiagnosticTracePropagationBridge({
-              prepareEvent: () => {},
-              traceDestinationKey: "first",
-              resolveTraceContext: () => exported,
-            })
-          : undefined;
-      recordGatewayBootRestart({ kind: "manual" }, Date.now());
-      const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
-      try {
-        startup.mark("sidecars.ready");
-      } finally {
-        first?.();
-      }
-      const second = registerDiagnosticTracePropagationBridge({
-        prepareEvent: () => {},
-        traceDestinationKey: destination === "changed" ? "second" : "first",
-        resolveTraceContext: () => undefined,
-      });
-      const phases = vi.fn();
-      const unsubscribe = onOtelPhase(phases);
-      try {
-        await startup.measure("post-ready.startup-maintenance", () => {});
-        expect(phases).toHaveBeenCalledOnce();
-        const [event, metadata] = phases.mock.calls[0]!;
-        expect(metadata.trusted).toBe(destination === "same");
-        if (destination === "same") {
-          expect(event.trace).toMatchObject({
-            traceId: exported.traceId,
-            parentSpanId: exported.spanId,
-          });
-        } else {
-          expect(event.trace).toBeUndefined();
-        }
-      } finally {
-        startup.close();
-        unsubscribe();
-        second();
-      }
-    },
-  );
+  it("leaves late phases parentless when tracing starts after readiness", async () => {
+    recordGatewayBootRestart({ kind: "manual" }, Date.now());
+    const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+    startup.mark("sidecars.ready");
+    const detach = registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      resolveTraceContext: () => undefined,
+    });
+    const phases = vi.fn();
+    const unsubscribe = onOtelPhase(phases);
+    try {
+      await startup.measure("post-ready.startup-maintenance", () => {});
+      expect(phases).toHaveBeenCalledOnce();
+      const [event, metadata] = phases.mock.calls[0]!;
+      expect(metadata.trusted).toBe(false);
+      expect(event.trace).toBeUndefined();
+    } finally {
+      startup.close();
+      unsubscribe();
+      detach();
+    }
+  });
 
-  it("does not replay buffered phases to a different collector before readiness", async () => {
-    const attach = (traceDestinationKey: string) =>
+  it("only buffers measurements from the current exporter after a reload", async () => {
+    const attach = () =>
       registerDiagnosticTracePropagationBridge({
-        traceDestinationKey,
         prepareEvent: () => {},
         resolveTraceContext: (trace) => trace,
       });
     const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
-    const first = attach("first");
+    const first = attach();
     try {
       await startup.measure("sidecars.total", () => {});
     } finally {
       first();
     }
-    const second = attach("second");
+    const second = attach();
     const names: string[] = [];
     const unsubscribe = onOtelPhase((event) => {
       if (event.type === "diagnostic.phase.completed") {

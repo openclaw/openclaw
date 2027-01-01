@@ -43,6 +43,7 @@ import {
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
   captureCronNoticeTrace,
+  createGatewayStartupTrace,
   logMessageDispatchStarted,
   logMessageProcessed,
   runOtelBackgroundCompletion,
@@ -1466,6 +1467,71 @@ test.each(["missing", "default-endpoint", "untrimmed", "empty", "mTLS"] as const
         ? "Configured OpenTelemetry mTLS requires both a client certificate and private key; refusing insecure export"
         : UNREADABLE_TLS_ERROR,
     );
+  },
+);
+
+test.each(["sampler", "client certificate"] as const)(
+  "discards startup parents and pending phases on a %s reload at the same URL",
+  async (change) => {
+    releasePreloadedOtelGlobals();
+    const exported = vi
+      .spyOn(OTLPTraceExporter.prototype, "export")
+      .mockImplementation((_batch, done) => done({ code: 0 }));
+    onTestFinished(() => exported.mockRestore());
+    const ctx = createOtelContext(collector, { traces: true });
+    const service = startupService(ctx);
+    const otel = ctx.config.diagnostics!.otel!;
+    const log = createSubsystemLogger("gateway-startup-test");
+    const ready = createGatewayStartupTrace(log);
+    const pending = createGatewayStartupTrace(log);
+    const changeSampler = change === "sampler";
+    let rotate: () => void;
+    if (changeSampler) {
+      otel.sampleRate = 0;
+      rotate = () => {
+        delete otel.sampleRate;
+        vi.stubEnv("OTEL_TRACES_SAMPLER", "always_on");
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      };
+    } else {
+      const dir = mkdtempSync(path.join(tmpdir(), "openclaw-otel-client-"));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const cert = path.join(dir, "client.pem");
+      const key = path.join(dir, "client-key.pem");
+      process.env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE = cert;
+      process.env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY = key;
+      const replace = (label: string) => {
+        writeFileSync(cert, "fixture certificate " + label);
+        writeFileSync(key, "fixture key " + label);
+      };
+      replace("first");
+      rotate = () => replace("second");
+    }
+    await service.start(ctx);
+    ready.mark("sidecars.ready");
+    await pending.measure("sidecars.total", () => {});
+    await service.stop?.(ctx);
+    const spans = () =>
+      exported.mock.calls
+        .flatMap(([batch]) => batch)
+        .filter((span) => span.name === "openclaw.diagnostic.phase");
+    expect(spans()).toHaveLength(changeSampler ? 0 : 1);
+    exported.mockClear();
+    rotate();
+    await service.start(ctx);
+    await ready.measure("post-ready.startup-maintenance", () => {});
+    pending.mark("sidecars.ready");
+    await service.stop?.(ctx);
+    expect(spans().map((span) => span.attributes["openclaw.phase"])).toEqual([
+      "post-ready.startup-maintenance",
+      "gateway.startup",
+    ]);
+    for (const span of spans()) {
+      expect(span.parentSpanContext).toBeUndefined();
+      expect(span.attributes["openclaw.parent_missing"]).toBeUndefined();
+    }
   },
 );
 

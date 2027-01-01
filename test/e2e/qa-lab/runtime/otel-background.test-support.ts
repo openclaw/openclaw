@@ -42,6 +42,7 @@ import {
   createTestRegistry,
 } from "../../../../src/test-utils/channel-plugins.js";
 
+export { createGatewayStartupTrace } from "../../../../src/gateway/server-startup-trace.js";
 export {
   captureCronNoticeTrace,
   runWithDashboardTurnTrace,

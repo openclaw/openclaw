@@ -13,8 +13,7 @@ import {
 } from "./diagnostic-trace-context.js";
 import {
   getActivePropagatedDiagnosticTraceContext,
-  getDiagnosticTraceDestinationKey,
-  hasDiagnosticTracePropagationConsumer,
+  getDiagnosticTraceGeneration,
 } from "./diagnostic-trace-propagation.js";
 
 export type GatewayBootRestart = {
@@ -74,20 +73,23 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
   const startedAt = startup?.startedAtMs ?? fallbackStartedAtMs;
   const { kind, previousExit, reason } = startup?.restart ?? {};
   let root: DiagnosticTraceContext | undefined;
-  let destination: string | undefined;
+  let generation: symbol | undefined;
   let phases: DiagnosticPhaseSnapshot[] | undefined = [];
   let phasesDropped = 0;
-  const selectDestination = () => {
-    const current = getDiagnosticTraceDestinationKey();
-    if (phases && current !== destination) {
-      destination = current;
-      phases.length = 0;
+  const syncExporter = () => {
+    const current = getDiagnosticTraceGeneration();
+    if (current !== generation) {
+      generation = current;
+      root = undefined;
+      if (phases) {
+        phases.length = 0;
+      }
       phasesDropped = 0;
     }
-    return current === destination;
+    return current !== undefined;
   };
   const record = (phase: DiagnosticPhaseSnapshot) => {
-    if (!hasDiagnosticTracePropagationConsumer() || !selectDestination()) {
+    if (!syncExporter()) {
       return false;
     }
     if (root) {
@@ -102,12 +104,12 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
     return true;
   };
   const finish = (milestone: "sidecars.ready" | "close") => {
-    selectDestination();
+    const tracing = syncExporter();
     const pending = phases;
     phases = undefined;
     if (
       !pending ||
-      ((!startup || milestone === "close") && !hasDiagnosticTracePropagationConsumer()) ||
+      ((!startup || milestone === "close") && !tracing) ||
       !areDiagnosticsEnabledForProcess()
     ) {
       return;
