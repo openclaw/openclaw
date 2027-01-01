@@ -1125,6 +1125,36 @@ describe("sessions.files RPC handlers", () => {
     ).toEqual(["notes/zz/plan.md"]);
   });
 
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "keeps live SQLite locks when a contents search reads a workspace database",
+    async () => {
+      writeWorkspace("notes/plan.md", "move the launch review to March\n");
+      const databasePath = workspacePath("openclaw.sqlite");
+      const database = openNodeSqliteDatabase(databasePath);
+      try {
+        database.exec(
+          "PRAGMA journal_mode=WAL; CREATE TABLE entry(note); INSERT INTO entry(note) VALUES('launch review')",
+        );
+        const held = readMainDatabasePosixLocks(databasePath);
+        const shmHeld = readSqliteShmPosixLocks(`${databasePath}-shm`);
+        expect(held.length).toBeGreaterThan(0);
+        expect(shmHeld.length).toBeGreaterThan(0);
+        const result = await files.ok("list", {
+          path: "",
+          search: "launch review",
+          contents: true,
+        });
+        expect(result.browser.entries.map((entry: { path: string }) => entry.path)).toEqual([
+          "notes/plan.md",
+        ]);
+        expect(readMainDatabasePosixLocks(databasePath)).toEqual(held);
+        expect(readSqliteShmPosixLocks(`${databasePath}-shm`)).toEqual(shmHeld);
+      } finally {
+        database.close();
+      }
+    },
+  );
+
   it("returns no text matches once session access is lost during a contents search", async () => {
     writeWorkspace("notes/plan.md", "move the launch review to March\n");
     const search = { path: "", search: "launch review", contents: true };

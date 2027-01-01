@@ -33,15 +33,21 @@ function workspaceProbeExpired(deadline: number | undefined) {
 
 export function serveWorkspaceFileProbes() {
   process.on("message", (command: FsSafeWorkspaceObservationCommand) => {
-    if (command.type !== "probe-workspace-file") {
+    if (command.type === "inspect-workspace-directory") {
       return;
     }
     if (workspaceProbeExpired(command.deadline)) {
       process.send?.({ type: command.type, retryable: true });
       return;
     }
-    void withWorkerFsSafeNativeMode(command.nativeMode, () => probeWorkspaceFile(command))
-      .then((stat) => process.send?.({ type: command.type, stat }))
+    void withWorkerFsSafeNativeMode(command.nativeMode, async () => {
+      if (command.type === "probe-workspace-file") {
+        return { type: command.type, stat: await probeWorkspaceFile(command) };
+      }
+      const { searchWorkspaceText } = await import("./workspace-text-search.js");
+      return await searchWorkspaceText(command);
+    })
+      .then((reply) => process.send?.(reply))
       .catch(() => {
         process.exitCode = 1;
         process.disconnect?.();
@@ -52,7 +58,7 @@ export function serveWorkspaceFileProbes() {
 export async function observeWorkspacePath(
   command: FsSafeWorkspaceObservationCommand,
 ): Promise<FsSafeWorkspaceObservationReply> {
-  if (command.type === "probe-workspace-file") {
+  if (command.type !== "inspect-workspace-directory") {
     const { probeInSeparateProcess } = await import("./workspace-file-probe-process.js");
     return probeInSeparateProcess(command);
   }

@@ -1,8 +1,8 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { decodeUtf8Strict } from "../../infra/workspace-text-search.js";
 import type { LocalWorkspaceCustody } from "../worker-environments/local-workspace-types.js";
 import { gitFileMode } from "../worker-environments/workspace-manifest.js";
 import {
-  decodeUtf8Strict,
   readWorkspaceFile,
   updateWorkspaceFile,
   type WorkspaceFileUpdateResult,

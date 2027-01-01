@@ -7,13 +7,13 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { decodeUtf8Strict } from "../../infra/workspace-text-search.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { sessionFilesError } from "./session-files-errors.js";
 import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 import {
-  decodeUtf8Strict,
   listWorkspacePath,
   normalizeRelativePath,
   readWorkspaceFile,

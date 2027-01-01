@@ -204,6 +204,9 @@ export function runFsSafeFilesystemTask(
         return command;
       }
     : command;
+  if (command.type === "search-workspace-text") {
+    return runWorkspaceProbe(path.resolve(command.workspaceKey), input, options);
+  }
   if (command.type === "probe-workspace-file") {
     const workspaceKey = path.resolve(
       command.workspaceKey ?? command.rootDir ?? path.dirname(command.path),

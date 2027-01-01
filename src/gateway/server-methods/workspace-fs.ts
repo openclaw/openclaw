@@ -15,6 +15,7 @@ import {
 } from "../../agents/workspace-access.js";
 import { root as fsSafeRoot, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { decodeUtf8Strict } from "../../infra/workspace-text-search.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 
 type LocalWorkspaceRoot = Awaited<ReturnType<typeof fsSafeRoot>>;
@@ -355,17 +356,6 @@ export function isWorkspaceTextBuffer(buffer: Buffer): boolean {
   return !buffer.includes(0) && isUtf8(buffer);
 }
 
-export function decodeUtf8Strict(buffer: Buffer): string | undefined {
-  if (buffer.includes(0)) {
-    return undefined;
-  }
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
-  } catch {
-    return undefined;
-  }
-}
-
 export function workspaceRelativePath(root: string, resolved: string): string {
   return path.relative(root, resolved).split(path.sep).join("/");
 }
@@ -455,19 +445,4 @@ export function sortWorkspaceEntries<T extends { kind: "file" | "directory"; nam
     }
     return a.name.localeCompare(b.name);
   });
-}
-
-const DETECTED_TEXT_MIME_TYPES = new Set([
-  "application/rtf",
-  "application/xml",
-  "application/x-ms-regedit",
-  "model/stl",
-]);
-
-export function isDetectedTextMime(mimeType: string): boolean {
-  return (
-    mimeType.startsWith("text/") ||
-    mimeType.endsWith("+xml") ||
-    DETECTED_TEXT_MIME_TYPES.has(mimeType)
-  );
 }

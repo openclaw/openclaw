@@ -21,6 +21,7 @@ import {
 import { FsSafeError, withTimeout } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { decodeUtf8Strict, isDetectedTextMime } from "../../infra/workspace-text-search.js";
 import { BROWSER_IMAGE_MIME_TYPES } from "../../shared/browser-image-mime-types.js";
 import { isWorkspaceScratchPath, SCRATCH_EXPIRED_MESSAGE } from "../../shared/scratch-expiry.js";
 import type { ReadFileConflict } from "../worker-environments/local-workspace-types.js";
@@ -37,8 +38,6 @@ import {
   searchWorkspaceEntries,
 } from "./workspace-file-search.js";
 import {
-  decodeUtf8Strict,
-  isDetectedTextMime,
   listWorkspacePath,
   literalHomeRelativePath,
   literalWorkspaceRelativePath,
@@ -141,7 +140,6 @@ function buildSessionRelevanceMap(
 function displayNameForPath(filePath: string): string {
   return path.basename(filePath) || filePath;
 }
-
 
 export async function populateSessionFilePreview(
   entry: SessionFileEntry,

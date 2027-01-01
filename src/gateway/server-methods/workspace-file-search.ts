@@ -1,17 +1,19 @@
+import path from "node:path";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import type {
   SessionFileBrowserEntry,
   SessionFileRelevance,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { detectMime } from "@openclaw/media-core/mime";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+} from "../../infra/fs-safe-filesystem-worker.js";
+import { withTimeout } from "../../infra/fs-safe.js";
 import { foldSearchCase } from "../../shared/search-case.js";
-import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import {
-  decodeUtf8Strict,
-  isDetectedTextMime,
   listWorkspacePath,
-  openWorkspaceRoot,
-  readWorkspaceFile,
+  literalHomeRelativePath,
   sortDirents,
   toWorkspaceBrowserEntry,
   type WorkspaceRoot,
@@ -19,8 +21,7 @@ import {
 
 export const MAX_SEARCH_ENTRIES = 500;
 const MAX_SEARCH_VISITED_ENTRIES = 5_000;
-const CONTENT_SEARCH_CONCURRENCY = 16;
-const MAX_MATCH_SNIPPET_CHARS = 160;
+const CONTENT_SEARCH_FOLDER_MS = 30_000;
 export const SEARCH_IGNORED_DIRS = new Set([".git", ".hg"]);
 export const SEARCH_INCOMPLETE_DIRS = new Set([
   ".next",
@@ -61,9 +62,8 @@ export async function searchWorkspaceEntries(
     return !open;
   };
   const contents = options?.contents === true;
-  let contentRoot: WorkspaceRoot | undefined;
-  const openContentRoot = async () =>
-    typeof readRoot === "string" ? await openWorkspaceRoot(readRoot) : readRoot;
+  const contentRoot =
+    typeof readRoot === "string" ? readRoot : "access" in readRoot ? undefined : readRoot.rootReal;
   const pending: string[] = [""];
   while (pending.length > 0) {
     if (shouldStop()) {
@@ -120,32 +120,19 @@ export async function searchWorkspaceEntries(
         }
       }
     }
-    if (contentCandidates.length > 0 && (contentRoot ??= await openContentRoot())) {
-      const root = contentRoot;
+    if (contentCandidates.length > 0) {
       const queries = results.map((result) => result.query);
       assertCurrent?.();
-      const { results: found } = await runTasksWithConcurrency({
-        limit: CONTENT_SEARCH_CONCURRENCY,
-        errorMode: "stop",
-        throwOnError: true,
-        tasks: contentCandidates.map(({ browserPath }) => async () => {
-          const read = await readWorkspaceFile(root, browserPath, {
-            maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
-          });
-          if (read === undefined) {
-            return undefined;
-          }
-          const text = read === "too-large" ? undefined : decodeUtf8Strict(read.buffer);
-          if (text === undefined || read === "too-large") {
-            return [];
-          }
-          const mimeType = await detectMime({ buffer: read.buffer });
-          return mimeType && !isDetectedTextMime(mimeType) ? [] : findContentMatches(text, queries);
-        }),
-      });
+      const found = contentRoot
+        ? await searchFolderText(
+            contentRoot,
+            contentCandidates.map(({ browserPath }) => browserPath),
+            queries,
+          )
+        : undefined;
       assertCurrent?.();
       for (const [index, { browserPath, dirent }] of contentCandidates.entries()) {
-        const matches = found[index];
+        const matches = found?.[index];
         const pathFolded = foldSearchCase(browserPath).normalize("NFC");
         for (const [resultIndex, result] of results.entries()) {
           if (pathFolded.includes(result.query)) {
@@ -175,38 +162,38 @@ export async function searchWorkspaceEntries(
   return results.map(({ entries, truncated }) => ({ entries, truncated }));
 }
 
-const LINE_BREAK = /\r\n|\r|\n/g;
-
-function findContentMatches(text: string, queries: readonly string[]) {
-  const folded = foldSearchCase(text).normalize("NFC");
-  return queries.map((query) => {
-    const index = folded.indexOf(query);
-    if (index < 0) {
+async function searchFolderText(rootDir: string, paths: string[], queries: string[]) {
+  const deadline = performance.timeOrigin + performance.now() + CONTENT_SEARCH_FOLDER_MS;
+  try {
+    const reply = await withTimeout(
+      runFsSafeFilesystemTask({
+        type: "search-workspace-text",
+        nativeMode: getFsSafeNativeConfig().mode,
+        rootDir,
+        paths: paths.map(literalHomeRelativePath),
+        queries,
+        maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
+        workspaceKey: path.resolve(rootDir),
+        deadline,
+      }),
+      CONTENT_SEARCH_FOLDER_MS,
+    );
+    assertFsSafeFilesystemSuccess(reply);
+    if (reply.retryable || !reply.matches || !reply.failed) {
       return undefined;
     }
-    let line = 1;
-    let lineStart = 0;
-    for (const lineBreak of folded.slice(0, index).matchAll(LINE_BREAK)) {
-      line += 1;
-      lineStart = lineBreak.index + lineBreak[0].length;
+    const found: ({ line: number; text: string }[] | undefined)[] = paths.map(() => []);
+    for (const file of reply.failed) {
+      found[file] = undefined;
     }
-    const original = text.normalize("NFC").split(LINE_BREAK)[line - 1] ?? "";
-    const foldedPrefixLength = (length: number) =>
-      foldSearchCase(original.slice(0, length)).normalize("NFC").length;
-    let low = 0;
-    let high = original.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (foldedPrefixLength(middle + 1) > index - lineStart) {
-        high = middle;
-      } else {
-        low = middle + 1;
+    for (const { file, query, line, text } of reply.matches) {
+      const matches = found[file];
+      if (matches) {
+        matches[query] = { line, text };
       }
     }
-    const column = low;
-    const start = Math.max(0, column - MAX_MATCH_SNIPPET_CHARS / 2);
-    const end = start + MAX_MATCH_SNIPPET_CHARS;
-    const snippet = original.slice(start, end).replace(/\s+/g, " ").trim();
-    return { line, text: `${start > 0 ? "…" : ""}${snippet}${end < original.length ? "…" : ""}` };
-  });
+    return found;
+  } catch {
+    return undefined;
+  }
 }
