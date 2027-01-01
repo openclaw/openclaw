@@ -33,6 +33,7 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
   withoutAgentPendingInputEndings,
 } from "./openclaw-agent-pending-input-endings-schema.js";
+import { withoutAgentSchemaFloorProbe } from "./openclaw-agent-schema-floor-probe.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
@@ -51,6 +52,7 @@ import { withoutAgentTrajectoryArchive } from "./openclaw-agent-trajectory-archi
 import { withoutTrajectoryPayloadColumns } from "./openclaw-agent-trajectory-storage-migration.js";
 import { withoutAgentTranscriptReportRuns } from "./openclaw-agent-transcript-report-runs-schema.js";
 import {
+  AGENT_SCHEMA_FLOOR_PROBE_SCHEMA_VERSION,
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
   AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
@@ -329,8 +331,11 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-export const AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS =
-  withoutAgentTranscriptReportRuns(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_FLOOR_PROBE =
+  withoutAgentSchemaFloorProbe(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS = withoutAgentTranscriptReportRuns(
+  AGENT_SCHEMA_BEFORE_FLOOR_PROBE,
+);
 export const AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS = withoutAgentColdCleanupMarks(
   AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS,
 );
@@ -383,7 +388,9 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
                     ? AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX
                     : targetVersion < AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION
                       ? AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS
-                      : OPENCLAW_AGENT_SCHEMA_SQL;
+                      : targetVersion < AGENT_SCHEMA_FLOOR_PROBE_SCHEMA_VERSION
+                        ? AGENT_SCHEMA_BEFORE_FLOOR_PROBE
+                        : OPENCLAW_AGENT_SCHEMA_SQL;
   const navigationSchemaSql =
     targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
       ? withoutAgentColdNavigation(schemaSql)

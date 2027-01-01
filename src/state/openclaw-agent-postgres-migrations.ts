@@ -84,6 +84,7 @@ import {
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+  AGENT_SCHEMA_FLOOR_PROBE_SCHEMA_VERSION,
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_STRICT_READER_FLOOR,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
@@ -508,6 +509,24 @@ export function createAgentPostgresMigrations(
         postgresTextSearchVersion: 3,
       },
       sql: `UPDATE schema_meta SET schema_version = ${AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_SCHEMA_FLOOR_PROBE_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresSql,
+        postgresTextSearchVersion: 3,
+      },
+      schema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresSql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `UPDATE schema_meta SET schema_version = ${AGENT_SCHEMA_FLOOR_PROBE_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,

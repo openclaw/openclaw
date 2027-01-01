@@ -280,7 +280,7 @@ export async function generatePostgresSchemas(
     let v48CacheIndexes: ReturnType<typeof projectAgentCache> | undefined;
     if (name === "agent") {
       // The cache-only v49 and SQLite-only v50 migrations leave unrelated SQLite additions deferred.
-      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 50) {
+      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 51) {
         for (const item of data.objects) {
           if (
             item.kind === "index" &&
@@ -303,7 +303,11 @@ export async function generatePostgresSchemas(
           (table) => table.name !== "session_transcript_cold_cleanup_marks",
         );
       }
-      const reportRunTables = new Set(["transcript_report_runs", "transcript_report_run_coverage"]);
+      const reportRunTables = new Set([
+        "transcript_report_runs",
+        "transcript_report_run_coverage",
+        "schema_floor_probe",
+      ]);
       for (const item of data.objects) {
         if (reportRunTables.has(item.table)) {
           item.sql = null;

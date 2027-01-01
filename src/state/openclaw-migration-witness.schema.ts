@@ -28,6 +28,7 @@ export const agentSchemaVersions = new Set([
   47,
   48,
   49,
+  50,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 ]);
 

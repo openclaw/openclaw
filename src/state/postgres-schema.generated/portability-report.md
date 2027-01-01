@@ -21,9 +21,9 @@
 | state    | trigger       |     0 |          0 |        0 |
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
-| agent    | table         |    54 |         51 |        3 |
-| agent    | column        |   478 |        429 |       49 |
-| agent    | index         |   118 |        108 |       10 |
+| agent    | table         |    55 |         51 |        4 |
+| agent    | column        |   480 |        429 |       51 |
+| agent    | index         |   119 |        108 |       11 |
 | agent    | foreignKey    |    34 |         31 |        3 |
 | agent    | check         |    81 |         78 |        3 |
 | agent    | trigger       |     9 |          5 |        4 |
@@ -70,6 +70,11 @@
 - trajectory_archive_state.backfill_complete: 0/1 boolean candidate retained as bigint.
 - Voice indexes: the sole writer (src/talk/client-voice-session-store.ts) uses JSON.stringify; agentId/sessionKey are strings, origin is client/relay, status is open/closed. src/talk/client-voice-session-lookup.worker.ts compares strings only. Non-string members cannot match; no boolean/numeric coercion is needed. Duplicate-key JSON is unreachable from writers: SQLite resolves first-wins, PostgreSQL last-wins. P3-6 preflight must refuse duplicate-key voice rows before copying, with row evidence. Canonical JSON remains text.
 - index `cache_entries.idx_agent_cache_updated`: PostgreSQL uses the primary key for scope reads and indexes update time only for open voice records.; SQLite-only cache index. Source: `CREATE INDEX idx_agent_cache_updated   ON cache_entries(scope, updated_at DESC, key)`
+- table `schema_floor_probe.schema_floor_probe`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `CREATE TABLE schema_floor_probe (   probe_key TEXT NOT NULL PRIMARY KEY,   note TEXT ) STRICT`
+- column `schema_floor_probe.probe_key`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `TEXT`
+- column `schema_floor_probe.note`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `TEXT`
+- primaryKey `schema_floor_probe.pk`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `probe_key`
+- index `schema_floor_probe.sqlite_autoindex_schema_floor_probe_1`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `probe_key`
 - index `session_nodes.idx_agent_session_nodes_optional_references`: Additive SQLite partial index on session_nodes(has_optional_references, session_key) WHERE has_optional_references = 1; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite index. Source: `CREATE INDEX idx_agent_session_nodes_optional_references   ON session_nodes(has_optional_references, session_key)   WHERE has_optional_references = 1`
 - table `session_transcript_cold_cleanup_marks.session_transcript_cold_cleanup_marks`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `CREATE TABLE session_transcript_cold_cleanup_marks (   session_id TEXT NOT NULL PRIMARY KEY,   archive_sha256 TEXT NOT NULL CHECK (length(archive_sha256) = 64),   archived_at INTEGER NOT NULL,   epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),   verified_rule INTEGER,   verified_at INTEGER,   verified_max_seq INTEGER,   FOREIGN KEY (session_id) REFERENCES session_transcript_cold_archives(session_id) ON DELETE CASCADE,   CHECK ((verified_rule IS NULL AND verified_at IS NULL AND verified_max_seq IS NULL) OR (verified_rule IS NOT NULL AND verified_at IS NOT NULL AND verified_max_seq IS NOT NULL)) ) STRICT, WITHOUT ROWID`
 - column `session_transcript_cold_cleanup_marks.session_id`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `TEXT`

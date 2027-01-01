@@ -40,6 +40,7 @@ import {
   witnessSchema,
 } from "./openclaw-migration-witness.schema.js";
 import {
+  AGENT_SCHEMA_FLOOR_PROBE_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
   AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
@@ -60,6 +61,7 @@ const ADDITIVE_AGENT_TABLES = new Map([
   ["session_transcript_cold_cleanup_marks", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
   ["transcript_report_runs", AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION],
   ["transcript_report_run_coverage", AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION],
+  ["schema_floor_probe", AGENT_SCHEMA_FLOOR_PROBE_SCHEMA_VERSION],
 ]);
 const FIRST_USE_AGENT_TABLES = new Set(["session_transcript_cold_cleanup_marks"]);
 

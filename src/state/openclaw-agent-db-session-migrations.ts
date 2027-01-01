@@ -16,9 +16,11 @@ import { migrateLegacySessionCreator } from "./creator-namespace-migration.js";
 import { STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS } from "./openclaw-agent-db-additive-columns.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
 import { migrateAgentMemberAccessInTransaction } from "./openclaw-agent-member-access-schema.js";
+import { AGENT_SCHEMA_FLOOR_PROBE_SQL } from "./openclaw-agent-schema-floor-probe.js";
 import { AGENT_TRAJECTORY_ARCHIVE_SQL } from "./openclaw-agent-trajectory-archive-schema.js";
 import { agentTranscriptReportRunsSql } from "./openclaw-agent-transcript-report-runs-schema.js";
 import {
+  AGENT_SCHEMA_FLOOR_PROBE_SCHEMA_VERSION,
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
@@ -41,6 +43,9 @@ export function migrateSessionAccessVersionSteps(
   }
   if (crossesVersion(AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION)) {
     db.exec(agentTranscriptReportRunsSql());
+  }
+  if (crossesVersion(AGENT_SCHEMA_FLOOR_PROBE_SCHEMA_VERSION)) {
+    db.exec(AGENT_SCHEMA_FLOOR_PROBE_SQL);
   }
 }
 
