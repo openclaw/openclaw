@@ -147,8 +147,9 @@ const securityStatuses=()=>{
     created_at:"2026-09-20T00:00:30Z",updated_at:"2026-09-20T00:00:30Z"};
   const statuses=[combined,
     {...common,id:802,context:"openclaw/dependency-review",state:"success",description:"PR #123: "+(config.dependencyApproval?"Dependency review requirements satisfied.":"No dependency changes require review.")},
-    {...common,id:803,context:"openclaw/security-sensitive-review",state:config.fault==="failed-guard"?"failure":"success",description:"PR #123: "+(config.approval?"Sensitive changes have maintainer authority":"No sensitive product changes")}];
-  if(config.fault==="missing-guard") statuses.pop();
+    {...common,id:803,context:"openclaw/security-sensitive-review",state:config.fault==="failed-guard"?"failure":"success",description:"PR #123: "+(config.approval?"Sensitive changes have maintainer authority":"No sensitive product changes")},
+    {...common,id:805,context:"openclaw/schema-floor-review",state:"success",description:"PR #123: No schema floor change requires review"}];
+  if(config.fault==="missing-guard") statuses.splice(2,1);
   if(config.fault==="missing-status") statuses.shift();
   if(config.fault==="foreign-publisher") combined.creator={id:999,login:"another-bot",type:"Bot"};
   if(config.fault==="stale-status") combined.created_at=combined.updated_at="2026-09-19T00:00:30Z";
@@ -241,8 +242,6 @@ export function createPriorCiCandidateFactory(
     state.pr.mergeStateStatus = "BEHIND";
     f.save(state);
     writePendingGates(f);
-    // The fixture git helper trims output; this raw form terminates with NUL, so
-    // no bytes belonging to the delta are removed.
     const evidence = {
       version: 1,
       changeKind: "conflict-resolution",
@@ -296,7 +295,6 @@ export function createPriorCiCandidateFactory(
       steps: [],
     }));
     state.priorCi.jobs[1]!.check_run_url = "https://api.github.com/repos/fixture/repo/check-runs/1";
-    // Retained receipts still use the retired workflow's cancellation step.
     state.priorCi.jobs[2]!.steps = [
       {
         number: 2,

@@ -6,7 +6,10 @@ export type AgentHarnessHostAttempt = Partial<EmbeddedRunAttemptInternalParams> 
 export type AgentHarnessHostCapabilityParams = {
   attempt: AgentHarnessHostAttempt;
   pluginId: string;
+  inputAudio?: boolean;
+  readAudio?: boolean;
   requiredNodeCommands?: readonly string[];
   nativeModelPolicySupport?: "exact";
+  nativeTools?: readonly string[];
   toolCalls?: "deny";
 };

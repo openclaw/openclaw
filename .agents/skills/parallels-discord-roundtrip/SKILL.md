@@ -5,18 +5,9 @@ description: Run macOS Parallels smoke with Discord send, host verification, hos
 
 # Parallels Discord Roundtrip
 
-Use when macOS Parallels smoke must prove Discord two-way delivery end to end.
-
 ## Goal
 
-Cover:
-
-- the requested fresh-install or upgrade lane on the macOS guest
-- onboard + gateway health
-- guest `message send` to Discord
-- host sees that message on Discord
-- host posts a new Discord message
-- guest `message read` sees that new message
+After the requested macOS install or upgrade, onboard and verify Gateway health. Send from the guest, verify on the host, then post a fresh host reply and read it back in the guest.
 
 ## Inputs
 
@@ -42,7 +33,7 @@ pnpm test:parallels:macos \
 
 - Snapshot target: closest to `macOS 26.3.1 fresh`.
 - Snapshot resolver now prefers matching `*-poweroff*` clones when the base hint also matches. That lets the harness reuse disk-only recovery snapshots without passing a longer hint.
-- Harness configures Discord inside the guest; no checked-in token/config.
+- Never check in the token or config.
 - Use the `openclaw` wrapper for guest `message send/read`; `node openclaw.mjs message ...` does not expose the lazy message subcommands the same way.
 - Write `channels.discord.guilds` in one JSON object (`--strict-json`), not dotted `config set channels.discord.guilds.<snowflake>...` paths; numeric snowflakes get treated like array indexes.
 - Avoid `prlctl enter` / expect for long Discord setup scripts; it line-wraps/corrupts long commands. Use `prlctl exec --current-user /bin/sh -lc ...` for the Discord config phase.

@@ -10,7 +10,9 @@ import { copyPrWrapperSources, linkPrWrapperDependencies } from "./pr-wrapper.te
 
 const cliFlags = (values: Record<string, string>) => Object.entries(values).flat();
 
-export function reuseBaselineFixture<T extends object>(create: (root: string) => T) {
+export function reuseBaselineFixture<T extends object>(
+  create: (root: string) => T,
+): () => Readonly<T> {
   const dirs = useAutoCleanupTempDirTracker(afterAll);
   const root = dirs.make("openclaw-pr-baseline-");
   const pristine = dirs.make("openclaw-pr-baseline-pristine-");
@@ -20,8 +22,6 @@ export function reuseBaselineFixture<T extends object>(create: (root: string) =>
       context = create(root);
       copyTreeCloseOnExec(root, pristine);
     }
-    // Captured JavaScript state must stay read-only after setup. Registered
-    // worktrees and evidence bind absolute paths, so restore the whole private root.
     rmSync(root, { recursive: true, force: true });
     copyTreeCloseOnExec(pristine, root);
     return context;
@@ -42,10 +42,10 @@ export function failRestore(root: string, env: NodeJS.ProcessEnv) {
   return { OPENCLAW_PR_GIT: path };
 }
 
-// Sign the exact requested bytes in a separate object store, never by splicing a signature.
 export function signBaselineRequest(
   f: ReturnType<typeof createBaselineFixture>,
   requestArgs: string[],
+  metadata?: { encoding: string; authorDate: string; committerDate: string },
 ) {
   const gitBytes = (
     cwd: string,
@@ -56,7 +56,32 @@ export function signBaselineRequest(
     expect(result.status, result.stderr.toString()).toBe(0);
     return result.stdout;
   };
-  const pending = f.pass("prepare-baseline-signing-request", requestArgs);
+  const authorConfig = join(f.root, "author.gitconfig");
+  const alternateConfig = join(f.root, "alternate.gitconfig");
+  writeFileSync(
+    authorConfig,
+    Buffer.concat([
+      Buffer.from("[author]\n name = \u00a0Renée "),
+      Buffer.from([0xe9]),
+      Buffer.from(" Author\n"),
+    ]),
+  );
+  writeFileSync(alternateConfig, "[i18n]\n commitEncoding = ISO-8859-1\n");
+  const identity = {
+    GIT_CONFIG_GLOBAL: authorConfig,
+    GIT_CONFIG: metadata ? undefined : alternateConfig,
+    GIT_CONFIG_COUNT: metadata ? "1" : undefined,
+    GIT_CONFIG_KEY_0: "i18n.commitEncoding",
+    GIT_CONFIG_VALUE_0: metadata?.encoding,
+    GIT_AUTHOR_NAME: metadata ? "\u00a0Renée Author" : undefined,
+    GIT_AUTHOR_EMAIL: "author@example.invalid",
+    GIT_AUTHOR_DATE: metadata?.authorDate,
+    GIT_COMMITTER_NAME: "\u3000Fixture Committer",
+    GIT_COMMITTER_EMAIL: "committer@example.invalid",
+    GIT_COMMITTER_DATE: metadata?.committerDate,
+  };
+  const pending = f.run("prepare-baseline-signing-request", requestArgs, identity);
+  expect(pending.status, pending.stdout + pending.stderr).toBe(0);
   const oid = /Awaiting signature: request=([a-f0-9]{40})/u.exec(pending.stdout)![1]!;
   const requestPath = f.local(`prepare-baseline-signing.${oid}.json`);
   const requestBytes = readFileSync(requestPath);
@@ -68,30 +93,22 @@ export function signBaselineRequest(
   const split = unsigned.indexOf("\n\n");
   const headers = unsigned.subarray(0, split).toString();
   const tree = /^tree ([a-f0-9]{40})$/mu.exec(headers)![1]!;
-  const parents = [...headers.matchAll(/^parent ([a-f0-9]{40})$/gmu)].map((m) => m[1]!);
+  if (!metadata) {
+    const date = /^author .*> (\d+ [+-]\d{4})$/mu.exec(headers)![1]!;
+    identity.GIT_AUTHOR_DATE = date;
+    identity.GIT_COMMITTER_DATE = date;
+  }
+  const source = requestArgs[requestArgs.indexOf("--expected-head") + 1]!;
+  const baseline = requestArgs[requestArgs.indexOf("--baseline") + 1]!;
   const pack = gitBytes(f.worktree, ["pack-objects", "--stdout", "--revs"], {
     maxBuffer: 16 * 1024 * 1024,
-    input: [tree, ...parents].join("\n") + "\n",
+    input: [tree, source, baseline].join("\n") + "\n",
   });
   gitBytes(spool, ["index-pack", "--stdin"], { input: pack });
-  const identity: NodeJS.ProcessEnv = {};
-  for (const role of ["author", "committer"]) {
-    const [, name, email, date] = new RegExp(`^${role} (.*) <([^>]*)> (.*)$`, "mu").exec(headers)!;
-    identity[`GIT_${role.toUpperCase()}_NAME`] = name;
-    identity[`GIT_${role.toUpperCase()}_EMAIL`] = email;
-    identity[`GIT_${role.toUpperCase()}_DATE`] = date;
-  }
-  const sign = (key: string) => {
+  const commit = (signing: string) => {
     const target = gitBytes(
       spool,
-      [
-        "-c",
-        "gpg.format=ssh",
-        "commit-tree",
-        `-S${key}`,
-        tree,
-        ...parents.flatMap((parent) => ["-p", parent]),
-      ],
+      ["-c", "gpg.format=ssh", "commit-tree", signing, tree, "-p", source, "-p", baseline],
       {
         env: { ...f.env, ...identity },
         input: unsigned.subarray(split + 2),
@@ -101,6 +118,20 @@ export function signBaselineRequest(
       .trim();
     return { target, bytes: gitBytes(spool, ["cat-file", "commit", target]) };
   };
+  const oracle = commit("--no-gpg-sign");
+  expect(unsigned).toEqual(oracle.bytes);
+  const unsignedOid = gitBytes(f.worktree, ["hash-object", "-t", "commit", "--stdin"], {
+    input: unsigned,
+  })
+    .toString()
+    .trim();
+  expect(unsignedOid).toBe(oracle.target);
+  const lookup = gitBytes(f.worktree, ["cat-file", "--batch-check"], {
+    input: `${unsignedOid}\n`,
+  });
+  expect(lookup.toString()).toBe(`${unsignedOid} missing\n`);
+  identity.GIT_AUTHOR_NAME = /^author (.+) </mu.exec(oracle.bytes.toString())![1]!;
+  const sign = (key: string) => commit(`-S${key}`);
   const signed = sign(f.key);
   const response = f.local("signed-commit");
   writeFileSync(response, signed.bytes);
@@ -123,8 +154,6 @@ export function signBaselineRequest(
   };
 }
 
-// This fixture owns a real canonical wrapper, registered PR checkout, signing key,
-// local Git remote, and credential-free GitHub adapter. No owner entry is mocked.
 export function createBaselineFixture(
   root: string,
   productCount = 16,
@@ -138,7 +167,6 @@ export function createBaselineFixture(
   for (const dir of [repo, home, bin]) {
     mkdirSync(dir);
   }
-  // Baseline operations require these at preflight but must not run builds or searches.
   for (const command of ["rg", "pnpm"]) {
     writeFileSync(
       join(bin, command),

@@ -2,7 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { TuiBackend } from "./tui-backend.js";
 
-/** Read exact history before interpreting the shipped qualified-global Home alias. */
 export async function readTuiSessionHistory(params: {
   client: Pick<TuiBackend, "loadHistory">;
   sessionKey: string;
@@ -36,7 +35,6 @@ export async function readTuiSessionHistory(params: {
   ) {
     return { history };
   }
-  // The public history shape omits identity only for an absent row. Errors never fall back.
   history = await client.loadHistory({ sessionKey: homeSessionKey, agentId, ...options });
   return isCurrent() ? { history, legacyHistoryKey: homeSessionKey } : undefined;
 }

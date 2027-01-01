@@ -17,7 +17,7 @@ scenario:
     - Mock trace stops after the write-side reasoning-only terminal turn instead of attempting a continuation.
     - Exactly one visible warning reports that side effects may already have happened.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-lab/src/providers/mock-openai/server.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts

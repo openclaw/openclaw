@@ -114,7 +114,6 @@ describe("agent act hook current URL guard", () => {
   ])(
     "uploads byte payloads with oversized-path fallback=$fallback",
     async ({ profile, fallback }) => {
-      // Store extensions cannot hand off local paths until the payload size cap.
       expectResponse(await upload(profile), { ok: true });
       expect(pwMocks.uploadViaPlaywright).toHaveBeenCalledWith(
         expect.objectContaining({

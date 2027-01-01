@@ -32,7 +32,6 @@ export const detection: SystemAgentSetupDetectResult = {
 
 export function createContext() {
   const request = vi.fn<GatewayBrowserClient["request"]>();
-  // The early option list is best-effort; scenarios opt in by resolving it.
   const setupOptions = vi.fn<GatewayBrowserClient["request"]>(async () => {
     throw new Error("setup options not mocked");
   });

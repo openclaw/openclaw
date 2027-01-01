@@ -45,5 +45,8 @@
     "additionalProperties": false,
     "properties": {}
   },
+  "homepage": "https://deepgram.com/",
+  "privacyPolicyUrl": "https://deepgram.com/privacy",
+  "termsOfServiceUrl": "https://deepgram.com/terms",
   "description": "Deepgram audio transcription with Nova and Flux models, plus realtime speech recognition."
 }

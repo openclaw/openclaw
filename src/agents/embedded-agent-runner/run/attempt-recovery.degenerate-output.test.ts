@@ -3,8 +3,11 @@ import { sleepWithAbort } from "../../../infra/backoff.js";
 import { prepareChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
 import { resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import {
+  collectedHelpers,
   handleAssistantFailureAfterRecovery,
   recoverAfterTransportDrop,
+  settledEffectsCoveringReply,
+  settledEffectsOwingReply,
   type TransportDropScenario,
 } from "./attempt-recovery.test-support.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
@@ -66,6 +69,7 @@ it("continues settled tool results once per model step without a transport retry
   expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
     unsettledTail: true,
+    transcript: fixture.attempt.messagesSnapshot,
   });
   expect(await fixture.recover()).toEqual({ action: "proceed" });
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
@@ -80,9 +84,48 @@ it("continues settled tool results once per model step without a transport retry
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
 });
 
-// Unattended runs (subagents, tasks) report to their parent through the run terminal outcome.
-// A runaway arrives there as a failure carrying the same cause-and-next-step copy the person
-// sees, never as an empty success, including after visible progress earlier in the turn.
+it.each(settledEffectsOwingReply)(
+  "resumes once after a blank tool call that follows %s",
+  async (_name, priorEffects) => {
+    const fixture = await recoverAfterTransportDrop({ ...runaway, priorEffects });
+    expect(fixture.recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
+    expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+      unsettledTail: true,
+      transcript: fixture.attempt.messagesSnapshot,
+    });
+    expect(await fixture.recover()).toEqual({ action: "proceed" });
+    expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+    expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
+    expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
+    expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+  },
+);
+
+it.each(settledEffectsCoveringReply)(
+  "does not resume after a blank tool call with %s",
+  async (_name, scenario) => {
+    const fixture = await recoverAfterTransportDrop({ ...runaway, ...scenario });
+    expect(fixture.recovery).toEqual({ action: "proceed" });
+    expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+  },
+);
+
+it.each<[string, TransportDropScenario]>([
+  ["the user cancelled", { terminal: { kind: "aborted", source: "external" } }],
+  ["provider retries are disabled", { retryAvailable: false }],
+  ["transient retries are turned off", { retryTransientErrors: false }],
+])("does not resume collected helpers after a blank tool call when %s", async (_name, scenario) => {
+  const fixture = await recoverAfterTransportDrop({
+    ...runaway,
+    priorEffects: collectedHelpers,
+    ...scenario,
+  });
+  expect(fixture.recovery).toEqual({ action: "proceed" });
+  expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+});
+
 it.each([
   ["reasoning only", [{ type: "thinking" as const, thinking: "Checking which files changed." }]],
   ["no output", []],
@@ -107,7 +150,6 @@ it.each([
     fallbackExhausted: false,
   });
   expect(outcome).toMatchObject({ status: "error" });
-  // What the parent model reads about its child.
   const findings = prepareChildCompletionFindings([
     {
       childSessionKey: "agent:main:subagent:runaway",

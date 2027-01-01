@@ -186,7 +186,6 @@ describe("image custom provider auth regression", () => {
   });
 
   it("executes deferred fallback discovery with config-backed auth and runtime key resolution", async () => {
-    // Deferred execution resolves credentials stored in config after registration.
     const cfg = createUserReportedConfig();
     expect(hasProviderAuthForTool({ provider: USER_PROVIDER, cfg })).toBe(true);
     const auth = await getApiKeyForModelCore({
@@ -281,7 +280,6 @@ describe("image tool provider loading", () => {
     resolveProvider.mockReset();
     testing.setProviderDepsForTest({
       buildProviderRegistry: (overrides, cfg, preparedProviders) => {
-        // An unrelated plugin must not block the selected provider during discovery.
         if (preparedProviders === undefined) {
           throw new Error("unrelated media plugin failed to initialize");
         }

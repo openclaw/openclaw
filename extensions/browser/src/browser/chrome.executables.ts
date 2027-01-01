@@ -30,8 +30,6 @@ const CHROMIUM_BUNDLE_IDS = new Set([
   "com.microsoft.EdgeBeta",
   "com.microsoft.EdgeDev",
   "com.microsoft.EdgeCanary",
-  // Edge LaunchServices IDs (used in macOS default browser registration —
-  // these differ from CFBundleIdentifier and are what plutil returns)
   "com.microsoft.edgemac",
   "com.microsoft.edgemac.beta",
   "com.microsoft.edgemac.dev",
@@ -41,7 +39,7 @@ const CHROMIUM_BUNDLE_IDS = new Set([
   "com.operasoftware.Opera",
   "com.operasoftware.OperaGX",
   "com.yandex.desktop.yandex-browser",
-  "company.thebrowser.Browser", // Arc
+  "company.thebrowser.Browser",
 ]);
 
 const CHROMIUM_LINUX_NAMES = [
@@ -303,7 +301,6 @@ function detectDefaultChromiumExecutable(platform: NodeJS.Platform): BrowserExec
   return null;
 }
 
-/** Resolve launchers that hand off to another process into a directly owned browser binary. */
 function resolveDirectWindowsBrowserExecutable(executablePath: string): string | null {
   if (normalizeLowercaseStringOrEmpty(path.win32.basename(executablePath)) !== "launcher.exe") {
     return executablePath;
@@ -485,7 +482,6 @@ export function resolveBrowserExecutableForPlatform(
   );
 }
 
-/** Launch suitability is not executable identity: cleanup can inspect a one-shot headless launch. */
 export function assertBrowserExecutableSupportsLaunch(
   executable: BrowserExecutable,
   headless: boolean,
@@ -517,7 +513,6 @@ export function processCommandUsesHeadlessChrome(command: {
   );
 }
 
-/** Match executable metadata while the lifecycle owner proves PID, port, and profile identity. */
 export function isChromeExecutableFamilyMatch(
   commandText: string,
   exe: BrowserExecutable,

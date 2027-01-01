@@ -8,7 +8,6 @@ import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { userProfilesDb } from "./user-profiles-internal.js";
 import type { EnterpriseGitHubIdentity } from "./user-profiles.types.js";
 
-/** Every proof-validated Enterprise identity per profile; callers pick a host or require one. */
 export function selectVerifiedEnterpriseGitHubIdentities(
   db: EngineConnection,
   profileIds?: readonly string[],
@@ -87,7 +86,6 @@ export function selectVerifiedEnterpriseGitHubIdentities(
   return identities;
 }
 
-/** Display and credit need one identity; a profile with several verified ones shows none. */
 export function selectEnterpriseGitHubIdentities(
   db: EngineConnection,
   profileIds?: readonly string[],
@@ -98,7 +96,6 @@ export function selectEnterpriseGitHubIdentities(
   );
 }
 
-/** Host/account pairs of verified identities, in a stable order, for catalog facts. */
 export function enterpriseGitHubAccountPairs(identities: readonly EnterpriseGitHubIdentity[]) {
   return identities
     .map(({ host, accountId }) => ({ host, accountId }))
@@ -120,7 +117,6 @@ export function unambiguousEnterpriseGitHubIdentities(
   return identities;
 }
 
-/** Saved consent survives explicit merge chains even when credit needs fresh sign-in. */
 export function selectEnterpriseGitHubProfileIdsForMerge(
   db: EngineConnection,
   profileIds: readonly string[],

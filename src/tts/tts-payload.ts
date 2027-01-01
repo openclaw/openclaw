@@ -1,7 +1,9 @@
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import {
   getReplyPayloadMetadata,
   markReplyPayloadAsTtsSupplement,
   type ReplyPayload,
+  setReplyPayloadMetadata,
 } from "../auto-reply/reply-payload.js";
 import { getChannelPlugin } from "../channels/plugins/registry.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
@@ -81,7 +83,6 @@ function hasLegacyFinalMediaDirective(text: string): boolean {
   return /(?:^|\n)\s*MEDIA\s*:/i.test(text);
 }
 
-// Channel-owned content checks distinguish visible blocks from transport-only metadata.
 function applyExplicitSpeechVisibleFallback(
   payload: ReplyPayload,
   channel?: string,
@@ -191,14 +192,11 @@ export async function maybeApplyTtsToPayloadCore(
     return nextPayload;
   }
 
-  // Synthesis rejects text over config.maxTextLength, so never prepare more than that.
   const maxLength = Math.min(preferredMaxLength, config.maxTextLength);
   let textForAudio = ttsText;
   let wasSummarized = false;
 
   if (!explicitTtsText && isCodeHeavySpeechText(textForAudio)) {
-    // The visible reply already carries code-heavy detail. Skip noisy voice-note audio instead of
-    // telling channel users to look at a screen they may not have.
     return nextPayload;
   }
 
@@ -226,7 +224,18 @@ export async function maybeApplyTtsToPayloadCore(
           );
           textForAudio = `${truncateUtf16Safe(textForAudio, config.maxTextLength - 3)}...`;
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof AgentHarnessModelRequestPolicyError) {
+          logVerbose("TTS: a policy blocked this text; skipping audio.");
+          const fallback = applyExplicitSpeechVisibleFallback(
+            nextPayload,
+            params.channel,
+            explicitTtsText,
+          );
+          return fallback === nextPayload
+            ? nextPayload
+            : setReplyPayloadMetadata(fallback, { ttsTextFallback: true });
+        }
         logVerbose("TTS: summarization failed, truncating instead.");
         textForAudio = `${truncateUtf16Safe(textForAudio, maxLength - 3)}...`;
       }

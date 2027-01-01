@@ -30,7 +30,6 @@ export async function encodeImageThumbnail(
   const format = readImageProbeFromHeader(buffer)?.format;
   const heifMime = format === "heif" ? await detectMime({ buffer }) : undefined;
   const stillHeif = heifMime === "image/heic" || heifMime === "image/heif";
-  // A single-frame transform must not silently discard animation or HEIF sequences.
   const still =
     (format === "png" && isStillPngBuffer(buffer)) ||
     format === "jpeg" ||
@@ -48,8 +47,6 @@ export async function encodeImageThumbnail(
       return { data: webp.data, extension: ".webp", mimeType: "image/webp" };
     }
   }
-  // JPEG can trade quality for detail without an external WebP codec.
-  // Keep alpha when the image cannot be represented as JPEG.
   const budget = { resize, maxBytes, search: { maxSide: [width, width / 2, width / 4] } };
   const thumbnail = stillHeif
     ? await processor.encode(source, { ...budget, format: "jpeg" })
@@ -60,7 +57,6 @@ export async function encodeImageThumbnail(
         transparent: { format: "webp" },
         transparency: "preserve",
       });
-  // Rastermill returns its smallest candidate even when no candidate fits.
   if (thumbnail.data.byteLength > maxBytes) {
     throw new Error("Managed image thumbnail exceeds the preview byte limit");
   }

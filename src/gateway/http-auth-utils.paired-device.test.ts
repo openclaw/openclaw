@@ -197,6 +197,7 @@ async function completeBrowserToken(
     },
     isControlUi: true,
     isBrowserOperatorUi: true,
+    isNativeAppUi: false,
     isWebchat: true,
     trustedProxyAuthOk: false,
     sessionUsesSharedGatewayAuth: false,
@@ -270,7 +271,7 @@ function readBrowser(
   options: Partial<
     Pick<
       Parameters<typeof authorizeControlUiReadRequestOrReply>[0],
-      "res" | "rateLimiter" | "onPluginFrameGrants"
+      "res" | "rateLimiter" | "onPluginFrameGrants" | "allowTailscalePresentationRead"
     >
   > = {},
 ) {
@@ -352,16 +353,17 @@ function expectUnauthorized(response: ReturnType<typeof createResponse>) {
 }
 
 it.each(["operator.admin", "operator.read"])(
-  "createGatewayHttpServer plugin PUT/POST enforces paired %s scopes and refuses revoked tokens",
+  "createGatewayHttpServer plugin GET/PUT/POST enforces paired %s scopes and refuses revoked tokens",
   async (scope) => {
     await withOpenClawTestState({ label: "plugin-device-auth" }, async () => {
       const token = await pairBrowser([scope]);
       const registry = pluginRegistry(
         "/profile",
-        async (_req, res) => {
+        async (req, res) => {
           const runtime = getPluginRuntimeGatewayRequestScope();
           const granted = runtime?.client?.connect.scopes ?? [];
-          const allowed = authorizeOperatorScopesForMethod("set-heartbeats", granted).allowed;
+          const requiredMethod = req.method === "GET" ? "status" : "set-heartbeats";
+          const allowed = authorizeOperatorScopesForMethod(requiredMethod, granted).allowed;
           res.statusCode = allowed ? 200 : 403;
           res.end(JSON.stringify({ scopes: granted }));
           return true;
@@ -392,6 +394,9 @@ it.each(["operator.admin", "operator.read"])(
             expect(response.res.statusCode).toBe(isAdmin ? 200 : 403);
             expect(JSON.parse(response.getBody())).toEqual({ scopes: expectedScopes });
           }
+          const readResponse = await sendRequest(server, profileRequest(token, "GET"));
+          expect(readResponse.res.statusCode).toBe(200);
+          expect(JSON.parse(readResponse.getBody())).toEqual({ scopes: expectedScopes });
           await deviceTokens.revokeDeviceToken({ deviceId: "browser", role: "operator" });
           for (const credential of [token, "wrong-token"]) {
             const rejected = await sendRequest(server, profileRequest(credential));
@@ -454,9 +459,7 @@ it("keeps a paired device token self-scoped for device.pair.list on plugin route
           const listed = JSON.parse(response.getBody());
           return listed.paired.map((device: { deviceId: string }) => device.deviceId).toSorted();
         };
-        // Same answer as the device's WebSocket session: its own entry only.
         expect(await listedBy(token)).toEqual(["browser"]);
-        // The shared secret is not a device and still sees every pairing.
         expect(await listedBy(AUTH_TOKEN.token!)).toEqual(["admin-phone", "browser"]);
       },
     });
@@ -512,7 +515,6 @@ it("refuses saved tunnel-bound HTTP tokens after restart and for removed peers",
     const token = await pairBrowser(["operator.admin"]);
     const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
     await claw.authority.bindToken("browser", "operator", claw.w1);
-    // A new service over the saved claw record stands for the restarted Gateway.
     const service = createOpenClawIdService({
       getConfig: () => ({ enabled: false }),
       getStateDir: () => "/nonexistent/openclaw-id-test",
@@ -1158,7 +1160,18 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         const own = await readBrowser(req, cfg, auth, "users.self");
         expect(own?.operatorScopes).not.toContain("operator.admin");
         expect(own?.authenticatedUserProfile?.profileId).toBe(profile.id);
+        const presentation = await readBrowser(req, cfg, auth, "assistant.media.get", {
+          allowTailscalePresentationRead: true,
+        });
+        expect(presentation?.operatorScopes).toEqual(
+          method === "tailscale" ? ["operator.sessions.read"] : undefined,
+        );
       }
+      expect(
+        await readBrowser(request(undefined, ""), cfg, auth, "users.background.get", {
+          allowTailscalePresentationRead: true,
+        }),
+      ).toBeNull();
       for (const [token, canAllow] of [
         [limited, false],
         [admin, true],

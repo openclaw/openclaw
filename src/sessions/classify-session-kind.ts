@@ -15,7 +15,6 @@ export function classifySessionKind(
   if (isCronSessionKey(key)) {
     return "cron";
   }
-  // Spawn ancestry precedes key shape: child ACP sessions can have opaque direct-like keys.
   if (entry?.spawnedBy) {
     return "spawn-child";
   }

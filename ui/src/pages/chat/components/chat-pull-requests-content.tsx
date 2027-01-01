@@ -1,4 +1,4 @@
-import { createMemo, For, Show, useContext } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import type {
   ControlUiSessionBranch,
   ControlUiSessionPullRequest,
@@ -17,6 +17,7 @@ import type { GitHubPublicationView } from "../../../lib/sessions/github-publica
 import { HoverMarquee } from "../../../lib/solid/hover-marquee.tsx";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { ChatCiAutomationPanel, ChatCiDetailsPanel } from "./chat-ci-panels.tsx";
+import { ChatDetailsMore } from "./chat-details-more.tsx";
 import { GitHubPublicationAction, GitHubPublicationDetails } from "./chat-github-publication.tsx";
 import { PullRequestActions } from "./chat-pull-request-actions.tsx";
 import { ChatPullRequestChecks } from "./chat-pull-request-checks.tsx";
@@ -111,12 +112,30 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
   const visibleBranch = () =>
     props.publishedOnly || props.branchDismissed ? undefined : props.branch;
   const workRow = () => !props.publishedOnly && showWorkRow(props);
-  const visible = createMemo(() => chatPullRequestRows(props));
-  // Preserve each PR's identity and check counts: aggregate buckets can stay unchanged while
-  // PRs exchange states or checks make progress. Stable URL order keeps row reordering and
-  // identical polling snapshots from changing the announced text.
+  const rows = createMemo(() => chatPullRequestRows(props));
+  const [expanded, setExpanded] = createSignal(false);
+  const [focusedUrl, setFocusedUrl] = createSignal<string>();
+  const [menuUrl, setMenuUrl] = createSignal<string>();
+  const visible = () => {
+    const limit = props.previewLimit;
+    if (!limit || expanded()) {
+      return rows();
+    }
+    const activeUrl = menuUrl() ?? focusedUrl();
+    const active = rows()
+      .slice(limit)
+      .find((entry) => entry.url === activeUrl);
+    return active ? [...rows().slice(0, limit - 1), active] : rows().slice(0, limit);
+  };
+  const hidden = () => (props.previewLimit ? rows().length - props.previewLimit : 0);
+  let focusUrl: string | undefined;
+  const changeExpanded = (next: boolean) => {
+    const shown = visible();
+    focusUrl = next ? rows().find((entry) => !shown.includes(entry))?.url : undefined;
+    setExpanded(next);
+  };
   const ciNotice = createMemo(() => {
-    const parts = visible()
+    const parts = rows()
       .toSorted((left, right) => left.url.localeCompare(right.url))
       .flatMap((entry) => {
         const checks = entry.request?.checks;
@@ -233,17 +252,15 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
 
   return (
     <Show when={hasChatPullRequests(props)}>
-      {/* Keep interactive rows outside live regions. The count and per-PR CI snapshots have
-          separate regions, and identical polling snapshots leave their text unchanged. */}
+      {}
       <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {visible().length > 0
-          ? t(
-              visible().length === 1 ? "chat.pullRequests.countOne" : "chat.pullRequests.countMany",
-              { count: String(visible().length) },
-            )
+        {rows().length > 0
+          ? t(rows().length === 1 ? "chat.pullRequests.countOne" : "chat.pullRequests.countMany", {
+              count: String(rows().length),
+            })
           : undefined}
       </span>
-      {/* A genuine CI transition still deserves one announcement; identical polls do not. */}
+      {}
       <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {ciNotice()}
       </span>
@@ -258,9 +275,24 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
                     entry={pullRequest()}
                     owner={props}
                     published={published()?.url === pullRequest().url}
+                    onReady={(link) => {
+                      if (pullRequest().url === focusUrl) {
+                        focusUrl = undefined;
+                        link?.focus();
+                      }
+                    }}
+                    onFocusedChange={(focused) =>
+                      setFocusedUrl(focused ? pullRequest().url : undefined)
+                    }
+                    onMenuOpenChange={(open) => setMenuUrl(open ? pullRequest().url : undefined)}
                   />
                 )}
               </For>
+              <ChatDetailsMore
+                hidden={hidden()}
+                expanded={expanded()}
+                onExpandedChange={changeExpanded}
+              />
               <Show when={recovery()}>
                 {(publication) => (
                   <PublicationRecovery publication={publication()} presented={props.presented} />
@@ -280,12 +312,17 @@ function PullRequestRow(props: {
   entry: PullRequestRowEntry;
   owner: ChatPullRequestsProps;
   published: boolean;
+  onReady: (link: HTMLAnchorElement | undefined) => void;
+  onFocusedChange: (focused: boolean) => void;
+  onMenuOpenChange: (open: boolean) => void;
 }) {
   const details = () => {
     const request = props.entry.request;
     return request?.state !== undefined ? request : undefined;
   };
   let row: HTMLElement | undefined;
+  let link: HTMLAnchorElement | undefined;
+  onSettled(() => props.onReady(link));
   const dismissLabel = () => t("chat.pullRequests.dismiss", { reference: props.entry.reference });
   const disabled = () => props.published && props.owner.publication?.activity !== null;
   const dismiss = () => {
@@ -315,8 +352,16 @@ function PullRequestRow(props: {
       ref={(element) => (row = element)}
       class={["chat-pr", { "chat-pr--compact chat-pr--summary": props.owner.compact }]}
       data-state={details()?.state ?? "published"}
+      onFocusIn={() => props.onFocusedChange(true)}
+      onFocusOut={(event) => {
+        const next = event.relatedTarget ?? document.activeElement;
+        if (!(next instanceof Node && event.currentTarget.contains(next))) {
+          props.onFocusedChange(false);
+        }
+      }}
     >
       <a
+        ref={(element) => (link = element)}
         class="chat-pr__link"
         data-link-reader-preview={props.owner.compact ? "off" : undefined}
         href={props.entry.url}
@@ -415,6 +460,7 @@ function PullRequestRow(props: {
           presented={props.owner.presented ?? true}
           dismissed={props.owner.dismissed}
           onDismiss={dismiss}
+          onOpenChange={props.onMenuOpenChange}
           url={props.entry.url}
           pullRequest={details()}
           ciInspectable={!props.entry.request?.taskOnly}
@@ -440,7 +486,6 @@ function PublicationRecovery(props: {
       </Show>
     </div>
   );
-  // A session receipt has no proven relationship to any listed PR.
   return (
     <Show when={failed()} fallback={content()}>
       <details class="chat-pr__publication-history">

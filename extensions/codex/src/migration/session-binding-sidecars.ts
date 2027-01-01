@@ -1,11 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import {
-  listAgentIds,
-  resolveAgentDir,
-  resolveSessionAgentIdsStrict,
-} from "openclaw/plugin-sdk/agent-scope-runtime";
+import { listAgentIds, resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import {
   canonicalPathFromExistingAncestor,
   isPathInside,
@@ -13,6 +9,7 @@ import {
 import { withFileLock, type FileLockOptions } from "openclaw/plugin-sdk/file-lock";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { normalizeAgentIdStrict } from "openclaw/plugin-sdk/routing";
 import {
   archiveLegacyStateSource,
   decodeUtf8Input,
@@ -97,8 +94,6 @@ async function collectSessionSurfaces(params: MigrationEnvironment): Promise<Ses
       agentIds: new Set<string>(),
     };
     surface.scan ||= scan;
-    // A store's configured path defines how relative sessionFile locators are
-    // resolved. Keep it intact; canonicalize only when deduplicating aliases.
     if (!storePath.endsWith(".sqlite")) {
       surface.storePaths.add(path.resolve(storePath));
     }
@@ -114,10 +109,11 @@ async function collectSessionSurfaces(params: MigrationEnvironment): Promise<Ses
     if (!entry.isDirectory() || entry.isSymbolicLink()) {
       continue;
     }
-    const agentId = resolveSessionAgentIdsStrict({
-      agentId: entry.name,
-      config: params.config,
-    }).sessionAgentId;
+    const normalized = normalizeAgentIdStrict(entry.name);
+    if (!normalized.ok) {
+      continue;
+    }
+    const agentId = normalized.value;
     agentIds.add(agentId);
     const root = path.join(agentsDir, entry.name, "sessions");
     await add(root, path.join(root, "sessions.json"), agentId, true);
@@ -197,8 +193,6 @@ async function* iterateIndexedSidecars(
       continue;
     }
     for (const { entry } of index.entries) {
-      // Legacy sidecars sit beside file-era transcripts; sqlite-marker entries
-      // never had sidecars, so the raw locator is skipped for them.
       const sessionFile = entry.sessionFile?.trim() ?? "";
       if (sessionFile.startsWith("sqlite:")) {
         continue;
@@ -299,8 +293,6 @@ async function migrateSource(
         return retain("its binding is invalid");
       }
       if (candidates.length > 1) {
-        // The legacy writer keyed one sidecar to one active session file. Multiple
-        // current owners are indeterminate, so preserve the source without writes.
         return retain(`${candidates.length} matching session owners make ownership ambiguous`);
       }
       if (owner?.agentHarnessId === "") {
@@ -310,9 +302,6 @@ async function migrateSource(
         );
       }
       if (owner?.agentHarnessId && owner.agentHarnessId !== CODEX_AGENT_HARNESS_ID) {
-        // Explicit foreign ownership is a complete decision, not an unsafe
-        // migration conflict. Preserve the sidecar for that harness without
-        // blocking every later Gateway startup.
         return retain(`its session is owned by agent harness ${owner.agentHarnessId}`, "notice");
       }
       const readEvidence = params.context.readSessionIdentityEvidenceBatch;
@@ -465,16 +454,11 @@ async function migrateSource(
               return retain(`${ownershipWarning}; its stale session binding could not be retired`);
             }
           }
-          // Imported active session state is retired before reaching here.
-          // The remaining sidecar may belong to the new owner, so preserve it
-          // as a note; failed retirement and revalidation stay warnings above.
           if (typeof ownershipResult === "string") {
             return retain(ownershipWarning, "notice");
           }
         }
       }
-      // Legacy writers only created sidecars for an existing session file. Once
-      // unique ownership is recorded, or zero ownership is proven, it is safe to archive.
       const archiveWarnings: string[] = [];
       await archiveLegacyStateSource({
         filePath: source.sidecarPath,
@@ -491,7 +475,6 @@ async function migrateSource(
     if (error instanceof Utf8InputError) {
       return { ...retain(error.message), warningDisposition: "recoverable" };
     }
-    // Parallel doctor runs can both discover a source before the first archives it.
     if (
       (error as NodeJS.ErrnoException).code === "ENOENT" &&
       !(await pathExists(source.sidecarPath))
@@ -511,7 +494,6 @@ async function recordSessionOwner(
   },
 ): Promise<string | { deleted: true } | undefined> {
   const { prepareSessionEntryPatch } = await loadSessionStoreRuntime();
-  // Legacy indexes are offline inputs; only the canonical session can change ownership now.
   let ownershipRefusal: string | undefined;
   let observedCanonicalEntry = false;
   const updated = await prepareSessionEntryPatch({
@@ -553,7 +535,6 @@ async function recordSessionOwner(
       return { agentHarnessId: CODEX_AGENT_HARNESS_ID };
     },
   });
-  // A declined patch can return the unchanged row, not only null.
   if (!updated || ownershipRefusal) {
     if (!options.canCreateOwner && !observedCanonicalEntry && options.readEvidence) {
       const current = (

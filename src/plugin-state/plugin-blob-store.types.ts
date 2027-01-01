@@ -1,4 +1,3 @@
-// Public plugin blob-store contracts. Stores are scoped by plugin id and namespace.
 export type PluginBlobEntryInfo<TMetadata> = {
   key: string;
   metadata: TMetadata;
@@ -37,7 +36,6 @@ export type PluginBlobRegistrationReceipt = {
   expiresAt?: number;
 };
 
-/** Current host stores publish committed timestamps without a second blob read. */
 export type PluginBlobStoreWithReceipts<TMetadata> = PluginBlobStore<TMetadata> & {
   registerIfAbsentWithReceipt(
     key: string,

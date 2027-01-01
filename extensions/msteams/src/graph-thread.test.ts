@@ -16,6 +16,8 @@ const msg = (id: string, body: string, sender?: string, html = false): GraphThre
   body: { content: body, contentType: html ? "html" : "text" },
 });
 
+const TOKEN = { accessToken: "tok", origin: "https://graph.microsoft.com" };
+
 vi.mock("./graph.js", async (importOriginal) => ({
   ...(await importOriginal<typeof Graph>()),
   fetchGraphJson: vi.fn(),
@@ -28,8 +30,8 @@ beforeEach(() => {
 });
 
 it.each([
-  ["channel", () => fetchChannelMessage("tok", "group-1", "channel-1", "msg-1")],
-  ["chat", () => fetchChatMessageText("tok", "19:chat", "m-1")],
+  ["channel", () => fetchChannelMessage(TOKEN, "group-1", "channel-1", "msg-1")],
+  ["chat", () => fetchChatMessageText(TOKEN, "19:chat", "m-1")],
 ] as const)("%s returns undefined on fetch error", async (_kind, fetchMessage) => {
   vi.mocked(fetchGraphJson).mockRejectedValueOnce(new Error("forbidden"));
   await expect(fetchMessage()).resolves.toBeUndefined();
@@ -38,7 +40,7 @@ it.each([
 describe("fetchChatMessageText", () => {
   it("returns undefined when a successful message has no body", async () => {
     vi.mocked(fetchGraphJson).mockResolvedValueOnce({});
-    await expect(fetchChatMessageText("tok", "19:chat", "m-1")).resolves.toBeUndefined();
+    await expect(fetchChatMessageText(TOKEN, "19:chat", "m-1")).resolves.toBeUndefined();
   });
 
   it("fetches the chat message and strips HTML body to plain text", async () => {
@@ -57,10 +59,10 @@ describe("fetchChatMessageText", () => {
     };
 
     await expect(
-      fetchChatMessageText("tok", "19:chat@thread.v2", "1783379480258", deadline),
+      fetchChatMessageText(TOKEN, "19:chat@thread.v2", "1783379480258", deadline),
     ).resolves.toBe("San Francisco right now: @Bot &lt;APIKEY&gt;");
     expect(fetchGraphJson).toHaveBeenCalledWith({
-      token: "tok",
+      token: TOKEN,
       path: "/chats/19%3Achat%40thread.v2/messages/1783379480258",
       deadline,
     });
@@ -77,7 +79,7 @@ describe("fetchThreadReplies", () => {
     ],
   ])("rejects incomplete reply windows (truncated=%s)", async (truncated, items, error) => {
     fetchAllGraphPagesMock.mockResolvedValueOnce({ items, truncated });
-    await expect(fetchThreadReplies("tok", "g", "c", "m")).rejects.toThrow(
+    await expect(fetchThreadReplies(TOKEN, "g", "c", "m")).rejects.toThrow(
       `MS Teams thread replies ${error}`,
     );
   });

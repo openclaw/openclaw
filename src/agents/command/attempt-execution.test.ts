@@ -10,6 +10,7 @@ import {
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { ClaudeCliFallbackSeed } from "../../gateway/cli-session-history.claude.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 
@@ -33,6 +34,7 @@ import {
   createAcpVisibleTextAccumulator,
   resolveFallbackRetryPrompt,
   sessionTranscriptHasContent,
+  visitClaudeCliForkMessages,
 } from "./attempt-execution.helpers.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 
@@ -228,11 +230,39 @@ describe("Claude CLI transcript probes", () => {
       homeDir: tmpDir,
     });
 
+  it("finds the Claude directory under any Windows spelling of its variable", () => {
+    const configDir = path.join(tmpDir, "claude-config");
+    const projectDir = withMockedPlatform("win32", () =>
+      resolveClaudeCliProjectDirForWorkspace({
+        workspaceDir,
+        env: { Claude_Config_Dir: configDir },
+      }),
+    );
+    expect(projectDir).toBe(resolveClaudeCliProjectDirForWorkspace({ workspaceDir, configDir }));
+  });
+
   it("resumes a fork whose only native history is a compact summary", async () => {
     await writeJsonlSession("summary-fork", [
       { ...message("user", "The previous conversation summary"), isCompactSummary: true },
     ]);
     expect(await probe("summary-fork")).toBe(true);
+  });
+
+  it("stops reading native fork history when the retry is cancelled", async () => {
+    const file = await writeJsonlSession("fork", [
+      message("user", "First"),
+      { ...message("assistant", "Later"), uuid: "checkpoint" },
+    ]);
+    const controller = new AbortController();
+    const source = {
+      projectsDir: path.dirname(path.dirname(file)),
+      cliSessionId: "fork",
+      throughCheckpointId: "checkpoint",
+      abortSignal: controller.signal,
+    };
+    const visit = vi.fn(() => controller.abort(new Error("Retry expired")));
+    await expect(visitClaudeCliForkMessages(source, visit)).rejects.toThrow("Retry expired");
+    expect(visit).toHaveBeenCalledTimes(1);
   });
 
   const GRACE_MS = 250;
@@ -261,7 +291,6 @@ describe("Claude CLI transcript probes", () => {
         if (delay !== GRACE_MS) {
           return schedule(handler, delay, ...args);
         }
-        // Hold only this probe's grace sleep; worker completion must retain native timers.
         setTimeoutSpy.mockRestore();
         graceFires += 1;
         graceStarted.resolve();

@@ -22,7 +22,6 @@ import type {
   QaSuiteScenarioResult,
 } from "./suite-types.js";
 
-/** Rebase both raw entries and bound receipts through the same artifact owner. */
 export function rebaseQaSuiteEvidence(summary: QaEvidenceSummaryV3Json, from: string, to: string) {
   const rebased = structuredClone(summary);
   for (const artifact of collectQaEvidenceArtifacts(rebased)) {
@@ -31,15 +30,12 @@ export function rebaseQaSuiteEvidence(summary: QaEvidenceSummaryV3Json, from: st
       repoRootTokenArtifactPath(artifact.path) === null &&
       !path.isAbsolute(artifact.path)
     ) {
-      // Parent receipts become ../ paths inside an isolated worker. Rebase
-      // those too so returning history preserves its immutable artifact identity.
       artifact.path = toRepoRelativePath(to, path.resolve(from, artifact.path));
     }
   }
   return rebased;
 }
 
-/** Flow lifecycle adapter: scheduling and selection remain with the invocation owner. */
 export async function createQaSuiteEvidenceInvocation(
   params: QaSuiteRunParams | undefined,
   context: Pick<
@@ -90,9 +86,7 @@ export async function createQaSuiteEvidenceInvocation(
           runtime: { id: "openclaw", version: observed.version },
           package: null,
           protocol: `gateway:${observed.protocol}`,
-          // The adapter's configured account is not a target acknowledgement.
           accountRef: null,
-          // A connected local gateway does not prove live-channel/provider delivery.
           proofClass: null,
         }
       : null;
@@ -101,7 +95,6 @@ export async function createQaSuiteEvidenceInvocation(
     const recordedResult = { ...result, evidenceOccurrenceId: id };
     const content = `${JSON.stringify({ result: recordedResult, launch, runtime: runtimeIdentity }, null, 2)}\n`;
     await fs.mkdir(path.dirname(artifactPath), { recursive: true });
-    // Attempt artifacts are never overwritten by retries or same-label instances.
     await fs.writeFile(artifactPath, content, { flag: "wx", mode: 0o600 });
     const artifact = {
       kind: "scenario-observation",
@@ -115,8 +108,6 @@ export async function createQaSuiteEvidenceInvocation(
     const childContent = childEvidence ? `${JSON.stringify(childEvidence, null, 2)}\n` : undefined;
     const childPath = path.join("artifacts", "occurrences", `${id}.producer-evidence.json`);
     if (childContent !== undefined) {
-      // The enclosing attempt owns this immutable bundle. Retrying it changes
-      // containment activity, never the child's local rows, flags or receipts.
       await fs.writeFile(path.join(context.outputDir, childPath), childContent, {
         flag: "wx",
         mode: 0o600,
@@ -144,8 +135,6 @@ export async function createQaSuiteEvidenceInvocation(
         : []),
     ];
     const rows = buildQaSuiteEvidenceSummary({
-      // Stable presentation destinations belong to the row before admission.
-      // Generation-specific links remain in the published suite summary.
       artifactPaths: [
         { kind: artifact.kind, path: artifact.path },
         { kind: "summary", path: "qa-suite-summary.json" },

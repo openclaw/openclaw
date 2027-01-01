@@ -26,7 +26,7 @@ export type SharedGitHubPublicationInsert = {
   worktree: { id: string; repoFingerprint: string; branch: string };
   identity: Pick<PreparedGitHubPublicationIdentity, "source" | "profileId" | "account">;
   claim?: WorkerSessionTurnClaim;
-  snapshot?: { sourceHeadCommit: string; sourceIndexTree: string; workspaceTree: string };
+  snapshot?: { sourceHeadCommit: string; workspaceTree: string };
 };
 export type GitHubPublicationInsert =
   | { kind: "shared"; input: SharedGitHubPublicationInsert }
@@ -46,7 +46,6 @@ export type GitHubPublicationDeferral =
 export type SharedGitHubPublicationWorkspaceSnapshot = {
   row: GitHubPublicationRow;
   sourceHeadCommit: string;
-  sourceIndexTree: string;
   workspaceTree: string;
 };
 export type SharedGitHubPublicationPublishingFacts = {
@@ -74,7 +73,10 @@ type Mutation<Row> =
   | ({ operation: "claim" } & Execution<Row>)
   | (GitHubPublicationEffectTransition & Execution<Row>)
   | { operation: "report"; requestId: string };
-export type PersonalPublicationMutation = Mutation<PersonalPublicationRow>;
+export type PersonalPublicationMutation = Exclude<
+  Mutation<PersonalPublicationRow>,
+  { operation: "recordPush" }
+>;
 export type RepositoryPublicationMutation =
   | Mutation<RepositoryPublicationRow>
   | {
@@ -82,11 +84,7 @@ export type RepositoryPublicationMutation =
       row: RepositoryPublicationRow;
       checkpoint: Pick<
         RepositoryPublicationRow,
-        | "checkpoint_ref"
-        | "checkpoint_digest"
-        | "source_head_commit"
-        | "source_index_tree"
-        | "workspace_tree"
+        "checkpoint_ref" | "checkpoint_digest" | "source_head_commit" | "workspace_tree"
       >;
     }
   | { operation: "failPreparation"; row: RepositoryPublicationRow; nextAction: string }
@@ -119,7 +117,6 @@ export type PublicationMaintenanceMutation =
   | { operation: "report"; requestId: string }
   | { operation: "deferClaim"; claim: WorkerSessionTurnClaim };
 
-/** Postimages install only after the native destination COMMIT. */
 export type PublicationMutationResult = {
   operationId: string;
   operation: string;

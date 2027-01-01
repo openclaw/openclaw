@@ -1,4 +1,3 @@
-// Cron service store tests cover persisted service state loading and writes.
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -136,6 +135,48 @@ describe("cron service store seam coverage", () => {
     await expectPathMissing(storePath.replace(/\.json$/, "-quarantine.json"));
   });
 
+  it("keeps loading stored jobs whose payload holds fields that edits now reject", async () => {
+    const { storePath } = await makeStorePath();
+    const agentTurn = createReloadCronJob({
+      id: "stored-agent-turn",
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "check" },
+    });
+    const command = createReloadCronJob({
+      id: "stored-command",
+      payload: { kind: "command", argv: ["true"] },
+    });
+    await writeJobStore(storePath, [agentTurn, command]);
+    const db = openOpenClawStateDatabase().db;
+    const setPayload = db.prepare(
+      "UPDATE cron_jobs SET job_json = json_set(job_json, '$.payload', json(?)) WHERE job_id = ?",
+    );
+    setPayload.run(
+      JSON.stringify({
+        kind: "agentTurn",
+        message: "check",
+        model: "   ",
+        thinking: false,
+        fallbacks: [7],
+        toolsAllow: "read",
+        allowUnsafeExternalContent: "yes",
+      }),
+      agentTurn.id,
+    );
+    setPayload.run(
+      JSON.stringify({ kind: "command", argv: ["true"], cwd: "   ", input: 7 }),
+      command.id,
+    );
+    const state = createStoreTestState(storePath);
+
+    await ensureLoaded(state);
+
+    expect(state.store?.jobs.map((job) => [job.id, job.payload])).toEqual([
+      [agentTurn.id, { kind: "agentTurn", message: "check" }],
+      [command.id, { kind: "command", argv: ["true"] }],
+    ]);
+  });
+
   it("quarantines unsatisfiable schedules and persisted timestamps outside the Date domain", async () => {
     const { storePath } = await makeStorePath();
     const invalidInterval = createReloadCronJob({
@@ -173,8 +214,6 @@ describe("cron service store seam coverage", () => {
       invalidState,
     ]);
     const db = openOpenClawStateDatabase().db;
-    // Number bindings become SQLite FLOATs; JSON formatting can round max + 1
-    // back into the valid Date domain. Inject exact numeric JSON instead.
     const invalidTimestampJson = JSON.stringify(MAX_DATE_TIMESTAMP_MS + 1);
     const setSchedule = db.prepare(
       "UPDATE cron_jobs SET job_json = json_set(job_json, ?, json(?)) WHERE job_id = ?",

@@ -184,7 +184,6 @@ describe("repository project admission", () => {
     fetchImpl.mockClear();
     await prepareRepositoryWorkerProjectSource(pinned);
     expect(fetchImpl.mock.calls.length).toBe(0);
-    // Selection alone is insufficient: rotated credentials cannot share access facts.
     mocks.prepareGitHubReadIdentity.mockImplementationOnce(async ({ assertActive }) => ({
       token: "rotated-synthetic-token",
       selection,
@@ -570,7 +569,6 @@ describe("repository project admission", () => {
     const repositoryRead = "/repos/acme/project";
     const transportFailure = () => Promise.reject(new TypeError("fetch failed"));
     const repositoryReads = () => requestPaths().filter((path) => path === repositoryRead);
-    // Fail the final repository read after the immutable-node check.
     const admitThenFailRepositoryRead = async (fail: () => Promise<Response>, times = Infinity) => {
       const admitted = await prepareRepositoryWorkerProjectSource(initial);
       const respond = fetchImpl.getMockImplementation();

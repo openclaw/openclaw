@@ -13,7 +13,6 @@ export type SessionMembersSnapshot = {
   members: SessionMember[];
 };
 
-/** Management authority and its disclosed evidence come from one current stored snapshot. */
 export function readSessionMembersInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   sessionKey: string,

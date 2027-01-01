@@ -20,7 +20,6 @@ function filledIcon(path: string, fillRule?: "evenodd") {
   );
 }
 
-// Apps-only platform marks; apps.css fills .icon--filled and strokes the other glyphs.
 const appsBrandIcons = {
   watch: () => (
     <svg viewBox="0 0 24 24">
@@ -51,7 +50,6 @@ const appsBrandIcons = {
 type AppsProps = {
   onNavigate: (routeId: RouteId) => void;
   macGatewayLaunchUrl?: string | null;
-  /** Opens the device-pairing dialog; absent when the operator cannot pair. */
   onPairDevice?: () => void;
 };
 
@@ -61,7 +59,6 @@ type AppCardCta =
 
 type AppCard = {
   id: string;
-  /** Two-stop gradient behind the card art; also covers image load latency. */
   gradient: readonly [string, string];
   icon: () => JSX.Element;
   copyKey: string;
@@ -259,7 +256,6 @@ function CardCta(props: {
 function AppCardView(props: { card: AppCard; options: AppsProps }) {
   const macGatewayLaunchUrl = () =>
     props.card.id === "macos" ? props.options.macGatewayLaunchUrl : null;
-  // A card whose only action is its docs link has nothing to lead with.
   const docsOnly = () =>
     props.card.ctas.length === 1 && props.card.ctas[0]?.labelKey === "appsPage.ctaDocs";
   return (

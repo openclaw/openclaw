@@ -5,7 +5,7 @@ export type SessionSnapshotInvalidationReason = "cache-eviction";
 
 export type SnapshotInvalidation =
   | { sessionKey: string; scopePrefix?: undefined; reason?: SessionSnapshotInvalidationReason }
-  | { sessionKey?: undefined; scopePrefix: string; reason?: undefined }
+  | { sessionKey?: undefined; scopePrefix: string; reason?: SessionSnapshotInvalidationReason }
   | { sessionKey?: undefined; scopePrefix?: undefined; reason?: undefined };
 
 type SnapshotInvalidationListener = (invalidation: SnapshotInvalidation) => void | Promise<void>;
@@ -14,7 +14,7 @@ export function sidebarSnapshotInvalidationMatches(
   sidebarKey: string,
   { sessionKey, scopePrefix, reason }: SnapshotInvalidation,
 ): boolean {
-  if (reason === "cache-eviction") {
+  if (sessionKey && reason === "cache-eviction") {
     return false;
   }
   if (!sessionKey) {
@@ -41,6 +41,7 @@ export function sidebarSnapshotDeletedSessionKey(
 }
 
 const SNAPSHOT_INVALIDATION_STORAGE_KEY = "openclaw.control.chatSnapshots.invalidate.v1";
+const SCOPE_EVICTION_KEY = "openclaw.control.chatSnapshots.evict.v1";
 const invalidationListeners = new Set<SnapshotInvalidationListener>();
 export let snapshotStoreGeneration = 0;
 
@@ -53,11 +54,11 @@ function notifySnapshotInvalidation(invalidation: SnapshotInvalidation): Promise
   ).then(() => undefined);
 }
 
-function parseSnapshotInvalidation(value: string): SnapshotInvalidation {
+function parseSnapshotInvalidation(value: string, evict: boolean): SnapshotInvalidation {
   try {
     const parsed = asNullableObjectRecord(JSON.parse(value));
     if (typeof parsed?.scopePrefix === "string" && parsed.scopePrefix.startsWith("scope:[")) {
-      return { scopePrefix: parsed.scopePrefix };
+      return { scopePrefix: parsed.scopePrefix, reason: evict ? "cache-eviction" : undefined };
     }
     if (typeof parsed?.sessionKey === "string" && parsed.sessionKey) {
       return {
@@ -68,15 +69,18 @@ function parseSnapshotInvalidation(value: string): SnapshotInvalidation {
       };
     }
   } catch {}
-  // Counter values from older tabs carried no scope, so they still retire every snapshot.
   return {};
 }
 
 export function publishSnapshotInvalidation(invalidation: SnapshotInvalidation): Promise<void> {
   const notified = notifySnapshotInvalidation(invalidation);
   try {
-    localStorage.setItem(SNAPSHOT_INVALIDATION_STORAGE_KEY, JSON.stringify(invalidation));
-    localStorage.removeItem(SNAPSHOT_INVALIDATION_STORAGE_KEY);
+    const key =
+      invalidation.scopePrefix && invalidation.reason
+        ? SCOPE_EVICTION_KEY
+        : SNAPSHOT_INVALIDATION_STORAGE_KEY;
+    localStorage.setItem(key, JSON.stringify(invalidation));
+    localStorage.removeItem(key);
   } catch {}
   return notified;
 }
@@ -86,11 +90,11 @@ export function subscribeSnapshotInvalidation(listener: SnapshotInvalidationList
   return () => invalidationListeners.delete(listener);
 }
 
-// Cross-tab invalidation belongs to the module lifetime, independently of mounted pages.
 if (typeof window !== "undefined") {
   listen(window, "storage", (event) => {
-    if (event.key === SNAPSHOT_INVALIDATION_STORAGE_KEY && event.newValue !== null) {
-      void notifySnapshotInvalidation(parseSnapshotInvalidation(event.newValue)).catch(
+    const evict = event.key === SCOPE_EVICTION_KEY;
+    if ((evict || event.key === SNAPSHOT_INVALIDATION_STORAGE_KEY) && event.newValue !== null) {
+      void notifySnapshotInvalidation(parseSnapshotInvalidation(event.newValue, evict)).catch(
         (error: unknown) => {
           console.error("[chat-snapshot-cache] cross-tab invalidation failed", error);
         },

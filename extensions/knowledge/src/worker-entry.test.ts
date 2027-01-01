@@ -40,7 +40,6 @@ it.each([
     });
     const sdk = path.join(root, "host SDK #.mjs");
     await writeFile(sdk, 'export const marker = "host-selected-sdk";');
-    // The lazy host boundary consumes an alias absent from node_modules and an ordinary builtin.
     await writeFile(
       path.join(root, `${name}-host.js`),
       `import { marker } from "openclaw/plugin-sdk/worker-fixture";

@@ -25,6 +25,7 @@ import {
   ConfigMutationConflictError,
   resolveConfigIncludeWriteBoundary,
   mutateConfigFile,
+  withConfigMutationLock,
   replaceConfigFile,
   transformConfigFileWithRetry,
 } from "./mutate.js";
@@ -40,8 +41,10 @@ import {
   resolveIncludeTarget,
 } from "./mutate.test-support.js";
 import { resolveConfigPath } from "./paths.js";
+import { hasUnresolvedConfigPath } from "./resolution-facts.js";
 import {
   registerManagedRuntimeConfigWriteOwner,
+  registerRuntimeConfigWriteListener,
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot,
   setRuntimeConfigSnapshotRefreshHandler,
@@ -425,18 +428,62 @@ describe("config mutate helpers", () => {
       fileLockMocks.withFileLock.mockRejectedValueOnce(failure);
       const snapshot = createSnapshot({ hash: "hash-1", path: configPath, sourceConfig: {} });
 
-      await expect(replaceConfigFile({ snapshot, nextConfig: {} })).rejects.toMatchObject({
-        message: `OpenClaw cannot write to the config directory ${configuredDir}. Fix its ownership or permissions, then try again. Underlying error: ${failure.message}`,
-        cause: failure,
-      });
+      await withEnvAsync(
+        { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+        async () => {
+          await expect(replaceConfigFile({ snapshot, nextConfig: {} })).rejects.toMatchObject({
+            message: `OpenClaw cannot write to the config directory ${configuredDir}. Check its ownership and permissions. Restore write access and retry. For additional checks, you can run openclaw doctor --fix. Underlying error: ${failure.message}`,
+            cause: failure,
+          });
+        },
+      );
     },
   );
+
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "diagnoses a pathless permission denial only while acquiring the config lock",
+    async () => {
+      const dir = await suiteRootTracker.make("lock-no-path");
+      const lockPath = path.join(dir, "openclaw.json");
+      const failure = Object.assign(new Error("Permission denied"), { code: "EACCES" });
+      const mutate = vi.fn(async () => {
+        throw failure;
+      });
+      await fs.chmod(dir, 0o555);
+      try {
+        fileLockMocks.withFileLock.mockRejectedValueOnce(failure);
+        await withEnvAsync(
+          { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+          async () => {
+            await expect(withConfigMutationLock({ lockPath }, mutate)).rejects.toMatchObject({
+              message: expect.stringContaining(
+                `cannot write to the config directory ${dir}. Check its ownership and permissions. Restore write access and retry. For additional checks, you can run openclaw --profile work doctor --fix`,
+              ),
+              cause: failure,
+            });
+          },
+        );
+        expect(mutate).not.toHaveBeenCalled();
+        await expect(withConfigMutationLock({ lockPath }, mutate)).rejects.toBe(failure);
+        expect(mutate).toHaveBeenCalledOnce();
+      } finally {
+        await fs.chmod(dir, 0o700);
+      }
+    },
+  );
+
+  it("preserves a pathless lock denial when the config directory is writable", async () => {
+    const dir = await suiteRootTracker.make("lock-writable");
+    const failure = Object.assign(new Error("Permission denied"), { code: "EPERM" });
+    fileLockMocks.withFileLock.mockRejectedValueOnce(failure);
+    await expect(
+      withConfigMutationLock({ lockPath: path.join(dir, "openclaw.json") }, async () => {}),
+    ).rejects.toBe(failure);
+  });
 
   it("preserves a permission failure raised outside the config directory", async () => {
     const configDir = await suiteRootTracker.make("lock-unrelated-permission");
     const configPath = path.join(configDir, "openclaw.json");
-    // The caller's mutation runs inside the lock scope, so its own EACCES must not be
-    // relabelled as a config-directory permission problem.
     const failure = Object.assign(
       new Error("EACCES: permission denied, open '/elsewhere/secret'"),
       {
@@ -457,6 +504,38 @@ describe("config mutate helpers", () => {
       );
       expect(ioMocks.writeConfigFile).not.toHaveBeenCalled();
     });
+  });
+
+  it("reapplies only the verified saved revision without serializing the file", async () => {
+    const config = {
+      gateway: { nodes: { ssh: { Lab: { host: "saved.example", user: "dev", port: 22 } } } },
+    };
+    const snapshot = snapshotOf("saved", config, { path: resolveConfigPath() });
+    ioMocks.readConfigFileSnapshotForWrite.mockResolvedValue(readResult(snapshot));
+    const release = registerManagedRuntimeConfigWriteOwner(snapshot.path, async (source) => ({
+      runtimeConfig: source,
+      compareConfig: source,
+    }));
+    const notify = vi.fn();
+    const unsubscribe = registerRuntimeConfigWriteListener(notify);
+    try {
+      const apply = (reapplySaved: ConfigFileSnapshot) =>
+        replaceConfigFile({
+          sourceConfig: config,
+          baseHash: snapshot.hash,
+          reapplySaved,
+        });
+      await expect(apply({ ...snapshot, sourceConfig: {} })).rejects.toThrow("config changed");
+      expect(notify).not.toHaveBeenCalled();
+      await expect(apply(snapshot)).resolves.toMatchObject({ persistedHash: snapshot.hash });
+      expect(notify).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sourceConfig: config, persistedHash: snapshot.hash }),
+      );
+      expect(ioMocks.writeConfigFile).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      release();
+    }
   });
 
   it("does not report a root-only hash as the revision of an included config", async () => {
@@ -1088,6 +1167,37 @@ describe("config mutate helpers", () => {
 
     expect(events).toEqual(["runtime", "caller:true"]);
     await expect(fs.readFile(pluginsPath, "utf-8")).resolves.toBe(initialPluginsRaw);
+  });
+
+  it("preserves missing SSH credential facts for managed include preflight", async () => {
+    const machine = { host: "lab.example", user: "dev", port: 22 };
+    const { snapshot, configPath, file, configIO, writeOptions } = await configFixture(
+      "ssh-include",
+      {
+        "openclaw.json": { gateway: { nodes: { ssh: { $include: "./machines.json" } } } },
+        "machines.json": { Lab: machine },
+      },
+    );
+    const release = registerManagedRuntimeConfigWriteOwner(configPath, async (source) => {
+      expect(hasUnresolvedConfigPath(source, "gateway.nodes.ssh.Lab.password")).toBe(true);
+      throw new Error("missing password");
+    });
+    try {
+      const nextConfig = structuredClone(snapshot.sourceConfig);
+      setConfigValueAtPath(
+        nextConfig,
+        ["gateway", "nodes", "ssh", "Lab", "password"],
+        "${_MISSING_LAB_PASSWORD}",
+      );
+      await expect(replacePrepared(snapshot, writeOptions, nextConfig, configIO)).rejects.toThrow(
+        "missing password",
+      );
+      expect(JSON.parse(await fs.readFile(file("machines.json"), "utf8"))).toEqual({
+        Lab: machine,
+      });
+    } finally {
+      release();
+    }
   });
 
   it("uses the published restart env source for isolated managed include writes", async () => {

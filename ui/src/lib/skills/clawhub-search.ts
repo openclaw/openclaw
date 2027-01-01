@@ -28,7 +28,6 @@ export async function loadSkillCategories(
   try {
     return await client.request<SkillsCategoriesResult>("skills.categories", {});
   } catch (error) {
-    // The optional taxonomy must not hold a usable, independently ranked feed.
     return { categories: [], error: formatUiError(error) };
   }
 }

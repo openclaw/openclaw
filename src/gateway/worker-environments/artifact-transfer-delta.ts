@@ -13,7 +13,6 @@ import {
 } from "../../shared/worker-bundle-hash.js";
 import { DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS } from "../../shared/worker-bundle-limits.js";
 
-/** A request-private representation of the already admitted, immutable archive. */
 export async function prepareArtifactDelta(
   source: { handle: FileHandle; bytes: number; sha256: string },
   selection: Buffer | undefined,

@@ -1,4 +1,3 @@
-// Non-interactive API key tests cover flag, environment, auth-profile, and secret-ref mode precedence.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiKeyCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";

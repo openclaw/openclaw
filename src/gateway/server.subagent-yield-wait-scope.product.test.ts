@@ -36,7 +36,6 @@ const FOLLOWUP = "Continue with the follow-up check after requester completion."
 const CLAIM = "Wait for a message from the middle runner.";
 
 function waitForRun(client: GatewayClient, runId: string) {
-  // The transport must outlive the server's observation window.
   return client.request("agent.wait", { runId, timeoutMs: 30_000 }, { timeoutMs: 35_000 });
 }
 
@@ -63,7 +62,6 @@ function calledTools(body: unknown): string[] {
   );
 }
 
-/** Text the requester was given after its own sessions_yield result. */
 function textAfterToolOutput(body: unknown, name: string): string {
   const items = inputItems(body);
   const call = items.findLast((item) => item?.type === "function_call" && item.name === name);
@@ -167,7 +165,11 @@ async function startModelServer(
     if (raw.includes(middleTask)) {
       if (completion === "successor") {
         if (!calls.includes("sessions_spawn")) {
-          writeToolCall(response, "sessions_spawn", { task: leafTask, context: "isolated" });
+          writeToolCall(response, "sessions_spawn", {
+            task: leafTask,
+            context: "isolated",
+            expectsCompletionMessage: false,
+          });
           return;
         }
         const leaf = findSubagentSpawnReceipt(toolOutput(body, "sessions_spawn"));
@@ -316,24 +318,19 @@ it("treats a subagent's waitFor yield for its own children as a child wait, not 
       idempotencyKey: `yield-wait-scope-${randomUUID()}`,
       deliver: false,
     });
-    await expect(waitForRun(gateway.client, accepted.runId)).resolves.toMatchObject({
-      status: "ok",
-    });
-
-    // The root is woken once, by the middle runner's completion carrying the leaf
-    // answer, and is never told the runner is paused awaiting a sessions_send.
     const settlement = await within(
       model.middleDone,
       60_000,
       () =>
         `root never received the middle completion; root wakes: ${JSON.stringify(model.rootSettlements)}`,
     );
+    await expect(waitForRun(gateway.client, accepted.runId)).resolves.toMatchObject({
+      status: "ok",
+    });
     expect(settlement).toContain(`${MIDDLE_DONE}: ${LEAF_ANSWER}`);
     expect(model.rootSettlements.filter((text) => text.includes(PAUSE_NOTICE))).toEqual([]);
     expect(model.rootSettlements).toHaveLength(1);
 
-    // The middle runner's own leaf completion resumed it, so its yield was an
-    // ordinary child wait, and the tool result says waitFor was not applied.
     const yielded = JSON.parse(await model.middleYieldResult) as Record<string, unknown>;
     expect(yielded).toMatchObject({
       status: "yielded",
@@ -388,7 +385,6 @@ it.each([
       }
     };
     const stop = subscribeSubagentRunChanges("persistence", observeChild);
-    // An earlier yield-status event can overlap the terminal row publication.
     const stopClosed = onSessionLifecycleEvent((event) => {
       if (
         event.sessionKey === child?.childSessionKey &&
@@ -492,7 +488,6 @@ it.each([
       });
       expect(entry).toBeDefined();
       expect(entry?.lifecycleRunId).toBe(claimed ? undefined : child.runId);
-      // The writer fence remains, but the completed wait must allow a new turn.
       const followup = await gateway.client.request<{ runId: string; status: string }>(
         "sessions.send",
         {
@@ -547,7 +542,7 @@ it("closes a claimed child's message wait when its requester task finishes throu
     token: "yield-wait-scope-token",
     onEvent: ({ event, payload }) => {
       const change = payload as
-        | { sessionKey?: string; yieldWaitReasons?: string[] | null }
+        | { sessionKey?: string; yieldWaitReasons?: string[] | null; hasActiveRun?: boolean }
         | undefined;
       if (
         event !== "sessions.changed" ||
@@ -556,7 +551,11 @@ it("closes a claimed child's message wait when its requester task finishes throu
       ) {
         return;
       }
-      if (change.yieldWaitReasons?.length === 1 && change.yieldWaitReasons[0] === "children") {
+      if (
+        change.yieldWaitReasons?.length === 1 &&
+        change.yieldWaitReasons[0] === "children" &&
+        change.hasActiveRun === false
+      ) {
         sawRequesterWait = true;
         requesterWaitPublished.resolve();
       } else if (sawRequesterWait && change.yieldWaitReasons === null) {
@@ -564,13 +563,18 @@ it("closes a claimed child's message wait when its requester task finishes throu
       }
     },
   });
+  let bootstrap: SpawnReceipt | undefined;
   let child: SpawnReceipt | undefined;
   let successor: { runId: string } | undefined;
+  const bootstrapCleanedUp = createDeferred();
   const requesterParked = createDeferred();
   const childParked = createDeferred();
   const successorCommitted = createDeferred();
   const closed = createDeferred();
   const observeRows = () => {
+    if (bootstrap && getSubagentRunByRunId(bootstrap.runId)?.cleanupCompletedAt !== undefined) {
+      bootstrapCleanedUp.resolve();
+    }
     if (requester && getSubagentRunByRunId(requester.runId)?.pauseReason === "sessions_yield") {
       requesterParked.resolve();
     }
@@ -619,14 +623,12 @@ it("closes a claimed child's message wait when its requester task finishes throu
       deliver: false,
     });
     requester = await within(model.spawned, 30_000, () => "root never spawned the requester");
-    const bootstrap = await within(
-      model.leafSpawned,
-      30_000,
-      () => "requester never spawned its leaf",
-    );
+    bootstrap = await within(model.leafSpawned, 30_000, () => "requester never spawned its leaf");
     await expect(waitForRun(gateway.client, bootstrap.runId)).resolves.toMatchObject({
       status: "ok",
     });
+    observeRows();
+    await within(bootstrapCleanedUp.promise, 30_000, () => "bootstrap leaf never finished cleanup");
     model.allowFollowup();
     child = await within(model.claimed, 30_000, () => "requester never claimed the leaf follow-up");
     observeRows();
@@ -638,8 +640,6 @@ it("closes a claimed child's message wait when its requester task finishes throu
     expect(
       await gateway.client.request("sessions.describe", { key: requester.childSessionKey }),
     ).toMatchObject({ session: { yieldWaitReasons: ["children"], hasActiveRun: false } });
-    // The child's pause wakes its yielded requester through the real settlement
-    // path, which adopts the original task before the model finishes it.
     model.allowMessageWait();
     await within(childParked.promise, 30_000, () => "claimed child never parked for a message");
     await within(

@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 export const frozenTargetEntrypoint = "scripts/preflight-frozen-target-contracts.mjs";
 const survivorDirectory = "scripts/e2e/lib/upgrade-survivor";
 
-/** The cold admission closure, without installing or executing selected-source dependencies. */
 export function copyFrozenTargetTooling(root: string, extra: string[] = []) {
   const files = [
     frozenTargetEntrypoint,

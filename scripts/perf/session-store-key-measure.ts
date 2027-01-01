@@ -1,15 +1,3 @@
-/**
- * Store-key owner CPU/allocation benchmark; no Gateway or live state.
- * 10k synthetic keys across 40 agents, 3k batches of 65 client lookups.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-store-key-measure.ts
- * Add --source <saved-session-store-key.ts> for the baseline owner, or
- * --mode allocation for a separate sampled-allocation pass including collected objects.
- * --operation identity measures repeated sharing routing derivation on a frozen
- * 40-agent config; --operation routing includes readSessionRoutingFacts per check.
- * Run five alternating base/candidate pairs per mode. Accept identical output
- * digests with lower CPU/allocation; timing runs are untraced. This does not
- * measure whole-Gateway latency, GC, or model turns.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

@@ -1,4 +1,5 @@
 import { createMemo, onSettled } from "solid-js";
+import { isSettingsTakeover } from "../app-navigation.ts";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import type { ShellViewHost } from "../app/app-shell-view-state.ts";
 import { hasOperatorReadAccess } from "../app/operator-access.ts";
@@ -18,7 +19,6 @@ import {
   type SettingsSidebarProps,
 } from "./settings-sidebar.tsx";
 
-/** Save feedback props, with commands retired when the route or connection moves on. */
 function useSaveIndicatorProps(host: () => ShellViewHost) {
   let commandLifetime = Promise.withResolvers<void>();
   const retireCommands = () => {
@@ -29,7 +29,6 @@ function useSaveIndicatorProps(host: () => ShellViewHost) {
     const context = host().context!;
     let location = context.router.getState().location;
     let epoch = currentConfigConnectionEpoch(context.runtimeConfig.state);
-    // Owner notifications release actions before a held transition can park cleanup.
     const stopRoute = context.router.subscribe(() => {
       const next = context.router.getState().location;
       if (!sameRouteLocation(next, location)) {
@@ -59,21 +58,18 @@ function useSaveIndicatorProps(host: () => ShellViewHost) {
     const context = host().context!;
     const runtimeConfig = context.runtimeConfig.state;
     const overlaySnapshot = context.overlays.snapshot;
-    // The install outlives update.run; reconciliation owns the busy state.
     const updateBusy = overlaySnapshot.updateRunning || overlaySnapshot.updateReconciliationPending;
     return {
       status: runtimeConfig.configRecoveryError
         ? "recovery"
         : !runtimeConfig.connected && runtimeConfig.configAutoSaveStatus === "paused"
-          ? // Nothing can save yet; the connection notice already says why. The draft stays.
-            "idle"
+          ? "idle"
           : runtimeConfig.configAutoSaveStatus,
       lastError: runtimeConfig.configRecoveryError ?? runtimeConfig.lastError,
       needsApply:
         runtimeConfig.connected &&
         runtimeConfig.configNeedsApply &&
         !runtimeConfig.configApplyPromptHeld,
-      // A dirty draft whose autosave is blocked has no save coming, so it never reads as one.
       pending: runtimeConfig.connected && runtimeConfig.configAutoSaveScheduled,
       savedNotice: runtimeConfig.configSavedNotice,
       saving: runtimeConfig.configSaving,
@@ -98,7 +94,6 @@ function useSaveIndicatorProps(host: () => ShellViewHost) {
   });
 }
 
-/** Both kinds of feedback follow the Settings page, even when the sidebar is closed. */
 export function ShellSettingsFeedback(props: { host: ShellViewHost }) {
   const indicator = useSaveIndicatorProps(() => props.host);
   return (
@@ -112,7 +107,6 @@ export function ShellSettingsFeedback(props: { host: ShellViewHost }) {
   );
 }
 
-/** Prepare Settings-only state after its existing lazy renderer has loaded. */
 export function ShellSettingsSidebar(props: {
   host: ShellViewHost;
   sidebarProps: SettingsSidebarFallbackProps;
@@ -127,7 +121,6 @@ export function ShellSettingsSidebar(props: {
   );
   const schemaOutcome = createMemo(() => {
     const requested = schemaReceipt().result;
-    // Each receipt starts empty; prior matches cannot stay actionable while it loads.
     return createMemo(() => requested, { loadingValue: null });
   });
   const searchSchema = () => {
@@ -146,7 +139,6 @@ export function ShellSettingsSidebar(props: {
     }
     return searchSchema() !== null;
   };
-  // Keep schema presentation separate from unrelated Save transitions.
   const searchParams = createMemo(() => {
     const host = props.host;
     host.shellRevision();
@@ -181,7 +173,16 @@ export function ShellSettingsSidebar(props: {
           ? context.agents.listRead
           : null,
       agentIdentity: context.agentIdentity,
-      settingsAgentSelection: context.settingsAgentSelection,
+      settingsAgentSelection:
+        props.sidebarProps.activeRouteId === "settings" ||
+        isSettingsTakeover(
+          props.sidebarProps.activeRouteId,
+          gatewaySnapshot.hello?.controlUiTabs,
+          host.routeState.location,
+          context.basePath,
+        )
+          ? context.settingsAgentSelection
+          : context.agentSelection,
       activePathname: host.routeState.location?.pathname ?? "",
       activeSearch: host.routeState.location?.search ?? "",
       activeHash: host.routeState.location?.hash ?? "",
@@ -189,7 +190,6 @@ export function ShellSettingsSidebar(props: {
       gatewayVersion: config.serverVersion ?? gatewaySnapshot.hello?.server?.version ?? "",
       searchSchemaReady,
       onRetrySearchSchema: () => {
-        // The receipt presents failure; consume unexpected activation rejection here too.
         void context.runtimeConfig.refreshSchema().catch(() => {});
       },
       onRetryConnect: callbacks.retryGateway,
@@ -202,9 +202,7 @@ export function ShellSettingsSidebar(props: {
               context.runtimeConfig.ensureLoaded(),
               context.runtimeConfig.ensureSchemaLoaded(),
             ]);
-          } catch {
-            // The owners retain read failures; search input stays available.
-          }
+          } catch {}
         }
       },
       saveIndicator: saveIndicator(),

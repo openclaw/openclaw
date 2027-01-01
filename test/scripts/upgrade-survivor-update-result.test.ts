@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { packToArchive } from "../../src/plugins/test-helpers/archive-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { packUpgradeCandidate } from "./upgrade-survivor-candidate.test-support.js";
+import { readJson, writeJson } from "./upgrade-survivor-io.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const command = resolve("scripts/e2e/lib/upgrade-survivor/assertions.mjs");
@@ -59,14 +60,11 @@ it.skipIf(process.platform === "win32").each<[string, SchemaOverrides]>([
   const candidate = join(root, "candidate.tgz");
   if (kind === "tarball") {
     mkdirSync(join(root, "package"));
-    writeFileSync(
-      join(root, "package/package.json"),
-      JSON.stringify({
-        name: "openclaw",
-        version,
-        ...(schema === undefined ? {} : { openclaw: { schemaVersions: { state: schema } } }),
-      }),
-    );
+    writeJson(join(root, "package/package.json"), {
+      name: "openclaw",
+      version,
+      ...(schema === undefined ? {} : { openclaw: { schemaVersions: { state: schema } } }),
+    });
     await packToArchive({ pkgDir: join(root, "package"), outDir: root, outName: "candidate.tgz" });
   }
   const resolveCandidate = survivorFunctions(
@@ -124,7 +122,7 @@ assert_survival
       expect(existsSync(candidate)).toBe(false);
     }
     if (baseline === "2026.9.2" && version === "2026.9.3") {
-      expect(JSON.parse(readFileSync(join(root, "schema-after-update.json"), "utf8"))).toEqual({
+      expect(readJson(join(root, "schema-after-update.json"))).toEqual({
         publishedVersion: actual,
         contentVersion: actual,
       });
@@ -192,18 +190,15 @@ it.each<{
       future ? "future.tgz" : "candidate.tgz",
       after,
     );
-    writeFileSync(join(root, "serving.json"), JSON.stringify({ rpc: { ok: true, server: after } }));
+    writeJson(join(root, "serving.json"), { rpc: { ok: true, server: after } });
     if (pendingActivation || residentRestart) {
       mkdirSync(join(state, "git-install/releases"), { recursive: true });
-      writeFileSync(
-        join(root, "committed-trial.json"),
-        JSON.stringify({
-          ...after,
-          runId: "prepared-run",
-          phase: "committed",
-          outcome: { status: "succeeded" },
-        }),
-      );
+      writeJson(join(root, "committed-trial.json"), {
+        ...after,
+        runId: "prepared-run",
+        phase: "committed",
+        outcome: { status: "succeeded" },
+      });
     }
     if (pendingActivation) {
       const receipt = {
@@ -214,26 +209,24 @@ it.each<{
         steps: [],
       };
       mkdirSync(join(state, "state"));
-      writeFileSync(
-        join(state, "git-install", "releases", ".trial"),
-        JSON.stringify({ runId: receipt.runId, phase: "pending" }),
-      );
-      writeFileSync(join(root, "command-receipt.json"), JSON.stringify(receipt));
-      writeFileSync(
-        join(root, "status-receipt.json"),
-        JSON.stringify({ lastRun: { ...receipt, phase: "finished", status: settlement } }),
-      );
-      writeFileSync(
-        join(root, "gateway-probe.json"),
-        JSON.stringify({
-          targets: [{ url: "ws://127.0.0.1:18789", connect: { ok: true }, server: after }],
-        }),
-      );
+      writeJson(join(state, "git-install", "releases", ".trial"), {
+        runId: receipt.runId,
+        phase: "pending",
+      });
+      writeJson(join(root, "command-receipt.json"), receipt);
+      writeJson(join(root, "status-receipt.json"), {
+        lastRun: { ...receipt, phase: "finished", status: settlement },
+      });
+      writeJson(join(root, "gateway-probe.json"), {
+        targets: [{ url: "ws://127.0.0.1:18789", connect: { ok: true }, server: after }],
+      });
       const database = new DatabaseSync(join(state, "state", "openclaw.sqlite"));
       try {
-        database.exec("CREATE TABLE update_runs (run_id TEXT, phase TEXT, status TEXT)");
+        database.exec(
+          "CREATE TABLE update_runs (run_id TEXT, phase TEXT, status TEXT, reason TEXT)",
+        );
         database
-          .prepare("INSERT INTO update_runs VALUES (?, ?, ?)")
+          .prepare("INSERT INTO update_runs (run_id, phase, status) VALUES (?, ?, ?)")
           .run(receipt.runId, settlement === "running" ? "activating" : "finished", settlement);
       } finally {
         database.close();
@@ -248,10 +241,7 @@ it.each<{
       survivorFunctions("await_resident_plugin_maintenance", "assert_managed_membership_warning"),
       survivorFunctions("check_gateway_status", "run_live_models"),
     ].join("\n");
-    writeFileSync(
-      join(root, "config.json"),
-      JSON.stringify({ update: { channel: persistedChannel } }),
-    );
+    writeJson(join(root, "config.json"), { update: { channel: persistedChannel } });
     const expectedSpec = `file:${tarball}`;
     const result = spawnSync(
       "bash",
@@ -512,7 +502,7 @@ function deferredUpdate() {
 
 function check(result: unknown) {
   const filename = join(tempDirs.make("survivor-update-result-"), "update.json");
-  writeFileSync(filename, JSON.stringify(result));
+  writeJson(filename, result);
   return spawnSync(
     process.execPath,
     [command, "assert-recoverable-update-json", filename, "2026.8.1", "", "2026.7.1-2"],

@@ -88,7 +88,6 @@ it("shares one native carrier for turn capacity and model context", async () => 
   );
   expect(getModelTransportContext()).toBeUndefined();
   expect(ambient.getStore()).toBeUndefined();
-  // Each additional native carrier is copied by every later work-scope transition.
   expect(new Set([...runs.mock.contexts, ...entries.mock.contexts]).size).toBe(1);
 });
 

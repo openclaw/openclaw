@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Captures placement, inventory, and context-meter proof in both themes.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { chromium } from "playwright";

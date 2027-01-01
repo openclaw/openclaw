@@ -15,11 +15,6 @@ import type { RunResult } from "./invoke-types.js";
 
 const OUTPUT_CAP = 200_000;
 
-// libuv reports a failed pre-exec `chdir(cwd)` as `spawn <argv0> ENOENT`, which
-// blames the shell/command instead of the missing working directory.
-// When the spawn cwd is set but is not a usable directory, name the real cause.
-// Diagnostic only: the run still fails closed — the cwd is never dropped to fall
-// back to the node's default directory.
 function clarifyNodeExecCwdSpawnError(
   error: NodeJS.ErrnoException,
   cwd: string | undefined,
@@ -31,8 +26,6 @@ function clarifyNodeExecCwdSpawnError(
   let reason: "does not exist" | "is not a directory";
   try {
     const stats = fs.statSync(cwd);
-    // An existing directory means the cwd is fine and the ENOENT is about the
-    // executable itself; leave the original message untouched.
     if (stats.isDirectory()) {
       return message;
     }
@@ -64,8 +57,6 @@ export async function runCommand(
     const servicePath = env?.PATH;
     let childEnv: NodeJS.ProcessEnv | undefined = env;
     const [shell, flag, script] = argv;
-    // OpenClaw's generated shell envelope carries its script outside argv; only the
-    // login form needs service PATH restoration.
     if (argv.length === 3 && shell === "/bin/sh" && (flag === "-lc" || flag === "-c") && script) {
       const shellEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
       const carried =
@@ -91,7 +82,6 @@ export async function runCommand(
         captureOutput: false,
         onStdout: (chunk) => appendCapturedOutput(output, chunk, OUTPUT_CAP, "head"),
       });
-      // Foreground node exec has no input channel. Send terminal EOF, not typed shell input.
       try {
         run.stdin?.end();
       } catch (error) {

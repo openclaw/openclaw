@@ -171,7 +171,7 @@ it.each(["removed", "replaced"])("closes after %s state lock", async (ending) =>
     expect(() => successor.assertCurrent()).toThrow(/closed/);
   } finally {
     owner.release();
-    fs.rmSync(owner.path, { force: true }); // Only this test's synthetic successor lock.
+    fs.rmSync(owner.path, { force: true });
     await Promise.allSettled([
       creator.release(),
       canonical.release(),

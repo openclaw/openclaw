@@ -1,17 +1,3 @@
-/**
- * Measures SIGTERM-to-exit while expired subagent retention runs on an isolated dist Gateway.
- * First create synthetic state with scripts/perf/team-shape-fixture.ts
- * --state-dir <synthetic-state-directory> --team-stress
- * --sessions 10800 --runs 4300 --settled-runs --transcript-mib 1 --projects 4 --approvals 24 --cron 40.
- * Run: node --import ./scripts/tsx.mjs scripts/perf/gateway-shutdown-sweep-measure.ts
- *   <synthetic-state-directory> <new-output-directory> [reload-cycles=3] [--allocations]
- * Replay a fresh copy of the same offline fixture at the same path for each arm.
- * The script enables one-minute retention, 40 bundled plugins, one synthetic plugin,
- * and 65 clients. It never connects to an existing Gateway. Logs contain startup/close
- * phase traces; resources.jsonl records shutdown CPU, heap/RSS, GC and loop samples.
- * Allocation sampling is a separate diagnostic pass, not latency acceptance evidence.
- * This measures maintenance shutdown, not active model-turn recovery or steady-state throughput.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { openSync, closeSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
@@ -51,7 +37,6 @@ while (port < 40000) {
 }
 const config = path.join(root, "openclaw.json");
 const cfg: OpenClawConfig = JSON.parse(readFileSync(config, "utf8"));
-// Exercise expired retention, rather than the stress fixture's protected 24-hour cohort.
 cfg.agents = {
   ...cfg.agents,
   defaults: {

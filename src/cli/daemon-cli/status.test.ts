@@ -1,4 +1,3 @@
-// Daemon status tests cover service status gathering and CLI responses.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";

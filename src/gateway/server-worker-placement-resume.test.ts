@@ -16,7 +16,10 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { createGatewayWorkerPlacementRuntime } from "./server-worker-placement-startup.js";
 import { createRuntimeFactory } from "./server-worker-placement.test-support.js";
-import { REQUEST } from "./worker-environments/placement-dispatch-test-fixtures.js";
+import {
+  PLACEMENT_CREATED_AT_MS,
+  REQUEST,
+} from "./worker-environments/placement-dispatch-test-fixtures.js";
 import { createHarness } from "./worker-environments/placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import * as support from "./worker-environments/service.test-support.js";
@@ -25,15 +28,16 @@ support.setupWorkerEnvironmentServiceSuite();
 const createRuntime = createRuntimeFactory(createGatewayWorkerPlacementRuntime, getRuntimeConfig);
 
 it.each([
-  { executionMode: "remote-exec", outcome: "completed", state: "reclaimed" },
-  { executionMode: "remote-exec", outcome: "completed", state: "failed" },
-  { executionMode: "worker-turn", outcome: "stopped", state: "reclaimed" },
-  { executionMode: "remote-exec", outcome: "stopped", state: "reclaimed" },
-  { executionMode: "worker-turn", outcome: "superseded", state: "reclaimed" },
-  { executionMode: "remote-exec", outcome: "superseded", state: "reclaimed" },
+  { runtime: "codex", outcome: "completed", state: "reclaimed" },
+  { runtime: "codex", outcome: "completed", state: "failed" },
+  { runtime: "openclaw", outcome: "stopped", state: "reclaimed" },
+  { runtime: "codex", outcome: "stopped", state: "reclaimed" },
+  { runtime: "openclaw", outcome: "superseded", state: "reclaimed" },
+  { runtime: "codex", outcome: "superseded", state: "reclaimed" },
 ] as const)(
-  "resumes $state $executionMode until $outcome",
-  async ({ executionMode, outcome, state }) => {
+  "resumes $state $runtime remote-exec until $outcome",
+  async ({ runtime: sessionRuntime, outcome, state }) => {
+    const executionMode = "remote-exec";
     const actual = await vi.importActual<
       typeof import("./worker-environments/placement-dispatch.js")
     >("./worker-environments/placement-dispatch.js");
@@ -45,7 +49,7 @@ it.each([
     const { root, stateDb, config: baseConfig } = support.testState;
     const storePath = path.join(root, "sessions.sqlite");
     const config = { ...baseConfig, session: { store: storePath } };
-    const runId = `resumed-${executionMode}-turn`;
+    const runId = `resumed-${sessionRuntime}-turn`;
     const entry = {
       sessionId: REQUEST.sessionId,
       lifecycleRevision: "resume-generation",
@@ -67,9 +71,7 @@ it.each([
     moveDestinationMocks.resolveCanonicalSession.mockReturnValue(entry);
     moveDestinationMocks.findManagedWorktree.mockReturnValue(worktree);
     moveDestinationMocks.resolveExecutionMode.mockReturnValue(executionMode);
-    moveDestinationMocks.resolveSessionRuntime.mockReturnValue(
-      executionMode === "remote-exec" ? "codex" : "openclaw",
-    );
+    moveDestinationMocks.resolveSessionRuntime.mockReturnValue(sessionRuntime);
     const targetOwner = await vi.importActual<
       typeof import("./server-worker-placement-session-target.js")
     >("./server-worker-placement-session-target.js");
@@ -83,7 +85,10 @@ it.each([
       targetOwner.resolveWorkerPlacementSessionTarget,
     );
 
-    const placements = createWorkerSessionPlacementStore({ database: stateDb });
+    const placements = createWorkerSessionPlacementStore({
+      database: stateDb,
+      now: () => PLACEMENT_CREATED_AT_MS,
+    });
     const previous = await createHarness(stateDb, placements, { workspacePath: root });
     const active = await previous.service.dispatch({ ...REQUEST, executionMode });
     if (state === "failed") {

@@ -30,7 +30,6 @@ export type DiscordAudioFrame = {
   recordingEpoch: bigint;
 };
 
-// Playback counters are worker-owned; main reads them without a per-chunk handshake.
 export const DISCORD_AUDIO_CLOCK_BYTES = 24;
 export const DISCORD_AUDIO_PLAYED_BYTES = 0;
 const DISCORD_AUDIO_OUTPUT_STATUS = 1;
@@ -38,7 +37,6 @@ export const DISCORD_AUDIO_STARTED = 2;
 export const DISCORD_CONTINUOUS_CLOCK_BYTES = 24;
 export const DISCORD_CONTINUOUS_ACTIVE = 0;
 export const DISCORD_CONTINUOUS_SOURCE_BYTES = 1;
-// Main arms +epoch, the worker claims -epoch at playback start, and main retires to zero.
 export const DISCORD_CONTINUOUS_EXACT_SPEECH = 2;
 export const DiscordAudioOutputStatus = {
   Buffering: 0n,

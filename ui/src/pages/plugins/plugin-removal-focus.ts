@@ -9,8 +9,6 @@ const removalFeedback = new WeakMap<
   RemovalFeedback & { hello: ApplicationGatewaySnapshot["hello"]; pathname: string }
 >();
 
-/** The router admits a replacement synchronously, before its new page renders.
- * Key feedback to that exact navigation, not a later visit to the same URL. */
 export function replaceWithRemovedPlugin(
   context: ApplicationContext,
   pathname: string,
@@ -57,10 +55,6 @@ export function createPluginPageTargets() {
       return () => installActions.delete(action);
     },
     openInstallAction: () => [...installActions].find((action) => action.open),
-    /**
-     * Confirmed removal retires the focused Uninstall control. Move focus that fell to the
-     * document body onto the remaining view's heading; leave focus the user moved elsewhere.
-     */
     focusAfterRemoval: (trigger: Element | null) => {
       const heading = [...headings].findLast((candidate) => candidate.isConnected);
       focusHeading(trigger, heading);

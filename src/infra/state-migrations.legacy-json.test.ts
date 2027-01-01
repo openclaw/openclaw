@@ -50,7 +50,6 @@ describe.each(["detection", "migration"] as const)("legacy JSON %s", (phase) => 
           if (filePath !== sourcePath) {
             return readFile(filePath, options);
           }
-          // Let detection succeed, then fail the direct migration read.
           if (++sourceReads === 1 && phase === "migration") {
             return '[{"disabled":true}]';
           }

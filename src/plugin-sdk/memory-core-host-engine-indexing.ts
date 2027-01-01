@@ -1,4 +1,3 @@
-// Immutable preparation workers use pure helpers without loading providers or store writers.
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 
 export {

@@ -34,7 +34,6 @@ export function createLogbookActions(model: LogbookModel, getRetired: () => Prom
         }
         affects(read);
       }
-      // Retire presentation without cancelling the owner's admitted write.
       yield Promise.race([pending, retirement]);
       if (isCurrent()) {
         yield refresh(read);

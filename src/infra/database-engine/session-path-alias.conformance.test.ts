@@ -31,7 +31,6 @@ import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conforman
 
 const runtime = vi.hoisted(() => ({ execute: vi.fn<typeof executeAgentTurn>() }));
 
-// Keep chat admission, dispatch, actor custody, and transcript persistence real.
 vi.mock("../../auto-reply/reply/agent-runner-execution.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auto-reply/reply/agent-runner-execution.js")>()),
   executeAgentTurn: runtime.execute,
@@ -41,7 +40,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
   describe.skipIf(engine === "postgres" && !mixedAgentConnection)(
     `${engine} agent store through a state directory alias`,
     () => {
-      // Cover agent-store ownership while shared-state plugin discovery stays on SQLite.
       const pair = useMixedAgentPair("sqlite", engine);
 
       it("completes first chat and persists its admitted input", async () => {
@@ -68,7 +66,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
         setRuntimeConfigSnapshot(config, config);
         await loadOrCreateProcessDeviceIdentityAsync();
         const stateDatabase = withEngineStoreAdmission(() => openOpenClawStateDatabase());
-        // Gateway startup admits the database before the first chat creates a session.
         withEngineStoreAdmission(() => openOpenClawAgentDatabase({ agentId: "main" }));
         const scope = {
           agentId: "main",

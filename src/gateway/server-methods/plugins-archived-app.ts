@@ -18,21 +18,17 @@ import { hasIncompletePluginDiscovery } from "../../plugins/discovery-availabili
 import { resolveManagedPluginMetadata } from "../../plugins/management-service.js";
 import type { PluginDiagnostic } from "../../plugins/manifest-types.js";
 
-/** A narrow read for a historical card, not a catalog search or an install authorization. */
 export async function readArchivedApp(
   config: OpenClawConfig,
   { pluginId, slug }: NonNullable<PluginsCatalogBrowseParams["archivedApp"]>,
   showReinstallTarget: boolean,
   requestSignal?: AbortSignal,
 ): Promise<PluginsCatalogBrowseResult["archivedApp"]> {
-  // Read the managed installed index, not a viewer-filtered UI registry or an enriched catalog.
-  // Even the cached catalog presenter can start unrelated hosted-feed/publisher requests.
   const metadata = resolveManagedPluginMetadata(config, process.env);
   if (metadata.index.plugins.some((record) => record.pluginId === pluginId)) {
     const pluginName = metadata.byPluginId.get(pluginId)?.name;
     return { installed: true, ...(pluginName ? { pluginName } : {}) };
   }
-  // Missing from partial discovery (e.g. an inaccessible sideload path) isn't uninstall proof.
   const incomplete = (entries: readonly PluginDiagnostic[]) => {
     const relevant = entries.filter((entry) => !entry.pluginId || entry.pluginId === pluginId);
     return (
@@ -51,8 +47,6 @@ export async function readArchivedApp(
     return undefined;
   }
 
-  // Registry outages cannot undo an authoritative local absence, only withhold the action.
-  // Bound the two optional reads together: registry retries can outlast the browse RPC.
   const deadline = AbortSignal.timeout(5_000);
   const signal = requestSignal ? AbortSignal.any([requestSignal, deadline]) : deadline;
   const catalog = await fetchClawHubPluginCatalog({
@@ -61,8 +55,6 @@ export async function readArchivedApp(
     intent: "official",
     limit: 1,
   }).catch(() => undefined);
-  // The directory can translate the connector-native appId to a different canonical app slug.
-  // Fuzzy app or plugin results, including package namesakes, are never reinstall identities.
   const connection = catalog?.connectionsIncomplete ? undefined : catalog?.connections?.[0];
   const matches = connection?.connectors.filter(
     (entry) => entry.id === pluginId && entry.appId === slug,
@@ -75,11 +67,9 @@ export async function readArchivedApp(
     packageName: connector.packageName,
     signal,
   }).catch(() => undefined);
-  // The detail reader already verifies the exact requested package and installable family.
   if (!detail?.isOfficial || detail.runtimeId !== pluginId) {
     return { installed: false };
   }
-  // These exact registry-provided keys are resolved only through the authenticated icon endpoint.
   const { app } = connection;
   registerClawHubCatalogIconUrls([app.iconUrl, detail.iconUrl]);
   const iconUrl = app.iconUrl && resolveClawHubCatalogIconUrl(app.iconUrl);

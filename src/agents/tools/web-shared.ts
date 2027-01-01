@@ -30,8 +30,6 @@ export function resolveCacheTtlMs(value: unknown, fallbackMinutes: number): numb
 }
 
 export function normalizeCacheKey(value: string): string {
-  // Request paths and query values can be case-sensitive; only surrounding
-  // whitespace is non-semantic when callers compose cache keys.
   return value.trim();
 }
 
@@ -49,7 +47,6 @@ export function readCache<T>(
     cache.delete(key);
     return null;
   }
-  // A caller can shorten reuse without evicting an entry still valid for others.
   return now - entry.insertedAt < ttlMs ? { value: entry.value, cached: true } : null;
 }
 
@@ -143,8 +140,6 @@ export function sniffCharset(contentType: string | null, bytes: Uint8Array): str
 }
 
 function sniffDocumentCharset(bytes: Uint8Array): string | undefined {
-  // Commented-out metadata must not override declarations in the live document.
-  // An unfinished comment consumes the rest of the bounded scan as well.
   const head = latin1Decoder
     .decode(bytes.subarray(0, Math.min(bytes.byteLength, RESPONSE_CHARSET_SCAN_BYTES)))
     .replace(/<!--[\s\S]*?(?:--!?>|$)|<[A-Za-z!?/](?:"[^"]*"|'[^']*'|[^'">])*>/g, (tag) =>
@@ -183,7 +178,7 @@ export function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated 
 export async function readResponseBytes(
   res: Response,
   options?: { maxBytes?: number },
-): Promise<{ bytes: Uint8Array; truncated: boolean; bytesRead: number }> {
+): Promise<{ bytes: Uint8Array; truncated: boolean; bytesRead: number; interrupted: boolean }> {
   const maxBytesRaw = asPositiveFiniteNumber(options?.maxBytes);
   const maxBytes = maxBytesRaw === undefined ? undefined : Math.floor(maxBytesRaw);
 
@@ -192,6 +187,7 @@ export async function readResponseBytes(
     const reader = body.getReader();
     let bytesRead = 0;
     let truncated = false;
+    let interrupted = false;
     const parts: Uint8Array[] = [];
 
     try {
@@ -199,7 +195,6 @@ export async function readResponseBytes(
         maxBytes,
         read: () => reader.read(),
         onChunk: (chunk) => {
-          // The shared size includes overflow; report only the retained bytes.
           bytesRead += chunk.byteLength;
           parts.push(chunk);
         },
@@ -207,31 +202,26 @@ export async function readResponseBytes(
       });
       truncated = result.truncated;
     } catch {
-      // Stream errors mean the accumulated bytes are only a partial body.
       truncated = true;
+      interrupted = true;
     } finally {
       if (truncated) {
-        // Some mocked or non-compliant streams never settle cancel(); do not
-        // let cleanup turn a bounded read into a hung fetch.
         void reader.cancel().catch(() => undefined);
       }
       try {
         reader.releaseLock();
-      } catch {
-        // The read/cancel path already produced the best-effort body result;
-        // lock-release failures must not replace that outcome.
-      }
+      } catch {}
     }
 
     const bytes =
       parts.length === 1 && parts[0]?.byteLength === bytesRead
         ? parts[0]
         : Buffer.concat(parts, bytesRead);
-    return { bytes, truncated, bytesRead };
+    return { bytes, truncated, bytesRead, interrupted };
   }
 
   if (maxBytes) {
-    return { bytes: new Uint8Array(), truncated: false, bytesRead: 0 };
+    return { bytes: new Uint8Array(), truncated: false, bytesRead: 0, interrupted: false };
   }
 
   const bytes = new Uint8Array(await res.arrayBuffer());
@@ -239,6 +229,7 @@ export async function readResponseBytes(
     bytes,
     truncated: false,
     bytesRead: bytes.byteLength,
+    interrupted: false,
   };
 }
 

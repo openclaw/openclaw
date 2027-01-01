@@ -5,7 +5,6 @@ import type {
   SessionTranscriptContextSelection,
 } from "./session-history-read.types.js";
 
-/** The actor already owns these bytes; limits select a detached view, never a second store. */
 export function readSessionActorMemoryHistory(
   state: SessionActorMemoryWindow,
   limits?: SessionTranscriptContextSelection,

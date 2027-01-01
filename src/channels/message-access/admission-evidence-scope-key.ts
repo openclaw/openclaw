@@ -3,7 +3,6 @@ import type {
   ResolvedChannelMessageIngress,
 } from "./runtime-types.js";
 
-// Private accessor-free snapshots for channel admission handoff scope keys.
 const MAX_CHANNEL_ADMISSION_SCOPE_BYTES = 32_768;
 const MAX_CHANNEL_ADMISSION_SCOPE_NODES = 256;
 const INVALID_SCOPE_VALUE = Symbol("invalid-channel-admission-scope-value");
@@ -198,8 +197,6 @@ export function scopedParticipantRef(params: {
   if (!channelId || !rawPrincipalRef) {
     return undefined;
   }
-  // Preserve tuple boundaries: channel, account, and participant identifiers may
-  // themselves contain colons or other separators.
   const scoped = JSON.stringify([channelId, accountId, rawPrincipalRef]);
   return scoped.length <= 4_096 ? scoped : undefined;
 }
@@ -214,7 +211,6 @@ export type ChannelIngressResolutionScope = {
   contextBinding?: ChannelIngressContextBinding;
 };
 
-/** Brand an exact resolver object with its non-authoritative input binding. */
 export function snapshotContextBinding(
   value: unknown,
 ): Readonly<ChannelIngressContextBinding> | undefined {

@@ -2,6 +2,15 @@ import Foundation
 import Testing
 @testable import OpenClawChatUI
 
+extension ChatSessionSidebarModel.Section {
+    var outline: [(id: String, depth: Int)] {
+        func visit(_ node: ChatSessionSidebarModel.Node, depth: Int) -> [(id: String, depth: Int)] {
+            [(node.id, depth)] + node.children.flatMap { visit($0, depth: depth + 1) }
+        }
+        return self.nodes.flatMap { visit($0, depth: 0) }
+    }
+}
+
 @MainActor
 struct ChatSessionSidebarFamiliesTests {
     private func entry(
@@ -24,8 +33,7 @@ struct ChatSessionSidebarFamiliesTests {
 
     private func outline(_ sections: [ChatSessionSidebarModel.Section]) -> [String] {
         sections.map { section in
-            let rows = ChatSessionSidebarModel.rows(section.nodes, showsChildren: { _ in true })
-            return "\(section.id): " + rows.map { String(repeating: ">", count: $0.depth) + $0.id }
+            "\(section.id): " + section.outline.map { String(repeating: ">", count: $0.depth) + $0.id }
                 .joined(separator: ",")
         }
     }
@@ -119,8 +127,8 @@ struct ChatSessionSidebarFamiliesTests {
             self.entry("a", parent: "b"),
             self.entry("b", parent: "a"),
         ], homeKeys: [])
-        let rows = ChatSessionSidebarModel.rows(roots, showsChildren: { _ in true })
-        #expect(rows.map(\.id) == ["a", "b"])
-        #expect(rows.map(\.depth) == [0, 1])
+        #expect(roots.map(\.id) == ["a"])
+        #expect(roots.first?.children.map(\.id) == ["b"])
+        #expect(roots.first?.children.first?.children.isEmpty == true)
     }
 }

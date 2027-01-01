@@ -24,39 +24,21 @@ Looking for a how-to guide instead? Start with [Building plugins](/plugins/build
 
 ## API stability
 
-All OpenClaw plugin APIs are **experimental**. This includes every
-`openclaw/plugin-sdk/*` subpath, registration and runtime APIs, channel and
-provider contracts, hooks, and native Control UI APIs. These contracts can
-change between OpenClaw releases.
+All OpenClaw plugin APIs are **experimental** and can change between releases.
+This includes every `openclaw/plugin-sdk/*` subpath, registration and runtime API,
+channel and provider contract, hook, and native Control UI API.
 
-Pin the OpenClaw version used to develop and deploy your plugin, and test each
-host version you declare compatible. Set package compatibility ranges from
-those tested versions; do not assume a working build supports future releases.
-Existing [compatibility windows and upgrade migrations](/plugins/compatibility)
-still apply. Experimental status does not remove a documented migration path.
+Pin the OpenClaw version you use to develop and deploy your plugin. Test each host
+version you declare compatible, and set package compatibility ranges from those
+versions. Documented
+[compatibility windows and upgrade migrations](/plugins/compatibility) still apply.
 
-Native UI is available by default for enabled plugins; there is no Labs opt-in.
-The existing [advanced native UI opt-out](/plugins/feature-plugins#enable-custom-plugin-ui)
-remains available for user-installed browser code. Backend plugin APIs and
-ordinary plugin loading are unaffected by that opt-out.
-
-## What each page covers
-
-- [Imports and module layout](/plugins/sdk-overview/imports) — which subpath to import from, the subpath catalog, and the internal barrel convention.
-- [Capability registration](/plugins/sdk-overview/capabilities) — provider registrars plus storage, worker, and embedding runtime contracts.
-- [Tools and commands](/plugins/sdk-overview/tools-and-commands) — agent tools, custom commands, node-host commands, and widget presenters.
-- [Infrastructure registration](/plugins/sdk-overview/infrastructure) — hooks, HTTP routes, Gateway methods, services, and the webhook and SQLite helpers.
-- [Host hooks](/plugins/sdk-overview/host-hooks) — session extensions, trusted tool policies, Control UI descriptors, and runtime lifecycle.
-- [CLI and discovery](/plugins/sdk-overview/cli-and-discovery) — Gateway discovery advertisers, plugin CLI registration, and CLI backends.
-- [Memory and context slots](/plugins/sdk-overview/memory-and-context) — the exclusive context-engine and memory-capability slots and their adapters.
-- [Events and hook semantics](/plugins/sdk-overview/events-and-hooks) — typed lifecycle hooks and the decision rules each hook applies.
+<a id="what-each-page-covers" />
 
 ## Registration API
 
-The `register(api)` callback receives an `OpenClawPluginApi` object with these
-methods:
-
-Each group of registration methods has its own page:
+The `register(api)` callback receives an `OpenClawPluginApi` object. Each group of
+registration methods has its own page:
 
 | Group                                                                                       | What it registers                                                     |
 | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
@@ -67,6 +49,10 @@ Each group of registration methods has its own page:
 | [CLI and discovery](/plugins/sdk-overview/cli-and-discovery#gateway-discovery-registration) | Gateway discovery advertisers, CLI registrars, CLI backends           |
 | [Exclusive slots](/plugins/sdk-overview/memory-and-context#exclusive-slots)                 | Context engine and memory capability, one active at a time            |
 | [Events and lifecycle](/plugins/sdk-overview/events-and-hooks#events-and-lifecycle)         | Typed lifecycle hooks and conversation binding callbacks              |
+
+For which subpath to import from, see [Imports and module layout](/plugins/sdk-overview/imports).
+To turn off browser code from user-installed plugins, see the
+[native UI opt-out](/plugins/feature-plugins#enable-custom-plugin-ui).
 
 ### Session discussion provider
 
@@ -97,18 +83,13 @@ and external URLs. Registering another provider replaces the current provider.
 | `api.resolvePath(input)` | `(string) => string`      | Resolve path relative to plugin root                                                                         |
 
 Use `api.runtimeSource` to locate private modules beside the selected runtime
-entrypoint. It records the loader's source, standalone package, or bundled
-artifact choice and always identifies the main runtime entry, even during
-setup registration. `api.source` and `api.rootDir` retain discovery identity;
-they can differ from the selected artifact. `runtimeSource` is absent when no
-runtime artifact has been selected, including metadata-only APIs. This path is
-a location fact, not authorization to invoke a retired plugin.
+entrypoint. `api.source` and `api.rootDir` describe where the plugin was
+discovered, which can differ. `runtimeSource` is absent when no runtime artifact
+was selected.
 
 ## Where each section moved
 
-Every section of the single-page version now lives on this page or on one of
-the eight child pages below. The anchors from the single-page version still
-resolve here.
+These links keep older anchors working:
 
 - <a id="import-convention" />[Import convention](/plugins/sdk-overview/imports#import-convention)
 - <a id="subpath-reference" />[Subpath reference](/plugins/sdk-overview/imports#subpath-reference)

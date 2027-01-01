@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread, threadId } from "node:worker_threads";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import type { readSqliteTransactionWriter } from "./sqlite-database-admission-context.js";
+import { readSqliteTransactionWriter } from "./sqlite-database-admission-context.js";
 import {
   sqliteErrorCode,
   sqliteExtendedResultCode,
@@ -31,7 +31,6 @@ export function transactionDiagnosticLabels(
     try {
       database = db ? (db.location() ?? ":memory:") : "unavailable";
     } catch {
-      // Failed rollback may have retired the native connection before reporting its hold.
       database = "unavailable";
     }
   }
@@ -65,6 +64,10 @@ export function logTransactionStep(
     if (!failure && params.elapsedMs < slowBusyWaitThresholdMs(params.options)) {
       return;
     }
+    const holderAtFailure =
+      failure && params.beginAdmission
+        ? readSqliteTransactionWriter(params.db, Date.now())
+        : undefined;
     const sqliteErrcode = failure ? sqliteExtendedResultCode(failure.error) : undefined;
     const sqlitePrimaryCode = failure ? sqlitePrimaryResultCode(failure.error) : undefined;
     (params.options?.logger ?? transactionLog).warn(
@@ -78,6 +81,7 @@ export function logTransactionStep(
         ...(failure ? { code: sqliteErrorCode(failure.error) } : {}),
         elapsedMs: params.elapsedMs,
         ...(params.holderAtWaitStart ? { holderAtWaitStart: params.holderAtWaitStart } : {}),
+        ...(holderAtFailure ? { holderAtFailure } : {}),
         ...(failure ? { failureKind: "lock-contention" } : {}),
         isMainThread,
         pid: process.pid,
@@ -89,7 +93,5 @@ export function logTransactionStep(
         ...(params.beginAdmission ? { beginAdmission: { ...params.beginAdmission } } : {}),
       },
     );
-  } catch {
-    // Diagnostics cannot change transaction outcomes or replace the native failure.
-  }
+  } catch {}
 }

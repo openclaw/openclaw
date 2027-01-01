@@ -250,7 +250,6 @@ it("rejects Chrome MCP explicit CDP URL profiles after default CDP scoping", () 
 it("fetches remote CDP discovery under the strict default when the caller has no policy", async () => {
   const release = mockVersion("ws://203.0.113.5:9222/devtools/browser/BROWSER-1");
   await fetchJson("http://203.0.113.5:9222/json/version");
-  // The guard follows discovery redirects only where this policy allows.
   expect(mocks.fetch.mock.calls.at(-1)?.[0]?.policy).toStrictEqual({});
   expect(release).toHaveBeenCalledOnce();
 });

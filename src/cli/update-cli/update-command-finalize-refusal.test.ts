@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as doctorMaintenance from "../../commands/doctor-maintenance.js";
 import { SystemdInspectionTimeout } from "../../daemon/service-inspection-error.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
@@ -24,11 +23,12 @@ import {
 } from "../../infra/update-run-ledger.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
+import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import * as utils from "../../utils.js";
 import * as restartHealth from "../daemon-cli/restart-health.js";
 import * as shared from "./shared.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
-import { verifyUpdateFailureRecovery } from "./update-command-failure-recovery.js";
+import * as recovery from "./update-command-failure-recovery.js";
 import { updateFinalizeCommand } from "./update-command-finalize.js";
 import * as freshDoctor from "./update-command-fresh-doctor.js";
 import {
@@ -108,7 +108,6 @@ vi.mock("./update-command-service-maintenance.js", async (original) => {
           };
         }
         native.stopped = true;
-        // A verified stop can consume the shutdown allowance before ownership clears.
         native.elapsedMs += GATEWAY_SERVICE_STOP_TIMEOUT_MS;
         native.events.push("stop-verified");
       }
@@ -179,9 +178,6 @@ vi.mock("./update-command-triage.js", () => ({
   withUpdateFailureTriage: async (_opts: unknown, _target: unknown, run: () => Promise<void>) =>
     run(),
 }));
-vi.mock("./update-command-failure-recovery.js", () => ({
-  verifyUpdateFailureRecovery: vi.fn(async (params: { result: unknown }) => params.result),
-}));
 vi.mock("../../infra/update-candidate-state.sizes.js", () => ({
   readUpdateStateDatabaseSizes: async () => [],
 }));
@@ -193,7 +189,7 @@ vi.mock("../../config/config.js", async (original) => ({
   readConfigFileSnapshot: async () => validConfigSnapshot,
 }));
 
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = useStateDatabaseTempDirs();
 const pending = {
   pluginId: "synthetic-retained-state",
   reason: "Retained migration inputs are still pending.",
@@ -216,7 +212,9 @@ beforeEach(async () => {
   await prepareFinalizationPackage(native.root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(base, ".openclaw"));
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(base, ".openclaw", "openclaw.json"));
-  vi.mocked(verifyUpdateFailureRecovery).mockClear();
+  vi.spyOn(recovery, "verifyUpdateFailureRecovery").mockImplementation(
+    async ({ result }) => result,
+  );
   for (const key of [
     "OPENCLAW_UPDATE_RUN_ID",
     "OPENCLAW_UPDATE_RUN_HANDOFF",
@@ -363,12 +361,17 @@ it("reports retained update custody beside deferred Doctor maintenance", async (
   );
 });
 
+function inheritUpdateRun() {
+  const run = createUpdateRun({ trigger: "cli" });
+  adoptUpdateRun(run.runId);
+  vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", run.runId);
+  return run;
+}
+
 it.each(["coordinator-contention", "admission-unavailable"] as const)(
   "keeps deferred finalization successful for an inherited update driver (%s)",
   async (reason) => {
-    const run = createUpdateRun({ trigger: "cli" });
-    adoptUpdateRun(run.runId);
-    vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", run.runId);
+    const run = inheritUpdateRun();
     vi.mocked(freshDoctor.runUpdateFinalizationDoctorInFreshProcess).mockRejectedValueOnce(
       new DoctorMaintenanceRefusalError("Synthetic maintenance contention", {
         kind: "deferred",
@@ -386,7 +389,7 @@ it.each(["coordinator-contention", "admission-unavailable"] as const)(
         postUpdate: { doctor: { status: "warning", warnings: expect.any(Array) } },
       }),
     );
-    expect(verifyUpdateFailureRecovery).not.toHaveBeenCalled();
+    expect(recovery.verifyUpdateFailureRecovery).not.toHaveBeenCalled();
     expect(getUpdateRun(run.runId)?.verification.rollbackOutcome).toBeUndefined();
     expect(getUpdateRun(run.runId)?.status).toBe("running");
     expect(readDeferredPluginMigrations()).toEqual([pending]);
@@ -417,78 +420,57 @@ it.each([
   expect(plugins.updatePluginsAfterCoreUpdate).not.toHaveBeenCalled();
 });
 
-it.each([
-  ["doctor", false],
-  ["source", false],
-  ["source", true],
-] as const)(
-  "preserves the repair failure and recovery policy at %s (inherited=%s)",
-  async (stage, inherited) => {
+it("restores the Gateway and waits for startup after a Doctor repair failure", async () => {
+  native.contend = false;
+  const failure = new Error("Synthetic repair failure");
+  vi.mocked(freshDoctor.runUpdateFinalizationDoctorInFreshProcess).mockRejectedValueOnce(failure);
+  await expect(updateRepairCommand({ json: true, yes: true })).rejects.toBe(failure);
+  expect(listUpdateRuns()[0]).toMatchObject({ status: "failed", reason: "repair-failed" });
+
+  expect(readDeferredPluginMigrations()).toEqual([pending]);
+  expect(native.events).toEqual(["running-holder", "stop-verified", "restart", "restart-verified"]);
+  expect(recovery.verifyUpdateFailureRecovery).toHaveBeenLastCalledWith(
+    expect.objectContaining({ waitForStartup: true }),
+  );
+});
+
+it.each([false, true])(
+  "preserves source repair failure without waiting for startup (inherited=%s)",
+  async (inherited) => {
     if (inherited) {
-      const run = createUpdateRun({ trigger: "cli" });
-      adoptUpdateRun(run.runId);
-      vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", run.runId);
+      inheritUpdateRun();
     }
     const failure = new Error("Synthetic repair failure");
-    if (stage === "doctor") {
-      native.contend = false;
-    }
-    let inspect: MockInstance<typeof ports.inspectPortUsage> | undefined;
-    let sleep: MockInstance<typeof utils.sleep> | undefined;
-    if (stage === "source") {
-      const actual = await vi.importActual<typeof import("./update-command-failure-recovery.js")>(
-        "./update-command-failure-recovery.js",
-      );
-      vi.mocked(verifyUpdateFailureRecovery).mockImplementationOnce(
-        actual.verifyUpdateFailureRecovery,
-      );
-      vi.mocked(updateCheck.resolveUpdateInstallKind).mockResolvedValue("git");
-      vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockRejectedValueOnce(failure);
-      vi.spyOn(servicePlan, "readManagedGatewayServiceForUpdate").mockResolvedValue(null);
-      const health = await vi.importActual<typeof import("../daemon-cli/restart-health.js")>(
-        "../daemon-cli/restart-health.js",
-      );
-      vi.spyOn(restartHealth, "waitForGatewayHealthyRestart").mockImplementationOnce(
-        health.waitForGatewayHealthyRestart,
-      );
-      inspect = vi
-        .spyOn(ports, "inspectPortUsage")
-        .mockImplementation(async (port) => ({ port, status: "free", listeners: [], hints: [] }));
-      sleep = vi.spyOn(utils, "sleep").mockImplementation(async () => {
-        throw new Error("No Gateway startup was requested before the source repair refusal");
-      });
-    } else {
-      vi.mocked(freshDoctor.runUpdateFinalizationDoctorInFreshProcess).mockRejectedValueOnce(
-        failure,
-      );
-    }
+    vi.mocked(recovery.verifyUpdateFailureRecovery).mockReset();
+    vi.mocked(updateCheck.resolveUpdateInstallKind).mockResolvedValue("git");
+    vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockRejectedValueOnce(failure);
+    vi.spyOn(servicePlan, "readManagedGatewayServiceForUpdate").mockResolvedValue(null);
+    const health = await vi.importActual<typeof import("../daemon-cli/restart-health.js")>(
+      "../daemon-cli/restart-health.js",
+    );
+    vi.spyOn(restartHealth, "waitForGatewayHealthyRestart").mockImplementationOnce(
+      health.waitForGatewayHealthyRestart,
+    );
+    const inspect = vi
+      .spyOn(ports, "inspectPortUsage")
+      .mockImplementation(async (port) => ({ port, status: "free", listeners: [], hints: [] }));
+    const sleep = vi.spyOn(utils, "sleep").mockImplementation(async () => {
+      throw new Error("No Gateway startup was requested before the source repair refusal");
+    });
     await expect(updateRepairCommand({ json: true, yes: true })).rejects.toBe(failure);
     const run = listUpdateRuns()[0]!;
     expect(run.status).toBe(inherited ? "running" : "failed");
     if (!inherited) {
       expect(run.reason).toBe("repair-failed");
     }
-    if (stage === "source") {
-      const reason = inherited ? "update-failed" : "repair-failed";
-      expect(verifyUpdateFailureRecovery).toHaveBeenLastCalledWith(
-        expect.objectContaining({ result: expect.objectContaining({ reason }) }),
-      );
-      expect(native.inspecting).toBe(false);
-      expect(freshDoctor.runUpdateFinalizationDoctorInFreshProcess).not.toHaveBeenCalled();
-      expect(inspect).toHaveBeenCalledExactlyOnceWith(19483, expect.anything());
-      expect(sleep).not.toHaveBeenCalled();
-    } else {
-      expect(readDeferredPluginMigrations()).toEqual([pending]);
-      expect(native.events).toEqual([
-        "running-holder",
-        "stop-verified",
-        "restart",
-        "restart-verified",
-      ]);
-      expect(verifyUpdateFailureRecovery).toHaveBeenLastCalledWith(
-        expect.objectContaining({ waitForStartup: true }),
-      );
-    }
+    const reason = inherited ? "update-failed" : "repair-failed";
+    expect(recovery.verifyUpdateFailureRecovery).toHaveBeenLastCalledWith(
+      expect.objectContaining({ result: expect.objectContaining({ reason }) }),
+    );
+    expect(native.inspecting).toBe(false);
+    expect(freshDoctor.runUpdateFinalizationDoctorInFreshProcess).not.toHaveBeenCalled();
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(19483, expect.anything());
+    expect(sleep).not.toHaveBeenCalled();
   },
 );
 
@@ -510,7 +492,6 @@ it.each([false, true])(
         runtimeStartedAt = Date.now();
         runtimeTimeoutMs = timeoutMs;
         native.elapsedMs += preparationElapsedMs;
-        // Bracket the synchronous deadline conversion before awaiting the managed stop.
         publicationStartedAt = Date.now();
         const publication = beforePublication?.();
         publicationReturnedAt = Date.now();

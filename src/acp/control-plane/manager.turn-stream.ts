@@ -5,44 +5,52 @@ import type {
 } from "@openclaw/acp-core/runtime/types";
 import { runWithAgentToolSourceExecutionScope } from "../../agents/agent-tool-source-execution-guard.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import type { SessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
+import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { AcpRuntimeError } from "../runtime/errors.js";
-import { resolveAcpToolTerminalOutcome } from "../tool-status.js";
+import { createAcpToolTracker } from "../tool-status.js";
 import { normalizeAcpErrorCode } from "./manager.utils.js";
 import { normalizeText } from "./runtime-options.js";
+
+const RUNNING_COMMAND = [{ kind: "exec", phase: "running", deadlineSource: "none" }] as const;
 
 type AcpTurnOutputEvent = Extract<AcpRuntimeEvent, { type: "text_delta" | "tool_call" }>;
 
 export function createAcpTurnProgressReporter(
-  watchdog: Pick<SessionControllerWatchdog, "progress"> | undefined,
+  watchdog: Pick<SessionControllerWatchdogAttempt, "progress" | "beginTool"> | undefined,
   signal: AbortSignal,
 ): (event: AcpTurnOutputEvent) => void {
-  const completedTools = new Set<string>();
+  const runningTools = new Map<string, () => void>();
+  const tools = createAcpToolTracker();
   return (event) => {
     if (!watchdog || signal.aborted) {
       return;
     }
-    // The reply controller owns liveness. Report progress before
-    // projection so hidden tools and buffered replies count too.
     if (event.type === "text_delta") {
       if (event.text.trim()) {
         watchdog.progress("semantic", "acp:text");
       }
       return;
     }
-    const toolCallId = event.toolCallId?.trim();
-    if (
-      toolCallId &&
-      resolveAcpToolTerminalOutcome(event.status) &&
-      !completedTools.has(toolCallId)
-    ) {
-      completedTools.add(toolCallId);
+    const tool = tools.observe(event);
+    if (tool?.ended) {
+      runningTools.get(tool.id)?.();
+      runningTools.delete(tool.id);
       watchdog.progress("semantic", "acp:tool_completed");
+    } else if (tool && event.status === "in_progress" && !runningTools.has(tool.id)) {
+      runningTools.set(
+        tool.id,
+        watchdog.beginTool({
+          toolCallId: tool.id,
+          toolName: `acp:${event.kind ?? "tool"}`,
+          get awaiting() {
+            return tool.commandRunning ? RUNNING_COMMAND : undefined;
+          },
+        }),
+      );
     }
   };
 }
 
-/** Mutable gate used to suppress late events after timeout/cancel races. */
 type AcpTurnEventGate = {
   open: boolean;
   pendingDelivery?: Promise<void>;
@@ -51,6 +59,7 @@ type AcpTurnEventGate = {
 type AcpTurnStreamOutcome = {
   sawOutput: boolean;
   terminalStatus?: "completed" | "cancelled";
+  stopReason?: string;
 };
 
 async function consumeAcpTurnEvents(params: {
@@ -62,6 +71,7 @@ async function consumeAcpTurnEvents(params: {
   let streamError: AcpRuntimeError | null = null;
   let sawOutput = false;
   let terminalStatus: AcpTurnStreamOutcome["terminalStatus"];
+  let stopReason: string | undefined;
 
   for await (const event of params.events) {
     if (!params.eventGate.open) {
@@ -69,7 +79,7 @@ async function consumeAcpTurnEvents(params: {
     }
     let forwardedEvent = event;
     if (event.type === "done") {
-      // Legacy runTurn adapters may omit status but retain the cancellation reason.
+      stopReason = event.stopReason;
       terminalStatus =
         event.status ??
         (event.stopReason === "cancel" ||
@@ -107,6 +117,7 @@ async function consumeAcpTurnEvents(params: {
   return {
     sawOutput,
     terminalStatus,
+    ...(stopReason ? { stopReason } : {}),
   };
 }
 
@@ -116,12 +127,11 @@ function waitForQueuedEvents(): Promise<"pending"> {
   });
 }
 
-/** A pre-submission cancellation has a normal terminal event, not a failed prompt. */
 export async function emitCancelledAcpTurn(
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void,
 ): Promise<AcpTurnStreamOutcome> {
   await onEvent?.({ type: "done", status: "cancelled", stopReason: "cancel" });
-  return { sawOutput: false, terminalStatus: "cancelled" };
+  return { sawOutput: false, terminalStatus: "cancelled", stopReason: "cancel" };
 }
 
 export async function consumeAcpTurnStream(params: {
@@ -139,17 +149,14 @@ export async function consumeAcpTurnStream(params: {
     await params.onCancellation?.();
     return await emitCancelledAcpTurn(params.onEvent);
   }
-  // Gateway admission can still close while runtime preparation is awaited.
   if (params.onBeforePrompt) {
     await params.onBeforePrompt();
   }
-  // The admission fence is asynchronous. Recheck after it, before calling the backend.
   if (params.turn.signal?.aborted) {
     await params.onCancellation?.();
     return await emitCancelledAcpTurn(params.onEvent);
   }
   if (params.runtime.startTurn) {
-    // Submission readiness and terminal cleanup are independent backend-owned turn boundaries.
     const startTurn = params.runtime.startTurn.bind(params.runtime);
     const { turn } = await runWithAgentToolSourceExecutionScope(params.source, async () => {
       params.source?.();
@@ -196,8 +203,6 @@ export async function consumeAcpTurnStream(params: {
     }).then(
       (outcome) => ({ kind: "events" as const, outcome }),
       async (error: unknown) => {
-        // Event delivery can fail before prompt readiness. Cancel its producer
-        // immediately, then retain the actor until backend cleanup completes.
         await turn.cancel({ reason: "turn-events-error" }).catch(() => {});
         await turn.closeStream({ reason: "turn-events-error" }).catch(() => {});
         await resultPromise;
@@ -209,14 +214,12 @@ export async function consumeAcpTurnStream(params: {
       const readiness = await Promise.race([readinessPromise, resultPromise]);
       if (readiness.kind === "prompt-start-error") {
         await turn.closeStream({ reason: "turn-prompt-start-error" }).catch(() => {});
-        // The canonical result settles only after backend persistence and client cleanup finish.
         const terminalOutcome = await resultPromise;
         if (terminalOutcome.kind === "result" && terminalOutcome.result.status === "completed") {
           throw readiness.error;
         }
       }
     } else {
-      // Third-party adapters predating readiness retain their existing output-based replay rules.
       await params.onPromptStarted?.({ authoritative: false });
     }
 
@@ -234,8 +237,6 @@ export async function consumeAcpTurnStream(params: {
     let eventOutcome = firstOutcome.kind === "events" ? firstOutcome.outcome : null;
     let closedTerminalStream = false;
     while (!eventOutcome) {
-      // Channel delivery can outlive the backend result. Only an idle event
-      // iterator may be closed; closeStream discards queued ACPX output.
       await params.eventGate.pendingDelivery?.catch(() => {});
       let eventsOutcome = await Promise.race([eventsPromise, waitForQueuedEvents()]);
       if (eventsOutcome === "pending") {
@@ -282,6 +283,7 @@ export async function consumeAcpTurnStream(params: {
     return {
       sawOutput: eventOutcome.sawOutput,
       terminalStatus: result.status,
+      ...(result.stopReason ? { stopReason: result.stopReason } : {}),
     };
   }
 

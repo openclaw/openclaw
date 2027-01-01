@@ -1,4 +1,3 @@
-/** MiniMax CLI bootstrap and persisted ownership; provider plugins own other external auth. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveRequiredOsHomeDir } from "../../infra/home-dir.js";
 import { readMiniMaxCliCredentialsCached } from "../cli-credentials.js";
@@ -39,7 +38,6 @@ function readMiniMaxCredential(env?: NodeJS.ProcessEnv, provider?: string): OAut
   return credential && provider !== undefined ? { ...credential, provider } : credential;
 }
 
-/** True when durable metadata assigns this stored profile to an external CLI owner. */
 export function isPersistedExternalCliAuthProfile(params: {
   profileId: string;
   credential: OAuthCredential;
@@ -47,8 +45,6 @@ export function isPersistedExternalCliAuthProfile(params: {
   if (!isMiniMaxCliProfile(params)) {
     return false;
   }
-  // Historical native MiniMax logins and CLI imports share an unmarked shape.
-  // Only exact CLI token backfill may assign durable external ownership.
   return params.credential.authFlow === PERSISTED_EXTERNAL_CLI_AUTH_FLOW;
 }
 
@@ -56,12 +52,10 @@ function markPersistedExternalCliCredential(credential: OAuthCredential): OAuthC
   return { ...credential, authFlow: PERSISTED_EXTERNAL_CLI_AUTH_FLOW };
 }
 
-/** Provider ids whose external CLI credentials can be refreshed by this owner. */
 export function listExternalCliSyncProviderIds(): string[] {
   return [...MINIMAX_PROVIDER_IDS];
 }
 
-/** Read a CLI credential only for safe bootstrap of an unusable local profile. */
 export function readExternalCliBootstrapCredential(params: {
   profileId: string;
   credential: OAuthCredential;
@@ -71,8 +65,6 @@ export function readExternalCliBootstrapCredential(params: {
   }
   const imported = readMiniMaxCredential(undefined, params.credential.provider);
   if (imported && isOAuthRefreshFence(params.credential)) {
-    // An external snapshot has no generation ordering proof. It must not clear
-    // a fence and make an older single-use refresh token replayable.
     return null;
   }
   return imported;
@@ -108,7 +100,6 @@ function isMiniMaxCliInScope(params: {
   return MINIMAX_PROVIDER_IDS.some((alias) => providerScope?.has(alias));
 }
 
-/** True when the built-in CLI owns a refreshable profile slot. */
 export function isExternalCliAuthProfileInScope(params: {
   store: AuthProfileStore;
   profileId: string;
@@ -123,8 +114,6 @@ function backfillExternalCliIdentity(params: {
   env?: NodeJS.ProcessEnv;
 }): OAuthCredential | null {
   const creds = readMiniMaxCredential(params.env);
-  // Matching token material proves the stored profile came from this CLI owner.
-  // Persist that fact so refresh ownership does not depend on a later file read.
   const sameLogin = creds?.refresh === params.existingOAuth.refresh;
   if (!sameLogin) {
     return null;
@@ -139,7 +128,6 @@ function backfillExternalCliIdentity(params: {
     : credential;
 }
 
-/** Resolve scoped external CLI auth profiles available to overlay or persist. */
 export function resolveExternalCliAuthProfiles(
   store: AuthProfileStore,
   options?: ExternalCliAuthProfileOptions,
@@ -158,8 +146,6 @@ export function resolveExternalCliAuthProfiles(
     return [];
   }
   if (existingOAuth && hasUsableOAuthCredential(existingOAuth, { now })) {
-    // Profiles synced before identity capture carry no email; backfill the
-    // non-secret metadata once the CLI read proves it is the same login.
     const backfilled = backfillExternalCliIdentity({
       existingOAuth,
       env: options?.env,

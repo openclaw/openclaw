@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveAgentSkillsRoot } from "../loading/skill-paths.js";
 
-/** Adds Workshop settings at the plugin's own config path, marked as already migrated. */
 export function workshopPluginConfig(
   settings: Record<string, unknown>,
   base: OpenClawConfig = {},
@@ -16,7 +15,6 @@ export function workshopPluginConfig(
   };
 }
 
-/** The per-agent folder the skill-workshop plugin's manifest `agentSkillsDir` names. */
 export function resolveWorkshopSkillsDir(
   config: OpenClawConfig,
   agentId: string,

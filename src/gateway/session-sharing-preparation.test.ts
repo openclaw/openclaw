@@ -741,7 +741,6 @@ it("publishes durable sharing facts before observers", async ({ harness }) => {
   let prepared: Awaited<ReturnType<typeof prepareSessionMutationFacts>> | undefined;
   const observed: Array<{ visibility: SessionEntry["visibility"]; member: boolean }> = [];
   const observationErrors: unknown[] = [];
-  // This observer precedes the retained reader: installation must belong to commit, not notification order.
   const stop = sessionChanges.subscribe((change) => {
     if (
       prepared &&
@@ -856,7 +855,6 @@ it.for([
           } else if (change === "retirement") {
             await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
           } else if (change === "lifecycle" || change === "replacement") {
-            // Exercise the entry publisher itself, without a separate lifecycle event.
             harness.commit(
               {
                 ...entry,
@@ -943,7 +941,6 @@ it("requires an existing session before preparing sharing facts", async ({ harne
   expect(harness.authorize(facts)?.message).toContain("session is draft");
 });
 
-// Alias retargets apply to the next preparation; captured requests retain their physical store.
 it.for(["pending", "prepared"] as const)(
   "does not transfer %s sharing facts through a same-path replacement",
   async (phase, { state, harness }) => {

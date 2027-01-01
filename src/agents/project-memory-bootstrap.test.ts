@@ -5,6 +5,7 @@ import type {
   MemoryProviderHandle,
   MemorySearchHit,
 } from "../plugins/memory-provider-runtime-types.js";
+import { promptDelta } from "./embedded-agent-runner/session-prompt-delta.js";
 import {
   admittedWorkspaceMemoryPath,
   filterProjectScopedCuratedContextFiles,
@@ -20,7 +21,6 @@ const runtimeMocks = vi.hoisted(() => ({
   providerRuntime: undefined as unknown,
 }));
 
-// These fast-provider cases exclude cold module loading from their latency fixture.
 beforeAll(async () => {
   await import("../plugins/memory-audience.js");
 });
@@ -42,6 +42,12 @@ function expectProjectSelection(lines: string[]) {
   );
   expect(rendered.length).toBeLessThanOrEqual(2_000);
 }
+
+const projectMemoryDelta = (lines: string[]) =>
+  promptDelta(
+    "Intro\n\n## Project Memory\n- Use the release helper.\n",
+    `Intro\n\n${lines.join("\n")}`,
+  );
 
 const logMocks = vi.hoisted(() => ({ debug: vi.fn(), warn: vi.fn() }));
 
@@ -164,6 +170,12 @@ it.each(["legacy", "native"])("filters project recall and its budget via %s", as
           ),
         ]);
   expectProjectSelection(lines);
+});
+
+it.each(["legacy", "native"])("reports removal after an empty %s lookup", async (runtime) => {
+  resetRuntime(runtime === "native");
+  const lines = await (runtime === "legacy" ? prepareLegacy([]) : prepareNative([]));
+  expect(projectMemoryDelta(lines)).toEqual(["## Project Memory\n(removed)"]);
 });
 
 it("uses only the admitted agent note, including when its prompt text was clipped", () => {
@@ -322,7 +334,6 @@ describe("project memory bootstrap", () => {
       manager: { listCuratedProjectCandidates: runtimeMocks.listCurated },
     });
     const memory = `# Memory\n- ${entry.snippet}\n- ${second.snippet}\n`;
-    // A private session injects the whole file; the budget can also cut one entry from it.
     await expect(
       bootstrap({ contextFiles: [{ path: "/w/MEMORY.md", content: memory }] }),
     ).resolves.toEqual([]);
@@ -331,7 +342,6 @@ describe("project memory bootstrap", () => {
     ).join("\n");
     expect(truncated).toContain("Run the second check. (Source: MEMORY.md#L3)");
     expect(truncated).not.toContain("Use the release helper.");
-    // The prompt renderer drops a foreign-project entry with the same text; recall keeps its copy.
     const foreign = (
       await bootstrap({
         contextFiles: [
@@ -343,7 +353,6 @@ describe("project memory bootstrap", () => {
       })
     ).join("\n");
     expect(foreign).toContain("Run the second check. (Source: MEMORY.md#L3)");
-    // Subagent, cron, group and channel sessions omit root memory and keep the recall.
     const shared = (
       await bootstrap({ contextFiles: [{ path: "/w/AGENTS.md", content: "Agents" }] })
     ).join("\n");
@@ -520,7 +529,9 @@ it.each(["legacy", "native", "open", "close"])(
     try {
       await started.promise;
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(result).toEqual([]);
+      expect(projectMemoryDelta(result!)).toEqual([
+        "## Project Memory\nProject facts were not loaded because recall exceeded its time budget. Their current state is unknown.\n",
+      ]);
       expect(logMocks.warn).toHaveBeenCalledWith(expect.stringContaining("1000ms budget"));
       expect(outcomes).toEqual([
         expect.objectContaining({

@@ -162,7 +162,6 @@ describe("registerCopilotActiveRun", () => {
       harnessMocks.claimPendingAgentQuestionAnswer,
       harnessMocks.cancelPendingAgentQuestionForSession,
     );
-    // Permission omitted preserves the existing question-answer behavior.
     await expect(
       handle.queueMessage("Continue", { isInboundUserMessage: true }),
     ).resolves.toBeUndefined();

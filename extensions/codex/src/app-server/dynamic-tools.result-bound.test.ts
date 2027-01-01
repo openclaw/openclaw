@@ -30,7 +30,6 @@ function texts(response: Awaited<ReturnType<typeof callTool>>) {
 }
 
 describe("Codex dynamic-tool results go through the one tool-result bound", () => {
-  // Production: 292 of 719 Codex prefix cuts in 7 days left the untrusted-content wrapper open.
   it("keeps head and tail with the wrapper intact and names no Gateway path", async () => {
     const rows = Array.from({ length: 6_000 }, (_, i) => `row ${String(i).padStart(6, "0")}`);
     const wrapped = wrapExternalContent([...rows, "LAST-ROW"].join("\n"), { source: "api" });
@@ -47,7 +46,6 @@ describe("Codex dynamic-tool results go through the one tool-result bound", () =
     expect(text).toContain("row 000000");
     expect(text).toContain("LAST-ROW");
     expect(estimateToolResultTextChars(text)).toBeLessThanOrEqual(32_000);
-    // Codex reads with its own native tools, which cannot open a Gateway temp file.
     expect(text).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(text).not.toContain("Full output:");
   });

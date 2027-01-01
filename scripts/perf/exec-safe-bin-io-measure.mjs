@@ -1,17 +1,3 @@
-// Owner-only synthetic safe-bin IO proof; no Gateway or persisted user state.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/exec-safe-bin-io-measure.mjs
-// Run baseline/candidate checkouts in A/A/B order, five times, with --source-root.
-// Repeat with --allocation and --counts separately; instrumented timings are not performance evidence.
-// FS spies are absent during timing/allocation. Ordinary/native realpath counts are
-// distinct API boundaries; neither these nor their sum is a kernel syscall count.
-// Acceptance: disabled-policy FS work disappears and enabled preparation/admission
-// makes zero main-thread sync FS calls, retaining the same wc trust verdict.
-// Async bookkeeping can cost CPU/allocation; report that tradeoff explicitly.
-// Counts are fs API calls per 18 operations, not kernel or elapsed-minute counts.
-// --owner command measures uncached approval identity and warm command preparation.
-// --owner shell prepares host spawns with configured and service-placeholder shells.
-// Under Bun, --native-mode require exercises the native worker; --cold measures its first operation.
-// Worker counts are task admissions; native-addon calls are outside the JS fs spy.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -65,7 +51,6 @@ if (values["native-mode"] !== undefined) {
   native.configureFsSafeNative({ mode: values["native-mode"] });
 }
 const inspector = new Session();
-// Initialize Node's lazy clock before measuring CPU used by the owner.
 performance.now();
 if (values.allocation) {
   inspector.connect();

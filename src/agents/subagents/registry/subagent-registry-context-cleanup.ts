@@ -61,7 +61,6 @@ async function stampSubagentCleanup(
     [runId],
     (rows) => {
       const current = rows.get(runId);
-      // A best-effort ended hook may finish after bookkeeping removes its row.
       if (!current) {
         return { value: undefined };
       }
@@ -86,7 +85,6 @@ export function createSubagentRegistryContextCleanup(config: {
   const endedHookInFlightOwners = new Set<object>();
   const endedHookEmittedOwners = new WeakSet<object>();
 
-  /** Delivers once, again after a plugin reload that refused it, from the current registry. */
   function runContextEngineSubagentEnded(
     params: ContextEngineSubagentEndedParams,
     options?: { isCurrent?: () => boolean; prepareCurrent?: () => Promise<boolean> },
@@ -245,7 +243,6 @@ export function createSubagentRegistryContextCleanup(config: {
     if (entry.endedHookEmittedAt || endedHookEmittedOwners.has(identity)) {
       return;
     }
-    // Loading and entering plugin scope are part of the best-effort hook boundary.
     try {
       const stateContext = captureOpenClawStateWorkerContext();
       const assertCurrent = () => {
@@ -284,9 +281,6 @@ export function createSubagentRegistryContextCleanup(config: {
           return;
         }
         assertCurrent();
-        // Plugin loading yields after the terminal lock is released. Resolve the
-        // event from the canonical row only after that boundary so an older callback
-        // cannot claim the exactly-once hook with a superseded timeout or error.
         const reason = entry.endedReason ?? params.reason ?? SUBAGENT_ENDED_REASON_COMPLETE;
         const outcome =
           subagentWorkerOutcomeStatus(reason, entry.execution.outcome) === "killed"

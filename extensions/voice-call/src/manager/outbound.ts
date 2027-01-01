@@ -2,6 +2,10 @@ import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
+  readCallOwnerCeiling,
+  readCallToolPolicyCeilingSessionKey,
+} from "../call-tool-policy-ceiling.js";
+import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
   resolveVoiceCallSessionKey,
@@ -82,6 +86,10 @@ export async function initiateCall(
   const mode = opts.mode ?? ctx.config.outbound.defaultMode;
   const dtmfSequence = opts.dtmfSequence;
   const requesterSessionKey = opts.requesterSessionKey?.trim();
+  const placingCall = opts.placingCallId ? ctx.activeCalls.get(opts.placingCallId) : undefined;
+  const originRequesterSessionKey = placingCall
+    ? readCallToolPolicyCeilingSessionKey(placingCall)
+    : undefined;
   const agentId = normalizeAgentId(opts.agentId ?? ctx.config.agentId);
   const brief = opts.brief;
   if (dtmfSequence) {
@@ -151,6 +159,11 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
+      ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
+      ...(opts.senderIsOwner === false ||
+      (placingCall && readCallOwnerCeiling(placingCall) === false)
+        ? { senderIsOwner: false }
+        : {}),
       ...(opts.sessionCreation ? { sessionCreation: opts.sessionCreation } : {}),
       ...(brief ? { brief } : {}),
       ...(brief?.maxDurationSeconds
@@ -161,6 +174,17 @@ export async function initiateCall(
 
   ctx.pendingCallAdmissions.add(callId);
   try {
+    const hasOpening = Boolean(initialMessage?.trim());
+    if (
+      mode === "conversation" &&
+      ctx.getRealtimeConversationUnavailableReason &&
+      (hasOpening || ctx.config.realtime?.consultPolicy === "always")
+    ) {
+      const error = await ctx.getRealtimeConversationUnavailableReason(agentId, hasOpening);
+      if (error) {
+        return { callId: "", success: false, error };
+      }
+    }
     await ctx.mutationQueue.enqueue("state", async () => {
       await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
       ctx.activeCalls.set(callId, callRecord);
@@ -213,7 +237,6 @@ export async function initiateCall(
         : {}),
     });
 
-    // A callback may establish the canonical ID or finalize the call while dialing awaits.
     await ctx.mutationQueue.enqueue("state", async () => {
       if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
         return;
@@ -280,7 +303,6 @@ export async function speak(
       options?.isCurrent,
     );
     if (options?.isCurrent) {
-      // Speech admitted during the write must finish its replay/turn checks before playback.
       await ctx.mutationQueue.enqueue("state", async () => undefined);
       if (!options.isCurrent()) {
         throw new Error("Automatic reply superseded");
@@ -302,7 +324,7 @@ export async function speak(
 
     const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
     const callConfig = resolveVoiceCallEffectiveConfig(ctx.config, numberRouteKey).config;
-    await provider.playTts({
+    const playback = await provider.playTts({
       callId,
       providerCallId: call.providerCallId ?? providerCallId,
       text,
@@ -312,7 +334,21 @@ export async function speak(
       ...(options?.turnToken ? { turnToken: options.turnToken } : {}),
     });
 
-    if (!(await updateCall(ctx, call, (next) => addTranscriptEntry(next, "bot", text)))) {
+    const interrupted = playback && playback.interrupted;
+    if (interrupted && options?.isCurrent) {
+      return { success: false, error: "Speech playback interrupted" };
+    }
+    if (
+      !(await updateCall(ctx, call, (next) => {
+        if (interrupted) {
+          if (next.state === "speaking") {
+            transitionState(next, "listening");
+          }
+        } else {
+          addTranscriptEntry(next, "bot", text);
+        }
+      }))
+    ) {
       return { success: false, error: "Call has ended" };
     }
 
@@ -416,7 +452,6 @@ export async function speakInitialMessage(
       return;
     }
 
-    // Clear only after successful playback so transient provider failures can retry.
     if (
       !(await updateCall(ctx, call, (next) => {
         if (next.metadata?.initialMessage === initialMessage) {
@@ -478,7 +513,6 @@ export async function speakInitialMessage(
       if (ctx.isStopping()) {
         throw new Error("Voice Call manager is stopping");
       }
-      // Twilio's Say already owns the following Gather; replacing it cuts playback short.
       if (ctx.provider.name !== "twilio") {
         await ctx.provider.startListening({
           callId: call.callId,

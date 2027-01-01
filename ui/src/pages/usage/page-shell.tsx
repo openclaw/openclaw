@@ -72,7 +72,7 @@ export function UsageEmptyState(props: {
       <div class="usage-empty-state__title">{t("usage.empty.title")}</div>
       <div class="card-sub usage-empty-state__subtitle">{t("usage.empty.subtitle")}</div>
       <div class="usage-empty-state__actions">
-        {/* Keep keyboard focus on the retained action while its request is pending. */}
+        {}
         <button
           class="btn primary"
           style={{ position: "relative" }}

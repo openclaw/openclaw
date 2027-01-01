@@ -31,7 +31,6 @@ import {
 installGatewayTestHooks({ scope: "suite" });
 
 const testLifetime = createFixtureLifetime();
-// Register after Gateway hooks so this join precedes their shared-state reset.
 afterEach(() => testLifetime.cleanup());
 
 type GatewayHarness = Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
@@ -122,7 +121,6 @@ describe("MCP App request shutdown", () => {
       const releaseFailingCandidate = () => {
         emergencyUsed = true;
         emergencyCleanup ??= runtime?.dispose();
-        // Keep the original promise for finally; prevent an unobserved timer rejection.
         void emergencyCleanup?.catch(() => undefined);
       };
       signal.addEventListener("abort", releaseFailingCandidate, { once: true });
@@ -145,7 +143,6 @@ describe("MCP App request shutdown", () => {
           shutdown: {
             ...server,
             codex: { defaultToolsApprovalMode: "approve" },
-            // Shutdown must cancel before this supported operator deadline.
             requestTimeoutMs: 600_000,
           },
         });
@@ -172,7 +169,6 @@ describe("MCP App request shutdown", () => {
           try {
             return await callTool(...args);
           } finally {
-            // The watchdog covers MCP cancellation, not unrelated Gateway teardown.
             clearTimeout(emergencyTimer);
             callSettled = true;
             callFinished.resolve();
@@ -186,8 +182,6 @@ describe("MCP App request shutdown", () => {
           viewId: view.viewId,
           toolName: "blocked_tool",
         });
-        // Receipt delivery is independent of the MCP transport. If the call settles
-        // first, its durable marker decides whether the upstream operation entered.
         await withinTest(
           Promise.race([
             receipts.waitFor(enteredPath, "entered"),
@@ -205,8 +199,6 @@ describe("MCP App request shutdown", () => {
         expect(callStarted).toBe(true);
         expect(callSettled).toBe(false);
 
-        // The failure escape disposes through the real owner. It cannot make a broken
-        // candidate pass, and it releases the native child before fixture restoration.
         emergencyTimer = setTimeout(releaseFailingCandidate, 5_000);
         closing = gateway.server.close({ reason: "MCP cancellation ordering", drainTimeoutMs: 0 });
         await closing;
@@ -307,7 +299,6 @@ describe("MCP App standalone ticket authority", () => {
           `const markerPath = ${JSON.stringify(markerPath)};`,
         );
 
-        // A ticket has no requester to approve, so the server must already permit the call.
         const cfg: OpenClawConfig = {
           ...mcpConfig({
             authority: { ...server, codex: { defaultToolsApprovalMode: "approve" } },
@@ -371,7 +362,6 @@ describe("MCP App standalone ticket authority", () => {
         await expectCalls('{"label":"standalone-writer"}\n');
         liveView.authorizeAppInteraction = authorizeAppInteraction;
 
-        // The ticket keeps its view, but a later session deny still decides the call.
         const denied = await rpcReq(admin, "sessions.patch", {
           key: sessionKey,
           toolOverrides: { mcpToolsDeny: { authority: ["mutate"] } },

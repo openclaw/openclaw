@@ -68,11 +68,9 @@ export function normalizedText(element: Element | null | undefined): string | un
 export function useDebugTestEnvironment() {
   beforeEach(async () => {
     vi.stubGlobal("localStorage", createStorageMock());
-    // Polling fixtures use reduced motion; layout and browser tests own animation coverage.
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query === "(prefers-reduced-motion: reduce)",
     }));
-    // JSDOM has no layout observation; browser tests exercise real panel geometry.
     if (typeof ResizeObserver === "undefined") {
       vi.stubGlobal(
         "ResizeObserver",

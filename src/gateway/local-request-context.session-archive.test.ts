@@ -1,4 +1,3 @@
-// Proves discovery -> caller-bound RPC -> deferred archive without a model or live Gateway.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -32,7 +31,6 @@ import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dis
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
-// These fixtures create no browser resources; keep unrelated browser loading out of archive proof.
 vi.mock("../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: async () => {},
 }));
@@ -107,7 +105,6 @@ function withSessionToolsFixture(run: (cfg: OpenClawConfig) => Promise<void>) {
 
 describe("scoped session archive tools", () => {
   beforeAll(async () => {
-    // Keep the first Stop call's cold handler import outside its RPC deadline.
     await import("./server-methods/sessions-abort.js");
   });
 
