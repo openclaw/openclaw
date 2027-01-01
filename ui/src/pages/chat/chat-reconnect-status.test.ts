@@ -126,6 +126,10 @@ it("restores an attempted turn while reconnect history is held, then shows its c
   expect(host.chatQueue).toHaveLength(0);
   expect(host.chatMessage).toBe("Next draft");
   const calls = requestCalls(host.request, "chat.send");
-  expect(calls).toHaveLength(1);
-  expect(requireRecord(calls[0]?.[1], "original send").idempotencyKey).toBe(runId);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]?.[1]).toEqual({
+    ...requireRecord(calls[0]?.[1], "original send"),
+    expectedLeafEntryId: null,
+    __controlUiReconnectResume: true,
+  });
 });

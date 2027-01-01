@@ -125,13 +125,12 @@ export function settleQueuedChatSendFailure(
     reportFailure();
     return "failed";
   }
-  const timeout = err instanceof GatewayProtocolRequestTimeoutError;
-  if (timeout || options?.retryAbortedAttempt) {
+  if (err instanceof GatewayProtocolRequestTimeoutError) {
     finishSending();
     if (!readQueuedMessageById(host, id)) {
       return "pending";
     }
-    const retained = setState(timeout && !err.requestSent ? "waiting-idle" : "waiting-reconnect");
+    const retained = setState("waiting-reconnect");
     if (!retained) {
       return storageFailed();
     }
@@ -156,7 +155,6 @@ export function settleQueuedChatSendFailure(
       finishSending();
       return "pending";
     }
-    const sendState = safelyRejected && queued.sendAttempts ? "waiting-idle" : "waiting-reconnect";
     const rollbackAttempt = safelyRejected
       ? {
           offlineTarget: queued.offlineTarget,
@@ -171,7 +169,7 @@ export function settleQueuedChatSendFailure(
           ...item,
           ...rollbackAttempt,
           sendError: undefined,
-          sendState,
+          sendState: "waiting-reconnect",
         }));
         if (!waiting) {
           return storageFailed();
@@ -190,7 +188,6 @@ export function settleQueuedChatSendFailure(
       options.retryGuard.awaitingIdle = true;
     }
     const expectedWait =
-      !safelyRejected ||
       awaitingIdle ||
       isGatewayRestartUnavailableError(err) ||
       isGatewaySuspendUnavailableError(err);
@@ -198,7 +195,7 @@ export function settleQueuedChatSendFailure(
       ...item,
       ...rollbackAttempt,
       sendError: expectedWait ? undefined : error,
-      sendState,
+      sendState: "waiting-reconnect",
     }));
     if (!waiting) {
       const restore = failedBeforeTransport && restoreComposer();

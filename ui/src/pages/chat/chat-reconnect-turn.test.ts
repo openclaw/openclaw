@@ -86,7 +86,7 @@ it("holds optional reconnect reads until the recovered answer is painted", async
   const host = makeChatHost({
     connected: false,
     currentSessionId: "train",
-    chatQueue: [{ ...pending(), sendState: "waiting-idle", sendAttempts: 1, sessionId: "train" }],
+    chatQueue: [{ ...pending(), sendAttempts: 1, sessionId: "train" }],
     requestHandlers: {
       "chat.startup": history.promise,
       "chat.history": history.promise,
@@ -202,7 +202,7 @@ it("keeps the reply hold when a recovered in-flight run consumes the sending row
     connected: false,
     currentSessionId: sessionId,
     sessionKey,
-    chatQueue: [{ ...pending(), sendState: "waiting-idle", sendAttempts: 1, sessionId }],
+    chatQueue: [{ ...pending(), sendAttempts: 1, sessionId }],
     requestHandlers: {
       "chat.startup": history.promise,
       "chat.history": history.promise,

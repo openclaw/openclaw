@@ -91,14 +91,13 @@ describe("transient outbox delivery recovery", () => {
   );
 
   it.each(["durable", "volatile", "changed connection"] as const)(
-    "checks a timed-out send receipt only for its current owner (%s)",
+    "retries a timed-out send only for its current owner (%s)",
     async (mode) => {
       const volatile = mode !== "durable";
       useFakeClock();
       if (volatile) {
         failStorage();
       }
-      const history = vi.fn();
       const send = vi
         .fn((params: unknown) => ({ runId: started(params).runId, status: "ok" }))
         .mockRejectedValueOnce(requestTimeout("chat.send"));
@@ -106,11 +105,9 @@ describe("transient outbox delivery recovery", () => {
         sessionKey: "agent:main",
         currentSessionId: "physical-session",
         chatMessage: "Retain this input",
-        requestHandlers: { "chat.send": send, "chat.history": history },
+        requestHandlers: { "chat.send": send },
       });
       await handleSendChat(host);
-      const { idempotencyKey: runId, sessionId } = requireRecord(send.mock.calls[0]?.[0], "send");
-      history.mockReturnValue({ sessionId, inputReceipts: [{ runId, state: "pending" }] });
       expect(host.chatQueue[0]).toMatchObject({ sendState: "waiting-reconnect", sendAttempts: 1 });
       if (volatile) {
         expect(listStoredChatOutboxes(host)).toEqual([]);
@@ -119,23 +116,22 @@ describe("transient outbox delivery recovery", () => {
         host.connectionEpoch += 1;
       }
       await vi.advanceTimersByTimeAsync(499);
-      expect(history).not.toHaveBeenCalled();
       expect(send).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
       if (mode === "changed connection") {
-        expect(history).not.toHaveBeenCalled();
         expect(send).toHaveBeenCalledTimes(1);
         expect(host.chatQueue[0]?.sendState).toBe("waiting-reconnect");
         return;
       }
-      await waitForFast(() => expectDrained(host));
-      const probe = { sessionKey: "agent:main", limit: 1, inputRunIds: [runId] };
-      expect(history).toHaveBeenCalledExactlyOnceWith(probe);
-      expect(send).toHaveBeenCalledOnce();
+      await waitForFast(() => {
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(host.chatQueue).toEqual([]);
+      });
+      expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
     },
   );
 
-  it.each(["timeout", "busy"])("binds a background %s to its session", async (failure) => {
+  it("binds a background first attempt and its replay to the physical session", async () => {
     const sessionKey = "agent:main:background";
     const attempts: Record<string, unknown>[] = [];
     const host = makeChatHost({
@@ -150,9 +146,6 @@ describe("transient outbox delivery recovery", () => {
           const payload = requireRecord(params, "background send");
           attempts.push(payload);
           if (attempts.length === 1) {
-            if (failure === "busy") {
-              throw unavailable();
-            }
             host.connected = false;
             throw requestTimeout("chat.send");
           }
@@ -176,12 +169,6 @@ describe("transient outbox delivery recovery", () => {
     host.connected = true;
     host.connectionEpoch += 1;
     await resumeStoredChatOutboxes(host);
-    if (failure === "timeout") {
-      const retained = listStoredChatOutboxes(host)[0]?.queue[0];
-      expect(attempts).toHaveLength(1);
-      expect(retained?.sendRunId).toBe(attempts[0]?.idempotencyKey);
-      return;
-    }
     expect(attempts).toEqual([attempts[0], attempts[0]]);
     expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
       sendState: "failed",
@@ -189,8 +176,8 @@ describe("transient outbox delivery recovery", () => {
     });
   });
 
-  it.each(["pending", "consumed", "cancelled", "foreign", "missing", "rejected"] as const)(
-    "checks the original written frame without replay after reconnect (%s)",
+  it.each(["started", "in_flight", "ok", "rejected"] as const)(
+    "keeps a written frame pending and replays its original key after reconnect (%s)",
     async (outcome) => {
       const frames: RequestFrame[] = [];
       const issued = Promise.withResolvers<void>();
@@ -213,26 +200,22 @@ describe("transient outbox delivery recovery", () => {
             issued.resolve();
             return;
           }
-          const original = requireRecord(frames[0]!.params, "original send");
-          const runId = outcome === "foreign" ? "unrelated" : original.idempotencyKey;
-          const receipt =
-            outcome === "consumed"
-              ? { runId, state: outcome, consumedByEventId: "input" }
-              : { runId, state: "pending", cancelled: outcome === "cancelled" };
-          const inputReceipts = outcome === "missing" ? [] : [receipt];
+          const runId = requireRecord(frame.params, "replayed frame").idempotencyKey;
           pending.handleResponse({
             type: "res",
             id: frame.id,
             ok: outcome !== "rejected",
             ...(outcome === "rejected"
               ? { error: { code: "INVALID_REQUEST", message: "Synthetic rejection" } }
-              : { payload: { sessionId: original.sessionId, inputReceipts } }),
+              : { payload: { runId, status: outcome } }),
           });
         },
       };
       const host = makeChatHost({
         client: clientWithRequest((method, params, options) => {
-          return pending.request(wire, method, params, options);
+          return method === "chat.send"
+            ? pending.request(wire, method, params, options)
+            : Promise.resolve(idleChatHistory());
         }),
         chatMessage: "Keep the original submission",
         currentSessionId: "original-physical-session",
@@ -255,16 +238,13 @@ describe("transient outbox delivery recovery", () => {
       host.connected = true;
       host.connectionEpoch += 1;
       await resumeStoredChatOutboxes(host);
-      expect(original.sessionId).toBe("original-physical-session");
-      expect(frames.map((f) => f.method)).toEqual(["chat.send", "chat.history"]);
-      const query = { sessionKey: "agent:main", limit: 1, inputRunIds: [original.idempotencyKey] };
-      expect(frames[1]?.params).toEqual(query);
+      expect(frames[1]?.params).toEqual(frames[0]?.params);
+      expect(frames[1]?.params).toMatchObject({ sessionId: "original-physical-session" });
       expect(host.chatMessage).toBe("Newer draft");
-      if (outcome === "rejected" || outcome === "missing" || outcome === "foreign") {
+      if (outcome === "rejected") {
         expect(host.chatQueue[0]).toMatchObject({
-          sendState: "waiting-reconnect",
-          sessionId: "original-physical-session",
-          sendRunId: original.idempotencyKey,
+          sendState: "failed",
+          sendError: "Synthetic rejection",
         });
       } else {
         expectDrained(host);

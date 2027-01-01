@@ -440,7 +440,7 @@ it("keeps legacy Retry busy state on its requesting conversation", async () => {
     currentSessionId: "legacy-session",
     requestHandlers: { "chat.send": () => ack.promise },
   });
-  const item = queued("legacy-input", "Legacy input", 1, "waiting-idle", {
+  const item = queued("legacy-input", "Legacy input", 1, "waiting-reconnect", {
     sessionKey: stored,
     agentId: "main",
     sendAttempts: 1,
@@ -486,7 +486,7 @@ it.each(["ok", "error", "rejection"] as const)(
       chatError: "Unrelated error",
       requestHandlers: { "chat.send": () => ack.promise },
     });
-    const item = queued("automatic-legacy", "Automatic legacy input", 1, "waiting-idle", {
+    const item = queued("automatic-legacy", "Automatic legacy input", 1, "waiting-reconnect", {
       sessionKey: stored,
       agentId: "main",
       sendAttempts: 1,
@@ -539,7 +539,7 @@ it.each([false, true])(
       requestHandlers: { "chat.send": () => ack.promise },
     });
     onTestFinished(chatOutboxOwner(host).subscribe(host));
-    const item = queued("retained-legacy", "Retained legacy input", 1, "waiting-idle", {
+    const item = queued("retained-legacy", "Retained legacy input", 1, "waiting-reconnect", {
       sessionKey: stored,
       agentId: "main",
       sendAttempts: 1,

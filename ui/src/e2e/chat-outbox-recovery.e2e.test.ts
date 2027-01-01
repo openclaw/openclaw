@@ -13,7 +13,6 @@ import {
   expectDefined,
   expectRequestCountStable,
   installMockGateway,
-  reconnectPastUnrelatedReceipt,
   requireRecord,
   requireString,
   scrollChatThreadToTop,
@@ -142,7 +141,7 @@ suite.define(() => {
           sessions: [{ key: sessionKey, sessionId, kind: "direct" }],
         });
         await page.goto(`${suite.server.baseUrl}chat`);
-        let prompt = "Reconcile this exact submission";
+        const prompt = "Reconcile this exact submission";
         await composerFor(page).fill(prompt);
         await gateway.setOnline(false);
         await waitForControlUiGatewayReconnecting(page);
@@ -155,10 +154,8 @@ suite.define(() => {
         expect(queued).toMatchObject({ text: prompt, sendAttempts: 0 });
         await expectBrowser(queuedRow).toHaveAttribute("data-chat-queue-item", queued.id);
         const runId = requireString(queued.sendRunId, "queued submission key");
-        const bubbleFor = (key: string) =>
-          page.locator(`.chat-bubble[data-message-id="msg:send:${key}:0"]`);
-        let bubble = bubbleFor(runId);
-        let row = page.locator(".chat-group.user", { has: bubble });
+        const bubble = page.locator(`.chat-bubble[data-message-id="msg:send:${runId}:0"]`);
+        const row = page.locator(".chat-group.user", { has: bubble });
         const status = row.locator(".chat-group-footer .chat-send-status");
         await expectBrowser(bubble).toHaveCount(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -166,7 +163,6 @@ suite.define(() => {
         const first = await gateway.waitForRequest("chat.send");
         const firstParams = requireRecord(first.params);
         expect(firstParams).toMatchObject({ idempotencyKey: runId, sessionKey, sessionId });
-        expect(firstParams.message).toBe(prompt);
         await expectBrowser(bubble).toHaveCSS("opacity", "1");
         await expectBrowser(status).toHaveCount(0);
         await expectBrowser(row.locator("time")).toHaveCount(1);
@@ -193,10 +189,7 @@ suite.define(() => {
           await writeFile(path.join(artifactDir, "after-waiting-for-reconnect.png"), frame.png);
         }
 
-        const match = { sessionKey, limit: 1, inputRunIds: [runId] };
-        if (outcome === "duplicate") {
-          await reconnectPastUnrelatedReceipt(gateway, match, sessionId, "different-run");
-        } else {
+        if (outcome === "discard") {
           await composerFor(page).fill("The next queued message");
           await page.getByRole("button", { name: "Send message" }).click();
           await page
@@ -206,43 +199,35 @@ suite.define(() => {
           await expectRequestCountStable(gateway, "chat.send", 1);
           await button(pending, "Discard").click();
           await userFor(page, prompt, true).waitFor({ state: "detached" });
-          await gateway.resolveDeferred("chat.send", { runId, status: "queued" });
-          await gateway.deferNext("chat.send");
-          await gateway.setOnline(true);
         }
-        let requestCount = outcome === "duplicate" ? 1 : 2;
+        await gateway.setOnline(true);
+        const sends = await waitForRequests(gateway, "chat.send", 2);
+        const nextParams = requireRecord(sends[1]?.params);
+        expect(nextParams.sessionKey).toBe(firstParams.sessionKey);
+        let requestCount = 2;
         let acceptedRunId = runId;
-        if (outcome === "duplicate") {
+        if (outcome === "discard") {
+          expect(nextParams.message).toBe("The next queued message");
+          expect(nextParams.idempotencyKey).not.toBe(runId);
+          acceptedRunId = requireString(nextParams.idempotencyKey, "next submission key");
+          expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
+        } else {
+          expect(nextParams).toEqual({ ...firstParams, __controlUiReconnectResume: true });
           expect(await page.locator(".chat-queue").count()).toBe(0);
           await expectBrowser(userFor(page, prompt, true)).toHaveCount(1);
           await expectBrowser(bubble).toHaveCSS("opacity", "1");
-          await expectBrowser(pending.getByRole("status")).toHaveText("Restoring…");
-          await expectBrowser(pending.getByRole("button")).toHaveCount(0);
-          await expectBrowser(row.locator("time")).toHaveCount(0);
-          if (artifactDir) {
+          await expectBrowser(status).toHaveCount(0);
+          await expectBrowser(row.locator("time")).toHaveCount(1);
+          if (artifactDir && outcome === "duplicate") {
             const frame = await takeControlUiScreenshotFrame(
               page,
               page.locator("openclaw-chat-pane"),
               [userFor(page, prompt, true)],
               { animations: "disabled" },
             );
-            await writeFile(path.join(artifactDir, "after-checking-receipt.png"), frame.png);
+            await writeFile(path.join(artifactDir, "after-replaying-original-key.png"), frame.png);
           }
-        } else {
-          const sends = await waitForRequests(gateway, "chat.send", 2);
-          const nextParams = requireRecord(sends[1]?.params);
-          prompt = "The next queued message";
-          expect(nextParams).toMatchObject({ sessionKey, sessionId, message: prompt });
-          expect(nextParams.idempotencyKey).not.toBe(runId);
-          acceptedRunId = requireString(nextParams.idempotencyKey, "next submission key");
-          expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
-          expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
-          bubble = bubbleFor(acceptedRunId);
-          row = page.locator(".chat-group.user", { has: bubble });
-          await expectBrowser(userFor(page, prompt, true)).toHaveCount(1);
-          await expectBrowser(bubble).toHaveCSS("opacity", "1");
-          await expectBrowser(row.locator(".chat-send-status")).toHaveCount(0);
-          await expectBrowser(row.locator("time")).toHaveCount(1);
           if (outcome === "rejection") {
             await gateway.rejectDeferred("chat.send", {
               code: "INVALID_REQUEST",
@@ -266,7 +251,6 @@ suite.define(() => {
               );
               await writeFile(path.join(artifactDir, "after-rejection.png"), frame.png);
             }
-            await expectRequestCountStable(gateway, "chat.send", 2);
             await gateway.deferNext("chat.send");
             await failed.getByRole("button", { name: "Retry queued message" }).click();
             const retry = await gateway.waitForRequest("chat.send", { after: 2 });
@@ -277,8 +261,6 @@ suite.define(() => {
             });
             acceptedRunId = requireString(retryParams.idempotencyKey, "retry submission key");
             expect(acceptedRunId).not.toBe(runId);
-            expect(acceptedRunId).not.toBe(nextParams.idempotencyKey);
-            await composerFor(page).fill("Keep this next draft.");
             requestCount = 3;
           }
         }
@@ -298,32 +280,18 @@ suite.define(() => {
             has: page.locator('.chat-bubble[data-entry-id="different-history-turn"]'),
           });
           await otherRow.waitFor();
-          await expectBrowser(pending.getByRole("status")).toHaveText("Restoring…");
+          await expectBrowser(status).toHaveCount(0);
           await expectBrowser(otherRow.locator(".chat-send-status")).toHaveCount(0);
           await expectBrowser(otherRow.locator("time")).toHaveCount(1);
           await expectBrowser(userFor(page, prompt, true)).toHaveCount(2);
-          await expectRequestCountStable(gateway, "chat.send", 1);
-          expect(await readOutboxQueue(page)).toMatchObject([
-            { id: queued.id, sendRunId: runId, sendAttempts: 1, text: prompt },
-          ]);
-          const consumedByEventId = "accepted-history-turn";
-          const inputReceipts = [{ runId, state: "consumed", consumedByEventId }];
-          await gateway.resolveDeferred("chat.history", { sessionId, inputReceipts }, { match });
-          await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
-        }
-        const durableBubble = bubbleFor(acceptedRunId).and(
-          page.locator('[data-entry-id="accepted-history-turn"]'),
-        );
-        if (outcome !== "discard") {
-          await publishHistory(gateway, prompt, acceptedRunId, "accepted-history-turn", 2);
+          await expectRequestCountStable(gateway, "chat.send", 2);
+
+          await publishHistory(gateway, prompt, runId, "accepted-history-turn", 2);
+          const durableBubble = bubble.and(page.locator('[data-entry-id="accepted-history-turn"]'));
           await durableBubble.waitFor();
-          const committed = page.locator(".chat-group.user", { has: durableBubble });
-          await expectBrowser(committed.locator(".chat-send-status")).toHaveCount(0);
-          await expectBrowser(committed.locator("time")).toHaveCount(1);
-          await expectBrowser(composerFor(page)).toHaveValue("Keep this next draft.");
+          await expectBrowser(row.locator(".chat-send-status")).toHaveCount(0);
+          await expectBrowser(row.locator("time")).toHaveCount(1);
           await expectBrowser(userFor(page, prompt, true)).toHaveCount(1);
-        }
-        if (outcome === "rejection") {
           const displayMatch = { sessionKey: "agent:main:main", limit: 80 };
           const refreshBefore = (await gateway.getRequests("chat.history", displayMatch)).length;
           await gateway.deferNext("chat.history", displayMatch);
@@ -344,12 +312,12 @@ suite.define(() => {
           ).toBe(1);
           expect(await durableBubble.count()).toBe(1);
           expect(await durableBubble.getByText(prompt, { exact: true }).count()).toBe(1);
-          await expectRequestCountStable(gateway, "chat.send", 3);
+          await expectRequestCountStable(gateway, "chat.send", 2);
           await gateway.resolveDeferred("chat.history");
           await expectBrowser(composerFor(page)).toHaveValue("Keep this next draft.");
           await expectBrowser(durableBubble).toHaveCount(1);
           await expectBrowser(userFor(page, prompt, true)).toHaveCount(1);
-        } else if (outcome === "discard") {
+        } else {
           await gateway.resolveDeferred("chat.send", { runId: acceptedRunId, status: "ok" });
         }
         await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);

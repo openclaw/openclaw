@@ -1,7 +1,3 @@
-import {
-  GatewayPayloadLimitError,
-  GatewayProtocolRequestTimeoutError,
-} from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
@@ -176,9 +172,6 @@ export async function sendPreparedChatQueueItem(
       if (!retryOwnerIsCurrent()) {
         return "failed";
       }
-      if (options?.drainSignal?.aborted) {
-        return "pending";
-      }
       const expectedLeafEntryId =
         backgroundRetryLeaf !== undefined
           ? backgroundRetryLeaf
@@ -349,7 +342,7 @@ export async function sendPreparedChatQueueItem(
           ? { offlineTarget: "guarded" as const }
           : {}),
         sendError: undefined,
-        retryAbortedAttempt: undefined,
+        retryAbortedAttempt: options?.retryAbortedAttempt,
         sendRunId: runId,
         sendState: "sending",
         sendRequestStartedAtMs: requestStartedAtMs,
@@ -439,7 +432,6 @@ export async function sendPreparedChatQueueItem(
         const joinsSessionRun = (steering || waitingForInjection) && !host.chatRunId;
         const request = routingSessionKey === undefined ? requestStoredChatSend : requestChatSend;
         const ack = await request(host, {
-          drainSignal: options?.drainSignal,
           message,
           workContext: prepared.workContext,
           appContext: prepared.appContext,
@@ -678,16 +670,6 @@ export async function sendPreparedChatQueueItem(
         if (!requestConnectionIsCurrent()) {
           return "pending";
         }
-        if (options?.drainSignal?.aborted && err === options.drainSignal.reason) {
-          sendTiming?.cancel();
-          const current = readQueuedMessageById(host, id);
-          if (current && sameQueuedDeliveryVersion(current, sendingItem)) {
-            return updateQueuedSendItem(host, storageMode, id, () => settledItem)
-              ? "pending"
-              : storageFailed();
-          }
-          return "pending";
-        }
         const details =
           err instanceof GatewayRequestError ? asOptionalRecord(err.details) : undefined;
         if (
@@ -699,13 +681,7 @@ export async function sendPreparedChatQueueItem(
             details.reason === "chat-input-cancelled" ? `retry:${runId}` : null,
           );
         }
-        if (
-          options?.retryAbortedAttempt &&
-          (err instanceof GatewayRequestError ||
-            err instanceof GatewayPayloadLimitError ||
-            (err instanceof GatewayProtocolRequestTimeoutError && !err.requestSent) ||
-            (err instanceof Error && err.message === "gateway not connected"))
-        ) {
+        if (options?.retryAbortedAttempt) {
           const current = readQueuedMessageById(host, id);
           if (current && sameQueuedDeliveryVersion(current, sendingItem)) {
             const error = formatConnectError(err);
@@ -745,8 +721,6 @@ export async function sendPreparedChatQueueItem(
             const retry = updateQueuedSendItem(host, storageMode, id, (item) => ({
               ...item,
               sendRunId: retryRunId,
-              sendAttempts: 0,
-              sendRequestStartedAtMs: undefined,
               sendError: undefined,
               sessionId: restriction.recovery?.sessionId,
               sendState: "sending",

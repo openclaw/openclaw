@@ -817,7 +817,6 @@ export async function hydrateChatHistory(
       }
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
-        lifecycleRevision: response.sessionInfo?.lifecycleRevision ?? null,
         receipts:
           !previousSessionId || previousSessionId === state.currentSessionId
             ? response.inputReceipts

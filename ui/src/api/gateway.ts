@@ -287,7 +287,9 @@ export class GatewayBrowserClient {
             this.#lastProgress = this.#lastInboundActivityAt;
           }
           this.#clearInboundSilenceProbe();
-          this.#silentSendAt = this.#client.hasPendingRequests ? this.#lastInboundActivityAt : null;
+          this.#silentSendAt &&= this.#client.hasPendingRequests
+            ? this.#lastInboundActivityAt
+            : null;
         });
         this.#replyParts = parts;
         const message = (raw: string) => {
@@ -891,17 +893,14 @@ export class GatewayBrowserClient {
       const quiet =
         this.#replyParts && this.#lastProgress ? elapsedMs(this.#lastProgress, now) : Infinity;
       for (const [id, sent] of this.#awaitingReply) {
+        const age = elapsedMs(sent, now);
         if (
           (id !== this.#replyParts?.receivingId() ||
             (elapsedMs(this.#lastPart, now) >= 5_000 && !sent.window)) &&
-          elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2)
+          age >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2) &&
+          quiet >= Math.min(age, idleBudget)
         ) {
-          if (quiet >= Math.min(elapsedMs(sent, now), idleBudget)) {
-            return this.forceReconnect("gateway first reply timeout");
-          }
-          if (sent.done) {
-            this.#retireReplyDeadline(id);
-          }
+          return this.forceReconnect("gateway first reply timeout");
         }
       }
     }

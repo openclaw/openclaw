@@ -247,8 +247,6 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
           state,
           accepted?.length ? { items: accepted, total: accepted.length } : undefined,
           confirmed,
-          ids,
-          result.sessionInfo?.lifecycleRevision ?? null,
         );
       }
       const items = settleHeld

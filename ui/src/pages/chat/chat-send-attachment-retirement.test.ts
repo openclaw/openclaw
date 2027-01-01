@@ -141,7 +141,7 @@ it.each(
       sessionId,
       sendRunId: runId,
       sendAttempts: 1,
-      sendState: "waiting-idle" as const,
+      sendState: "waiting-reconnect" as const,
     };
     const host = makeChatHost({
       sessionKey,

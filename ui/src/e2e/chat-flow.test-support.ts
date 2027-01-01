@@ -113,21 +113,6 @@ export function requireString(value: unknown, label: string): string {
   return value;
 }
 
-export async function reconnectPastUnrelatedReceipt(
-  gateway: Awaited<ReturnType<typeof installMockGateway>>,
-  match: Record<string, unknown>,
-  sessionId: string,
-  runId: string,
-) {
-  await gateway.deferNext("chat.history", match);
-  await gateway.setOnline(true);
-  await gateway.waitForRequest("chat.history", { match });
-  const after = await gateway.deferNext("chat.history", match);
-  const inputReceipts = [{ runId, state: "pending", queued: true }];
-  await gateway.resolveDeferred("chat.history", { sessionId, inputReceipts }, { match });
-  await gateway.waitForRequest("chat.history", { match, after });
-}
-
 export async function waitForRequests(
   gateway: Awaited<ReturnType<typeof installMockGateway>>,
   method: string,

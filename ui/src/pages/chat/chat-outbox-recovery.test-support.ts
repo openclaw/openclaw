@@ -1,13 +1,9 @@
-import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expect } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import type { makeChatHost } from "./chat-host.test-support.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 type TestChatHost = ReturnType<typeof makeChatHost>;
-
-export const unsent = (timeoutMs = 300_000) =>
-  new GatewayProtocolRequestTimeoutError({ method: "chat.send", timeoutMs, requestSent: false });
 
 export function admitHostQueueItems(host: TestChatHost): void {
   for (const item of host.chatQueue) {

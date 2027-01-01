@@ -1498,6 +1498,32 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it("keeps an accepted operation open when an expired subscription sends a late part", async () => {
+    const client = createClient(webchat);
+    const ws = await connect(client, 30_000, [cap, "long-operation-receipts-v1"]);
+    const read = client
+      .request(subscribeMethod, { key: "main" }, { timeoutMs: 1_000 })
+      .catch(asError);
+    const id = JSON.parse(ws.sent.at(-1)!).id;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await read).toMatchObject(sentTimeout);
+    const pending = client
+      .request(
+        "sessions.companion.ask",
+        { sessionKey: "main", question: "Ready?" },
+        { timeoutMs: 310_000 },
+      )
+      .catch(asError);
+    const operation = JSON.parse(ws.sent.at(-1)!).id;
+    ws.emitMessage(gatewaySuccessFrame(operation, { status: "accepted" }));
+    const text = JSON.stringify(gatewaySuccessFrame(id, "x".repeat(9_000)));
+    ws.emitMessage([cap, id, 0, text.length, text.slice(0, 8192)]);
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(ws.lastClose).toBeNull();
+    ws.emitMessage(gatewaySuccessFrame(operation, { done: true }));
+    expect(await pending).toEqual({ done: true });
+  });
+
   it("delivers an error after a long operation's acceptance", async () => {
     const client = createClient();
     const ws = await connect(client, 30_000, ["long-operation-receipts-v1"]);
@@ -1861,9 +1887,10 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     [false, false],
     [true, true],
     [true, false],
+    [false, false, true],
   ])(
-    "probes a timed-out session status during a live reply (canceled wake: %s, responsive: %s)",
-    async (wake, responsive) => {
+    "probes a timed-out session status during a live reply (canceled wake: %s, responsive: %s) [case %#]",
+    async (wake, responsive, textDeltas = false) => {
       const onEvent = vi.fn();
       const client = createClient({ ...webchat, onEvent });
       const ws = await connect(client);
@@ -1876,6 +1903,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
           runId: "answer",
           seq,
           state: "delta",
+          ...(textDeltas && { deltaText: "x" }),
           message: { role: "assistant", content: "x".repeat(seq) },
         };
         ws.emitMessage({ type: "event", event: "chat", payload });
@@ -1908,7 +1936,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         expect(ws.lastClose).toBeNull();
       } else {
         await streamUntil(19);
-        await vi.advanceTimersByTimeAsync(2_999);
+        await advanceWithTicks(ws, textDeltas ? 32_999 : 2_999);
         await expectReplacement(ws, "gateway first reply timeout");
       }
       expect(probes(ws)).toHaveLength(wake ? 2 : 1);

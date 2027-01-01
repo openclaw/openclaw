@@ -5,7 +5,6 @@ import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   sameQueuedDeliveryVersion,
   hasValidQueuedRoutingSessionKey,
-  unconfirmedChatSend,
   sameQueuedDeliveryDestination,
 } from "../../lib/chat/outbox-store-codec.ts";
 import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
@@ -301,7 +300,7 @@ export function finishChatDeliveryAdmission(
   if (!current || !located) {
     return "failed";
   }
-  if (unconfirmedChatSend(current) || !sameQueuedDeliveryDestination(current, item)) {
+  if (!sameQueuedDeliveryDestination(current, item)) {
     return "pending";
   }
   const scope = located.scope;
