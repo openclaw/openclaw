@@ -182,7 +182,7 @@ async function failQueuedInput(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
-  stop?: { replayGeneration: string; onTransaction: () => void },
+  replay?: { replayGeneration: string; onTransaction?: () => void },
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable" || endCause === "revoked") {
@@ -216,13 +216,16 @@ async function failQueuedInput(
         runId: row.run_id,
         requestHash: row.request_hash,
         lifecycleGeneration: row.lifecycle_generation,
-        replayGeneration: stop?.replayGeneration,
+        replayGeneration: replay?.replayGeneration,
         inputId: row.input_id,
         disposition: "cancelled",
         endCause,
       },
       () => {
-        stop?.onTransaction();
+        replay?.onTransaction?.();
+        if (replay) {
+          assertAgentRunLifecycleGenerationCurrent(replay.replayGeneration);
+        }
         assertCurrent();
       },
     );
@@ -648,7 +651,7 @@ export async function continueSessionQueuedInputs(
       try {
         dispatchAttempted = true;
         const replayGeneration = getAgentEventLifecycleGeneration();
-        await queuedChatInputAdmission.run(
+        const result = await queuedChatInputAdmission.run(
           {
             target: {
               ...target,
@@ -668,7 +671,6 @@ export async function continueSessionQueuedInputs(
                   row,
                   () => {
                     assertCurrent();
-                    assertAgentRunLifecycleGenerationCurrent(replayGeneration);
                     assertStopCurrent();
                   },
                   "user-stop",
@@ -738,6 +740,17 @@ export async function continueSessionQueuedInputs(
               },
             ),
         );
+        const outcome = agentReplay && asOptionalRecord(result);
+        if (
+          outcome?.runId === row.run_id &&
+          outcome.status === "timeout" &&
+          outcome.stopReason === "timeout" &&
+          outcome.timeoutPhase === "queue"
+        ) {
+          await failQueuedInput(context, target, row, assertCurrent, "failed", {
+            replayGeneration,
+          });
+        }
       } finally {
         const release = admitted.release;
         if (execution) {

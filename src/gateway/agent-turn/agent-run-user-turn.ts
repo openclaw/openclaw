@@ -578,6 +578,7 @@ export async function prepareAgentRunUserTurn(params: {
       { recorder, claimedExecApprovalFollowupHandoffId, execApprovalFollowupHandoffClaimId },
       error,
       params.abortSignal,
+      Boolean(readQueuedChatInputAdmission(params.runId)?.recoverQueuedInput),
     );
     if (!mediaRetained) {
       await Promise.allSettled(createdMediaIds.map((id) => deleteMediaBuffer(id, "inbound")));

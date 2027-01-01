@@ -45,6 +45,7 @@ import {
   updateRpcSourceSessionId,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
@@ -714,6 +715,11 @@ export async function prepareAgentRunDispatch(
       resolvedThreadId,
     });
     if (userTurn.recorder) {
+      if (activeRunAbort.entry && !activeRunAbort.entry.adapter.stopQueuedInput) {
+        activeRunAbort.entry.adapter.stopQueuedInput = getUserTurnTranscriptAdmissionOwner(
+          userTurn.recorder,
+        )?.pendingInput()?.stopQueuedInput;
+      }
       params.onUserTurnMediaPersisted();
     }
   } catch (err) {

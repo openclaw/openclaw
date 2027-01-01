@@ -136,7 +136,7 @@ export function mutatePendingInput(
         const replayGeneration =
           input.kind === "finish" &&
           input.disposition === "cancelled" &&
-          input.endCause === "user-stop"
+          (input.endCause === "user-stop" || input.endCause === "failed")
             ? input.replayGeneration
             : undefined;
         const entry =

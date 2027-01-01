@@ -59,6 +59,8 @@ import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-cloc
 import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
 import * as userTurn from "./agent-turn/agent-run-user-turn.js";
 import * as sourceAdmission from "./agent-turn/agent-turn-source-admission.js";
+import { createChatAbortOps } from "./chat-abort-ops.js";
+import { abortChatRunById } from "./chat-abort.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { readMentionInbox } from "./mention-inbox.test-support.js";
@@ -178,6 +180,7 @@ async function stopRecoveredInput(
   respond: RespondFn,
   target = fixture.scope,
   composer = false,
+  userInitiated = true,
 ) {
   const method = composer ? "sessions.abort" : "chat.abort";
   const handler = composer ? sessionAbortHandlers[method]! : handleChatAbortRequest;
@@ -186,7 +189,7 @@ async function stopRecoveredInput(
       ? { key: target.sessionKey, agentId: target.agentId }
       : { sessionKey: target.sessionKey }),
     ...(runId ? { runId } : {}),
-    userInitiated: true,
+    ...(userInitiated && { userInitiated }),
   };
   await handler({
     params,
@@ -311,7 +314,68 @@ it("saves Stop before confirming a recovered message is cancelled despite a temp
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
 
+it.each(["shutdown", "write error"])(
+  "saves Stop for a waiting CLI agent before restart: %s",
+  async (mode) => {
+    const { fixture: created } = await createFixture("agent:main:dashboard:first-agent", [
+      "operator.admin",
+    ]);
+    await using fixture = created;
+    const { context, client, scope } = fixture;
+    context.loadReplyDispatchRuntime = (params) =>
+      loadRunReplyDispatchRuntime({ ...params, config: getRuntimeConfig() });
+    const runId = "first-agent";
+    agentCommandMock.mockClear();
+    await inProcess.dispatchGatewayRequestInProcess(
+      "agent",
+      { sessionKey: scope.sessionKey, message: "wait for me", idempotencyKey: runId },
+      { context, client },
+    );
+    await vi.waitFor(() =>
+      expect(getRpcSourceForGateway(runId, context.resolveGatewayContext)?.input.phase).toBe(
+        "waiting",
+      ),
+    );
+    const shutdown = await captureSessionQueuedInputsForRestart(scope, [scope]);
+    expect(shutdown.queuedInputIds).toHaveLength(1);
+    if (mode === "write error") {
+      const respond = vi.fn<RespondFn>();
+      using cleanup = new DisposableStack();
+      cleanup.use(
+        interceptPendingInputWorker((store) => ({
+          execute: async (command, options) => {
+            if (
+              command.type === "session.pendingInputs.mutate" &&
+              isRecord(command.input) &&
+              command.input.kind === "finish"
+            ) {
+              throw new Error("Stop write failed");
+            }
+            return store.execute(command, options);
+          },
+        })),
+      );
+      await expect(stopRecoveredInput(fixture, runId, respond)).rejects.toThrow(
+        "Stop write failed",
+      );
+      expect(respond).not.toHaveBeenCalled();
+    }
+    const stop = expectSavedStop(fixture, runId);
+    shutdown.preserve();
+    await stop;
+    const next = await retireOriginalInputs(fixture);
+    await continueSessionQueuedInputs(context, next.target, next);
+    await fixture.finishDispatch();
+    expect(agentCommandMock).not.toHaveBeenCalled();
+  },
+);
+
 const recoveryModes = [
+  "timeout",
+  "restart",
+  "staged timeout",
+  "staged restart",
+  "CLI Stop",
   "limited",
   "rewritten reset",
   "revoked",
@@ -380,7 +444,7 @@ it.each(recoveryModes)(
         original.role === "user" ? { ...original, content: message } : original,
       );
     }
-    const turn = await userTurn.prepareAgentRunUserTurn({
+    const original: Parameters<typeof userTurn.prepareAgentRunUserTurn>[0] = {
       request: {
         message: submitted,
         idempotencyKey: runId,
@@ -409,7 +473,8 @@ it.each(recoveryModes)(
       canUseInternalRuntimeHandoff: false,
       onUserTurnMediaPersisted() {},
       assertCurrent() {},
-    });
+    };
+    const turn = await userTurn.prepareAgentRunUserTurn(original);
     if (mode === "consumed") {
       await turn.recorder!.persistApproved();
       expect(turn.recorder!.isPendingInputConsumed?.()).toBe(true);
@@ -419,6 +484,22 @@ it.each(recoveryModes)(
       "interrupted",
       AbortSignal.abort(createAgentRunRestartAbortError()),
     );
+    const timeout = mode.endsWith("timeout");
+    const restart = mode.endsWith("restart");
+    if (timeout) {
+      const following = await userTurn.prepareAgentRunUserTurn({
+        ...original,
+        runId: "following",
+        message: "following",
+        effectiveTranscriptInputText: "following",
+        request: { ...original.request, idempotencyKey: "following", message: "following" },
+      });
+      await userTurn.releasePreparedAgentRunUserTurn(
+        following,
+        "interrupted",
+        AbortSignal.abort(createAgentRunRestartAbortError()),
+      );
+    }
     const retained = await retireOriginalInputs(fixture);
     if (reconnect) {
       fixture.client.connId = "reconnected";
@@ -440,12 +521,12 @@ it.each(recoveryModes)(
     using dispatch = vi
       .spyOn(inProcess, "dispatchGatewayRequestInProcess")
       .mockImplementation((method, request, options) =>
-        send(method, request, { ...options, expectFinal: true }),
+        send(method, request, timeout || restart ? options : { ...options, expectFinal: true }),
       );
     agentCommandMock.mockClear().mockImplementationOnce(async (input) => {
       await input.userTurnTranscriptRecorder?.persistApproved();
     });
-    if (mode === "stopped" || mode.endsWith(" Stop")) {
+    if (mode === "stopped" || mode.endsWith(" Stop") || timeout || restart) {
       const gate = createEnteredGate();
       using cleanup = new DisposableStack();
       if (registeredStop) {
@@ -469,8 +550,10 @@ it.each(recoveryModes)(
         cleanup
           .use(vi.spyOn(userTurn, "prepareAgentRunUserTurn"))
           .mockImplementationOnce(async (args) => {
+            const staged =
+              mode === "CLI Stop" || mode.startsWith("staged ") ? await prepare(args) : undefined;
             await gate.hold();
-            return prepare(args);
+            return staged ?? prepare(args);
           });
       }
       const { sessionKey, sessionId, storePath, agentId } = fixture.scope;
@@ -539,7 +622,22 @@ it.each(recoveryModes)(
           ]);
           fixture.client.connect.scopes = ["operator.admin"];
         }
-        if (mode === "waiting Stop" || mode === "unsaved Stop" || mode === "racing Stop") {
+        if (timeout) {
+          expectDefined(
+            getRpcSourceForGateway(runId, resolveGatewayContext)?.adapter.timing,
+            "agent queue timer",
+          ).expireQueue();
+        } else if (restart) {
+          abortChatRunById(createChatAbortOps(fixture.context), {
+            runId,
+            stopReason: "restart",
+            diagnosticReason: "restart",
+          });
+        } else if (mode === "CLI Stop") {
+          const respond = vi.fn<RespondFn>();
+          await stopRecoveredInput(fixture, runId, respond, fixture.scope, false, false);
+          expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
+        } else if (mode === "waiting Stop" || mode === "unsaved Stop" || mode === "racing Stop") {
           const racing = mode === "racing Stop";
           const register = async () => {
             gate.release();
@@ -674,15 +772,30 @@ it.each(recoveryModes)(
         gate.release();
         await replay;
       }
-      expect(agentCommandMock).not.toHaveBeenCalled();
+      if (timeout || restart) {
+        await fixture.finishDispatch();
+      }
+      if (timeout) {
+        expect(agentCommandMock).toHaveBeenCalledOnce();
+        expect(agentCommandMock.mock.calls[0]?.[0].message).toContain("following");
+        expect((await listSessionPendingInputs(fixture.scope)).items).toContainEqual(
+          expect.objectContaining({ runId, state: "cancelled", endCause: "failed" }),
+        );
+      } else {
+        expect(agentCommandMock).not.toHaveBeenCalled();
+      }
       if (mode === "session Stop" || mode === "unsaved Stop") {
         return;
       }
       const next = await retireOriginalInputs(fixture);
       await continueSessionQueuedInputs(fixture.context, next.target, next);
       await fixture.finishDispatch();
-      expect(dispatch).toHaveBeenCalledTimes(1);
-      expect(agentCommandMock).not.toHaveBeenCalled();
+      if (restart) {
+        expect(agentCommandMock).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(dispatch).toHaveBeenCalledTimes(timeout ? 2 : 1);
+      expect(agentCommandMock).toHaveBeenCalledTimes(timeout ? 1 : 0);
       return;
     }
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);
