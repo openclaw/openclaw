@@ -265,6 +265,7 @@
     {"surface":"operation","key":"control-ui.opening-history","unit":"ms","fallback":30000,"locations":["src/gateway/control-ui-bootstrap.ts:125"]},
     {"surface":"operation","key":"control-ui.saved-page","unit":"ms","fallback":3000,"locations":["src/gateway/control-ui.ts:248"]},
     {"surface":"operation","key":"conversation-label","unit":"ms","fallback":15000,"locations":["src/auto-reply/reply/conversation-label-generator.ts:306"]},
+    {"surface":"operation","key":"doctor.backup-folder","unit":"ms","fallback":5000,"locations":["src/commands/doctor-backup-scratch.ts:27"]},
     {"surface":"operation","key":"exec.companion-probe","unit":"ms","fallback":1000,"locations":["src/infra/exec-host.ts:94"]},
     {"surface":"operation","key":"exec.node-prepare","unit":"ms","fallback":15000,"locations":["src/agents/exec-tool-timeout.ts:58"]},
     {"surface":"operation","key":"gateway.chat-history-wait","unit":"ms","fallback":3000,"locations":["src/gateway/server-methods/chat-send-admission.ts:640"]},
