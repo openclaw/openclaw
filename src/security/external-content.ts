@@ -132,6 +132,13 @@ export function truncateSanitizedExternalContent(
   return { text, truncated: true, retainedRawChars };
 }
 
+const LEGACY_SEARCH_FRAME =
+  /^<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: Web Search\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/u;
+
+export function unwrapSearchProse(value: string): string {
+  return LEGACY_SEARCH_FRAME.exec(value.trim())?.[2] ?? value;
+}
+
 type WrapExternalContentOptions = {
   source: ExternalContentSource;
   sender?: string;

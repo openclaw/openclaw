@@ -8,6 +8,7 @@ import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
+import { unwrapSearchProse } from "../security/external-content.js";
 import {
   MAX_TOOL_APPROVAL_REVIEWS,
   normalizeToolApprovalReview,
@@ -122,32 +123,26 @@ function projectWebSourcePreview(
       return { fields, truncated: false };
     }
     fields.kind = record.kind;
-    const rows = Array.isArray(record.results) ? record.results : [];
-    const citations = Array.isArray(record.citations) ? record.citations : [];
-    if (record.kind === "results") {
-      fields.results = rows.slice(0, 20).flatMap((value) => {
-        const row = readRecord(value);
-        const url = readPreviewUrl(row?.url);
-        return url
-          ? [
-              {
-                url,
-                ...(typeof row?.title === "string"
-                  ? { title: truncateUtf16Safe(row.title, 512) }
-                  : {}),
-                ...(typeof row?.snippet === "string"
-                  ? { snippet: truncateUtf16Safe(row.snippet, 1_024) }
-                  : {}),
-              },
-            ]
-          : [];
-      });
-    } else {
-      fields.citations = citations.slice(0, 20).flatMap((value) => {
-        const url = readPreviewUrl(readRecord(value)?.url ?? value);
-        return url ? [{ url }] : [];
-      });
-    }
+    const key = record.kind === "results" ? "results" : "citations";
+    const rows = record[key];
+    fields[key] = (Array.isArray(rows) ? rows : []).slice(0, 20).flatMap((value) => {
+      const row = readRecord(value);
+      const url = readPreviewUrl(row?.url ?? (key === "citations" ? value : undefined));
+      if (!url) {
+        return [];
+      }
+      return [
+        {
+          url,
+          ...(typeof row?.title === "string"
+            ? { title: truncateUtf16Safe(unwrapSearchProse(row.title), 512) }
+            : {}),
+          ...(key === "results" && typeof row?.snippet === "string"
+            ? { snippet: truncateUtf16Safe(unwrapSearchProse(row.snippet), 1_024) }
+            : {}),
+        },
+      ];
+    });
     return { fields, truncated: false };
   }
   const url = readPreviewUrl(record.url);

@@ -1298,7 +1298,9 @@ describe("web source previews in chat history", () => {
 
   it("keeps the fields released apps read for web_fetch and web_search", () => {
     const searchStamp = { untrusted: true, source: "web_search", wrapped: true };
-    const [fetched, searched] = sanitizeChatHistoryMessages([
+    const snippet = "Trail conditions. ".repeat(60);
+    const citation = { url: "https://example.com/b", title: "Trail guide" };
+    const [fetched, searched, answered] = sanitizeChatHistoryMessages([
       {
         role: "toolResult",
         toolCallId: "fetch-1",
@@ -1318,11 +1320,25 @@ describe("web source previews in chat history", () => {
         details: {
           kind: "results",
           provider: "brave",
-          results: [{ url: "https://example.com/a", title: "A", snippet: "First" }],
+          results: [
+            {
+              url: "https://example.com/a",
+              title: "A",
+              snippet: `<<<EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef">>>\nSource: Web Search\n---\n${snippet}\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef">>>`,
+            },
+          ],
           externalContent: searchStamp,
         },
       },
+      {
+        role: "toolResult",
+        toolCallId: "search-2",
+        toolName: "web_search",
+        content: [text("answer")],
+        details: { kind: "answer", citations: [citation], externalContent: searchStamp },
+      },
     ]);
+    expect(answered).toMatchObject({ details: { citations: [citation] } });
     expect(fetched).not.toHaveProperty("details.spill");
     expect(fetched).toMatchObject({
       details: {
@@ -1338,7 +1354,7 @@ describe("web source previews in chat history", () => {
       details: {
         externalContent: searchStamp,
         kind: "results",
-        results: [{ url: "https://example.com/a", title: "A", snippet: "First" }],
+        results: [{ url: "https://example.com/a", title: "A", snippet: snippet.slice(0, 1_024) }],
       },
     });
   });
