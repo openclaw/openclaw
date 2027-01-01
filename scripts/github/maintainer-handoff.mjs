@@ -640,7 +640,7 @@ function currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt) {
   return latest?.check_suite_id === check.check_suite?.id &&
     (useMerge ||
       associated(latest) ||
-      (check.name === gate.name &&
+      (check.check_suite?.id === gate.check_suite.id &&
         suite.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
         snapshot.uniqueSource === true &&
         Array.isArray(latest.pull_requests) &&

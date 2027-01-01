@@ -3615,11 +3615,63 @@ describe("protected contributor capacity", () => {
 
   it("binds fork CI with an empty PR array through the existing unique-source reader", async () => {
     const h = harness(inventory(21, 1));
-    h.state.get(1).workflowRuns[0].pull_requests = [];
+    const s = h.state.get(1);
+    s.workflowRuns[0].pull_requests = [];
+    s.workflowRuns[0].run_number = 10;
+    const request = h.github.request;
+    h.github.request = async (...args) => {
+      const result = await request(...args);
+      result.data[0].parameters.required_status_checks.push({
+        context: "extra",
+        integration_id: 15368,
+      });
+      return result;
+    };
+    const extra = {
+      ...structuredClone(s.runs[0]),
+      id: 900,
+      url: "https://api.github.com/repos/openclaw/openclaw/check-runs/900",
+      name: "extra",
+      pull_requests: [],
+    };
+    s.runs.push(extra);
     const decision = await h.read();
     assert.equal(decision.status, "admit");
     assert.equal(decision.protected, 1);
-    const closedOtherBase = structuredClone(h.state.get(1));
+    const readJobs = h.github.rest.actions.listJobsForWorkflowRunAttempt;
+    let verifiedJob = false;
+    let observedJob = false;
+    h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
+      const result = await readJobs(params);
+      const job = result.data.jobs.find((item) => item.name === "extra");
+      if (job) {
+        observedJob = true;
+        if (!verifiedJob) {
+          job.check_run_url = "https://api.github.com/repos/openclaw/openclaw/check-runs/901";
+        }
+      }
+      return result;
+    };
+    assert.equal((await h.read()).status, "reconcile");
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+    assert.equal(observedJob, true);
+    verifiedJob = true;
+    assert.equal((await h.read()).status, "admit");
+    const unrelatedSuite = {
+      ...structuredClone(s.workflowRuns[0]),
+      id: 900,
+      run_number: 9,
+      workflow_id: 2,
+      check_suite_id: 900,
+    };
+    s.workflowRuns.push(unrelatedSuite);
+    extra.check_suite.id = unrelatedSuite.check_suite_id;
+    assert.equal((await h.read()).status, "reconcile");
+    extra.check_suite.id = s.runs[0].check_suite.id;
+    assert.equal((await h.read()).status, "admit");
+    const closedOtherBase = structuredClone(s);
     closedOtherBase.pr.number = 999;
     closedOtherBase.pr.state = "closed";
     closedOtherBase.pr.base.ref = "release";
