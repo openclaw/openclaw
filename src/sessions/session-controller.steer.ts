@@ -347,9 +347,14 @@ export async function sendSessionControllerSteer(
   if (!steer) {
     return queued("unavailable");
   }
+  const resumed = input.paused === true && !input.mailbox.owner.active;
+  if (resumed) {
+    input.paused = undefined;
+  }
   if (
     steer.timing === "after-tool" &&
     steer.requestedAtSequence === undefined &&
+    !input.paused &&
     !steer.waitsForAutomation?.()
   ) {
     steer.requestedAtSequence = ++input.mailbox.nextSequence;
@@ -358,6 +363,9 @@ export async function sendSessionControllerSteer(
     }
     input.steerOutcome = undefined;
     notifySessionControllerInputSteering(input);
+  }
+  if (resumed) {
+    input.mailbox.wake();
   }
   const active = input.mailbox.owner.active;
   const target = captureReplyMessageInjectionTarget(active);

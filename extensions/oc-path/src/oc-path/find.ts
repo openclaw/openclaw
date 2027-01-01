@@ -406,11 +406,16 @@ let yamlDoc: Document | undefined;
 const yamlOps: WalkOps<Node> = {
   *enumerate(node, matches) {
     if (isMap(node)) {
+      const seen = new Set<string>();
       for (const p of (node as { items: readonly Pair[] }).items) {
-        const k = isScalar(p.key) ? p.key.value : p.key;
+        const key = String(isScalar(p.key) ? p.key.value : p.key);
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
         const child = derefYamlNode(yamlDoc, p.value);
         if (child !== null && (!matches || matches(child))) {
-          yield { keySub: quoteSeg(String(k)), child };
+          yield { keySub: quoteSeg(key), child };
         }
       }
     } else if (isSeq(node)) {

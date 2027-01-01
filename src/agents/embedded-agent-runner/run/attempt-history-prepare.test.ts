@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { model } from "../../../../packages/agent-core/src/agent-loop.test-support.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../../packages/agent-core/src/harness/session/image-omission.js";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import {
   anthropicModel,
@@ -199,7 +200,7 @@ beforeEach(() => {
   mocks.realReplay.on = false;
 });
 
-it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)(
+it.each(["operator", "photo", "channel", "spawn", "reset", "rewind", "advisor"] as const)(
   "budgets only a copied prefix in a %s child without rewriting its transcript",
   async (via) => {
     const fixture = createFixture();
@@ -209,10 +210,18 @@ it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)
       fixture.input.attempt.sessionPersistence = "detached";
       fixture.input.attempt.sessionForkRequest = { recentHistory: true, ownOutputLimit: false };
     }
+    const photo = via === "photo" || via === "advisor";
     const reply = createAssistantOutput(model);
     reply.content = [{ type: "text", text: "Blue was chosen." }];
     const original = [
-      { role: "user" as const, content: "Archived ledger. ".repeat(2_000), timestamp: 1 },
+      {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: "Archived ledger. ".repeat(2_000) },
+          ...(photo ? [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }] : []),
+        ],
+        timestamp: 1,
+      },
       { role: "user" as const, content: "Choose blue.", timestamp: 2 },
       reply,
       { role: "user" as const, content: "Child-only follow-up", timestamp: 2 },
@@ -236,9 +245,18 @@ it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)
     ]);
     if (via === "reset") {
       await manager.appendResetBoundaryAsync("reset", "r3");
+    } else if (photo) {
+      await manager.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, {
+        omissions: [{ id: "r0", savedBytes: 8 }],
+      });
     }
     const before = JSON.stringify(manager.getPersistedEntries());
     fixture.agent.state.messages = (await manager[sessionManagerReadInitialContext]()).messages;
+    if (photo) {
+      expect(fixture.agent.state.messages[0]).toMatchObject({
+        content: [{ type: "text" }, { type: "text", text: "[image omitted, message r0]" }],
+      });
+    }
     Object.assign(fixture.input.prepared.sessionRuntime, { sessionManager: manager });
     mocks.readEntry.mockResolvedValue({
       sessionId: id,
@@ -248,7 +266,7 @@ it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)
         sessionKey: "parent",
         ...(via === "rewind" ? { entryId: "cut" } : {}),
       },
-      createdVia: via === "reset" || via === "rewind" || via === "advisor" ? "operator" : via,
+      createdVia: via === "channel" || via === "spawn" ? via : "operator",
     });
     const prepared = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const budget = createCompactionRequestBudget({

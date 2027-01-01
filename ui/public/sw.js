@@ -24,6 +24,32 @@ function controlUiPathname(url) {
   return url.pathname.startsWith(SCOPE_PATH) ? `/${url.pathname.slice(SCOPE_PATH.length)}` : null;
 }
 
+function controlUiNavigationRoute(url) {
+  const pathname = controlUiPathname(url);
+  if (pathname === null) {
+    return null;
+  }
+  const route = pathname.replace(/\/$/u, "") || "/";
+  return route === "/" ||
+    route === "/index.html" ||
+    OFFLINE_BOOT?.routes.includes(route.toLowerCase()) ||
+    OFFLINE_BOOT?.routePrefixes.some((prefix) => pathname.startsWith(prefix))
+    ? route
+    : null;
+}
+
+function controlUiSourceRoute(url) {
+  if (controlUiPathname(url) === "/__openclaw__/session-entry") {
+    const target = url.searchParams.get("path");
+    return target?.startsWith("/") ? controlUiNavigationRoute(new URL(target, SCOPE_URL)) : null;
+  }
+  return controlUiNavigationRoute(url);
+}
+
+function isHttpSignIn(response) {
+  return response.status === 401 && response.headers.has("WWW-Authenticate");
+}
+
 function isControlUiChatClient(url) {
   const pathname = controlUiPathname(new URL(url));
   return pathname === "/" || pathname === "/chat" || pathname?.startsWith("/chat/") === true;
@@ -36,6 +62,15 @@ function isControlUiDocumentPathname(pathname) {
 }
 
 self.addEventListener("message", (event) => {
+  if (
+    event.data?.type === "openclaw-retire-early-open" &&
+    event.source?.type === "window" &&
+    controlUiPathname(new URL(event.source.url)) !== null
+  ) {
+    signedIn = false;
+    event.waitUntil(retireEarlyOpen());
+    return;
+  }
   if (
     event.data?.type === "openclaw-foreground-activity" &&
     event.source?.type === "window" &&
@@ -53,6 +88,18 @@ self.addEventListener("message", (event) => {
     if (OFFLINE_BOOT) {
       event.waitUntil(prepareOfflineShell());
       if (event.data.offlinePrecache) {
+        signedIn = event.data.signedIn === true;
+        if (signedIn) {
+          const route =
+            event.source?.type === "window"
+              ? controlUiSourceRoute(new URL(event.source.url))
+              : null;
+          if (route) {
+            earlyOpenRoutes.add(route);
+          }
+        } else {
+          event.waitUntil(retireEarlyOpen());
+        }
         const { saveData, effectiveType } = event.data.offlinePrecache;
         const skip = saveData
           ? "save-data"
@@ -72,6 +119,8 @@ self.addEventListener("message", (event) => {
 });
 
 const OFFLINE_SHELL_URL = new URL(`${SCOPE_PATH}__offline_shell__`, SCOPE_URL).href;
+const EARLY_OPEN_URL = new URL(`${SCOPE_PATH}__early_open__`, SCOPE_URL).href;
+const EARLY_OPEN_PATH_LIMIT = 32;
 
 function cacheableResponse(response) {
   return (
@@ -230,12 +279,88 @@ async function cacheOfflineAsset(cache, asset, signal, previous) {
   }
 }
 
+let signedIn = false;
+let earlyOpenGeneration = 0;
+let earlyOpenRetiring;
+const earlyOpenRoutes = new Set();
 let deferredAllowed = false;
 let deferredPreparation;
 let deferredController;
 let foregroundRequests = 0;
 let foregroundSettledAt = 0;
 const foregroundClients = new Set();
+
+function retireEarlyOpen() {
+  earlyOpenGeneration += 1;
+  earlyOpenRoutes.clear();
+  const clear = caches
+    .open(CACHE_NAME)
+    .then((cache) => cache.delete(EARLY_OPEN_URL))
+    .catch(() => {})
+    .finally(() => {
+      if (earlyOpenRetiring === clear) {
+        earlyOpenRetiring = undefined;
+      }
+    });
+  earlyOpenRetiring = clear;
+  return clear;
+}
+
+async function readEarlyOpen() {
+  try {
+    const record = await (await caches.match(EARLY_OPEN_URL, { cacheName: CACHE_NAME }))?.json();
+    const waitMs = Number(record?.waitMs);
+    const paths = Array.isArray(record?.paths)
+      ? record.paths.filter((entry) => typeof entry === "string")
+      : [];
+    return Number.isFinite(waitMs) && waitMs > 0 ? { waitMs, paths } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function updateEarlyOpen(cache, route, waitMs, generation) {
+  const existing = await readEarlyOpen();
+  if (generation !== earlyOpenGeneration) {
+    return;
+  }
+  const paths = (existing?.paths ?? []).filter((entry) => entry !== route);
+  const nextWaitMs = waitMs > 0 ? waitMs : (existing?.waitMs ?? 0);
+  if (waitMs > 0) {
+    paths.push(route);
+  }
+  if (paths.length && nextWaitMs > 0) {
+    await cache.put(
+      EARLY_OPEN_URL,
+      new Response(
+        JSON.stringify({ waitMs: nextWaitMs, paths: paths.slice(-EARLY_OPEN_PATH_LIMIT) }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
+    );
+  } else {
+    await cache.delete(EARLY_OPEN_URL);
+  }
+}
+
+async function runDeferredStep(deadline, initialQuietUntil, run) {
+  if (!deferredAllowed || !self.navigator.onLine || Date.now() >= deadline) {
+    return null;
+  }
+  if (!(await waitForForeground(deadline, initialQuietUntil))) {
+    return null;
+  }
+  const controller = new AbortController();
+  deferredController = controller;
+  const timeout = setTimeout(() => controller.abort(), deadline - Date.now());
+  try {
+    return { value: await run(controller.signal), aborted: controller.signal.aborted };
+  } catch {
+    return controller.signal.aborted ? { value: undefined, aborted: true } : null;
+  } finally {
+    clearTimeout(timeout);
+    deferredController = undefined;
+  }
+}
 
 async function waitForForeground(deadline, initialQuietUntil = 0) {
   while (Date.now() < deadline) {
@@ -272,33 +397,73 @@ function prepareDeferredAssets() {
       const deadline = Date.now() + 60_000;
       const initialQuietUntil = Date.now() + 1_000;
       for (let index = 0; index < OFFLINE_BOOT.deferredAssets.length;) {
-        if (!deferredAllowed || !self.navigator.onLine || Date.now() >= deadline) {
-          return;
-        }
-        if (!(await waitForForeground(deadline, initialQuietUntil))) {
-          return;
-        }
-        const controller = new AbortController();
-        deferredController = controller;
-        const timeout = setTimeout(() => controller.abort(), deadline - Date.now());
-        let ready;
-        try {
-          ready = await Promise.all(
+        const step = await runDeferredStep(deadline, initialQuietUntil, (signal) =>
+          Promise.all(
             OFFLINE_BOOT.deferredAssets
               .slice(index, index + 4)
-              .map((asset) => cacheOfflineAsset(cache, asset, controller.signal, previous)),
-          );
-        } finally {
-          clearTimeout(timeout);
-          deferredController = undefined;
+              .map((asset) => cacheOfflineAsset(cache, asset, signal, previous)),
+          ),
+        );
+        if (!step) {
+          return;
         }
-        if (controller.signal.aborted) {
+        if (step.aborted) {
           continue;
         }
-        if (!ready.every(Boolean)) {
+        if (!step.value.every(Boolean)) {
           return;
         }
         index += 4;
+      }
+      while (earlyOpenRoutes.size > 0) {
+        if (!signedIn) {
+          return;
+        }
+        const [route] = earlyOpenRoutes;
+        const generation = earlyOpenGeneration;
+        const step = await runDeferredStep(deadline, initialQuietUntil, (signal) => {
+          if (!signedIn || generation !== earlyOpenGeneration) {
+            return null;
+          }
+          return fetch(new URL(`${SCOPE_PATH}${route.slice(1)}`, SCOPE_URL).href, {
+            method: "GET",
+            headers: { Accept: "text/html" },
+            credentials: "omit",
+            cache: "no-store",
+            redirect: "manual",
+            signal,
+          });
+        });
+        if (!step) {
+          return;
+        }
+        if (step.aborted) {
+          void step.value?.body?.cancel?.().catch(() => {});
+          continue;
+        }
+        if (!step.value) {
+          return;
+        }
+        earlyOpenRoutes.delete(route);
+        void step.value.body?.cancel?.().catch(() => {});
+        if (!signedIn || generation !== earlyOpenGeneration) {
+          return;
+        }
+        if (isHttpSignIn(step.value) || step.value.type === "opaqueredirect") {
+          await retireEarlyOpen();
+          return;
+        }
+        const waitMs = Number(step.value.headers.get("X-OpenClaw-Saved-Page-Wait-Ms"));
+        await updateEarlyOpen(
+          cache,
+          route,
+          (step.value.status === 200 || step.value.status === 404) &&
+            Number.isFinite(waitMs) &&
+            waitMs > 0
+            ? waitMs
+            : 0,
+          generation,
+        );
       }
     })()
       .catch(() => {})
@@ -427,9 +592,109 @@ async function reportControlUiHttpFailure(event) {
   } catch {}
 }
 
-async function fetchControlUiRequest(event, cacheable) {
+async function isRecoveryWindow(clientId) {
   try {
-    const response = await fetch(event.request);
+    const client = await self.clients.get(clientId);
+    if (client?.type === "window") {
+      // Client.url keeps the navigation URL after the page removes the marker with replaceState.
+      const url = new URL(client.url);
+      return controlUiPathname(url) !== null && url.searchParams.has("openclaw_mount_recovery");
+    }
+  } catch {}
+  return false;
+}
+
+// This classic worker can't import the Gateway's header helper. A quoted
+// extension can contain commas and escaped quotes without starting a directive.
+function splitCacheDirectives(value) {
+  const directives = [];
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    if (quoted && value[i] === "\\") {
+      i++;
+    } else if (value[i] === '"') {
+      quoted = !quoted;
+    } else if (!quoted && value[i] === ",") {
+      directives.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (quoted) {
+    return null;
+  }
+  directives.push(value.slice(start).trim());
+  return directives;
+}
+
+function reusableBundleMiss(response, path, requestedAt) {
+  if (response.status !== 404 || response.redirected || response.headers.has("WWW-Authenticate")) {
+    return false;
+  }
+  const control = splitCacheDirectives(response.headers.get("Cache-Control") || "");
+  const pragma = splitCacheDirectives(response.headers.get("Pragma") || "");
+  const vary = response.headers.get("Vary") || "";
+  if (
+    !control ||
+    !pragma ||
+    pragma.some((directive) => /^no-cache$/i.test(directive)) ||
+    /(?:^|,)\s*(?:\*|cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(vary)
+  ) {
+    return false;
+  }
+  let maxAge;
+  let staleWhileRevalidate = false;
+  for (const directive of control) {
+    if (/^no-store(?:\s|=|$)|^no-cache$/i.test(directive)) {
+      return false;
+    }
+    maxAge ??= /^max-age\s*=\s*"?(\d+)"?$/i.exec(directive);
+    staleWhileRevalidate ||= /^stale-while-revalidate\s*=\s*"?0*[1-9]\d*"?$/i.test(directive);
+  }
+  // A browser can serve a stale 404 while it revalidates. For fresh entries
+  // max-age takes precedence over Expires, then the cache can use Last-Modified.
+  const expires = response.headers.get("Expires");
+  // A fresh entry can expire before fetch resumes. Compare against the start
+  // of the lookup and the server's Date so a fast server clock can't extend it.
+  const servedAt = Date.parse(response.headers.get("Date") || "") || 0;
+  const reusable = maxAge
+    ? Number(maxAge[1]) > 0
+    : expires !== null
+      ? Date.parse(expires) > Math.max(requestedAt, servedAt)
+      : response.headers.has("Last-Modified");
+  if (!reusable && !staleWhileRevalidate) {
+    return false;
+  }
+  const matches = (asset) => asset.path === path;
+  return OFFLINE_BOOT.assets.some(matches) || OFFLINE_BOOT.deferredAssets.some(matches);
+}
+
+async function fetchControlUiRequest(event, cacheable, bundlePath) {
+  const { request, clientId } = event;
+  try {
+    // A different tab can repair the private HTTP copy during the client lookup,
+    // even with a hard reload that bypasses this worker.
+    const recovering =
+      OFFLINE_BOOT &&
+      bundlePath &&
+      request.cache === "default" &&
+      clientId &&
+      (await isRecoveryWindow(clientId));
+    const requestedAt = recovering ? Date.now() : 0;
+    let response = await fetch(request);
+    if (recovering && reusableBundleMiss(response, bundlePath, requestedAt)) {
+      const refreshed = await fetch(request, {
+        cache: "reload",
+        referrer: request.referrer,
+        referrerPolicy: request.referrerPolicy,
+      }).catch(() => null);
+      if (!refreshed) {
+        await reportControlUiHttpFailure(event);
+        return response;
+      }
+      void response.body?.cancel().catch(() => {});
+      response = refreshed;
+    }
     if (response.status === 401) {
       await reportControlUiHttpFailure(event);
     }
@@ -438,7 +703,7 @@ async function fetchControlUiRequest(event, cacheable) {
       event.waitUntil(
         caches
           .open(CACHE_NAME)
-          .then((cache) => cache.put(event.request.url, clone))
+          .then((cache) => cache.put(request.url, clone))
           .catch(() => {}),
       );
     }
@@ -470,6 +735,15 @@ async function matchControlUiAsset(request, currentVersion) {
   return undefined;
 }
 
+const PARTIAL_OR_CONDITIONAL_HEADERS = [
+  "If-Modified-Since",
+  "If-None-Match",
+  "If-Unmodified-Since",
+  "If-Match",
+  "If-Range",
+  "Range",
+];
+
 function isVersionedPublicAsset(url, pathname) {
   return (
     OFFLINE_BOOT?.publicAssets.includes(pathname.slice(1)) &&
@@ -492,21 +766,47 @@ async function fetchChatNavigation(request, url, signal = request.signal) {
     }
   } catch {}
   const response = await fetch(request, { signal });
-  return response.status === 401 && response.headers.has("WWW-Authenticate")
-    ? Response.redirect(entry.href)
-    : response;
+  return isHttpSignIn(response) ? Response.redirect(entry.href) : response;
 }
 
-async function fetchNavigation(request, url, sessionEntry) {
+async function fetchNavigation(request, url, sessionEntry, waitUntil) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
+  const startedAt = Date.now();
+  const route = controlUiNavigationRoute(url);
+  let waiting = true;
+  let savedPageTimeout;
+  if (!sessionEntry && route && !url.searchParams.has("offset") && !earlyOpenRetiring) {
+    savedPageTimeout = setTimeout(() => {
+      void readEarlyOpen().then((early) => {
+        if (
+          waiting &&
+          !earlyOpenRetiring &&
+          early &&
+          early.paths.includes(route) &&
+          early.waitMs < NAVIGATION_TIMEOUT_MS
+        ) {
+          const remaining = startedAt + early.waitMs - Date.now();
+          if (remaining <= 0) {
+            controller.abort();
+          } else {
+            savedPageTimeout = setTimeout(() => controller.abort(), remaining);
+          }
+        }
+      });
+    }, 0);
+  }
   try {
     const response = await (sessionEntry
       ? fetchChatNavigation(request, url, controller.signal)
       : fetch(request, { signal: controller.signal }));
-    if (response.status === 401 && response.headers.has("WWW-Authenticate")) {
+    if (isHttpSignIn(response)) {
+      waitUntil(retireEarlyOpen());
       url.searchParams.set(NATIVE_AUTH_PARAM, "1");
       return Response.redirect(url.href);
+    }
+    if (response.type === "opaqueredirect") {
+      waitUntil(retireEarlyOpen());
     }
     if (response.status >= 500) {
       return matchOfflineShell(response);
@@ -515,7 +815,9 @@ async function fetchNavigation(request, url, sessionEntry) {
   } catch {
     return matchOfflineShell();
   } finally {
+    waiting = false;
     clearTimeout(timeout);
+    clearTimeout(savedPageTimeout);
   }
 }
 
@@ -565,15 +867,10 @@ self.addEventListener("fetch", (event) => {
           key === "__openclawSessionKey" ||
           key === "__openclawComposerFocus",
       );
-    const route = pathname.replace(/\/$/u, "") || "/";
-    if (
-      sessionEntry ||
-      route === "/" ||
-      route === "/index.html" ||
-      OFFLINE_BOOT?.routes.includes(route.toLowerCase()) ||
-      OFFLINE_BOOT?.routePrefixes.some((prefix) => pathname.startsWith(prefix))
-    ) {
-      respondToControlUiRequest(event, () => fetchNavigation(event.request, url, sessionEntry));
+    if (sessionEntry || controlUiNavigationRoute(url)) {
+      respondToControlUiRequest(event, () =>
+        fetchNavigation(event.request, url, sessionEntry, (pending) => event.waitUntil(pending)),
+      );
     }
     return;
   }
@@ -601,7 +898,8 @@ self.addEventListener("fetch", (event) => {
     (hashedAsset || publicAsset) &&
     !event.request.headers.has("Authorization") &&
     !event.request.headers.has("X-OpenClaw-Gateway-Authorization") &&
-    event.request.cache !== "no-store";
+    event.request.cache !== "no-store" &&
+    !PARTIAL_OR_CONDITIONAL_HEADERS.some((header) => event.request.headers.has(header));
 
   respondToControlUiRequest(event, async () => {
     const cacheable = permitsCache && (hashedAsset || isVersionedPublicAsset(url, pathname));
@@ -610,7 +908,9 @@ self.addEventListener("fetch", (event) => {
       permitsCache && event.request.cache !== "reload"
         ? await matchControlUiAsset(event.request, cacheable)
         : undefined;
-    return cached || fetchControlUiRequest(event, cacheable);
+    const bundlePath =
+      cacheable && /\.(?:js|css)$/u.test(pathname) ? pathname.slice(1) + url.search : undefined;
+    return cached || fetchControlUiRequest(event, cacheable, bundlePath);
   });
 });
 
