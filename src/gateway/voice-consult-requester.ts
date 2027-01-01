@@ -1,3 +1,4 @@
+import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readonly.js";
 import {
   assertAdmittedRunOperatorAuthority,
   createAdmittedRunOperatorAuthority,
@@ -13,7 +14,6 @@ import {
 } from "../agents/harness/selection-decision.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
-import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -24,6 +24,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
+import { resolveSessionDispatchKind } from "../sessions/session-key-utils.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { admitOperatorTurnModel, decideTurnGrant } from "./operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "./operator-invocation-authority.js";
@@ -76,6 +77,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
       if (
         !entry ||
         entry.incognito ||
+        resolveSessionDispatchKind(sessionKey, entry) === "acp" ||
         isModelSelectionLocked(entry) ||
         resolveSessionWorkStartBlock(sessionKey, entry, { expectedSessionId: sessionId })
       ) {
@@ -106,6 +108,13 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
       try {
         const entry = await read();
         if (!admitted.authority.grant.owner || entry.lifecycleRevision !== revision) {
+          throw unavailable();
+        }
+        const [acp] = await readAcpSessionMetaForEntries(
+          { entries: [{ agentId, sessionKey, entry }] },
+          { current: true },
+        );
+        if (acp) {
           throw unavailable();
         }
         assertAdmittedRunOperatorAuthority(admitted.authority);
@@ -179,16 +188,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         });
         const policyKey =
           entry.sandbox === "required" ? sessionKey : `agent:${agentId}:voice:guest:${sessionId}`;
-        const isolated = resolvePreparedSandboxRuntimeStatus({
-          cfg: admitted.config,
-          agentId,
-          sessionKey: policyKey,
-          preparedSessionEntry: entry.sandbox === "required" ? entry : null,
-        }).sandboxed;
         const tools = ["web_search", "web_fetch", "voice_call"];
-        if (!isolated) {
-          tools.push("read");
-        }
         const result = await voiceConsultScope.run(
           { agentId, sessionKey, sessionId, authority: guest, policyKey, tools },
           () => work(selected),
