@@ -34,9 +34,8 @@ import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
 import {
-  currentSkillGenerations,
   parseSyncedSkillRuntime,
-  replacedLegacySkillDestinations,
+  planSkillRetirement,
 } from "./workspace-skill-runtime-generation.js";
 
 const fsp = fs.promises;
@@ -192,12 +191,16 @@ export async function runSkillsSyncFilesystem(
       if (!runtime) {
         break;
       }
-      const generations = currentSkillGenerations(runtime.generations);
+      const retirement = await planSkillRetirement(request.target.directory, runtime);
+      assertCurrent();
+      if (!retirement) {
+        break;
+      }
+      const { generations, replacedLegacy } = retirement;
       const kept = new Set([
         ...generations.map((generation) => generation.destination),
         ...(isRecord(manifest.destinations) ? Object.values(manifest.destinations) : []),
       ]);
-      const replacedLegacy = replacedLegacySkillDestinations(runtime);
       for (const generation of runtime.generations) {
         if (!kept.has(generation.destination)) {
           await removeSyncedSkillPath(target, generation.destination, assertCurrent);

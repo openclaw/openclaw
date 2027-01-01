@@ -9,8 +9,7 @@ import {
 } from "../../shared/node-runtime-release.js";
 import {
   SANDBOX_BUN_FLAGS,
-  SANDBOX_NODE_DIRECTORY,
-  sandboxNodeGeneration,
+  sandboxNodeExecutable,
   type SandboxSkillRuntimeInvocation,
   type VerifiedSandboxNode,
 } from "../../shared/sandbox-node-runtime.js";
@@ -109,7 +108,9 @@ export async function admitSandboxSkillRuntime(params: {
     const verified = await params
       .verifyExisting(cached.runtime.arch, cached.stamp)
       .catch((error: unknown) => {
-        if (isMissingPathError(error)) return undefined;
+        if (isMissingPathError(error)) {
+          return undefined;
+        }
         throw error;
       });
     owner.assertCurrent();
@@ -264,12 +265,7 @@ exit 3`
     params.requiredRuntime &&
     (params.requiredRuntime.family !== "node" ||
       params.requiredRuntime.executable !==
-        path.posix.join(
-          params.guestSkillsDir,
-          SANDBOX_NODE_DIRECTORY,
-          sandboxNodeGeneration(arch),
-          "bin/node",
-        ))
+        path.posix.join(params.guestSkillsDir, sandboxNodeExecutable(arch)))
   ) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }

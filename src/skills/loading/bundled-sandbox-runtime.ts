@@ -29,7 +29,7 @@ const packagedTreeOptions = {
     !shouldRejectHardlinkedPluginFiles({ origin: "bundled", rootDir }),
 };
 
-export type BundledSandboxSkill = {
+type BundledSandboxSkill = {
   name: string;
   revision: string;
 };

@@ -14,6 +14,7 @@ import {
   SANDBOX_NODE_ASSETS,
   SANDBOX_NODE_ARCHIVE,
   SANDBOX_NODE_DIRECTORY,
+  sandboxNodeExecutable,
   sandboxNodeGeneration,
   type VerifiedSandboxNode,
 } from "../../shared/sandbox-node-runtime.js";
@@ -37,7 +38,7 @@ export async function verifyExistingSandboxNode(
   cachedStamp?: string,
 ): Promise<VerifiedSandboxNode> {
   const relative = `${SANDBOX_NODE_DIRECTORY}/${sandboxNodeGeneration(arch)}`;
-  const nodePath = `${relative}/bin/node`;
+  const nodePath = sandboxNodeExecutable(arch);
   const licensePath = `${relative}/LICENSE`;
   const policy = { hardlinks: "reject", symlinks: "reject" } as const;
   if (cachedStamp) {
