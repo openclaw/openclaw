@@ -151,6 +151,55 @@ export function formatThreadStarterNote(body: string) {
   return `[Thread starter - for context]\n${body}`;
 }
 
+export function refreshQueuedReplyContext(
+  context: CurrentInboundPromptContext | undefined,
+  reply: { messageId: string; threadId?: string; replyToId?: string },
+): CurrentInboundPromptContext | undefined {
+  if (!context) {
+    return context;
+  }
+  const header = markInboundContextLabel("Conversation info:");
+  const updateText = (text: string) => {
+    const lines = text.split("\n");
+    const index = lines.indexOf(header);
+    if (index < 0 || lines[index + 1] !== "```json" || lines[index + 3] !== "```") {
+      return text;
+    }
+    let info: unknown;
+    try {
+      info = JSON.parse(lines[index + 2]!);
+    } catch {
+      return text;
+    }
+    if (!isRecord(info)) {
+      return text;
+    }
+    lines[index + 2] = formatContextJson({
+      ...info,
+      message_id: normalizePromptMetadataString(reply.messageId),
+      reply_to_id: normalizePromptMetadataString(reply.replyToId),
+      topic_id: normalizePromptMetadataString(reply.threadId),
+    });
+    return lines.join("\n");
+  };
+  const updateFragment = (fragment: RuntimeContextFragment) =>
+    fragment.kind === "conversation-data"
+      ? { ...fragment, text: updateText(fragment.text) }
+      : fragment;
+  return {
+    ...context,
+    text: updateText(context.text),
+    fragments: context.fragments?.map(updateFragment),
+    participationAssessed: context.participationAssessed
+      ? {
+          text: updateText(context.participationAssessed.text),
+          fragments: context.participationAssessed.fragments.map(updateFragment),
+        }
+      : undefined,
+    resumableText: context.resumableText ? updateText(context.resumableText) : undefined,
+  };
+}
+
 export function formatThreadHistoryNote(body: string) {
   return `[Thread history - for context]\n${body}`;
 }

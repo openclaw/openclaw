@@ -2,6 +2,7 @@ import { formatMediaUnderstandingBody } from "../../../packages/media-understand
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import type { MsgContext } from "../templating.js";
+import { refreshQueuedReplyContext } from "./inbound-meta.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import {
   isFollowupRunAborted,
@@ -52,20 +53,25 @@ export function bindQueuedMessageRefresh(
       return undefined;
     }
     const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
-    let latest: string | undefined;
+    let refreshed: Awaited<ReturnType<typeof message.read>>;
     if (remaining > 0) {
       const abort = resolveFollowupAbortSignal(source);
       const timeout = AbortSignal.timeout(remaining);
       const readSignal = AbortSignal.any(abort ? [signal, abort, timeout] : [signal, timeout]);
-      latest = await racePromiseWithAbortSignal(() => message.read(readSignal), readSignal).catch(
-        () => undefined,
-      );
+      refreshed = await racePromiseWithAbortSignal(
+        () => message.read(readSignal),
+        readSignal,
+      ).catch(() => undefined);
     }
     if (signal.aborted || isFollowupRunAborted(source)) {
       return undefined;
     }
+    const latest = typeof refreshed === "string" ? refreshed : refreshed?.text;
+    const reply = typeof refreshed === "object" ? refreshed.reply : undefined;
     const previous = recorder.message?.content;
-    let edited: { prompt: string; summaryLine: string; transcriptPrompt?: string } | undefined;
+    let edited: NonNullable<
+      Awaited<ReturnType<NonNullable<typeof recorder.prepareQueuedMessage>>>
+    >["edited"];
     if (latest !== undefined && latest !== message.original) {
       const replacement = render(latest);
       const page = links?.length ? "\n\n" + normalizeInboundTextNewlines(links.join("\n")) : "";
@@ -91,6 +97,18 @@ export function bindQueuedMessageRefresh(
       recorder.replaceTextBeforePersistence?.(
         (edited.transcriptPrompt ?? edited.prompt).slice(offset).trim(),
       );
+    }
+    if (reply) {
+      edited = {
+        summaryLine: source.summaryLine ?? body,
+        prompt: source.prompt,
+        transcriptPrompt: source.transcriptPrompt,
+        ...edited,
+        messageId: reply.messageId,
+        originatingThreadId: reply.threadId,
+        originatingReplyToId: reply.replyToId,
+        currentInboundContext: refreshQueuedReplyContext(source.currentInboundContext, reply),
+      };
     }
     return {
       edited,

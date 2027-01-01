@@ -31,6 +31,7 @@ import {
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
+import { buildInboundUserContext } from "./inbound-meta.js";
 import {
   admitFollowupRunLifecycle,
   enqueueFollowupRun,
@@ -331,15 +332,37 @@ describe("followup queue durable input consumption", () => {
         updateMode: "none",
       });
       recorders.push(recorder);
-      const read = vi.fn(async () => latest).mockResolvedValueOnce("temporary caption");
+      const read = vi
+        .fn(async () => ({
+          text: latest,
+          reply: { messageId: "survivor", threadId: "surviving-thread" },
+        }))
+        .mockResolvedValueOnce({
+          text: "temporary caption",
+          reply: { messageId: "temporary", threadId: "temporary-thread" },
+        });
       const prefix = "[media attached: photo.png]\n";
       const prompt = prefix + MEDIA_ONLY_USER_TEXT;
+      const context = buildInboundUserContext({
+        Provider: "slack",
+        ChatType: "direct",
+        MessageSid: "edit",
+        MessageThreadId: "original-thread",
+        ReplyToId: "original-reply",
+      }).text;
       const run = createQueueTestRun(
         {
           prompt,
           transcriptPrompt: prompt,
           summaryLine: "",
           messageId: "edit",
+          sourceTurnId: "original-source",
+          originatingThreadId: "original-thread",
+          originatingReplyToId: "original-reply",
+          currentInboundContext: {
+            text: context,
+            fragments: [{ kind: "conversation-data", text: context }],
+          },
           userTurnTranscriptRecorder: recorder,
           turnAdoptionLifecycle: {
             admission: "exclusive",
@@ -369,7 +392,24 @@ describe("followup queue durable input consumption", () => {
       await withinTest(run.controllerInput!.settlement.promise, signal);
       const expected = latest ? prefix + latest : prompt;
       expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ commandBody: expected, transcriptCommandBody: expected }),
+        expect.objectContaining({
+          commandBody: expected,
+          transcriptCommandBody: expected,
+          followupRun: expect.objectContaining({
+            messageId: "survivor",
+            sourceTurnId: "original-source",
+            originatingThreadId: "surviving-thread",
+            originatingReplyToId: undefined,
+            currentInboundContext: expect.objectContaining({
+              text: expect.stringContaining('"message_id":"survivor"'),
+              fragments: [
+                expect.objectContaining({
+                  text: expect.stringContaining('"topic_id":"surviving-thread"'),
+                }),
+              ],
+            }),
+          }),
+        }),
       );
       expect(await loadMessages()).toMatchObject([{ message: { content: latest } }]);
       expect(read).toHaveBeenCalledTimes(2);

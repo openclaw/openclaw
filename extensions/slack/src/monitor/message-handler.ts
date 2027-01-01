@@ -11,6 +11,7 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { resolveSlackAccount } from "../accounts.js";
 import { isSlackAppContext, normalizeSlackAppContextEntities } from "../agent-context.js";
 import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
+import { resolveSlackThreadContext } from "../threading.js";
 import { slackBatch, type SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
 import { normalizeSlackChannelType } from "./channel-type.js";
@@ -423,11 +424,31 @@ export function createSlackMessageHandler(params: {
                             const remaining = surviving.flatMap((entry, index) =>
                               isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal)
                                 ? []
-                                : [parts[index]!],
+                                : [{ message: entry.message, part: parts[index]! }],
                             );
-                            return remaining.length === parts.length
-                              ? undefined
-                              : content!.render!(remaining).trim();
+                            const latest = remaining.at(-1)?.message;
+                            if (remaining.length === parts.length || !latest) {
+                              return undefined;
+                            }
+                            const text = content!.render!(
+                              remaining.map((entry) => entry.part),
+                            ).trim();
+                            const target = resolveSlackThreadContext({
+                              message: latest,
+                              replyToMode: prepared.replyToMode,
+                              isDirectMessage: prepared.isDirectMessage,
+                            });
+                            return target.messageTs
+                              ? {
+                                  text,
+                                  reply: {
+                                    messageId: target.messageTs,
+                                    threadId:
+                                      prepared.forcedReplyThreadTs ?? target.messageThreadId,
+                                    replyToId: target.replyToId,
+                                  },
+                                }
+                              : text;
                           },
                         }
                       : undefined,
