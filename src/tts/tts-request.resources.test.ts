@@ -327,9 +327,20 @@ describe.each([
     },
   );
 
-  it.each([false, true])(
-    "keeps the cold primary ahead of a directly discovered fallback (primaryFails=%s)",
-    async (primaryFails) => {
+  it.each(
+    surface === "buffered speech"
+      ? [
+          [false, false],
+          [true, false],
+          [false, true],
+        ]
+      : [
+          [false, false],
+          [true, false],
+        ],
+  )(
+    "keeps the cold primary before fallbacks (primaryFails=%s, pinned=%s)",
+    async (primaryFails, disableFallback) => {
       const primary = createFixture("catalog-voice", primaryFails);
       const fallback = createFixture("fallback-voice");
       primary.resume();
@@ -338,7 +349,7 @@ describe.each([
         const cfg = combineConfig(primary, [fallback]);
         cfg.tts = { providers: { [primary.id]: {} } };
         cfg.agents = { defaults: { voiceModel: { fallbacks: ["fallback-voice/native-model"] } } };
-        const result = await primary.run({ cfg, timeoutMs: undefined });
+        const result = await primary.run({ cfg, timeoutMs: undefined, disableFallback });
         expect(result).toMatchObject({
           success: true,
           provider: primaryFails ? "fallback-voice" : "catalog-voice",
@@ -353,6 +364,9 @@ describe.each([
         expect(fallback.state.connections.flatMap((entry) => entry.requests)).toMatchObject(
           primaryFails ? [{ selectedExplicitly: false }] : [],
         );
+        if (disableFallback) {
+          expect(fallback.state.connections).toHaveLength(0);
+        }
         expectDisposed([primary, fallback]);
       });
     },

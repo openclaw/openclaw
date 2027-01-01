@@ -122,6 +122,7 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
         dispatcherPolicy,
         errorLabel: "Vydra speech synthesis failed",
         responseLabel: "Vydra speech synthesis",
+        errorOptions: { requestHeaders: headers },
       });
       const audioUrl = extractVydraResultUrls(payload, "audio")[0];
       if (!audioUrl) {
