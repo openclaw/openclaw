@@ -723,7 +723,7 @@ export function enqueueSessionEventForHost(
         !hasUnansweredSteeredUserInput(operation)),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
-  const settleJoinedReplies = async (finish: () => Promise<void>) => {
+  const settleJoinedReplies = async (settleCallbacks: () => Promise<void>) => {
     if (failure !== undefined) {
       recordSteeredReplyCompletion(operation, {
         kind: "failed",
@@ -731,7 +731,7 @@ export function enqueueSessionEventForHost(
       });
     }
     try {
-      await finish();
+      await settleCallbacks();
     } catch (error) {
       failure ??= error instanceof Error ? error : String(error);
       throw error;
