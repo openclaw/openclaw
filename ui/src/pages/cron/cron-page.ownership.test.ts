@@ -836,7 +836,7 @@ it("shows a former owner who took over and keeps their text", async () => {
   fillInput(page, "#cron-name", "My unsaved text");
   await page.settle();
   current = { ...current, ownerProfileId: "sam", canManage: false, configRevision: "second" };
-  page.querySelector<HTMLButtonElement>(shown("cron-submit"))!.click();
+  page.querySelector<HTMLButtonElement>(shown("submit"))!.click();
   await waitForCronPage(() =>
     expect(page.textContent).toContain(
       "Sam took over this automation while you were editing, so your changes weren’t saved.",
@@ -845,7 +845,7 @@ it("shows a former owner who took over and keeps their text", async () => {
   expect(page.textContent).not.toContain("Only this automation's owner");
   expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe("My unsaved text");
   expect(page.querySelector(shown("owner"))?.textContent).toContain("Owner: Sam");
-  expect(page.querySelector(shown("cron-submit"))).toBeNull();
+  expect(page.querySelector(shown("submit"))).toBeNull();
 });
 
 const stream = { kind: "stream" as const, command: ["watch"] };
