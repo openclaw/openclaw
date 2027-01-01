@@ -138,7 +138,7 @@ class WorkspaceBottomInsetsTest {
           val padding = if (consumeBottom) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)) else Modifier
           Box(Modifier.fillMaxSize().then(padding)) {
             SidebarNavigationShell(drawerState = rememberDrawerState(DrawerValue.Closed), drawerContent = {}) {
-              if (providers) ProvidersModelsScreen(model, {}) else WorkspaceFilesScreen(model, {})
+              if (providers) ProvidersModelsScreen(model, {}) else WorkspaceFilesScreen(model, {}, {})
             }
           }
         }

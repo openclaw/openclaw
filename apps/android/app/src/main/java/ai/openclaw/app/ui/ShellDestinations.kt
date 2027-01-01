@@ -81,6 +81,7 @@ internal fun ShellDestination(
         WorkspaceFilesScreen(
           viewModel = viewModel,
           onBack = nav::back,
+          onConnectionSettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
         )
       }
 
