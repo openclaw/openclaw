@@ -1624,7 +1624,10 @@ class ChatController internal constructor(
             put("key", JsonPrimitive(sessionKey))
             capturedOwnerAgentId?.let { put("agentId", JsonPrimitive(it)) }
             lifecycleSessionId?.let { put("expectedSessionId", JsonPrimitive(it)) }
-            expectedSidebarParentKey?.let { put("expectedSidebarParentKey", JsonPrimitive(it)) }
+            expectedSidebarParentKey?.let {
+              put("expectedSidebarParentKey", JsonPrimitive(it))
+              put("expectedCategory", expectedCategory?.let(::JsonPrimitive) ?: JsonNull)
+            }
             patch.forEach { (key, value) -> put(key, value) }
             if (unreadExpectation != null) {
               val marker = unreadExpectation.markedUnreadAt

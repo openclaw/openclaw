@@ -272,10 +272,12 @@ class SessionsScreenGroupingTest {
 
   @Test
   fun sessionActionTargetSavedStatePreservesOwnerAndNullableLabels() {
-    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display", "agent-a-project", "session-a")
+    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display", "agent-a-project", "session-a", "Work")
+    val ungrouped = full.copy(placedSessionId = null, placedCategory = null)
     val sparse = SessionActionTarget(null, "agent:main:device", null, null, null)
 
     assertEquals(full, sessionActionTargetFromSavedState(full.toSavedState()))
+    assertEquals(ungrouped, sessionActionTargetFromSavedState(ungrouped.toSavedState()))
     assertEquals(sparse, sessionActionTargetFromSavedState(sparse.toSavedState()))
     assertEquals(9, sparse.toSavedState().size)
   }
@@ -290,6 +292,25 @@ class SessionsScreenGroupingTest {
     assertEquals(
       loose.copy(sidebarRoot = true, expectedSessionId = "session-chat", expectedSidebarParentKey = "agent:ops:dashboard:project"),
       placed,
+    )
+  }
+
+  @Test
+  fun changingTheGroupOfAPlacedChatKeepsItsParent() {
+    val chat =
+      session("agent:ops:dashboard:chat")
+        .copy(sessionId = "session-chat", sidebarParentKey = "agent:ops:dashboard:project", category = "Home")
+
+    assertEquals(
+      ChatSessionPatch(
+        key = chat.key,
+        ownerAgentId = chat.ownerAgentId,
+        category = "Work",
+        expectedSessionId = "session-chat",
+        expectedSidebarParentKey = "agent:ops:dashboard:project",
+        expectedCategory = "Home",
+      ),
+      chat.toActionTarget(null).groupPatch("Work"),
     )
   }
 

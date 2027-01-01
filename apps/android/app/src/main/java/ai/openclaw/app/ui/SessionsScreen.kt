@@ -1490,19 +1490,22 @@ internal data class SessionActionTarget(
   val displayName: String?,
   val placedParentKey: String? = null,
   val placedSessionId: String? = null,
+  val placedCategory: String? = null,
 ) {
   val stateKey: String = "${gatewayStableId.orEmpty()}:${ownerAgentId.orEmpty()}:$key"
 
   fun matchesGateway(activeGatewayStableId: String?): Boolean = gatewayStableId == activeGatewayStableId
 
+  /** Grouping a placed chat moves it to the top level; changing its group keeps the saved parent, as in the web. */
   fun groupPatch(category: String) =
     ChatSessionPatch(
       key = key,
       ownerAgentId = ownerAgentId,
       category = category,
-      sidebarRoot = placedSessionId?.let { true },
+      sidebarRoot = if (placedSessionId != null && placedCategory == null) true else null,
       expectedSessionId = placedSessionId,
       expectedSidebarParentKey = placedParentKey,
+      expectedCategory = placedCategory,
     )
 }
 
@@ -1538,7 +1541,7 @@ internal fun SessionActionTarget.toSavedState(): ArrayList<String> =
     label.orEmpty(),
     if (displayName == null) "0" else "1",
     displayName.orEmpty(),
-  ).apply { addAll(listOfNotNull(placedParentKey, placedSessionId)) }
+  ).apply { if (placedParentKey != null) addAll(listOf(placedParentKey, placedSessionId.orEmpty(), placedCategory.orEmpty())) }
 
 internal fun sessionActionTargetFromSavedState(values: List<String>): SessionActionTarget? {
   if (values.size < SESSION_ACTION_TARGET_STATE_FIELDS || values[2].isEmpty()) return null
@@ -1549,7 +1552,8 @@ internal fun sessionActionTargetFromSavedState(values: List<String>): SessionAct
     label = values[6].takeIf { values[5] == "1" },
     displayName = values[8].takeIf { values[7] == "1" },
     placedParentKey = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS),
-    placedSessionId = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS + 1),
+    placedSessionId = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS + 1)?.ifEmpty { null },
+    placedCategory = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS + 2)?.ifEmpty { null },
   )
 }
 
@@ -1562,6 +1566,7 @@ internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionA
     displayName = displayName,
     placedParentKey = sidebarParentKey,
     placedSessionId = sessionId.takeIf { sidebarParentKey != null },
+    placedCategory = category?.takeIf { sidebarParentKey != null && it.isNotBlank() },
   )
 
 internal fun groupSessionEntries(

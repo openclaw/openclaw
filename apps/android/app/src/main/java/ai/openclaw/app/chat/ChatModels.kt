@@ -563,6 +563,8 @@ internal data class ChatSessionPatch(
   val ownerAgentId: String? = null,
   val expectedSessionId: String? = null,
   val expectedSidebarParentKey: String? = null,
+  /** Sent with [expectedSidebarParentKey]; null then means the chat must still be ungrouped. */
+  val expectedCategory: String? = null,
   val label: String? = null,
   val clearLabel: Boolean = false,
   val category: String? = null,

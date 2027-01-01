@@ -435,7 +435,15 @@ class ChatControllerCommandControlsTest {
           unread = true,
         ),
       )
+      controller.patchSession(
+        ChatSessionPatch(key = "main", category = "Work", expectedSidebarParentKey = "agent:main:project", expectedCategory = "Home"),
+      )
       controller.deleteSession("main", ownerAgentId = "main")
+
+      val regroup = requests.last { it.first == "sessions.patch" }.second.orEmpty()
+      assertTrue(regroup.contains("\"category\":\"Work\""))
+      assertTrue(regroup.contains("\"expectedCategory\":\"Home\""))
+      assertFalse(regroup.contains("sidebarRoot"))
 
       val patch = requests.first { it.first == "sessions.patch" }.second.orEmpty()
       assertTrue(patch.contains("\"key\":\"main\""))
@@ -445,6 +453,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(patch.contains("\"category\":null"))
       assertTrue(patch.contains("\"sidebarRoot\":true"))
       assertTrue(patch.contains("\"expectedSidebarParentKey\":\"agent:main:project\""))
+      assertTrue(patch.contains("\"expectedCategory\":null"))
       assertFalse(patch.contains("\"pinned\""))
       assertTrue(patch.contains("\"archived\":false"))
       assertTrue(patch.contains("\"unread\":true"))
@@ -452,7 +461,7 @@ class ChatControllerCommandControlsTest {
       val delete = requests.first { it.first == "sessions.delete" }.second.orEmpty()
       assertTrue(delete.contains("\"key\":\"main\""))
       assertTrue(delete.contains("\"deleteTranscript\":true"))
-      assertEquals(2, requests.count { it.first == "sessions.list" })
+      assertEquals(3, requests.count { it.first == "sessions.list" })
     }
 
   @Test
