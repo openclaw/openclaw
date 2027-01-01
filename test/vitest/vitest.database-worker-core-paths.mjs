@@ -48,6 +48,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/cli/channels-add-install.test.ts",
   "src/cli/skills-cli.workshop-contract.test.ts",
   "src/auto-reply/reply/commands.workshop-contract.test.ts",
+  "src/auto-reply/reply/commands-btw.cli-account.test.ts",
   "src/auto-reply/reply/commands-fork.test.ts",
   "src/auto-reply/reply/commands-fork.authorization.test.ts",
   "src/auto-reply/reply/channel-link-code.test.ts",

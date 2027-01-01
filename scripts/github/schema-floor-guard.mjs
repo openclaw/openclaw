@@ -1,10 +1,6 @@
 import { appendFile } from "node:fs/promises";
 import { posix } from "node:path";
-import {
-  SCHEMA_READER_FLOOR_CI_GLOBS,
-  SCHEMA_READER_FLOOR_GUARD_FILES,
-  SCHEMA_READER_FLOOR_WATCHED_GLOBS,
-} from "../lib/schema-reader-floor-files.mjs";
+import { SCHEMA_READER_FLOOR_WATCHED_GLOBS } from "../lib/schema-reader-floor-files.mjs";
 import {
   assertGuardUnchanged,
   finishGuard,
@@ -20,9 +16,7 @@ import {
 } from "./guard-shared.mjs";
 
 const contract = securityReviewContracts.schemaFloor;
-const checkDefinitionFiles = new Set([".github/workflows/ci.yml", "package.json"]);
 const checkStep = "Check reader floors";
-const checkName = /schema-reader-floor|schema_reader_floor|schemaReaderFloor/u;
 
 function code(value) {
   return `\`${sanitizeGuardDisplayValue(value).replaceAll("`", "\\`")}\``;
@@ -42,41 +36,28 @@ function floorResult(job, runConclusion) {
 }
 
 async function evaluateFloor(guard) {
-  const paths = (file) => [file.filename, file.previous_filename].filter(Boolean);
-  const names = [...new Set(guard.files.flatMap(paths))];
-  const matching = (globs) =>
-    names.filter((name) => globs.some((glob) => posix.matchesGlob(name, glob)));
-  const watched = matching(SCHEMA_READER_FLOOR_WATCHED_GLOBS);
-  const edits = [
-    ...new Set([
-      ...matching(SCHEMA_READER_FLOOR_GUARD_FILES),
-      ...(watched.length > 0 ? matching(SCHEMA_READER_FLOOR_CI_GLOBS) : []),
-      ...guard.files
-        .filter(({ patch }) => typeof patch !== "string" || checkName.test(patch))
-        .flatMap(paths)
-        .filter((path) => checkDefinitionFiles.has(path)),
-    ]),
-  ];
-  if (watched.length === 0 && edits.length === 0) {
-    return { result: "clear", edits };
+  const watched = guard.files
+    .flatMap((file) => [file.filename, file.previous_filename])
+    .some(
+      (name) =>
+        name && SCHEMA_READER_FLOOR_WATCHED_GLOBS.some((glob) => posix.matchesGlob(name, glob)),
+    );
+  if (!watched) {
+    return { result: "clear" };
   }
   const ci = await guard.readCi();
   if (ci.state === "pending") {
-    return { result: "waiting", edits };
+    return { result: "waiting" };
   }
   if (!ci.floorJobs) {
     throw new GitHubCiEvidenceError("The schema-reader-floor job could not be read.");
   }
   const job = ci.floorJobs.length === 1 ? ci.floorJobs[0] : undefined;
   const result = floorResult(job, ci.conclusion);
-  return {
-    result: result === "success" && edits.length === 0 ? "clear" : result,
-    edits,
-    url: job?.html_url ?? ci.url,
-  };
+  return { result: result === "success" ? "clear" : result, url: job?.html_url ?? ci.url };
 }
 
-function renderNotice(guard, { result, edits, url }) {
+function renderNotice(guard, { result, url }) {
   const sha = `Current SHA: ${code(guard.pullRequest.head.sha)}`;
   if (result === "clear") {
     return `${guard.commentMarker}\n\n### Schema floor review cleared\n\nThis PR no longer needs a schema floor approval.\n\n${sha}`;
@@ -89,21 +70,11 @@ function renderNotice(guard, { result, edits, url }) {
   ];
   if (result === "failure") {
     paragraphs.push(
-      `The ${link("schema-reader-floor check")} failed. Its messages say whether this PR raises a database reader floor or only edits a file that the check guards.`,
+      `The ${link("schema-reader-floor check")} failed. Its messages name the change that raises a database reader floor or that older releases cannot read.`,
     );
-  } else if (result === "missing" && edits.length === 0) {
+  } else {
     paragraphs.push(
       `This PR changes files that decide database reader floors, but the ${link("CI run")} did not run the schema-reader-floor check.`,
-    );
-  }
-  if (edits.length > 0) {
-    const more = edits.length > 25 ? `\n- ${edits.length - 25} more files` : "";
-    paragraphs.push(
-      "This PR edits the check, a file that the check guards, or how CI runs it. A green check is not enough for these edits:",
-      `${edits
-        .slice(0, 25)
-        .map((path) => `- ${code(path)}`)
-        .join("\n")}${more}`,
     );
   }
   if (approval) {

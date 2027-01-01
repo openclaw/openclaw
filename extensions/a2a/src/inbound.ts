@@ -182,9 +182,13 @@ export async function dispatchA2aInbound(params: {
       },
       replyOptions: {
         abortSignal: params.signal,
-        ...(params.signal
-          ? { turnAdoptionLifecycle: { abortSignal: params.signal, onAdopted: () => undefined } }
-          : {}),
+        turnAdoptionLifecycle: {
+          abortSignal: params.signal,
+          onAdopted: () => undefined,
+          onAbandoned: async () => {
+            await params.store.fail(params.taskId, "Queued turn was discarded before it ran");
+          },
+        },
         sourceReplyDeliveryMode: "automatic",
         onQueuedFollowupReplyBatch: deliverQueuedReply,
         onPreparedAgentRunStart: () => {
