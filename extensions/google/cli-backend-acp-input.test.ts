@@ -103,6 +103,19 @@ describe("Gemini CLI image turns", () => {
     });
   });
 
+  it("keeps the native sandbox selected only in the child environment", () => {
+    const backend = buildGoogleGeminiCliBackend();
+    const input = {
+      prompt: "look",
+      images: [image],
+      cwd: "/nonexistent/openclaw-gemini-acp-workspace",
+    };
+    expect(backend.openInputSession?.(input)).toBeDefined();
+    expect(
+      backend.openInputSession?.({ ...input, env: { GEMINI_SANDBOX: "docker" } }),
+    ).toBeUndefined();
+  });
+
   it("sends the screenshot to Gemini as an ACP image block and streams the reply", () => {
     expect(
       buildGoogleGeminiCliBackend().openInputSession?.({ prompt: "hi", images: [], cwd: "/" }),

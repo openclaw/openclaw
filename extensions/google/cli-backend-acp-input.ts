@@ -59,8 +59,8 @@ function settingsFiles(cwd: string): string[] {
 
 const SANDBOX_SETTING = /"sandbox"\s*:\s*(?:true|"(?!false")[^"]+"|\{[^}]*"enabled"\s*:\s*true)/;
 
-export function canUseGeminiCliAcp(cwd: string): boolean {
-  const sandbox = process.env.GEMINI_SANDBOX?.trim().toLowerCase();
+export function canUseGeminiCliAcp(cwd: string, sandboxEnv = process.env.GEMINI_SANDBOX): boolean {
+  const sandbox = sandboxEnv?.trim().toLowerCase();
   if (sandbox && sandbox !== "false" && sandbox !== "0") {
     return false;
   }

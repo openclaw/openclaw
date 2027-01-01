@@ -474,8 +474,15 @@ it.each([
     ];
     context.openClawHistoryPrompt = history?.openClawHistoryPrompt;
     context.historyImages = history?.historyImages;
-    let session: { prompt: string; images: readonly { data: string }[] } | undefined;
+    let session:
+      | {
+          prompt: string;
+          images: readonly { data: string }[];
+          env?: Readonly<Record<string, string | undefined>>;
+        }
+      | undefined;
     if (transport === "an input session") {
+      context.preparedBackend.skillEnv = { GEMINI_SANDBOX: "docker" };
       context.backendResolved.openInputSession = (input) => {
         session = input;
         return undefined;
@@ -489,6 +496,7 @@ it.each([
     const expectedImages = savedFile === "available" ? [png, current] : [current];
     if (transport === "an input session") {
       assert(session);
+      expect(session.env?.GEMINI_SANDBOX).toBe("docker");
       expect(session.prompt).toContain("[Screenshot 1]");
       expect(session.prompt).toContain(`Attached screenshots in order: ${attached}.`);
       expect(session.images.map((image) => Buffer.from(image.data, "base64"))).toEqual(
@@ -499,7 +507,13 @@ it.each([
     assert("input" in spawnInput && typeof spawnInput.input === "string");
     const prompt = spawnInput.input;
     expect(prompt).toContain("[Screenshot 1]");
-    expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
+    if (transport === "an input session") {
+      expect(prompt).toContain(`Screenshot file references in order: ${attached}.`);
+      expect(prompt).toContain("report the screenshots as unavailable");
+      expect(prompt).not.toContain("Attached screenshots in order:");
+    } else {
+      expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
+    }
     const references = [...prompt.matchAll(/(?<!\\)@((?:\\.|\S)+\.png)/gu)].flatMap(([, file]) =>
       file ? [file.replace(/\\(.)/gu, "$1")] : [],
     );

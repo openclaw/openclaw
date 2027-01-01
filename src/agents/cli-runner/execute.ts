@@ -289,6 +289,7 @@ export async function executePreparedCliRun(
       ? []
       : undefined;
   const forkImages = params.controlOperation === "fork" ? historyImages : options?.forkImages;
+  let imageNotice: string | undefined;
   if (sentForkHandoff && forkImages) {
     const current = imagePayload.images ?? options?.promptImages ?? [];
     const inherited = selectCliForkImages(prompt, current, forkImages);
@@ -316,7 +317,7 @@ export async function executePreparedCliRun(
       }
     } else {
       if (notice && localProcess) {
-        prompt = composeCliPromptContext(prompt, { appendContext: notice });
+        imageNotice = notice;
       } else if (notice) {
         promptContext.appendContext = [promptContext.appendContext, notice]
           .filter(Boolean)
@@ -355,12 +356,22 @@ export async function executePreparedCliRun(
   if (!liveSessionStart && encodeInput && params.beforePrompt) {
     await params.beforePrompt();
   }
+  const imagePrompt = imageNotice
+    ? composeCliPromptContext(prompt, { appendContext: imageNotice })
+    : prompt;
   const inputSession =
     localProcess && !manualCompaction
-      ? backendResolved.openInputSession?.({ prompt, images: inputImages, cwd })
+      ? backendResolved.openInputSession?.({
+          prompt: imagePrompt,
+          images: inputImages,
+          cwd,
+          env: resolveCliChildEnv(context.preparedBackend, localProcessEnv).env,
+        })
       : undefined;
   const encodedInput =
-    !liveSessionStart && !inputSession ? encodeInput?.({ prompt, images: inputImages }) : undefined;
+    !liveSessionStart && !inputSession
+      ? encodeInput?.({ prompt: imagePrompt, images: inputImages })
+      : undefined;
   if (
     localProcess &&
     backendResolved.openInputSession &&
@@ -370,7 +381,11 @@ export async function executePreparedCliRun(
   ) {
     imagePayload = await prepareCliPromptImagePayload({
       ...imagePayloadInput,
-      prompt,
+      prompt: imageNotice
+        ? composeCliPromptContext(prompt, {
+            appendContext: `${imageNotice.replace("Attached screenshots", "Screenshot file references")} These are file references, not inline images. If their contents are not visible, report the screenshots as unavailable.`,
+          })
+        : prompt,
       preparedImages: inputImages.map((image) => ({
         type: "image" as const,
         data: image.data,
@@ -379,6 +394,8 @@ export async function executePreparedCliRun(
       structuredImages: false,
     });
     prompt = imagePayload.prompt;
+  } else {
+    prompt = imagePrompt;
   }
   // The node accepts only flags in argv. Even native commands like /compact
   // travel through its stdin field, regardless of the local backend's input mode.
