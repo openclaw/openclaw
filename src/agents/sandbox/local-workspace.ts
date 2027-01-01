@@ -508,8 +508,6 @@ export function bindLocalSandboxWorkspace(
       let adopted = false;
       let groupFinished = false;
       let settlement: Promise<boolean> | undefined;
-      // A reset can retire the owner under a live session. Nothing can checkpoint for it again,
-      // but its processes still need an exit check against the original container.
       const ownerRetired = () => {
         if (!adopted) {
           return false;
