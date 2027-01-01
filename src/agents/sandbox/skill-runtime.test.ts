@@ -13,7 +13,7 @@ import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-r
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import * as engine from "./container-engine.js";
 import * as mounts from "./mount-plan.js";
-import { admitSandboxSkillRuntime, bindContainerSkillRuntimeOwner } from "./skill-runtime.js";
+import { admitSandboxSkillRuntime, bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 
 afterEach(() => vi.restoreAllMocks());
 afterEach(() => vi.unstubAllEnvs());
@@ -65,7 +65,7 @@ function setup() {
     runInstalledProbe: run,
     assertCurrent: vi.fn(),
   };
-  bindContainerSkillRuntimeOwner(backend, owner);
+  bindSandboxSkillRuntimeOwner(backend, owner);
   const verified = {
     executable: `.openclaw-runtime/${sandboxNodeGeneration("x64")}/bin/node`,
     stamp: "original",

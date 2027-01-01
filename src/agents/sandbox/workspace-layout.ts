@@ -109,8 +109,15 @@ export async function ensureSandboxWorkspaceLayout(
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
   const containerSkills = cfg.backend === "docker" || cfg.backend === "podman";
+  const managedSshSkills = cfg.backend === "ssh" && cfg.workspaceAccess === "rw";
   const contextKey = sha256Hex(
-    JSON.stringify([scopeKey, cfg.backend, cfg.workspaceAccess, cfg.docker]),
+    JSON.stringify([
+      scopeKey,
+      cfg.backend,
+      cfg.workspaceAccess,
+      cfg.docker,
+      ...(managedSshSkills ? [cfg.ssh.target, cfg.ssh.workspaceRoot] : []),
+    ]),
   );
   const guestSkillsDir = path.posix.join(
     resolveAgentWorkdirSandboxSkillsRoot({
@@ -166,7 +173,7 @@ export async function ensureSandboxWorkspaceLayout(
         skillsSnapshot,
         assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
-        ...(containerSkills
+        ...(containerSkills || managedSshSkills
           ? {
               sandboxRuntime: {
                 backend,

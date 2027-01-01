@@ -28,6 +28,7 @@ import {
 } from "./remote-shell-command.js";
 import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
 import { describeSkillsWorkspace } from "./remote-skills-manifest.js";
+import { bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
 
@@ -62,12 +63,23 @@ export async function createRemoteShellSandboxBackend(
   const runtimePaths = options.preprovisionedWorkdir
     ? resolvePreprovisionedRuntimePaths(options.preprovisionedWorkdir)
     : resolveRemoteShellRuntimePaths(params.cfg.ssh.workspaceRoot, params.scopeKey);
-  return new RemoteShellSandboxBackendImpl({
+  const backend = new RemoteShellSandboxBackendImpl({
     ...options,
     createParams: params,
     backendId: options.backendId ?? params.cfg.backend,
     runtimePaths,
-  }).asHandle();
+  });
+  const handle = backend.asHandle();
+  if (
+    handle.id === "ssh" &&
+    params.cfg.workspaceAccess === "rw" &&
+    !options.preprovisionedWorkdir
+  ) {
+    bindSandboxSkillRuntimeOwner(handle, {
+      runInstalledProbe: (command) => backend.runRemoteShellScript(command, "probe"),
+    });
+  }
+  return handle;
 }
 
 class RemoteShellSandboxBackendImpl {
@@ -434,17 +446,22 @@ class RemoteShellSandboxBackendImpl {
 
   async runRemoteShellScript(
     params: SandboxBackendCommandParams,
+    purpose: "workspace" | "probe" = "workspace",
   ): Promise<SandboxBackendCommandResult> {
     params.signal?.throwIfAborted();
-    await this.ensureRuntime();
+    if (purpose === "workspace") {
+      await this.ensureRuntime();
+    }
     params.signal?.throwIfAborted();
     const session = await this.createSession();
     try {
       params.signal?.throwIfAborted();
-      await this.refreshRemoteSkillsWorkspace(session, params.signal);
+      if (purpose === "workspace") {
+        await this.refreshRemoteSkillsWorkspace(session, params.signal);
+      }
       params.signal?.throwIfAborted();
       this.params.createParams.assertRuntimeCurrent?.();
-      return await session.runCommand({
+      const result = await session.runCommand({
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
           "-c",
@@ -456,6 +473,8 @@ class RemoteShellSandboxBackendImpl {
         allowFailure: params.allowFailure,
         signal: params.signal,
       });
+      this.params.createParams.assertRuntimeCurrent?.();
+      return result;
     } finally {
       await session.dispose();
     }
