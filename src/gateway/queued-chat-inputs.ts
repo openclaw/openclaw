@@ -642,6 +642,7 @@ export async function continueSessionQueuedInputs(
                 originFacts?.mcpTask === true
                   ? readQueuedMcpTaskImages(originFacts.mcpTaskImages, owedText)
                   : undefined,
+              operatorSource: owedSource,
               sourcePolicy,
             },
           },

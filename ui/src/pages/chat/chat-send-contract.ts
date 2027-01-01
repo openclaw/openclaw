@@ -34,6 +34,7 @@ export type ChatSendSubmitOptions = {
   onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;
   resumeQueuedMessageEditId?: string;
+  replacesQueued?: string;
 };
 
 export type ChatHost = ToolStreamHost &

@@ -361,7 +361,6 @@ internal fun NodeApprovalScreen(
           loading = loading,
           enabled = !loading,
           contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-          disabledContentColor = ClawTheme.colors.textMuted,
           modifier = Modifier.onboardingActionButton(),
           onClick = {
             // Only an explicit check may reopen feedback dismissed during background polling.

@@ -134,6 +134,44 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadCommands().map(\.text) == [typed])
     }
 
+    @Test @MainActor func `slash new keeps its message and reply until a new chat can open`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        var isVoiceNotePending = true
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: OutboxTestTransport(healthy: false),
+            activeAgentId: "main",
+            sessionRoutingContract: "per-sender|main|main",
+            attachmentOwnerIsActive: { isVoiceNotePending },
+            transcriptCache: store,
+            outbox: store)
+        defer { model.detachTransport() }
+        var openedNewChats = 0
+        var closedKeyboards = 0
+        model.openNewChat = { openedNewChats += 1 }
+        model.setReplyTarget(messageID: UUID(), text: "Lake level: 18 meters.", senderLabel: "Molty")
+        let reply = model.replyTarget
+        let typed = "/new What does this mean?"
+        model.input = typed
+        try await #require(model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })).value
+        #expect(model.input == typed)
+        #expect(reply != nil && model.replyTarget == reply)
+        #expect(openedNewChats == 0)
+        #expect(closedKeyboards == 0)
+        #expect(await store.loadCommands().isEmpty)
+
+        isVoiceNotePending = false
+        try await #require(model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })).value
+        #expect(model.input.isEmpty)
+        #expect(model.replyTarget == nil)
+        #expect(openedNewChats == 1)
+        #expect(closedKeyboards == 1)
+    }
+
     @Test(arguments: [("/new", false), ("/new", true), ("/new:", true)], [false, true]) @MainActor
     func `slash new with a message sends it in a new chat`(
         typed: (command: String, isReply: Bool),
