@@ -321,6 +321,10 @@ export function createSessionMutations(host: SessionMutationsHost) {
           settingsTargetWasReplaced,
           canDispatchSettings,
           ownsSettingsPatch,
+          ownsCategory: () =>
+            !categoryPatchToken ||
+            !pendingTarget ||
+            optimisticCategories.owns(pendingTarget, categoryPatchToken),
           releaseUncertainCategory() {
             if (categoryPatchToken && pendingTarget) {
               optimisticCategories.settle(pendingTarget, categoryPatchToken, false, false);

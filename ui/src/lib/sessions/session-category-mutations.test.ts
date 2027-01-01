@@ -21,11 +21,13 @@ function setup(readList?: (params: unknown) => Promise<ReturnType<typeof session
   const replies = [createDeferred<unknown>(), createDeferred<unknown>()];
   const list = createDeferred<ReturnType<typeof sessionsResult>>();
   const listStarted = createDeferred();
+  const describeSession = vi.fn(async (): Promise<unknown> => ({ session: null }));
   let reads = 0;
   let writes = 0;
   const harness = sessionRpcHarness(
     {
       "sessions.subscribe": () => ({ subscribed: true }),
+      "sessions.describe": () => describeSession(),
       "sessions.patch": () => replies[writes++]!.promise,
       "sessions.list": (params) => {
         if (readList) {
@@ -46,6 +48,7 @@ function setup(readList?: (params: unknown) => Promise<ReturnType<typeof session
   return {
     ...harness,
     replies,
+    describe: describeSession,
     list,
     listStarted,
     confirm,
@@ -135,16 +138,40 @@ describe("session category mutations", () => {
       }
     },
   );
-  it("does not roll back an uncertain transport failure and never retries the write", async () => {
-    const pending = h.sessions.patch(initial.key, { category: "Beta" }, options);
-    h.replies[0]!.reject(new Error("connection lost"));
-    await expect(pending).rejects.toThrow("Couldn’t confirm the session move");
-    expect(h.category()).toBe("Beta");
-    await h.listStarted.promise;
-    h.list.resolve(result({ category: "Beta", updatedAt: 2 }));
-    await h.list.promise;
-    await flushRead();
+  it.each(["Alpha", "Beta"])(
+    "finishes a move whose answer was lost while the chat is saved in %s",
+    async (saved) => {
+      h.describe.mockResolvedValue({ session: { ...initial, category: saved } });
+      const pending = h.move("Beta");
+      h.replies[0]!.reject(new Error("answer lost"));
+      h.confirm(1, "Beta");
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      expect(h.category()).toBe("Beta");
+      expect(h.sessions.state.error).toBeNull();
+      expect(h.request).toHaveBeenLastCalledWith(
+        "sessions.patch",
+        expect.objectContaining({ category: "Beta", expectedCategory: saved }),
+      );
+    },
+  );
+
+  it("does not overwrite a move someone else made while the answer was lost", async () => {
+    h.describe.mockResolvedValue({ session: { ...initial, category: "Gamma" } });
+    const pending = h.move("Beta");
+    h.replies[0]!.reject(new Error("answer lost"));
+    await expect(pending).rejects.toThrow("Couldn’t move the session. Try again. answer lost");
     expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);
+  });
+
+  it("does not repeat a lost move after the person chose another group", async () => {
+    const first = h.move("Beta");
+    const second = h.move("Gamma");
+    h.replies[0]!.reject(new Error("answer lost"));
+    await expect(first).rejects.toThrow("Couldn’t move the session");
+    h.confirm(1, "Gamma");
+    await second;
+    expect(h.category()).toBe("Gamma");
+    expect(h.describe).not.toHaveBeenCalled();
   });
 
   it.each(["session", "connection"])(

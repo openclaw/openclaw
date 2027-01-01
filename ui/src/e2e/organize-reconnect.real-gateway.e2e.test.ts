@@ -116,6 +116,46 @@ function watchUncertain(page: Page) {
     );
 }
 
+async function gatewayCall(method: string, params: object) {
+  const result = await instance.cli([
+    "gateway",
+    "call",
+    method,
+    "--json",
+    "--params",
+    JSON.stringify(params),
+  ]);
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  return JSON.parse(result.stdout);
+}
+
+async function savedCategory(key: string): Promise<unknown> {
+  return (await gatewayCall("sessions.describe", { key })).session?.category;
+}
+
+async function projectNames(): Promise<string[]> {
+  const { projects } = await gatewayCall("projects.list", {});
+  return projects.map((project: { displayName: string }) => project.displayName);
+}
+
+async function registerProject(directory: string, name: string) {
+  const checkout = path.join(instance.homeDir, `checkout-${directory}`);
+  mkdirSync(checkout, { recursive: true });
+  execFileSync("git", ["init", "-q", checkout]);
+  const author = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"];
+  execFileSync("git", [
+    "-C",
+    checkout,
+    ...author,
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "initial",
+  ]);
+  await gatewayCall("projects.register", { path: checkout, name });
+}
+
 const contextOptions = () => ({
   ...createControlUiE2eContextOptions(),
   serviceWorkers: "allow" as const,
@@ -124,7 +164,7 @@ const contextOptions = () => ({
 
 suite.define(() => {
   it.each(["answer", "connection", "request"] as const)(
-    "says what became of a chat move after losing the %s",
+    "finishes a chat move after losing the %s",
     async (lost) => {
       await suite.withPage(contextOptions(), async ({ page }) => {
         const key = `agent:main:dashboard:move-${lost}`;
@@ -156,9 +196,13 @@ suite.define(() => {
         );
         const failed = page.getByText(/Couldn’t move/u).filter({ visible: true });
         try {
-          await (lost === "request" ? failed : moved).first().waitFor({ timeout: 30_000 });
-          expect(await moved.count()).toBe(lost === "request" ? 0 : 1);
-          expect(await failed.count()).toBe(lost === "request" ? 1 : 0);
+          await moved.first().waitFor({ timeout: 30_000 });
+          await expect
+            .poll(() => state.writes, { timeout: 30_000 })
+            .toBe(lost === "connection" ? 1 : 2);
+          await expect.poll(() => savedCategory(key), { timeout: 30_000 }).toBe("Later");
+          expect(await moved.count()).toBe(1);
+          expect(await failed.count()).toBe(0);
           expect(await uncertain).toBe(false);
         } finally {
           await page.screenshot({
@@ -166,42 +210,18 @@ suite.define(() => {
             animations: "disabled",
           });
         }
-        expect(state.writes).toBe(1);
+        expect(state.writes).toBe(lost === "connection" ? 1 : 2);
       });
     },
   );
 
   it.each(["answer", "connection", "request"] as const)(
-    "says what became of a project rename after losing the %s",
+    "finishes a project rename after losing the %s",
     async (lost) => {
       await suite.withPage(contextOptions(), async ({ page }) => {
-        const checkout = path.join(instance.homeDir, `checkout-${lost}`);
-        mkdirSync(checkout, { recursive: true });
-        execFileSync("git", ["init", "-q", checkout]);
-        execFileSync("git", [
-          "-C",
-          checkout,
-          "-c",
-          "user.name=Fixture",
-          "-c",
-          "user.email=fixture@example.invalid",
-          "commit",
-          "-q",
-          "--allow-empty",
-          "-m",
-          "initial",
-        ]);
         const before = `Garden ${lost}`;
         const after = `Orchard ${lost}`;
-        const registered = await instance.cli([
-          "gateway",
-          "call",
-          "projects.register",
-          "--json",
-          "--params",
-          JSON.stringify({ path: checkout, name: before }),
-        ]);
-        expect(registered.code, registered.stdout + registered.stderr).toBe(0);
+        await registerProject(`rename-${lost}`, before);
         const state = await loseOnce(page, "projects.rename", lost);
         await pairFixture(page, instance);
         await page.goto(`${suite.server.baseUrl}projects`);
@@ -220,16 +240,16 @@ suite.define(() => {
           });
         }
         await settled(page, state, lost);
-        const expected = lost === "request" ? before : after;
         const failed = page.getByText(/Couldn’t rename/u).filter({ visible: true });
         try {
           await page
-            .getByRole("button", { name: `Project actions: ${expected}` })
+            .getByRole("button", { name: `Project actions: ${after}` })
             .waitFor({ timeout: 30_000 });
-          if (lost === "request") {
-            await failed.first().waitFor({ timeout: 30_000 });
-          }
-          expect(await failed.count()).toBe(lost === "request" ? 1 : 0);
+          await expect
+            .poll(() => state.writes, { timeout: 30_000 })
+            .toBe(lost === "request" ? 2 : 1);
+          await expect.poll(projectNames, { timeout: 30_000 }).toContain(after);
+          expect(await failed.count()).toBe(0);
           expect(await uncertain).toBe(false);
         } finally {
           await page.screenshot({
@@ -237,7 +257,47 @@ suite.define(() => {
             animations: "disabled",
           });
         }
-        expect(state.writes).toBe(1);
+        expect(state.writes).toBe(lost === "request" ? 2 : 1);
+      });
+    },
+  );
+
+  it.each(["answer", "connection", "request"] as const)(
+    "finishes removing a project after losing the %s",
+    async (lost) => {
+      await suite.withPage(contextOptions(), async ({ page }) => {
+        const name = `Shed ${lost}`;
+        await registerProject(`remove-${lost}`, name);
+        const state = await loseOnce(page, "projects.remove", lost);
+        await pairFixture(page, instance);
+        await page.goto(`${suite.server.baseUrl}projects`);
+        await waitForControlUiGatewayReady(page);
+        const row = page.getByRole("button", { name: `Project actions: ${name}` });
+        await row.click();
+        await page.getByRole("menuitem", { name: /^Remove/u }).click();
+        await page
+          .getByRole("alertdialog")
+          .or(page.getByRole("dialog"))
+          .getByRole("button", { name: "Remove", exact: true })
+          .click();
+        await expect.poll(() => state.writes, { timeout: 30_000 }).toBeGreaterThan(0);
+        await settled(page, state, lost);
+        try {
+          await expect.poll(projectNames, { timeout: 30_000 }).not.toContain(name);
+          await row.waitFor({ state: "detached", timeout: 30_000 });
+          expect(
+            await page
+              .getByText(/Couldn’t (?:remove|confirm)/u)
+              .filter({ visible: true })
+              .count(),
+          ).toBe(0);
+        } finally {
+          await page.screenshot({
+            path: path.join(suite.artifactDir, `remove-${lost}.png`),
+            animations: "disabled",
+          });
+        }
+        expect(state.writes).toBe(lost === "request" ? 2 : 1);
       });
     },
   );

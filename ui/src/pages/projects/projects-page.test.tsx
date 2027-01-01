@@ -602,4 +602,52 @@ describe("ProjectsPage", () => {
     );
     expect(page.model.selectedId).toBe("docs");
   });
+
+  it.each([
+    ["rename", true, 1],
+    ["rename", false, 2],
+    ["remove", true, 1],
+    ["remove", false, 2],
+  ] as const)("finishes a %s whose answer was lost (saved=%s)", async (action, saved, writes) => {
+    const changed = action === "rename" ? [{ ...SITE, displayName: "Website" }, DOCS] : [DOCS];
+    let projects = [SITE, DOCS];
+    let sent = 0;
+    const request = vi.fn(async (method: string) => {
+      if (method !== `projects.${action}`) {
+        return { projects };
+      }
+      if (++sent === 1) {
+        projects = saved ? changed : projects;
+        throw new Error("The answer was lost.");
+      }
+      projects = changed;
+      return { ...SITE, displayName: "Website" };
+    });
+    vi.mocked(showInputDialog).mockResolvedValueOnce("Website");
+    vi.mocked(showConfirmDialog).mockResolvedValueOnce(true);
+    const page = createProjectsPage(request);
+    await page.ready();
+    await openDetails(page, SITE.displayName);
+    page.button(action === "rename" ? "Rename" : "Remove", page.dialog()!)!.click();
+    await waitForSolid(() => expect(page.rowText(SITE.displayName)).toBeUndefined());
+    await waitForSolid(() => expect(page.model.operation).toBeNull());
+    expect(sent).toBe(writes);
+    expect(page.toastHost.toasts).toEqual([]);
+  });
+
+  it("checks but never repeats deleting a checkout whose answer was lost", async () => {
+    const request = vi.fn(async (method: string) => {
+      if (method === "projects.remove") {
+        throw new Error("The answer was lost.");
+      }
+      return { projects: [SITE, DOCS] };
+    });
+    vi.mocked(showConfirmChoiceDialog).mockResolvedValue("alternative");
+    const page = createProjectsPage(request);
+    await page.ready();
+    await openDetails(page, DOCS.displayName);
+    page.button("Remove", page.dialog()!)!.click();
+    await expectErrorToast(page, "Couldn’t delete the checkout for docs.", "The answer was lost.");
+    expect(request.mock.calls.filter(([method]) => method === "projects.remove")).toHaveLength(1);
+  });
 });
