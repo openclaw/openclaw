@@ -295,6 +295,35 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return { state: "unknown", reason: "invalid-review-time" };
   }
+  if (
+    snapshot.comments.some((comment) => {
+      if (!trustedClawSweeper(comment) || comment.body.includes("<!-- clawsweeper-review-state:")) {
+        return false;
+      }
+      const edits = snapshot.edits.filter((edit) => edit.commentId === comment.id);
+      if (comment.created_at === comment.updated_at && !edits.length) {
+        return false;
+      }
+      const acknowledgement =
+        /^<!-- clawsweeper-(?:command-ack:([1-9]\d*)|pr-ack:[\w-]+ item=([1-9]\d*)) -->/.exec(
+          comment.body.trimStart(),
+        );
+      if (
+        acknowledgement &&
+        (!acknowledgement[2] || Number(acknowledgement[2]) === pr.number) &&
+        edits.every((edit) => edit.editor?.id === comment.user.id)
+      ) {
+        return false;
+      }
+      return (
+        !time(comment.updated_at) ||
+        Math.max(time(comment.updated_at), ...edits.map((edit) => time(edit.editedAt))) >=
+          marker.publishedAt
+      );
+    })
+  ) {
+    return { state: "unknown", reason: "possibly-superseding-review-edit" };
+  }
   if (snapshot.lastCommentDeletedAt > marker.at) {
     return { state: "unknown", reason: "proof-comment-deleted-after-review" };
   }

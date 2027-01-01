@@ -366,10 +366,31 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
             const review = [...state.values()]
               .flatMap((item) => item.reviews)
               .find((item) => item.id === id);
-            const lastEditedAt = body?.bodyEditedAt ?? review?.lastEditedAt ?? null;
-            const edits = lastEditedAt
-              ? [{ id: `edit-${id}`, editedAt: lastEditedAt, editor: author }]
-              : [];
+            const commentOwner = [...state.values()].find((item) =>
+              [...item.comments, ...item.reviewComments].some((comment) => comment.node_id === id),
+            );
+            const comment =
+              commentOwner &&
+              [...commentOwner.comments, ...commentOwner.reviewComments].find(
+                (item) => item.node_id === id,
+              );
+            const commentEdits =
+              commentOwner?.edits.filter((edit) => edit.commentId === comment?.id) ?? [];
+            const lastEditedAt =
+              body?.bodyEditedAt ??
+              review?.lastEditedAt ??
+              commentEdits.toSorted((a, b) => Date.parse(b.editedAt) - Date.parse(a.editedAt))[0]
+                ?.editedAt ??
+              null;
+            const edits = commentEdits.length
+              ? commentEdits.map((edit, index) => ({
+                  id: `edit-${id}-${index}`,
+                  editedAt: edit.editedAt,
+                  editor: edit.editor,
+                }))
+              : lastEditedAt
+                ? [{ id: `edit-${id}`, editedAt: lastEditedAt, editor: author }]
+                : [];
             return {
               id,
               lastEditedAt,
@@ -702,6 +723,86 @@ describe("protected contributor capacity", () => {
       await h.run();
       assert.deepEqual(closed(h), [21]);
       assert.equal(policyReads, 0);
+    });
+  }
+  for (const rule of ["workflows", "code_scanning", "required_deployments"]) {
+    it(`reconciles unsupported required gate ${rule} without guessing protection`, async () => {
+      const h = harness(inventory(21, 1));
+      const request = h.github.request;
+      h.github.request = async (route, params) => {
+        const result = await request(route, params);
+        result.data.push({ type: rule });
+        return result;
+      };
+      const result = await h.read();
+      assert.equal(result.status, "reconcile");
+      assert.match(result.reason, /unsupported required-check policy/);
+      await h.run();
+      assert.deepEqual(h.writes, []);
+      h.github.request = request;
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.match(h.state.get(21).comments[0].body, / admitted -->/);
+    });
+  }
+  for (const created of ["2026-12-19", "2026-12-21"]) {
+    it(`reconciles a hidden newer review created on ${created}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      const newer = {
+        ...structuredClone(s.comments[0]),
+        id: created.endsWith("19") ? 99 : 101,
+        node_id: "hidden-review",
+        created_at: created + "T00:00:00Z",
+        updated_at: "2026-12-21T00:00:00Z",
+        body: s.comments[0].body
+          .replaceAll("2026-12-20", "2026-12-21")
+          .replace("clawsweeper-verdict:pass", "clawsweeper-verdict:needs-changes")
+          .replace("review-state:ready", "review-state:needs-changes"),
+      };
+      s.comments.push(newer);
+      assert.equal((await h.read()).status, "restrict");
+      newer.body = "Review unavailable.";
+      newer.updated_at = "2026-12-22T00:00:00Z";
+      s.edits.push({
+        commentId: newer.id,
+        editedAt: newer.updated_at,
+        editor: { __typename: "Bot", id: sweeper.id },
+      });
+      assert.equal((await h.read()).status, "reconcile");
+      s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-23");
+      s.comments[0].updated_at = "2026-12-23T00:00:00Z";
+      assert.equal((await h.read()).status, "admit");
+    });
+  }
+  for (const marker of [
+    "<!-- clawsweeper-command-ack:123 -->",
+    "<!-- clawsweeper-pr-ack:opened item=1 -->",
+  ]) {
+    it(`keeps bot-owned progress separate from review evidence: ${marker}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      const ack = {
+        id: 901,
+        node_id: "progress-ack",
+        user: sweeper,
+        performed_via_github_app: { id: 3306130 },
+        created_at: "2026-12-19T00:00:00Z",
+        updated_at: "2026-12-22T00:00:00Z",
+        body: marker + "\nReview complete.",
+      };
+      s.comments.push(ack);
+      const edit = {
+        commentId: ack.id,
+        editedAt: ack.updated_at,
+        editor: { __typename: "Bot", id: sweeper.id },
+      };
+      s.edits.push(edit);
+      assert.equal((await h.read()).status, "admit");
+      edit.editor = { __typename: "User", id: author.id };
+      assert.equal((await h.read()).status, "reconcile");
+      edit.editor = { __typename: "Bot", id: sweeper.id };
+      assert.equal((await h.read()).status, "admit");
     });
   }
   it("withholds the entire allowance when evidence is incomplete", async () => {
