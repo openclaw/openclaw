@@ -172,7 +172,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
       runtime.log(`Auth: ${payload.auth}`);
       runtime.log("Remote settings saved. Connection not checked.");
       runtime.log(
-        `Run \`${formatRecoveryCommand("openclaw gateway probe")}\` and check the "Remote (configured)" result.`,
+        `Run \`${formatRecoveryCommand("openclaw gateway probe")}\`. Check "Remote (configured)" for a direct connection or "Remote over SSH" for an SSH tunnel.`,
       );
       runtime.log(
         `Tip: run \`${formatCliCommand("openclaw configure --section web")}\` to store your Brave API key for web_search. Docs: https://docs.openclaw.ai/tools/web`,

@@ -311,7 +311,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
     });
   }
 
-  it("points users to the configured remote probe result without checking the connection", async () => {
+  it("identifies direct and SSH probe results without checking the connection", async () => {
     await withStateDir("state-remote-probe-", async () => {
       unreachable();
       const log = vi.fn();
@@ -325,7 +325,8 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
       const output = log.mock.calls.flat().join("\n");
       expect(output).toContain("Remote settings saved. Connection not checked.");
       expect(output).toContain("openclaw --profile work gateway probe");
-      expect(output).toContain("Remote (configured)");
+      expect(output).toContain('"Remote (configured)" for a direct connection');
+      expect(output).toContain('"Remote over SSH" for an SSH tunnel');
       expect(gatewayReachableState.mock).not.toHaveBeenCalled();
       expect(waitForGatewayReachableMock).not.toHaveBeenCalled();
     });
