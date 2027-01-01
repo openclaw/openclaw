@@ -27,6 +27,7 @@ type ContainerSkillRuntimeOwner = {
   targetKey: string;
   mountPlan: SandboxMountPlan;
   containerOnlyMounts: readonly string[];
+  runInstalledProbe: SandboxBackendHandle["runShellCommand"];
   assertCurrent: () => void;
 };
 
@@ -181,7 +182,7 @@ probe() {
   [ -z "$required" ] || [ "$required" = "$family" ] || return 3
   "$runtime" "$@" -e '${installedProbe}' openclaw-skill-probe "$runtime" "$family"
 }`;
-    const installed = await backend.runShellCommand({
+    const installed = await owner.runInstalledProbe({
       script: `${probeInstalled}\n${
         params.requiredRuntime
           ? 'probe "$1" "$2"'

@@ -1,7 +1,9 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { LinuxNodeRuntimeArch } from "../../shared/node-runtime-release.js";
 import {
   SANDBOX_BUN_FLAGS,
+  sandboxNodeExecutable,
   type SandboxSkillRuntimeInvocation,
 } from "../../shared/sandbox-node-runtime.js";
 import { shellEscape } from "../../shared/shell-quote.js";
@@ -104,11 +106,28 @@ export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {
   return candidates;
 }
 
-export async function planSkillRetirement(directory: string, runtime: SyncedSkillRuntime) {
+export async function planSkillRetirement(
+  directory: string,
+  runtime: SyncedSkillRuntime,
+  verifyNode: (arch: LinuxNodeRuntimeArch) => Promise<boolean>,
+) {
   const verified = skillRetirementCandidates(runtime);
+  const interpreters = new Map<LinuxNodeRuntimeArch, boolean>();
   for (const [key, replacement] of verified) {
     if (!(await isIntactGeneration(directory, replacement))) {
       verified.delete(key);
+      continue;
+    }
+    if (replacement.runtime.kind === "bundled") {
+      const arch = (["x64", "arm64"] as const).find((candidate) =>
+        replacement.runtime.executable.endsWith(`/${sandboxNodeExecutable(candidate)}`),
+      );
+      if (arch && !interpreters.has(arch)) {
+        interpreters.set(arch, await verifyNode(arch));
+      }
+      if (!arch || !interpreters.get(arch)) {
+        verified.delete(key);
+      }
     }
   }
   if (!verified.size) {

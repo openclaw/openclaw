@@ -179,6 +179,80 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it("retires older helpers only after the replacement runtime and its license verify", async () => {
+  const directory = temporary.make("skills-runtime-retirement-");
+  const { target } = await runSkillsSyncFilesystem(
+    { operation: "prepare", directory },
+    () => {},
+    () => {},
+  );
+  const arch = "x64";
+  const executable = sandboxNodeExecutable(arch);
+  const binary = path.join(directory, executable);
+  const license = path.join(path.dirname(binary), "..", "LICENSE");
+  await fs.mkdir(path.dirname(binary), { recursive: true });
+  await fs.writeFile(binary, "runtime", { mode: 0o555 });
+  const document = "---\nname: demo\ndescription: Replacement\n---\n";
+  const revision = prepareSkillBundle([
+    { path: "SKILL.md", content: document, encoding: "utf8" },
+  ]).revision;
+  const slot = { identity: "demo", contextKey: "a".repeat(64), skillName: "demo" };
+  const current = {
+    ...slot,
+    origin: "skills/demo",
+    destination: "current",
+    revision,
+    sourceRevision: revision,
+    runtime: { kind: "bundled", executable: `/workspace/skills/${executable}`, family: "node" },
+  };
+  const old = ["previous", "legacy"];
+  for (const name of [...old, current.destination]) {
+    await fs.mkdir(path.join(directory, name));
+    await fs.writeFile(path.join(directory, name, "SKILL.md"), document);
+  }
+  const manifest = path.join(directory, ".openclaw-sync.json");
+  const saved = JSON.stringify({
+    destinations: { demo: current.destination },
+    runtime: {
+      generations: [{ ...current, destination: "previous" }, current],
+      legacyRetirements: [{ ...slot, destination: "legacy", replacement: current.destination }],
+    },
+  });
+  await fs.writeFile(manifest, saved);
+  const retire = () =>
+    runSkillsSyncFilesystem(
+      { operation: "retire-generations", target },
+      () => {},
+      () => {},
+    );
+  for (const state of ["missing", "damaged"]) {
+    if (state === "damaged") {
+      await fs.writeFile(license, "damaged");
+    }
+    await retire();
+    expect(await fs.readFile(manifest, "utf8")).toBe(saved);
+    for (const name of old) {
+      expect(await fs.readFile(path.join(directory, name, "SKILL.md"), "utf8")).toBe(document);
+    }
+  }
+  await fs.writeFile(license, "notice");
+  using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+  await retire();
+  expect(digest).toHaveBeenCalledExactlyOnceWith(
+    { executable: Buffer.from("runtime"), license: Buffer.from("notice") },
+    arch,
+  );
+  for (const name of old) {
+    await expect(fs.access(path.join(directory, name))).rejects.toMatchObject({ code: "ENOENT" });
+  }
+  expect(JSON.parse(await fs.readFile(manifest, "utf8")).runtime).toEqual({
+    generations: [current],
+  });
+  expect(await fs.readFile(path.join(directory, current.destination, "SKILL.md"), "utf8")).toBe(
+    document,
+  );
+});
+
 it.each(["bin", "bin/node"])(
   "retires private Node staging after permanent cancellation at %s",
   async (step) => {

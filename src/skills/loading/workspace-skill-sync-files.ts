@@ -191,7 +191,23 @@ export async function runSkillsSyncFilesystem(
       if (!runtime) {
         break;
       }
-      const retirement = await planSkillRetirement(request.target.directory, runtime);
+      const retirement = await planSkillRetirement(
+        request.target.directory,
+        runtime,
+        async (arch) => {
+          assertCurrent();
+          try {
+            await verifyExistingSandboxNode(target, arch, assertCurrent);
+            return true;
+          } catch (error) {
+            assertCurrent();
+            if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+              throw error;
+            }
+            return false;
+          }
+        },
+      );
       assertCurrent();
       if (!retirement) {
         break;

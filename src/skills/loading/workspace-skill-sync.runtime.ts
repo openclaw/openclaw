@@ -627,9 +627,9 @@ export async function syncWorkspaceSkills(params: {
     const retainedUsage = new Map<string, SkillUsagePath>();
     const pendingRuntimePlans = new Set<string>();
     const runtimePending = new Map<string, string>();
-    const runtimeFiles = new Map<
+    const runtimeCopies = new Map<
       string,
-      NonNullable<Extract<BundledSandboxSkillSource, { kind: "ready" }>>["files"]
+      { base: string; files: ReturnType<typeof projectSandboxSkillFiles> }
     >();
     if (runtimeSources.size && !manifest?.runtime) {
       params.sandboxRuntime?.onSelection();
@@ -793,7 +793,8 @@ export async function syncWorkspaceSkills(params: {
         };
         const files = projectSandboxSkillFiles(source.files, runtime);
         const revision = prepareSkillBundle(files).revision;
-        runtimeFiles.set(plan.identity, files);
+        const base = `${path.basename(plan.destinationPath)}-${revision}`;
+        runtimeCopies.set(plan.identity, { base, files });
         const published = generations.findLast(
           (generation) =>
             generation.contextKey === sandboxRuntime.contextKey &&
@@ -805,8 +806,7 @@ export async function syncWorkspaceSkills(params: {
             generation.runtime.family === runtime.family &&
             generation.runtime.executable === runtime.executable,
         );
-        const destination =
-          published?.destination ?? `${path.basename(plan.destinationPath)}-${revision}`;
+        const destination = published?.destination ?? base;
         const previousDestination = manifest?.destinations[plan.identity];
         if (
           typeof previousDestination === "string" &&
@@ -867,12 +867,21 @@ export async function syncWorkspaceSkills(params: {
     for (const name of usedDirNames) {
       await reserveEntry(name);
     }
-    const destinationUsed = async (name: string) => {
+    const destinationUsed = async (name: string, fresh = false) => {
       if (usedDirNames.has(destinationKey(name))) {
         return true;
       }
-      const identity = !prepared.caseSensitive ? await entryIdentity(name) : undefined;
-      return identity !== undefined && usedEntries.has(identity);
+      const identity = fresh || !prepared.caseSensitive ? await entryIdentity(name) : undefined;
+      return identity !== undefined && (fresh || usedEntries.has(identity));
+    };
+    const allocateDestination = async (base: string, fresh = false) => {
+      let name = base;
+      for (let index = 2; await destinationUsed(name, fresh); index += 1) {
+        name = `${base}-${index}`;
+      }
+      usedDirNames.add(destinationKey(name));
+      await reserveEntry(name);
+      return name;
     };
     const ordinaryPlans = plans.filter(
       (plan): plan is typeof plan & { destinationPath: string } =>
@@ -901,13 +910,7 @@ export async function syncWorkspaceSkills(params: {
       if (priorOrdinaryPlans.has(plan)) {
         continue;
       }
-      const base = path.basename(plan.destinationPath);
-      let name = base;
-      for (let index = 2; await destinationUsed(name); index += 1) {
-        name = `${base}-${index}`;
-      }
-      usedDirNames.add(destinationKey(name));
-      await reserveEntry(name);
+      const name = await allocateDestination(path.basename(plan.destinationPath));
       plan.destinationPath = path.join(targetSkillsDir, name);
     }
     const hasNonAsciiDestination = plans.some(
@@ -1158,10 +1161,10 @@ export async function syncWorkspaceSkills(params: {
 
     const survivingPlans: Array<{ destinationPath: string; entry: SkillEntry }> = [];
     for (const [planIndex, plan] of plans.entries()) {
-      const { destinationPath, entry, pin } = plan;
-      if (!destinationPath) {
+      if (!plan.destinationPath) {
         continue;
       }
+      const { destinationPath, entry, pin } = plan;
       if (pendingRuntimePlans.has(plan.identity)) {
         continue;
       }
@@ -1175,20 +1178,16 @@ export async function syncWorkspaceSkills(params: {
         );
         assertCurrent?.();
         if (!existing) {
-          if (children.has(path.basename(destinationPath))) {
-            runtimePending.set(
-              entry.skill.name,
-              "Sandbox skill files are incomplete or changed; preserve their data and recreate the sandbox.",
-            );
-            selectedRuntime.delete(plan.identity);
-            failedPlanIndices.add(planIndex);
-            continue;
+          const copy = runtimeCopies.get(plan.identity)!;
+          if (await entryIdentity(generation.destination)) {
+            generation.destination = await allocateDestination(copy.base, true);
+            plan.destinationPath = path.join(targetSkillsDir, generation.destination);
           }
           const publication = await filesystem({
             operation: "generation",
             target,
-            destination: destinationPath,
-            files: runtimeFiles.get(plan.identity)!,
+            destination: plan.destinationPath,
+            files: copy.files,
             revision: generation.revision,
           });
           assertCurrent?.();

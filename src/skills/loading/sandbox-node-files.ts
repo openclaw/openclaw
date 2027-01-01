@@ -21,10 +21,10 @@ import {
 } from "../../shared/sandbox-node-runtime.js";
 import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
 
-function repairRequired(relative: string, problem: string, cause: unknown) {
+function repairRequired(relative: string, problem: "incomplete" | "changed", cause: unknown) {
   return Object.assign(
     new Error(
-      `Prepared sandbox Node ${problem}. Stop the Gateway and all sandboxes sharing this skills directory, move ${relative} outside it, then restart and resume a sandboxed turn.`,
+      `Node ${problem}. Stop Gateway and guests. Move ${relative} out of skills. Restart, retry.`,
       { cause },
     ),
     { code: SANDBOX_NODE_REPAIR_REQUIRED },
@@ -82,7 +82,7 @@ export async function verifyExistingSandboxNode(
   try {
     verifySandboxNodePayload({ executable: executable.buffer, license: license.buffer }, arch);
   } catch (error) {
-    throw repairRequired(relative, "bytes changed", error);
+    throw repairRequired(relative, "changed", error);
   }
   assertCurrent();
   return { executable: nodePath, stamp: `${stamp}/${fileStamp(license)}` };
@@ -100,7 +100,7 @@ export async function stageSandboxNode(
       return await verifyExistingSandboxNode(target, arch, assertCurrent);
     } catch (error) {
       if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "not-found")) {
-        throw repairRequired(relative, "is incomplete", error);
+        throw repairRequired(relative, "incomplete", error);
       }
       throw error;
     }

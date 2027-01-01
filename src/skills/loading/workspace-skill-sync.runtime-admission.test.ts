@@ -410,7 +410,8 @@ it("keeps an unbound legacy helper untouched and publishes only after guest admi
     assertCurrent: () => {},
     retire: async (run) => run(() => {}),
   });
-  await expect(fs.access(legacy)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
+  await fs.access(usage!.readPath);
 });
 
 it.each(["node", "bun"] as const)(
@@ -1516,7 +1517,7 @@ it("does not assign a fresh pending runtime helper an ordinary destination", asy
   expect((await readManifest()).runtime.legacyRetirements).toBeUndefined();
 });
 
-it("keeps verified siblings usable when a published helper generation is incomplete", async () => {
+it("repairs a damaged helper beside the active copy without moving its healthy sibling", async () => {
   const f = await createFixture();
   const sibling = path.join(f.packageRoot, "skills", "sibling");
   await fs.cp(f.skill, sibling, { recursive: true });
@@ -1543,14 +1544,26 @@ it("keeps verified siblings usable when a published helper generation is incompl
   const bytes = await fs.readFile(script);
   await fs.rm(script);
   f.pending.mockClear();
-  expect(await f.sync()).toEqual([healthy]);
-  expect(f.pending).toHaveBeenCalledWith(expect.stringMatching(/incomplete|changed/u), "demo");
+  const repaired = await f.sync();
+  const replacement = repaired.find((row) => row.skillName === "demo")!;
+  expect(replacement.readPath).not.toBe(damaged.readPath);
+  expect(repaired).toContainEqual(healthy);
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(await fs.readFile(path.join(path.dirname(replacement.readPath), "helper.mjs"))).toEqual(
+    bytes,
+  );
   await expect(fs.access(script)).rejects.toMatchObject({ code: "ENOENT" });
   await fs.access(damaged.readPath);
   expect(await f.sync(["sibling"])).toEqual([healthy]);
   expect(await f.sync([])).toEqual([]);
-  await fs.writeFile(script, bytes);
-  expect(await f.sync()).toEqual(initial);
+  expect(await f.sync()).toEqual(repaired);
+  await retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    assertCurrent: () => {},
+    retire: async (run) => run(() => {}),
+  });
+  await expect(fs.access(damaged.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await f.sync()).toEqual(repaired);
 });
 
 it.each(["post-publication", "stage-mismatch"])(
@@ -1684,11 +1697,14 @@ it("maps explicit bundled selections through ready and retained source identitie
   }
 });
 
-it.each(["bin/node", "LICENSE"])(
-  "identifies a partial runtime containing only %s and leaves it intact",
-  async (remaining) => {
+it.each([
+  ["bin/node", "x64"],
+  ["LICENSE", "arm64"],
+] as const)(
+  "identifies a partial runtime containing only %s and leaves it intact on %s",
+  async (remaining, arch) => {
     const f = await createFixture();
-    const relative = path.posix.dirname(path.posix.dirname(sandboxNodeExecutable("x64")));
+    const relative = path.posix.dirname(path.posix.dirname(sandboxNodeExecutable(arch)));
     const directory = path.join(f.target, "skills", relative);
     const retained = path.join(directory, remaining);
     await fs.mkdir(path.dirname(retained), { recursive: true });
@@ -1697,14 +1713,13 @@ it.each(["bin/node", "LICENSE"])(
       if (!stage) {
         throw new Error("Expected a runtime staging request");
       }
-      await stage("x64", { signal: new AbortController().signal, timeoutMs: 30_000 });
+      await stage(arch, { signal: new AbortController().signal, timeoutMs: 30_000 });
       throw new Error("Unexpected replacement of the retained runtime");
     });
     expect(await f.sync()).toEqual([]);
-    expect(f.pending).toHaveBeenCalledWith(
-      expect.stringContaining(`move ${relative} outside it`),
-      "demo",
-    );
+    const reason = `Node incomplete. Stop Gateway and guests. Move ${relative} out of skills. Restart, retry.`;
+    expect(f.pending).toHaveBeenCalledWith(reason, "demo");
+    expect(reason.length).toBeLessThanOrEqual(180);
     expect(await fs.readFile(retained, "utf8")).toBe("retained");
   },
 );

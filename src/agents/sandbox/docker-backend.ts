@@ -365,6 +365,16 @@ async function createContainerSandboxBackend(
         containerId,
         mountPlan,
         containerOnlyMounts,
+        runInstalledProbe: ({ script, args, ...options }) =>
+          run(
+            {
+              ...options,
+              script:
+                'probe=$1; shift; exec /bin/sh -lc "$probe" openclaw-skill-probe "$PATH" "$@" 3>&1 >/dev/null',
+              args: ['exec 1>&3 3>&-; PATH="${PATH}${1:+:$1}"; shift; ' + script, ...(args ?? [])],
+            },
+            assertCurrent,
+          ),
         assertCurrent,
       });
       if (boundEngine.id === "docker") {

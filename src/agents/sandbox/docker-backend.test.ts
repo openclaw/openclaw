@@ -15,6 +15,7 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
 import { containerState } from "./container-inspect.js";
+import { admitSandboxSkillRuntime } from "./skill-runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
@@ -93,6 +94,49 @@ async function createDockerExecBackend() {
   provision();
   return createDockerSandboxBackend(backendParams({ scopeKey, readOnlyResourceMounts }));
 }
+
+it.skipIf(process.platform !== "linux").each(["profile", "image"] as const)(
+  "qualifies and retains the absolute Node path from the %s without profile chatter",
+  async (origin) => {
+    const backend = await createDockerExecBackend();
+    mocks.execContainer.mockResolvedValue(engineResult(`${"a".repeat(64)} true false`));
+    const directory = path.dirname(process.execPath);
+    const profile = origin === "profile" ? directory : "/unavailable";
+    const image = origin === "image" ? directory : "/unavailable";
+    mocks.execContainerRaw.mockImplementation(async (_engine, argv: string[]) => {
+      expect(argv.slice(3, 5)).toEqual(["sh", "-c"]);
+      expect(argv[5]).toContain('exec /bin/sh -lc "$probe"');
+      const result = spawnSync(
+        "/bin/sh",
+        [
+          "-c",
+          argv[5]!.replace("/bin/sh -lc", "/bin/sh -c"),
+          argv[6]!,
+          'echo "profile greeting"; PATH="$TEST_LOGIN_PATH"; ' + argv[7],
+          ...argv.slice(8),
+        ],
+        { env: { PATH: image, TEST_LOGIN_PATH: profile } },
+      );
+      return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+    });
+    const input = {
+      backend,
+      guestSkillsDir: "/workspace/skills",
+      usesDefaultImage: false,
+      rootIdentity: "fixture",
+    };
+    const requiredRuntime = {
+      kind: "installed",
+      family: "node",
+      executable: path.join(directory, "node"),
+    } as const;
+    expect(await admitSandboxSkillRuntime(input)).toMatchObject(requiredRuntime);
+    expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject(
+      requiredRuntime,
+    );
+    expect(mocks.execContainerRaw).toHaveBeenCalledTimes(2);
+  },
+);
 
 const finalize = (backend: SandboxBackendHandle, token: unknown) =>
   backend.finalizeExec?.({ ...completed, token });

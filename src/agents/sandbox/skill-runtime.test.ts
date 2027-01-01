@@ -62,6 +62,7 @@ function setup() {
       tmpfs: [],
     },
     containerOnlyMounts: ["/", "/proc"],
+    runInstalledProbe: run,
     assertCurrent: vi.fn(),
   };
   bindContainerSkillRuntimeOwner(backend, owner);
