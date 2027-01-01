@@ -834,8 +834,18 @@ describe("protected contributor capacity", () => {
     }
   });
 
-  for (const evidence of ["missing", "malformed", "pre-creation-time"]) {
-    it(`reconciles an authenticated handoff with ${evidence} review evidence`, async () => {
+  for (const [evidence, reviewState] of [
+    ["missing", "ready"],
+    ["malformed", "ready"],
+    ["pre-creation-time", "ready"],
+    ["pre-creation-time", "needs-changes"],
+    ["pre-creation-time", "different-head"],
+    ["future-time", "needs-changes"],
+    ["future-time", "different-head"],
+    ["early-publication", "needs-changes"],
+    ["early-publication", "different-head"],
+  ]) {
+    it(`reconciles an authenticated handoff with ${evidence} ${reviewState} review evidence`, async () => {
       const h = harness(inventory(21, 1));
       const s = h.state.get(1);
       const review = structuredClone(s.comments[0]);
@@ -843,12 +853,24 @@ describe("protected contributor capacity", () => {
         s.comments = [];
       } else if (evidence === "malformed") {
         s.comments[0].body = s.comments[0].body.replace("v=1", "v=unknown");
+      } else if (evidence === "early-publication") {
+        s.comments[0].updated_at = "2026-12-19T00:00:00Z";
       } else {
-        s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-11-30");
-        s.comments[0].updated_at = "2026-11-30T00:00:00Z";
+        const date = evidence === "future-time" ? "2099-12-20" : "2026-11-30";
+        s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", date);
+        s.comments[0].updated_at = `${date}T00:00:00Z`;
+      }
+      if (reviewState === "needs-changes") {
+        s.comments[0].body = s.comments[0].body
+          .replace("clawsweeper-verdict:pass", "clawsweeper-verdict:needs-changes")
+          .replace("review-state:ready", "review-state:needs-changes");
+      } else if (reviewState === "different-head") {
+        s.comments[0].body = s.comments[0].body.replaceAll(s.pr.head.sha, "c".repeat(40));
       }
       const reason =
-        evidence === "pre-creation-time" ? "invalid-review-time" : "unverified-current-review";
+        evidence === "missing" || evidence === "malformed"
+          ? "unverified-current-review"
+          : "invalid-review-time";
       const result = await h.read();
       assert.equal(result.status, "reconcile");
       assert.ok(result.reason.includes(reason));
@@ -860,6 +882,50 @@ describe("protected contributor capacity", () => {
       s.comments[0].body = review.body
         .replace("clawsweeper-verdict:pass", "clawsweeper-verdict:needs-changes")
         .replace("review-state:ready", "review-state:needs-changes");
+      assert.equal((await h.read()).status, "restrict");
+    });
+  }
+
+  for (const history of [
+    "missing",
+    "removed",
+    "invalid-time",
+    "pre-creation",
+    "future",
+    "missing-actor",
+  ]) {
+    it(`reconciles a ready label with ${history} application history`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      const original = structuredClone(s.timeline);
+      const assignment = s.timeline[0];
+      if (history === "missing") {
+        s.timeline = [];
+      } else if (history === "removed") {
+        assignment.event = "unlabeled";
+      } else if (history === "missing-actor") {
+        delete assignment.actor;
+      } else {
+        assignment.created_at =
+          history === "invalid-time"
+            ? "unavailable"
+            : history === "future"
+              ? "2099-12-20T00:00:00Z"
+              : "2026-11-30T00:00:00Z";
+      }
+      const reason =
+        history === "missing-actor"
+          ? "Incomplete or changing author inventory"
+          : "unverified-handoff";
+      const result = await h.read();
+      assert.equal(result.status, "reconcile");
+      assert.ok(result.reason.includes(reason), result.reason);
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.ok(h.messages.some((message) => message.includes(reason)));
+      s.timeline = original;
+      assert.equal((await h.read()).status, "admit");
+      s.timeline[0].actor = author;
       assert.equal((await h.read()).status, "restrict");
     });
   }

@@ -225,19 +225,31 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return no("outstanding-action");
   }
-  const assignment = snapshot.timeline
-    .filter(
+  const assignments = snapshot.timeline.filter(
+    (event) =>
+      ["labeled", "unlabeled"].includes(event.event) && event.label?.name === READY_FOR_MAINTAINER,
+  );
+  if (
+    assignments.some(
       (event) =>
-        ["labeled", "unlabeled"].includes(event.event) &&
-        event.label?.name === READY_FOR_MAINTAINER,
+        !time(event.created_at) ||
+        time(event.created_at) < time(pr.created_at) ||
+        time(event.created_at) > now,
     )
+  ) {
+    return { state: "unknown", reason: "unverified-handoff" };
+  }
+  const assignment = assignments
     .toSorted((a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id)
     .at(-1);
   if (
     assignment?.event !== "labeled" ||
-    assignment.actor?.id !== CLAWSWEEPER ||
-    !time(assignment.created_at)
+    !Number.isSafeInteger(assignment.actor?.id) ||
+    assignment.actor.id <= 0
   ) {
+    return { state: "unknown", reason: "unverified-handoff" };
+  }
+  if (assignment.actor.id !== CLAWSWEEPER) {
     return no("unverified-handoff");
   }
   if (!Number.isFinite(snapshot.lastCommentDeletedAt)) {
@@ -251,9 +263,6 @@ export function quotaReadiness(snapshot, now = Date.now()) {
         snapshot.lastCommentDeletedAt > 0 ? "review-comment-deleted" : "unverified-current-review",
     };
   }
-  if (marker.state !== "ready" || marker.head !== pr.head.sha) {
-    return no("unverified-current-review");
-  }
   if (
     marker.at < time(pr.created_at) ||
     marker.at > now ||
@@ -261,6 +270,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
     marker.publishedAt > now
   ) {
     return { state: "unknown", reason: "invalid-review-time" };
+  }
+  if (marker.state !== "ready" || marker.head !== pr.head.sha) {
+    return no("unverified-current-review");
   }
   if (marker.verdict !== "pass") {
     return { state: "unknown", reason: "unverified-current-proof" };

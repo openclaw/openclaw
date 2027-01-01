@@ -67,6 +67,7 @@ jobs:
             scripts/lib
             test/scripts
             .github/workflows/stale.yml
+            .github/workflows/auto-response.yml
       - name: Test issue/PR lifecycle policy
         run: node --test test/scripts/stale-lifecycle.node.mjs test/scripts/pr-capacity.node.mjs
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3

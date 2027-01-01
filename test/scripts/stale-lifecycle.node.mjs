@@ -3507,16 +3507,14 @@ describe("Barnacle unified lifecycle", () => {
         await mkdir(join(target, ".."), { recursive: true });
         await cp(new URL(path, root), target, { recursive: true });
       }
-      const result = spawnSync(
-        process.execPath,
-        ["--test", "test/scripts/stale-lifecycle.node.mjs"],
-        {
-          cwd: directory,
-          env: { ...process.env, BARNACLE_SPARSE_PROBE: "1" },
-          encoding: "utf8",
-          timeout: 30_000,
-        },
-      );
+      const testFiles = /run: node --test ([^\n]+)/.exec(workflow)?.[1].trim().split(/\s+/);
+      assert.ok(testFiles?.length);
+      const result = spawnSync(process.execPath, ["--test", ...testFiles], {
+        cwd: directory,
+        env: { ...process.env, BARNACLE_SPARSE_PROBE: "1" },
+        encoding: "utf8",
+        timeout: 30_000,
+      });
       assert.equal(result.status, 0, `${result.error ?? ""}\n${result.stderr}\n${result.stdout}`);
     } finally {
       await rm(directory, { recursive: true, force: true });
