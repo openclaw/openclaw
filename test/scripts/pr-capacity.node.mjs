@@ -67,6 +67,7 @@ function entry(number, ready = false) {
     changeRequestedAt: 0,
     runs: [],
     workflowRuns: [],
+    ciGateJobs: [],
     statuses: [],
     checkRollup: "SUCCESS",
     requiredChecks: [{ context: "openclaw/ci-gate", integration_id: 15368 }],
@@ -113,6 +114,15 @@ function entry(number, ready = false) {
     });
   }
   if (ready) {
+    snapshot.ciGateJobs.push({
+      id: number,
+      name: "openclaw/ci-gate",
+      run_id: number,
+      run_attempt: 1,
+      head_sha: sha,
+      status: "completed",
+      conclusion: "success",
+    });
     snapshot.workflowRuns.push({
       id: number,
       run_number: number,
@@ -278,8 +288,26 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
           const run = [...state.values()]
             .flatMap((item) => item.workflowRuns)
             .find((item) => item.id === run_id);
+          const checks = [...state.values()]
+            .flatMap((item) => item.runs)
+            .filter(
+              (check) =>
+                check.check_suite?.id === run.check_suite_id && check.head_sha === run.head_sha,
+            );
+          const gates = checks
+            .filter((check) => check.name === "openclaw/ci-gate")
+            .map((check) => ({
+              id: check.id,
+              name: check.name,
+              run_id,
+              run_attempt: attempt_number,
+              head_sha: run.head_sha,
+              status: check.status,
+              conclusion: check.conclusion,
+            }));
           return data({
             jobs: [
+              ...gates,
               {
                 id: run_id * 1000,
                 run_id,
@@ -291,7 +319,7 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
                 steps: [{ status: "completed", conclusion: "success", started_at: run.created_at }],
               },
             ],
-            total_count: 1,
+            total_count: gates.length + 1,
           });
         },
         getWorkflowRunAttempt: async ({ run_id }) =>
@@ -531,12 +559,14 @@ describe("protected contributor capacity", () => {
     [
       "failed gate",
       (s) => {
+        s.ciGateJobs[0].conclusion = "failure";
         s.runs[0].conclusion = "failure";
       },
     ],
     [
       "pending gate",
       (s) => {
+        s.ciGateJobs[0].status = "in_progress";
         s.runs[0].status = "in_progress";
       },
     ],
@@ -3208,6 +3238,68 @@ describe("protected contributor capacity", () => {
     assert.ok(h.writes.some((write) => write.body?.includes("1/10 protected")));
   });
 
+  for (const failure of [
+    "old-attempt",
+    "missing-gate",
+    "wrong-run",
+    "wrong-head",
+    "unavailable",
+    "duplicate-gate",
+    "wrong-id",
+    "missing-attempt",
+  ]) {
+    it(`reconciles an unverified CI gate attempt on a non-default base: ${failure}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.pr.base.ref = "release";
+      s.workflowRuns[0].pull_requests[0].base.ref = "release";
+      s.statuses = [];
+      s.workflowRuns[0].run_attempt = 2;
+      const read = h.github.rest.actions.listJobsForWorkflowRunAttempt;
+      let verified = false;
+      h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
+        const response = await read(params);
+        if (verified || params.attempt_number !== 2) {
+          return response;
+        }
+        if (failure === "unavailable") {
+          throw new Error("Attempt jobs unavailable");
+        }
+        if (failure === "missing-gate") {
+          response.data.jobs = response.data.jobs.filter((job) => job.name !== "openclaw/ci-gate");
+          response.data.total_count = response.data.jobs.length;
+        } else if (failure === "duplicate-gate") {
+          response.data.jobs.push({
+            ...response.data.jobs.find((job) => job.name === "openclaw/ci-gate"),
+          });
+          response.data.total_count = response.data.jobs.length;
+        } else {
+          for (const job of response.data.jobs) {
+            if (failure === "old-attempt") {
+              job.run_attempt = 1;
+            } else if (failure === "wrong-run") {
+              job.run_id = 999;
+            } else if (failure === "wrong-id") {
+              job.id += 1;
+            } else if (failure === "missing-attempt") {
+              delete job.run_attempt;
+            } else {
+              job.head_sha = "f".repeat(40);
+            }
+          }
+        }
+        return response;
+      };
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+      verified = true;
+      await h.run();
+      assert.ok(h.writes.some((write) => write.body?.includes(" admitted -->")));
+    });
+  }
+
   for (const source of ["primary", "required-head", "required-merge"]) {
     for (const result of ["queued", "failure"]) {
       it(`orders ${source} by workflow run number when IDs arrive out of order: ${result}`, async () => {
@@ -4302,6 +4394,63 @@ describe("protected contributor capacity", () => {
     assert.equal(result.status, "reconcile");
     assert.ok(result.reason.includes("policy changed during admission"));
   });
+  it("preserves authenticated continuous handoff priority when review history is truncated", async () => {
+    const h = harness(inventory(12, 11));
+    const s = h.state.get(11);
+    const original = "2026-12-19T00:00:00Z";
+    const reviewed = "2026-12-23T00:00:00Z";
+    s.timeline.forEach((event) => {
+      event.created_at = original;
+    });
+    s.comments[0].created_at = original;
+    s.comments[0].updated_at = reviewed;
+    s.comments[0].body = s.comments[0].body
+      .replaceAll("2026-12-20T00:00:00Z", reviewed)
+      .replace(
+        "source_revision=" + "b".repeat(64) + " -->",
+        "source_revision=" + "b".repeat(64) + ` handoff_since=${original} -->`,
+      );
+    assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    s.timeline.push({
+      id: 900,
+      event: "labeled",
+      label: { name: "status: ⏳ waiting on author" },
+      actor: { ...sweeper },
+      created_at: "2026-12-21T00:00:00Z",
+    });
+    assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    s.timeline.pop();
+    s.timeline.push({
+      id: 902,
+      event: "head_ref_force_pushed",
+      created_at: "2026-12-21T00:00:00Z",
+    });
+    assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    s.timeline.pop();
+    s.timeline.push(
+      {
+        id: 903,
+        event: "unlabeled",
+        label: { name: READY },
+        actor: { ...sweeper },
+        created_at: "2026-12-21T00:00:00Z",
+      },
+      {
+        id: 904,
+        event: "labeled",
+        label: { name: READY },
+        actor: { ...sweeper },
+        created_at: "2026-12-22T00:00:00Z",
+      },
+    );
+    assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    s.timeline.splice(-2);
+    s.issueEvents.push({ id: 901, event: "base_ref_changed", created_at: "2026-12-22T00:00:00Z" });
+    s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = reviewed;
+    s.statuses[0].created_at = reviewed;
+    assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
   it("does not inherit protected-slot priority from reviews before a base retarget", async () => {
     const h = harness(inventory(12, 11));
     const s = h.state.get(1);
@@ -4432,9 +4581,11 @@ describe("protected contributor capacity", () => {
     newer.conclusion = "failure";
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
     s.runs[0].check_suite.id = newer.check_suite_id;
+    s.ciGateJobs[0].run_id = newer.id;
     newer.updated_at = newer.created_at;
     s.statuses[0].created_at = newer.updated_at;
     assert.equal(quotaReadiness(s, NOW).state, "ready");
+    s.ciGateJobs[0].conclusion = "failure";
     s.runs[0].conclusion = "failure";
     assert.equal(quotaReadiness(s, NOW).state, "not-ready");
   });

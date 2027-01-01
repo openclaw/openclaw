@@ -414,6 +414,21 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return { state: "unknown", reason: "incomplete-ci-gate-result" };
   }
+  const jobs = snapshot.ciGateJobs?.filter((job) => job.name === gate.name);
+  const job = jobs?.[0];
+  if (
+    !Number.isSafeInteger(ciRun.run_attempt) ||
+    ciRun.run_attempt <= 0 ||
+    jobs?.length !== 1 ||
+    job.id !== gate.id ||
+    job.run_id !== ciRun.id ||
+    job.run_attempt !== ciRun.run_attempt ||
+    job.head_sha !== pr.head.sha ||
+    job.status !== gate.status ||
+    job.conclusion !== gate.conclusion
+  ) {
+    return { state: "unknown", reason: "unverified-ci-gate-attempt" };
+  }
   if (gate.status !== "completed" || gate.conclusion !== "success") {
     return no("ci-gate-not-passing");
   }
@@ -421,12 +436,39 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (required) {
     return required;
   }
+  const interruptedAt = Math.max(
+    baseChangedAt,
+    marker.previousHeadAt ?? 0,
+    marker.handback === READY_FOR_MAINTAINER ? marker.prior : 0,
+    ...(snapshot.changeRequests ?? []).map((request) => request.until || request.at),
+    ...snapshot.timeline
+      .filter(
+        (event) =>
+          event.event === "head_ref_force_pushed" ||
+          (event.event === "labeled" &&
+            [
+              "status: ⏳ waiting on author",
+              "status: 🛠️ actively grinding",
+              "status: 📣 needs proof",
+              "status: 🔁 re-review loop",
+            ].includes(event.label?.name?.toLowerCase())),
+      )
+      .map((event) => time(event.created_at)),
+  );
   let since = marker.at;
   for (const review of marker.reviews) {
-    if (!review.ready || review.at < baseChangedAt) {
+    if (!review.ready || review.at <= interruptedAt) {
       break;
     }
     since = review.at;
+  }
+  const assigned = Math.max(time(assignment.created_at), marker.assignmentStart || 0);
+  if (
+    marker.assignmentStart >= time(pr.created_at) &&
+    assigned > interruptedAt &&
+    !marker.reviews.some((review) => review.at >= assigned && !review.ready)
+  ) {
+    since = Math.min(since, assigned);
   }
   since = Math.max(since, time(assignment.created_at));
   return { state: "ready", since };

@@ -812,36 +812,47 @@ async function capacityMergeResults(snapshot, io, github, checksGithub) {
 }
 
 async function completeCapacityGates(snapshot, io, checksGithub) {
-  if (quotaReadiness(snapshot).reason !== "missing-ci-gate-evidence") {
-    return;
+  if (quotaReadiness(snapshot).reason === "missing-ci-gate-evidence") {
+    const check_suite_id = quotaCiRun(snapshot).check_suite_id;
+    const { data } = await io.call(
+      checksGithub.rest.checks.listForSuite,
+      {
+        check_suite_id,
+        check_name: "openclaw/ci-gate",
+        filter: "latest",
+        per_page: 100,
+      },
+      "checks",
+    );
+    if (
+      !Array.isArray(data.check_runs) ||
+      data.total_count !== data.check_runs.length ||
+      new Set(data.check_runs.map((check) => check.id)).size !== data.total_count ||
+      data.check_runs.some(
+        (check) =>
+          !Number.isSafeInteger(check.id) ||
+          check.id <= 0 ||
+          check.name !== "openclaw/ci-gate" ||
+          check.check_suite?.id !== check_suite_id ||
+          check.head_sha !== snapshot.pr.head.sha,
+      )
+    ) {
+      throw new Error("Incomplete or unrelated CI gate evidence");
+    }
+    snapshot.runs.push(...data.check_runs);
   }
-  const check_suite_id = quotaCiRun(snapshot).check_suite_id;
-  const { data } = await io.call(
-    checksGithub.rest.checks.listForSuite,
-    {
-      check_suite_id,
-      check_name: "openclaw/ci-gate",
-      filter: "latest",
-      per_page: 100,
-    },
-    "checks",
-  );
-  if (
-    !Array.isArray(data.check_runs) ||
-    data.total_count !== data.check_runs.length ||
-    new Set(data.check_runs.map((check) => check.id)).size !== data.total_count ||
-    data.check_runs.some(
-      (check) =>
-        !Number.isSafeInteger(check.id) ||
-        check.id <= 0 ||
-        check.name !== "openclaw/ci-gate" ||
-        check.check_suite?.id !== check_suite_id ||
-        check.head_sha !== snapshot.pr.head.sha,
-    )
-  ) {
-    throw new Error("Incomplete or unrelated CI gate evidence");
+  if (quotaReadiness(snapshot).reason === "unverified-ci-gate-attempt") {
+    const run = quotaCiRun(snapshot);
+    if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0) {
+      return;
+    }
+    snapshot.ciGateJobs = await io.pages(
+      checksGithub.rest.actions.listJobsForWorkflowRunAttempt,
+      { run_id: run.id, attempt_number: run.run_attempt },
+      "jobs",
+      "checks",
+    );
   }
-  snapshot.runs.push(...data.check_runs);
 }
 
 export async function readContributorCapacity({
