@@ -383,7 +383,9 @@ describe("check-workflows", () => {
         expect(outcome.stderr).toContain("[check-workflows] FAILED (exit 1)");
       } finally {
         tunnel?.destroy();
-        await new Promise<void>((resolve) => proxy.close(() => resolve()));
+        await new Promise<void>((resolve) => {
+          proxy.close(() => resolve());
+        });
       }
     },
   );
