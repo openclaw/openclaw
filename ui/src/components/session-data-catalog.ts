@@ -459,12 +459,14 @@ export async function loadMoreSessionCatalog(
     return owner.refreshSessionCatalogs();
   }
   const { lastPageCursors } = owner.sessionCatalogLive;
-  const initial = new Set(
-    failed.filter(
-      (host) =>
-        !host.nextCursor ||
-        lastPageCursors.get(sessionCatalogHostKey(catalogId, host.hostId)) !== host.nextCursor,
-    ),
+  const initial = new Map(
+    failed
+      .filter(
+        (host) =>
+          !host.nextCursor ||
+          lastPageCursors.get(sessionCatalogHostKey(catalogId, host.hostId)) !== host.nextCursor,
+      )
+      .map((host) => [host.hostId, host]),
   );
   const selectedHostIds = typeof selection === "string" ? undefined : new Set(selection);
   const cursors = Object.fromEntries(
@@ -480,7 +482,7 @@ export async function loadMoreSessionCatalog(
     ),
   );
   const retryFresh = catalog.requiresFreshList && (retry || sessionCatalogFailed(catalog));
-  const hostIds = [...initial].map((host) => host.hostId).concat(Object.keys(cursors));
+  const hostIds = [...initial.keys(), ...Object.keys(cursors)];
   if (hostIds.length === 0 && !retryFresh) {
     if (retry && sessionCatalogPageFailed(catalog)) {
       await owner.refreshSessionCatalogs();
@@ -515,8 +517,8 @@ export async function loadMoreSessionCatalog(
   for (const [hostId, cursor] of Object.entries(cursors)) {
     lastPageCursors.set(sessionCatalogHostKey(catalogId, hostId), cursor);
   }
-  for (const host of initial) {
-    lastPageCursors.delete(sessionCatalogHostKey(catalogId, host.hostId));
+  for (const hostId of initial.keys()) {
+    lastPageCursors.delete(sessionCatalogHostKey(catalogId, hostId));
   }
   owner.requestSessionDataUpdate();
   try {
@@ -532,8 +534,8 @@ export async function loadMoreSessionCatalog(
     const { applySessionCatalogPage } = await loadSidebarSessionCatalog();
     if (initial.size && isCurrent()) {
       const pageDepths = new Map<string, number>();
-      for (const host of initial) {
-        const key = sessionCatalogHostKey(catalogId, host.hostId);
+      for (const hostId of initial.keys()) {
+        const key = sessionCatalogHostKey(catalogId, hostId);
         const depth = owner.sessionCatalogPageDepths.get(key);
         if (depth) {
           pageDepths.set(key, depth);

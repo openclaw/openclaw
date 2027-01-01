@@ -112,6 +112,21 @@ describe("session catalog schemas", () => {
     );
   });
 
+  it("accepts an optional question indicator on active catalog rows", () => {
+    checkCatalog(
+      Catalog.SessionCatalogSessionSchema,
+      {
+        threadId: "working",
+        status: "active",
+        waitingForUserInput: true,
+        archived: false,
+        canContinue: false,
+        canArchive: false,
+      },
+      [{ waitingForUserInput: "yes" }],
+    );
+  });
+
   it("bounds a source-owned explanation for unavailable continuation", () => {
     checkCatalog(
       Catalog.SessionCatalogSessionSchema,

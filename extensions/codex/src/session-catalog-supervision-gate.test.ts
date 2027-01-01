@@ -1,6 +1,33 @@
 import { expect, it } from "vitest";
 import { fixture } from "./session-catalog-list-operation.test-support.js";
 
+it("reports an active question without changing the catalog status or enabling continuation", async () => {
+  const { provider, listPage, homes } = await fixture(1, { supervision: { enabled: true } });
+  const active = { status: "active", archived: false, source: "cli" };
+  listPage.mockResolvedValue({
+    sessions: [
+      { ...active, threadId: "working" },
+      { ...active, threadId: "approval", activeFlags: ["waitingOnApproval"] },
+      { ...active, threadId: "question", activeFlags: ["waitingOnUserInput"] },
+      { ...active, threadId: "idle", status: "idle", activeFlags: ["waitingOnUserInput"] },
+    ],
+  });
+  const [host] = await provider.list({ agentId: "main", hostIds: [homes[0]!.hostId] });
+  expect(
+    host!.sessions.map((row) => [
+      row.threadId,
+      row.status,
+      row.waitingForUserInput,
+      row.canContinue,
+    ]),
+  ).toEqual([
+    ["working", "active", undefined, false],
+    ["approval", "active", undefined, false],
+    ["question", "active", true, false],
+    ["idle", "idle", undefined, true],
+  ]);
+});
+
 it.each([
   { state: "absent", pluginConfig: undefined, canContinue: false },
   { state: "disabled", pluginConfig: { supervision: { enabled: false } }, canContinue: false },

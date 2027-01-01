@@ -13,12 +13,38 @@ import {
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 import type { SessionCatalogDataOwner } from "./session-data-catalog.ts";
 
+function recoverCatalogHost(
+  fresh: SessionCatalogHost,
+  requested: SessionCatalogHost,
+  current: SessionCatalogHost,
+): SessionCatalogHost {
+  if (current.sessions === requested.sessions) {
+    return fresh;
+  }
+  const previous = new Map(
+    requested.sessions.map((session) => [session.threadId, session.sessionKey]),
+  );
+  const continued = new Map<string, string>();
+  for (const { threadId, sessionKey } of current.sessions) {
+    if (sessionKey && sessionKey !== previous.get(threadId)) {
+      continued.set(threadId, sessionKey);
+    }
+  }
+  return {
+    ...fresh,
+    sessions: fresh.sessions.map((session) => {
+      const sessionKey = continued.get(session.threadId);
+      return sessionKey ? { ...session, sessionKey } : session;
+    }),
+  };
+}
+
 function mergeSessionCatalogPage(params: {
   current: SessionCatalog;
   page: SessionCatalog | undefined;
   cursors: Readonly<Record<string, string>>;
   previousCursors?: ReadonlyMap<string, ReadonlySet<string>>;
-  initial?: ReadonlySet<SessionCatalogHost>;
+  initial?: ReadonlyMap<string, SessionCatalogHost>;
 }): { catalog: SessionCatalog; advancedHostIds: Set<string>; repeatedHostIds: string[] } {
   const page = params.page ?? {
     ...params.current,
@@ -33,8 +59,14 @@ function mergeSessionCatalogPage(params: {
     const { hostId } = host;
     const requestedCursor = params.cursors[hostId];
     const pageHost = pageHosts.get(hostId);
-    const first = params.initial?.has(host);
-    if (!first && (requestedCursor === undefined || host.nextCursor !== requestedCursor)) {
+    const first = params.initial?.get(hostId);
+    if (
+      first
+        ? !sessionCatalogPageFailed(host) ||
+          host.pending !== first.pending ||
+          host.nextCursor !== first.nextCursor
+        : requestedCursor === undefined || host.nextCursor !== requestedCursor
+    ) {
       return host;
     }
     if (sessionCatalogPageFailed(page)) {
@@ -55,7 +87,7 @@ function mergeSessionCatalogPage(params: {
       return preserveExpandedCatalogHost(pageHost, host);
     }
     if (first) {
-      return pageHost;
+      return recoverCatalogHost(pageHost, first, host);
     }
     const { nextCursor, sessions, ...pageHostDetails } = pageHost;
     const repeatedCursor =
@@ -108,7 +140,7 @@ export function applySessionCatalogPage(
   cursors: Record<string, string>,
   result: SessionsCatalogListResult,
   discovering: boolean,
-  initial?: ReadonlySet<SessionCatalogHost>,
+  initial?: ReadonlyMap<string, SessionCatalogHost>,
 ) {
   const page = result.catalogs.find((candidate) => candidate.id === catalogId);
   const current = owner.sessionCatalogs.find((candidate) => candidate.id === catalogId);

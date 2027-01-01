@@ -9,6 +9,7 @@ import type { GatewaySessionRow } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { patchSettings } from "../app/settings.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
+import { announceCatalogSessionContinued } from "../lib/sessions/catalog-key.ts";
 import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import {
   createTestSessionCapability,
@@ -431,6 +432,82 @@ describe("sidebar session feedback", () => {
     expect((await pageButton(sidebar, catalogMore)).disabled).toBe(false);
     sidebar.toggleRunningSessions();
     await expectHint(sidebar);
+  });
+
+  it("keeps the active catalog indicator but filters a standalone question until work resumes", async () => {
+    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+    const working = matchingCatalog();
+    working.catalogs[0]!.hosts[0]!.sessions[0]!.status = "active";
+    const waiting = structuredClone(working);
+    waiting.catalogs[0]!.hosts[0]!.sessions[0]!.waitingForUserInput = true;
+    const indicator = () =>
+      sidebar.querySelector("[data-catalog-session-key].session-row-host--running");
+    reply(async () => working);
+    enableCatalog();
+    await vi.waitFor(() => expect(indicator()).not.toBeNull());
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(indicator()?.textContent).toContain("Catalog conversation");
+    reply(async () => waiting);
+    await sidebar.sessionData.refreshSessionCatalogs();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+    expect(sidebar.textContent).not.toContain("Catalog conversation");
+    sidebar.toggleRunningSessions();
+    await vi.waitFor(() => expect(indicator()?.textContent).toContain("Catalog conversation"));
+    sidebar.toggleRunningSessions();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+    reply(async () => working);
+    await sidebar.sessionData.refreshSessionCatalogs();
+    await vi.waitFor(() => expect(indicator()?.textContent).toContain("Catalog conversation"));
+  });
+
+  it("settles both recovered pages without losing a session continued during Retry", async () => {
+    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+    const first = matchingCatalog();
+    first.catalogs[0]!.hosts[0]!.nextCursor = "older";
+    const second = matchingCatalog();
+    Object.assign(second.catalogs[0]!.hosts[0]!.sessions[0]!, {
+      threadId: "worker",
+      status: "active",
+      name: "Original work",
+    });
+    reply(async () => first);
+    enableCatalog();
+    await pageButton(sidebar, catalogMore);
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    reply(async () => second);
+    (await pageButton(sidebar, catalogMore)).click();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Original work"));
+    reply(async () => catalogErrorPage("Discovery failed"));
+    await sidebar.sessionData.refreshSessionCatalogs();
+    await vi.waitFor(() =>
+      expect(sidebar.querySelector(catalogMore)?.textContent).toContain("Retry"),
+    );
+    const replay = createDeferred<SessionsCatalogListResult>();
+    const refreshed = structuredClone(first);
+    refreshed.catalogs[0]!.hosts[0]!.sessions[0]!.name = "Updated conversation";
+    const read = vi.fn().mockResolvedValueOnce(refreshed).mockReturnValueOnce(replay.promise);
+    reply(read);
+    (await pageButton(sidebar, catalogMore)).click();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    announceCatalogSessionContinued({
+      catalogId: "codex",
+      hostId: "gateway:local",
+      threadId: "fixture-thread",
+      agentId: "main",
+      sessionKey: "agent:main:continued",
+    });
+    const last = structuredClone(second);
+    last.catalogs[0]!.hosts[0]!.sessions[0]!.name = "Recovered work";
+    replay.resolve(last);
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Recovered work"));
+    expect(sidebar.textContent).not.toContain("Original work");
+    expect(sidebar.querySelector(catalogMore)).toBeNull();
+    sidebar.toggleRunningSessions();
+    const link = () => sidebar.querySelector('[data-session-key="agent:main:continued"] a');
+    await vi.waitFor(() => expect(link()?.textContent).toContain("Updated conversation"));
+    expect(link()?.getAttribute("href")).toBe("/chat/main/continued");
   });
 
   it("finds working catalog chats beyond an idle page and retries without losing loaded matches", async () => {
