@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -5,6 +6,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
+import { resolveNodeRuntimeExecutable } from "../src/infra/node-runtime-executable.ts";
 import {
   readRuntimeDependencyOwnership,
   RUNTIME_DEPENDENCY_OWNERSHIP_RELATIVE_PATH,
@@ -215,6 +217,14 @@ function listLegacyRootRuntimeCompatOutputs(params: RuntimeFsParams = {}) {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
+function listSkillHelperOutputs(params: RuntimeFsParams = {}) {
+  const rootDir = params.rootDir ?? ROOT;
+  const fsImpl = params.fs ?? fs;
+  return fsImpl.existsSync(path.join(rootDir, "skills/model-usage/SKILL.md"))
+    ? ["skills/model-usage/scripts/json-reader.mjs"]
+    : [];
+}
+
 function listCliDiagnosticCompanionOutputs(params: RuntimeFsParams = {}) {
   const rootDir = params.rootDir ?? ROOT;
   const fsImpl = params.fs ?? fs;
@@ -242,6 +252,7 @@ export function listCoreRuntimePostBuildOutputs(params: RuntimeFsParams = {}) {
     ...listHookMetadataOutputs(params),
     OFFICIAL_CHANNEL_CATALOG_OUTPUT,
     ...listExportHtmlTemplateOutputs(params),
+    ...listSkillHelperOutputs(params),
     ...listCliDiagnosticCompanionOutputs(params),
     ...listStableRootRuntimeAliasOutputs(params),
     ...listLegacyRootRuntimeCompatOutputs(params),
@@ -581,6 +592,16 @@ export async function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
   await runPhase("bundled hook metadata", () => copyHookMetadata(phaseParams));
   await runPhase("official channel catalog", () => writeOfficialChannelCatalog(phaseParams));
   await runPhase("export HTML assets", () => copyExportHtmlTemplates(phaseParams));
+  await runPhase("bundled skill helpers", () => {
+    if (listSkillHelperOutputs(phaseParams).length === 0) {
+      return;
+    }
+    execFileSync(
+      resolveNodeRuntimeExecutable({ env: params.env }) ?? process.execPath,
+      [path.join(rootDir, "scripts/prepare-skill-helpers.mjs")],
+      { cwd: rootDir, env: params.env, stdio: ["inherit", 2, 2] },
+    );
+  });
   await runPhase("private CLI diagnostic companions", () => {
     for (const output of listCliDiagnosticCompanionOutputs(phaseParams)) {
       writeTextFileIfChanged(

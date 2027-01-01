@@ -83,10 +83,30 @@ function options() {
   return values;
 }
 
-function parseReport(raw) {
+async function reportParser() {
+  // Detached copies can run outside OpenClaw's version checks. Check CVE-2026-143945
+  // before reading a report or launching CodexBar.
+  const [major, minor, patch] = process.versions.node.split(".").map(Number);
+  const affectedLts = major === 26 && (minor < 15 || (minor === 15 && patch < 1));
+  const affectedAlpha = /^27\.0\.0-alpha\.0\.[0-3]\./u.test(process.versions.node);
+  if (process.versions.bun || !(affectedLts || affectedAlpha)) {
+    return JSON.parse;
+  }
+  const { parseTree, getNodeValue } = await import("./json-reader.mjs");
+  return (text) => {
+    const errors = [];
+    const tree = parseTree(text, errors, { disallowComments: true, allowTrailingComma: false });
+    if (!tree || errors.length) {
+      throw new SyntaxError("Invalid JSON at offset " + (errors[0]?.offset ?? 0));
+    }
+    return getNodeValue(tree);
+  };
+}
+
+function parseReport(raw, parse) {
   const text = raw.replace(/^\uFEFF/, "");
   try {
-    return JSON.parse(text);
+    return parse(text);
   } catch (error) {
     // Older exports can contain Python's unquoted non-finite numbers. Their costs
     // are unusable, but valid rows and strings containing those words still count.
@@ -96,11 +116,11 @@ function parseReport(raw) {
     const cleaned = text.replace(/"(?:[^"\\]|\\[\s\S])*"|-?Infinity|NaN/g, (token) =>
       token.startsWith('"') ? token : "null",
     );
-    return JSON.parse(cleaned);
+    return parse(cleaned);
   }
 }
 
-function load({ provider, input, days }) {
+function load({ provider, input, days }, parse) {
   let raw;
   if (input) {
     raw = readFileSync(input === "-" ? 0 : input);
@@ -126,7 +146,10 @@ function load({ provider, input, days }) {
   }
   let data;
   try {
-    data = parseReport(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw));
+    data = parseReport(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw),
+      parse,
+    );
   } catch (error) {
     if (input) {
       throw error;
@@ -345,7 +368,7 @@ function render(result, { format, pretty }) {
   return lines.join("\n");
 }
 
-function main() {
+async function main() {
   let args;
   try {
     args = options();
@@ -357,19 +380,9 @@ function main() {
     console.log(help);
     return 0;
   }
-  // Detached copies can run outside OpenClaw's version checks. Check CVE-2026-143945
-  // before reading a report or launching CodexBar.
-  const [major, minor, patch] = process.versions.node.split(".").map(Number);
-  const affectedLts = major === 26 && (minor < 15 || (minor === 15 && patch < 1));
-  const affectedAlpha = /^27\.0\.0-alpha\.0\.[0-3]\./u.test(process.versions.node);
-  if (!process.versions.bun && (affectedLts || affectedAlpha)) {
-    console.error(
-      "Use a patched runtime for JSON input (Node.js 24.24.0+, 26.15.1+, 27.0.0-alpha.0.4.0+ or Bun).",
-    );
-    return 1;
-  }
   try {
-    const result = summarize(load(args), args);
+    const parse = await reportParser();
+    const result = summarize(load(args, parse), args);
     if (!result) {
       console.error(
         args.mode === "all"
@@ -385,4 +398,4 @@ function main() {
     return 1;
   }
 }
-process.exitCode = main();
+process.exitCode = await main();

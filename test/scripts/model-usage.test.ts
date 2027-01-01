@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { evaluateRuntimeEligibility } from "../../src/shared/config-eval.js";
 import { collectBundledSandboxSkills } from "../../src/skills/loading/bundled-sandbox-runtime.js";
 import {
@@ -9,11 +9,30 @@ import {
   resolveSkillManifestMetadata,
 } from "../../src/skills/loading/frontmatter.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const node = resolveTestNodeExecPath();
 const helper = path.resolve("skills/model-usage/scripts/model_usage.mjs");
 const { createTempDir } = createScriptTestHarness();
+const suiteDirs = useAutoCleanupTempDirTracker(afterAll);
+let reader: string;
+beforeAll(() => {
+  const build = suiteDirs.make("usage-reader-build-");
+  const entry = "scripts/prepare-skill-helpers.mjs";
+  fs.mkdirSync(path.join(build, "scripts"));
+  fs.copyFileSync(entry, path.join(build, entry));
+  fs.symlinkSync(path.resolve("node_modules"), path.join(build, "node_modules"), "junction");
+  const generate = (...args: string[]) =>
+    execFileSync(node, [entry, ...args], { cwd: build, timeout: 30_000, stdio: "pipe" });
+  fs.cpSync(path.resolve("skills/model-usage"), path.join(build, "skills/model-usage"), {
+    recursive: true,
+  });
+  generate();
+  reader = path.join(build, "skills/model-usage/scripts/json-reader.mjs");
+  expect(fs.readFileSync(reader, "utf8")).toContain("Copyright (c) Microsoft");
+  generate("--check");
+});
 
 function run(args: string[], input = "", cwd = createTempDir("openclaw-model-usage-")) {
   return spawnSync(node, [helper, ...args], {
@@ -79,29 +98,60 @@ describe("bundled model-usage helper", () => {
     });
   });
   it.each([
-    ["26.0.0", "26.15.1"],
-    ["26.15.0", "26.15.1"],
-    ["26.15.1", "absent.json"],
-    ["26.16.0", "absent.json"],
-    ["27.0.0-alpha.0.3.0", "26.15.1"],
-    ["27.0.0-alpha.0.4.0", "absent.json"],
-    ["27.0.0", "absent.json"],
-    ["24.24.0", "absent.json"],
-  ] as const)("checks Node %s before reading input", (version, message) => {
-    const cwd = createTempDir("model-usage-runtime-");
-    const preload = path.join(cwd, "version.cjs");
-    fs.writeFileSync(
-      preload,
-      `Object.defineProperty(process.versions, "node", { value: "${version}" });`,
-    );
-    const result = spawnSync(node, ["--require", preload, helper, "--input", "absent.json"], {
-      cwd,
-      encoding: "utf8",
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(message);
-    expect(result.stdout).toBe("");
-  });
+    ["26.0.0", true],
+    ["26.15.0", true],
+    ["26.15.1", false],
+    ["26.16.0", false],
+    ["27.0.0-alpha.0.3.0", true],
+    ["27.0.0-alpha.0.4.0", false],
+    ["27.0.0", false],
+    ["24.24.0", false],
+  ] as const)(
+    "reads an existing report from a detached install on Node %s",
+    (version, needsReader) => {
+      const cwd = createTempDir("model-usage-runtime-");
+      const scripts = path.join(cwd, "Model Usage", "scripts");
+      fs.mkdirSync(scripts, { recursive: true });
+      const cli = path.join(scripts, "model_usage.mjs");
+      fs.copyFileSync(helper, cli);
+      if (needsReader) {
+        fs.copyFileSync(reader, path.join(scripts, "json-reader.mjs"));
+      }
+      const preload = path.join(cwd, "version.cjs");
+      fs.writeFileSync(
+        preload,
+        'Object.defineProperty(process.versions, "node", { value: "' +
+          version +
+          '" });\n' +
+          (needsReader ? 'JSON.parse = () => { throw Error("native JSON reader used"); };' : ""),
+      );
+      const saved = JSON.stringify([report]);
+      const input = path.join(cwd, "saved usage.json");
+      fs.writeFileSync(input, saved);
+      const read = (file: string, stdin = "") =>
+        spawnSync(
+          node,
+          ["--require", preload, cli, "--provider", "claude", "--input", file, "--format", "json"],
+          {
+            cwd,
+            env: { ...process.env, PATH: cwd },
+            encoding: "utf8",
+            input: stdin,
+          },
+        );
+      for (const result of [read(input), read("-", "\uFEFF" + saved.replace("true", "NaN"))]) {
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject({ model: "café", totalCostUSD: 2.5 });
+      }
+      expect(fs.readFileSync(input, "utf8")).toBe(saved);
+      for (const invalid of ["/*comment*/" + saved, saved.slice(0, -1) + ",]"]) {
+        const result = read("-", invalid);
+        expect(result.status).toBe(1);
+        expect(result.stderr).not.toContain("native JSON reader used");
+        expect(result.stdout).toBe("");
+      }
+    },
+  );
   it("reviews a BOM-prefixed UTF-8 upload outside the source checkout with no external commands", () => {
     const result = run(
       ["--provider", "claude", "--input", "-", "--format", "json", "--pretty"],

@@ -143,6 +143,7 @@ USER.md
 .agents/skills/**/*.orig
 .agents/skills/**/__pycache__/
 .agents/skills/**/*.py[cod]
+/skills/model-usage/scripts/json-reader.mjs
 
 # Agent credentials and memory (NEVER COMMIT)
 /memory/

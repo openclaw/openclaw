@@ -34,7 +34,7 @@ CodexBar ships CLI builds for macOS and Linux. The skill requires `codexbar` on 
 ## Quick start
 
 1. Fetch cost JSON via CodexBar CLI or pass a JSON file.
-2. Run the bundled script with your installation's JavaScript runtime. For Node.js, use the latest patch release of 24.x (24.24.0 or later) or 26.x (26.15.1 or later).
+2. Run the bundled script with your installation's JavaScript runtime. Keep the whole skill directory together when copying it. The helper includes a separate JSON reader for older Node.js releases. Keep Node.js up to date.
 
 ```bash
 node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
