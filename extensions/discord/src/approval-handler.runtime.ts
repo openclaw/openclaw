@@ -25,7 +25,6 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-grapheme";
 import {
   discordLoginControls,
-  discordLoginKey,
   buildExecApprovalCustomId,
   DISCORD_APPROVAL_DECISIONS,
 } from "./approval-custom-id.js";
@@ -347,46 +346,15 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
     buildExpiredResult: buildTerminalApprovalResult,
   },
   interactions: {
-    bindPending: ({ entry, accountId, request, view, pendingPayload }) => {
-      const nonce = pendingPayload.loginNonce;
-      if (
-        !nonce ||
-        !accountId ||
-        !entry.discordChannelId ||
-        !entry.discordMessageId ||
-        view.approvalKind !== "exec" ||
-        request.id !== view.approvalId
-      ) {
-        return null;
-      }
-      const tokens: string[] = [];
-      for (const { action } of view.actions) {
-        if (
-          action?.type !== "approval" ||
-          !action.reviewedOperation ||
-          action.decision === "deny"
-        ) {
-          continue;
-        }
-        const token = discordLoginKey(
-          nonce,
-          accountId,
-          entry.discordChannelId,
-          entry.discordMessageId,
-          action.decision,
-        );
-        if (
-          discordLoginControls.register({
-            token,
-            approvalId: view.approvalId,
-            expiresAtMs: view.expiresAtMs,
-          })
-        ) {
-          tokens.push(token);
-        }
-      }
-      return tokens;
-    },
+    bindPending: ({ entry, accountId, request, view, pendingPayload }) =>
+      discordLoginControls.bindPending(
+        request.id,
+        view,
+        pendingPayload.loginNonce,
+        accountId,
+        entry.discordChannelId,
+        entry.discordMessageId,
+      ),
     unbindPending: ({ binding }) => discordLoginControls.unregister(binding),
   },
   transport: {

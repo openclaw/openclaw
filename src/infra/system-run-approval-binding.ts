@@ -454,6 +454,19 @@ export async function prepareLoginOperation(params: {
   const { dev, ino, birthtimeNs } = approvedCwdSnapshot.stat;
   const oneShotDirectory = !(birthtimeNs > 0n);
   const nodePty = params.host === "node" && process.platform === "linux" && params.pty === true;
+  const identities = prepared.binding.operands.filter((operand, index, operands) => {
+    if (operand.executable) {
+      return operand.invocationPath !== null;
+    }
+    const launcher = operands[index - 1];
+    return (
+      !nestedLogin ||
+      !launcher?.executable ||
+      launcher.snapshot.path !== operand.snapshot.path ||
+      launcher.snapshot.sha256 !== operand.snapshot.sha256 ||
+      operand.snapshot.argvIndex !== unwrapArgvForMutableOperand(operand.argv).baseIndex
+    );
+  });
   const context = sha256Hex(
     JSON.stringify([
       params.host,
@@ -463,25 +476,11 @@ export async function prepareLoginOperation(params: {
       normalizeSystemRunEnvEntries(params.overrides).toSorted(([a], [b]) =>
         a < b ? -1 : a > b ? 1 : 0,
       ),
-      prepared.binding.operands
-        .filter((operand, index, operands) => {
-          if (operand.executable) {
-            return operand.invocationPath !== null;
-          }
-          const launcher = operands[index - 1];
-          return (
-            !nestedLogin ||
-            !launcher?.executable ||
-            launcher.snapshot.path !== operand.snapshot.path ||
-            launcher.snapshot.sha256 !== operand.snapshot.sha256 ||
-            operand.snapshot.argvIndex !== unwrapArgvForMutableOperand(operand.argv).baseIndex
-          );
-        })
-        .map((operand) => [
-          operand.executable && operand.invocationPath,
-          operand.snapshot.path,
-          operand.snapshot.sha256,
-        ]),
+      identities.map((operand) => [
+        operand.executable && operand.invocationPath,
+        operand.snapshot.path,
+        operand.snapshot.sha256,
+      ]),
       ...(nodePty ? ["pty"] : []),
     ]),
   );
@@ -506,6 +505,8 @@ export async function prepareLoginOperation(params: {
     ok: true as const,
     operation,
     nodePty,
+    loginScripts:
+      nestedLogin && process.platform === "darwin" ? loginScriptPositions(identities) : undefined,
     oneShotDirectory,
     openLoginInput:
       terminal &&
@@ -517,6 +518,19 @@ export async function prepareLoginOperation(params: {
     rule,
     execution: prepared.execution,
   };
+}
+
+function loginScriptPositions(identities: SystemRunMutableFileBinding["operands"]) {
+  const launchers = identities.filter((item) => item.executable);
+  const scripts = identities.flatMap((item, position) => {
+    if (item.executable) {
+      return [];
+    }
+    const launcher = launchers.findIndex((entry) => argvMatches(entry.argv, item.argv));
+    const argument = item.snapshot.argvIndex - unwrapArgvForMutableOperand(item.argv).baseIndex;
+    return [{ position, launcher, argument }];
+  });
+  return scripts.length ? scripts : undefined;
 }
 
 export function buildSystemRunApprovalBinding(params: {
@@ -808,6 +822,11 @@ type SystemRunMutableFileBindingResult =
   | { ok: true; binding: SystemRunMutableFileBinding }
   | SystemRunBindingFailure;
 
+const UNBOUND_DISPATCH = {
+  ok: false,
+  message:
+    "SYSTEM_RUN_DENIED: approval cannot safely bind command dispatch. Retry the intended executable directly by absolute path with an explicit working directory. No approval request was created.",
+} as const;
 const SHELL_CWD_MUTATORS = new Set(["cd", "chdir", "popd", "pushd"]);
 const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
@@ -961,17 +980,39 @@ async function prepareMutableFileBindingsForArgv(params: {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
       let boundLauncher = false;
+      let changedDirectory = false;
       for (const step of payload.commands) {
+        const target = resolveMutableShellStep(step.argv);
+        if (target.blockedCommand === "unbound") {
+          return UNBOUND_DISPATCH;
+        }
+        const executable = target.argv[0] ?? "";
+        const nestedCommand = extractShellWrapperInlineCommand(target.argv);
+        if (
+          changedDirectory &&
+          (nestedCommand !== null ||
+            [...target.launchers, executable].some(
+              (name) =>
+                !path.isAbsolute(name) &&
+                (looksLikeExplicitPathToken(name) ||
+                  (params.env?.PATH ?? process.env.PATH ?? "")
+                    .split(path.delimiter)
+                    .some((entry) => !path.isAbsolute(entry))),
+            ))
+        ) {
+          return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
+        }
         const file = await resolveMutableFileOperandSnapshot({
           argv: step.argv,
           env: params.env,
           cwd: params.cwd,
-          shellCommand: null,
+          shellCommand: nestedCommand,
           expansions:
             step.firstExpansion === undefined ? undefined : new Set([step.firstExpansion]),
         });
         if (!file.ok) {
           if (
+            nestedCommand !== null ||
             file.unboundScript ||
             file.reason !== "unsupported-command-shape" ||
             (payload.segments &&
@@ -982,8 +1023,12 @@ async function prepareMutableFileBindingsForArgv(params: {
           }
           continue;
         }
+        changedDirectory ||= SHELL_CWD_MUTATORS.has(executable);
         if (!file.snapshot) {
           continue;
+        }
+        if (changedDirectory && !path.isAbsolute(step.argv[file.snapshot.argvIndex] ?? "")) {
+          return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
         }
         if (step.shellBinding) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
@@ -1050,11 +1095,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         ? step.argv
         : unwrapArgvForMutableOperand(segment.argv).argv;
     if (step?.blockedCommand === "unbound") {
-      return {
-        ok: false,
-        message:
-          "SYSTEM_RUN_DENIED: approval cannot safely bind command dispatch. Retry the intended executable directly by absolute path with an explicit working directory. No approval request was created.",
-      };
+      return UNBOUND_DISPATCH;
     }
     if (shell && !hasLiteralShellWords(segment, shell)) {
       return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };

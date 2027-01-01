@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
+import type { PendingApprovalView } from "../infra/approval-view-model.types.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 
 type NativeApprovalBinding = { token: string; expiresAtMs: number };
@@ -92,3 +93,63 @@ export function createNativeApprovalControlRegistry<
     },
   };
 }
+
+function loginKey(
+  nonce: string,
+  accountId: string | undefined,
+  channel: string | undefined,
+  message: string | undefined,
+  decision: string,
+) {
+  return JSON.stringify([nonce, accountId, channel, message, decision]);
+}
+
+createNativeApprovalControlRegistry.forReviewedLogin = () => {
+  const controls = createNativeApprovalControlRegistry<
+    NativeApprovalBinding & { approvalId: string }
+  >({
+    releaseClaimOnLookupExpiry: false,
+  });
+  return {
+    ...controls,
+    key: loginKey,
+    bindPending(
+      requestId: string,
+      view: Pick<PendingApprovalView, "approvalId" | "approvalKind" | "expiresAtMs"> & {
+        actions: readonly Pick<PendingApprovalView["actions"][number], "action">[];
+      },
+      nonce: string | undefined,
+      accountId: string | null | undefined,
+      channel: string | undefined,
+      message: string | undefined,
+    ) {
+      if (
+        !nonce ||
+        !accountId ||
+        !channel ||
+        !message ||
+        view.approvalKind !== "exec" ||
+        requestId !== view.approvalId
+      ) {
+        return null;
+      }
+      const tokens: string[] = [];
+      for (const { action } of view.actions) {
+        if (
+          action?.type !== "approval" ||
+          action.approvalKind !== "exec" ||
+          action.approvalId !== requestId ||
+          action.reviewedOperation !== "dynamic-login" ||
+          action.decision === "deny"
+        ) {
+          continue;
+        }
+        const token = loginKey(nonce, accountId, channel, message, action.decision);
+        if (controls.register({ token, approvalId: requestId, expiresAtMs: view.expiresAtMs })) {
+          tokens.push(token);
+        }
+      }
+      return tokens;
+    },
+  };
+};

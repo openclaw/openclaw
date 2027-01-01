@@ -1521,6 +1521,37 @@ describe("mutable file operand binding", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "checks the whole login chain before binding a script in the initial directory",
+    async () => {
+      await withTempDir("login-location-", async (dir) => {
+        const cwd = fs.realpathSync(dir);
+        fs.mkdirSync(path.join(cwd, "other"));
+        const first = path.join(cwd, "report.py");
+        const second = path.join(cwd, "other", "report.py");
+        fs.writeFileSync(first, "print(1)");
+        fs.writeFileSync(second, "print(2)");
+        const login = (text: string) => ({ kind: "shell" as const, text: `/bin/sh -lc '${text}'` });
+        for (const payload of [
+          "cd other && python3 report.py",
+          "command cd other && python3 report.py",
+          "command -p cd other && python3 report.py",
+          'python3 report.py && /bin/sh -c "python3 other/report.py"',
+        ]) {
+          const command = login(payload);
+          expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok, payload).toBe(
+            false,
+          );
+        }
+        const binding = await bind(login("python3 report.py && python3 other/report.py"), cwd);
+        expect(scriptPaths(binding)).toEqual([first, second]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(second, "print(3)");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
   it("binds every script in a compound command and detects drift", async () => {
     await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {
       const cwd = fs.realpathSync(rawCwd);

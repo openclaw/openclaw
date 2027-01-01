@@ -180,7 +180,7 @@ enum ExecInlineCommandParser {
                 continue
             }
             visitOption(token, idx)
-            if token == "--" { break }
+            if token == "--" || (allowCombinedC && token == "-") { break }
             let comparableToken = allowCombinedC ? token : token.lowercased()
             if flags.contains(comparableToken) {
                 return Match(valueTokenIndex: idx + 1, inlineCommand: nil)

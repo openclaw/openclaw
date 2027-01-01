@@ -27,7 +27,6 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   telegramLoginControls,
-  telegramLoginKey,
   buildTelegramApprovalCallbackData,
 } from "./approval-callback-data.js";
 import {
@@ -385,46 +384,15 @@ export const telegramApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
     },
   },
   interactions: {
-    bindPending: ({ entry, accountId, request, view, pendingPayload }) => {
-      const nonce = pendingPayload.loginNonce;
-      if (
-        !nonce ||
-        !accountId ||
-        !entry.chatId ||
-        !entry.messageId ||
-        view.approvalKind !== "exec" ||
-        request.id !== view.approvalId
-      ) {
-        return null;
-      }
-      const tokens: string[] = [];
-      for (const { action } of view.actions) {
-        if (
-          action?.type !== "approval" ||
-          !action.reviewedOperation ||
-          action.decision === "deny"
-        ) {
-          continue;
-        }
-        const token = telegramLoginKey(
-          nonce,
-          accountId,
-          entry.chatId,
-          entry.messageId,
-          action.decision,
-        );
-        if (
-          telegramLoginControls.register({
-            token,
-            approvalId: view.approvalId,
-            expiresAtMs: view.expiresAtMs,
-          })
-        ) {
-          tokens.push(token);
-        }
-      }
-      return tokens;
-    },
+    bindPending: ({ entry, accountId, request, view, pendingPayload }) =>
+      telegramLoginControls.bindPending(
+        request.id,
+        view,
+        pendingPayload.loginNonce,
+        accountId,
+        entry.chatId,
+        entry.messageId,
+      ),
     unbindPending: ({ binding }) => telegramLoginControls.unregister(binding),
     clearPendingActions: async ({ cfg, accountId, context, entry }) => {
       const resolved = resolveHandlerContext({ cfg, accountId, context });

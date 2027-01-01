@@ -34,7 +34,6 @@ import { asBoolean, normalizeOptionalString } from "openclaw/plugin-sdk/string-c
 import {
   decodeSlackApprovalAction,
   slackLoginControls,
-  slackLoginKey,
   SLACK_APPROVAL_HEADER_BLOCK_ID,
 } from "./approval-actions.js";
 import { runSlackApprovalMessageUpdate } from "./approval-message-updates.js";
@@ -354,46 +353,15 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
     }),
   },
   interactions: {
-    bindPending: ({ entry, accountId, request, view, pendingPayload }) => {
-      const nonce = pendingPayload.loginNonce;
-      if (
-        !nonce ||
-        !accountId ||
-        !entry.channelId ||
-        !entry.messageTs ||
-        view.approvalKind !== "exec" ||
-        request.id !== view.approvalId
-      ) {
-        return null;
-      }
-      const tokens: string[] = [];
-      for (const { action } of view.actions) {
-        if (
-          action?.type !== "approval" ||
-          !action.reviewedOperation ||
-          action.decision === "deny"
-        ) {
-          continue;
-        }
-        const token = slackLoginKey(
-          nonce,
-          accountId,
-          entry.channelId,
-          entry.messageTs,
-          action.decision,
-        );
-        if (
-          slackLoginControls.register({
-            token,
-            approvalId: view.approvalId,
-            expiresAtMs: view.expiresAtMs,
-          })
-        ) {
-          tokens.push(token);
-        }
-      }
-      return tokens;
-    },
+    bindPending: ({ entry, accountId, request, view, pendingPayload }) =>
+      slackLoginControls.bindPending(
+        request.id,
+        view,
+        pendingPayload.loginNonce,
+        accountId,
+        entry.channelId,
+        entry.messageTs,
+      ),
     unbindPending: ({ binding }) => slackLoginControls.unregister(binding),
   },
   transport: {

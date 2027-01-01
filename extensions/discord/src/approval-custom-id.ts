@@ -106,18 +106,5 @@ export function parseExecApprovalData(data: ComponentData): {
   };
 }
 
-export const discordLoginControls = createNativeApprovalControlRegistry<{
-  token: string;
-  approvalId: string;
-  expiresAtMs: number;
-}>({ releaseClaimOnLookupExpiry: false });
-
-export function discordLoginKey(
-  nonce: string,
-  accountId: string | undefined,
-  channel: string | undefined,
-  message: string | undefined,
-  decision: string,
-) {
-  return JSON.stringify([nonce, accountId, channel, message, decision]);
-}
+export const discordLoginControls = createNativeApprovalControlRegistry.forReviewedLogin();
+export const discordLoginKey = discordLoginControls.key;

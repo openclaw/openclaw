@@ -91,18 +91,5 @@ export function sanitizeTelegramCallbackData(value: string): string | undefined 
   return fitsTelegramCallbackData(rewritten) ? rewritten : undefined;
 }
 
-export const telegramLoginControls = createNativeApprovalControlRegistry<{
-  token: string;
-  approvalId: string;
-  expiresAtMs: number;
-}>({ releaseClaimOnLookupExpiry: false });
-
-export function telegramLoginKey(
-  nonce: string,
-  accountId: string | undefined,
-  channel: string | undefined,
-  message: string | undefined,
-  decision: string,
-) {
-  return JSON.stringify([nonce, accountId, channel, message, decision]);
-}
+export const telegramLoginControls = createNativeApprovalControlRegistry.forReviewedLogin();
+export const telegramLoginKey = telegramLoginControls.key;

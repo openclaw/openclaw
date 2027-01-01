@@ -716,6 +716,32 @@ describe("hardenApprovedExecutionPaths", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "never uses a first script to cover an unresolved nested script",
+    async () => {
+      const { tmp } = makeScriptFixture("login-chain-");
+      fs.writeFileSync(path.join(tmp, "first.py"), "print(1)");
+      const second = path.join(tmp, "second.py");
+      fs.writeFileSync(second, "print(2)");
+      const prepare = (next: string) => {
+        const text = `/bin/bash -lc 'python3 first.py && ${next}'`;
+        return buildSystemRunApprovalPlan({
+          command: ["/bin/sh", "-c", text],
+          rawCommand: text,
+          cwd: tmp,
+        });
+      };
+      expect((await prepare('/bin/sh -c "python3 second.py"')).ok).toBe(false);
+      const before = await prepare("python3 second.py");
+      requireSuccess(before);
+      expect(before.plan.loginOperation).toBeDefined();
+      fs.writeFileSync(second, "print(3)");
+      const after = await prepare("python3 second.py");
+      requireSuccess(after);
+      expect(after.plan.loginOperation).not.toBe(before.plan.loginOperation);
+    },
+  );
+
   it.runIf(process.platform === "darwin")(
     "agrees with the Mac companion on the ordered launchers for a nested login",
     async () => {

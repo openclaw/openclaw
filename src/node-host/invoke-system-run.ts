@@ -735,6 +735,7 @@ async function evaluateSystemRunPolicyPhase(
     strictInlineEval,
     inlineEvalHit,
     loginOperation: login?.operation,
+    loginScripts: login?.loginScripts,
     loginRule: loginRule?.preview,
     allowlistMatches: loginMatch
       ? [loginMatch]
@@ -854,7 +855,11 @@ async function executeSystemRunPhase(
     const execRequest: ExecHostRequest = {
       command: execArgv,
       ...(phase.loginOperation
-        ? { loginOperation: phase.loginOperation, nodeId: opts.nodeId }
+        ? {
+            loginOperation: phase.loginOperation,
+            loginScripts: phase.loginScripts,
+            nodeId: opts.nodeId,
+          }
         : {}),
       rawCommand: execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
       cwd: phase.cwd ?? null,

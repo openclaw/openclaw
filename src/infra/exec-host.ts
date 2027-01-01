@@ -17,6 +17,7 @@ export type ExecHostRequest = {
   command: string[];
   nodeId?: string;
   loginOperation?: string;
+  loginScripts?: Array<{ position: number; launcher: number; argument: number }>;
   rawCommand?: string | null;
   cwd?: string | null;
   env?: Record<string, string> | null;

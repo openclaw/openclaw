@@ -339,7 +339,8 @@ enum ExecLoginApproval {
         directory: ExecApprovalCwdSnapshot?,
         env: [String: String]?,
         agentId: String?,
-        nodeId: String?) -> String?
+        nodeId: String?,
+        loginScripts: [ExecHostLoginScript]? = nil) -> String?
     {
         guard !launchers.isEmpty, let directory else { return nil }
         let cwd = directory.path
@@ -355,6 +356,12 @@ enum ExecLoginApproval {
             }
             identities.append([path, real, hash])
         }
+        func scriptIdentity(_ script: String) -> [Any]? {
+            let path = (script as NSString).isAbsolutePath ? script : (cwd as NSString).appendingPathComponent(script)
+            guard let real = ExecCommandResolution.existingApprovalPath(path),
+                  let hash = self.fileDigest(URL(fileURLWithPath: real)) else { return nil }
+            return [NSNull(), real, hash]
+        }
         if let inner = launchers.last?.argv,
            let executable = inner.first,
            ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(executable)),
@@ -362,17 +369,26 @@ enum ExecLoginApproval {
                inner, flags: ExecShellWrapperParser.posixInlineFlags).script
         {
             let outer = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
-            let path = (script as NSString).isAbsolutePath ? script : (cwd as NSString).appendingPathComponent(script)
             guard let index = launchers.firstIndex(where: { $0.argv == outer }),
-                  let real = ExecCommandResolution.existingApprovalPath(path),
-                  let hash = self.fileDigest(URL(fileURLWithPath: real)) else { return nil }
+                  let identity = scriptIdentity(script) else { return nil }
             var operand = index + 1
             if launchers.dropFirst(operand).dropLast().contains(where: { self.applies(to: $0.argv ?? []) }) {
                 let interpreter = identities.removeLast()
                 identities.insert(interpreter, at: operand)
                 operand += 1
             }
-            identities.insert([NSNull(), real, hash], at: operand)
+            identities.insert(identity, at: operand)
+        } else if let loginScripts {
+            var previous = 0
+            for script in loginScripts {
+                guard script.position > previous, script.position <= identities.count,
+                      launchers.indices.contains(script.launcher),
+                      let argv = launchers[script.launcher].argv,
+                      script.argument > 0, argv.indices.contains(script.argument),
+                      let identity = scriptIdentity(argv[script.argument]) else { return nil }
+                identities.insert(identity, at: script.position)
+                previous = script.position
+            }
         }
         let entries = (env ?? [:]).sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
             .map { [$0.key, $0.value] }
@@ -401,6 +417,7 @@ enum ExecApprovalEvaluator {
         envOverrides: [String: String]?,
         agentId: String?,
         nodeId: String? = nil,
+        loginScripts: [ExecHostLoginScript]? = nil,
         approvalDecision: ExecApprovalDecision? = nil,
         approvalSource: ExecApprovalRequestSource? = nil,
         skillBinsCache: SkillBinsCache = .shared) async -> ExecApprovalEvaluation
@@ -432,7 +449,8 @@ enum ExecApprovalEvaluator {
                 directory: directory,
                 env: envOverrides,
                 agentId: normalizedAgentId,
-                nodeId: nodeId) : nil
+                nodeId: nodeId,
+                loginScripts: loginScripts) : nil
             let marker = (directory?.birthtimeNs ?? 0) > 0 ? operation.map { ExecLoginApproval.prefix + $0 } : nil
             let match = approvals.allowlist.first {
                 ($0.source == "allow-always" && $0.pattern == marker && $0.commandText == nil && $0.argPattern == nil)

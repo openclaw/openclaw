@@ -172,7 +172,7 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
-    @Test(arguments: ["direct", "nested", "inline", "nested-inline", "nested-dispatch"])
+    @Test(arguments: ["direct", "nested", "inline", "nested-inline", "nested-dispatch", "nested-python"])
     func `login approval binds the reviewed script on fresh requests`(mode: String) throws {
         let dir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -183,6 +183,7 @@ struct ExecHostRequestEvaluatorTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
         }
         let command = switch mode {
+        case "nested-python": ["/bin/sh", "-c", "/bin/bash -lc '/usr/bin/python3 -u report.sh'"]
         case "nested": ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
         case "inline": ["/bin/sh", "-lc", "'\(shell.path)' -e '\(file.path)'"]
         case "nested-inline": ["/bin/sh", "-c", "/bin/bash -lc '\(shell.path) \(file.path)'"]
@@ -197,7 +198,9 @@ struct ExecHostRequestEvaluatorTests {
                 directory: ExecCommandResolution.captureApprovalCwdSnapshot(dir.path),
                 env: nil,
                 agentId: "main",
-                nodeId: "node-1")
+                nodeId: "node-1",
+                loginScripts: mode == "nested-python" ? [ExecHostLoginScript(position: 2, launcher: 1, argument: 2)] :
+                    nil)
         }
         #expect(operation() == nil)
         try Data("echo first".utf8).write(to: file)
@@ -210,6 +213,44 @@ struct ExecHostRequestEvaluatorTests {
             #expect(operation() == reviewed)
             try Data("echo replacement".utf8).write(to: shell)
             #expect(operation() != reviewed)
+        }
+    }
+
+    @Test func `login scripts named like options stay selected after a shell terminator`() throws {
+        let dir = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let flags = ExecShellWrapperParser.posixInlineFlags
+        #expect(ExecInlineCommandParser.posixLoginStartup(["sh", "-", "-c", "-i"], flags: flags).script == "-c")
+        #expect(ExecInlineCommandParser.posixLoginStartup(["sh", "-"], flags: flags).script == nil)
+        #expect(ExecInlineCommandParser.extractInlineCommand(
+            ["bash", "-o", "nounset", "-c", "echo ok", "-"], flags: flags, allowCombinedC: true) == "echo ok")
+        let script = dir.appendingPathComponent("-x")
+        let data = dir.appendingPathComponent("report")
+        for command in [
+            ["/bin/bash", "-l", "-", "-x", "report"],
+            ["/bin/sh", "-c", "/bin/bash -lc '/bin/sh - -x report'"],
+            ["/bin/sh", "-c", "/bin/bash -lc '/bin/sh -- -x report'"],
+        ] {
+            let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: dir.path, env: [:]))
+            func operation() -> String? {
+                ExecLoginApproval.operation(
+                    command: command,
+                    launchers: launchers,
+                    directory: ExecCommandResolution.captureApprovalCwdSnapshot(dir.path),
+                    env: nil,
+                    agentId: "main",
+                    nodeId: "node-1")
+            }
+            try Data("echo first".utf8).write(to: script)
+            try Data("one".utf8).write(to: data)
+            let reviewed = try #require(operation())
+            try Data("two".utf8).write(to: data)
+            #expect(operation() == reviewed)
+            try Data("one".utf8).write(to: data)
+            try Data("echo second".utf8).write(to: script)
+            #expect(operation() != reviewed)
+            try Data("echo first".utf8).write(to: script)
+            #expect(operation() == reviewed)
         }
     }
 

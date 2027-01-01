@@ -98,6 +98,13 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       operands.push(...args.slice(index + 1).map((value) => ({ value, module: false })));
       break;
     }
+    if (
+      readingNodeOptions &&
+      (arg === "--print" || arg === "-p") &&
+      (args[index + 1] === undefined || args[index + 1]?.startsWith("-"))
+    ) {
+      continue;
+    }
     if (arg === "-e" || arg === "-p" || /^--(?:eval|print|run)(?:=|$)/.test(arg)) {
       if (!arg.includes("=")) {
         index++;
@@ -127,6 +134,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       readingNodeOptions &&= arg !== "-";
       if (readingNodeOptions && (arg === "-i" || arg === "--interactive")) {
         mode.interactive = true;
+        continue;
       }
       if (bun && arg === "--no-env-file") {
         runtimeDotEnvDisabled = true;

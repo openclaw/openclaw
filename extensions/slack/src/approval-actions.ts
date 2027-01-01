@@ -77,18 +77,5 @@ export function decodeSlackApprovalAction(value: unknown): SlackApprovalAction |
   }
 }
 
-export const slackLoginControls = createNativeApprovalControlRegistry<{
-  token: string;
-  approvalId: string;
-  expiresAtMs: number;
-}>({ releaseClaimOnLookupExpiry: false });
-
-export function slackLoginKey(
-  nonce: string,
-  accountId: string | undefined,
-  channel: string | undefined,
-  message: string | undefined,
-  decision: string,
-) {
-  return JSON.stringify([nonce, accountId, channel, message, decision]);
-}
+export const slackLoginControls = createNativeApprovalControlRegistry.forReviewedLogin();
+export const slackLoginKey = slackLoginControls.key;

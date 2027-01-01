@@ -26,6 +26,7 @@ enum ExecHostExecutor {
         }
 
         let effectiveCwd = approvedCwdSnapshot.path
+        let loginScripts = request.loginOperation == nil ? nil : request.loginScripts
         let context = await ExecApprovalEvaluator.evaluate(
             command: validatedRequest.command,
             rawCommand: validatedRequest.evaluationRawCommand,
@@ -34,6 +35,7 @@ enum ExecHostExecutor {
             envOverrides: request.env,
             agentId: request.agentId,
             nodeId: request.nodeId,
+            loginScripts: loginScripts,
             approvalDecision: request.approvalDecision,
             approvalSource: validatedRequest.approvalSource)
         guard !Task.isCancelled else { return self.cancelledResponse() }
@@ -179,7 +181,8 @@ enum ExecHostExecutor {
                         directory: approvedCwdSnapshot,
                         env: request.env,
                         agentId: context.agentId,
-                        nodeId: request.nodeId) == expected
+                        nodeId: request.nodeId,
+                        loginScripts: loginScripts) == expected
                 })
         }
         return await self.commandResponse(execution: execution)

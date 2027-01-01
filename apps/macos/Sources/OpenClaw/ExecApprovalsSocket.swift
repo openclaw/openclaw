@@ -161,6 +161,12 @@ struct ExecHostSocketRequest: Codable {
     var requestJson: String
 }
 
+struct ExecHostLoginScript: Codable, Sendable {
+    let position: Int
+    let launcher: Int
+    let argument: Int
+}
+
 struct ExecHostRequest: Codable {
     var command: [String]
     var rawCommand: String?
@@ -175,6 +181,7 @@ struct ExecHostRequest: Codable {
     var policySnapshot: OpenClawSystemRunApprovalPolicySnapshot?
     var nodeId: String?
     var loginOperation: String?
+    var loginScripts: [ExecHostLoginScript]?
 }
 
 struct ExecHostRunResult: Codable {
