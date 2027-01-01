@@ -43,6 +43,7 @@ export async function compactWithSafetyTimeout<T>(
   },
 ): Promise<T> {
   const deadlineAt = opts?.deadlineAt ?? compactionDeadlineAt(timeoutMs);
+  let watchdogSignal: AbortSignal | undefined;
   let canceled = false;
   const cancel = () => {
     if (canceled) {
@@ -57,6 +58,7 @@ export async function compactWithSafetyTimeout<T>(
   try {
     return await runAbortableTimeout(
       async (timeoutSignal, resetTimeout) => {
+        watchdogSignal = timeoutSignal;
         const abortSignal = opts?.abortSignal;
         const composedAbortSignal =
           timeoutSignal && abortSignal
@@ -86,7 +88,7 @@ export async function compactWithSafetyTimeout<T>(
       deadlineAt - Date.now(),
     );
   } catch (error) {
-    if (error instanceof Error && error.message === "Compaction timed out") {
+    if (watchdogSignal?.aborted && error === watchdogSignal.reason) {
       throw new CompactionWatchdogTimeoutError();
     }
     throw error;
