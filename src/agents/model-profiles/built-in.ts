@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import {
   type AgentProfileV2BindingSelector,
   type AgentProfileV2Resource,
@@ -65,17 +66,10 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   },
 );
 
-const profilesById = new Map(profiles.map((profile) => [profileId(profile), profile]));
+export const builtInProfileRegistry = resolvePreparedBuiltInProfile.prepared;
 const profilesWithReasoningDefault = boundProfiles.flatMap((profile) => {
-  const ancestry = [profile];
-  for (let parent = profile.extends; parent;) {
-    const ancestor = profilesById.get(parent);
-    if (!ancestor) {
-      break;
-    }
-    ancestry.push(ancestor);
-    parent = ancestor.extends;
-  }
+  const id = profileId(profile);
+  const ancestry = expectDefined(builtInProfileRegistry.data.chains[id], `profile chain for ${id}`);
   return ancestry.some(
     (ancestor) => ancestor.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
   )

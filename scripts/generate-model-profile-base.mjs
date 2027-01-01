@@ -1404,15 +1404,22 @@ function checkHostRequestDefaults(profile, exportStem, prepared) {
   let providers;
   let runtimes;
   let setsRequestDefaults = false;
-  /** @type {import("agentprofiles").AgentProfileV2Resource | undefined} */
-  let current = profile;
-  while (current) {
-    const defaults = current.spec.common?.behavior?.chat?.defaults;
+  let setsCacheRetention = false;
+  const profileId = `${profile.metadata.namespace}/${profile.metadata.name}`;
+  for (const ancestor of prepared.data.chains[profileId]) {
+    const defaults = ancestor.spec.common?.behavior?.chat?.defaults;
     setsRequestDefaults ||=
       defaults?.generation?.verbosity !== undefined || defaults?.tools?.parallelCalls !== undefined;
-    providers = intersectProfileScope(providers, current.appliesTo?.providers);
-    runtimes = intersectProfileScope(runtimes, current.appliesTo?.runtimes);
-    current = current.extends ? prepared.data.profiles[current.extends] : undefined;
+    setsCacheRetention ||= defaults?.cache?.retention !== undefined;
+    providers = intersectProfileScope(providers, ancestor.appliesTo?.providers);
+    runtimes = intersectProfileScope(runtimes, ancestor.appliesTo?.runtimes);
+  }
+  const isEmbeddedOpenAI =
+    isDeepStrictEqual(providers, ["openai"]) && isDeepStrictEqual(runtimes, ["embedded"]);
+  if (setsCacheRetention && !isEmbeddedOpenAI) {
+    throw new Error(
+      `Unsupported built-in chat cache retention: ${profileId}. Scope host cache retention to embedded OpenAI chat.`,
+    );
   }
   const hasExistingOpenAIRequestDefaults =
     (exportStem === "OPENAI" ||
@@ -1421,11 +1428,7 @@ function checkHostRequestDefaults(profile, exportStem, prepared) {
     providers?.length &&
     providers.every((provider) => provider === "openai" || provider === "clawrouter") &&
     runtimes === undefined;
-  if (
-    setsRequestDefaults &&
-    !hasExistingOpenAIRequestDefaults &&
-    !(isDeepStrictEqual(providers, ["openai"]) && isDeepStrictEqual(runtimes, ["embedded"]))
-  ) {
+  if (setsRequestDefaults && !hasExistingOpenAIRequestDefaults && !isEmbeddedOpenAI) {
     throw new Error(
       `Unsupported built-in chat request defaults: ${profile.metadata.namespace}/${profile.metadata.name}. Scope verbosity and parallel calls to embedded OpenAI chat.`,
     );
@@ -1687,10 +1690,8 @@ export async function generateModelProfileModules(
     const providerKeys = Object.keys(catalogs ?? {}).filter(
       (key) => key.trim().toLowerCase() === provider,
     );
-    const defaultThinkingLevel = profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level;
     if (
       models.length === 0 ||
-      !defaultThinkingLevel ||
       keys.some((key) => typeof key !== "string" || !key || key.trim() !== key) ||
       !Array.isArray(manifest.providers) ||
       !manifest.providers.includes(provider) ||
@@ -1714,6 +1715,25 @@ export async function generateModelProfileModules(
         (row) => typeof row?.id === "string" && row.id.trim() === model,
       );
       if (rows.length !== 1 || rows[0].id !== model) {
+        throw new Error("Invalid profile-to-manifest default association: " + source);
+      }
+      // Catalog defaults must apply to the exact route served by each manifest row.
+      const resolved = resolveAgentProfileV2(
+        prepared,
+        {
+          providerId: provider,
+          runtime: "embedded",
+          task: "chat",
+          canonicalModelId: model,
+          wireModelId: model,
+        },
+        {
+          fallbackProfileId: "openclaw/base",
+          explicit: { profileId, source: "defaults-explicit" },
+        },
+      );
+      const defaultThinkingLevel = resolved.common?.behavior?.chat?.defaults?.reasoning?.level;
+      if (!defaultThinkingLevel) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
       const entry = {
