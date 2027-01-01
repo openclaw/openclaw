@@ -309,6 +309,82 @@ suite.define(() => {
     },
   );
 
+  it("recovers shared source icon artwork when explicitly re-enabled after a failed import", async () => {
+    const chats = ["123", "456"].map((id, i) =>
+      sessionRow(`agent:main:telegram:direct:${id}`, `Workshop ${id}`, now - i - 1, {
+        channel: "telegram",
+      }),
+    );
+    await withSessions(
+      [selected, ...chats],
+      async ({ page }) => {
+        const origin = await page.evaluate(() => performance.timeOrigin);
+        const rows = chats.map((chat) => rowFor(page, chat.key));
+        const icons = rows.map((row) => row.getByRole("img", { name: "Linked to Telegram" }));
+        const toggle = async () => {
+          const menu = await openSidebarMenu(page);
+          await menu.getByRole("switch", { name: "Show source icons" }).click();
+          await page.keyboard.press("Escape");
+        };
+        const chunk = "**/session-source-icon-*.js";
+        let attempts = 0;
+        const hold = createDeferred();
+        await page.route(chunk, async (route) => {
+          if (++attempts === 1) {
+            await hold.promise;
+            await route.abort();
+          } else {
+            await route.continue();
+          }
+        });
+        try {
+          const first = page.waitForRequest(chunk);
+          await toggle();
+          const request = await first;
+          for (const icon of icons) {
+            await expect.poll(() => icon.getAttribute("aria-busy")).toBe("true");
+            expect(await icon.textContent()).toBe("T");
+          }
+          const failed = page.waitForEvent("requestfailed", (item) => item === request);
+          hold.resolve();
+          await failed;
+        } finally {
+          hold.resolve();
+        }
+        for (const icon of icons) {
+          await expect.poll(() => icon.getAttribute("aria-busy")).toBeNull();
+        }
+        for (const icon of icons) {
+          await expect.poll(() => icon.textContent()).toBe("T");
+        }
+        expect(attempts).toBe(1);
+        await toggle();
+        await expect.poll(() => icons[0]!.count()).toBe(0);
+        await toggle();
+        for (const icon of icons) {
+          await expect.poll(() => icon.locator(".session-css-icon").isVisible()).toBe(true);
+          expect(await icon.textContent()).toBe("");
+        }
+        const painted = await icons[0]!.screenshot({
+          animations: "disabled",
+          path: `${suite.artifactDir}/recovered-telegram.png`,
+        });
+        const blank = await icons[0]!.screenshot({
+          animations: "disabled",
+          style: ".session-source-icon > span { opacity: 0 !important; }",
+        });
+        expect(painted.equals(blank)).toBe(false);
+        await rows[0]!.getByRole("link", { name: /Linked to Telegram/ }).click();
+        await expect
+          .poll(() => page.url())
+          .toBe(controlUiSessionUrl(suite.server.baseUrl, chats[0]!.key));
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+        expect(attempts).toBe(2);
+      },
+      false,
+    );
+  });
+
   it.each([false, true])(
     "keeps linked sessions usable when source artwork fails to load (updated build: %s)",
     async (updated) => {
@@ -376,6 +452,157 @@ suite.define(() => {
       );
     },
   );
+
+  it("shares external source icons across Slack rows and ready remounts", async () => {
+    const first = sessionRow("agent:main:slack:direct:123", "Workshop", now - 1, {
+      channel: "slack",
+    });
+    const second = sessionRow("agent:main:slack:direct:456", "Reading", now - 2, {
+      channel: "slack",
+    });
+    await withSessions(
+      [selected, first, second],
+      async ({ page }) => {
+        const link = rowFor(page, first.key).getByRole("link", { name: /Linked to Slack/ });
+        await link.waitFor();
+        const cues = page.getByRole("img", { name: "Linked to Slack", exact: true });
+        const masks = cues.locator(".session-css-icon");
+        const toggle = async () => {
+          const menu = await openSidebarMenu(page);
+          await menu.getByRole("switch", { name: "Show source icons" }).click();
+          await page.keyboard.press("Escape");
+        };
+        const restore = await page.evaluateHandle(() => {
+          const hooks: [object, string][] = [
+            [window, "fetch"],
+            [URL, "createObjectURL"],
+            [HTMLImageElement.prototype, "decode"],
+            [URL, "revokeObjectURL"],
+          ];
+          const originals = hooks.map(([target, key]) => {
+            const descriptor = Object.getOwnPropertyDescriptor(target, key);
+            if (!descriptor) {
+              throw new Error(`Missing browser method: ${key}`);
+            }
+            return { target, key, descriptor };
+          });
+          return () => {
+            for (const { target, key, descriptor } of originals) {
+              Object.defineProperty(target, key, descriptor);
+            }
+          };
+        });
+        try {
+          const meter = await page.evaluateHandle(() => {
+            const counts = { fetches: 0, created: 0, decoded: 0, revoked: 0 };
+            const urls = new Set<string>();
+            const fetchAsset = window.fetch.bind(window);
+            window.fetch = (input, init) => {
+              if (
+                /\/activity-[^/]+\.svg$/.test(input instanceof Request ? input.url : String(input))
+              ) {
+                counts.fetches++;
+              }
+              return fetchAsset(input, init);
+            };
+            const create = URL.createObjectURL.bind(URL);
+            URL.createObjectURL = (blob) => {
+              const url = create(blob);
+              if (blob instanceof Blob && blob.type.startsWith("image/svg+xml")) {
+                urls.add(url);
+                counts.created++;
+              }
+              return url;
+            };
+            const decode = Object.getOwnPropertyDescriptors(HTMLImageElement.prototype).decode
+              .value;
+            if (!decode) {
+              throw new Error("Missing native image decoder");
+            }
+            HTMLImageElement.prototype.decode = function () {
+              if (urls.has(this.src)) {
+                counts.decoded++;
+              }
+              return decode.call(this);
+            };
+            const revoke = URL.revokeObjectURL.bind(URL);
+            URL.revokeObjectURL = (url) => {
+              if (urls.delete(url)) {
+                counts.revoked++;
+              }
+              revoke(url);
+            };
+            return counts;
+          });
+          const origin = await page.evaluate(() => performance.timeOrigin);
+          const hold = createDeferred();
+          const responses: number[] = [];
+          let requests = 0;
+          page.on("response", (response) => {
+            if (/\/activity-[^/]+\.svg$/.test(response.url())) {
+              responses.push(response.status());
+            }
+          });
+          await page.route("**/activity-*.svg", async (route) => {
+            requests++;
+            await hold.promise;
+            await route.continue();
+          });
+          expect(await cues.count()).toBe(0);
+          expect((await meter.jsonValue()).fetches).toBe(0);
+          try {
+            await toggle();
+            await expect.poll(() => cues.allTextContents()).toEqual(["S", "S"]);
+            await expect.poll(() => requests).toBeGreaterThan(0);
+            await cues.first().screenshot({
+              animations: "disabled",
+              path: `${suite.artifactDir}/shared-pending.png`,
+            });
+          } finally {
+            hold.resolve();
+          }
+          await expect.poll(() => masks.count()).toBe(2);
+          const loaded = await meter.jsonValue();
+          const masksBefore = await masks.evaluateAll((nodes) =>
+            nodes.map((node) => getComputedStyle(node).maskImage),
+          );
+          await toggle();
+          await expect.poll(() => cues.count()).toBe(0);
+          await toggle();
+          await expect.poll(() => masks.count()).toBe(2);
+          const remounted = await meter.jsonValue();
+          const masksAfter = await masks.evaluateAll((nodes) =>
+            nodes.map((node) => getComputedStyle(node).maskImage),
+          );
+          const painted = await cues
+            .first()
+            .screenshot({ animations: "disabled", path: `${suite.artifactDir}/shared-ready.png` });
+          const blank = await cues.first().screenshot({
+            animations: "disabled",
+            style: ".session-source-icon > span { opacity: 0 !important; }",
+          });
+          expect(painted.equals(blank)).toBe(false);
+          await link.click();
+          await expect
+            .poll(() => page.url())
+            .toBe(controlUiSessionUrl(suite.server.baseUrl, first.key));
+          expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+          expect({ loaded, remounted, requests, responses }).toEqual({
+            loaded: { fetches: 1, created: 1, decoded: 1, revoked: 0 },
+            remounted: { fetches: 1, created: 1, decoded: 1, revoked: 0 },
+            requests: 1,
+            responses: [200],
+          });
+          expect(new Set(masksBefore).size).toBe(1);
+          expect(masksAfter).toEqual(masksBefore);
+        } finally {
+          await restore.evaluate((reset) => reset());
+          await restore.dispose();
+        }
+      },
+      false,
+    );
+  });
 
   it.each([false, true])(
     "paints a Slack cue after loading the artwork module (broken SVG: %s)",

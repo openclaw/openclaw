@@ -1826,7 +1826,6 @@ div.shell.shell--onboarding {
   min-width: 0;
   min-height: var(--sidebar-session-row-min-height);
   padding-inline: var(--sidebar-session-row-inset) 4px;
-  border-radius: var(--radius-md);
   color: var(--muted);
   cursor: var(--cursor-action);
   transition: background var(--duration-fast) ease;
@@ -1884,11 +1883,11 @@ div.shell.shell--onboarding {
   --session-row-bg: var(--surface-selected);
 
   color: var(--text-strong);
-}
 
-.sidebar-recent-session.sidebar-recent-session--active:hover,
-.sidebar-recent-session.sidebar-recent-session--active.sidebar-recent-session--menu-open {
-  --session-row-bg: var(--surface-selected-hover);
+  &:hover,
+  &.sidebar-recent-session--menu-open {
+    --session-row-bg: var(--surface-selected-hover);
+  }
 }
 
 .sidebar-recent-session--colored.sidebar-recent-session--active:not(
@@ -1899,19 +1898,15 @@ div.shell.shell--onboarding {
     var(--session-color) calc(var(--session-color-tint) * 2),
     transparent
   );
-}
 
-.sidebar-recent-session--colored.sidebar-recent-session--active:not(
-    .sidebar-recent-session--selected
-  ):hover,
-.sidebar-recent-session--colored.sidebar-recent-session--active.sidebar-recent-session--menu-open:not(
-    .sidebar-recent-session--selected
-  ) {
-  --session-row-bg: color-mix(
-    in srgb,
-    var(--session-color) calc(var(--session-color-tint) * 2.4),
-    transparent
-  );
+  &:hover,
+  &.sidebar-recent-session--menu-open {
+    --session-row-bg: color-mix(
+      in srgb,
+      var(--session-color) calc(var(--session-color-tint) * 2.4),
+      transparent
+    );
+  }
 }
 
 .sidebar-recent-session.sidebar-recent-session--selected,

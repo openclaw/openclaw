@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Match, Show, Switch, createMemo, lazy, Loading } from "solid-js";
+import { Match, Show, Switch, createMemo, createSignal, lazyModule, onSettled } from "solid-js";
 import type {
   SessionParticipant,
   SessionParticipantIdentity,
@@ -85,22 +85,57 @@ export function SessionAttentionIcon(props: { attention: SidebarSessionAttention
   );
 }
 
-const channelArtwork = import.meta.glob<string>(
-  "./{clickclack,discord,feishu,googlechat,imessage,irc,line,matrix,mattermost,msteams,nextcloud-talk,nostr,signal,slack,sms,synology-chat,tlon,twitch,whatsapp,zalo,zalouser}/assets/activity.svg",
-  { base: "../../../../extensions", eager: true, import: "default", query: "?url&no-inline" },
-);
+const artworkChannels = new Set([
+  "clickclack",
+  "discord",
+  "feishu",
+  "googlechat",
+  "imessage",
+  "irc",
+  "line",
+  "matrix",
+  "mattermost",
+  "msteams",
+  "nextcloud-talk",
+  "nostr",
+  "signal",
+  "slack",
+  "sms",
+  "synology-chat",
+  "telegram",
+  "tlon",
+  "twitch",
+  "whatsapp",
+  "zalo",
+  "zalouser",
+]);
 
 const PAIR_TRACE_PATH = "M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z";
-const SessionSourceArtwork = lazy(() =>
-  import("./session-source-icon.tsx").catch((error: unknown) => {
-    ignoreOptionalImportFailure(error);
-    return {
-      default: (props: { artwork?: string; channelMark?: string; fallback: string }) => (
-        <span>{props.fallback}</span>
-      ),
-    };
-  }),
-);
+const loadArtwork = lazyModule(() => import("./session-source-icon.tsx"));
+const [artwork, setArtwork] = createSignal<Awaited<ReturnType<typeof loadArtwork>> | null>();
+let requested = false;
+
+function requestArtwork() {
+  if (!requested) {
+    requested = true;
+    void loadArtwork()
+      .then(setArtwork)
+      .catch((error: unknown) => {
+        ignoreOptionalImportFailure(error);
+        setArtwork(null);
+      });
+  }
+}
+
+export function retryFailedSessionSourceArtwork() {
+  const loaded = artwork();
+  if (loaded === null) {
+    requested = false;
+    setArtwork(undefined);
+  } else {
+    loaded?.retryFailedMasks();
+  }
+}
 
 export function sessionSourceLabel(
   catalog: CatalogBackingSessionDisplay["catalog"] | undefined,
@@ -121,27 +156,29 @@ export function renderSessionSourceIcon(
   channel?: SidebarRecentSession["channelPresentation"],
   openClaw?: boolean,
 ) {
-  const linked = channel && t("sessionHovercard.linkedChannel", { channel: channel.channelLabel });
+  const linked = () =>
+    channel && t("sessionHovercard.linkedChannel", { channel: channel.channelLabel });
   const source = enabled && sessionSourceLabel(catalog, channel, openClaw);
   if (!source) {
-    return linked && <span class="sr-only">{linked}</span>;
+    return channel && <span class="sr-only">{linked()}</span>;
   }
-  const label = linked && catalog?.artwork ? `${source} · ${linked}` : (linked ?? source);
+  const label = () =>
+    channel && catalog?.artwork ? `${source} · ${linked()}` : (linked() ?? source);
   const id = catalog?.artwork ? undefined : channel?.channel;
-  const mark = id && (id === "telegram" ? id : channelArtwork[`./${id}/assets/activity.svg`]);
+  const supported = !id || artworkChannels.has(id);
+  const cue = supported && <span>{catalog || channel ? source.charAt(0) : "·"}</span>;
+  if (supported && !requested) {
+    onSettled(requestArtwork);
+  }
   return (
-    <span class="session-source-icon" title={label} role="img" aria-label={label}>
-      {id && !mark ? (
-        source
-      ) : (
-        <Loading fallback={<span />}>
-          <SessionSourceArtwork
-            artwork={catalog?.artwork}
-            channelMark={mark}
-            fallback={catalog || channel ? source.charAt(0) : "·"}
-          />
-        </Loading>
-      )}
+    <span
+      class="session-source-icon"
+      title={label()}
+      role="img"
+      aria-label={label()}
+      aria-busy={supported && artwork() === undefined ? "true" : undefined}
+    >
+      {supported ? (artwork()?.renderSourceArtwork(catalog?.artwork, id, cue) ?? cue) : source}
     </span>
   );
 }

@@ -39,6 +39,7 @@ import { Icon } from "./solid/icon.tsx";
 import { MenuHeading } from "./solid/menu-heading.tsx";
 import type { MenuEntry, MenuItem } from "./solid/menu.tsx";
 import { Picker } from "./solid/select-picker.tsx";
+import { retryFailedSessionSourceArtwork } from "./solid/session-presentation.tsx";
 import { SettingsSegmented } from "./solid/settings-ui.tsx";
 import {
   SidebarMenuRadioItem,
@@ -541,7 +542,12 @@ export function renderSidebarSessionSortMenuForMenus(
               "sidebar-sessions-source-icons",
               () => t("sessionsView.showSourceIcons"),
               () => host.sessionsShowSourceIcons,
-              (show) => setSessionsShowSourceIcons(host.sessionOrganizer, show),
+              (show) => {
+                if (show) {
+                  retryFailedSessionSourceArtwork();
+                }
+                setSessionsShowSourceIcons(host.sessionOrganizer, show);
+              },
             )}
           </section>
           <footer class="sidebar-session-menu-footer">
