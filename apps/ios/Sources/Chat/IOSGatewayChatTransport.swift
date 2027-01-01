@@ -224,8 +224,11 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             .sessionSettingsCAS,
             ifCurrentRoute: route) == true
         let supportsSettingsCAS = gatewaySupportsSettingsCAS && !ScreenshotFixtureMode.failsQueuedSendSettings
-        guard let routingContract = try? await self.sessionRoutingContract(ifCurrentRoute: route)
-        else { return .unavailable(reason: nil) }
+        var routingContract: String?
+        if !supportsInputCustody {
+            routingContract = try? await self.sessionRoutingContract(ifCurrentRoute: route)
+            guard routingContract != nil else { return .unavailable(reason: nil) }
+        }
         let limits = await gateway.currentAttachmentLimits(ifCurrentRoute: route) ?? .legacyClientFallback
         var prepareVideo: OpenClawChatTransportRouteLease.PrepareVideo?
         if let loader = self.sourceResourceLoader, limits.maxVideoUploadBytes != nil,
@@ -247,7 +250,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                 try await self.sendMessage(
                     sessionKey: key,
                     agentID: target.agentID,
-                    expectedSessionRoutingContract: routingContract,
+                    expectedSessionRoutingContract: target.expectedSessionRoutingContract,
                     expectedSessionSettings: target.expectedSessionSettings,
                     queueMode: target.queueMode,
                     message: text,
@@ -268,6 +271,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     route: route)
             },
             sessionRoutingContract: routingContract,
+            loadSessionRoutingContract: { try? await self.sessionRoutingContract(ifCurrentRoute: route) },
             supportsSessionSettingsCAS: supportsSettingsCAS,
             supportsInputCustody: supportsInputCustody,
             inlineLimit: limits.maxBytes,

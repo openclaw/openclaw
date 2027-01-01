@@ -209,6 +209,8 @@ export async function prepareReplySourceInput(
   prepared.abortSignal = input.abortSignal;
   input.resolvingControl = resolvingControl;
   input.fromPerson = fromPerson;
+  input.sentByChat = ctx.InputProvenance?.sourceTool === "sessions_send";
+  input.paused = options?.internalEventExecution?.isInputPaused?.() || undefined;
   return { options: bindReplySourceInput(prepared, input), input, created: true };
 }
 

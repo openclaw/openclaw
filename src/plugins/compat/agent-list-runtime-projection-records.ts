@@ -9,7 +9,7 @@ export const AGENT_LIST_RUNTIME_PROJECTION_COMPAT_RECORDS = [
     warningStarts: "2026-10-02",
     removeAfter: "2027-01-02",
     replacement:
-      "Canonical `cfg.agents.entries`, or `listAgentIds` / `resolveAgentConfig` from `openclaw/plugin-sdk/agent-runtime`",
+      "Canonical `cfg.agents.entries`, or `listAgentIds` / `resolveAgentConfig` from `openclaw/plugin-sdk/agent-runtime`; removal is pending until a published-plugin artifact sweep confirms migration",
     docsPath: "/plugins/sdk-migration/how-to-migrate#agent-roster-config",
     surfaces: ["non-enumerable runtime OpenClawConfig.agents.list projection"],
     diagnostics: ["plugin compatibility registry and migration documentation; no runtime warnings"],

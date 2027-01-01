@@ -305,7 +305,7 @@ function isCodexThreadNonRunning(
   return status?.type === "idle" || status?.type === "notLoaded" || status?.type === "systemError";
 }
 
-const CODEX_REMOTE_THREAD_UNLOAD_DELAY_MS = 60_000;
+const CODEX_NATIVE_THREAD_UNLOAD_DELAY_MS = 60_000;
 
 function remoteCodexRecoveryError(
   userMessage: string,
@@ -330,6 +330,10 @@ function observeCodexThreadConfiguration(
     );
   }
   const managedThreadUnloading = usesManagedCodexThreadUnloading(params.appServer.start);
+  const nativeOAuthUnload =
+    params.mcpOAuthProjection?.hasRoutes === true &&
+    !managedThreadUnloading &&
+    params.appServer.connectionClass === "local-loopback";
   let unloaded = thread.status.type === "notLoaded";
   let closed = false;
   let expired = false;
@@ -358,7 +362,7 @@ function observeCodexThreadConfiguration(
         "plugin.codex.thread.unload-confirmation",
         CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
         params.params.config,
-      ) + (remoteSystemError ? CODEX_REMOTE_THREAD_UNLOAD_DELAY_MS : 0);
+      ) + (remoteSystemError || nativeOAuthUnload ? CODEX_NATIVE_THREAD_UNLOAD_DELAY_MS : 0);
     timer ??= setTimeout(
       () => {
         expired = true;
@@ -374,9 +378,10 @@ function observeCodexThreadConfiguration(
           onUnload = undefined;
           resolve();
         };
-        const removeCloseHandler = remoteSystemError
-          ? params.client.addCloseHandler(finish)
-          : undefined;
+        const removeCloseHandler =
+          remoteSystemError || nativeOAuthUnload
+            ? params.client.addCloseHandler(finish)
+            : undefined;
         onUnload = finish;
         params.signal?.addEventListener("abort", finish, { once: true });
         if (params.signal?.aborted) {

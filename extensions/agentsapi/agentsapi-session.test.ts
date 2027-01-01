@@ -902,6 +902,18 @@ function createEventStream() {
 
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
 
+it("shows the agent environment only when its connection is lost or restored", async () => {
+  const { projection, events } = createProjection();
+  for (const status of ["pending", "ready", "connected", "disconnected", "connected", "failed"]) {
+    await projection.observe({ type: `agent.session.environment.${status}` });
+  }
+  expect(events.map(({ data }) => data.title)).toEqual([
+    "Agent environment disconnected",
+    "Agent environment connected",
+    "Agent environment failed",
+  ]);
+});
+
 it.each(["added", "done"])("projects commentary discovered at %s once", async (knownAt) => {
   const { projection, events } = createProjection();
   const item: AgentsApiItem = {

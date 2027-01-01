@@ -590,7 +590,7 @@
     {"surface":"operation","key":"plugin.codex.startup.refusal-check","unit":"ms","fallback":5000,"locations":["extensions/codex/src/app-server/attempt-client-cleanup.ts:300"]},
     {"surface":"operation","key":"plugin.codex.thread.history-read","unit":"ms","fallback":30000,"locations":["extensions/codex/src/app-server/native-subagent-history-recovery.ts:60","extensions/codex/src/app-server/thread-history.ts:252"]},
     {"surface":"operation","key":"plugin.codex.thread.restart-active-wait","unit":"ms","fallback":120000,"locations":["extensions/codex/src/app-server/thread-policy.ts:255"]},
-    {"surface":"operation","key":"plugin.codex.thread.unload-confirmation","unit":"ms","fallback":10000,"locations":["extensions/codex/src/app-server/thread-lifecycle-adoption.ts:357","extensions/codex/src/app-server/thread-lifecycle-warm.ts:263"]},
+    {"surface":"operation","key":"plugin.codex.thread.unload-confirmation","unit":"ms","fallback":10000,"locations":["extensions/codex/src/app-server/thread-lifecycle-adoption.ts:361","extensions/codex/src/app-server/thread-lifecycle-warm.ts:263"]},
     {"surface":"operation","key":"plugin.codex.thread.unsubscribe","unit":"ms","fallback":5000,"locations":["extensions/codex/src/app-server/attempt-client-cleanup.ts:42","extensions/codex/src/app-server/client-runtime.ts:47"]},
     {"surface":"operation","key":"plugin.codex.transport.exit","unit":"ms","fallback":2000,"locations":["extensions/codex/src/app-server/request.ts:521","extensions/codex/src/app-server/transport.ts:211","extensions/codex/src/app-server/transport.ts:94"]},
     {"surface":"operation","key":"plugin.codex.transport.force-kill","unit":"ms","fallback":1000,"locations":["extensions/codex/src/app-server/transport.ts:101"]},
