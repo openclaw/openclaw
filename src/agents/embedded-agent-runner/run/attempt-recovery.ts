@@ -770,7 +770,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       idleTimedOut,
       providerAnswered,
       failoverEligible:
-        currentAttemptReplaySafe || (interruptedStepHandoff && canContinueSettledTools),
+        !(modelWentSilent && commandStillRunning) &&
+        (currentAttemptReplaySafe || (interruptedStepHandoff && canContinueSettledTools)),
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&

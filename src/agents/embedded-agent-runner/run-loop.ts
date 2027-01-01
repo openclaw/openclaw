@@ -522,9 +522,6 @@ export async function runPreparedEmbeddedLoop(
         if (continuation) {
           return providerReview.finish(continuation);
         }
-        if (normalizedAttempt.action === "complete") {
-          return providerReview.finish(normalizedAttempt.result);
-        }
         bootstrapPromptWarningSignaturesSeen =
           normalizedAttempt.bootstrapPromptWarningSignaturesSeen;
         lastRunPromptUsage = normalizedAttempt.lastRunPromptUsage;

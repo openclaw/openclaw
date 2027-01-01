@@ -535,9 +535,14 @@ export function createEventHandlers(context: EventHandlerContext) {
             ? "Waiting for a free model slot"
             : "Waiting for the local model to respond",
         );
-      } else if (phase === "retrying" && data?.reason === "offline") {
+      } else if (
+        phase === "retrying" &&
+        (data?.reason === "offline" || data?.reason === "silent")
+      ) {
         pauseStreamingWatchdog();
-        setActivityStatus("Waiting for network");
+        setActivityStatus(
+          data.reason === "offline" ? "Waiting for network" : "Waiting for the AI service",
+        );
       } else if (phase === "starting_model") {
         armStreamingWatchdog(runId);
         setActivityStatus("running");

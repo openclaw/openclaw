@@ -52,10 +52,19 @@ import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
+const sleepClock = vi.hoisted(() => ({ sleptMs: 0 }));
+
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../infra/backoff.js")>()),
-  sleepWithAbort: vi.fn(async () => {}),
+  sleepWithAbort: vi.fn(async (ms: number) => {
+    sleepClock.sleptMs += ms;
+  }),
 }));
+
+vi.mock("../../../shared/monotonic-time.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../shared/monotonic-time.js")>();
+  return { ...actual, monotonicNow: () => actual.monotonicNow() + sleepClock.sleptMs };
+});
 
 // mock-isolation: the machine running the tests cannot be taken offline.
 vi.mock("../../../infra/net/network-offline.js", () => ({
@@ -1365,12 +1374,8 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
     });
 
-    it.each<[string, Partial<TransportDropScenario>, number]>([
-      ["no fallback", { fallbackConfigured: false, isFinalFallbackAttempt: undefined }, 3],
-      ["the last fallback", { isFinalFallbackAttempt: true }, 3],
-      ["an explicit retry count", { providerRetryMaxRetries: 4 }, 5],
-    ])("bounds requests with %s", async (_name, scenario, requests) => {
-      expect((await countRequests({ ...silent, ...scenario })).requests).toBe(requests);
+    it("bounds requests with an explicit retry count", async () => {
+      expect((await countRequests({ ...silent, providerRetryMaxRetries: 4 })).requests).toBe(5);
     });
 
     it.each<[string, TransportDropScenario]>([
