@@ -434,6 +434,23 @@ it("builds the CLI history index once per change to its own transcript, even for
       expect(builds).toHaveBeenCalledTimes(3);
       expect(await readIds(1)).toEqual(["steer"]);
       expect(builds).toHaveBeenCalledTimes(3);
+
+      builds.mockClear();
+      for (let open = 0; open < 20; open++) {
+        const chat = await historyFixture(fixture.state, fixture.nativeId, `chat-${open % 10}`);
+        if (open < 10) {
+          await chat.setEvents([local("reply", null, "Reply")]);
+        }
+        await withCliReader(historyParams(chat, fixture.homeDir), chat.readers, async () => {});
+      }
+      expect(builds).toHaveBeenCalledTimes(10);
+
+      await fs.writeFile(fixture.filePath, native("updated", "Updated reply", 1));
+      builds.mockImplementationOnce(() => {
+        throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
+      });
+      expect(await readIds()).toEqual(["updated", "steer"]);
+      expect(builds).toHaveBeenCalledTimes(12);
     });
   });
 });

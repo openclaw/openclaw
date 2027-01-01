@@ -15,3 +15,11 @@ export function isCompletedModelReply(message: AgentMessage): boolean {
     message.stopReason !== "aborted"
   );
 }
+
+/** Whether earlier images may leave the model history: seen, or possibly rejected by the provider. */
+export function releasesEarlierImages(message: AgentMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    (message.stopReason === "error" || isCompletedModelReply(message))
+  );
+}
