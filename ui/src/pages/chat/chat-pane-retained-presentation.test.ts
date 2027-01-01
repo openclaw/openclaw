@@ -25,6 +25,7 @@ import {
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 import {
   preparePaneStagedAttachments,
   restorePaneStagedAttachments,
@@ -42,7 +43,6 @@ import {
   connectPaneTestView,
   type TestChatPane,
 } from "./chat-pane.test-support.ts";
-import { handleSendChat } from "./chat-send-submit.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -823,13 +823,13 @@ describe("chat pane retained presentation lifecycle", () => {
     "hide and return",
     "history failure",
     "submitted hide and return",
-    "submitted admission failure",
     "submitted slash-prefixed",
   ] as const)(
     "retains submitted messages and catalog continuations through initial history: %s",
     async (outcome) => {
+      const captured = outcome.startsWith("submitted");
       const slashPrefixed = outcome === "submitted slash-prefixed";
-      if (slashPrefixed) {
+      if (captured) {
         afterTest(() => {
           vi.restoreAllMocks();
         });
@@ -860,17 +860,12 @@ describe("chat pane retained presentation lifecycle", () => {
       state.handleChatDraftChange = vi.fn((draft) => {
         state.chatMessage = draft;
       });
-      const captured = outcome.startsWith("submitted");
       const submissionText = slashPrefixed
         ? "/tmp/report.log needs investigation"
         : "Submitted first message";
       const draft = captured ? "Keep my newer draft" : "continue from the catalog";
       const newerFile = { ...createStagedAttachment("later-file"), fileName: "later.pdf" };
-      state.handleSendChat = slashPrefixed
-        ? vi.fn<ChatPageHost["handleSendChat"]>((text, options) =>
-            handleSendChat(state, text, options),
-          )
-        : vi.fn().mockResolvedValue(outcome !== "submitted admission failure");
+      state.handleSendChat = vi.fn().mockResolvedValue(true);
       const loaded = loadChatHistory(state, { startup: true, deferBranches: true });
       expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
       preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
@@ -894,26 +889,17 @@ describe("chat pane retained presentation lifecycle", () => {
         await vi.dynamicImportSettled();
         expect(isInitialChatHistoryUnavailable(state)).toBe(true);
       }
-      if (captured && !slashPrefixed) {
+      if (captured) {
         await vi.waitFor(() =>
-          expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(
-            "Submitted first message",
+          expect(state.chatQueue).toContainEqual(
             expect.objectContaining({
-              attachmentsOverride: [expect.objectContaining({ fileName: "brief.pdf" })],
+              text: submissionText,
+              ...(slashPrefixed
+                ? {}
+                : { attachments: [expect.objectContaining({ fileName: "brief.pdf" })] }),
             }),
           ),
         );
-        if (outcome === "submitted admission failure") {
-          await vi.waitFor(() =>
-            expect(state.chatQueue).toContainEqual(
-              expect.objectContaining({
-                text: "Submitted first message",
-                attachments: [expect.objectContaining({ fileName: "brief.pdf" })],
-                sendState: "failed",
-              }),
-            ),
-          );
-        }
         expect(state.chatMessage).toBe(draft);
         expect(state.chatAttachments).toEqual([newerFile]);
       } else {
@@ -981,6 +967,7 @@ describe("chat pane retained presentation lifecycle", () => {
       if (captured) {
         if (slashPrefixed) {
           expect(isInitialChatHistoryUnavailable(state)).toBe(false);
+          await resumeStoredChatOutboxes(state);
           await vi.waitFor(() =>
             expect(
               request.mock.calls.filter(([method]) => method === "chat.send"),
@@ -994,7 +981,7 @@ describe("chat pane retained presentation lifecycle", () => {
         Object.defineProperty(pane, "active", { configurable: true, value: true });
         pane.presented = true;
         await Promise.resolve();
-        expect(state.handleSendChat).toHaveBeenCalledOnce();
+        expect(state.handleSendChat).not.toHaveBeenCalled();
         expect(state.chatMessage).toBe(draft);
         expect(state.chatAttachments).toEqual([newerFile]);
         return;
