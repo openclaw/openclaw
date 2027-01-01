@@ -589,8 +589,7 @@ export async function syncWorkspaceSkills(params: {
         if (
           destination &&
           !published.has(destination) &&
-          (contextKey === sandboxRuntime.contextKey ||
-            (sandboxRuntime.backend && !released.has(identity)))
+          (contextKey === sandboxRuntime.contextKey || !released.has(identity))
         ) {
           released.set(identity, { identity, skillName, destination });
         }

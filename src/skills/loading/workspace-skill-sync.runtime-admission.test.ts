@@ -643,7 +643,27 @@ describe("registered guests upgrading a released workspace", () => {
       await retire();
       if (mode !== "independent") {
         await fs.access(helper);
-        if (mode !== "unseen") {
+        select(b);
+        f.selection.backend = undefined;
+        f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+        const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+        const runtime = async () => JSON.parse(await fs.readFile(manifestPath, "utf8")).runtime;
+        const committed = await runtime();
+        const document = path.join(f.skill, "SKILL.md");
+        const contents = await fs.readFile(document);
+        if (mode === "unseen") {
+          await removePackagedSource(f, "cold");
+        }
+        f.bound.mockClear();
+        expect(await f.sync([])).toEqual([]);
+        expect(f.bound).not.toHaveBeenCalledWith("qualify");
+        expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+        expect(f.bound).toHaveBeenCalledWith("qualify");
+        expect(await runtime()).toEqual(committed);
+        if (mode === "unseen") {
+          await fs.writeFile(document, contents);
+          await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+        } else {
           select(b);
           const probe = vi
             .fn<SandboxBackendHandle["runShellCommand"]>()
@@ -654,6 +674,13 @@ describe("registered guests upgrading a released workspace", () => {
           expect(probe).toHaveBeenCalledOnce();
           f.selection.backend = undefined;
           expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+          select(b);
+          probe.mockResolvedValue({ code: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+          expect(await f.sync()).toEqual([]);
+          expect(probe).toHaveBeenCalledTimes(2);
+          f.selection.backend = undefined;
+          expect(await f.sync()).toEqual([]);
+          expect(probe).toHaveBeenCalledTimes(2);
         }
         if (mode === "upgrade") {
           select(b);
