@@ -803,6 +803,7 @@ function installControlUiMockGateway(
   const configScriptOnLoad = isConfigScript(configFixture);
   let rawFileOnLoad = hasRawConfig(configFixture) ? configFixture : null;
   let configState: MockConfigSnapshot | null = null;
+  let refreshedDefaults: unknown;
   let configReadbackIndexes = new Set<number>();
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
@@ -818,17 +819,20 @@ function installControlUiMockGateway(
           hasOwn(methodResponseOverrides, "config.get")) ||
         projectsConfigFile(configFixture, stored.fixture)
       ) {
-        configFixture = stored.fixture;
         if (
           configScriptOnLoad &&
-          hasOwn(methodResponseOverrides, "config.get") &&
-          Array.isArray(stored.readbacks)
+          Array.isArray(stored.readbacks) &&
+          preferenceFixtures.sameValue(configFixture, stored.readScript)
         ) {
           configReadbackIndexes = new Set<number>(stored.readbacks);
         }
+        configFixture = stored.fixture;
         rawFileOnLoad = hasRawConfig(stored.rawFileOnLoad) ? stored.rawFileOnLoad : null;
       } else if (!sameConfigFile(configFixture, stored.fixture)) {
         configState = null;
+      }
+      if (configState) {
+        refreshedDefaults = stored.defaults;
       }
     }
   } catch {}
@@ -836,6 +840,7 @@ function installControlUiMockGateway(
   function persistMockConfig(snapshot: MockConfigSnapshot | null = configState) {
     configState = snapshot;
     if (!snapshot) {
+      refreshedDefaults = undefined;
       configReadbackIndexes.clear();
     }
     try {
@@ -846,6 +851,10 @@ function installControlUiMockGateway(
           revision: configRevision,
           fixture: configFixture,
           readbacks: [...configReadbackIndexes],
+          readScript: configReadbackIndexes.size
+            ? scenario.methodResponses["config.get"]
+            : undefined,
+          defaults: refreshedDefaults,
           rawFileOnLoad,
         }),
       );
@@ -929,17 +938,34 @@ function installControlUiMockGateway(
     if (!hasOwn(view, "raw") && hasRawConfig(current) && fields.length === 0) {
       return true;
     }
+    const confirmed = current === configState && (hasRawConfig(view) || fields.length > 0);
+    if (
+      !confirmed &&
+      hasOwn(view, "config") &&
+      !preferenceFixtures.sameValue(view.config, current.config)
+    ) {
+      return false;
+    }
     const authored = authoredConfig(current);
     const source = current.sourceConfig ?? current.resolved ?? authored;
-    return (
-      (!hasOwn(view, "config") || preferenceFixtures.sameValue(view.config, current.config)) &&
-      fields.every((key) =>
-        preferenceFixtures.sameValue(
-          view[key],
-          key === "parsed" ? authored : (current[key] ?? source),
-        ),
-      )
+    return fields.every((key) =>
+      preferenceFixtures.sameValue(
+        view[key],
+        key === "parsed" ? authored : (current[key] ?? source),
+      ),
     );
+  }
+
+  function refreshSavedConfig(saved: MockConfigSnapshot, view: Record<string, unknown>) {
+    const updated: MockConfigSnapshot = { ...saved, ...view };
+    if (isRecord(view.config) && !preferenceFixtures.sameValue(saved.config, view.config)) {
+      const basis = refreshedDefaults ?? readMockSnapshot(configFixture, true)?.config ?? {};
+      refreshedDefaults = withFixtureDefaults(saved.config, view.config, basis);
+      if (!hasOwn(view, "runtimeConfig") && isRecord(saved.runtimeConfig)) {
+        updated.runtimeConfig = view.config;
+      }
+    }
+    return readMockSnapshot(updated, true);
   }
 
   function selectConfigFixture(next: unknown) {
@@ -973,8 +999,8 @@ function installControlUiMockGateway(
         if (!configState) {
           configFixture = current;
         } else {
-          if (hasOwn(next, "raw")) {
-            configState = { ...configState, ...next };
+          if (hasOwn(next, "raw") || structuredConfigFields(next).length > 0) {
+            configState = refreshSavedConfig(configState, next);
           }
           if (index >= 0) {
             configReadbackIndexes.add(index);
@@ -1007,16 +1033,13 @@ function installControlUiMockGateway(
     if (preferenceFixtures.sameValue(before, after)) {
       return effective;
     }
-    if (!isRecord(effective) || (after !== undefined && !isRecord(after))) {
+    if ((!isRecord(effective) && !isRecord(before)) || (after !== undefined && !isRecord(after))) {
       return after;
     }
     const previous = isRecord(before) ? before : {};
-    const projected = { ...effective, ...after };
-    for (const [key, value] of Object.entries(effective)) {
-      if (!hasOwn(previous, key) && !(after && hasOwn(after, key))) {
-        continue;
-      }
-      const next = withFixtureDefaults(previous[key], after?.[key], value);
+    const projected: Record<string, unknown> = isRecord(effective) ? { ...effective } : {};
+    for (const key of Object.keys({ ...previous, ...after })) {
+      const next = withFixtureDefaults(previous[key], after?.[key], projected[key]);
       if (next === undefined) {
         delete projected[key];
       } else {
@@ -1034,8 +1057,9 @@ function installControlUiMockGateway(
     parsed = config,
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
-    const fixture = readMockSnapshot(configFixture, true) ?? snapshot;
-    const before = mockConfigSource(fixture);
+    const fixture = readMockSnapshot(configFixture, true);
+    const before = fixture ? mockConfigSource(fixture) : {};
+    const effective = refreshedDefaults ?? fixture?.config ?? {};
     const wasApplied =
       snapshot.appliedConfigHash === (snapshot.configRevisionHash ?? snapshot.hash);
     const appliesRevision = method === "config.apply" || (method === "config.patch" && wasApplied);
@@ -1046,7 +1070,7 @@ function installControlUiMockGateway(
       ...(isRecord(snapshot.parsed) || (snapshot.valid === false && snapshot.parsed === null)
         ? { parsed }
         : {}),
-      config: withFixtureDefaults(before, config, fixture.config),
+      config: withFixtureDefaults(before, config, effective),
       ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
       ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
       ...(isRecord(snapshot.runtimeConfig)
@@ -1054,7 +1078,7 @@ function installControlUiMockGateway(
             runtimeConfig: withFixtureDefaults(
               before,
               config,
-              fixture.runtimeConfig ?? fixture.config,
+              refreshedDefaults ?? fixture?.runtimeConfig ?? effective,
             ),
           }
         : {}),

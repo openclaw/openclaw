@@ -1124,6 +1124,94 @@ it.for(
   },
 );
 
+it.for(["cases", "sequence"] as const)(
+  "keeps edits when the startup script replays a saved reply from %s",
+  async (mode, { gatewayPage }) => {
+    const initial = { hash: "initial", config: {} };
+    const config = { logging: { level: "debug" } };
+    const raw = JSON.stringify(config);
+    const echo = { hash: "mock-config-hash-1", raw, config };
+    const startup = (reply: typeof echo) =>
+      createControlUiMockGatewayInitScript({
+        methodResponses: {
+          "config.get":
+            mode === "sequence"
+              ? { sequence: [initial, reply] }
+              : {
+                  cases: [
+                    { match: { first: true }, response: initial },
+                    { match: { probe: true }, response: reply },
+                  ],
+                },
+        },
+      });
+    const script = startup(echo);
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    await request("first", "config.get", { first: true });
+    const saved = await request("save", "config.set", { baseHash: initial.hash, raw });
+    expect(saved.hash).toBe(echo.hash);
+    expect(await request("probe", "config.get", { probe: true })).toMatchObject(echo);
+    const edit = { logging: { level: "warn" } };
+    const next = await request("edit", "config.set", {
+      baseHash: saved.hash,
+      raw: JSON.stringify(edit),
+    });
+    expect(next).toMatchObject({ hash: "mock-config-hash-2", config: edit });
+    const replacement = { ...echo, hash: "external" };
+    for (const [input, expected] of [
+      [script, { hash: next.hash, config: edit }],
+      [startup(replacement), replacement],
+    ] as const) {
+      gatewayPage.execute(input);
+      const client = gatewayPage.connect();
+      await flushMockTimers();
+      await client.request("first", "config.get", { first: true });
+      expect(await client.request("again", "config.get", { probe: true })).toMatchObject(expected);
+    }
+  },
+);
+
+it.for(["config.patch", "config.set", "config.apply"] as const)(
+  "refreshes the defaults of the same saved file after %s",
+  async (method, { gatewayPage }) => {
+    const initial = { hash: "initial", config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": initial },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const patch = method === "config.patch";
+    const config = patch
+      ? { ui: { prefs: { themeMode: "dark" } } }
+      : { logging: { level: "debug" } };
+    const raw = JSON.stringify(config);
+    const saved = await request("save", method, patch ? { raw } : { raw, baseHash: initial.hash });
+    const defaults = { models: { mode: "merge" } };
+    const effective = { ...config, ...defaults };
+    const refreshed = { hash: saved.hash, raw, config: effective };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", {
+      cases: [{ match: { probe: true }, response: refreshed }],
+    });
+    expect(await request("match", "config.get", { probe: true })).toMatchObject(refreshed);
+    expect(await request("ordinary", "config.get", {})).toMatchObject(refreshed);
+    gatewayPage.execute(script);
+    const client = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await client.request("reload", "config.get", {})).toMatchObject(refreshed);
+    const next = await client.request("edit", "config.set", { raw: "{}", baseHash: saved.hash });
+    expect(next.config).toEqual({});
+    expect(await client.request("again", "config.get", { probe: true })).toMatchObject({
+      hash: next.hash,
+      raw: "{}",
+      sourceConfig: {},
+      config: defaults,
+    });
+  },
+);
+
 it.for(["direct", "scripted"] as const)(
   "honors a %s validation change on a saved file",
   async (mode, { gatewayPage }) => {
