@@ -5,6 +5,7 @@
  * Each requester in a chat has one loop: take what is waiting, start one turn, look at the row
  * again. One requester who cannot start therefore never delays another.
  * A turn that fails before it reads the row changes nothing; the loop tries again later.
+ * A turn that fails after that without an answer leaves the result owed again as a new row.
  * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
  */
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
@@ -45,7 +46,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import { fold, readPendingOwed, withhold, type Owed } from "./owed.js";
+import { fold, owe, readPendingOwed, withhold, type Owed } from "./owed.js";
 import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
@@ -55,6 +56,8 @@ import {
 const SETTLE_MS = 1_000;
 const MAX_RETRY_MS = 60_000;
 const MAX_TURN_CHARS = 8_000;
+const MAX_FAILED_TURN_RETRIES = 5;
+const FAILED_TURN_RETRY_ID = /:retry-(\d+)$/u;
 
 type Admission = { target: SessionEventTarget; release?: () => void };
 /** Results of one requester that need a new permission check share it within an attempt. */
@@ -233,6 +236,31 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
   }
 }
 
+function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undefined {
+  const retry = Number(FAILED_TURN_RETRY_ID.exec(owed.id)?.[1] ?? 0) + 1;
+  if (
+    outcome.status !== "failed" ||
+    outcome.executionStarted !== true ||
+    outcome.retryable === false ||
+    outcome.delivered === true ||
+    outcome.deliveryAttempted === true ||
+    outcome.interruptedByRestart === true ||
+    outcome.errorReason === "auth_permanent" ||
+    outcome.errorReason === "billing" ||
+    retry > MAX_FAILED_TURN_RETRIES
+  ) {
+    return undefined;
+  }
+  return {
+    ...owed,
+    id: `${owed.id.replace(FAILED_TURN_RETRY_ID, "")}:retry-${retry}`,
+    text:
+      retry === 1
+        ? `Your last turn failed before it could answer. Check what it already did, then answer with this result.\n${owed.text}`
+        : owed.text,
+  };
+}
+
 /** Returns when the head result is read or withheld. Throws when it should stay owed. */
 async function wakeOnce(
   waiting: Waiting[],
@@ -261,7 +289,15 @@ async function wakeOnce(
     // From here on the turn counts as work itself.
     onHandedOver();
     const outcome = await turn;
-    const unread = (await isShuttingDown(gateway)) ? undefined : await readPendingOwed(head.owed);
+    const stopping = await isShuttingDown(gateway);
+    const unread = stopping ? undefined : await readPendingOwed(head.owed);
+    const again =
+      stopping || unread || isStopped(head) ? undefined : afterFailedTurn(head.owed, outcome);
+    if (again) {
+      await owe(again);
+      head.owed = again;
+      throw new Error(outcome.error ?? "the turn failed");
+    }
     if (!unread) {
       return finish(waiting, head, outcome.status === "completed");
     }
