@@ -5,6 +5,7 @@ import {
 } from "./node-runtime-release.ts";
 
 export const SANDBOX_NODE_DIRECTORY = ".openclaw-runtime";
+export const SANDBOX_NODE_REPAIR_REQUIRED = "SANDBOX_NODE_REPAIR_REQUIRED";
 export const SANDBOX_NODE_ASSETS = "dist/assets/sandbox-node";
 export const SANDBOX_NODE_ARCHIVE = `node-v${NODE_RUNTIME_VERSION}-linux.tar.zst`;
 export const SANDBOX_BUN_FLAGS = "--no-env-file --no-install";
