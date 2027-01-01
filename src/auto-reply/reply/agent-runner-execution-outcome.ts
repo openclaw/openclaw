@@ -342,7 +342,9 @@ export async function runAgentTurnWithOutcome(
             ? () =>
                 runWithCronJobDiagnostics(
                   { id: automation.job.id, name: automation.job.displayName },
-                  (id) => id === runId,
+                  (harnessRunId) =>
+                    getAgentRunContext(harnessRunId)?.cronRunsByJobId?.has(automation.job.id) ===
+                    true,
                   run,
                 )
             : run,
