@@ -52,6 +52,7 @@ export function createClaudeRestartStream() {
   const nativeOffsets = new Map<string, number>();
   const current = new Map<number, CliRestartBlock>();
   let messageId: string | undefined;
+  let previousId: string | undefined;
   let messageStart = 0;
   let nextNative = 0;
   let nextDelta = 0;
@@ -72,7 +73,8 @@ export function createClaudeRestartStream() {
       previous.text = streamed ? previous.text + value : value;
       return previous;
     }
-    return put({ kind: "text", messageId, index, position: blocks.length, text: value });
+    const position = blocks.length;
+    return put({ kind: "text", messageId, index, position, text: value, previousId });
   };
   const tool = (index: number, toolUseId: string) => {
     const prior = tools.get(toolUseId);
@@ -86,16 +88,10 @@ export function createClaudeRestartStream() {
       }
       previous.phase = "commentary";
     }
-    const block: CliRestartBlock = {
-      kind: "tool",
-      messageId,
-      index,
-      position: blocks.length,
-      toolUseId,
-    };
+    const position = blocks.length;
+    const block: CliRestartBlock = { kind: "tool", messageId, index, position, toolUseId };
     tools.set(toolUseId, block);
-    put(block);
-    return block;
+    return put(block);
   };
   return {
     start,
@@ -152,12 +148,14 @@ export function createClaudeRestartStream() {
           }
         }
       }
+      previousId = externalId;
       nextNative = Math.max(nextNative, offset + content.length);
     },
     result(toolUseId: string, resultId: string) {
       const block = tools.get(toolUseId);
       if (block) {
         block.resultId = resultId;
+        previousId = resultId;
       }
       return block?.position;
     },

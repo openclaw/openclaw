@@ -2,10 +2,10 @@ import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readCliImageTurnContext } from "../agents/cli-image-turn-correlation.js";
 import { isClaudeToolUseBlockType } from "../agents/cli-output-records.js";
+import { isToolCallBlock, isToolResultBlock, resolveToolUseId } from "../chat/tool-content.js";
 import type { CliSessionReseedReceipt } from "../config/sessions.js";
 import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
 import {
-  appendCoalescedClaudeCliToolMessage,
   createClaudeReseedImportState,
   visitClaudeCliProjectEntries,
   parseClaudeCliHistoryEntry,
@@ -154,7 +154,7 @@ export async function resolveClaudeCliHistorySource(
 export async function visitClaudeCliSessionEntries(
   filePath: string,
   params: ClaudeCliHistoryParams & { abortSignal?: AbortSignal },
-  visit: (message: Message, responseId?: string) => void,
+  visit: (message: Message, responseId?: string, parentUuid?: unknown) => void,
   byteLength?: number,
 ): Promise<boolean> {
   const toolNames = new Map<string, string>();
@@ -239,6 +239,7 @@ export async function visitClaudeCliSessionEntries(
           decoded.type === "assistant" && typeof decoded.message?.id === "string"
             ? decoded.message.id
             : undefined,
+          decoded.parentUuid,
         );
       }
     },
@@ -249,28 +250,62 @@ export async function visitClaudeCliSessionEntries(
 
 export async function visitClaudeCliSessionMessages(
   filePath: string,
-  params: ClaudeCliHistoryParams,
+  params: ClaudeCliHistoryParams & { onEntry?: (id: string, parent?: string) => void },
   visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
 ): Promise<boolean> {
-  const messages: Message[] = [];
-  let previousResponseId: string | undefined;
+  const calls = new Map<string, unknown[]>();
+  const queue: [Message, string | undefined][] = [];
+  const flush = () => {
+    for (const [row, id] of queue) {
+      visit(redactClaudeCliHistoryMessage(row), id);
+    }
+    queue.length = 0;
+    calls.clear();
+  };
   const complete = await visitClaudeCliSessionEntries(
     filePath,
     params,
-    (message, responseId) => {
-      appendCoalescedClaudeCliToolMessage(messages, message);
-      if (messages.length > 1) {
-        visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
+    (message, responseId, parentUuid) => {
+      const uuid = asOptionalRecord(message["__openclaw"])?.externalId;
+      const blocks = Array.isArray(message.content) ? message.content : [];
+      if (message.role === "user" && blocks.length && blocks.every(isToolResultBlock)) {
+        message.content = blocks.filter((block) => {
+          const id = resolveToolUseId(block);
+          const call = id && calls.get(id);
+          if (!call) {
+            return true;
+          }
+          call.push(block);
+          calls.delete(id);
+          return false;
+        });
+      } else if (message.role === "user") {
+        flush();
       }
-      previousResponseId = responseId;
+      if (message.role === "assistant") {
+        for (const block of blocks) {
+          const id = isToolCallBlock(block) && resolveToolUseId(block);
+          if (id) {
+            calls.set(id, blocks);
+          }
+        }
+      }
+      const folded = blocks.length && Array.isArray(message.content) && !message.content.length;
+      if (typeof uuid === "string") {
+        params.onEntry?.(uuid, folded && typeof parentUuid === "string" ? parentUuid : undefined);
+      }
+      if (!folded) {
+        queue.push([message, responseId]);
+      }
+      if (!calls.size) {
+        flush();
+      }
     },
     byteLength,
   );
   if (complete) {
-    for (const message of messages) {
-      visit(redactClaudeCliHistoryMessage(message), previousResponseId);
-    }
+    flush();
   }
   return complete;
 }

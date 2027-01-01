@@ -10,6 +10,7 @@ type RestartRow = {
   text: string;
   restartPosition: number;
   restartSessionId?: string;
+  restartPreviousId?: string;
   phase?: "commentary";
   sourceReplyCheckpointKey?: string;
   nativeIdentity?: { cliSessionId: string; externalId: string; cliToolUseId?: string };
@@ -49,6 +50,7 @@ export function resolveCliRestartRows(
       rows.push({
         restartPosition,
         restartSessionId: output.sessionId,
+        restartPreviousId: block.previousId,
         text,
         phase: block.phase,
         nativeIdentity: block.native,

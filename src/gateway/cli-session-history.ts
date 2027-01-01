@@ -135,9 +135,6 @@ function nativeAnswerCoverage() {
     flush,
     observe(message: Record<string, unknown>, responseId: string | undefined, index: number) {
       const key = resolveImportedExternalIdentityKey(asOptionalRecord(message["__openclaw"]));
-      if (key) {
-        positions.set(key, index);
-      }
       if (key && message.role === "assistant" && Array.isArray(message.content)) {
         for (const [position, block] of message.content.entries()) {
           const item = asOptionalRecord(block);
@@ -240,13 +237,13 @@ function orderRestartHistory(
     if (typeof session !== "string") {
       return [];
     }
-    const positionOf = (externalId: unknown) => {
-      const key = resolveImportedExternalIdentityKey({ ...meta, externalId });
-      return key ? coverage.positions.get(key) : undefined;
-    };
+    const positionOf = (externalId: unknown) =>
+      coverage.positions.get(JSON.stringify([session, externalId]));
     const position = positionOf(meta?.externalId);
     if (row.local_seq === null) {
-      return position === undefined ? [] : [{ slot, session, position, stream: -1, run: "" }];
+      return position === undefined
+        ? []
+        : [{ slot, session, position, stream: -1, run: "", anchor: position }];
     }
     const run = meta?.runId;
     const stream = meta?.cliStreamPosition;
@@ -261,9 +258,9 @@ function orderRestartHistory(
     if (anchor !== undefined) {
       anchors.set(run, Math.max(anchors.get(run) ?? -1, anchor));
     }
-    return [{ slot, session, position: native, stream, run }];
+    return [{ slot, session, position: native, stream, run, anchor }];
   });
-  const boundary = (row: (typeof slots)[number]) => row.position ?? anchors.get(row.run) ?? -1;
+  const boundary = (row: (typeof slots)[number]) => row.anchor ?? anchors.get(row.run) ?? -1;
   const sorted = slots.toSorted((a, b) => {
     if (a.run && a.run === b.run) {
       return a.stream - b.stream;
@@ -417,9 +414,21 @@ export async function prepareCliSessionHistoryReader(
         if (!input) {
           return;
         }
+        const { positions } = coverage;
+        const onEntry = (id: string, parent?: string) => {
+          const keyOf = (uuid: string) => JSON.stringify([session, uuid]);
+          if (!parent) {
+            positions.set(keyOf(id), positions.size);
+            return;
+          }
+          const anchor = positions.get(keyOf(parent));
+          if (anchor !== undefined) {
+            positions.set(keyOf(id), anchor);
+          }
+        };
         const complete = await visitClaudeCliSessionMessages(
           input[0],
-          options,
+          { ...options, onEntry },
           (message, responseId) => {
             coverage.observe(message, responseId, index.importedCount);
             index.appendImported(message);

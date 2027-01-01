@@ -18,6 +18,7 @@ import {
   collectCliNativeReplies,
   persistCliAssistantTranscript,
 } from "../agents/cli-runner/cli-run-transcript.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
   loadTranscriptEvents,
@@ -169,14 +170,8 @@ function readPreparedPage(
 
 async function verifyMainWrittenLegacy() {
   await withPagingHistory("cli-legacy", async (fixture) => {
-    const message = expectDefined(
-      asOptionalRecord(
-        JSON.parse(
-          String.raw`{"role":"assistant","openclawDelivery":{"mediaUrls":[]},"content":[{"type":"text","text":"Status.\n\n**Ready.**"}],"api":"openclaw-transcript","provider":"openclaw","model":"delivery-mirror","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1798753735019,"idempotencyKey":"delivered","__openclaw":{"runId":"legacy-run","importedFrom":"claude-cli","cliSessionId":"${fixture.nativeId}","externalId":"ready"}}`,
-        ),
-      ),
-      "main-written mirror",
-    );
+    const raw = String.raw`{"role":"assistant","openclawDelivery":{"mediaUrls":[]},"content":[{"type":"text","text":"Status.\n\n**Ready.**"}],"api":"openclaw-transcript","provider":"openclaw","model":"delivery-mirror","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1798753735019,"idempotencyKey":"delivered","__openclaw":{"runId":"legacy-run","importedFrom":"claude-cli","cliSessionId":"${fixture.nativeId}","externalId":"ready"}}`;
+    const message = expectDefined(asOptionalRecord(JSON.parse(raw)), "main-written mirror");
     const mirror = { type: "message", id: "mirror", parentId: null, message };
     const read = () =>
       fixture.owner.run(fixture.target.database, () =>
@@ -190,52 +185,36 @@ async function verifyMainWrittenLegacy() {
     for (let i = 0; i < 2; i++) {
       const page = await read();
       expect(page.messages.map(readChatHistoryMessageId)).toEqual(["status", "ready", "mirror"]);
-      expect(page.messages.map((row) => extractAssistantTranscriptSourceText(row))).toEqual([
-        "Status.",
-        "Ready.",
-        "Status.\n\n**Ready.**",
-      ]);
+      const originalText = ["Status.", "Ready.", "Status.\n\n**Ready.**"];
+      expect(page.messages.map(extractAssistantTranscriptSourceText)).toEqual(originalText);
     }
     await fs.appendFile(fixture.filePath, "\n" + native("separate", "Separate.", 2001));
-    await fixture.setEvents([
-      mirror,
-      {
-        type: "message",
-        id: "new-mirror",
-        parentId: "mirror",
-        message: {
-          ...message,
-          idempotencyKey: "new-mirror",
-          timestamp: 2001,
-          content: [{ type: "text", text: "Ready." }],
-          __openclaw: {
-            ...cliMeta("new-receipt", fixture.nativeId),
-            runId: "new-run",
-            cliToolUseId: "new-send",
-            cliAssistantId: "new-call",
-          },
-        },
-      },
-    ]);
+    const receiptMeta = cliMeta("new-receipt", fixture.nativeId);
+    const meta = {
+      ...receiptMeta,
+      runId: "new-run",
+      cliToolUseId: "new-send",
+      cliAssistantId: "new-call",
+    };
+    const second = local("new-mirror", "mirror", "Ready.", 2001);
+    const delivery = { ...message, ...second.message, idempotencyKey: second.id, __openclaw: meta };
+    await fixture.setEvents([mirror, { ...second, message: delivery }]);
     const page = await read();
-    expect(page.messages.map((row) => extractAssistantTranscriptSourceText(row))).toEqual([
-      "Status.",
-      "Ready.",
-      "Separate.",
-      "Status.\n\n**Ready.**",
-      "Ready.",
-    ]);
+    const expected = ["Status.", "Ready.", "Separate.", "Status.\n\n**Ready.**", "Ready."];
+    expect(page.messages.map(extractAssistantTranscriptSourceText)).toEqual(expected);
     expect(await loadTranscriptEvents(fixture.scope)).toContainEqual(
       expect.objectContaining({ message }),
     );
   });
 }
 
-function restartParams(fixture: HistoryFixture & NativeFixture) {
+function restartParams(fixture: HistoryFixture & NativeFixture, missing: boolean) {
+  const binding = { sessionId: fixture.nativeId, resumeCheckpointId: "prior" };
   return {
     ...fixture.scope,
     provider: "claude-cli",
     runId: "captured",
+    cliSessionBinding: missing ? binding : undefined,
     sessionFile: fixture.target.transcript.sessionFile,
     config: {},
     workspaceDir: fixture.homeDir,
@@ -263,7 +242,19 @@ function capturedFrames(lines: string) {
     .split("\n")
     .map((line): ReturnType<typeof captured> => JSON.parse(line));
 }
+const haikuRead = "toolu_01EuHvyRPA6HeBXorjGAeXdx";
+const numbered = "1. The note contains ...\n2. Two\n3. Three\n4. Four\n5. Five";
 const capturedInterleavings = {
+  twoTools: capturedFrames(String.raw`
+{"type":"user","uuid":"request","message":{"role":"user","content":"Inspect note.txt"}}
+{"type":"assistant","uuid":"thinking","parentUuid":"request","message":{"role":"assistant","id":"check","content":[{"type":"thinking","thinking":""}]}}
+{"type":"assistant","uuid":"checking","parentUuid":"thinking","message":{"role":"assistant","id":"check","content":[{"type":"text","text":"Checking the file."}]}}
+{"type":"assistant","uuid":"dc7ee9b8","parentUuid":"checking","message":{"role":"assistant","id":"check","content":[{"type":"tool_use","id":"toolu_fixture_NDKo2R","name":"ToolSearch","input":{"query":"select:Read"}}]}}
+{"type":"user","uuid":"search-result","parentUuid":"dc7ee9b8","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture_NDKo2R","content":"Read"}]}}
+{"type":"assistant","uuid":"thinking-again","parentUuid":"search-result","message":{"role":"assistant","id":"inspect","content":[{"type":"thinking","thinking":""}]}}
+{"type":"assistant","uuid":"d0f71d39","parentUuid":"thinking-again","message":{"role":"assistant","id":"inspect","content":[{"type":"tool_use","id":"toolu_fixture_owqiUR","name":"Read","input":{"file_path":"note.txt"}}]}}
+{"type":"user","uuid":"read-result","parentUuid":"d0f71d39","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture_owqiUR","content":"five lines"}]}}
+`),
   haiku: capturedFrames(String.raw`
 {"type":"assistant","uuid":"c15eae5e-32ea-4719-9384-82bc569f2cf4","message":{"role":"assistant","id":"msg_011Ciad2cW4TWLFHgGn6LKDf","content":[{"type":"thinking","thinking":""}]}}
 {"type":"assistant","uuid":"6edb4fbb-4ba6-4f44-81ba-09fd54a52226","message":{"role":"assistant","id":"msg_011Ciad2cW4TWLFHgGn6LKDf","content":[{"type":"text","text":"Checking the file."}]}}
@@ -302,6 +293,9 @@ it("reuses missing native history until a source appears", async () => {
 
 it.each([
   "live Haiku",
+  "ToolSearch then Read before a delta-only reply on forced restart",
+  "progress pairs the Read result",
+  "progress attaches one activity per tool",
   "native Read between text blocks",
   "later repeated progress receipt",
   "progress then new CLI session",
@@ -320,57 +314,49 @@ it.each([
   await withPagingHistory("captured-restart", async (fixture) => {
     const missing = mode === "unflushed restart turn";
     const combined = mode === "native Read between text blocks";
-    const loopback = !combined && mode !== "live Haiku";
+    const twoTools = mode === "ToolSearch then Read before a delta-only reply on forced restart";
+    const paired = mode === "progress pairs the Read result";
+    const parallel = paired || mode === "progress attaches one activity per tool";
+    const loopback = !twoTools && !combined && mode !== "live Haiku";
     const resumed = mode === "progress then same CLI session";
     const only = mode === "delivery only";
     const noFile = mode === "missing native file";
     const small = mode === "small page after restart";
-    const beforeResume = only || noFile || small || mode === "reopen before resume writes anything";
+    const beforeResume =
+      parallel || only || noFile || small || mode === "reopen before resume writes anything";
     const recovered = mode === "progress then new CLI session" || resumed;
-    const source = combined
-      ? [mixed]
-      : loopback
-        ? capturedInterleavings.loopback
-        : capturedInterleavings.haiku;
-    const frames = (only ? source.slice(-3, -1) : missing ? source.slice(-3) : source).map(
-      (frame, i) =>
-        Object.assign(
-          { session_id: fixture.nativeId, timestamp: new Date(1000 + i).toISOString() },
-          frame,
-        ),
+    const { haiku, loopback: progress, twoTools: tools } = capturedInterleavings;
+    const plain = twoTools ? tools : combined ? [mixed] : loopback ? progress : haiku;
+    const report = { ...progress[5]!, parentUuid: tools[6]!.uuid };
+    const calls = [progress[4]!, tools[6]!, report, tools[7]!];
+    const source = parallel ? [...tools.slice(0, 5), ...calls] : plain;
+    const input = only ? source.slice(-3, -1) : missing ? source.slice(-3) : source;
+    const session_id = fixture.nativeId;
+    const frames = input.map((frame, i) =>
+      Object.assign({ session_id, timestamp: new Date(i + 1000).toISOString() }, frame),
     );
     const flushed = frames.filter((frame) => frame.uuid !== "e57f7319-f21d-4dad-ac36-ef916f5be910");
     const log = missing
       ? native("prior", "Earlier.", 1)
       : flushed.map((frame) => JSON.stringify(frame)).join("\n");
     await fs.writeFile(fixture.filePath, log);
-    const runParams = {
-      ...restartParams(fixture),
-      cliSessionBinding: missing
-        ? { sessionId: fixture.nativeId, resumeCheckpointId: "prior" }
-        : undefined,
-    };
+    const runParams = restartParams(fixture, missing);
+    const idempotencyKey = "captured-delivery";
     if (loopback) {
-      const saved = await appendAssistantMessageToSessionTranscript({
-        ...fixture.scope,
-        expectedSessionId: fixture.scope.sessionId,
-        runId: runParams.runId,
-        idempotencyKey: "captured-delivery",
-        text: "Ready.",
-      });
+      const { scope } = fixture;
+      const target = { ...scope, expectedSessionId: scope.sessionId, runId: runParams.runId };
+      const send = { ...target, idempotencyKey, text: "Ready." };
+      const saved = await appendAssistantMessageToSessionTranscript(send);
       expect(saved.ok).toBe(true);
     }
     const replies = collectCliNativeReplies(runParams, "fixture");
     const parser = createClaudeParser(replies.callbacks);
-    if (missing) {
-      finishCliFrames(
-        parser,
-        { type: "init", session_id: fixture.nativeId },
-        claudeMessageStart(note),
-        claudeTextDelta("Checking.", 0),
-      );
-    }
-    finishCliFrames(parser, ...frames);
+    const prefix = missing
+      ? [{ type: "init", session_id }, claudeMessageStart(note), claudeTextDelta("Checking.", 0)]
+      : [];
+    const suffix =
+      twoTools || parallel ? [claudeMessageStart("partial"), claudeTextDelta(numbered, 0)] : [];
+    finishCliFrames(parser, ...prefix, ...frames, ...suffix);
     const tail = resumed ? ["Second.", "Third.", "Fourth."] : [];
     if (resumed) {
       const next = captured("next-record", "tail-response", ...tail.slice(0, 2).map(textBlock));
@@ -388,30 +374,38 @@ it.each([
           read.resultId = receipt;
         }
       }
-      output.deliveryCheckpoints = [
-        {
-          sourceReplyCheckpointKey: "captured-delivery",
-          nativeIdentity: {
-            cliSessionId: fixture.nativeId,
-            cliToolUseId: "toolu_send_fixture",
-            cliAssistantId: "fb238318-5bcb-48c7-a8f4-750f1e90b621",
-            externalId: receipt,
-          },
-        },
-      ];
-      expect(
-        resolveCliRestartRows(output, replies.replies)
-          .filter((row) => row.sourceReplyCheckpointKey)
-          .map((row) => row.nativeIdentity?.cliToolUseId),
-      ).toEqual(["toolu_send_fixture"]);
+      const nativeIdentity = {
+        cliSessionId: fixture.nativeId,
+        cliToolUseId: "toolu_send_fixture",
+        cliAssistantId: "fb238318-5bcb-48c7-a8f4-750f1e90b621",
+        externalId: receipt,
+      };
+      output.deliveryCheckpoints = [{ sourceReplyCheckpointKey: idempotencyKey, nativeIdentity }];
     }
-    for (const row of resolveCliRestartRows(output, replies.replies)) {
+    const rows = resolveCliRestartRows(output, replies.replies);
+    const sends = rows.filter((row) => row.sourceReplyCheckpointKey);
+    expect(sends.map((row) => row.nativeIdentity?.cliToolUseId)).toEqual(
+      loopback ? ["toolu_send_fixture"] : [],
+    );
+    for (const row of rows) {
       const write = { runParams, modelId: "fixture", ...row };
       if (only) {
         await persistCliAssistantTranscript({ ...write, stopReason: "toolUse" });
       }
       await persistCliAssistantTranscript({ ...write, stopReason: "aborted" });
     }
+    const tokens = (messages: unknown[]) =>
+      messages.map(asOptionalRecord).flatMap((row) => {
+        if (row?.role !== "assistant") {
+          return [];
+        }
+        if (!Array.isArray(row.content)) {
+          return [row.content];
+        }
+        return row.content
+          .map(asOptionalRecord)
+          .flatMap((b) => (b?.type === "toolcall" ? [b.id] : b?.type === "text" ? [b.text] : []));
+      });
     if (resumed || missing) {
       await fs.appendFile(
         fixture.filePath,
@@ -420,7 +414,8 @@ it.each([
           "\n" +
           native("later-reply", "Resume complete.", 2000),
       );
-    } else if (beforeResume) {
+    } else if (beforeResume || twoTools) {
+      setRuntimeConfigSnapshot({});
       if (noFile) {
         await fs.unlink(fixture.filePath);
       }
@@ -431,17 +426,33 @@ it.each([
       }
       await waitForSessionTranscriptProjection(fixture.scope);
       const { sessionId, storePath } = fixture.scope;
+      const pageParams = historyParams(fixture, fixture.homeDir);
+      const params = { ...pageParams, sessionId, storePath, entry: { sessionId, updatedAt: 1 } };
       const read = (max: number) =>
-        readSessionHistoryPageInWorker({
-          kind: "rpc",
-          params: {
-            ...historyParams(fixture, fixture.homeDir, max),
-            sessionId,
-            storePath,
-            entry: { sessionId, updatedAt: 1 },
-          },
-        });
+        readSessionHistoryPageInWorker({ kind: "rpc", params: { ...params, max } });
       const first = await read(small ? 1 : 20);
+      if (parallel || twoTools) {
+        const readId = "toolu_fixture_owqiUR";
+        const ids = ["toolu_fixture_NDKo2R", ...(parallel ? ["toolu_send_fixture"] : []), readId];
+        if (paired) {
+          const users = first.messages.filter((row) => asOptionalRecord(row)?.role === "user");
+          expect(users.map(readChatHistoryMessageId)).toEqual(["request"]);
+          const readRow = first.messages.find(
+            (row) => readChatHistoryMessageId(row) === "d0f71d39",
+          );
+          const result = { type: "tool_result", tool_use_id: readId };
+          expect(readRow).toMatchObject({ content: [{ id: readId }, result] });
+        } else if (twoTools) {
+          expect(first.activity?.map((a) => a.messageId)).toEqual(["dc7ee9b8", "d0f71d39"]);
+        } else {
+          expect(first.activity?.flatMap((a) => a.items.map((item) => item.toolCallId))).toEqual(
+            ids,
+          );
+        }
+        const expected = ["Checking the file.", ...ids, ...(parallel ? ["Ready."] : []), numbered];
+        expect(tokens(first.messages)).toEqual(expected);
+        return;
+      }
       if (small) {
         expect(first.pagination?.totalMessages).toBe((await read(20)).pagination?.totalMessages);
         return;
@@ -468,24 +479,7 @@ it.each([
       );
     }
     await waitForSessionTranscriptProjection(fixture.scope);
-    const tokens = (messages: unknown[]) =>
-      messages.flatMap((message) => {
-        const row = asOptionalRecord(message);
-        if (row?.role !== "assistant") {
-          return [];
-        }
-        if (!Array.isArray(row.content)) {
-          return [row.content];
-        }
-        return row.content
-          .map(asOptionalRecord)
-          .flatMap((b) => (b?.type === "toolcall" ? [b.id] : b?.type === "text" ? [b.text] : []));
-      });
-    const readId = combined
-      ? "read-1"
-      : loopback
-        ? "toolu_read_fixture"
-        : "toolu_01EuHvyRPA6HeBXorjGAeXdx";
+    const readId = combined ? "read-1" : loopback ? "toolu_read_fixture" : haikuRead;
     const expected = combined
       ? ["Checking.", readId, "Ready."]
       : missing
@@ -535,7 +529,7 @@ it.each([
             page.activity
               ?.flatMap((entry) => entry.items)
               .filter((item) => item.toolCallId === readId) ?? [];
-          expect([...new Map(activity.map((item) => [item.itemId, item])).values()]).toMatchObject([
+          expect(activity).toMatchObject([
             combined
               ? { toolCallId: readId, name: "Read", unpairedCall: true }
               : { toolCallId: readId, phase: "end", status: "completed" },

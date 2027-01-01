@@ -62,7 +62,7 @@ export type CliRestartBlock = {
     cliToolUseIds?: string[];
   };
 } & (
-  | { kind: "text"; text: string; phase?: "commentary" }
+  | { kind: "text"; text: string; phase?: "commentary"; previousId?: string }
   | { kind: "tool"; toolUseId: string; resultId?: string }
 );
 

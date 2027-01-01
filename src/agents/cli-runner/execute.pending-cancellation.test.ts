@@ -203,16 +203,11 @@ describe("CLI execution cancellation", () => {
       let earlyRows: unknown[] = [];
       let earlyBound = false;
       const reason = createAgentRunRestartAbortError();
-      const target = {
-        agentId: "main",
-        sessionId: context.params.sessionId,
-        sessionKey: "agent:main:main",
-        storePath: path.join(
-          tempDirs.make("cli-delivery-"),
-          "agents/main/agent/openclaw-agent.sqlite",
-        ),
-      };
-      await upsertSessionEntry({ ...target, entry: { sessionId: target.sessionId, updatedAt: 1 } });
+      const { sessionId } = context.params;
+      const root = tempDirs.make("cli-delivery-");
+      const storePath = path.join(root, "agents/main/agent/openclaw-agent.sqlite");
+      const target = { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath };
+      await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
       context.params.sessionKey = target.sessionKey;
       context.params.storePath = target.storePath;
       context.mcpDeliveryCapture = true;
@@ -239,20 +234,12 @@ describe("CLI execution cancellation", () => {
             yield { type: "result", result: text, openclaw_interim_result: true };
           }
           const args = { action: "send", message: "Delivered.", final };
-          const send = {
-            type: "tool_use",
-            id: "send-1",
-            name: "mcp__openclaw__message",
-            input: args,
-          };
-          yield {
-            type: "assistant",
-            uuid: "send",
-            message: { id: "tool-message", role: "assistant", content: [send] },
-          };
-          const request = mcp.markMcpLoopbackRequestStarted(
-            execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY,
-          );
+          const name = "mcp__openclaw__message";
+          const send = { type: "tool_use", id: "send-1", name, input: args };
+          const message = { id: "tool-message", role: "assistant", content: [send] };
+          yield { type: "assistant", uuid: "send", message };
+          const key = execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY;
+          const request = mcp.markMcpLoopbackRequestStarted(key);
           const tool = { toolName: "message", args };
           const call = mcp.markMcpLoopbackToolCallStarted({
             requestCaptureHandle: request,
@@ -261,36 +248,14 @@ describe("CLI execution cancellation", () => {
           if (!call) {
             throw new Error("Missing message capture");
           }
-          const saved = await appendAssistantMessageToSessionTranscript({
-            ...target,
-            expectedSessionId: target.sessionId,
-            runId: context.params.runId,
-            idempotencyKey: "sent",
-            text: args.message,
-          });
+          const entry = { ...target, expectedSessionId: sessionId, runId: context.params.runId };
+          const delivery = { ...entry, idempotencyKey: "sent", text: args.message };
+          const saved = await appendAssistantMessageToSessionTranscript(delivery);
           expect(saved.ok).toBe(true);
-          const result = {
-            content: [{ type: "text", text: "sent" }],
-            details: {
-              deliveryStatus: "sent",
-              sourceReplySink: "internal-ui",
-              sourceReplyTranscriptOwner: true,
-              idempotencyKey: "sent",
-              sourceReply: { text: args.message },
-              messageDelivery: {
-                status: "settled",
-                partialDelivery: false,
-                createdThreadIds: [],
-                sourceReplyDelivered: final,
-              },
-            },
-          };
-          mcp.recordMcpLoopbackToolCallResult({
-            captureHandle: call,
-            ...tool,
-            outcome: "completed",
-            result,
-          });
+          const payload = String.raw`{"content":[{"type":"text","text":"sent"}],"details":{"deliveryStatus":"sent","sourceReplySink":"internal-ui","sourceReplyTranscriptOwner":true,"idempotencyKey":"sent","sourceReply":{"text":"Delivered."},"messageDelivery":{"status":"settled","partialDelivery":false,"createdThreadIds":[],"sourceReplyDelivered":${final}}}}`;
+          const result: Record<string, unknown> = JSON.parse(payload);
+          const capture = { captureHandle: call, ...tool };
+          mcp.recordMcpLoopbackToolCallResult({ ...capture, outcome: "completed", result });
           mcp.markMcpLoopbackToolCallFinished(call);
           mcp.markMcpLoopbackRequestFinished(request);
           const receipt = { type: "tool_result", tool_use_id: send.id, ...result };
@@ -307,17 +272,15 @@ describe("CLI execution cancellation", () => {
         reason,
       );
       expect(earlyBound).toBe(mode !== "declined");
-      const mirror = {
-        idempotencyKey: "sent",
-        content: [{ text: "Delivered." }],
-        __openclaw: {
-          cliSessionId: "sdk-session",
-          externalId: "receipt",
-          cliToolUseId: "send-1",
-          cliAssistantId: "send",
-          cliStreamPosition: 2,
-        },
+      const ids = {
+        cliSessionId: "sdk-session",
+        externalId: "receipt",
+        cliToolUseId: "send-1",
+        cliAssistantId: "send",
+        cliStreamPosition: 2,
       };
+      const content = [{ text: "Delivered." }];
+      const mirror = { idempotencyKey: "sent", content, __openclaw: ids };
       if (mode !== "declined") {
         expect(earlyRows).toMatchObject([expect.anything(), { message: mirror }]);
         expect(earlyRows[1]).not.toHaveProperty("message.__openclaw.cliRestart");
@@ -328,7 +291,7 @@ describe("CLI execution cancellation", () => {
         typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
       );
       expect(rows).toMatchObject([
-        { ...mirror, __openclaw: { ...mirror["__openclaw"], cliRestart: true } },
+        { ...mirror, __openclaw: { ...ids, cliRestart: true } },
         { content: [{ text: "Delivered." }], __openclaw: { externalId: "earlier" } },
         { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
       ]);

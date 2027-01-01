@@ -50,12 +50,8 @@ beforeEach(() => {
 });
 
 function restartContext() {
-  const target = {
-    agentId: "main",
-    sessionKey: "agent:main:restart",
-    sessionId: "restart",
-    storePath: "store",
-  };
+  const sessionKey = "agent:main:restart";
+  const target = { agentId: "main", sessionKey, sessionId: "restart", storePath: "store" };
   const context = buildPreparedCliRunContext({ sessionTarget: target });
   const controller = new AbortController();
   context.params.persistAssistantTranscript = true;
@@ -90,20 +86,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
           claudeBlockStart(call, 1),
           claudeBlockStop(1),
           claudeTextDelta(mode === "short delta" ? "Re" : "Ready.", 2),
-          {
-            type: "assistant",
-            uuid: "native",
-            message: {
-              id: "message",
-              role: "assistant",
-              stop_reason: null,
-              content: [
-                { type: "text", text: "Checking." },
-                call,
-                { type: "text", text: "Ready." },
-              ],
-            },
-          },
+          String.raw`{"type":"assistant","uuid":"native","message":{"id":"message","role":"assistant","stop_reason":null,"content":[{"type":"text","text":"Checking."},{"type":"tool_use","id":"call","name":"Read","input":{}},{"type":"text","text":"Ready."}]}}`,
         );
         expect(note.mock.calls).toEqual([["Checking."]]);
         controller.abort(reason);
@@ -205,6 +188,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
 });
 
 describe("runPreparedCliAgent directly stopped first turn", () => {
+  const restart = createAgentRunRestartAbortError();
   const transcriptProbe = vi.fn(async (_params: { sessionId?: string }) => true);
 
   beforeEach(() => {
@@ -216,31 +200,9 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  it("keeps a flushed first binding when restart rejects the protocol suffix", async () => {
-    const context = buildPreparedCliRunContext();
-    const controller = new AbortController();
-    const persist = vi.fn(async () => {});
-    context.params.persistStoppedFirstCliSession = persist;
-    context.params.abortSignal = controller.signal;
-    const reason = createAgentRunRestartAbortError();
-    executePreparedCliRunMock.mockImplementationOnce(async () => {
-      controller.abort(reason);
-      throw createCliStreamRefusalError(
-        "protocol",
-        context.params,
-        {
-          ...partialOutput("aborted"),
-          restartBlocks: [{ kind: "text", index: 0, position: 0, text: "Kept." }],
-        },
-        { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE },
-      );
-    });
-    await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
-    expect(persist).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
-  });
-
   it.each([
     { name: "a flushed first turn", bind: true },
+    { name: "a flushed first binding", bind: true, abort: restart, protocol: true },
     {
       name: "a flushed turn after session invalidation",
       bind: true,
@@ -259,6 +221,7 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
       refused,
       abort,
       reusableSessionId,
+      protocol,
       unflushed,
       noOperator,
     }) => {
@@ -297,7 +260,17 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
       }
       executePreparedCliRunMock.mockImplementation(async () => {
         stop.abort(reason);
-        return partialOutput("aborted");
+        const output = partialOutput("aborted");
+        if (protocol) {
+          const block = { kind: "text" as const, index: 0, position: 0, text: "Kept." };
+          throw createCliStreamRefusalError(
+            "protocol",
+            context.params,
+            { ...output, restartBlocks: [block] },
+            { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE },
+          );
+        }
+        return output;
       });
       const run = noOperator ? runCliAgent(context.params) : runPreparedCliAgent(context);
       await expect(run).rejects.toBe(reason);
