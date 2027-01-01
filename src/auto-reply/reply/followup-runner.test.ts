@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createTypingCallbacks } from "../../channels/typing.js";
 import {
   resolveSessionTranscriptReadFence,
@@ -12,6 +13,10 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  claimSessionControllerInput,
+  releaseSessionControllerClaim,
+} from "../../sessions/session-controller.mailbox.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { createAccounting, createSettledExecution } from "./followup-delivery.test-helpers.js";
@@ -187,6 +192,33 @@ beforeEach(() => {
 });
 
 describe("createFollowupRunner", () => {
+  it("retires the previous reply when the selected input loses access before execution", async () => {
+    const queued = turn.queued;
+    const claim = await claimSessionControllerInput(queued);
+    const superseded = vi.fn();
+    claim.mailbox.replyTakeovers = new Set([superseded]);
+    const cancellation = new AbortController();
+    queued.operatorAuthority = createTestOperatorAuthority({
+      profileId: "queued-operator",
+      scopes: ["operator.write"],
+      signal: cancellation.signal,
+    });
+    cancellation.abort(
+      new OperatorRefusalError("access-ended", { action: "run your queued request" }),
+    );
+    try {
+      await createRunner({ sessionKey: "main" })(queued);
+      expect(state.admit).not.toHaveBeenCalled();
+      expect(state.execute).not.toHaveBeenCalled();
+      expect(state.completeLifecycle).toHaveBeenCalledOnce();
+      expect(claim.retryBeforeExecution).toBe(false);
+    } finally {
+      releaseSessionControllerClaim(claim);
+      await claim.settlement.promise;
+    }
+    expect(superseded).toHaveBeenCalledOnce();
+  });
+
   it.each(["required", "optional"] as const)(
     "settles queued empty output according to %s",
     async (expectation) => {
@@ -241,7 +273,7 @@ describe("createFollowupRunner", () => {
       await createRunner({ opts: { onObservedReplyDelivery, onQueuedFollowupSettled } })(
         turn.queued,
       );
-      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(1);
+      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(answer ? 1 : 0);
       expect(onQueuedFollowupSettled).toHaveBeenCalledExactlyOnceWith("completed", answer);
     },
   );
@@ -675,7 +707,7 @@ describe("createFollowupRunner", () => {
       await createRunner({ sessionKey: "main" })(turn.queued);
       expect(state.execute).not.toHaveBeenCalled();
       expect(state.recordFailure).toHaveBeenCalledWith(
-        expect.objectContaining({ notice: refusal.message }),
+        expect.objectContaining({ notice: refusal.message, summaryAsTitle: true }),
       );
       expect(state.route.mock.calls).toEqual(
         send
@@ -693,6 +725,31 @@ describe("createFollowupRunner", () => {
           : [],
       );
       expect(state.completeLifecycle).toHaveBeenCalledWith(turn.queued);
+    },
+  );
+
+  it.each(["planFollowup", "goalContinuation"] as const)(
+    "names a withheld automatic %s instead of a failed reply",
+    async (successor) => {
+      Object.assign(turn.queued, {
+        messageId: "plan:session:source-run",
+        [successor]: { sessionId: "session" },
+      });
+      const deliver = attachSource(turn);
+      state.admit.mockRejectedValueOnce(new OperatorRefusalError("sign-in-ended"));
+      await createRunner({ sessionKey: "main" })(turn.queued);
+      const notice =
+        "OpenClaw did not continue this work automatically. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.";
+      expect(state.execute).not.toHaveBeenCalled();
+      expect(state.recordFailure).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runId: "plan:session:source-run", notice, summaryAsTitle: true }),
+      );
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          runId: "plan:session:source-run",
+          completion: expect.objectContaining({ kind: "failed", notice }),
+        }),
+      );
     },
   );
 

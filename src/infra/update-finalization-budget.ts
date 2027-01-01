@@ -1,5 +1,5 @@
-import { tmpdir } from "node:os";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import { resolveAggregateSqliteInspectionTimeoutMs } from "./sqlite-readonly-worker.js";
 import { readUpdateStateDatabaseSizes } from "./update-candidate-state.sizes.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
@@ -25,7 +25,7 @@ export async function resolveUpdateFinalizationTimeoutMs(
     await readUpdateStateDatabaseSizes([...files], {
       nodeRunner: options.nodeRunner ?? process.execPath,
       sourceEnv: env,
-      stagingRoot: tmpdir(),
+      stagingRoot: resolvePrivateSqliteSnapshotStagingRoot(env),
       timeoutMs: perStepTimeoutMs,
     }),
   );

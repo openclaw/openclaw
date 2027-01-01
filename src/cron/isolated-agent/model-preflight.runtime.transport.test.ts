@@ -58,7 +58,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   resetCronModelProviderPreflightCacheForTest();
-  vi.stubEnv("OPENCLAW_PROXY_ACTIVE", undefined);
+  vi.stubEnv("no_proxy", "*");
   requestedPaths.length = 0;
   socketClosures.length = 0;
   expectedConnections = 1;

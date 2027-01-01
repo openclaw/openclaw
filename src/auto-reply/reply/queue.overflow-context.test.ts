@@ -18,22 +18,17 @@ describe("followup queue overflow summary context", () => {
     const requestContext = {
       text: 'Conversation info:\n{"message_id":"101","sender":{"name":"Ada"}}',
     };
-    q.add({
-      ...createRun({ prompt: "@bot when is the deploy?" }, { senderId: "ada", senderName: "Ada" }),
-      currentInboundContext: requestContext,
-    });
-    for (const [messageId, sender] of [
-      ["102", "Grace"],
-      ["103", "Linus"],
-    ] as const) {
-      q.add({
-        ...createRun(
-          { prompt: `#${messageId} ${sender}: lunch?`, messageId },
-          { senderName: sender },
-        ),
-        currentInboundContext: { text: `Request #${messageId} ${sender}` },
-      });
-    }
+    q.enqueue(
+      { prompt: "@bot when is the deploy?", currentInboundContext: requestContext },
+      { senderId: "ada", senderName: "Ada" },
+    );
+    const lunch = (messageId: string, senderName: string) => {
+      const prompt = `#${messageId} ${senderName}: lunch?`;
+      const currentInboundContext = { text: `Request #${messageId} ${senderName}` };
+      q.enqueue({ prompt, messageId, currentInboundContext }, { senderName });
+    };
+    lunch("102", "Grace");
+    lunch("103", "Linus");
     await q.drain();
     expect(
       q.calls.map((run) => [run.prompt, run.run.senderName, run.currentInboundContext]),
@@ -133,9 +128,9 @@ describe("followup queue overflow summary context", () => {
 
   it("bounds an ambient burst without summarizing the older request", async () => {
     const q = createQueueCase({ mode: "followup", cap: 3 }, 3);
-    q.add(createRun({ prompt: "@bot deploy?" }));
+    q.enqueue({ prompt: "@bot deploy?" });
     for (let index = 0; index < 25; index++) {
-      q.add(createRun({ prompt: `room ${index}`, currentInboundEventKind: "room_event" }));
+      q.enqueue({ prompt: `room ${index}`, currentInboundEventKind: "room_event" });
     }
     await q.drain();
     expect(q.calls.map((run) => run.prompt)).toEqual(["@bot deploy?", "room 23", "room 24"]);

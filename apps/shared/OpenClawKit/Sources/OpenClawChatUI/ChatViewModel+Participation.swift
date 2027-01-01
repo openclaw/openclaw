@@ -73,6 +73,21 @@ extension OpenClawChatViewModel {
         self.sessionParticipation.approval = nil
     }
 
+    nonisolated static let participantApprovalStripID = "participant-approval"
+
+    /// The status strip's line while your turn waits for the session creator. Only the creator decides, so it
+    /// has no button; it leaves when the approval ends or expires. The chat's strip owner clears it, so it
+    /// does not depend on the order of a chat switch.
+    nonisolated static func participantApprovalStatus() -> OpenClawChatStatus {
+        OpenClawChatStatus(
+            id: self.participantApprovalStripID,
+            priority: OpenClawChatStatusPriority.participantApproval,
+            text: String(localized: "Waiting for the creator’s approval"),
+            tone: .info,
+            systemImage: "hourglass",
+            scope: .app)
+    }
+
     /// The notice for this chat only; a stale one from the previous chat never shows.
     var currentParticipantApproval: OpenClawSessionParticipantApproval? {
         guard let approval = self.sessionParticipation.approval,

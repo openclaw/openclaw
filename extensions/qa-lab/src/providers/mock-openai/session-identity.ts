@@ -71,11 +71,7 @@ export function createQaSessionIdentityResolver() {
         ) &&
         userInput.role === "user" &&
         isTextInputMessage(userInput) &&
-        [
-          "You are a JSON-only function.",
-          "You are keeping a dream diary.",
-          "Choose how to incorporate each supplied candidate into MEMORY.md.",
-        ].some((prefix) => instructions.startsWith(prefix));
+        instructions.startsWith("You are a JSON-only function.");
       if (sessionScoped && !standalone) {
         throw new Error(
           "Missing QA session identity: session-scoped mock runs require transport affinity; cacheRetention: none suppresses it",

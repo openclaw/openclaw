@@ -1,11 +1,16 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { StorageLocationConfig } from "../../config/types.storage.js";
+import { filesystemStorageProvider } from "../../storage/filesystem.js";
+import * as locations from "../../storage/locations.js";
 import type { StorageProvider } from "../../storage/types.js";
+import { formatCliJsonFailure } from "../failure-output.js";
+import * as output from "../json-output-mode.js";
 import { OpenClawCommand } from "./openclaw-command.js";
 import { registerStorageCommand } from "./register.storage.js";
 
@@ -138,6 +143,47 @@ describe("storage CLI with filesystem transport", () => {
     }
     expect(runtime.log.mock.calls.flat().join(" ")).not.toContain("synthetic-private-credential");
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [["truncate", "delete"], false, /read-back bytes are truncated.*delete failed/s],
+    [["delete"], false, /^delete failed$/],
+    [["getObject", "delete"], true, /getObject failed.*delete failed.*Closing/s],
+    [[], true, /^Storage could not be accessed/],
+    [[], false, null],
+  ] as const)("tests a probe with %j (close fails: %s)", async (operations, close, expected) => {
+    configureLocation("archive", "disk", { path: root });
+    acquire.mockResolvedValueOnce({ provider: filesystemStorageProvider, release });
+    const params = { name: "archive", config: fixture.config };
+    const location = await locations.initStorageLocation(params);
+    const { proxy, revoke } = Proxy.revocable(location, {});
+    using open = vi.spyOn(locations, "openStorageLocation");
+    open.mockResolvedValueOnce(proxy);
+    if (!expected) {
+      release.mockImplementationOnce(async () => revoke());
+      return await expectJson("test archive --json", { displayTarget: root, sizeBytes: 256 });
+    }
+    for (const operation of operations) {
+      if (operation === "truncate") {
+        vi.spyOn(location, "getObject").mockResolvedValue(Readable.from([]));
+      } else {
+        vi.spyOn(location, operation).mockRejectedValue(new Error(`${operation} failed`));
+      }
+    }
+    const message = expect.stringMatching(expected);
+    if (close) {
+      release.mockRejectedValueOnce(new Error("Private detail"));
+      await output.withConsoleLogsRoutedToStderrForJson(["--json"], async () => {
+        output.applyResolvedCommandOutputMode(true);
+        const failure = await runStorageCli("test archive --json").catch(formatCliJsonFailure);
+        expect(failure).toMatchObject({ error: { type: "cli_error", message } });
+      });
+    } else {
+      await runStorageCli("test archive");
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+    }
+    expect(runtime.error).toHaveBeenCalledWith(message);
+    expect(runtime.log).not.toHaveBeenCalled();
   });
 
   it("refuses to test an uninitialized location without writing anything", async () => {

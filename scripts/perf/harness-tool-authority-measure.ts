@@ -7,14 +7,11 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
-  createAdmittedRunOperatorAuthority,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../../src/agents/admitted-run-context.js";
 import type { RunCliAgentParams } from "../../src/agents/cli-runner/types.js";
-import type { ReplyToolAuthorityInput } from "../../src/auto-reply/reply/reply-tool-authority.types.js";
-import { captureRuntimeConfig } from "../../src/config/runtime-source-projection.js";
-import { decideTurnGrant } from "../../src/gateway/operator-admission.js";
+import { createToolAuthorityFixture } from "./tool-authority-fixture.js";
 
 const { values } = parseArgs({
   options: {
@@ -61,42 +58,7 @@ const baselineCli: typeof captureCliRunToolAuthority =
   values.baseline && values.boundary === "cli"
     ? (await import(pathToFileURL(values.baseline).href)).captureCliRunToolAuthority
     : captureCliRunToolAuthority;
-const route = { provider: "synthetic", model: "synthetic-model" };
-const authority = createAdmittedRunOperatorAuthority({
-  canonicalIdentity: null,
-  profileId: "synthetic-operator",
-  scopes: ["operator.read", "operator.write", "operator.admin"],
-  grant: decideTurnGrant(["operator.read", "operator.write", "operator.admin"]),
-});
-const config = captureRuntimeConfig({
-  plugins: {
-    entries: Object.fromEntries(
-      Array.from({ length: 40 }, (_, index) => [
-        `synthetic-plugin-${index}`,
-        { enabled: true, config: { allow: ["synthetic"] } },
-      ]),
-    ),
-  },
-  tools: { profile: "full", deny: ["synthetic-denied-tool"] },
-});
-const input: ReplyToolAuthorityInput = {
-  operatorAuthority: authority,
-  originatingChannel: "telegram",
-  run: {
-    ...route,
-    config,
-    sessionId: "synthetic-session",
-    sessionFile: "/synthetic/session.jsonl",
-    workspaceDir: "/synthetic/workspace",
-    senderId: "synthetic-user",
-    senderIsOwner: true,
-    messageProvider: "telegram",
-    permissionMode: "full",
-    clientCaps: ["ui-commands"],
-    gatewayUiCommandTarget: { connId: "synthetic-client", profileId: authority.profileId },
-    toolBindings: { browser: { kind: "tab", targetId: "synthetic-tab" } },
-  },
-};
+const { route, authority, config, input } = createToolAuthorityFixture();
 let fingerprint: string | undefined;
 const attempt = {
   ...input.run,
@@ -168,6 +130,7 @@ async function workload(
           agentId: "main",
           workspaceDir: input.run.workspaceDir,
           cwd: input.run.workspaceDir,
+          agentDir: "/synthetic/agent",
         });
         const bound = await owner.bindQuestions(route, () => authority);
         fingerprint ??= bound.fingerprint;

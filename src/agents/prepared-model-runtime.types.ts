@@ -100,6 +100,7 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
     ) => Promise<ModelCatalogSnapshot>;
     loadNativeModelCatalog?: (
       selection?: PreparedNativeModelSelection,
+      options?: Pick<PreparedModelCatalogRefreshOptions, "wait">,
     ) => Promise<ModelCatalogSnapshot>;
     configuredRuntimeModels: readonly PreparedConfiguredRuntimeModel[];
     fallbackRateLimitModels?: ReadonlyMap<string, Model | undefined>;
@@ -164,7 +165,6 @@ export type PreparedModelRuntimeLease = Readonly<{
 export type PreparedModelRuntimeLeaseOptions = {
   retainIdleRunOwner?: boolean;
   catalogMode?: PreparedModelRuntimeCatalogMode;
-  pluginGeneration?: PreparedModelRuntimePluginGeneration;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   abortSignal?: AbortSignal;
   waitForReplacementPublication?: boolean;
@@ -172,7 +172,18 @@ export type PreparedModelRuntimeLeaseOptions = {
     config: OpenClawConfig;
     metadataSnapshot: PluginMetadataSnapshot;
   }) => readonly AgentHarnessPluginSelection[];
-};
+} & (
+  | {
+      /** Admitted generation: the lease never leaves it. */
+      pluginGeneration?: PreparedModelRuntimePluginGeneration;
+      selectedPluginGeneration?: never;
+    }
+  | {
+      pluginGeneration?: never;
+      /** Captured before execution; a superseded selection re-admits on the current generation. */
+      selectedPluginGeneration?: PreparedModelRuntimePluginGeneration;
+    }
+);
 
 export type PreparedModelRuntimePublicationOptions = {
   force?: boolean;
@@ -191,6 +202,7 @@ export type PreparedModelRuntimeRefreshOptions = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   isPublicationCurrent?: () => boolean;
   joinSupersedingPublication?: boolean;
+  retryRetiredPluginGeneration?: boolean;
   agentIds?: ReadonlySet<string>;
   preservePluginGenerations?: boolean;
   retainNativeInventory?: boolean;
@@ -271,6 +283,7 @@ export type PreparedModelRuntimeOwner = {
     error: Error;
     scheduledAttempted: boolean;
     retryAfter: number;
+    thawEpoch?: number;
     replacementGateId?: PreparedModelRuntimeReplacementGateId;
     pending?: Promise<void>;
   };

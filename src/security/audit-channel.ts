@@ -8,6 +8,7 @@ import {
   hasResolvedCredentialValue,
 } from "../channels/account-snapshot-fields.js";
 import { parseAccessGroupAllowFromEntry } from "../channels/allow-from.js";
+import { findBundledChannelCatalogMetadata } from "../channels/bundled-channel-catalog-read.js";
 import { resolveDmAllowAuditState } from "../channels/message-access/dm-allow-state.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
@@ -194,6 +195,7 @@ export async function collectChannelSecurityAuditCore(params: {
     policyPath?: string;
     allowFromPath: string;
     approveHint: string;
+    supportsPairing: boolean;
     normalizeEntry?: (raw: string) => string;
   }) => {
     const policyPath = input.policyPath ?? `${input.allowFromPath}policy`;
@@ -207,13 +209,19 @@ export async function collectChannelSecurityAuditCore(params: {
     const { hasWildcard } = auditState;
 
     if (input.dmPolicy === "open") {
-      const allowFromKey = `${input.allowFromPath}allowFrom`;
+      const policyScope = input.policyPath?.slice(0, input.policyPath.lastIndexOf(".") + 1);
+      const allowFromKey =
+        policyScope &&
+        input.allowFromPath.startsWith(policyScope) &&
+        !input.allowFromPath.endsWith(".")
+          ? input.allowFromPath
+          : `${input.allowFromPath}allowFrom`;
       findings.push({
         checkId: `channels.${input.provider}.dm.open`,
         severity: "critical",
         title: `${input.label} DMs are open`,
         detail: `${policyPath}="open" allows anyone to DM the bot.`,
-        remediation: `Use pairing/allowlist; if you really need open DMs, check that ${allowFromKey} includes "*".`,
+        remediation: `Use ${input.supportsPairing ? "pairing/allowlist" : "allowlist"}; if you really need open DMs, check that ${allowFromKey} includes "*".`,
       });
       if (!hasWildcard) {
         findings.push({
@@ -235,12 +243,12 @@ export async function collectChannelSecurityAuditCore(params: {
       return auditState;
     }
 
-    if (input.dmPolicy !== "open" && auditState.admittedPrincipals.length === 0) {
+    if (input.dmPolicy !== "open" && !hasWildcard && auditState.admittedPrincipals.length === 0) {
       findings.push({
         checkId: `channels.${input.provider}.dm.locked`,
         severity: "info",
         title: `${input.label} DMs are locked`,
-        detail: `${policyPath}="${input.dmPolicy}" has no admitted senders; unknown senders are blocked or receive a pairing code.`,
+        detail: `${policyPath}="${input.dmPolicy}" has no admitted senders; unknown senders ${input.supportsPairing && input.dmPolicy === "pairing" ? "can request a pairing code" : "are blocked"}.`,
         remediation: input.approveHint,
       });
     }
@@ -364,6 +372,10 @@ export async function collectChannelSecurityAuditCore(params: {
           policyPath: dmPolicy.policyPath,
           allowFromPath: dmPolicy.allowFromPath,
           approveHint: dmPolicy.approveHint,
+          supportsPairing:
+            Boolean(plugin.pairing) ||
+            findBundledChannelCatalogMetadata(plugin.id)?.doctorCapabilities?.dmSupportsPairing ===
+              true,
           normalizeEntry: dmPolicy.normalizeEntry,
         });
         if (dmPolicy.policy !== "disabled") {

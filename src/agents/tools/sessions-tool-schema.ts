@@ -56,14 +56,14 @@ const SessionsToolSchema = Type.Object(
           minItems: 1,
           maxItems: SESSIONS_PATCH_MANY_MAX_TARGETS,
           description:
-            "patch: apply the same settings to these sessions. Cannot combine with top-level sessionKey/expectedSessionId. Archive/restore and snooze/wake require each target's expectedSessionId. Current-session archive or snooze uses a single patch. Results use zero-based succeeded/failed indexes; valid targets continue after item errors.",
+            "patch: apply the same settings to these sessions. Cannot combine with top-level sessionKey/expectedSessionId. Archive/restore, snooze/wake and sidebarRoot require each target's expectedSessionId. Current-session archive or snooze uses a single patch. Results use zero-based succeeded/failed indexes; valid targets continue after item errors.",
         },
       ),
     ),
     expectedSessionId: Type.Optional(
       Type.String({
         description:
-          "Durable identity returned by sessions_list; rejects a replaced session. Required to archive, restore, snooze or wake another session, and for non-owner rename of another session. Optional when deleting a worker this session spawned.",
+          "Durable identity returned by sessions_list; rejects a replaced session. Required for sidebarRoot, archive, restore, snooze or wake on another session, and non-owner rename. Optional when deleting a worker this session spawned.",
       }),
     ),
     runId: Type.Optional(
@@ -120,7 +120,13 @@ const SessionsToolSchema = Type.Object(
     pinned: Type.Optional(
       Type.Boolean({
         description:
-          "Set the requesting person’s sidebar pin. Send separately from shared session settings. Only roots and Home-linked conversations can be pinned; rail-only shortcuts are independent.",
+          "Set the requesting person’s sidebar pin. Send separately from shared session settings. Only roots and Home-linked chats can be pinned. For a nested chat, set sidebarRoot: true first in a separate patch. Rail-only shortcuts are independent.",
+      }),
+    ),
+    sidebarRoot: Type.Optional(
+      Type.Boolean({
+        description:
+          "Promote a nested chat to the top level for everyone (true) or clear the promotion (false). Hidden subagent runs cannot be promoted.",
       }),
     ),
     archived: Type.Optional(

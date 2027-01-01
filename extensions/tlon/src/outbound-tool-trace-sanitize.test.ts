@@ -17,6 +17,8 @@ const uploadImageFromUrl = vi.hoisted(() => vi.fn(async () => "https://media.exa
 vi.mock("./urbit/upload.js", () => ({ uploadImageFromUrl }));
 
 type CapturedPoke = {
+  id: number;
+  action: string;
   app: string;
   mark: string;
   json: unknown;
@@ -27,6 +29,7 @@ let baseUrl: string;
 const pokes: CapturedPoke[] = [];
 
 beforeEach(async () => {
+  const acknowledgements = new Map<string, number>();
   pokes.length = 0;
   uploadImageFromUrl.mockClear();
   setActivePluginRegistry(
@@ -48,8 +51,23 @@ beforeEach(async () => {
         expect(request.headers.cookie).toBe("urbauth-~zod=test-cookie");
         const payload = JSON.parse(body) as CapturedPoke[];
         expect(payload).toHaveLength(1);
-        pokes.push(expectDefined(payload[0], "Urbit HTTP poke"));
+        const action = expectDefined(payload[0], "Urbit HTTP action");
+        if (action.action === "poke") {
+          pokes.push(action);
+          acknowledgements.set(request.url, action.id);
+        }
         response.writeHead(204, { Connection: "close" }).end();
+        return;
+      }
+      if (request.method === "GET") {
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        response.end(
+          `data: ${JSON.stringify({
+            id: acknowledgements.get(request.url ?? ""),
+            response: "poke",
+            ok: "ok",
+          })}\n\n`,
+        );
         return;
       }
       response.writeHead(404, { Connection: "close" }).end();

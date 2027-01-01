@@ -107,9 +107,11 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
         ) ?? resolveChannelStreamingBlockEnabled(turnConfig.channels?.line);
       const disableBlockStreaming =
         typeof blockStreaming === "boolean" ? !blockStreaming : undefined;
+      const { pendingGroupHistory } = deliveryControl;
       const replyOptions =
-        turnAbortSignal || skillFilter || disableBlockStreaming !== undefined
+        turnAbortSignal || skillFilter || disableBlockStreaming !== undefined || pendingGroupHistory
           ? {
+              ...(pendingGroupHistory ? { pendingGroupHistory } : {}),
               ...(turnAbortSignal ? { abortSignal: turnAbortSignal } : {}),
               ...(skillFilter ? { skillFilter } : {}),
               ...(disableBlockStreaming !== undefined ? { disableBlockStreaming } : {}),
@@ -117,7 +119,6 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
           : undefined;
 
       try {
-        const textLimit = 5000;
         const core = getLineRuntime();
         const turnResult = await core.channel.inbound.run({
           channel: "line",
@@ -181,7 +182,6 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                     mediaAccess: {
                       localRoots: getAgentScopedMediaLocalRoots(turnConfig, route.agentId),
                     },
-                    textLimit,
                     onReplyError: (replyErr) => {
                       logVerbose(
                         `line: reply token failed, falling back to push: ${String(replyErr)}`,

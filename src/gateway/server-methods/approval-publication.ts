@@ -72,6 +72,9 @@ export async function publishAppliedApprovalResolution(params: {
       record: params.liveRecord,
     }),
   );
+  if (params.liveRecord.participation?.creatorOnly) {
+    return;
+  }
   const nativeApprovalKind = params.record.kind;
   if (nativeApprovalKind !== "system-agent" || params.record.status !== "allowed") {
     try {

@@ -16,6 +16,9 @@ export type LocalWorkspaceOwner = {
   env?: NodeJS.ProcessEnv;
 };
 
+type PendingFileConflict = { ref: string; paths: readonly string[] };
+export type ReadFileConflict = () => Promise<PendingFileConflict | undefined>;
+
 export type LocalWorkspaceCustody = {
   worktreeId: string;
   projectionPath?: string;
@@ -24,6 +27,10 @@ export type LocalWorkspaceCustody = {
   canonicalPaths?: () => Promise<Set<string>>;
   resume?: () => Promise<void>;
   synchronizeProjection?: () => Promise<void>;
+  fileConflict?: PendingFileConflict & {
+    reserve: (path: string, sha256: string, mode: number) => Promise<void>;
+    settle: (path: string) => Promise<void>;
+  };
   markPhase?: (phase: LocalWorkspacePausePhase) => void;
   assertCurrent: () => void;
   workerAuthority: WorktreeWorkerAuthority;

@@ -1,5 +1,6 @@
 import { showConfirmChoiceDialog } from "../../../components/confirm-dialog.ts";
 import { t } from "../../../i18n/index.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { readFileDraft, reviewRetainedFileDrafts } from "./chat-file-drafts.ts";
@@ -13,6 +14,8 @@ import {
 } from "./chat-session-workspace-state.ts";
 import type { SessionWorkspaceHost } from "./chat-session-workspace-types.ts";
 import type { FileReaderDraftState } from "./chat-sidebar-content-types.ts";
+
+registerFilePreviewOptionalEnglish();
 
 export function pinSessionWorkspacePreview(state: SessionWorkspaceHost, id: string): boolean {
   const workspace = state.sessionWorkspaceState;

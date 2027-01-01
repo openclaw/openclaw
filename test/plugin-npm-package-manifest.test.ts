@@ -212,6 +212,55 @@ function expectPackageFiles(files: string[], included: string[], excluded: strin
   expect(files.filter((file) => excluded.includes(file))).toEqual([]);
 }
 
+it.each([undefined, "MIT", "ISC"])(
+  "packs the candidate's legal files (package license: %s)",
+  (license) => {
+    const local = license !== undefined;
+    const { repoDir, packageDir } = makePublishableFixture("legal-files");
+    const params = { repoRoot: repoDir, packageDir: `${repoDir}/./extensions/diffs` };
+    writeJsonFile(join(repoDir, "package.json"), { name: "openclaw", license: "MIT" });
+    writeFiles(repoDir, {
+      LICENSE: "candidate MIT\r\n",
+      "THIRD_PARTY_NOTICES.md": "other packages",
+      "extensions/ICON_SOURCES.md": "| diffs | Synthetic artwork source | Cropped fixture tile |\n",
+    });
+    writeFileText(join(packageDir, "assets/icon.png"), "fixture tile");
+    const packageFiles = {
+      "Licence.txt": `package-owned ${license}\n`,
+      "ARTWORK_NOTICES.md": "package-owned artwork notice\n",
+      "THIRD_PARTY_NOTICES.md": "see licenses/vendor.txt\n",
+      "licenses/vendor.txt": "upstream terms\r\n",
+    };
+    if (local) {
+      writeFiles(packageDir, packageFiles);
+    }
+    writeJsonFile(join(packageDir, "package.json"), {
+      ...readPackageJson(packageDir),
+      license,
+      files: ["dist/**"],
+    });
+    const original = readText(packageDir, "package.json");
+    const packed = withManifest(params, ({ packageDir: cwd }) =>
+      parseNpmPackResult(runNpm(cwd, packArgs(repoDir))),
+    );
+    runChecked("tar", ["-xzf", join(repoDir, packed.filename), "-C", repoDir]);
+    const unpacked = join(repoDir, "package");
+    expect(readPackageJson(unpacked).license).toBe(license ?? "MIT");
+    for (const [name, content] of Object.entries(
+      local ? packageFiles : { LICENSE: "candidate MIT\r\n" },
+    )) {
+      expect(readText(unpacked, name)).toBe(content);
+    }
+    expect(existsSync(join(unpacked, local ? "LICENSE" : "THIRD_PARTY_NOTICES.md"))).toBe(false);
+    if (!local) {
+      expect(readText(unpacked, "ARTWORK_NOTICES.md")).toContain("Synthetic artwork source");
+    }
+    expect(existsSync(join(packageDir, "ARTWORK_NOTICES.md"))).toBe(local);
+    expect(existsSync(join(packageDir, "LICENSE"))).toBe(false);
+    expect(readText(packageDir, "package.json")).toBe(original);
+  },
+);
+
 function writeQaGatewayFixture(id: "qa-lab" | "qa-channel") {
   const repoRoot = tempDirs.make("openclaw-private-qa-manifest-");
   const packageDir = join(repoRoot, "extensions", id);
@@ -1244,7 +1293,7 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
             ...registryEnv,
             OPENCLAW_NPM_PACKAGE_LOCK_REPO_ROOT: repoDir,
             OPENCLAW_PLUGIN_NPM_BUNDLE_DEPENDENCIES:
-              bundling === "all" || bundling.startsWith("nested-") || optOut ? "1" : "0",
+              bundling.startsWith("nested-") || optOut ? "1" : "0",
           },
         },
       );
@@ -1297,7 +1346,7 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
       expect(published.openclaw.release.bundleRuntimeDependencies).toBe(false);
     }
     expect(published.bundledDependencies).toEqual(
-      ["partial", "all", "explicit-all"].includes(bundling) || bundling.startsWith("nested-")
+      ["partial", "explicit-all"].includes(bundling) || bundling.startsWith("nested-")
         ? ["local-runtime-dep", "unpatched-sibling"]
         : ["local-runtime-dep"],
     );

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
 import * as toast from "../../../lib/toast.ts";
 import { createApplicationGateway } from "../../../test-helpers/application-context-fixtures.ts";
+import { gatewayEventFrame } from "../../../test-helpers/gateway-frames.test-support.ts";
 import { installModelPickerLayout } from "../../../test-helpers/model-picker-layout.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -106,18 +107,16 @@ async function selectProvider(container: HTMLElement, provider: string) {
 }
 
 async function reopen(view: Awaited<ReturnType<typeof mount>>) {
+  const waitForExpanded = (expanded: string) =>
+    waitForSolid(() =>
+      expect(
+        view.container.querySelector("[data-chat-model-search]")?.getAttribute("aria-expanded"),
+      ).toBe(expanded),
+    );
   view.update({ ...view.params, open: false });
-  await waitForSolid(() =>
-    expect(
-      view.container.querySelector("[data-chat-model-search]")?.getAttribute("aria-expanded"),
-    ).toBe("false"),
-  );
+  await waitForExpanded("false");
   view.update(view.params);
-  await waitForSolid(() =>
-    expect(
-      view.container.querySelector("[data-chat-model-search]")?.getAttribute("aria-expanded"),
-    ).toBe("true"),
-  );
+  await waitForExpanded("true");
 }
 
 function rowValues(container: HTMLElement) {
@@ -151,18 +150,15 @@ it("normalizes legacy runtime entries without writing on read, and keeps the raw
 
 it("uses the same favorite across runtimes while retaining distinct row identities", async () => {
   const view = await mount({}, undefined, {
-    modelOptions: ["openclaw", "codex"].flatMap((runtime) => [
-      modelOption("openai", "large", {
-        agentRuntime: runtime,
-        agentRuntimeId: runtime,
-        runtimeOverride: runtime,
-      }),
-      modelOption("openai", "small", {
-        agentRuntime: runtime,
-        agentRuntimeId: runtime,
-        runtimeOverride: runtime,
-      }),
-    ]),
+    modelOptions: ["openclaw", "codex"].flatMap((runtime) =>
+      ["large", "small"].map((id) =>
+        modelOption("openai", id, {
+          agentRuntime: runtime,
+          agentRuntimeId: runtime,
+          runtimeOverride: runtime,
+        }),
+      ),
+    ),
     selectedAgentRuntime: "openclaw",
   });
   view.params.onModelSelect = vi.fn(async (value, _session, runtime) => {
@@ -600,11 +596,9 @@ it("restores the star after a rejected write and retries a failed preference rea
   expect(view.star().getAttribute("aria-pressed") === "true").toBe(false);
   expect(view.star().disabled).toBe(false);
   view.request.mockRejectedValue(new Error("Favorite read rejected"));
-  view.gateway.publishEvent({
-    type: "event",
-    event: "users.prefs.changed",
-    payload: { profileId: "operator", keys: [key] },
-  });
+  view.gateway.publishEvent(
+    gatewayEventFrame("users.prefs.changed", { profileId: "operator", keys: [key] }),
+  );
   await waitForSolid(() => expect(view.star().disabled).toBe(true));
   await waitForSolid(() =>
     expect(view.showToast).toHaveBeenLastCalledWith(
@@ -628,11 +622,9 @@ it("refreshes an alias viewer when its canonical profile preferences change", as
   const view = await mount();
   await waitForSolid(() => expect(view.star().disabled).toBe(false));
   view.entries[key] = [model];
-  view.gateway.publishEvent({
-    type: "event",
-    event: "users.prefs.changed",
-    payload: { profileId: "canonical-operator", keys: [key] },
-  });
+  view.gateway.publishEvent(
+    gatewayEventFrame("users.prefs.changed", { profileId: "canonical-operator", keys: [key] }),
+  );
   await waitForSolid(() => expect(view.star().getAttribute("aria-pressed") === "true").toBe(true));
   expect(view.params.onModelSelect).not.toHaveBeenCalled();
 });

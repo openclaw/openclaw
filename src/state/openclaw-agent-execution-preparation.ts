@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkspaceFilesystemEvidence } from "../agents/workspace-state-guard.js";
 import type { SessionStoreReadCustody } from "../config/sessions/session-store-read-candidates.js";
+import type { TranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
 import {
   assertExistingDatabaseIdentity,
@@ -17,17 +18,10 @@ import {
 import { currentSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "./agent-database-admission-error.js";
-import {
-  captureAgentDatabaseIntegrityObserver,
-  type AgentDatabasePreparedIntegrity,
-} from "./agent-database-preparation-context.js";
 import type { AgentDeletionWorkerGuard } from "./agent-deletion-worker-contract.js";
 import type { AgentDatabaseRegistryChange } from "./openclaw-agent-db-contract.js";
 import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
-import {
-  getOpenClawAgentDatabaseValidationForTransfer,
-  type OpenClawAgentDatabaseValidation,
-} from "./openclaw-agent-db-validation-cache.js";
+import type { OpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import type { OpenClawStateDatabaseReadAdmission } from "./openclaw-state-db-async-lifecycle.js";
 import {
@@ -40,16 +34,15 @@ export function readAgentDatabaseRequestPreparation(): {
   readCustody?: readonly SessionStoreReadCustody[];
   workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
   startupJournal: boolean;
-  startupIntegrityRequired: boolean;
   startupCancellation?: Int32Array<SharedArrayBuffer>;
   deletion?: AgentDeletionWorkerGuard;
+  transcriptStorage: TranscriptStorage;
 } {
   const attachment = takeSqliteWorkerOperationAdmissionAttachment();
   if (
     !isRecord(attachment) ||
     attachment.kind !== "agent-execution" ||
-    typeof attachment.startupJournal !== "boolean" ||
-    typeof attachment.startupIntegrityRequired !== "boolean"
+    typeof attachment.startupJournal !== "boolean"
   ) {
     throw new Error("Agent execution requires its request-local preparation facts");
   }
@@ -61,7 +54,7 @@ export function readAgentDatabaseRequestPreparation(): {
       | readonly WorkspaceFilesystemEvidence[]
       | undefined,
     startupJournal: attachment.startupJournal,
-    startupIntegrityRequired: attachment.startupIntegrityRequired,
+    transcriptStorage: attachment.transcriptStorage === "v2" ? "v2" : "v1",
     // SAFETY: The private host admission owns this Gateway-lifetime cancellation cell.
     startupCancellation: attachment.startupCancellation as
       | Int32Array<SharedArrayBuffer>
@@ -182,26 +175,6 @@ export function createSharedAgentDatabasePreparation(assertCurrent: () => void) 
       };
     },
   };
-}
-
-export function captureAgentDatabasePreparedIntegrity(
-  scope: Pick<AgentDatabasePreparedIntegrity, "agentId" | "path" | "env">,
-) {
-  const observe = captureAgentDatabaseIntegrityObserver();
-  return (
-    observe &&
-    (() => {
-      const validation = getOpenClawAgentDatabaseValidationForTransfer(scope);
-      if (validation) {
-        observe({
-          ...scope,
-          identity: validation.identity,
-          birthtime: validation.birthtime,
-          integrityVerifiedAt: validation.integrityVerifiedAt,
-        });
-      }
-    })
-  );
 }
 
 export function receiveAgentDatabaseSharedOwnerReceipt(

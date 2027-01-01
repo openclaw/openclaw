@@ -109,7 +109,8 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
         observedInner = inner;
       }
       const origin = host.getBoundingClientRect();
-      const edge = root.getBoundingClientRect().right - 28;
+      const view = root.getBoundingClientRect();
+      const edge = view.right - 28;
       const occupied: Array<{ pin: HTMLButtonElement; left: number; top: number }> = [];
       const hidden: HTMLButtonElement[] = [];
       const placedAnchors: HTMLElement[] = [];
@@ -132,6 +133,13 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
           continue;
         }
         placedAnchors.push(anchor.bubble);
+        if (
+          line.top + line.height < view.top - view.height ||
+          line.top > view.bottom + view.height
+        ) {
+          hidden.push(pin);
+          continue;
+        }
         let left = Math.min(line.right + 4, edge) - origin.left;
         let top = line.top + (line.height - 24) / 2 - origin.top;
         while (

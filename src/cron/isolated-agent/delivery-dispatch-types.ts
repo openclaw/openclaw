@@ -21,7 +21,9 @@ export type DispatchCronDeliveryParams = {
   deps: CliDeps;
   job: CronJob;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
+  onResultReady?: () => void;
   agentId: string;
+  workspaceDir: string;
   agentSessionKey: string;
   sourceSessionKey?: string;
   sourceSessionGeneration?: { sessionId: string; lifecycleRevision: string | undefined };
@@ -41,6 +43,7 @@ export type DispatchCronDeliveryParams = {
   spawnOnlyHandoff: boolean;
   sourceDeliveryOutcome: SourceDeliveryOutcome;
   deliveryBestEffort: boolean;
+  dropReplyMedia?: true;
   deliveryPayloads: ReplyPayload[];
   synthesizedText?: string;
   ttsAuto?: TtsAutoMode;

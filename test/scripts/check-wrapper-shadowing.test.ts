@@ -29,13 +29,18 @@ const violation = (wrapped: string, via?: string) => ({
   ...(via ? { via: `src/${via}` } : {}),
 });
 
-it("finds a JS implementation across parser batches", async () => {
+it("finds a JS implementation across parser batches without reading excluded test files", async () => {
   const fillers = Object.fromEntries(
     Array.from({ length: 40 }, (_, i) => [`module-${i}.ts`, "export {};"]),
   );
-  expect(await check({ "inner.js": inner, "outer.ts": wrapper("inner"), ...fillers })).toEqual([
-    violation("inner.js"),
-  ]);
+  expect(
+    await check({
+      "inner.js": inner,
+      "outer.ts": wrapper("inner"),
+      "oversized.test.ts": "x".repeat(2 * 1024 * 1024 + 1),
+      ...fillers,
+    }),
+  ).toEqual([violation("inner.js")]);
 });
 
 it.each(["export const task: () => void = () => impl();"])(

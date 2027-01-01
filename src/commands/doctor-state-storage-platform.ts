@@ -1,8 +1,8 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
+import { resolveSystemAccountHomeDir } from "../config/paths.js";
 import { safeRealpathSync } from "../infra/boundary-path.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { shortenHomePath } from "../utils.js";
@@ -236,23 +236,27 @@ function detectCloudSyncedStateDir<Storage extends string>(
   return match ? { path: resolvedStatePath, storage: match.storage } : null;
 }
 
-export function detectMacCloudSyncedStateDir(stateDir: string): {
+export function detectMacCloudSyncedStateDir(
+  stateDir: string,
+  accountHome: string | undefined = process.platform === "darwin"
+    ? resolveSystemAccountHomeDir()
+    : undefined,
+): {
   path: string;
   storage: "iCloud Drive" | "CloudStorage provider";
 } | null {
-  if (process.platform !== "darwin") {
+  if (!accountHome) {
     return null;
   }
 
-  const homedir = os.homedir();
   return detectCloudSyncedStateDir(stateDir, [
     {
       storage: "iCloud Drive" as const,
-      root: path.join(homedir, "Library", "Mobile Documents", "com~apple~CloudDocs"),
+      root: path.join(accountHome, "Library", "Mobile Documents", "com~apple~CloudDocs"),
     },
     {
       storage: "CloudStorage provider" as const,
-      root: path.join(homedir, "Library", "CloudStorage"),
+      root: path.join(accountHome, "Library", "CloudStorage"),
     },
   ]);
 }
@@ -279,6 +283,14 @@ export function detectWindowsCloudSyncedStateDir(
   addRoot("OneDrive", resolveEnvironmentValue(env, "OneDriveConsumer", platform));
   addRoot("OneDrive for Business", resolveEnvironmentValue(env, "OneDriveCommercial", platform));
   return detectCloudSyncedStateDir(stateDir, roots, true);
+}
+
+export function isProbablyCloudSyncedPath(targetPath: string, env: NodeJS.ProcessEnv): boolean {
+  return (
+    /icloud|dropbox|google ?drive|onedrive/i.test(targetPath) ||
+    detectMacCloudSyncedStateDir(targetPath) !== null ||
+    detectWindowsCloudSyncedStateDir(targetPath, env) !== null
+  );
 }
 
 type WindowsCloudSyncedStateDir = NonNullable<ReturnType<typeof detectWindowsCloudSyncedStateDir>>;

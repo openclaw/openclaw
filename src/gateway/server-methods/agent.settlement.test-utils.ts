@@ -31,6 +31,7 @@ import { cleanupSessionStateForTest } from "../../test-utils/session-state-clean
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { dispatchAgentRunFromGateway } from "../agent-turn/agent-run-dispatch.js";
 import { createAgentTurnIo } from "../agent-turn/io.js";
+import { sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   observeAgentSubagentCleanup,
   withPluginSubagentTestState,
@@ -40,13 +41,13 @@ import {
   expectRecordFields,
   getAgentTestMocks,
   invokeAgent,
+  mainAgentParams,
   makeContext,
   primeMainAgentRun,
   useTestStateDir,
   waitForAgentCommandCallAfter,
   waitForAssertion,
 } from "./agent.test-harness.js";
-import type { AgentCommandCall } from "./agent.test-harness.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 
 const mocks = getAgentTestMocks();
@@ -74,11 +75,7 @@ export function registerSuccessfulAgentSettlementCase() {
         const commandCallCount = mocks.agentCommand.mock.calls.length;
 
         const respond = await invokeAgent(
-          {
-            message: "background cli task",
-            sessionKey: "agent:main:main",
-            idempotencyKey: "gateway-agent-run",
-          },
+          sessionParams("background cli task", "agent:main:main", "gateway-agent-run"),
           { reqId: "gateway-agent-run", context },
         );
         expect(respond.mock.calls).toContainEqual([
@@ -187,7 +184,7 @@ export function registerCompactionSessionSettlementCase() {
     primeMainAgentRun();
     const context = makeContext();
     let trackedSessionId: string | undefined;
-    mocks.agentCommand.mockImplementation(async (call: AgentCommandCall) => {
+    mocks.agentCommand.mockImplementation(async (call) => {
       const onSessionIdChanged = call.onSessionIdChanged;
       if (typeof onSessionIdChanged !== "function") {
         throw new Error("expected session id change callback");
@@ -201,18 +198,10 @@ export function registerCompactionSessionSettlementCase() {
       };
     });
 
-    await invokeAgent(
-      {
-        message: "rotate session",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "agent-session-rotation",
-      },
-      {
-        reqId: "agent-session-rotation",
-        context,
-      },
-    );
+    await invokeAgent(mainAgentParams("rotate session", "agent-session-rotation"), {
+      reqId: "agent-session-rotation",
+      context,
+    });
 
     expect(trackedSessionId).toBe("rotated-session-id");
     expect(await waitForAgentJob({ runId: "agent-session-rotation", timeoutMs: 0 })).toMatchObject({

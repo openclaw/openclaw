@@ -6,12 +6,16 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import { sendGatewayCronFailureAlert } from "../../gateway/server-cron-notifications.js";
+import {
+  dispatchGatewayCronFinishedNotifications,
+  sendGatewayCronFailureAlert,
+} from "../../gateway/server-cron-notifications.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
 } from "../../plugins/runtime.js";
+import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -195,6 +199,23 @@ it.each(["no source", "different owner", "unqualified source"])(
     });
   },
 );
+
+it("delivers a routeless named-session alert to its creating conversation", async () => {
+  await withOwnerConversation(async ({ cfg, transcript }) => {
+    await recordSession(cfg.session.store, otherKey, "named-session");
+    const { sent, onDeliverySettled } = sendAlert(
+      { ...cfg, channels: { telegram: { enabled: true } } },
+      {
+        sessionTarget: `session:${otherKey}`,
+        owner: { agentId: "main", sessionKey },
+        sourceConversation: { sessionKey, sessionId: "owner-session" },
+      },
+    );
+    await sent;
+    expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
+    expect(await transcript()).toContain("Automation failed");
+  });
+});
 
 it.each(["sent", "refused"] as const)(
   "settles the isolated failure alert from its owner's native send (%s)",
@@ -397,5 +418,78 @@ it("keeps an explicit failure recipient owed when no channel can be selected", a
     await expect(sent).rejects.toThrow("Channel is required");
     expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
     expect(await transcript()).not.toContain("Automation");
+  });
+});
+
+it.each([
+  { name: "posts below the two-failure threshold", failureAlert: { after: 2 }, notice: true },
+  { name: "stays silent with notices off", failureAlert: { enabled: false }, notice: false },
+])("an owned job's first unstarted run $name", async ({ failureAlert, notice }) => {
+  await withOwnerConversation(async ({ storePath, cfg, transcript }) => {
+    const cronConfig = { failureAlert };
+    let finished = false;
+    const cron = new CronService({
+      scheduler: createTestGatewayScheduler(),
+      nowMs: () => Date.now(),
+      storePath,
+      cronEnabled: true,
+      log: createNoopLogger(),
+      cronConfig,
+      enqueueSystemEvent: vi.fn(),
+      enqueueSessionEvent: vi.fn(),
+      runIsolatedAgentJob: vi.fn(async () => ({
+        status: "error" as const,
+        executionStarted: false,
+        error:
+          'Agent harness runtime "codex" is unavailable. Run "openclaw doctor --fix". Restart the Gateway, then retry.',
+      })),
+      sendCronFailureAlert: vi.fn(async () => {}),
+      onEvent: (evt, eventContext) => {
+        if (evt.action !== "finished") {
+          return;
+        }
+        dispatchGatewayCronFinishedNotifications({
+          evt,
+          job: evt.job,
+          ...eventContext,
+          resolveCronAgent: () => ({ agentId: "main", cfg: { ...cfg, cron: cronConfig } }),
+          logger: createNoopLogger(),
+        });
+        finished = true;
+      },
+    });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        name: "daily brief",
+        enabled: true,
+        schedule: { kind: "cron", expr: "0 9 * * *", staggerMs: 0 },
+        sessionTarget: "isolated",
+        owner: { agentId: "main", sessionKey },
+        agentId: "main",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "brief" },
+        delivery: { mode: "none" },
+      });
+      const before = await transcript();
+      await expect(cron.run(job.id, "force")).resolves.toMatchObject({ ran: true });
+      await vi.waitFor(() => {
+        expect(finished).toBe(true);
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+      });
+      const stored = (await loadCronStore(storePath)).jobs.find(({ id }) => id === job.id);
+      expect(stored?.state).toMatchObject({
+        lastRunStatus: "error",
+        lastError: expect.stringContaining('Agent harness runtime "codex" is unavailable'),
+      });
+      const text = await transcript();
+      if (notice) {
+        expect(text).toContain('Automation \\"daily brief\\" did not start');
+      } else {
+        expect(text).toBe(before);
+      }
+    } finally {
+      cron.stop();
+    }
   });
 });

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readAgentDatabaseCorruption } from "../state/agent-database-admission.js";
 import * as registryListing from "../state/openclaw-agent-db-registry-listing.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -69,12 +70,12 @@ it("reads current state in place beside an open write transaction", async () => 
 
 it("refuses state written at a newer schema than this build supports", async () => {
   openOpenClawStateDatabase();
-  setStateUserVersion(OPENCLAW_STATE_SCHEMA_VERSION + 1);
+  setStateUserVersion(OPENCLAW_STATE_SCHEMA_VERSION + 2);
 
   const verdict = await verify();
 
   expect(verdict).toMatchObject({ status: "inconsistent" });
-  expect(verdict.detail).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+  expect(verdict.detail).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
   expect(verdict.status !== "consistent" && verdict.nextAction).toContain("`openclaw update`");
 });
 
@@ -266,6 +267,19 @@ it("does not defer an unfinished migration while another database cannot be read
   expect(verdict).not.toHaveProperty("finishable");
   expect(verdict.detail).toContain("could not be read");
   expect(verdict.detail).toContain("migration did not finish");
+});
+
+it("reports a corrupt agent store as unverifiable without recording a Gateway refusal", async () => {
+  openOpenClawStateDatabase();
+  const agentPath = openOpenClawAgentDatabase({ agentId: "beta" }).path;
+  closeOpenClawAgentDatabasesForTest();
+  await fs.writeFile(agentPath, "not a sqlite database".repeat(256));
+
+  const verdict = await verify();
+
+  expect(verdict).toMatchObject({ status: "unverifiable" });
+  expect(verdict.detail).toContain("could not be read");
+  expect(readAgentDatabaseCorruption(agentPath)).toBeUndefined();
 });
 
 it("keeps a completed rollback's retained files out of the check after compaction", async () => {

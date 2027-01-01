@@ -180,7 +180,6 @@ it.each([
   ).toBe(true);
 });
 
-// Native signal/tree cleanup is owned by managed-child-process.test.ts.
 it.each([false, true])(
   "joins both command results on interruption (cleanup failure=%s)",
   async (failCleanup) => {

@@ -1,5 +1,5 @@
 import { createSessionVisibilityRowChecker } from "../../plugin-sdk/session-visibility.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { describeAgentIdForName } from "../identity.js";
 import { ToolInputError } from "../tool-input-error.js";
 import { readNonNegativeIntegerParam, readToolStringParam } from "./common.js";
@@ -46,7 +46,7 @@ export function readSessionsSendTarget(params: Record<string, unknown>, scope?: 
   const labelParam = readToolStringParam(params, "label");
   const labelAgentIdInput = readToolStringParam(params, "agentId");
   const normalizedLabelAgentId =
-    labelAgentIdInput === undefined ? null : normalizeAgentIdStrict(labelAgentIdInput);
+    labelAgentIdInput === undefined ? null : normalizeAgentIdSelectorStrict(labelAgentIdInput);
   if (normalizedLabelAgentId && !normalizedLabelAgentId.ok) {
     return { ok: false as const, error: formatUnknownAgentError(labelAgentIdInput, scope) };
   }
@@ -70,11 +70,6 @@ export function readSessionsSendContent(params: Record<string, unknown>) {
     throw new ToolInputError("message required");
   }
   if (params.description === undefined) {
-    if (exceedsPreviewLength(message)) {
-      throw new ToolInputError(
-        `description is required for messages longer than ${SESSIONS_SEND_DESCRIPTION_MAX_LENGTH} characters`,
-      );
-    }
     return { message, description: undefined };
   }
   const description = readToolStringParam(params, "description", { required: true, trim: false });

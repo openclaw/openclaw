@@ -10,6 +10,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../../src/state/openclaw-state-db.js";
 import { resolveLeaseDatabasePath } from "../../src/state/openclaw-state-lease-storage.js";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -78,13 +79,7 @@ try {
     });
     run(iterations);
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const pending = [profile.head];
-    let allocatedBytes = 0;
-    while (pending.length) {
-      const node = pending.pop()!;
-      allocatedBytes += node.selfSize;
-      pending.push(...node.children);
-    }
+    const allocatedBytes = sumSampledHeapBytes(profile.head);
     assert.equal(openOpenClawStateDatabase(options), database);
     console.log(
       JSON.stringify({

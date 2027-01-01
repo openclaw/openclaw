@@ -99,6 +99,26 @@ describe("Gateway index over Harness workspace files", () => {
     );
   });
 
+  it("recalls the current daily note after the previous reader closes", async () => {
+    const name = "2026-03-15.md";
+    const relPath = `memory/${name}`;
+    await write(fixture.paths.memory, name, "The observatory coordinator is Mallowbridge.");
+    const { cfg, manager } = await createIndexedManager();
+    expect((await search(manager, "Mallowbridge")).map((hit) => hit.path)).toContain(relPath);
+    await manager.close();
+
+    await write(fixture.paths.memory, name, "The observatory coordinator is Saffronwood.");
+    const reader = await fixture.getFreshManager(cfg, "cli", true);
+    await reader.sync({ reason: "cli" });
+    const hits = await search(reader, "observatory coordinator");
+    expect(hits[0]).toMatchObject({
+      path: relPath,
+      snippet: expect.stringContaining("Saffronwood"),
+    });
+    expect(await search(reader, "Mallowbridge")).toEqual([]);
+    await expectFile(reader, cfg, relPath, "Saffronwood");
+  });
+
   async function registerHarness() {
     const gateway = fixture.paths.workspace;
     const harness = path.join(fixture.paths.root, "harness");

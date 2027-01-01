@@ -158,6 +158,47 @@ it.each(["TOPIC_ID_INVALID", "not enough rights to manage topics"])(
   },
 );
 
+it("preserves and logs a non-400 Telegram refusal with the unchanged topic marker", async () => {
+  const token = "123:non-400-topic";
+  const description = "Bad Request: TOPIC_NOT_MODIFIED";
+  const fetch = vi.fn(async () => refusal(403, description));
+
+  await expect(
+    editForumTopicTelegram("-100123", 77, {
+      cfg: { channels: { telegram: { botToken: token } } },
+      api: new Api(token, { fetch: asTelegramClientFetch(fetch) }),
+      name: "Existing topic",
+    }),
+  ).rejects.toMatchObject({ error_code: 403, description });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(logs.apiError).toHaveBeenCalledExactlyOnceWith(
+    "telegram editForumTopic failed: Call to 'editForumTopic' failed! (403: Bad Request: TOPIC_NOT_MODIFIED)",
+  );
+});
+
+it("preserves and logs a local error shaped like an unchanged Telegram topic refusal", async () => {
+  const token = "123:local-topic-error";
+  const description = "Bad Request: TOPIC_NOT_MODIFIED";
+  const error = Object.assign(new Error(description), { error_code: 400, description });
+  const edit = vi.fn(async () => {
+    throw error;
+  });
+  const api = new Api(token);
+  api.config.use(edit);
+
+  await expect(
+    editForumTopicTelegram("-100123", 77, {
+      cfg: { channels: { telegram: { botToken: token } } },
+      api,
+      name: "Existing topic",
+    }),
+  ).rejects.toBe(error);
+  expect(edit).toHaveBeenCalledTimes(1);
+  expect(logs.apiError).toHaveBeenCalledExactlyOnceWith(
+    "telegram editForumTopic failed: Bad Request: TOPIC_NOT_MODIFIED",
+  );
+});
+
 const typingContext = async (api: Api, token: string) => {
   const { chatActions } = getOrCreateAccountThrottler(token);
   const context = await buildTelegramMessageContextForTest({

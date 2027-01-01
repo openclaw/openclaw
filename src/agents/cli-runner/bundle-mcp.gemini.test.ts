@@ -285,6 +285,44 @@ describe("prepareCliBundleMcpConfig gemini", () => {
     expect(await fs.readdir(staged.geminiDir)).toEqual(before);
   });
 
+  it("writes the attempt capture key into a restricted run's own user settings on every version", async () => {
+    const prepared = await prepareWithAdminSettings();
+    const staged = await stageBackendHome();
+    const restrictedSettings = {
+      hooksConfig: { enabled: false },
+      mcpServers: { openclaw: { url: "http://127.0.0.1:23119/mcp", includeTools: ["read"] } },
+    };
+    await fs.writeFile(
+      path.join(staged.geminiDir, "settings.json"),
+      JSON.stringify(restrictedSettings),
+    );
+    let versionReads = 0;
+    for (const captureKey of [undefined, "attempt-1"]) {
+      await expect(
+        prepared.prepareUserSettingsAttempt?.({
+          backendPreparedEnv: { GEMINI_CLI_HOME: staged.home },
+          resolvePackageVersion: async () => {
+            versionReads += 1;
+            return "0.39.1";
+          },
+          restricted: true,
+          ...(captureKey ? { captureKey } : {}),
+        }),
+      ).resolves.toBeUndefined();
+    }
+    expect(versionReads).toBe(0);
+    expect(await readUser(staged.home)).toEqual({
+      ...restrictedSettings,
+      mcpServers: {
+        openclaw: {
+          ...restrictedSettings.mcpServers.openclaw,
+          headers: { "x-openclaw-cli-capture-key": "attempt-1" },
+        },
+      },
+    });
+    expect((await fs.readdir(path.dirname(staged.home))).toSorted()).toEqual(["profile"]);
+  });
+
   it("does not stage a home the backend did not prepare", async () => {
     const userHome = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-user-");
     const prepared = await prepareGemini({

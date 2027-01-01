@@ -2,11 +2,16 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   prepareAuthProfileAuthorizationWrite,
+  continuesAuthProfileAuthorization,
   copyAuthProfileAuthorizationIntent,
   copyAuthProfileAuthorizationInheritance,
 } from "./authorization-lifetime.js";
 import { isLegacyOAuthRef } from "./legacy-oauth-ref.js";
-import { buildPersistedAuthProfileSecretsStore } from "./persisted.js";
+import { resolveOAuthRenewal } from "./oauth-shared.js";
+import {
+  buildPersistedAuthProfileSecretsStore,
+  mergePersistedAuthProfileState,
+} from "./persisted.js";
 import { runtimeAuthMetadataState } from "./runtime-snapshot-owner.js";
 import { buildPersistedAuthProfileState, coerceAuthProfileState } from "./state.js";
 import type { AuthProfileState, AuthProfileStore } from "./types.js";
@@ -67,6 +72,13 @@ export function prepareAuthProfileStoreMutation(params: {
   selectionProfiles: AuthProfileStore["profiles"];
 }) {
   const { existingRaw, existingState, store, selectionProfiles } = params;
+  const existingProfiles =
+    isRecord(existingRaw) && isRecord(existingRaw.profiles) ? existingRaw.profiles : {};
+  const continuedProfileIds = new Set(
+    Object.entries(store.profiles).flatMap(([profileId, credential]) =>
+      continuesAuthProfileAuthorization(existingProfiles[profileId], credential) ? [profileId] : [],
+    ),
+  );
   const payload = prepareAuthProfileAuthorizationWrite(
     existingRaw,
     preserveLegacyOAuthRefsOnSave({
@@ -74,8 +86,6 @@ export function prepareAuthProfileStoreMutation(params: {
       existingRaw,
     }),
   );
-  const existingProfiles =
-    isRecord(existingRaw) && isRecord(existingRaw.profiles) ? existingRaw.profiles : {};
   const changedProfileIds = [
     ...new Set([...Object.keys(existingProfiles), ...Object.keys(payload.profiles)]),
   ].filter(
@@ -92,6 +102,14 @@ export function prepareAuthProfileStoreMutation(params: {
       selectionProfiles,
     });
   const credentialsChanged = !isDeepStrictEqual(existingRaw, payload);
+  const existingStore =
+    credentialsChanged &&
+    (!stateChanged || availabilityOnly) &&
+    changedProfileIds.every((profileId) => continuedProfileIds.has(profileId))
+      ? mergePersistedAuthProfileState(existingRaw, () => null)
+      : null;
+  const oauthRenewal =
+    existingStore && resolveOAuthRenewal(existingStore.profiles, payload.profiles);
   return {
     payload,
     statePayload,
@@ -102,6 +120,7 @@ export function prepareAuthProfileStoreMutation(params: {
       availabilityOnly: !credentialsChanged && availabilityOnly,
       stateChanged,
       selectionChanged,
+      ...(oauthRenewal ? { oauthRenewal } : {}),
     },
   };
 }

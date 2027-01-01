@@ -105,6 +105,10 @@ function createPausedCardStore(delegate: WorkboardCardStore) {
       lookup: (key) => delegate.lookup(key),
       delete: (key) => write(key, undefined, () => delegate.delete(key), Boolean),
       entries: (boardId) => delegate.entries(boardId),
+      maxPosition: (boardId, status) => delegate.maxPosition(boardId, status),
+      dependsOn: (cardId, targetParentId) => delegate.dependsOn(cardId, targetParentId),
+      countActiveByOwner: (now) => delegate.countActiveByOwner(now),
+      listReferencingCardIds: (id) => delegate.listReferencingCardIds(id),
       findCardIdsByPrefix: (prefix) => delegate.findCardIdsByPrefix(prefix),
       listCardStatuses: (ids) => delegate.listCardStatuses(ids),
       listBoardAggregates: () => delegate.listBoardAggregates(),
@@ -325,6 +329,21 @@ describe("WorkboardStore", () => {
       await expect(first.list()).resolves.toEqual([right]);
     },
   );
+
+  it("does not attach a claim after another host changes the running card's owner", async () => {
+    await using harness = createConcurrentSqliteHarness("openclaw-workboard-running-claim-");
+    const { operation, host, paused } = harness;
+    const card = await createCard(host, "Running", { status: "running", agentId: "worker" });
+    const pause = paused.pauseNextWrite();
+    const pending = operation
+      .claim(card.id, { ownerId: "worker" })
+      .catch((error: unknown) => error);
+    await pause.reached;
+    const newer = await host.update(card.id, { agentId: "other" });
+    pause.resume();
+    expect(await pending).toMatchObject({ name: "WorkboardCardConflictError", current: newer });
+    await expect(host.get(card.id)).resolves.toEqual(newer);
+  });
 
   it("allows only one cross-host claim per owner", async () => {
     await using harness = createConcurrentSqliteHarness("openclaw-workboard-claim-race-");
@@ -2674,6 +2693,17 @@ describe("Workboard dependency and scheduled promotion", () => {
       ids.push(distinct.id);
     }
     expect(new Set(ids).size).toBe(3);
+    for (const idempotencyKey of [
+      "embedded\0nul",
+      "surrogate\ud800",
+      String.raw`surrogate\ud800`,
+    ]) {
+      const exceptional = { idempotencyKey, tenant: "release\0ops" };
+      const original = await createCard(store, "Opaque key", exceptional);
+      expect((await createCard(store, "Retry", exceptional)).id).toBe(original.id);
+      ids.push(original.id);
+    }
+    expect(new Set(ids).size).toBe(6);
   });
 
   it("does not promote or claim an archived scheduled card", async () => {

@@ -2,16 +2,29 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   isHostNoticePayload,
+  isQueueStatusNotice,
   isReplyPayloadStatusNotice,
 } from "../../auto-reply/reply-payload.js";
 import type { QueuedFollowupReplyBatch } from "../../auto-reply/reply/queue/types.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
+import {
+  readStalledRetryCompletion,
+  type StalledRetryFacts,
+} from "../../auto-reply/reply/stalled-retry-completion.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
 import { captureChatAbortRegistrationGuard } from "../chat-abort-lifecycle-internal.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
 import { captureNotificationRunFacts } from "../notification-run-facts.js";
+import { projectChatTerminalMessage } from "../server-chat-live-text.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
+import {
+  ABORTED_PARTIAL_PERSISTENCE_WARNING,
+  captureAbortedPartial,
+  prepareChatAbortSessionSnapshot,
+  requireCapturedSessionStore,
+} from "./chat-aborted-partial.js";
 import {
   extractAssistantDisplayText,
   hasAssistantDisplayMediaContent,
@@ -21,6 +34,7 @@ import {
 } from "./chat-assistant-content.js";
 import {
   broadcastChatDelta,
+  broadcastChatError,
   broadcastChatFinal,
   broadcastChatQueueNotice,
   broadcastChatTerminal,
@@ -39,6 +53,7 @@ import {
 import type { BoundCommittedMediaSettlement } from "./chat-transcript-media-enrichment.js";
 import {
   assistantTranscriptScope,
+  persistAbortedPartial,
   publishAssistantTranscriptRewrite,
   rewriteSourceReplyTranscriptMirrors,
   type SourceReplyContentState,
@@ -65,6 +80,74 @@ function selectChatSendAgentReplyInputs(params: {
 type ChatSendAgentReplyFinalization =
   | { kind: "delivered"; hasSourceReplyTranscriptMirror: boolean }
   | { kind: "dropped"; reason: "no-visible-content" };
+
+async function saveStalledRetry(params: {
+  context: ChatSendReplyFinalizationParams["context"];
+  session: ChatSendReplyFinalizationParams["session"];
+  runId: string;
+  stalled: StalledRetryFacts;
+  notice: string;
+  partial: { text?: string; displayText?: string } | undefined;
+  onWaiting: () => void;
+}): Promise<string | undefined> {
+  const { context, runId, notice, partial } = params;
+  const { sessionId, previousWriterRunId, target } = params.stalled;
+  const { sessionKey, agentId } = params.session;
+  const session = requireCapturedSessionStore(
+    await prepareChatAbortSessionSnapshot({
+      cfg: context.getRuntimeConfig(),
+      key: sessionKey,
+      agentId,
+    }),
+    target,
+  );
+  let warning: string | undefined;
+  if (partial?.text?.trim()) {
+    try {
+      warning = await persistAbortedPartial({
+        context,
+        snapshot: captureAbortedPartial({
+          runId,
+          sessionKey,
+          sessionId,
+          agentId,
+          text: partial.text,
+          displayText: partial.displayText,
+          abortOrigin: "rpc",
+          session,
+        }),
+        producerSettled: true,
+        onWaiting: params.onWaiting,
+        previousWriterRunId,
+      });
+    } catch (error) {
+      context.logGateway.warn(
+        `stalled retry transcript append failed: ${formatErrorMessage(error)}`,
+      );
+      warning = ABORTED_PARTIAL_PERSISTENCE_WARNING;
+    }
+  }
+  try {
+    if (!session.ok) {
+      throw session.error;
+    }
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: session.value.agentId,
+        sessionKey: session.value.canonicalKey,
+        sessionId,
+        storePath: session.value.storePath,
+      },
+      runId,
+      error: notice,
+      notice,
+    });
+  } catch (error) {
+    context.logGateway.warn(`stalled retry notice append failed: ${formatErrorMessage(error)}`);
+    warning ??= ABORTED_PARTIAL_PERSISTENCE_WARNING;
+  }
+  return warning;
+}
 
 export function createChatSendLateReplyFinalizer(
   params: Omit<ChatSendReplyFinalizationParams, "emitFirstAssistantServerTiming"> & {
@@ -112,8 +195,11 @@ export function createChatSendLateReplyFinalizer(
     let publicationStarted = false;
     try {
       if (!terminal) {
-        const queueNotices = payloads.filter(
-          (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice === "queued",
+        const queueNotices = payloads.filter((payload) =>
+          isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
+        );
+        const stuck = queueNotices.some(
+          (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice === "stuck",
         );
         if (queueNotices.length > 0) {
           const noticeResult = await finalizeChatSendAgentReplyPayloads({
@@ -126,14 +212,15 @@ export function createChatSendLateReplyFinalizer(
             publishMessage: (message) => {
               publicationStarted = true;
               const text = typeof message?.text === "string" ? message.text : undefined;
-              if (text) {
+              if (text && !stuck) {
                 broadcastChatQueueNotice({ ...broadcastParams, text });
               }
               return false;
             },
           });
           payloads = payloads.filter(
-            (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
+            (payload) =>
+              !isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
           );
           if (payloads.length === 0) {
             return noticeResult;
@@ -204,27 +291,69 @@ export function createChatSendLateReplyFinalizer(
         if (completion.kind === "failed" || completion.kind === "aborted") {
           context.chatRunState.flushPendingText(runId);
         }
+        const stalled = readStalledRetryCompletion(completion);
+        const waiting = Promise.withResolvers<undefined>();
+        const save =
+          completion.kind === "failed" && stalled
+            ? saveStalledRetry({
+                context,
+                session,
+                runId,
+                stalled,
+                notice: completion.error,
+                partial: stalled.partialRejected ? undefined : buffered,
+                onWaiting: () => waiting.resolve(undefined),
+              })
+            : undefined;
+        void waiting.promise
+          .then(() => save)
+          .then((errorMessage) => {
+            if (errorMessage) {
+              broadcastChatError({
+                ...broadcastParams,
+                terminalEntry: undefined,
+                errorMessage,
+                stopReason: "aborted-partial-persistence-failed",
+              });
+            }
+          })
+          .catch((error: unknown) =>
+            context.logGateway.warn(`stalled retry save failed: ${formatErrorMessage(error)}`),
+          );
+        const saveWarning = await Promise.race([save, waiting.promise]);
+        if (!isCurrent()) {
+          return { kind: "dropped", reason: "no-visible-content" };
+        }
         publicationStarted = true;
         broadcastChatTerminal({
           ...broadcastParams,
           stopReason: completion.stopReason,
           ...(completion.kind === "failed"
-            ? { state: "error", errorMessage: completion.error, errorKind: completion.errorKind }
+            ? {
+                state: "error",
+                errorMessage: saveWarning ? `${completion.error} ${saveWarning}` : completion.error,
+                errorKind: completion.errorKind,
+              }
             : {
                 state: completion.kind === "aborted" ? "aborted" : "final",
-                ...((completion.kind === "aborted" && buffered.text && !buffered.suppress) ||
-                canvasOnly
+                ...(canvasOnly
                   ? {
                       message: appendChatCanvasBlocksToMessage(
-                        {
-                          role: "assistant",
-                          content: canvasOnly ? [] : [{ type: "text", text: buffered.text }],
-                          timestamp: Date.now(),
-                        },
+                        { role: "assistant", content: [], timestamp: Date.now() },
                         canvas,
                       ),
                     }
-                  : {}),
+                  : completion.kind === "aborted" && buffered.text && !buffered.suppress
+                    ? {
+                        message: projectChatTerminalMessage({
+                          runId,
+                          text: buffered.text,
+                          displayText: buffered.displayText,
+                          timestamp: Date.now(),
+                          canvasBlocks: canvas,
+                        }),
+                      }
+                    : {}),
               }),
         });
       }

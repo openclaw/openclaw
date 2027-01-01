@@ -26,6 +26,8 @@ export const DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV: string;
 export const BUNDLED_PLUGIN_BUILD_ENV_NAMES: string[];
 export function resolvePluginRuntimeFormat(packageJson: unknown): "cjs" | "esm";
 export function pluginRuntimeExtension(runtimeFormat: "cjs" | "esm"): ".cjs" | ".js";
+export function normalizePackageEntry(value: unknown): string;
+export function toPackageRuntimeEntry(entry: string, runtimeFormat?: "cjs" | "esm"): string;
 export function mapPluginCatalogEntries<T extends Record<string, unknown>>(
   manifest: T,
   mapEntry: (entry: string) => string | undefined,
@@ -34,6 +36,7 @@ export function createBundledPluginBuildInventory(cwd?: string): {
   cwd: string;
   getCandidates: () => BundledPluginBuildCandidate[];
 };
+export function hasBundledPluginBuildSelection(env?: NodeJS.ProcessEnv): boolean;
 export function parseDockerSelectedPluginBuildIdFilter(env?: NodeJS.ProcessEnv): Set<string> | null;
 export function collectPluginSourceEntries(
   packageJson: unknown,

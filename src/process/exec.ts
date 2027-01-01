@@ -40,6 +40,7 @@ export { resolveCommandEnv, shouldSpawnWithShell, spawnCommand } from "./exec-sp
 const DEFAULT_EXEC_MAX_BUFFER_BYTES = 1024 * 1024;
 
 export type RunExecOptions = CommandInputOptions & {
+  joinBrokerCleanup?: true;
   timeoutMs?: number;
   maxBuffer?: number;
   logOutput?: boolean;
@@ -84,6 +85,7 @@ export async function runExec(
       executionTimeoutMs: timeout,
       env: resolvedOptions.env,
       forceKillAfterDelay: COMMAND_PROCESS_TREE_KILL_GRACE_MS,
+      joinBrokerCleanup: resolvedOptions.joinBrokerCleanup,
       input,
       maxBuffer,
       reject: true,
@@ -95,6 +97,7 @@ export async function runExec(
     });
     const startupCanceled =
       !stdinFile &&
+      !resolvedOptions.joinBrokerCleanup &&
       subprocess.nodeChildProcess instanceof BrokerChild &&
       subprocess.pid === undefined
         ? createDeferredCore<never>()

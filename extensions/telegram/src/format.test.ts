@@ -18,6 +18,18 @@ const expectBounded = (chunks: string[], limit: number) => {
 };
 
 describe("Telegram formatting", () => {
+  it("encodes a provider recovery blockquote with a clickable fallback link", () => {
+    const url =
+      "https://gateway.example/control/settings/model-providers#agents.defaults.model.fallbacks";
+    expect(
+      markdownToTelegramHtml(
+        `> OpenAI reported a billing problem with the account OpenClaw uses. Send /model to choose another model, or [set up a fallback model](<${url}>).`,
+      ),
+    ).toBe(
+      `<blockquote>OpenAI reported a billing problem with the account OpenClaw uses. Send /model to choose another model, or <a href="${url}">set up a fallback model</a>.</blockquote>`,
+    );
+  });
+
   it("marks assistant-authored transcript role headers after parsing Markdown", () => {
     expect(markdownToTelegramHtml("**user**[Thu 2026-07-02] question")).toBe(
       "<code>user[Thu 2026-07-02]</code> question",
@@ -328,6 +340,18 @@ describe("file references", () => {
     expect(wrapFileReferencesInHtml(input)).toBe(
       '<a href="http://A.md">link</a> <code>B.md</code> <span title="C.sh">text</span> <code>D.py</code>',
     );
+  });
+
+  it.each([
+    ["dir/a.py foo_b.py", "<code>dir/a.py</code> <code>foo_b.py</code>"],
+    ["foo-c.sh v1.a.md", "<code>foo-c.sh</code> <code>v1.a.md</code>"],
+    ["a.md-bak foo//a.py-x", "<code>a.md</code>-bak foo//<code>a.py</code>-x"],
+    [
+      "https://a.py https://x.com/a.py //x.com/a.py",
+      "https://a.py https://x.com/a.py //x.com/a.py",
+    ],
+  ])("avoids nested code tags and re-wrapping skipped URLs: %s", (input, expected) => {
+    expect(wrapFileReferencesInHtml(input)).toBe(expected);
   });
 
   it.each([

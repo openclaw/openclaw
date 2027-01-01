@@ -53,6 +53,7 @@ export type ProviderAuthResult = {
     };
   };
   defaultModel?: string;
+  setupError?: string;
   agentRuntimeId?: string;
   notes?: string[];
   replaceDefaultModels?: boolean;
@@ -62,6 +63,7 @@ export type ProviderAuthContext = {
   config: OpenClawConfig;
   existingProfiles?: readonly ProviderAuthProfile[];
   credentialOnly?: boolean;
+  selectSetupModel?: boolean;
   env?: NodeJS.ProcessEnv;
   agentDir?: string;
   workspaceDir?: string;
@@ -240,6 +242,7 @@ export type ProviderSystemPromptContributionContext = {
   agentId?: string;
   profilePromptOrigins?: Readonly<{
     instructions?: string;
+    runtimeInstructions?: string;
     sectionReplacements?: Readonly<
       Partial<Record<"interaction_style" | "tool_call_style" | "execution_bias", string>>
     >;

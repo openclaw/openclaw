@@ -182,7 +182,10 @@ defineDiscordVoiceTests(
           },
         },
       );
-      const manager = createManager(config, client, { channels: { discord: config } });
+      const manager = createManager(config, client, {
+        channels: { discord: config },
+        plugins: { enabled: false },
+      });
       expect(await manager.join({ guildId: "g1", channelId: "1001" })).toMatchObject({ ok: true });
       const entry = getSessionEntry(manager);
       const beginUtterance = async () => {

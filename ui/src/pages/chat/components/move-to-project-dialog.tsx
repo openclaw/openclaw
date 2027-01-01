@@ -16,7 +16,7 @@ import { showToast } from "../../../lib/toast.ts";
 
 registerEnglishCatalog(registerChatMoveToProjectEnglish);
 
-export type MoveToProjectRequest = {
+type MoveToProjectRequest = {
   client: GatewayBrowserClient;
   key: string;
   agentId?: string;

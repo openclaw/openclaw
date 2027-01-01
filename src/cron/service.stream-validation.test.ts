@@ -428,7 +428,6 @@ describe("cron stream trigger composition", () => {
       async (cron, job, storePath) => {
         await runBatch(cron, job, "failed batch", onTriggerDisposition);
         expect(onTriggerDisposition).toHaveBeenCalledExactlyOnceWith("error");
-        expect(onTriggerDisposition).not.toHaveBeenCalledWith("fired");
         expect(cron.getJob(job.id)?.state).toMatchObject({
           lastRunStatus: "error",
           lastError: "boom",
@@ -440,7 +439,7 @@ describe("cron stream trigger composition", () => {
         expect(alert?.channel).toBe("telegram");
         expect(alert?.to).toBe("19098680");
         expect(alert?.payload).toEqual({
-          text: `Automation "failing stream payload" failed\nCheck automation history for details.\nOpenClaw couldn't confirm whether a message was delivered.`,
+          text: `Automation "failing stream payload" failed\nCheck automation history for details.\nThe scheduled message wasn't delivered.`,
         });
         expect(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id)?.state

@@ -2,12 +2,16 @@ import type { ConversationRecord } from "../../../config/sessions/conversation-r
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { ContextEngineRuntimeContext } from "../../../context-engine/types.js";
+import type { FailoverError } from "../../failover/error.js";
 import type { CompactionRequestConstraints } from "../../sessions/compaction/preparation.types.js";
 import type { CompactionAppendPersistenceAsync } from "../../sessions/session-compaction-persistence.js";
 import type { SessionManager } from "../../sessions/session-manager.js";
 import type { NormalizedUsage } from "../../usage.js";
 import type { EmbeddedAgentCompactResult } from "../types.js";
-import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
+import type {
+  ReadOverflowSystemPrompt,
+  RunEmbeddedAgentInternalParams,
+} from "./internal-params.js";
 
 export function publishClaimedSessionWriter(
   observe: RunEmbeddedAgentInternalParams["onCompactionAccounting"],
@@ -50,6 +54,8 @@ type CompactionMemoryTranscript = {
 type CompactionAccountingRecorder = CompactionRequestConstraints & {
   operatorAuthority?: import("../../admitted-run-context.js").AdmittedRunOperatorAuthority;
   hostOwnsCompactionLifecycle?: boolean;
+  primaryFailure?: FailoverError;
+  readOverflowSystemPrompt?: ReadOverflowSystemPrompt;
   pendingRequestState?: "unresolved";
   preparedSession?: PreparedCompactionSession;
   withCompactionPersistenceAsync?: CompactionAppendPersistenceAsync;

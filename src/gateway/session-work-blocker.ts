@@ -3,11 +3,16 @@ import { listSubagentRunsForRequester } from "../agents/subagents/registry/subag
 import { isCompetingSessionControllerWorkActive } from "../sessions/session-controller.context.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-export function describeSessionWorkspaceBlocker(params: {
+export type SessionWorkspaceBlocker = {
+  kind: "background-work" | "background-cleanup-unconfirmed" | "child" | "terminal" | "other-run";
+  detail: string;
+};
+
+export function findSessionWorkspaceBlocker(params: {
   context: Pick<GatewayRequestContext, "terminalSessions">;
   target: { agentId: string; sessionKey: string; storePath: string };
   sessionId: string;
-}): string | undefined {
+}): SessionWorkspaceBlocker | undefined {
   const identities = [params.target.sessionKey, params.sessionId];
   const process = listExecSessionsForCancellation().find(
     (candidate) =>
@@ -19,46 +24,64 @@ export function describeSessionWorkspaceBlocker(params: {
         candidate.cleanupUncertain ||
         candidate.finalizationFailed),
   );
-  const describeProcess = (exec: NonNullable<typeof process>) =>
-    !exec.exited
-      ? `background exec ${exec.id} is still running; poll or kill it`
-      : exec.finalizing
-        ? `background exec ${exec.id} is still cleaning up; poll it until it settles`
-        : `background exec ${exec.id} could not confirm its cleanup; inspect it with process log`;
-  const child = () =>
-    listSubagentRunsForRequester(params.target.sessionKey, {
-      requesterAgentId: params.target.agentId,
-      requesterStorePath: params.target.storePath,
-    }).find(
-      (run) =>
-        run.execution.endedAt === undefined ||
-        run.killReconciliation ||
-        run.requesterSettleWake ||
-        run.delivery?.status === "pending" ||
-        run.delivery?.status === "in_progress",
-    );
-  const blockingChild = process ? undefined : child();
-  return process
-    ? describeProcess(process)
-    : blockingChild
-      ? `child ${blockingChild.childSessionKey} has not finished or delivered its result`
-      : params.context.terminalSessions?.listAgent({
-            kind: "agent",
-            agentId: params.target.agentId,
-            agentSessionKey: params.target.sessionKey,
-            agentSessionId: params.sessionId,
-          }).length
-        ? "a terminal is still open for this conversation"
-        : isCompetingSessionControllerWorkActive(
-              params.target.storePath,
-              identities,
-              params.target.agentId,
-            ) ||
-            isCompetingSessionControllerWorkActive(
-              `agent:${params.target.agentId}`,
-              identities,
-              params.target.agentId,
-            )
-          ? "another run of this conversation is still active"
-          : undefined;
+  if (process) {
+    if (!process.exited) {
+      return {
+        kind: "background-work",
+        detail: `background exec ${process.id} is still running; poll or kill it`,
+      };
+    }
+    if (process.finalizing) {
+      return {
+        kind: "background-work",
+        detail: `background exec ${process.id} is still cleaning up; poll it until it settles`,
+      };
+    }
+    return {
+      kind: "background-cleanup-unconfirmed",
+      detail: `background exec ${process.id} could not confirm its cleanup; inspect it with process log`,
+    };
+  }
+  const child = listSubagentRunsForRequester(params.target.sessionKey, {
+    requesterAgentId: params.target.agentId,
+    requesterStorePath: params.target.storePath,
+  }).find(
+    (run) =>
+      run.execution.endedAt === undefined ||
+      run.killReconciliation ||
+      run.requesterSettleWake ||
+      run.delivery?.status === "pending" ||
+      run.delivery?.status === "in_progress",
+  );
+  if (child) {
+    return {
+      kind: "child",
+      detail: `child ${child.childSessionKey} has not finished or delivered its result`,
+    };
+  }
+  if (
+    params.context.terminalSessions?.listAgent({
+      kind: "agent",
+      agentId: params.target.agentId,
+      agentSessionKey: params.target.sessionKey,
+      agentSessionId: params.sessionId,
+    }).length
+  ) {
+    return { kind: "terminal", detail: "a terminal is still open for this conversation" };
+  }
+  if (
+    isCompetingSessionControllerWorkActive(
+      params.target.storePath,
+      identities,
+      params.target.agentId,
+    ) ||
+    isCompetingSessionControllerWorkActive(
+      `agent:${params.target.agentId}`,
+      identities,
+      params.target.agentId,
+    )
+  ) {
+    return { kind: "other-run", detail: "another run of this conversation is still active" };
+  }
+  return undefined;
 }

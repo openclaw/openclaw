@@ -516,6 +516,7 @@ async function createOpenAICompatibleEmbeddingClient(
 export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
   id: OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
   transport: "remote",
+  resolveIndexModel: normalizeModel,
   create: async (options) => {
     const client = await createOpenAICompatibleEmbeddingClient(options);
     const embedBatch: EmbeddingProvider["embedBatch"] = async (inputs, callOptions) => {

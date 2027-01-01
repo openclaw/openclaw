@@ -75,13 +75,16 @@ describe("Gateway lock timeout diagnostics", () => {
   });
 
   it.each([
-    { kind: "schema", releaseOnWait: true, expectedWaits: 1 },
-    { kind: "schema", releaseOnWait: false, expectedWaits: 2 },
-    { kind: "offline", releaseOnWait: false, expectedWaits: 0 },
+    { kind: "schema", defaultLockDir: false, releaseOnWait: true, expectedWaits: 1 },
+    { kind: "schema", defaultLockDir: false, releaseOnWait: false, expectedWaits: 2 },
+    { kind: "offline", defaultLockDir: false, releaseOnWait: false, expectedWaits: 0 },
+    { kind: "schema", defaultLockDir: true, releaseOnWait: true, expectedWaits: 1 },
+    { kind: "schema", defaultLockDir: true, releaseOnWait: false, expectedWaits: 2 },
   ])(
-    "waits only for transient schema custody ($kind, releases: $releaseOnWait)",
-    async ({ kind, releaseOnWait, expectedWaits }) => {
-      const { env, lockDir, stateDir } = await makeCase();
+    "waits only for transient schema custody ($kind, default lock directory: $defaultLockDir, releases: $releaseOnWait)",
+    async ({ kind, defaultLockDir, releaseOnWait, expectedWaits }) => {
+      const { env, lockDir: caseLockDir, stateDir } = await makeCase();
+      const lockDir = defaultLockDir ? undefined : caseLockDir;
       const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
       const holder =
         kind === "schema"
@@ -90,6 +93,15 @@ describe("Gateway lock timeout diagnostics", () => {
       const clock = createDeadlineClock();
       let waits = 0;
       try {
+        if (defaultLockDir) {
+          expect(
+            JSON.parse(await fs.readFile(resolveGatewayLockPaths(env).stateLockPath, "utf8")),
+          ).toMatchObject({
+            pid: process.pid,
+            role: "agent-embedded",
+            stateOwnerKind: "schema",
+          });
+        }
         const attempt = acquireGatewayLock({
           waitForTransientSchemaOwner: true,
           allowInTests: true,
@@ -115,60 +127,10 @@ describe("Gateway lock timeout diagnostics", () => {
             await lock?.release();
           }
         } else {
-          await expect(attempt).rejects.toThrow("state database is busy");
-        }
-        expect(waits).toBe(expectedWaits);
-      } finally {
-        if (!releaseOnWait || waits === 0) {
-          holder.release();
-        }
-      }
-    },
-  );
-
-  it.each([
-    { releaseOnWait: true, expectedWaits: 1 },
-    { releaseOnWait: false, expectedWaits: 2 },
-  ])(
-    "waits for a schema lease seen first through its default compatibility lock (releases: $releaseOnWait)",
-    async ({ releaseOnWait, expectedWaits }) => {
-      const { env, stateDir, stateLockPath } = await makeDefaultLockDirCase();
-      const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
-      const holder = acquireStateDatabaseSchemaLease(databasePath);
-      expect(JSON.parse(await fs.readFile(stateLockPath, "utf8"))).toMatchObject({
-        pid: process.pid,
-        role: "agent-embedded",
-        stateOwnerKind: "schema",
-      });
-      const clock = createDeadlineClock();
-      let waits = 0;
-      try {
-        const attempt = acquireGatewayLock({
-          waitForTransientSchemaOwner: true,
-          allowInTests: true,
-          env,
-          role: "sqlite-maintenance",
-          timeoutMs: 50,
-          pollIntervalMs: 25,
-          now: clock.now,
-          sleep: async (ms) => {
-            waits += 1;
-            if (releaseOnWait) {
-              holder.release();
-            }
-            await clock.sleep(ms);
-          },
-        });
-        if (releaseOnWait) {
-          const lock = await attempt;
-          try {
-            expect(lock).not.toBeNull();
-          } finally {
-            await lock?.release();
-          }
-        } else {
           await expect(attempt).rejects.toThrow(
-            `Holder pid ${process.pid}, role agent-embedded, schema lease, compatibility lock.`,
+            defaultLockDir
+              ? `Holder pid ${process.pid}, role agent-embedded, schema lease, compatibility lock.`
+              : "state database is busy",
           );
         }
         expect(waits).toBe(expectedWaits);

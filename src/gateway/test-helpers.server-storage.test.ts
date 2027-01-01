@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, expect, onTestFinished, test, vi } from "vitest";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import { withTestTimeout } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as archiveWorker from "../config/sessions/session-accessor.sqlite-archive.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -44,8 +45,7 @@ test("joins a direct history projection's accepted read before retiring the Gate
   await initializeSessionReadContext(context);
   const projection = getSessionRowProjection(context)!;
   await projection.ensureMaterialized();
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const captureSource = stateReader.captureOpenClawStateReadSource;
   const reader = vi.spyOn(stateReader, "captureOpenClawStateReadSource").mockImplementation(() => {
     const source = captureSource();
@@ -61,8 +61,7 @@ test("joins a direct history projection's accepted read before retiring the Gate
           startClose: () => transport.startClose(),
           async startRead(...args) {
             const reply = await transport.startRead(...args);
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
             return reply;
           },
         };
@@ -72,10 +71,10 @@ test("joins a direct history projection's accepted read before retiring the Gate
   const dispose = projection.dispose;
   const disposing = vi.spyOn(projection, "dispose").mockImplementation(() => {
     dispose();
-    release.resolve();
+    gate.release();
   });
   onTestFinished(async () => {
-    release.resolve();
+    gate.release();
     try {
       await projection.ensureMaterialized();
       expect(shared.db.isOpen).toBe(false);
@@ -86,7 +85,7 @@ test("joins a direct history projection's accepted read before retiring the Gate
   });
   ensureSessionEntrySync(scope, { sessionId: "fixture-history", updatedAt: 1 });
   sessionChanges.emit(scope);
-  await withTestTimeout(entered.promise, 5_000, "Projection did not retain its shared-state read");
+  await withTestTimeout(gate.entered, 5_000, "Projection did not retain its shared-state read");
   expect(shared.db.isOpen).toBe(true);
 });
 

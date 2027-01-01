@@ -174,7 +174,7 @@ describe("chat.send leaf precondition through a real Gateway", () => {
   async function openSession(page: Page, sessionKey: string, label: string) {
     await page.addInitScript(() =>
       localStorage.setItem(
-        "openclaw:control-ui:community-invite:v2",
+        "openclaw:control-ui:community-invite:v3",
         JSON.stringify({ dismissedAtMs: 1770000000000 }),
       ),
     );
@@ -209,7 +209,10 @@ describe("chat.send leaf precondition through a real Gateway", () => {
               socket.state.dropSessionId = true;
               await composer.fill(followUp);
               await composer.press("Enter");
-              await pane.locator(".chat-group.user", { hasText: followUp }).waitFor();
+              const queued = pane.locator(".chat-queue__item", { hasText: followUp });
+              const posted = pane.locator(".chat-group.user", { hasText: followUp });
+              await queued.waitFor();
+              expect(await posted.count()).toBe(0);
               provider.release();
               const delivered = pane.getByRole("paragraph").filter({ hasText: "Flag mentioned." });
               const refused = pane.getByText("Not sent").first();
@@ -223,6 +226,8 @@ describe("chat.send leaf precondition through a real Gateway", () => {
               );
               expect(await refused.count()).toBe(0);
               await delivered.waitFor();
+              await posted.waitFor();
+              await queued.waitFor({ state: "detached" });
               expect(socket.sendFor(followUp)?.ok).toBe(true);
               expect(provider.prompts).toEqual([heldPrompt, followUp]);
             },

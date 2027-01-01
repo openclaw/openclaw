@@ -39,6 +39,7 @@ export type WorkspaceBootstrapFile = {
   content?: string;
   missing: boolean;
   personalUser?: true;
+  sharedAgents?: true;
   origin?: SessionSystemPromptReport["injectedWorkspaceFiles"][number]["origin"];
 };
 

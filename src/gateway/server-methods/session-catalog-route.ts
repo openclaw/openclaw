@@ -73,3 +73,9 @@ export function resolveSessionCatalogRoute(
       }
     : null;
 }
+
+export function isSessionCatalogShareRoutePublished(routeSegment: string): boolean {
+  return [...catalogRegistrationSnapshot().shareRoutes.values()].some(
+    (route) => route.routeSegment === routeSegment,
+  );
+}

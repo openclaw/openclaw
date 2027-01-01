@@ -14,7 +14,12 @@ import {
 } from "../agents/admitted-run-context.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { describeFailoverError, FailoverError, isFailoverError } from "../agents/failover-error.js";
+import {
+  describeFailoverError,
+  FailoverError,
+  hasRecordedModelFallbackStop,
+  isFailoverError,
+} from "../agents/failover-error.js";
 import {
   describeProviderAuthFailureProvenance,
   withObservedProviderAuthResolution,
@@ -74,7 +79,7 @@ async function enrichAuthFailureError(params: {
   authStore?: AuthProfileStore;
   observedAuth?: ObservedProviderAuthResolution;
 }): Promise<unknown> {
-  if (!isProviderHttpAuthError(params.error)) {
+  if (hasRecordedModelFallbackStop(params.error) || !isProviderHttpAuthError(params.error)) {
     return params.error;
   }
   const provenance = await describeProviderAuthFailureProvenance({
@@ -162,6 +167,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     ...params.request,
     modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
     parseModelRef: parseGenerationModelRef,
+    capability: params.capability,
     listProviders: params.listProviders,
   });
   if (candidates.length === 0) {
@@ -221,6 +227,9 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
           }),
       );
     } catch (error) {
+      if (hasRecordedModelFallbackStop(error)) {
+        throw error;
+      }
       lastError = error;
       const attempt = buildCapabilityCandidateFailure(candidate, error);
       attempts.push(attempt);
@@ -268,7 +277,7 @@ export function resolveMediaProviderRequestTimeoutMs(params: {
 }
 
 type CapabilityProviderCandidate = CapabilityModelProviderCandidate & {
-  /** @deprecated Implement isConfiguredAsync so credential reads use the worker. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Implement isConfiguredAsync so credential reads use the worker. Removal is pending until published plugins have migrated. */
   isConfigured?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => boolean;
   isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
 };
@@ -301,6 +310,7 @@ type CapabilityModelCandidatesParams = {
   agentDir?: string;
   listProviders?: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
   autoProviderFallback?: boolean;
+  capability?: "image" | "music" | "video";
 };
 
 function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParams): {
@@ -325,6 +335,7 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     }
     return resolveCapabilityModelRefForProviders({
       raw: trimmed,
+      requireUniqueProvider: params.capability === "video",
       providers: getProviders(),
       parseModelRef: params.parseModelRef,
     });
@@ -332,6 +343,12 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
   const add = (raw: string | undefined, useProviderMetadata: boolean) => {
     const candidate = resolveCandidate(raw, useProviderMetadata);
     if (!candidate) {
+      const name = normalizeOptionalString(raw);
+      if (params.capability === "video" && name) {
+        throw new Error(
+          `Unknown configured model: ${name}. Use a provider/model reference or a model listed by a provider.`,
+        );
+      }
       return;
     }
     const key = `${candidate.provider}/${candidate.model}`;
@@ -352,22 +369,26 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     );
   }
 
-  const autoProviderFallbackEnabled = params.autoProviderFallback ?? true;
-  add(resolveAgentModelPrimaryValue(params.modelConfig), autoProviderFallbackEnabled);
-  for (const fallback of resolveAgentModelFallbackValues(params.modelConfig)) {
-    add(fallback, autoProviderFallbackEnabled);
+  const primary = resolveAgentModelPrimaryValue(params.modelConfig);
+  const fallbacks = resolveAgentModelFallbackValues(params.modelConfig);
+  const video = params.capability === "video";
+  const resolveNames = video || params.autoProviderFallback !== false;
+  add(primary, resolveNames);
+  for (const fallback of fallbacks) {
+    add(fallback, resolveNames);
   }
+  const allowAuto = params.autoProviderFallback ?? (!video || candidates.length === 0);
   return {
     candidates,
     add,
     fallbackParams:
-      autoProviderFallbackEnabled && params.listProviders
+      allowAuto && params.listProviders
         ? { cfg: params.cfg, agentDir: params.agentDir, listProviders: () => getProviders() }
         : undefined,
   };
 }
 
-/** @deprecated Use resolveCapabilityModelCandidatesAsync for worker-backed credential reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveCapabilityModelCandidatesAsync for worker-backed credential reads. Removal is pending until published plugins have migrated. */
 export function resolveCapabilityModelCandidates(
   params: CapabilityModelCandidatesParams,
 ): ParsedProviderModelRef[] {

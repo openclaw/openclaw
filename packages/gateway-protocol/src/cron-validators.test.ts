@@ -11,7 +11,12 @@ import {
   validateCronRunsParams as runs,
   validateCronUpdateParams as isUpdate,
 } from "./index.js";
-import { CronAddResultSchema, CronJobSchema } from "./schema/cron.js";
+import {
+  CronAddParamsSchema,
+  CronAddResultSchema,
+  CronDeclarativeAddResultSchema,
+  CronJobSchema,
+} from "./schema/cron.js";
 
 const minimalAddParams = {
   name: "daily-summary",
@@ -114,6 +119,41 @@ describe("cron protocol validators", () => {
     expect(
       Value.Check(CronAddResultSchema, { ...job, deliveryPreview: { label: "announce" } }),
     ).toBe(false);
+  });
+
+  it("reports optional viewer management rights only in job responses", () => {
+    expect(Value.Check(CronJobSchema, jobWithState())).toBe(true);
+    expect(Value.Check(CronJobSchema, { ...jobWithState(), canManage: false })).toBe(true);
+    checkAdd({ canManage: true }).toBe(false);
+    checkUpdate({ canManage: true }).toBe(false);
+  });
+
+  it("keeps transfer eligibility on full reads and out of mutations and add results", () => {
+    const nested = CronDeclarativeAddResultSchema.properties.job;
+    expect(CronJobSchema.properties).toEqual({
+      ...nested.properties,
+      canAcceptTransfer: CronJobSchema.properties.canAcceptTransfer,
+      transferBlockedBySuspension: CronJobSchema.properties.transferBlockedBySuspension,
+    });
+    expect(CronJobSchema.required).toEqual(nested.required);
+    const offer = { ...jobWithState(), pendingOwnerProfileId: "gateway-owner" };
+    expect(Value.Check(CronJobSchema, offer)).toBe(true);
+    expect(Value.Check(CronJobSchema, { ...offer, canAcceptTransfer: "yes" })).toBe(false);
+    expect(Value.Check(CronJobSchema, { ...offer, transferBlockedBySuspension: false })).toBe(
+      false,
+    );
+    for (const field of [
+      { canAcceptTransfer: true },
+      { canAcceptTransfer: false },
+      { transferBlockedBySuspension: true },
+    ]) {
+      const job = { ...offer, ...field };
+      expect(Value.Check(CronJobSchema, job)).toBe(true);
+      expect(Value.Check(CronAddResultSchema, job)).toBe(false);
+      expect(Value.Check(CronAddResultSchema, { created: true, job })).toBe(false);
+      checkAdd(field).toBe(false);
+      checkUpdate(field).toBe(false);
+    }
   });
 
   it("reports auto-disable state without accepting it in writable patches", () => {
@@ -231,6 +271,16 @@ describe("cron protocol validators", () => {
     [{ failureAlert: { channel: "last", to: "\n\t" } }, false],
   ] as const)("patch %j accepted=%s", (patch, accepted) => {
     checkUpdate(patch).toBe(accepted);
+  });
+
+  it("marks the stored wake mode as deprecated and still accepts both values", () => {
+    expect(CronJobSchema.properties.wakeMode).toMatchObject({ deprecated: true });
+    expect(CronAddParamsSchema.properties.wakeMode).toMatchObject({ deprecated: true });
+    for (const wakeMode of ["now", "next-heartbeat"]) {
+      checkAdd({ wakeMode }).toBe(true);
+      checkUpdate({ wakeMode }).toBe(true);
+    }
+    checkAdd({ wakeMode: "later" }).toBe(false);
   });
 
   it("requires scheduling fields on add", () => {

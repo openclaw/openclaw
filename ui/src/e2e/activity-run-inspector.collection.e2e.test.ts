@@ -72,6 +72,12 @@ suite.define(() => {
           },
           async (page, inspector) => {
             await assertReceipt(page, inspector);
+            await page.setViewportSize({ width: 1500, height: 900 });
+            const heading = page.locator(".hub-page-header .page-title");
+            const back = page.getByRole("link", { name: "Back to sessions" });
+            const inspectorBox = (await inspector.boundingBox())!;
+            expect((await heading.boundingBox())!.x).toBe(inspectorBox.x);
+            expect((await back.boundingBox())!.x).toBe(inspectorBox.x);
             await page.reload();
             await assertReceipt(page, inspector);
             expect((await gateway?.waitForRequest("audit.run.inspect"))?.params).toEqual({

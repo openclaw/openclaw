@@ -1,10 +1,17 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { stripAnsiSequences } from "../../../../packages/terminal-core/src/ansi.js";
 import { coerceErrorMessage as formatErrorMessage } from "../../../../scripts/lib/error-format.mts";
+import {
+  DEFAULT_SECRET_PROVIDER_ALIAS,
+  isSecretRef,
+} from "../../../../src/secrets/ref-contract.js";
+import { readSecretStoreValue } from "../../../../src/secrets/store/secret-store.js";
+import { listenLoopback, respondJson } from "../../../helpers/gateway-integration-fixtures.js";
 import { createQaScriptEvidenceWriter } from "../runtime/script-evidence.js";
 
 const SCENARIO_ID = "cli-channel-picker";
@@ -107,6 +114,11 @@ async function runRealPicker(options: ProducerOptions, openclawHome: string) {
         LC_ALL: "en_US.UTF-8",
         LC_MESSAGES: "en_US.UTF-8",
         LINES: "40",
+        NO_PROXY: "127.0.0.1",
+        no_proxy: "127.0.0.1",
+        OPENCLAW_DEBUG_PROXY_ENABLED: undefined,
+        OPENCLAW_DEBUG_PROXY_URL: undefined,
+        OPENCLAW_PROXY_URL: undefined,
         OPENCLAW_CONFIG_PATH: undefined,
         OPENCLAW_HOME: openclawHome,
         OPENCLAW_LOCALE: "en",
@@ -168,9 +180,18 @@ async function runRealPicker(options: ProducerOptions, openclawHome: string) {
       }
     }
 
+    await sendAndWait("\r", /telegram plugin is disabled\. Enable it and continue setup now\?/u);
     await sendAndWait("\r", /How do you want to provide this Telegram bot token\?/u);
     await sendAndWait("\r", /◆\s+Enter Telegram bot token[\s\S]*│\s+_/u);
-    await sendAndWait(`${TEST_BOT_TOKEN}\r`, /Telegram DM access warning[\s\S]*Select a channel/u);
+    await sendAndWait(
+      `${TEST_BOT_TOKEN}\r`,
+      /Connect your own Telegram account to @qa_picker_bot now\?/u,
+    );
+    await sendAndWait(
+      "n",
+      /Telegram DM access warning[\s\S]*Let @qa_picker_bot receive every message in all its groups\?/u,
+    );
+    await sendAndWait("\r", /Select a channel/u);
     await sendAndWait("\u001b[A", /●\s+Finished \(Done\)/u);
     await sendAndWait("\r", /Configure DM access policies now\?/u);
     await sendAndWait("\r", /Set up administration from your own chat account\?/u);
@@ -206,10 +227,10 @@ async function runRealPicker(options: ProducerOptions, openclawHome: string) {
   }
 }
 
-function assertPickerConfig(config: unknown) {
+async function assertPickerConfig(config: unknown, stateDir: string) {
   const value = config as {
     channels?: {
-      telegram?: { botToken?: string; enabled?: boolean; groups?: Record<string, unknown> };
+      telegram?: { botToken?: unknown; enabled?: boolean; groups?: Record<string, unknown> };
     };
     plugins?: { entries?: { telegram?: { enabled?: boolean } } };
     wizard?: { lastRunCommand?: string; lastRunMode?: string };
@@ -222,7 +243,21 @@ function assertPickerConfig(config: unknown) {
   if (telegram?.enabled !== true) {
     throw new Error("picker did not enable the Telegram channel");
   }
-  if (telegram.botToken !== TEST_BOT_TOKEN) {
+  const ref = telegram.botToken;
+  if (
+    !isSecretRef(ref) ||
+    ref.source !== "store" ||
+    ref.provider !== DEFAULT_SECRET_PROVIDER_ALIAS ||
+    JSON.stringify(config).includes(TEST_BOT_TOKEN)
+  ) {
+    throw new Error("picker did not protect the Telegram bot token in the secret store");
+  }
+  const stored = await readSecretStoreValue({
+    scope: { kind: "team" },
+    name: ref.id,
+    database: { env: { OPENCLAW_STATE_DIR: stateDir } },
+  });
+  if (!stored.ok || stored.value !== TEST_BOT_TOKEN) {
     throw new Error("picker did not write the entered Telegram bot token");
   }
   if (defaultGroup?.requireMention !== true) {
@@ -253,7 +288,7 @@ function createEvidenceWriter(options: ProducerOptions) {
       id: SCENARIO_ID,
       title: "CLI channel picker",
       sourcePath: SOURCE_PATH,
-      docsRefs: ["docs/channels/telegram.md", "docs/help/testing.md"],
+      docsRefs: ["docs/channels/telegram.md", "contributing/help/testing.md"],
       codeRefs: [SOURCE_PATH, "scripts/e2e/lib/run-with-pty.mjs", "src/flows/channel-setup.ts"],
     },
   });
@@ -267,12 +302,39 @@ async function runCliChannelPickerProducer(options: ProducerOptions) {
 
   try {
     await fs.rm(workDir, { force: true, recursive: true });
-    await fs.mkdir(openclawHome, { recursive: true });
     buildCliStartup(options.repoRoot);
+    await using telegram = createServer((req, res) => {
+      if (req.url !== `/bot${TEST_BOT_TOKEN}/getMe`) {
+        respondJson(res, { ok: false }, 404);
+        return;
+      }
+      respondJson(res, {
+        ok: true,
+        result: {
+          id: 123456,
+          is_bot: true,
+          first_name: "QA",
+          username: "qa_picker_bot",
+          can_read_all_group_messages: false,
+        },
+      });
+    });
+    const apiRoot = await listenLoopback(telegram);
+    const configPath = path.join(openclawHome, ".openclaw", "openclaw.json");
+    await fs.mkdir(path.dirname(configPath), { recursive: true });
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        plugins: { entries: { telegram: { enabled: false } } },
+        channels: { telegram: { apiRoot } },
+      }),
+    );
     const result = await runRealPicker(options, openclawHome);
     writer.appendLog(sanitizePickerTranscript(result.transcript));
-    const configPath = path.join(openclawHome, ".openclaw", "openclaw.json");
-    const assertion = assertPickerConfig(JSON.parse(await fs.readFile(configPath, "utf8")));
+    const assertion = await assertPickerConfig(
+      JSON.parse(await fs.readFile(configPath, "utf8")),
+      path.dirname(configPath),
+    );
     await fs.writeFile(
       path.join(options.artifactBase, "config-assertion.json"),
       `${JSON.stringify(assertion, null, 2)}\n`,
@@ -301,7 +363,6 @@ async function runCliChannelPickerProducer(options: ProducerOptions) {
 }
 
 export const cliChannelPickerTestApi = {
-  assertPickerConfig,
   sanitizePickerTranscript,
   testBotToken: TEST_BOT_TOKEN,
 };
