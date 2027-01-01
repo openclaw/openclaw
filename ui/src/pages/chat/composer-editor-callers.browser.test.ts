@@ -165,7 +165,7 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
-    it.each(["", "See [docs]: "])(
+    it.each(["", "See [docs]: ", "[docs]:\n\n", "[docs]: \t\n \t\n"])(
       "offers skills after fullwidth punctuation at the end of a GitHub URL following %j",
       async (prefix) => {
         const initial = `${prefix}https://github.com/openclaw/openclaw/issues/123，`;
@@ -177,6 +177,9 @@ describe.each(["chat", "new-session"] as const)(
         await expect.poll(() => f.options().length, { timeout: 1200 }).toBe(1);
         await userEvent.keyboard("{Enter}");
         f.expectValue(`${initial}$clawhub `);
+        expect(readComposerEditor(input)?.isAtomicRange(initial.length, initial.length + 8)).toBe(
+          true,
+        );
         expect(f.send).not.toHaveBeenCalled();
       },
     );
@@ -184,6 +187,7 @@ describe.each(["chat", "new-session"] as const)(
     it.each([
       ["inline", "[docs](", ")"],
       ["reference", "[docs]\n\n[docs]: ", ""],
+      ["next-line reference", "[docs]\n\n[docs]: \t\n  ", ""],
     ])(
       "keeps skills literal after punctuation inside a Markdown %s destination",
       async (_, prefix, suffix) => {

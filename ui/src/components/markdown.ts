@@ -153,14 +153,22 @@ const markdownParser = createMarkdownParser(isMarkdownHostFileHref);
 
 export const unescapeMarkdownText = markdownParser.utils.unescapeAll;
 
+function skipDestinationSpace(source: string, end: number): number {
+  let start = end;
+  while (start > 0 && (source[start - 1] === " " || source[start - 1] === "\t")) {
+    start--;
+  }
+  return start;
+}
+
 export function matchMarkdownWebLinks(source: string) {
   return (markdownParser.linkify.match(source) ?? [])
     .filter((match) => match.schema === "https:" || match.schema === "http:")
     .map(({ index, lastIndex, raw }) => {
       let sourceEnd = lastIndex;
-      let start = index;
-      while (start > 0 && /\s/u.test(source.charAt(start - 1))) {
-        start--;
+      let start = skipDestinationSpace(source, index);
+      if (source[start - 1] === "\n" || source[start - 1] === "\r") {
+        start = skipDestinationSpace(source, start - (source.endsWith("\r\n", start) ? 2 : 1));
       }
       const angled = source[index - 1] === "<";
       const inline = start >= 2 && source.startsWith("](", start - 2);
