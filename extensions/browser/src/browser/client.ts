@@ -114,7 +114,7 @@ export async function browserDoctor(
   baseUrl?: BrowserClientTarget,
   opts?: { profile?: string; deep?: boolean; signal?: AbortSignal },
 ): Promise<BrowserDoctorReport> {
-  return await requestBrowserJson(baseUrl, "/doctor", {
+  const report = await requestBrowserJson<BrowserDoctorReport>(baseUrl, "/doctor", {
     profile: opts?.profile,
     query: opts?.deep ? { deep: "true" } : undefined,
     timeoutMs: browserClientTimeout(
@@ -124,6 +124,17 @@ export async function browserDoctor(
     ),
     signal: opts?.signal,
   });
+  if (opts?.profile?.trim() || report.transport !== "chrome-mcp") {
+    return report;
+  }
+  const command = `openclaw browser --browser-profile ${report.profile} `;
+  const checks = report.checks.slice();
+  for (const [index, check] of checks.entries()) {
+    if (check.fixHint && (check.id === "attach-target" || check.id === "live-snapshot")) {
+      checks[index] = { ...check, fixHint: check.fixHint.replaceAll(command, "openclaw browser ") };
+    }
+  }
+  return { ...report, checks };
 }
 
 export async function browserProfiles(

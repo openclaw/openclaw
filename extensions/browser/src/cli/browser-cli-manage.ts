@@ -7,6 +7,7 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatBrowserGraphicsSummary } from "../browser/chrome.graphics.js";
+import { browserDoctor } from "../browser/client.js";
 import type {
   BrowserCreateProfileResult,
   BrowserDeleteProfileResult,
@@ -141,15 +142,16 @@ async function runBrowserDoctor(
       checks.push({ name, ok: false, detail: String(error) });
     }
   };
+  const readReport = (live = false) =>
+    browserDoctor(
+      ({ path, query, profile: requested }) =>
+        fetchBrowserManagement(command, parent, path, resolveProfileQuery(requested, query)),
+      { profile, deep: live },
+    );
   let report: BrowserDoctorReport;
 
   try {
-    report = await fetchBrowserManagement<BrowserDoctorReport>(
-      command,
-      parent,
-      "/doctor",
-      resolveProfileQuery(profile),
-    );
+    report = await readReport();
     checks.push({
       name: "gateway",
       ok: true,
@@ -169,12 +171,7 @@ async function runBrowserDoctor(
   let liveReported = false;
   if (deep && findAttachFailure(report)) {
     try {
-      report = await fetchBrowserManagement<BrowserDoctorReport>(
-        command,
-        parent,
-        "/doctor",
-        resolveProfileQuery(profile, { deep: true }),
-      );
+      report = await readReport(true);
       liveReported = true;
       const live = report.checks.find((check) => check.id === "live-snapshot");
       const liveHint = !findAttachFailure(report) && live?.fixHint;

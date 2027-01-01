@@ -66,6 +66,34 @@ describe("browser client", () => {
     });
   });
 
+  it.each([
+    [undefined, "openclaw browser doctor --deep"],
+    ["user", "openclaw browser --browser-profile user doctor --deep"],
+  ])(
+    "keeps the requested doctor profile %s separate from the node profile",
+    async (profile, hint) => {
+      const report = await browserDoctor(
+        async () => ({
+          profile: "user",
+          transport: "chrome-mcp",
+          status: { profile: "user", transport: "chrome-mcp" },
+          checks: [
+            {
+              id: "attach-target",
+              fixHint: "openclaw browser --browser-profile user doctor --deep",
+            },
+          ],
+        }),
+        { profile },
+      );
+      expect(report).toMatchObject({
+        profile: "user",
+        status: { profile: "user" },
+        checks: [{ fixHint: hint }],
+      });
+    },
+  );
+
   it("adds useful cancellation messaging for abort-like failures", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("aborted")));
     await expect(browserStatus(baseUrl)).rejects.toThrow(/cancelled/i);

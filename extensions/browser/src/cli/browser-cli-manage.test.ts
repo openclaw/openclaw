@@ -332,14 +332,51 @@ describe("browser manage output", () => {
   const doctorReport = (
     state: "cold" | "helper" | "attached",
     live?: { status: string; summary?: string; fixHint?: string },
+    profile = "chrome-live",
   ) => {
     const status = makeStatus({
+      profile,
       running: state !== "cold",
       pageReady: state === "attached",
     }) as BrowserStatus;
-    const { checks } = buildBrowserDoctorReport({ status, live: Boolean(live) });
-    return { status, checks: live ? [...checks, { id: "live-snapshot", ...live }] : checks };
+    const report = buildBrowserDoctorReport({ status, live: Boolean(live) });
+    return live
+      ? { ...report, checks: [...report.checks, { id: "live-snapshot", ...live }] }
+      : report;
   };
+
+  it.each([false, true])(
+    "keeps automatic node selection in doctor hints (deep=%s)",
+    async (live) => {
+      const before = doctorReport("cold", undefined, "user");
+      const failed = doctorReport(
+        "attached",
+        {
+          status: "fail",
+          summary: "tab not found",
+          fixHint:
+            "List the open tabs with openclaw browser --browser-profile user tabs, select one with openclaw browser --browser-profile user focus <tab>, then retry with openclaw browser --browser-profile user doctor --deep.",
+        },
+        "user",
+      );
+      gateway.mockImplementation(async (_method, _opts, req) =>
+        req.path === "/profiles" ? { profiles: [] } : req.query?.deep ? failed : before,
+      );
+
+      await run(live ? ["doctor", "--deep"] : ["doctor"]);
+
+      const output = lastRuntimeLog();
+      expect(output).toContain("OK profile: user (chrome-mcp)");
+      expect(output).toContain("openclaw browser doctor --deep");
+      expect(output).not.toContain("--browser-profile");
+      if (live) {
+        expect(output).toContain(
+          "openclaw browser tabs, select one with openclaw browser focus <tab>",
+        );
+      }
+      expectHumanOutput(1);
+    },
+  );
 
   it.each(["cold", "helper"] as const)(
     "reports a %s existing session as not attached without contacting it",
