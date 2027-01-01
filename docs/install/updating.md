@@ -560,6 +560,7 @@ A failed trial rolls back automatically. To go back on purpose to a version that
 can read the current state:
 
 ```bash
+openclaw update --tag <known-good-version> --dry-run
 openclaw update --tag <known-good-version>
 ```
 

@@ -353,25 +353,37 @@ it.each(["unbuildable", "older-schema"] as const)(
   },
 );
 
-it("replaces an unstarted first dev switch when the package switches to dev again", async () => {
+it.each([
+  ["an unstarted first dev switch", "pending", false],
+  ["an unstarted first dev switch whose package folder is gone", "pending", true],
+  ["a rolled-back first dev switch whose package folder is gone", "rolled-back", true],
+] as const)("replaces %s when the package switches to dev again", async (_name, phase, moved) => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const service = createMockGatewayService({ hasInstalledDefinition: async () => false });
   vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(service);
   vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(service);
   const { checkout, sha } = await repository(false, ">=1", true);
   vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
-  const serving = path.join(root, "npm-package");
-  await fs.mkdir(serving);
-  await writeFixtureFiles(serving, {
-    "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
-  });
+  let serving = path.join(await fs.realpath(root), "npm-package");
+  const installPackage = async () => {
+    await fs.mkdir(serving);
+    await writeFixtureFiles(serving, {
+      "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
+    });
+  };
+  await installPackage();
   openOpenClawStateDatabase({ env: process.env });
   vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
+    if (runs.length === 2) {
+      expect(await fs.realpath(slot)).toBe(serving);
+      expect((await readTrial())?.runId).toBe(runs[0]);
+    }
     const releaseRoot = path.join(params.staging, "openclaw");
     await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
     return { ok: true, releaseRoot, version: targetVersion };
   });
-  const runs = [];
+  const runs: string[] = [];
+  const slot = path.join(root, "state", "git-install", "openclaw");
   for (let attempt = 0; attempt < 2; attempt++) {
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
     runs.push(runId);
@@ -385,12 +397,26 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
         node,
       }),
     ).toMatchObject({ status: "pending" });
+    if (attempt === 0 && moved) {
+      const trial = (await readTrial())!;
+      expect(await fs.realpath(slot)).toBe(serving);
+      await fs.rm(serving, { recursive: true });
+      serving = path.join(path.dirname(serving), "other-npm-package");
+      await installPackage();
+      await expect(fs.realpath(slot)).rejects.toMatchObject({ code: "ENOENT" });
+      if (phase === "rolled-back") {
+        await writeTrial({ ...trial, phase, outcome: { status: phase, at: Date.now() } });
+      }
+    }
   }
+  expect(await fs.realpath(slot)).toBe(serving);
   expect(await readTrial()).toMatchObject({ runId: runs[1], phase: "pending" });
-  expect(await getUpdateRunAsync(runs[0]!)).toMatchObject({
-    status: "failed",
-    reason: "interrupted",
-  });
+  if (phase === "pending") {
+    expect(await getUpdateRunAsync(runs[0]!)).toMatchObject({
+      status: "failed",
+      reason: "interrupted",
+    });
+  }
 });
 
 describe("preparing the selected Git release", () => {
@@ -1139,86 +1165,92 @@ describe("preparing the selected Git release", () => {
     expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
   });
 
-  it.each(["owned-marker", "foreign-marker", "missing-slot", "first-pending"] as const)(
-    "handles a source rollback with %s without adopting the updater",
-    async (state) => {
-      const fixture = await selectedRelease();
-      vi.stubEnv("GIT_COMMIT", fixture.targetSha);
-      let restored = path.join(root, "restored");
-      await fixture.git("worktree", "add", "--detach", restored, fixture.servingSha);
-      restored = await fs.realpath(restored);
-      await fs.cp(path.join(fixture.serving, "dist"), path.join(restored, "dist"), {
-        recursive: true,
-      });
-      await fs.writeFile(
-        path.join(restored, ".openclaw-launcher"),
-        `${path.join(fixture.prefix, state === "foreign-marker" ? "other-launcher.mjs" : "openclaw-launcher.mjs")}\n`,
-      );
-      await switchLink(path.relative(fixture.prefix, restored));
-      await writeTrial({
-        v: 2,
-        runId: "rolled-back-update",
-        phase: state === "first-pending" ? "pending" : "rolled-back",
-        target: path.relative(fixture.prefix, fixture.serving),
-        previous: path.relative(fixture.prefix, restored),
-        version: targetVersion,
-        createdAt: 0,
-        attempts: state === "first-pending" ? 0 : 1,
-      });
-      const previousTrial = await readTrial();
-      if (state === "missing-slot") {
-        await fs.unlink(path.join(fixture.prefix, "openclaw"));
-      }
-      if (state === "owned-marker") {
-        const gateway = await createUpdateRunAsync({ trigger: "api" });
-        const current = await prepareUpdate({
-          runId: gateway.runId,
-          runningRoot: restored,
-          runningVersion: servingVersion,
-          channel: "dev",
-          sha: fixture.servingSha,
-          node,
-        });
-        expect(current.status).toBe("current");
-        expect((await getUpdateRunAsync(gateway.runId))?.reason).toBe("already-current");
-        expect(await readTrial()).toEqual(previousTrial);
-      }
-      const run = await createUpdateRunAsync({
-        trigger: "cli",
-        before: { version: targetVersion },
-      });
-
-      const requested = state === "owned-marker" ? fixture.servingSha : fixture.targetSha;
-      const result = await prepareUpdate({
-        runId: run.runId,
-        runningRoot: fixture.updater,
-        runningVersion: targetVersion,
+  it.each([
+    "owned-marker",
+    "foreign-marker",
+    "missing-slot",
+    "missing-previous",
+    "first-pending",
+  ] as const)("handles a source rollback with %s without adopting the updater", async (state) => {
+    const fixture = await selectedRelease();
+    vi.stubEnv("GIT_COMMIT", fixture.targetSha);
+    let restored = path.join(root, "restored");
+    await fixture.git("worktree", "add", "--detach", restored, fixture.servingSha);
+    restored = await fs.realpath(restored);
+    await fs.cp(path.join(fixture.serving, "dist"), path.join(restored, "dist"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(restored, ".openclaw-launcher"),
+      `${path.join(fixture.prefix, state === "foreign-marker" ? "other-launcher.mjs" : "openclaw-launcher.mjs")}\n`,
+    );
+    await switchLink(path.relative(fixture.prefix, restored));
+    await writeTrial({
+      v: 2,
+      runId: "rolled-back-update",
+      phase: state === "first-pending" ? "pending" : "rolled-back",
+      target: path.relative(fixture.prefix, fixture.serving),
+      previous: path.relative(
+        fixture.prefix,
+        state === "missing-previous" ? `${restored}-gone` : restored,
+      ),
+      version: targetVersion,
+      createdAt: 0,
+      attempts: state === "first-pending" ? 0 : 1,
+    });
+    const previousTrial = await readTrial();
+    if (state === "missing-slot") {
+      await fs.unlink(path.join(fixture.prefix, "openclaw"));
+    }
+    if (state === "owned-marker") {
+      const gateway = await createUpdateRunAsync({ trigger: "api" });
+      const current = await prepareUpdate({
+        runId: gateway.runId,
+        runningRoot: restored,
+        runningVersion: servingVersion,
         channel: "dev",
-        sha: requested,
-        gitPin: state === "owned-marker" ? { ref: requested, yes: true, json: true } : undefined,
+        sha: fixture.servingSha,
         node,
       });
+      expect(current.status).toBe("current");
+      expect((await getUpdateRunAsync(gateway.runId))?.reason).toBe("already-current");
+      expect(await readTrial()).toEqual(previousTrial);
+    }
+    const run = await createUpdateRunAsync({
+      trigger: "cli",
+      before: { version: targetVersion },
+    });
 
-      if (state === "owned-marker" || state === "first-pending") {
-        expect(result.status).toBe("pending");
-        const pending = (await readTrial())!;
-        expect(path.resolve(fixture.prefix, pending.previous)).toBe(restored);
-        const next = path.resolve(fixture.prefix, pending.target);
-        expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(requested);
-      } else {
-        expect(result).toMatchObject({
-          status: "failed",
-          reason: state === "foreign-marker" ? "dirty" : "update-failed",
-        });
-        expect(await readTrial()).toEqual(previousTrial);
-      }
-      if (state !== "missing-slot") {
-        expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(restored);
-      } else {
-        expect(await fs.lstat(path.join(fixture.prefix, "openclaw")).catch(() => null)).toBeNull();
-      }
-    },
-  );
+    const requested = state === "owned-marker" ? fixture.servingSha : fixture.targetSha;
+    const result = await prepareUpdate({
+      runId: run.runId,
+      runningRoot: fixture.updater,
+      runningVersion: targetVersion,
+      channel: "dev",
+      sha: requested,
+      gitPin: state === "owned-marker" ? { ref: requested, yes: true, json: true } : undefined,
+      node,
+    });
+
+    if (state === "owned-marker" || state === "first-pending") {
+      expect(result.status).toBe("pending");
+      const pending = (await readTrial())!;
+      expect(path.resolve(fixture.prefix, pending.previous)).toBe(restored);
+      const next = path.resolve(fixture.prefix, pending.target);
+      expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(requested);
+    } else {
+      expect(result).toMatchObject({
+        status: "failed",
+        reason: state === "foreign-marker" ? "dirty" : "update-failed",
+      });
+      expect(await readTrial()).toEqual(previousTrial);
+    }
+    if (state !== "missing-slot") {
+      expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(restored);
+    } else {
+      expect(await fs.lstat(path.join(fixture.prefix, "openclaw")).catch(() => null)).toBeNull();
+    }
+  });
 
   it.each([
     { ends: "Windows never unlocks the new one", cancelled: false, reason: "update-failed" },

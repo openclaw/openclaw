@@ -128,6 +128,60 @@ async function seedSharedUsage(state: {
 const rowTokens = (result: SessionsUsageResult) =>
   result.sessions.reduce((sum, row) => sum + (row.usage?.totalTokens ?? 0), 0);
 
+it("counts only ranked sessions in a selected day's provider split without dropping calendar usage", async () => {
+  await withOpenClawTestState({ label: "usage-provider-selection" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+    const now = Date.UTC(2026, 11, 30, 12);
+    for (const [id, provider, tokens] of [
+      ["first", "cloud", 60],
+      ["second", "local", 40],
+      ["removed", "cloud", 10],
+    ] as const) {
+      const scope = dashboardScope(id, storePath);
+      await upsertSessionEntryCore(scope, { sessionId: id, updatedAt: now });
+      await persistSessionTranscriptTurn(scope, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [{ message: { ...usageMessage(tokens, now), model: "Nova", provider }, now }],
+      });
+    }
+    const refresh = () => refreshUsage({ agentId, config, waitForRefresh: true });
+    await refresh();
+    const key = dashboardScope("removed", storePath).sessionKey;
+    await deleteSessionEntryLifecycle({
+      agentId,
+      storePath,
+      target: { canonicalKey: key, storeKeys: [key] },
+      archiveTranscript: false,
+      deleteTranscriptWithoutArchive: true,
+    });
+    await refresh();
+    const date = "2026-12-30";
+    const result = await readUsage(
+      {
+        projection: "overview",
+        startDate: date,
+        endDate: date,
+        mode: "utc",
+        groupBy: "family",
+        selectedDays: [date],
+        creatorModel: { model: "Nova" },
+      },
+      undefined,
+      config,
+    );
+    expect(result.aggregates.modelDaily?.reduce((sum, row) => sum + row.tokens, 0)).toBe(110);
+    expect(result.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens: 100 }]);
+    expect(result.overview?.creatorModelUsage?.providers).toEqual([
+      { provider: "cloud", tokens: 60 },
+      { provider: "local", tokens: 40 },
+    ]);
+  });
+});
+
 it("never credits fully unnamed tokens to a recorded-provider comparison", async () => {
   await withOpenClawTestState({ label: "usage-comparison-unnamed" }, async (state) => {
     await state.writeConfig({ plugins: { enabled: false } });
