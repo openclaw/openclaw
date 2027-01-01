@@ -116,6 +116,38 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys.sorted() == texts.sorted())
     }
 
+    @Test(arguments: [
+        ("/btw What does this mean?", nil, "/btw\n> **Molty:** Set $home to $5.\n\nWhat does this mean?"),
+        ("/side : Why?", nil, "/btw\n> **Molty:** Set $home to $5.\n\nWhy?"),
+        ("/btw Why?", "original", "/btw Why?"),
+        ("/btw :", "original", "/btw :"),
+        ("/btw /status", "original", "/btw /status"),
+        ("/status", "original", "/status"),
+    ]) @MainActor
+    func `a side question takes the selected message along`(
+        typed: String,
+        original: String?,
+        sent: String) async throws
+    {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.setReplyTarget(
+            messageID: UUID(), text: "Set $home to $5.", senderLabel: "Molty", sourceMessageID: original)
+        model.input = typed
+        await model.send()?.value
+        let isQuestion = sent.contains("?")
+        let commands = await store.loadCommands()
+        #expect(commands.map(\.text) == [sent])
+        #expect(commands.map(\.replyToId) == [isQuestion ? original : nil])
+        #expect((model.replyTarget == nil) == isQuestion)
+    }
+
     @Test(arguments: ["/ new ideas", "/new@other hello", "/newer hello"]) @MainActor
     func `text that only looks like slash new stays in the open chat`(typed: String) async throws {
         let (store, databases, directory) = try makeOutboxStore()
