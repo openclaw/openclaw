@@ -90,4 +90,21 @@ describe("reply settlement observer isolation", () => {
     expect(onError).toHaveBeenCalledExactlyOnceWith(observerFailure, { kind: "final" });
     expect(getTotalPendingReplies()).toBe(initialPending);
   });
+
+  it("counts nothing when the run lookup throws", () => {
+    const initialPending = getTotalPendingReplies();
+    const onIdle = vi.fn();
+    const dispatcher = createReplyDispatcher({
+      deliver: async () => {},
+      getRunId: () => {
+        throw new Error("run lookup failed");
+      },
+      onIdle,
+    });
+    expect(() => dispatcher.sendFinalReply({ text: "Reply" })).toThrow("run lookup failed");
+    dispatcher.markComplete();
+
+    expect(onIdle).toHaveBeenCalledOnce();
+    expect(getTotalPendingReplies()).toBe(initialPending);
+  });
 });

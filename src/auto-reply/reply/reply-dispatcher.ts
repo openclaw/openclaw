@@ -507,6 +507,11 @@ export function createReplyDispatcher(
       normalizedPrimary.kind === "deliver" && normalizedFallback?.kind === "deliver"
         ? replaceDispatchPayload(input, normalizedFallback.payload)
         : null;
+    const dispatchInfo = buildReplyDispatchRuntimeInfo(
+      normalizedInput.kind === "prepared" ? normalizedInput.plan.payload : normalizedInput.payload,
+      kind,
+      completeCalled ? undefined : options.getRunId?.(),
+    );
     queuedCounts[kind] += 1;
     pendingState.pending += 1;
     if (deliveryOutcomeTracker) {
@@ -518,11 +523,6 @@ export function createReplyDispatcher(
       sentFirstBlock = true;
     }
     let deliveryOutcome: ReplyDispatchDeliveryOutcome = "failed-before-deliver";
-    const dispatchInfo = buildReplyDispatchRuntimeInfo(
-      normalizedInput.kind === "prepared" ? normalizedInput.plan.payload : normalizedInput.payload,
-      kind,
-      completeCalled ? undefined : options.getRunId?.(),
-    );
     const delivery = scheduleDelivery(async () => {
       if (shouldDelay) {
         const delayMs = getHumanDelay(options.humanDelay);
