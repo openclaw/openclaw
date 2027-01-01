@@ -74,6 +74,29 @@ beforeEach(() => {
 afterEach(restoreMocksAndEnvs);
 
 describe("Doctor refused-migration maintenance outcome", () => {
+  it.each([
+    ["fails the command", undefined, [[1]]],
+    ["does not fail an update", "1", []],
+  ])(
+    "finishes maintenance after an incomplete config repair and %s",
+    async (_name, update, exits) => {
+      await withDoctorState(
+        async () => {
+          mocks.runContributions.mockImplementationOnce(async (ctx) => {
+            ctx.configResult.repairIncomplete = true;
+          });
+          maintenance.finish.mockClear();
+          const runtime = createDoctorRuntime();
+          await runDoctorHealthFlow(runtime, repairOptions);
+          expect(maintenance.finish).toHaveBeenCalledOnce();
+          expect(maintenance.finish.mock.calls[0]?.[0]).toBeDefined();
+          expect(runtime.exit.mock.calls).toEqual(exits);
+        },
+        { OPENCLAW_UPDATE_IN_PROGRESS: update },
+      );
+    },
+  );
+
   it.each([false, true])(
     "publishes only after maintenance custody settles (fails=$fails)",
     async (fails) => {

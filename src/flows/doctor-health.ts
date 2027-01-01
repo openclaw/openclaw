@@ -40,6 +40,7 @@ import { withDeferredDebugProxyCapture } from "../proxy-capture/runtime-deferral
 import type { RuntimeEnv } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
+import { isUpdateDoctorRun } from "./doctor-health-contribution-utils.js";
 import {
   createDoctorHealthFindingBuffer,
   recordDoctorHealthWarnings,
@@ -598,11 +599,19 @@ async function runDoctorHealthFlowWithResult(
       exitCode = UPDATE_POST_INSTALL_DOCTOR_ADVISORY_EXIT_CODE;
       return;
     }
+    const repairIncomplete = ctx.configResult.repairIncomplete && !isUpdateDoctorRun(process.env);
+    if (repairIncomplete) {
+      exitCode = 1;
+    }
     if (pluginLoadFailed) {
       startup.showDoctorOutro("Doctor finished with plugin load errors.");
       if (options.nonInteractive && !updatePhase.isUpdateDoctorLintPass(process.env)) {
         exitCode = 1;
       }
+      return;
+    }
+    if (repairIncomplete) {
+      startup.showDoctorOutro("Doctor finished, but some config fixes were not applied.");
       return;
     }
   } catch (error) {

@@ -161,7 +161,7 @@ async function collectChannelDoctorMutations(
       mutations.push(mutation);
       nextCfg = mutation.config;
     } else if (mutation?.warnings?.length) {
-      mutations.push({ config: nextCfg, changes: [], warnings: mutation.warnings });
+      mutations.push({ ...mutation, config: nextCfg });
     }
   }
   return mutations;

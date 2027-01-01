@@ -661,6 +661,7 @@ describe("doctor config flow", () => {
     expect(first.shouldWriteConfig).toBe(true);
     expect(first.repairIncomplete).toBe(true);
 
+    terminalNoteMock.mockClear();
     await using second = await runConfig({
       config: { channels: { matrix: { accounts: { bot2 } } } },
       repair: true,

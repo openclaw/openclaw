@@ -3034,16 +3034,6 @@ describe("doctor health contributions", () => {
       );
     });
 
-    it.each([
-      ["blocks a repair", {}, { status: "error" }],
-      ["does not fail an update", { OPENCLAW_UPDATE_IN_PROGRESS: "1" }, undefined],
-    ])("%s that left a channel setting unconverted", async (_name, env, expected) => {
-      const ctx = createDoctorContext({ shouldRepair: true, env });
-      ctx.configResult.repairIncomplete = true;
-      await requireDoctorContribution("doctor:final-config-validation").run(ctx);
-      expect(ctx.postInstallDoctorResult).toEqual(expected);
-    });
-
     it("skips plugin schema validation for final validation during update doctor runs", async () => {
       const contribution = requireDoctorContribution("doctor:final-config-validation");
 

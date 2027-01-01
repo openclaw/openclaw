@@ -685,7 +685,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     ...(configRepairWarnings.length || configAdvisories.length
       ? { warnings: [...new Set([...configRepairWarnings, ...configAdvisories])] }
       : {}),
-    ...(repairIncomplete ? { repairIncomplete } : {}),
+    ...(shouldRepair && repairIncomplete ? { repairIncomplete } : {}),
     ...(shouldWriteConfig && pendingChangePanels.length > 0 ? { pendingChangePanels } : {}),
     previousQQBotDefaultAccountId: resolveNamedQQBotDefaultAccount(preflight.rosterMigrationSource),
     sourceConfigValid: snapshot.valid,
