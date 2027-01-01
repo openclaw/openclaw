@@ -12,6 +12,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import type { ModelAuthStatusResult, ModelCatalogResult } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installProviderFromCatalog, openProviderCatalog } from "./model-providers.test-support.ts";
 import {
   loginHistoryMarker,
   loginOrigin,
@@ -156,8 +157,9 @@ suite.define(() => {
           await expect.poll(() => modal.count()).toBe(0);
         };
         const begin = async () => {
+          await openProviderCatalog(page);
           await page.locator("[data-models-catalog-search]").fill(loginProvider);
-          await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+          await installProviderFromCatalog(page, loginProvider);
           const link = page.locator(".wizard-step__external-link");
           await link.waitFor();
           const popup = context.waitForEvent("page");

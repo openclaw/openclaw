@@ -55,7 +55,7 @@ suite.define(() => {
             ...(preparedRef ? { preparedModelRef: local } : {}),
           });
           const use = page.locator(`button[data-candidate-kind="${kind}"]`);
-          expect(await use.getAttribute("aria-label")).toBe("Install Ollama");
+          expect(await use.getAttribute("aria-label")).toBe(`Test & use for this agent: ${local}`);
           expect(
             await page.locator('[data-models-catalog-provider^="candidate:"]').textContent(),
           ).toContain("Test & use for this agent");

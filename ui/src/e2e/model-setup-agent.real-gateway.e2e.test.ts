@@ -5,6 +5,7 @@ import { waitForControlUiDocument } from "../../../src/commands/control-ui-hando
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installProviderFromCatalog, openProviderCatalog } from "./model-providers.test-support.ts";
 import {
   loginOrigin,
   loginProvider,
@@ -104,8 +105,9 @@ suite.define(() => {
               await selectedAgent.filter({ hasText: "Atlas" }).waitFor();
             }
           }
+          await openProviderCatalog(page);
           await page.locator("[data-models-catalog-search]").fill(loginProvider);
-          await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+          await installProviderFromCatalog(page, loginProvider);
           const link = page.locator(".wizard-step__external-link");
           await link.waitFor();
           const popup = context.waitForEvent("page");

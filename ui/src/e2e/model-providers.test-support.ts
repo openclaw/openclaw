@@ -5,7 +5,7 @@ import { expect } from "vitest";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import type { MockGatewayControls, MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
 
-export async function installProviderFromCatalog(page: Page, provider: string) {
+export async function openProviderCatalog(page: Page) {
   const catalog = page.locator("[data-models-catalog]");
   const add = page.locator("[data-models-add-provider]");
   await expect
@@ -14,10 +14,15 @@ export async function installProviderFromCatalog(page: Page, provider: string) {
         (await catalog.isVisible()) || ((await add.count()) > 0 && (await add.isEnabled())),
     )
     .toBe(true);
-  if (!(await catalog.isVisible())) {
+  if (new URL(page.url()).searchParams.get("connect") !== "1" && !(await catalog.isVisible())) {
     await add.click();
   }
   await catalog.waitFor();
+  return catalog;
+}
+
+export async function installProviderFromCatalog(page: Page, provider: string) {
+  const catalog = await openProviderCatalog(page);
   await catalog.locator(`[data-models-catalog-provider="account:${provider}"] button`).click();
 }
 
