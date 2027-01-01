@@ -9,7 +9,6 @@ import {
   projectSessionSharingEntry,
 } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
-import { continuesAutomationStart } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import { matchesSessionParticipationSource } from "../config/sessions/session-participation-source.js";
@@ -20,9 +19,11 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import { isConfiguredSessionStoreAgentId } from "../config/sessions/targets-configured-agents.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { SessionAccessRefusedError } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
+import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import {
   waitForAgentDatabaseWriteAdmission,
@@ -172,6 +173,16 @@ export async function prepareSessionSystemTurnAuthority(
   return profileId
     ? prepareSessionPrincipalRunAuthority({ ...params, profileId, sessionPrincipal: true })
     : undefined;
+}
+
+function continuesAutomationStart(entry: InternalSessionEntry | undefined): boolean {
+  const owner = entry?.owner;
+  return (
+    isCronRunSessionKey(entry?.$creatorSession?.sessionKey) &&
+    owner?.assignedBy?.type === "agent" &&
+    (owner.assignedAt ?? Infinity) <= (entry?.createdAt ?? 0) &&
+    !entry?.operatorSources?.[owner.actor.id ?? ""]
+  );
 }
 
 export async function prepareSessionPrincipalRunAuthority(
