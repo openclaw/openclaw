@@ -14,17 +14,18 @@ for current Box details, or [Linux server](/vps) for a new self-managed setup.
 
 Find the Box ID and regional SSH host in the Upstash Console. Substitute them
 below; the original guide used `us-east-1.box.upstash.com` for a US East Box.
-Use the Box API key as the SSH password when prompted, and keep it private. If
-local port `18789` is in use, choose a free local port and use that port in the
-browser URL.
+Use the Box API key as the SSH password when prompted, and keep it private.
+Both examples use local port `18790` so a Gateway already using `18789` on
+your computer can keep running. The Box still listens on `18789`.
 
 ```bash
-ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 18789:127.0.0.1:18789 <box-id>@<box-host>
+ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:18790:127.0.0.1:18789 '<box-id>@<box-host>'
 ```
 
-With the tunnel active, open the local dashboard and [sign in and pair your
-browser](/web/control-ui#open-it). Keep the Gateway on loopback rather than
-exposing its port publicly.
+With the tunnel active, open `http://127.0.0.1:18790/` and [sign in and pair
+your browser](/web/control-ui#open-it). If you choose another free local port,
+replace `18790` in both SSH commands and the browser URL. Leave the final
+`18789` unchanged.
 
 <a id="install-openclaw" /><a id="run-onboarding" />
 
@@ -55,7 +56,7 @@ If SSH freezes, reconnect with a clean SSH configuration and keepalives. Use the
 same Box ID, regional host, and local port as above:
 
 ```bash
-ssh -F /dev/null -o ControlMaster=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 18789:127.0.0.1:18789 <box-id>@<box-host>
+ssh -F /dev/null -o ControlMaster=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:18790:127.0.0.1:18789 '<box-id>@<box-host>'
 ```
 
 ## Next steps
