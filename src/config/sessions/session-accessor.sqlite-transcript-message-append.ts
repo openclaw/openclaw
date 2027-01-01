@@ -36,6 +36,7 @@ import {
 } from "./session-accessor.sqlite-transcript-identity.js";
 import type { PreparedTranscriptMessageAppend } from "./session-accessor.sqlite-transcript-message-append.types.js";
 import {
+  assertRecordingLeaf,
   isTranscriptEntryOnActivePathInTransaction,
   resolveTranscriptMessageAppendParent,
 } from "./session-accessor.sqlite-transcript-parent.js";
@@ -155,11 +156,13 @@ function persistRequesterRecovery(
     {
       ...entry,
       ...lifecycle,
-      resumeAfterRestart: createRestartResumeMarker({
-        sourceRunId: runId,
-        admittedSource,
-        sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
-      }),
+      resumeAfterRestart:
+        recovery.deferredChatRecovery ??
+        createRestartResumeMarker({
+          sourceRunId: runId,
+          admittedSource,
+          sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
+        }),
     },
     { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
   );
@@ -532,6 +535,9 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     return undefined;
   }
 
+  if (!pending && options.recordingLeaf !== undefined) {
+    assertRecordingLeaf(database, resolved.sessionId, options.recordingLeaf);
+  }
   if (!pending && options.expectedTranscript) {
     const current = readTranscriptContextVersionInTransaction(database, resolved.sessionId);
     const expected = options.expectedTranscript;

@@ -163,7 +163,7 @@ Messages missed while the Gateway was down are recovered automatically, with a w
 
 There is no BlueBubbles runtime to switch back to. If verification fails, set `channels.imessage.enabled: false`, confirm the channel stopped with `openclaw channels status`, fix the `imsg` problem, and retry. If automatic config reload is off, follow [manual application](/gateway/configuration/hot-reload).
 
-To import the pre-June `imessage/reply-cache.jsonl` file, [upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions) and run its Doctor first. Current releases leave the old file untouched.
+To import the pre-June `imessage/reply-cache.jsonl` file, [upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions) and run its Doctor first. Current releases don't import it: `openclaw doctor --fix` moves it into `imessage/retired-before-july-2026/` and keeps it there. Gateway startup may already have moved it.
 
 ## Related
 

@@ -6,6 +6,7 @@ import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.node.ConnectionManager
 import ai.openclaw.app.voice.TalkModeManager
+import ai.openclaw.app.voice.VoiceWakeWordsSave
 import android.Manifest
 import android.content.Context
 import android.os.Bundle
@@ -63,8 +64,7 @@ class VoiceWakeRuntimeTest {
     runtime.setVoiceWakeWords(listOf("hey claw"))
 
     assertEquals(listOf("openclaw", "claude", "computer"), runtime.voiceWakeWords.value)
-    assertEquals("Connect to a Gateway to save wake words", runtime.voiceWakeWordsNoticeText.value)
-    assertFalse(runtime.voiceWakeWordsSaving.value)
+    assertEquals(VoiceWakeWordsSave.Failed, runtime.voiceWakeWordsSave.value)
   }
 
   @Test
@@ -162,11 +162,11 @@ class VoiceWakeRuntimeTest {
       runtime.setVoiceWakeWords(listOf("local draft"))
       gateway.request("voicewake.set")
       withTimeout(5_000) {
-        while (runtime.voiceWakeWordsSaving.value || runtime.voiceWakeWordsNoticeText.value == null) delay(10)
+        while (runtime.voiceWakeWordsSave.value !in setOf(VoiceWakeWordsSave.Saved, VoiceWakeWordsSave.Failed)) delay(10)
       }
 
       assertEquals(listOf("gateway claw"), runtime.voiceWakeWords.value)
-      assertEquals("Wake words saved", runtime.voiceWakeWordsNoticeText.value)
+      assertEquals(VoiceWakeWordsSave.Saved, runtime.voiceWakeWordsSave.value)
     }
 
   @Test
@@ -182,11 +182,11 @@ class VoiceWakeRuntimeTest {
       runtime.setVoiceWakeWords(listOf("local draft"))
       gateway.request("voicewake.set")
       withTimeout(5_000) {
-        while (runtime.voiceWakeWordsSaving.value || runtime.voiceWakeWordsNoticeText.value == null) delay(10)
+        while (runtime.voiceWakeWordsSave.value !in setOf(VoiceWakeWordsSave.Saved, VoiceWakeWordsSave.Failed)) delay(10)
       }
 
       assertEquals(listOf("openclaw", "claude", "computer"), runtime.voiceWakeWords.value)
-      assertEquals("Could not save wake words", runtime.voiceWakeWordsNoticeText.value)
+      assertEquals(VoiceWakeWordsSave.Failed, runtime.voiceWakeWordsSave.value)
     }
 
   @Test
@@ -202,16 +202,16 @@ class VoiceWakeRuntimeTest {
       runtime.setVoiceWakeWords(listOf("stale words"))
       gateway.request("voicewake.set")
       withTimeout(5_000) {
-        while (!runtime.voiceWakeWordsSaving.value) delay(10)
+        while (runtime.voiceWakeWordsSave.value != VoiceWakeWordsSave.Saving) delay(10)
       }
       writeField(runtime, "gatewayDataGeneration", readField<Long>(runtime, "gatewayDataGeneration") + 1)
       response.complete("""{"triggers":["stale words"]}""")
       withTimeout(5_000) {
-        while (runtime.voiceWakeWordsSaving.value) delay(10)
+        while (runtime.voiceWakeWordsSave.value == VoiceWakeWordsSave.Saving) delay(10)
       }
 
       assertEquals(listOf("openclaw", "claude", "computer"), runtime.voiceWakeWords.value)
-      assertEquals(null, runtime.voiceWakeWordsNoticeText.value)
+      assertEquals(null, runtime.voiceWakeWordsSave.value)
     }
 
   @Test
@@ -228,7 +228,7 @@ class VoiceWakeRuntimeTest {
       runtime.setVoiceWakeWords(listOf("local draft"))
       gateway.request("voicewake.set")
       withTimeout(5_000) {
-        while (!runtime.voiceWakeWordsSaving.value) delay(10)
+        while (runtime.voiceWakeWordsSave.value != VoiceWakeWordsSave.Saving) delay(10)
       }
       runtime.applyNodeVoiceWakeWords(
         endpointStableId = endpoint.stableId,
@@ -237,7 +237,7 @@ class VoiceWakeRuntimeTest {
       )
       response.complete("""{"triggers":["local draft"]}""")
       withTimeout(5_000) {
-        while (runtime.voiceWakeWordsSaving.value) delay(10)
+        while (runtime.voiceWakeWordsSave.value == VoiceWakeWordsSave.Saving) delay(10)
       }
 
       assertEquals(listOf("newer gateway words"), runtime.voiceWakeWords.value)
@@ -288,7 +288,7 @@ class VoiceWakeRuntimeTest {
     runtime.setVoiceWakeWords(listOf("stale overwrite"))
 
     assertEquals(listOf("openclaw", "claude", "computer"), runtime.voiceWakeWords.value)
-    assertEquals("Connect to a Gateway to save wake words", runtime.voiceWakeWordsNoticeText.value)
+    assertEquals(VoiceWakeWordsSave.Failed, runtime.voiceWakeWordsSave.value)
   }
 
   @Test

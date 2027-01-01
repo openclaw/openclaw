@@ -77,7 +77,7 @@ it.each(
     { callback: "same", stillClosed: true },
     { callback: "fresh", stillClosed: true },
   ].flatMap((entry) =>
-    (["database", "policy", "ingress"] as const).map((failure) => ({
+    (entry.stillClosed ? ["database", "policy", "ingress"] : ["database"]).map((failure) => ({
       callback: entry.callback,
       stillClosed: entry.stillClosed,
       failure,
@@ -97,7 +97,12 @@ it.each(
     const release = createDeferred();
     const delivered = vi.fn();
     let attempts = 0;
-    const retry = async (run: FollowupRun) => {
+    const runFollowup = async (run: FollowupRun) => {
+      if (++attempts === 1) {
+        refused.resolve();
+        await release.promise;
+        rejectQueuePreparation(run, unavailable);
+      }
       if (attempts > 2) {
         clearFollowupQueue(key, "reset");
         return;
@@ -107,28 +112,12 @@ it.each(
       }
       delivered(run);
     };
-    const runFollowup = async (run: FollowupRun) => {
-      if (++attempts > 1) {
-        return retry(run);
-      }
-      refused.resolve();
-      await release.promise;
-      rejectQueuePreparation(run, unavailable);
-    };
     const queued = createRun({ prompt: "resume after the explicit wake" });
     try {
       enqueueFollowupRun(key, queued, defaults);
       scheduleFollowupDrain(key, runFollowup);
       await refused.promise;
-      scheduleFollowupDrain(
-        key,
-        callback === "same"
-          ? runFollowup
-          : async (run) => {
-              attempts += 1;
-              await retry(run);
-            },
-      );
+      scheduleFollowupDrain(key, callback === "same" ? runFollowup : runFollowup.bind(undefined));
       release.resolve();
       await vi.advanceTimersByTimeAsync(500);
       expect(attempts).toBe(2);

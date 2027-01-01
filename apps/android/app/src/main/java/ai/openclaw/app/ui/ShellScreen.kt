@@ -2,7 +2,6 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.ui.chat.rememberChatOfflineNotice
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -28,7 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.stringResource
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.launch
 
@@ -40,6 +38,7 @@ internal enum class Tab {
   ProvidersModels,
   Files,
   Dashboard,
+  DashboardPages,
 }
 
 @Composable
@@ -63,7 +62,7 @@ fun ShellScreen(
     FoldAwareContent(
       features = features,
       modifier = modifier.background(ClawTheme.colors.canvas),
-      sidebarPanesEnabled = pendingTrust == null,
+      sidebarPanesEnabled = !commandOpen && pendingTrust == null,
       tabletopEnabled = nav.activeTab == Tab.Chat && !commandOpen && pendingTrust == null,
     ) { foldBounds ->
       val sidebarPanes = foldBounds.sidebar
@@ -78,7 +77,6 @@ fun ShellScreen(
         if (!permanentSidebar) drawerScope.launch { sidebarDrawerState.close() }
       }
       val openChat: () -> Unit = {
-        commandOpen = false
         nav.selectTab(Tab.Chat)
         closeSidebar()
       }
@@ -161,7 +159,6 @@ fun ShellScreen(
 
       val sessionActions = rememberSessionActions(viewModel)
       val openSession: (ChatSessionEntry) -> Unit = { session ->
-        commandOpen = false
         viewModel.switchChatSession(session.key, session.ownerAgentId)
         nav.openSession(session, chatSessions, activeGatewayStableId)
       }
@@ -175,7 +172,6 @@ fun ShellScreen(
           else -> SidebarDestination.entries.firstOrNull { it.tab == nav.activeTab }
         }
       val selectSidebarDestination: (SidebarDestination) -> Unit = { destination ->
-        commandOpen = false
         val route = destination.settingsRoute
         if (route != null) {
           nav.openSettingsRoute(route)
@@ -194,7 +190,6 @@ fun ShellScreen(
           drawerState = sidebarDrawerState,
           sidebarPanes = sidebarPanes,
           sidebarBand = foldBounds.sidebarBand,
-          gesturesEnabled = !commandOpen,
           drawerContent = {
             OpenClawSidebar(
               viewModel = viewModel,
@@ -205,8 +200,8 @@ fun ShellScreen(
               activeDestination = activeSidebarDestination,
               connection = gatewayConnectionDisplay,
               visible =
-                pendingTrust == null &&
-                  (permanentSidebar || (!commandOpen && (sidebarDrawerState.isOpen || sidebarDrawerState.targetValue == DrawerValue.Open))),
+                !commandOpen && pendingTrust == null &&
+                  (permanentSidebar || sidebarDrawerState.isOpen || sidebarDrawerState.targetValue == DrawerValue.Open),
               onClose = closeSidebar,
               onOpenSessionActions = sessionActions::openMenu,
               onNewSession = {
@@ -251,42 +246,46 @@ fun ShellScreen(
             onOpenSidebar = openSidebar,
             onOpenCommand = { commandOpen = true },
           )
-          if (commandOpen) {
-            GlobalSearchScreen(
-              viewModel = viewModel,
-              onDismiss = { commandOpen = false },
-              onOpenPage = { page ->
-                when (page) {
-                  is SearchPage.Destination -> {
-                    nav.openDetailTab(checkNotNull(page.destination.tab))
-                    page.destination.sessionFilter?.let { nav.sessionFilter = it }
-                  }
-
-                  is SearchPage.Settings -> {
-                    when {
-                      // Keep the provider command on its standalone screen; entering
-                      // Settings detail would also start the Home summary refreshes.
-                      page.route == SettingsRoute.ProvidersModels -> nav.openDetailTab(Tab.ProvidersModels)
-
-                      page.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openSettingsRouteFromHome(page.route)
-
-                      else -> nav.openSettingsRoute(page.route)
-                    }
-                  }
-                }
-                commandOpen = false
-              },
-              onOpenSession = openSession,
-              onOpenMessage = { hit ->
-                viewModel.openChatMessage(hit)
-                nav.selectTab(Tab.Chat)
-                commandOpen = false
-              },
-            )
-          }
         }
 
         SessionActionsHost(sessionActions, viewModel, onOpenChat = openChat)
+
+        if (commandOpen) {
+          GlobalSearchScreen(
+            viewModel = viewModel,
+            onDismiss = { commandOpen = false },
+            onOpenPage = { page ->
+              when (page) {
+                is SearchPage.Destination -> {
+                  nav.openDetailTab(checkNotNull(page.destination.tab))
+                  page.destination.sessionFilter?.let { nav.sessionFilter = it }
+                }
+
+                is SearchPage.Settings -> {
+                  when {
+                    // Keep the provider command on its standalone screen; entering
+                    // Settings detail would also start the Home summary refreshes.
+                    page.route == SettingsRoute.ProvidersModels -> nav.openDetailTab(Tab.ProvidersModels)
+
+                    page.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openNestedSettingsRoute(page.route)
+
+                    else -> nav.openSettingsRoute(page.route)
+                  }
+                }
+              }
+              commandOpen = false
+            },
+            onOpenSession = { session ->
+              openSession(session)
+              commandOpen = false
+            },
+            onOpenMessage = { hit ->
+              viewModel.openChatMessage(hit)
+              nav.selectTab(Tab.Chat)
+              commandOpen = false
+            },
+          )
+        }
 
         gatewayAddition?.let { request ->
           key(request) { GatewayAdditionDialog(viewModel, request) }
@@ -297,8 +296,6 @@ fun ShellScreen(
           // cannot hide a changed TLS identity prompt.
           GatewayTrustDialog(
             prompt = prompt,
-            confirmLabel = stringResource(R.string.trust_and_continue),
-            cancelLabel = stringResource(R.string.cancel),
             onAccept = { viewModel.acceptGatewayTrustPrompt(prompt, it) },
             onUseSystemTrust = { viewModel.useSystemGatewayTrustPrompt(prompt) },
             onDecline = { viewModel.declineGatewayTrustPrompt(prompt) },

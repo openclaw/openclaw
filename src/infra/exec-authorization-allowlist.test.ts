@@ -29,6 +29,51 @@ function evaluate(
 }
 
 describe.skipIf(process.platform === "win32")("authorization-backed exec allowlist", () => {
+  it("requires each dispatch rule with its own arguments, including for a safe bin", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    const outer = { pattern: makeExecutable(cwd, "env") };
+    const lock = { pattern: makeExecutable(cwd, "flock"), argPattern: "^-n guard wc -l$" };
+    const child = { pattern: makeExecutable(cwd, "wc"), argPattern: "^-l$" };
+    const command = "env flock -n guard wc -l";
+    const safe = {
+      safeBins: new Set(["wc"]),
+      trustedSafeBinDirs: await getTrustedSafeBinDirs({ extraDirs: [cwd] }),
+    };
+    for (const allowlist of [
+      [outer, lock],
+      [outer, child],
+      [lock, child],
+    ]) {
+      expect((await evaluate(command, { cwd, env, allowlist })).allowlistSatisfied).toBe(false);
+    }
+    const options = { cwd, env, allowlist: [outer, lock, child] };
+    expect((await evaluate(command, options)).allowlistMatches.map((m) => m.pattern)).toEqual([
+      outer.pattern,
+      lock.pattern,
+      child.pattern,
+    ]);
+    expect((await evaluate("env flock -n other wc -l", options)).allowlistSatisfied).toBe(false);
+    expect((await evaluate(command, { cwd, env, ...safe })).allowlistSatisfied).toBe(false);
+    const granted = await evaluate(command, { cwd, env, ...safe, allowlist: [outer, lock] });
+    expect(granted.segmentSatisfiedBy).toEqual(["safeBins"]);
+    expect(granted.allowlistMatches.map((m) => m.pattern)).toEqual([outer.pattern, lock.pattern]);
+    expect(
+      (await evaluate("/usr/bin/env -- wc -l", { cwd, env, ...safe })).allowlistSatisfied,
+    ).toBe(true);
+  });
+
+  it("checks the working directory of intermediate launchers after cd", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const launcher = makeExecutable(cwd, "nice");
+    const child = makeExecutable(cwd, "report");
+    const options = { cwd, allowlist: [{ pattern: launcher }, { pattern: child }] };
+    const chain = (prefix: string) =>
+      evaluate(`cd sub && /usr/bin/env ${prefix} ${child}`, options);
+    expect((await chain("./nice")).allowlistSatisfied).toBe(false);
+    expect((await chain(launcher)).allowlistSatisfied).toBe(true);
+  });
+
   it.each([
     'sh -c $$";node -e 0"',
     'sh -c "true "$$"#; other"',

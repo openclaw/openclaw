@@ -103,18 +103,6 @@ class GlobalSearchScreenTest {
   }
 
   @Test
-  @Config(qualifiers = "w1000dp-h800dp-mdpi")
-  fun wideSearchLeavesTheDrawerUsable() =
-    withShell(HomeDestination.Connect) { _, _ ->
-      val drawer = hasAnyAncestor(hasTestTag("sidebar-permanent"))
-      composeRule.onNode(hasContentDescription(nativeString("Search")) and drawer).performClick()
-      composeRule.onNodeWithTag("search-results").assertIsDisplayed()
-      composeRule.onNode(hasText(nativeString("Usage")) and drawer).performClick()
-      composeRule.onNodeWithTag("search-results").assertDoesNotExist()
-      composeRule.onNodeWithText(nativeString("Provider limits and quota health.")).assertIsDisplayed()
-    }
-
-  @Test
   fun pageSearchFindsAvailablePagesByNameOrCategory() {
     assertTrue(searchPages("", desktopObserveAvailable = true).isEmpty())
     val workspace = searchPages(nativeString("Workspace").uppercase(), desktopObserveAvailable = false)
@@ -124,7 +112,7 @@ class GlobalSearchScreenTest {
     val desktop = nativeString("Desktop")
     assertTrue(searchPages(desktop, desktopObserveAvailable = false).isEmpty())
     assertEquals(listOf(SearchPage.Settings(SettingsRoute.Desktop)), searchPages(desktop, desktopObserveAvailable = true))
-    assertTrue(searchPages(nativeString("Sign Out"), desktopObserveAvailable = true).isEmpty())
+    assertTrue(searchPages(nativeString("Sign out"), desktopObserveAvailable = true).isEmpty())
   }
 
   @Test
@@ -132,13 +120,13 @@ class GlobalSearchScreenTest {
   @Config(qualifiers = "fr-w320dp-h800dp-420dpi")
   fun settingsRowsKeepLocalizedTitlesAndStatusesReadable() {
     val fontScale = mutableStateOf(1f)
-    val title = nativeString("Providers & Models")
-    val value = nativeString("Connect to manage providers")
-    assertTrue(title.startsWith("Fournisseurs"))
+    val title = nativeString("Appearance")
+    val value = nativeString("Dark")
+    assertEquals("Apparence", title)
     withShell(HomeDestination.Settings, Modifier.width(320.dp), { fontScale.value }) { backDispatcher, assertRuntimeUnchanged ->
       for (scale in listOf(1f, 2f)) {
         composeRule.runOnIdle { fontScale.value = scale }
-        composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(title))
+        composeRule.onNode(hasText(title) and hasClickAction()).performScrollTo()
         for (label in listOf(title, value)) {
           val layouts = mutableListOf<TextLayoutResult>()
           composeRule
@@ -155,21 +143,13 @@ class GlobalSearchScreenTest {
         }
         assertRuntimeUnchanged()
       }
-      composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(nativeString("Appearance")))
-      composeRule.onNodeWithContentDescription(settingsRowDisclosureDescription(nativeString("Appearance"), opensRoute = true)).performClick()
+      composeRule.onNode(hasText(title) and hasClickAction()).performScrollTo().performClick()
       composeRule.onNodeWithText(nativeString("Theme family")).assertIsDisplayed()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
-      composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(nativeString("Licenses")))
-      val licensesRow = composeRule.onNodeWithContentDescription(settingsRowDisclosureDescription(nativeString("Licenses"), opensRoute = true))
-      assertEquals(
-        listOf(nativeString("Licenses")),
-        licensesRow
-          .fetchSemanticsNode()
-          .config[SemanticsProperties.Text]
-          .map { it.text },
-      )
-      licensesRow.performScrollTo().performClick()
-      composeRule.onNodeWithText(nativeString("OpenClaw appreciates its partners in the open-source community.")).assertIsDisplayed()
+      composeRule.onNode(hasText(nativeString("Licenses")) and hasClickAction()).assertDoesNotExist()
+      composeRule.onNode(hasText(nativeString("About")) and hasClickAction()).performScrollTo().performClick()
+      composeRule.onNode(hasText(nativeString("Licenses")) and hasClickAction()).performScrollTo().performClick()
+      composeRule.onNodeWithText("AndroidX Compose").performScrollTo().assertIsDisplayed()
       assertRuntimeUnchanged()
     }
   }

@@ -81,6 +81,21 @@ function createUndiciClient(
   options: import("undici").Client.Options,
 ): import("undici").Dispatcher {
   const { Client } = loadUndiciModule(["Client"]);
+  const connect = options.connect;
+  if (
+    typeof connect === "function" &&
+    net.isIP(new URL(origin).hostname.replace(/^\[|\]$/gu, ""))
+  ) {
+    return withUndiciErrorDiagnostics(
+      new Client(origin, {
+        ...options,
+        connect: (params, callback) => {
+          const { servername, ...rest } = params;
+          return connect(servername === params.hostname ? rest : params, callback);
+        },
+      }),
+    );
+  }
   return withUndiciErrorDiagnostics(new Client(origin, options));
 }
 

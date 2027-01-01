@@ -84,6 +84,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -145,13 +146,6 @@ internal class SessionActions(
       undo = null
       if (patch(change) && archived && gateway == gatewayStableId()) undo = SessionArchiveUndo(gateway, change.copy(archived = false))
     }
-  }
-
-  fun setPinned(
-    session: ChatSessionEntry,
-    pinned: Boolean?,
-  ) {
-    if (pinned != null) send(session.patch().copy(pinned = pinned))
   }
 
   fun wake(session: ChatSessionEntry) = send(session.patch().copy(expectedSessionId = session.sessionId, clearSnooze = true))
@@ -229,40 +223,6 @@ internal fun rememberSessionActions(viewModel: MainViewModel): SessionActions {
 }
 
 @Composable
-internal fun sessionMenuItems(
-  actions: SessionActions,
-  viewModel: MainViewModel,
-  session: ChatSessionEntry,
-): List<FoldAwareMenuItem> {
-  val scopes by viewModel.operatorScopes.collectAsState()
-  val connected by viewModel.isConnected.collectAsState()
-  val pinAccess by viewModel.personalSessionPinAccess.collectAsState()
-  val nextPinned = pinAccess.nextSessionPin(session, remember(session) { System.currentTimeMillis() })
-  val pinIcon = ImageVector.vectorResource(R.drawable.ic_symbol_push_pin)
-  val renameIcon = ImageVector.vectorResource(R.drawable.ic_symbol_edit)
-  val moveIcon = ImageVector.vectorResource(R.drawable.ic_symbol_drive_file_move)
-  val archiveIcon = ImageVector.vectorResource(R.drawable.ic_symbol_archive)
-  if (isHomeSession(session.key, session) || (connected && !operatorScopesAllowWrite(scopes))) return emptyList()
-  return listOfNotNull(
-    FoldAwareMenuItem(
-      id = "pin",
-      label = nativeString(if (nextPinned == false) "Unpin" else "Pin"),
-      onClick = { actions.setPinned(session, nextPinned) },
-      icon = pinIcon,
-      enabled = connected && nextPinned != null,
-      startsGroup = true,
-    ),
-    FoldAwareMenuItem("rename", nativeString("Rename"), { actions.rename(session) }, renameIcon, enabled = connected),
-    FoldAwareMenuItem("move", nativeString("Move to folder"), { actions.move(session) }, moveIcon, enabled = connected),
-    if (session.archived == true || session.sessionId.isNullOrBlank()) {
-      null
-    } else {
-      FoldAwareMenuItem("archive", nativeString("Archive"), { actions.setArchived(session, true) }, archiveIcon, enabled = connected)
-    },
-  )
-}
-
-@Composable
 internal fun SessionActionsHost(
   actions: SessionActions,
   viewModel: MainViewModel,
@@ -278,7 +238,6 @@ internal fun SessionActionsHost(
     LaunchedEffect(target) { actions.dismiss() }
     return
   }
-  val scope = rememberCoroutineScope()
   val sessionTitle = sessionPresentationTitle(session) { nativeString("Main chat") }
   val naming = sheet == SessionSheet.Rename || sheet == SessionSheet.NewFolder
   val initialName = if (sheet == SessionSheet.Rename) session.label ?: sessionTitle else ""
@@ -328,7 +287,7 @@ internal fun SessionActionsHost(
               onClick = {
                 val owned = actions.ownsGateway
                 actions.dismiss()
-                if (owned) scope.launch { viewModel.deleteChatSession(session.key, session.ownerAgentId) }
+                if (owned) viewModel.viewModelScope.launch { viewModel.deleteChatSession(session.key, session.ownerAgentId) }
               },
             )
           }
@@ -658,7 +617,6 @@ private fun SessionWakeField(
     val state = rememberTimePickerState(initial.hour, initial.minute, DateFormat.is24HourFormat(LocalContext.current))
     AppAlertDialog(
       onDismissRequest = { pickedDay = null },
-      containerColor = ClawTheme.colors.surfaceRaised,
       text = { TimePicker(state) },
       confirmButton = {
         ClawTextButton(nativeString("Done"), onClick = {

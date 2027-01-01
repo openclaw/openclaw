@@ -1248,7 +1248,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
 
   function dmHistoryFixture(
     config: ResolvedSlackAccount["config"],
-    messages: Array<Pick<SlackMessageEvent, "text" | "blocks" | "ts" | "user" | "bot_id">>,
+    messages: Partial<SlackMessageEvent>[],
   ) {
     const { storePath } = storeFixture.makeTmpStorePath();
     const history = vi.fn().mockResolvedValue({ messages });
@@ -1309,6 +1309,28 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       expect(prepared?.ctxPayload.Body).toContain(body);
     },
   );
+
+  it("keeps forwarded quotes with or without a note in fresh DM history", async () => {
+    const { ctx, account } = dmHistoryFixture({ dmHistoryLimit: 2 }, [
+      {
+        user: "U1",
+        ts: "299.0",
+        text: "Note",
+        attachments: [
+          { is_share: true, author_name: "Bob", text: "CITRUS-413" },
+          { is_msg_unfurl: true, text: "Link preview" },
+        ],
+      },
+      { user: "U1", ts: "298.0", text: "", attachments: [{ is_share: true, text: "COBALT-626" }] },
+    ]);
+    const prepared = await prepareInbound(ctx, { text: "IDs?", ts: "300.0" }, account);
+    expect(prepared?.ctxPayload.InboundHistory?.map(({ body }) => body)).toEqual([
+      "[Forwarded message]\nCOBALT-626",
+      "Note\n[Forwarded message from Bob]\nCITRUS-413",
+    ]);
+    expect(prepared?.ctxPayload.Body).toContain("CITRUS-413");
+    expect(prepared?.ctxPayload.Body).not.toContain("Link preview");
+  });
 
   it("keeps earlier DM history outside a batched request", async () => {
     const messages = [
@@ -1852,6 +1874,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ["after reply edit and profile recovery", true, false, 722, undefined, "recover"],
     ["after a bounded history stall", true, false, 723, undefined, "stall"],
     ["without a lookup token after profile recovery", true, false, 724, undefined, "no-token"],
+    ["after reply deletion", true, false, 725, undefined, undefined, true],
+    [
+      "after a later reply gains text at the history limit",
+      true,
+      false,
+      726,
+      undefined,
+      undefined,
+      false,
+      true,
+    ],
   ] as const)(
     "refreshes selected DM history %s",
     async (
@@ -1861,6 +1894,8 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       threadNumber,
       lookupFailure,
       profileRecovery?: "recover" | "stall" | "no-token",
+      replyDeleted?: boolean,
+      historyWindowChanged?: boolean,
     ) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
@@ -1941,11 +1976,18 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           await answer();
         }
       }
+      const hiddenReply = {
+        text: "",
+        bot_id: "BAPP",
+        ts: `${threadNumber}.300`,
+        blocks: [{ type: "divider" }],
+      };
       const history = [
         root,
         sibling,
+        ...(historyWindowChanged ? [hiddenReply] : []),
         ...(profileRecovery ? [mention] : []),
-        ...(answeredBeforeQueue
+        ...(answeredBeforeQueue && !historyWindowChanged
           ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
           : []),
         { text: "which port?", user: "U1", ts: replyTs },
@@ -2004,19 +2046,25 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         });
       };
       const ctx = createInboundSlackCtx({
-        cfg: slackConfig({}, { session: { store: storePath } }),
+        cfg: slackConfig(historyWindowChanged ? { thread: { initialHistoryLimit: 1 } } : {}, {
+          session: { store: storePath },
+        }),
         ...(profileRecovery === "no-token"
           ? { appClient: createSlackLookupClient("", { fetch }) }
           : { app: createLookupApp(fetch, { retryConfig: { retries: 0 } }) }),
       });
       setRuntimeConfigSnapshot(ctx.cfg);
-      const prepared = await prepareInbound(ctx, {
-        text: "which port?",
-        ts: replyTs,
-        thread_ts: root.ts,
-      });
+      const prepared = await prepareInbound(
+        ctx,
+        { text: "which port?", ts: replyTs, thread_ts: root.ts },
+        historyWindowChanged
+          ? createSlackAccount({ thread: { initialHistoryLimit: 1 } })
+          : undefined,
+      );
       assert(prepared);
-      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
+        historyWindowChanged ? sibling.text : root.text,
+      );
       const read = prepared.readQueuedThreadStarter;
       const captured =
         prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
@@ -2034,6 +2082,29 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           threadTs: root.ts,
           workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
         });
+      if (historyWindowChanged) {
+        replies.mockResolvedValue(
+          slackReply(
+            history.map((entry) =>
+              entry === hiddenReply ? Object.assign({}, entry, { text: "App update" }) : entry,
+            ),
+          ),
+        );
+        expect(await refreshedBody()).toBe(captured);
+        return;
+      }
+      if (replyDeleted) {
+        expect(captured).toContain(sibling.text);
+        const survivingHistory = history.filter((entry) => entry.ts !== sibling.ts);
+        replies.mockRejectedValue(new Error("thread history unavailable"));
+        expect(await refreshedBody()).toBe(captured);
+        const incompleteHistory = { ...slackReply(survivingHistory), has_more: true };
+        replies.mockResolvedValue(incompleteHistory);
+        expect(await refreshedBody()).toBe(captured);
+        replies.mockResolvedValue(slackReply(survivingHistory));
+        expect(await refreshedBody()).toBeNull();
+        return;
+      }
       if (profileRecovery) {
         expect(captured).toContain(mention.text);
         expect(captured).not.toContain(sibling.text);
@@ -2141,7 +2212,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         return;
       }
       await invalidate();
-      replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
+      replies.mockResolvedValue(
+        slackReply(
+          history.map((entry) =>
+            entry.ts === root.ts
+              ? Object.assign({}, entry, { text: "the service uses port 4000" })
+              : entry,
+          ),
+        ),
+      );
       const filter =
         (answeredBeforeQueue && !batched) || (!answeredBeforeQueue && !lookupFailure)
           ? vi.spyOn(
@@ -2166,7 +2245,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         if (!answeredBeforeQueue && !lookupFailure) {
           filter?.mockRejectedValue(new Error("transcript history unavailable"));
           await invalidate();
-          replies.mockResolvedValue(slackReply([{ ...root, subtype: "tombstone" }]));
+          replies.mockResolvedValue(slackReply([{ ...root, subtype: "tombstone" }, sibling]));
           const deleted = await refreshedBody();
           expect(deleted).toContain(sibling.text);
           expect(deleted).not.toContain("port 3000");

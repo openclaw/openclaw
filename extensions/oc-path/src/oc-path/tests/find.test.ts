@@ -242,6 +242,16 @@ describe("recursive wildcard targets", () => {
   });
 });
 
+describe("findOcPaths — YAML", () => {
+  it.each(["1", "true", "null"])("filters only the first entry at the address %s", (key) => {
+    const ast = parseYaml(`${key}: {role: dev}\n"${key}": {role: ops}\nother: {role: ops}\n`);
+    const ops = find(ast, "oc://teams.yaml/[role=ops]/role");
+    expect(formattedPaths(ops)).toEqual(["oc://teams.yaml/other/role"]);
+    expect(leafValues(find(ast, "oc://teams.yaml/[role=dev]/role"))).toEqual(["dev"]);
+    expect(leafValues(find(ast, "oc://teams.yaml/*/role"))).toEqual(["dev", "ops"]);
+  });
+});
+
 describe("findOcPaths — JSONL", () => {
   const ast = parseJsonl(
     '{"event":"start","userId":"u1"}\n{"event":"action","userId":"u1"}\n{"event":"end","userId":"u1"}\n',

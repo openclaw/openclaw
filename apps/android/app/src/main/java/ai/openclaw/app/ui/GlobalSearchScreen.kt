@@ -72,7 +72,7 @@ internal fun searchPages(
 ): List<SearchPage> {
   if (query.isEmpty()) return emptyList()
   val destinations = SidebarDestination.entries.filter { it.tab != null && it != SidebarDestination.Home }.map(SearchPage::Destination)
-  val routes = SettingsRoute.entries.filter { it.isAvailable(desktopObserveAvailable) }
+  val routes = SettingsRoute.entries.filter { it != SettingsRoute.SignOut && it.isAvailable(desktopObserveAvailable) }
   return destinations.filter { it.title.contains(query, ignoreCase = true) } +
     routes
       .filter { route ->

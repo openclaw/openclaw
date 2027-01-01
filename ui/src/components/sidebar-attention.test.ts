@@ -7,7 +7,11 @@ import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import type { ApplicationContext, ApplicationGateway } from "../app/context.ts";
-import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
+import {
+  approvalRecord,
+  client as mockClient,
+  createGatewayHarness,
+} from "../app/overlays-access.test-support.ts";
 import { createApplicationOverlays } from "../app/overlays.ts";
 import {
   createSidebarAttentionStore,
@@ -888,11 +892,13 @@ describe("sidebar attention refresh ownership", () => {
       await waitForFast(() => expect(element.querySelector(decisionSelector)).not.toBeNull());
       element.querySelector<HTMLButtonElement>(decisionSelector)!.click();
       expect(decideApproval).toHaveBeenCalledExactlyOnceWith("allow-once", "selected");
-      expect(request).toHaveBeenCalledWith("approval.resolve", {
-        id: "selected",
-        kind: "exec",
-        decision: "allow-once",
-      });
+      await waitForFast(() =>
+        expect(request).toHaveBeenCalledWith("approval.resolve", {
+          id: "selected",
+          kind: "exec",
+          decision: "allow-once",
+        }),
+      );
       await waitForFast(() =>
         expect(element.querySelector<HTMLButtonElement>(decisionSelector)?.disabled).toBe(true),
       );
@@ -908,7 +914,10 @@ describe("sidebar attention refresh ownership", () => {
       if (reopen) {
         tab.focus();
       }
-      resolution.resolve({ ok: true });
+      resolution.resolve({
+        applied: true,
+        ...approvalRecord("selected", "allowed", "allow-once"),
+      });
       await decideApproval.mock.results[0]!.value;
       flush();
 
@@ -921,8 +930,120 @@ describe("sidebar attention refresh ownership", () => {
         ),
       );
     } finally {
-      resolution.resolve({ ok: true });
+      resolution.resolve({
+        applied: true,
+        ...approvalRecord("selected", "allowed", "allow-once"),
+      });
       overlays.dispose();
+    }
+  });
+
+  it.each([
+    "next approval",
+    "same approval while it still waits",
+    "empty list",
+    "control chosen meanwhile",
+  ] as const)("keeps the keyboard on Check again, then moves it to the %s", async (next) => {
+    const harness = createGatewayHarness(
+      mockClient(
+        respond({
+          "update.status": { sentinel: null, updateAvailable: null },
+          "cron.list": cronResponse(),
+          "exec.approval.list": [],
+          "plugin.approval.list": [],
+          "openclaw.approval.list": [],
+        }),
+      ),
+    );
+    harness.update({ selfUser: { id: "alice", name: "Alice" } });
+    const source = createApplicationOverlays(harness.gateway);
+    const answer = deferred();
+    const checkDecision = vi.fn(() => answer.promise);
+    const listeners = new Set<(snapshot: typeof source.snapshot) => void>();
+    try {
+      harness.emitApproval("remaining", 1);
+      harness.emitApproval("selected", 2);
+      harness.emitApproval("newer", 3);
+      const [remaining, selected, newer] = ["remaining", "selected", "newer"].map((id) =>
+        source.snapshot.approvalQueue.find((approval) => approval.id === id)!,
+      );
+      const show = (queue: typeof source.snapshot.approvalQueue, error?: string) => {
+        overlays.snapshot = {
+          ...source.snapshot,
+          approvalQueue: queue,
+          approvalErrors: new Map(error ? [["selected", error]] : []),
+        };
+        listeners.forEach((listener) => listener(overlays.snapshot));
+        flush();
+      };
+      const overlays = {
+        ...source,
+        snapshot: source.snapshot,
+        checkDecision,
+        subscribe(listener: (snapshot: typeof source.snapshot) => void) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+      const unconfirmed = "Couldn’t check whether your decision was saved.";
+      show([selected!], unconfirmed);
+      const { element, trigger } = await mountAttention({ gateway: harness.gateway, overlays });
+      await openPanel(element, trigger);
+      const button = () =>
+        [
+          ...element.querySelectorAll<HTMLButtonElement>('[data-approval-id="selected"] button'),
+        ].find(({ textContent }) => textContent?.trim() === "Check again");
+      await waitForFast(() => expect(button()).toBeDefined());
+      const first = element.querySelector<HTMLButtonElement>(".sidebar-issues-panel__more")!;
+      first.focus();
+      first.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Tab",
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      const check = button()!;
+      expect(document.activeElement).toBe(check);
+
+      show([remaining!, selected!], unconfirmed);
+      check.click();
+      const checking = "Checking whether your decision was saved…";
+      show([remaining!, selected!], checking);
+      show([remaining!, selected!, newer!], checking);
+      const rows = () =>
+        [...element.querySelectorAll<HTMLElement>("[data-approval-id]")].map(
+          ({ dataset }) => dataset.approvalId,
+        );
+      await waitForFast(() => expect(rows()).toEqual(["newer", "selected", "remaining"]));
+      expect(document.activeElement).toBe(check);
+      expect(check.getAttribute("aria-disabled")).toBe("true");
+      check.click();
+      expect(checkDecision).toHaveBeenCalledExactlyOnceWith("selected");
+
+      if (next === "control chosen meanwhile") {
+        first.focus();
+      }
+      const staying = next === "same approval while it still waits";
+      show(next === "empty list" ? [] : staying ? [remaining!, selected!] : [remaining!, newer!]);
+      await waitForFast(() => expect(check.isConnected).toBe(false));
+      const rowTarget = staying ? "selected" : "remaining";
+      const expected = () =>
+        next === "control chosen meanwhile"
+          ? first
+          : next === "empty list"
+            ? issues(element, "panel__list")
+            : element.querySelector(`[data-approval-id="${rowTarget}"] [data-issue-row-focus]`);
+      await waitForFast(() => expect(document.activeElement).toBe(expected()));
+      answer.resolve();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      expect(document.activeElement).toBe(expected());
+    } finally {
+      answer.resolve();
+      source.dispose();
     }
   });
 

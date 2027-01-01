@@ -77,7 +77,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   const extraTools = [...visibleTools.keys()].filter((tool) => !toolOrder.includes(tool));
   const enabledTools = toolOrder.filter((tool) => visibleTools.has(tool));
   return [...enabledTools, ...extraTools.toSorted()].map((tool) => {
-    const summary = summaries[tool];
+    const summary = Object.hasOwn(summaries, tool) ? summaries[tool] : undefined;
     const name = visibleTools.get(tool) ?? tool;
     return summary ? `- ${name}: ${summary}` : `- ${name}`;
   });
