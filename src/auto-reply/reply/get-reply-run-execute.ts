@@ -13,9 +13,9 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
+import { dropCronRight } from "../../agents/paused-turn-cron-right.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
-import { dropCronRight } from "../../agents/paused-turn-cron-right.js";
 import { copyToolGrant } from "../../agents/tool-policy-shared.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { copyChildSessionPublication } from "../../channels/message-access/child-session-publication.js";

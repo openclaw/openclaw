@@ -101,8 +101,7 @@ it("delivers a finished child to the live requester when the recorded store path
 
     resumeSubagentRun(runId);
     await vi.waitFor(
-      () =>
-        expect(loadSubagentRegistryFromSqlite().get(runId)?.delivery?.status).toBe("delivered"),
+      () => expect(loadSubagentRegistryFromSqlite().get(runId)?.delivery?.status).toBe("delivered"),
       { timeout: 10_000 },
     );
 

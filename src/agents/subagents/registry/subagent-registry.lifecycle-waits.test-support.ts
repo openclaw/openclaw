@@ -73,8 +73,7 @@ export function createLifecycleWaits(requesterSessionKey: string) {
   const waitForDeliveredCleanup = async (runId: string) => {
     await waitForRun(
       runId,
-      (run) =>
-        run.delivery?.status === "delivered" && typeof run.cleanupCompletedAt === "number",
+      (run) => run.delivery?.status === "delivered" && typeof run.cleanupCompletedAt === "number",
     );
   };
 
