@@ -122,9 +122,11 @@ export async function runPreparedEmbeddedLoop(
     abortSignal,
   );
   const runContext = getAgentRunContext(params.runId);
+  const work = params.modelWorkState ?? refresh.providerRetries;
   const admittedRunInput: PreparedEmbeddedRunInput = {
     ...input,
     runParams: params,
+    toolRepeatRecovery: (work.toolRepeatRecovery ??= { recoveriesUsed: 0 }),
     modelCallSequence: runContext?.modelCallSequence ?? { value: 0 },
     projectMemoryBudget: projectMemoryBudgetForRun(runContext),
   };
@@ -175,7 +177,6 @@ export async function runPreparedEmbeddedLoop(
     params.toolBindings?.knowledge_scribe === "conversations" &&
     sessionKey
   ) {
-    const work = params.modelWorkState ?? refresh.providerRetries;
     work.conversationScribe ??= ConversationScribeWork.fromPrompt(
       sessionKey,
       params.pluginRuntimeRefreshUserPrompt ?? params.prompt,

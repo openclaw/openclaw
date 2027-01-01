@@ -14,6 +14,11 @@ export const sessionNativeProcessEntrypoints = {
     sourceWorkerName: "session-compaction-crash.test-support",
     distWorkerPath: "config/sessions/session-compaction-crash.test-support.js",
   },
+  manualCompactMemory: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "session-manual-compact-memory.fixture.test-support",
+    distWorkerPath: "config/sessions/session-manual-compact-memory.fixture.test-support.js",
+  },
   canonicalReadiness: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "session-canonical-validation-readiness",

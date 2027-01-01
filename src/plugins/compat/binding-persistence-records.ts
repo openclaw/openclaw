@@ -41,7 +41,7 @@ export const BINDING_PERSISTENCE_COMPAT_RECORDS = [
     warningStarts: "2026-10-09",
     removeAfter: "2026-12-31",
     replacement:
-      "Use createNativeSessionBindingLifecycleV2 and resolvePreparedNativeSessionBinding with the worker-backed binding store, and release the prepared capture after terminal cleanup. Implement AgentHarness.resolveSessionRuntimeOwnershipAsync for preparation. Released synchronous authority factories remain deprecated compatibility adapters.",
+      "Use createNativeSessionBindingLifecycleV2 and resolvePreparedNativeSessionBinding with the worker-backed binding store, and release the prepared capture after terminal cleanup. Implement AgentHarness.resolveSessionRuntimeOwnershipAsync for preparation. Released synchronous authority factories remain deprecated compatibility adapters. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-plugin-state-and-conversation-bindings",
     surfaces: [
       "openclaw/plugin-sdk/agent-harness-session-runtime.createNativeSessionBindingLifecycle",

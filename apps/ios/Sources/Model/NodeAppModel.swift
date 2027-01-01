@@ -7097,9 +7097,10 @@ extension NodeAppModel {
 
     private func makeWatchChatPreview(sessionKey: String, agentID: String?) async -> WatchChatPreview {
         do {
-            let payload: OpenClawChatHistoryPayload
+            let items: [OpenClawWatchChatItem]
             if self.isAppleReviewDemoModeEnabled {
-                payload = try await self.appleReviewDemoChatTransport.requestHistory(sessionKey: sessionKey)
+                let history = try await self.appleReviewDemoChatTransport.requestHistory(sessionKey: sessionKey)
+                items = OpenClawChatHistoryPresentation.makeWatchItems(from: history.messages ?? [])
             } else {
                 guard self.isOperatorGatewayConnected else {
                     return WatchChatPreview(
@@ -7107,11 +7108,10 @@ extension NodeAppModel {
                         status: OpenClawWatchAppStatus(code: .chatConnectIPhone),
                         statusText: "Connect iPhone chat to read messages")
                 }
-                payload = try await IOSGatewayChatTransport(gateway: self.operatorSession, globalAgentId: agentID)
-                    .requestHistory(sessionKey: sessionKey, agentID: nil, ifCurrentRoute: nil)
+                items = try await IOSGatewayChatTransport(gateway: self.operatorSession, globalAgentId: agentID)
+                    .watchPreview(sessionKey: sessionKey)
             }
 
-            let items = OpenClawChatHistoryPresentation.makeWatchItems(from: payload.messages ?? [])
             return WatchChatPreview(
                 items: items,
                 status: items.isEmpty
@@ -7406,6 +7406,9 @@ extension NodeAppModel {
             messaging: self.watchMessagingService,
             reportStorageWarning: { [weak self] message in
                 self?.updateWatchChatStorageWarning(message, for: journal)
+            },
+            chatChanged: { [weak self] context in
+                Task { await self?.syncWatchAppSnapshot(reason: "watch_chat", includeChat: true, onlyFor: context) }
             })
         self.watchReplyCoordinator = coordinator
         return coordinator
@@ -7528,9 +7531,10 @@ extension NodeAppModel {
         }
     }
 
-    private func syncWatchAppSnapshot(
+    func syncWatchAppSnapshot(
         reason: String,
         includeChat: Bool = false,
+        onlyFor chat: OpenClawWatchChatDeliveryContext? = nil,
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
@@ -7542,12 +7546,13 @@ extension NodeAppModel {
         let agentID = self.chatDeliveryAgentId
         let context = await self.makeWatchChatDeliveryContext(
             sessionKey: sessionKey, agentID: agentID, gatewayStableID: self.currentWatchChatGatewayStableID())
+        guard chat == nil || chat == context else { return }
         let chatPreview = includeChat ? await makeWatchChatPreview(sessionKey: sessionKey, agentID: agentID) : nil
         guard shouldContinue() else { return }
         guard deliveryGeneration == self.gatewayConnectGeneration,
               sessionKey.utf8.elementsEqual(self.chatSessionKey.utf8), agentID == self.chatDeliveryAgentId
         else {
-            await self.syncWatchAppSnapshot(reason: "\(reason)_route_repair")
+            await self.syncWatchAppSnapshot(reason: "\(reason)_route_repair", onlyFor: chat)
             return
         }
         let message = self.makeWatchAppSnapshot(chatPreview: chatPreview, chatDeliveryContext: context)

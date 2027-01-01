@@ -526,6 +526,27 @@ docker() {
     expect(result.outputs.run_schema_reader_floor).toBe(String(selected));
   });
 
+  it.each([
+    ["pull_request", "main", true],
+    ["pull_request", "release/2026.12", false],
+    ["push", "", false],
+    ["schedule", "", false],
+    ["workflow_dispatch", "", false],
+  ] as const)(
+    "leaves reader-floor findings to Security Review on %s into '%s': %s",
+    (eventName, baseRef, delegated) => {
+      const { "schema-reader-floor": job, "postgres-conformance": other } = readCiWorkflow().jobs;
+      expect(
+        evaluateWorkflowExpression(job["continue-on-error"], {
+          ...planningContext(eventName),
+          baseRef,
+        }),
+      ).toBe(delegated);
+      expect(other["continue-on-error"]).toBeUndefined();
+      expect(job.steps.at(-1)?.name).toBe("Check reader floors");
+    },
+  );
+
   it("selects the reader-floor check for every file the check reads", () => {
     const missed = SCHEMA_READER_FLOOR_PATHS.filter((file) => {
       const result = runBundledManifest({

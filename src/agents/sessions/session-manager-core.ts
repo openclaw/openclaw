@@ -182,7 +182,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
     return this.transcriptVersion;
   }
 
-  /** @deprecated Await setSessionTargetAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await setSessionTargetAsync. Removal is pending until published plugins have migrated. */
   setSessionTarget(target: SessionTranscriptRuntimeTarget): void {
     prepareSessionManagerSync("setSessionTarget", target, this);
     this.setSessionTargetSync(target);
@@ -367,7 +367,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
     };
   }
 
-  /** @deprecated Await reloadPersistedTranscriptAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await reloadPersistedTranscriptAsync. Removal is pending until published plugins have migrated. */
   reloadPersistedTranscript(): void {
     prepareSessionManagerSync("reloadPersistedTranscript", this.persistenceTarget, this);
     this.reloadPersistedTranscriptSync();

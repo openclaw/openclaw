@@ -133,7 +133,7 @@ export async function resolveCronPreflight(
 ) {
   const modelPreflightRuntime = await cronModelPreflightRuntimeLoader.load();
   const preflightCandidates = resolveCronPreflightCandidates(params);
-  let firstUnavailableReason: string | undefined;
+  let firstUnavailable: { reason: string; skippedReason: string } | undefined;
   for (const [index, candidate] of preflightCandidates.entries()) {
     const candidatePreflight = await modelPreflightRuntime.preflightCronModelProvider({
       cfg: params.cfg,
@@ -142,7 +142,7 @@ export async function resolveCronPreflight(
       manualRun: params.manualRun,
     });
     if (candidatePreflight.status === "unavailable") {
-      firstUnavailableReason ??= candidatePreflight.reason;
+      firstUnavailable ??= candidatePreflight;
       continue;
     }
     const modelFallbacksOverride =
@@ -151,9 +151,9 @@ export async function resolveCronPreflight(
             .slice(index + 1)
             .map((remaining) => `${remaining.provider}/${remaining.model}`)
         : undefined;
-    if (modelFallbacksOverride && firstUnavailableReason !== undefined) {
+    if (modelFallbacksOverride && firstUnavailable) {
       logWarn(
-        `[cron:${params.job.id}] ${firstUnavailableReason}; continuing with fallback ${candidate.provider}/${candidate.model}.`,
+        `[cron:${params.job.id}] ${firstUnavailable.reason}; continuing with fallback ${candidate.provider}/${candidate.model}.`,
       );
     }
     return {
@@ -164,8 +164,8 @@ export async function resolveCronPreflight(
       runtimePluginCandidates: preflightCandidates.slice(index),
     };
   }
-  if (firstUnavailableReason !== undefined) {
-    return { ok: false as const, reason: firstUnavailableReason };
+  if (firstUnavailable) {
+    return { ok: false as const, reason: firstUnavailable.skippedReason };
   }
   return {
     ok: true as const,
