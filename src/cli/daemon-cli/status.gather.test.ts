@@ -1109,12 +1109,23 @@ describe("gatherDaemonStatus", () => {
       incompatible: [],
       indeterminate: [{ kind: "state", path: file, reason: held.message }],
     });
-    const result = gatherStatus({ deep: true, requireRpc: true });
     if (pid === 1234) {
-      await expect(result).resolves.toBeDefined();
+      await expect(gatherStatus({ deep: true, requireRpc: true })).resolves.toBeDefined();
       expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(2);
     } else {
-      await expect(result).rejects.toThrow("maintenance pending");
+      const { program, writeJson } = createStatusCommand();
+      await expect(
+        program.parseAsync(["gateway", "status", "--deep", "--require-rpc", "--json"], {
+          from: "user",
+        }),
+      ).rejects.toThrow("status-exit");
+      expect(writeJson.mock.calls[0]?.[0]).toMatchObject({
+        ok: false,
+        error: {
+          code: "STATE_DATABASE_OFFLINE_MAINTENANCE",
+          message: expect.stringContaining(held.message),
+        },
+      });
       expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(1);
     }
   });
@@ -1212,6 +1223,7 @@ describe("gatherDaemonStatus", () => {
     const output = JSON.stringify(writeJson.mock.calls);
     expect(output).toContain(`shared state database is unreadable at ${databasePath}`);
     expect(output).toContain("restore this file from a verified backup");
+    expect(output).not.toContain("STATE_DATABASE_OFFLINE_MAINTENANCE");
     expect(output).not.toContain("CONFIG_READ_FAILED");
     expect(exit).toHaveBeenCalledWith(1);
     expect(createConfigIOCalls).not.toHaveBeenCalled();

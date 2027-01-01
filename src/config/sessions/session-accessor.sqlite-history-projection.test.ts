@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prepareModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -64,37 +64,44 @@ function zeroOverflowPages(file: string): number {
   return pages.length;
 }
 
-function captureBoundaryQuery(): string {
-  const resolved = resolveSqliteTranscriptScope(scope);
-  const probe = new DatabaseSync(":memory:");
-  const prototype: StatementSync = Object.getPrototypeOf(probe.prepare("SELECT 1"));
-  probe.close();
-  const boundaryQueries: string[] = [];
+function withStatementReads<T>(observe: (statement: StatementSync) => void, read: () => T): T {
   const spies = (["all", "get", "iterate"] as const).map((method) => {
-    const original = prototype[method];
-    return vi.spyOn(prototype, method).mockImplementation(
+    const original = StatementSync.prototype[method];
+    return vi.spyOn(StatementSync.prototype, method).mockImplementation(
       new Proxy(original, {
         apply(invoke, statement: StatementSync, args) {
           const result = Reflect.apply(invoke, statement, args);
-          if (statement.columns().some(({ name }) => name === "following_message_position")) {
-            boundaryQueries.push(statement.expandedSQL);
-          }
+          observe(statement);
           return result;
         },
       }),
     );
   });
   try {
-    withOpenClawAgentDatabaseReadOnly(
-      (database) =>
-        readCurrentProjectionSnapshot(database, resolved, (projection) =>
-          buildVisibleHistoryProjection(projection),
-        ),
-      toDatabaseOptions(resolved),
-    );
+    return read();
   } finally {
     spies.forEach((spy) => spy.mockRestore());
   }
+}
+
+function captureBoundaryQuery(): string {
+  const resolved = resolveSqliteTranscriptScope(scope);
+  const boundaryQueries: string[] = [];
+  withStatementReads(
+    (statement) => {
+      if (statement.columns().some(({ name }) => name === "following_message_position")) {
+        boundaryQueries.push(statement.expandedSQL);
+      }
+    },
+    () =>
+      withOpenClawAgentDatabaseReadOnly(
+        (database) =>
+          readCurrentProjectionSnapshot(database, resolved, (projection) =>
+            buildVisibleHistoryProjection(projection),
+          ),
+        toDatabaseOptions(resolved),
+      ),
+  );
   expect(boundaryQueries).toHaveLength(1);
   return boundaryQueries[0]!;
 }
@@ -275,43 +282,33 @@ it("stamps each committed append with the seq the visible history projection ass
     }
     await waitForSessionTranscriptProjection(target);
     readProjection(target, (projection) => {
-      const position = projection.state.activeMessageCount - 1;
-      const active = projection.database.db
-        .prepare(
-          "SELECT active.event_seq AS raw_seq, identity.event_id FROM session_transcript_active_events AS active JOIN transcript_event_identities AS identity ON identity.session_id = active.session_id AND identity.seq = active.event_seq WHERE active.session_id = ? AND active.message_position = ?",
-        )
-        .get(target.sessionId, position) as { raw_seq: number; event_id: string };
-      expect({ seed, seq: projectedSequence(projection, position) }).toEqual({
-        seed,
-        seq: resolveVisibleHistoryMessageSequenceAt(projection, {
-          rawSeq: active.raw_seq,
-          entryId: active.event_id,
-          messagePosition: position,
-        }),
-      });
+      const { projected, stamped } = tailSequences(projection);
+      expect({ seed, seq: projected }).toEqual({ seed, seq: stamped });
     });
   }
 });
 
+function tailSequences(projection: CurrentTranscriptProjection) {
+  const position = projection.state.activeMessageCount - 1;
+  const active = projection.database.db
+    .prepare(
+      "SELECT active.event_seq AS raw_seq, identity.event_id FROM session_transcript_active_events AS active JOIN transcript_event_identities AS identity ON identity.session_id = active.session_id AND identity.seq = active.event_seq WHERE active.session_id = ? AND active.message_position = ?",
+    )
+    .get(projection.resolved.sessionId, position) as { raw_seq: number; event_id: string };
+  return {
+    projected: projectedSequence(projection, position),
+    stamped: resolveVisibleHistoryMessageSequenceAt(projection, {
+      rawSeq: active.raw_seq,
+      entryId: active.event_id,
+      messagePosition: position,
+    }),
+  };
+}
+
 function stampTail(target: typeof scope): number | undefined {
   const resolved = resolveSqliteTranscriptScope(target);
   const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-  const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-    const position = projection.state.activeMessageCount - 1;
-    const active = projection.database.db
-      .prepare(
-        "SELECT active.event_seq AS raw_seq, identity.event_id FROM session_transcript_active_events AS active JOIN transcript_event_identities AS identity ON identity.session_id = active.session_id AND identity.seq = active.event_seq WHERE active.session_id = ? AND active.message_position = ?",
-      )
-      .get(target.sessionId, position) as { raw_seq: number; event_id: string };
-    return {
-      projected: projectedSequence(projection, position),
-      stamped: resolveVisibleHistoryMessageSequenceAt(projection, {
-        rawSeq: active.raw_seq,
-        entryId: active.event_id,
-        messagePosition: position,
-      }),
-    };
-  });
+  const result = readCurrentProjectionSnapshot(database, resolved, tailSequences);
   if (result.kind !== "value") {
     throw new Error("projection unavailable");
   }
@@ -408,30 +405,17 @@ it("recounts visible boundaries only after a rewrite that can change them", asyn
     return JSON.stringify(event);
   };
   const stampAndCount = () => {
-    const probe = new DatabaseSync(":memory:");
-    const prototype: StatementSync = Object.getPrototypeOf(probe.prepare("SELECT 1"));
-    probe.close();
     let counts = 0;
-    const spies = (["all", "get", "iterate"] as const).map((method) => {
-      const original = prototype[method];
-      return vi.spyOn(prototype, method).mockImplementation(
-        new Proxy(original, {
-          apply(invoke, statement: StatementSync, args) {
-            const result = Reflect.apply(invoke, statement, args);
-            const names = statement.columns().map(({ name }) => name);
-            if (names.join(",") === "event_count,navigation_valid") {
-              counts += 1;
-            }
-            return result;
-          },
-        }),
-      );
-    });
-    try {
-      return { seq: stampTail(target), counts };
-    } finally {
-      spies.forEach((spy) => spy.mockRestore());
-    }
+    const seq = withStatementReads(
+      (statement) => {
+        const names = statement.columns().map(({ name }) => name);
+        if (names.join(",") === "event_count,navigation_valid") {
+          counts += 1;
+        }
+      },
+      () => stampTail(target),
+    );
+    return { seq, counts };
   };
 
   const { seq } = stampAndCount();

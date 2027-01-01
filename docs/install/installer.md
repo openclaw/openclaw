@@ -512,8 +512,8 @@ Pass options by name. For help, use `-Help`, with either the scriptblock form or
   </Tab>
   <Tab title="install.sh (non-interactive git)">
     ```bash
-    OPENCLAW_INSTALL_METHOD=git OPENCLAW_NO_PROMPT=1 \
-      curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash
+    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | \
+      OPENCLAW_INSTALL_METHOD=git OPENCLAW_NO_PROMPT=1 bash
     ```
   </Tab>
   <Tab title="install-cli.sh (JSON)">

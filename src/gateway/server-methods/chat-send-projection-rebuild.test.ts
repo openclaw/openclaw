@@ -15,6 +15,7 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "../../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
+import { rewriteTranscriptMessageAtAnchor } from "../../config/sessions/session-accessor.transcript.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import * as reconcile from "../../config/sessions/session-transcript-reconcile.js";
 import {
@@ -232,7 +233,7 @@ it("preserves the order of two sends across the same repair", async ({ signal })
   ).toEqual([fixture.params.message, secondParams.message]);
 });
 
-async function settlePictureReply(
+async function preparePictureReply(
   fixture: Awaited<ReturnType<typeof createRebuildingFixture>>,
   originalText: string,
 ) {
@@ -261,63 +262,95 @@ async function settlePictureReply(
       .get(scope.sessionId);
   expect(state()).toMatchObject({ needs_rebuild: 0, leaf_event_id: "report" });
   const media = { type: "image" as const, url };
-  const result = await settleCommittedAssistantMedia({
-    scope,
-    messageId: "report",
-    runId: "chart-run",
-    content: [{ type: "text", text: "Chart ready." }, media],
-    mediaUrls: [url],
-    mediaBySource: new Map([[url, [media]]]),
-    expectedLifecycleRevision: null,
-    assertCurrent() {},
-  });
-  expect(result?.messageId).toBe("report");
-  return state();
+  const settle = async () => {
+    const result = await settleCommittedAssistantMedia({
+      scope,
+      messageId: "report",
+      runId: "chart-run",
+      content: [{ type: "text", text: "Chart ready." }, media],
+      mediaUrls: [url],
+      mediaBySource: new Map([[url, [media]]]),
+      expectedLifecycleRevision: null,
+      assertCurrent() {},
+    });
+    expect(result?.messageId).toBe("report");
+  };
+  return { state, settle };
 }
 
-it("keeps chat.history readable when a picture reply changes the caption in a large chat", async () => {
+it.each([
+  ["changes the", "Chart ready.\nMEDIA:https://example.test/chart.png"],
+  ["adds the first", ""],
+])(
+  "keeps chat.history readable when a picture reply %s caption in a large chat",
+  async (_, originalText) => {
+    await using fixture = await createRebuildingFixture();
+    await initializeSessionReadContext(fixture.context);
+    await getSessionRowProjection(fixture.context)!.ensureMaterialized();
+    const history = async () => {
+      const response = await fixture.send("chat.history", {
+        sessionKey: fixture.scope.sessionKey,
+        limit: 1,
+      });
+      const [ok, payload, error] = response.mock.calls[0]!;
+      expect(ok, error?.message).toBe(true);
+      return payload;
+    };
+    await history();
+    const { state, settle } = await preparePictureReply(fixture, originalText);
+    const hold = holdReconcileAck(observer, "plan-start", fixture.scope.sessionId);
+    try {
+      await settle();
+      expect(state()).toMatchObject({ needs_rebuild: 0, leaf_event_id: "report" });
+      expect(await history()).toMatchObject({
+        messages: [
+          {
+            role: "assistant",
+            content: [{ type: "text", text: "Chart ready." }, { type: "image" }],
+          },
+        ],
+      });
+    } finally {
+      observer.onTask = undefined;
+      hold.release();
+    }
+  },
+);
+
+it("rebuilds after a message leaves the context of a large chat and admits a send during the rebuild once", async ({
+  signal,
+}) => {
   await using fixture = await createRebuildingFixture();
-  await initializeSessionReadContext(fixture.context);
-  await getSessionRowProjection(fixture.context)!.ensureMaterialized();
-  const history = async () => {
-    const response = await fixture.send("chat.history", {
-      sessionKey: fixture.scope.sessionKey,
-      limit: 1,
-    });
-    const [ok, payload, error] = response.mock.calls[0]!;
-    expect(ok, error?.message).toBe(true);
-    return payload;
-  };
-  await history();
-  const hold = holdReconcileAck(observer, "plan-start", fixture.scope.sessionId);
+  const { scope } = fixture;
+  const { state, settle } = await preparePictureReply(
+    fixture,
+    "Chart ready.\nMEDIA:https://example.test/chart.png",
+  );
+  const hold = holdReconcileAck(observer, "plan-start", scope.sessionId);
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  using timer = vi.spyOn(AbortSignal, "timeout").mockImplementation((milliseconds) => {
+    if (milliseconds === 3000) {
+      hold.release();
+    }
+    return timeout(milliseconds);
+  });
+  let accepted: Awaited<ReturnType<typeof fixture.send>>;
   try {
-    const state = await settlePictureReply(
-      fixture,
-      "Chart ready.\nMEDIA:https://example.test/chart.png",
-    );
-    expect.soft(state).toMatchObject({ needs_rebuild: 0, leaf_event_id: "report" });
-    expect(await history()).toMatchObject({
-      messages: [
-        { role: "assistant", content: [{ type: "text", text: "Chart ready." }, { type: "image" }] },
-      ],
-    });
+    await settle();
+    const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: "long" });
+    await rewriteTranscriptMessageAtAnchor(anchor!, (message) => ({
+      ...(message as Record<string, unknown>),
+      excludeFromContext: true,
+    }));
+    await withinTest(hold.paused, signal);
+    fixture.params.expectedLeafEntryId = "report";
+    accepted = await fixture.send();
   } finally {
     observer.onTask = undefined;
     hold.release();
   }
-});
-
-it("admits the original guarded send once after a picture gets its first caption in a large chat", async () => {
-  await using fixture = await createRebuildingFixture();
-  const { scope } = fixture;
-  expect(await settlePictureReply(fixture, "")).toMatchObject({
-    needs_rebuild: 1,
-    leaf_event_id: "report",
-  });
-  fixture.params.expectedLeafEntryId = "report";
-  using timer = vi.spyOn(AbortSignal, "timeout");
-  const accepted = await fixture.send();
   expect(timer).toHaveBeenCalledWith(3000);
+  expect(state()).toMatchObject({ needs_rebuild: 0 });
   expect(accepted.mock.calls[0]).toMatchObject({ 0: true, 1: { status: "started" } });
   await fixture.finishDispatch();
   expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();

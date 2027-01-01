@@ -84,6 +84,10 @@ export function capturePreparedModelRuntimeLifetime(): () => void {
   return assertCurrent;
 }
 
+export function isPreparedModelRuntimeClosing(): boolean {
+  return lifetimes.closing !== undefined;
+}
+
 export function registerPreparedModelRuntimeClose(close: ModelRuntimeClose): () => void {
   capturePreparedModelRuntimeLifetime();
   lifetimes.closeCallbacks.add(close);

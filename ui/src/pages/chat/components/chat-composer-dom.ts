@@ -99,7 +99,6 @@ function observeComposerPopoverAnchor(el: HTMLElement) {
     stopViewportScroll?.();
   };
   composerPopoverAnchorObservers.set(el, state);
-  updateComposerPopoverAnchor(el);
 }
 
 export function disconnectComposerPopoverAnchorObserver(el: HTMLElement) {

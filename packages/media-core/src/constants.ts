@@ -1,3 +1,12 @@
+import { normalizeMimeType } from "./mime-hints.js";
+
+export {
+  HEADERLESS_CSV_MIME_TYPE,
+  isHeaderlessCsvMime,
+  isNativeAudioFileHint,
+  normalizeMimeType,
+} from "./mime-hints.js";
+
 export const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 export const MAX_AUDIO_BYTES = 16 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
@@ -8,13 +17,6 @@ export type MediaKind = "image" | "audio" | "video" | "document" | "sticker" | "
 export function isNativeAudioMime(mime: string | undefined): mime is "audio/wav" | "audio/mpeg" {
   return mime === "audio/wav" || mime === "audio/mpeg";
 }
-
-const SUPPORTED_MODEL_DOCUMENT_MIMES = new Set([
-  "model/gltf-binary",
-  "model/stl",
-  "model/obj",
-  "model/step",
-]);
 
 export function mediaKindFromMime(mime?: string | null): MediaKind | undefined {
   if (!mime) {
@@ -35,11 +37,11 @@ export function mediaKindFromMime(mime?: string | null): MediaKind | undefined {
   if (mime.startsWith("application/")) {
     return "document";
   }
-  if (mime.startsWith("model/")) {
-    const normalized = mime.split(";", 1)[0]?.trim().toLowerCase();
-    return normalized && SUPPORTED_MODEL_DOCUMENT_MIMES.has(normalized) ? "document" : undefined;
-  }
   return undefined;
+}
+
+export function kindFromMime(mime?: string | null): MediaKind | undefined {
+  return mediaKindFromMime(normalizeMimeType(mime));
 }
 
 const MAX_BYTES_BY_KIND = new Map<MediaKind, number>([

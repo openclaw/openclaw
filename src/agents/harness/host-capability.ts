@@ -141,6 +141,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const runGrant = copyToolGrant(readToolGrant(attempt));
   const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
   const workSignal = getAsyncWorkSignal();
+  const computerInventory = { current: undefined };
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
   const { sessionKey, onAgentEvent } = attempt;
@@ -692,7 +693,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       return buildActiveNodeContextText(requesterProfileId);
     },
     bindToolSurface: (tools, options) => bindTools(tools, options, () => {}),
-    /** @deprecated Await createToolSurfaceAsync for worker-backed tool construction. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Await createToolSurfaceAsync for worker-backed tool construction. Removal is pending until published plugins have migrated. */
     createToolSurface: (options, bindingOptions) => {
       warnPluginSdkDeprecation({
         family: "agent-harness-host",
@@ -735,6 +736,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           undefined,
           undefined,
           {
+            computerInventory,
             assertCurrent: library?.assertCurrent ?? assertActive,
             signal: lifetime.bindAbortSignal(attemptSignal),
           },
@@ -746,10 +748,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     openToolLoopback: async (requested) => {
       assertActive();
-      const { hostOwnedTools, excludedTools } = requested ?? {};
+      const { hostOwnedTools, excludedTools, toolCallsAllowed } = requested ?? {};
       const options = {
         hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
         excludedTools: excludedTools && [...excludedTools],
+        ...(toolCallsAllowed ? { toolCallsAllowed } : {}),
       };
       if (denyToolCalls || requiredWorkspace) {
         return undefined;

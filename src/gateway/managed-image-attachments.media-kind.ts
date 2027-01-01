@@ -1,6 +1,5 @@
 import { maxBytesForKind, mediaKindFromMime, type MediaKind } from "@openclaw/media-core/constants";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
-import { CAD_DOCUMENT_MIMES } from "../media/cad-media.js";
 import { WEBCHAT_LOCAL_MEDIA_MAX_BYTES } from "../media/configured-max-bytes.js";
 
 export type ManagedMediaKind = Extract<MediaKind, "image" | "audio" | "video" | "document">;
@@ -34,7 +33,6 @@ const MANAGED_DOCUMENT_MIME_TYPES = new Set([
   "text/markdown",
   "text/plain",
   "text/x-diff",
-  ...CAD_DOCUMENT_MIMES,
 ]);
 
 export function resolveManagedMediaKind(contentType: string | undefined): ManagedMediaKind | null {

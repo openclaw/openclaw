@@ -109,13 +109,8 @@
               "pages": [
                 "zh-TW/install/boat",
                 "zh-TW/install/cloudflare",
-                "zh-TW/install/daytona",
-                "zh-TW/install/exe-dev",
                 "zh-TW/install/fly",
-                "zh-TW/install/northflank",
-                "zh-TW/install/railway",
-                "zh-TW/install/render",
-                "zh-TW/install/upstash"
+                "zh-TW/install/render"
               ]
             },
             {

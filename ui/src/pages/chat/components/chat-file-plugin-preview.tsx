@@ -1,14 +1,15 @@
 import { createMemo, createSignal, onSettled, Show, type Element } from "solid-js";
 import { isSvgImageMediaPath } from "../../../lib/media-file-extension.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
+import { sharedPluginsProjection } from "../../../lib/reactive/shared-application-projections.ts";
 import { PluginView } from "../../../plugins/control-ui-view.solid.tsx";
-import { AttachmentCardHeader, AttachmentPreviewSkeleton } from "./chat-attachment-card-solid.tsx";
+import { AttachmentPreviewSkeleton } from "./chat-attachment-card-solid.tsx";
 import {
   DOCUMENT_PREVIEW_MAX_BYTES,
   DOCUMENT_PREVIEW_TIMEOUT_MS,
   readDocumentPreviewBytes,
 } from "./chat-document-preview.ts";
-import { createFilePreviewRendererForName } from "./chat-file-preview-match.ts";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { isHtmlDocument } from "./chat-html-preview.ts";
 import type {
@@ -17,8 +18,26 @@ import type {
   FileSidebarContent,
 } from "./chat-sidebar-content-types.ts";
 
+export function createRegisteredFilePreviewRenderer(name: () => string | undefined) {
+  const plugins = useOptionalApplication()?.plugins;
+  const runtime = plugins && sharedPluginsProjection(plugins);
+  return createMemo(() => {
+    const extension = name()
+      ?.match(/\.([a-z0-9_-]+)$/i)?.[1]
+      ?.toLowerCase();
+    if (!extension) {
+      return undefined;
+    }
+    const match = runtime
+      ?.read()
+      .registrations("filePreviewRenderers")
+      .find((entry) => entry.value.extensions.includes(extension));
+    return match && { key: match.key, signal: match.signal };
+  });
+}
+
 export function createFilePreviewRenderer(content: () => ChatDetailPanelContent | null) {
-  return createFilePreviewRendererForName(() => {
+  return createRegisteredFilePreviewRenderer(() => {
     const file = content();
     if (file?.kind === "file" && file.sessionFileSource) {
       if (
@@ -46,10 +65,9 @@ export function createFilePreviewRenderer(content: () => ChatDetailPanelContent 
 export function FilePluginPreview(props: {
   renderer?: FileViewControls["filePreviewRenderer"];
   name: string;
-  source?: FilePreviewSource | FileSidebarContent | string;
+  source?: FilePreviewSource | FileSidebarContent | ((signal: AbortSignal) => Promise<ArrayBuffer>);
   active?: boolean;
   onFailure?: () => void;
-  present?: (preview: Element) => Element;
   children?: Element;
 }) {
   const source = createMemo(
@@ -74,7 +92,7 @@ export function FilePluginPreview(props: {
           props.onFailure?.();
         };
         onSettled(() => {
-          if (typeof file !== "string" && "content" in file) {
+          if ("content" in file) {
             const encoded = new TextEncoder().encode(file.content);
             if (encoded.byteLength > DOCUMENT_PREVIEW_MAX_BYTES) {
               fail();
@@ -88,7 +106,9 @@ export function FilePluginPreview(props: {
             controller.signal,
             AbortSignal.timeout(DOCUMENT_PREVIEW_TIMEOUT_MS),
           ]);
-          void readDocumentPreviewBytes(file, signal).then(
+          const pending =
+            typeof file === "function" ? file(signal) : readDocumentPreviewBytes(file, signal);
+          void pending.then(
             (value) => {
               if (!signal.aborted) {
                 setBytes(new Uint8Array(value));
@@ -102,66 +122,24 @@ export function FilePluginPreview(props: {
           );
           return () => controller.abort();
         });
-        const preview = () => (
-          <Show when={bytes()} fallback={<AttachmentPreviewSkeleton />}>
-            {(value) => (
-              <PluginView
-                kind="filePreviewRenderers"
-                contributionKey={renderer.key}
-                props={{ name: pathDisplayName(props.name), bytes: value() }}
-                mountDefaultView={() => {
-                  fail();
-                  return () => {};
-                }}
-              />
-            )}
-          </Show>
-        );
         return (
           <Show when={!failed()} fallback={props.children}>
-            {props.present ? props.present(preview()) : preview()}
+            <Show when={bytes()} fallback={<AttachmentPreviewSkeleton />}>
+              {(value) => (
+                <PluginView
+                  kind="filePreviewRenderers"
+                  contributionKey={renderer.key}
+                  props={{ name: pathDisplayName(props.name), bytes: value() }}
+                  mountDefaultView={() => {
+                    fail();
+                    return () => {};
+                  }}
+                />
+              )}
+            </Show>
           </Show>
         );
       }}
     </Show>
-  );
-}
-
-export function InlinePluginAttachmentPreview(props: {
-  renderer: NonNullable<FileViewControls["filePreviewRenderer"]>;
-  label: string;
-  mimeType?: string;
-  sizeBytes?: number;
-  source?: string;
-  downloadHref?: string;
-  onExpand?: () => void;
-  fallback: Element;
-  onLoaded?: () => void;
-}): Element {
-  onSettled(() => {
-    props.onLoaded?.();
-  });
-  return (
-    <FilePluginPreview
-      renderer={props.renderer}
-      name={props.label}
-      source={props.source}
-      present={(preview) => (
-        <div class="chat-assistant-attachment-card chat-assistant-attachment-card--document chat-assistant-attachment-card--plugin-preview">
-          <AttachmentCardHeader
-            kind="document"
-            label={props.label}
-            mimeType={props.mimeType}
-            sizeBytes={props.sizeBytes}
-            downloadHref={props.downloadHref}
-            onExpand={props.onExpand}
-            visualMode="preview-with-favicon"
-          />
-          <div class="chat-assistant-attachment-card__plugin-stage">{preview}</div>
-        </div>
-      )}
-    >
-      {props.fallback}
-    </FilePluginPreview>
   );
 }

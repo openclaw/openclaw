@@ -3,19 +3,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-if (process.argv[2] === "--indexed") {
-  createIndexedFixture(process.argv[3]);
+if (process.argv[2] === "--indexed" || process.argv[2] === "--transcripts") {
+  createIndexedFixture(process.argv[3], process.argv[2] === "--transcripts");
 } else {
   createArchiveFixture();
 }
 
-function createIndexedFixture(root) {
+function createIndexedFixture(root, transcripts) {
   fs.mkdirSync(root, { mode: 0o700 });
   fs.writeFileSync(path.join(root, "openclaw.json"), "{}\n");
   const dir = path.join(root, "agents", "main", "agent");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "openclaw-agent.sqlite");
   using db = new DatabaseSync(file);
+  if (transcripts) {
+    const rows = seedTranscripts(db, process.argv[4], process.argv.includes("--archives"));
+    console.log(JSON.stringify({ file, rows, size: fs.statSync(file).size }));
+    return;
+  }
   db.exec(`
     PRAGMA page_size = 4096;
     PRAGMA foreign_keys = ON;
@@ -43,6 +48,75 @@ function createIndexedFixture(root) {
     COMMIT;
   `);
   console.log(JSON.stringify({ file, rows: 393216, size: fs.statSync(file).size }));
+}
+
+function seedTranscripts(db, order, archives) {
+  if (order !== "interleaved" && order !== "grouped") {
+    throw new Error("Use --transcripts <new-state-dir> <interleaved|grouped> [--archives].");
+  }
+  const schema = new URL("../../src/state/openclaw-agent-schema.sql", import.meta.url);
+  db.exec(
+    "PRAGMA page_size = 4096; PRAGMA foreign_keys = ON; PRAGMA user_version = 1; PRAGMA cache_size = -196608; BEGIN;",
+  );
+  db.exec(fs.readFileSync(schema, "utf8"));
+  db.exec("INSERT INTO schema_meta VALUES ('primary', 'agent', 1, 'main', NULL, 1, 1)");
+  const node = db.prepare(
+    "INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, '{}', 1)",
+  );
+  const window = db.prepare(
+    "INSERT INTO session_windows(session_id, session_key, created_at, updated_at) VALUES (?, ?, 1, 1)",
+  );
+  const sessions = Array.from({ length: 5000 }, (_, index) => {
+    const session = `00000000-0000-4800-8000-${String(index).padStart(12, "0")}`;
+    const key = `agent:main:benchmark-${index}`;
+    node.run(key, session);
+    window.run(session, key);
+    return session;
+  });
+  const event = db.prepare(
+    "INSERT INTO transcript_events(session_id, seq, event_json, created_at) VALUES (?, ?, ?, ?)",
+  );
+  const identity = db.prepare(
+    "INSERT INTO transcript_event_identities(session_id, event_id, seq, event_type, created_at) VALUES (?, ?, ?, 'message', ?)",
+  );
+  const active = db.prepare(
+    "INSERT INTO session_transcript_active_events(session_id, active_position, event_seq, message_position) VALUES (?, ?, ?, ?)",
+  );
+  const fact = db.prepare(
+    "INSERT INTO session_transcript_active_event_facts(session_id, seq, serialized_bytes, dependency_navigation_json) VALUES (?, ?, ?, '{}')",
+  );
+  const archiveBytes = 5 * 1024 * 1024;
+  const archive =
+    archives &&
+    db.prepare(
+      `INSERT INTO session_transcript_archives
+    (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at)
+    VALUES (?, ?, ?, 'reset', 'identity', zeroblob(?), ?, ?, ?)`,
+    );
+  const sha = archives && createHash("sha256").update(Buffer.alloc(archiveBytes)).digest("hex");
+  const message = { role: "user", content: "x".repeat(960) };
+  const rows = archives ? 786432 : 393216;
+  const perSession = Math.ceil(rows / sessions.length);
+  for (let i = 0; i < perSession * sessions.length; i++) {
+    const index =
+      order === "grouped" ? (i % perSession) * sessions.length + Math.floor(i / perSession) : i;
+    if (index >= rows) {
+      continue;
+    }
+    const session = sessions[index % sessions.length];
+    const seq = Math.floor(index / sessions.length) + 1;
+    const id = `history-${index}`;
+    const json = JSON.stringify({ type: "message", id, message });
+    event.run(session, seq, json, index);
+    identity.run(session, id, seq, index);
+    active.run(session, seq - 1, seq, seq - 1);
+    fact.run(session, seq, json.length);
+    if (archive && index % 256 === 255) {
+      archive.run(session, `generation-${index}`, `archive-${index}`, archiveBytes, sha, id, index);
+    }
+  }
+  db.exec("COMMIT");
+  return rows;
 }
 
 function createArchiveFixture() {

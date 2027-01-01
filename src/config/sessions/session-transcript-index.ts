@@ -709,6 +709,23 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
   return state;
 }
 
+/** Older V1 imports can repeat a message ID; only one copy can own its identity row. */
+export function activeMessagesOwnIdentities(db: EngineConnection, sessionId: string): boolean {
+  const unowned = getIndexKysely(db)
+    .selectFrom("session_transcript_active_events as active")
+    .leftJoin("transcript_event_identities as identity", (join) =>
+      join
+        .onRef("identity.session_id", "=", "active.session_id")
+        .onRef("identity.seq", "=", "active.event_seq"),
+    )
+    .select("active.event_seq")
+    .where("active.session_id", "=", sessionId)
+    .where("active.message_position", "is not", null)
+    .where("identity.seq", "is", null)
+    .limit(1);
+  return !executeSqliteQueryTakeFirstSync(db, unowned);
+}
+
 export function replaceTranscriptSearchTextInTransaction(
   db: EngineConnection,
   sessionId: string,

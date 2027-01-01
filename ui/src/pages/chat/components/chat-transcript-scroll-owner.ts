@@ -24,9 +24,9 @@ type ScrollOwnerHost = {
   readonly canFollowEnd: boolean;
   readonly unmountedAbove: number;
   readonly indicators: Iterable<HTMLElement>;
-  readonly arriving: { readonly size: number };
+  readonly arriving: ReadonlyMap<HTMLElement, () => void>;
   readonly messages: Iterable<HTMLElement>;
-  updateWindow(): boolean;
+  updateWindow(moving: boolean): boolean;
   leaveEnd(): void;
 };
 
@@ -92,6 +92,7 @@ export class TranscriptScrollOwner {
   #element: HTMLDivElement | null = null;
   #box: HTMLElement | null = null;
   #top = 0;
+  #eventTop = 0;
   #shift = 0;
   #origin: Mark[] = [];
   #marks: Mark[] = [];
@@ -104,6 +105,7 @@ export class TranscriptScrollOwner {
   #viewHeight = 0;
   #movedAt = 0;
   #stillFrames = 0;
+  #movingFrame = false;
   #written: number | null = null;
   #seen: number | null = null;
   #restPublished = false;
@@ -171,6 +173,7 @@ export class TranscriptScrollOwner {
       },
     });
     this.#top = this.#read(element);
+    this.#eventTop = this.#top;
     ownTranscriptScrolls.set(
       element,
       () => !this.gliding && this.#written !== null && this.#read(element) === this.#written,
@@ -189,6 +192,8 @@ export class TranscriptScrollOwner {
       ownTranscriptScrolls.delete(this.#element);
     }
     this.#element = null;
+    this.#hidden = false;
+    this.#written = null;
     this.#setMarks([]);
     this.#control = null;
     this.#growth.forget();
@@ -216,22 +221,27 @@ export class TranscriptScrollOwner {
     this.schedule();
   }
 
-  scrolled(): { delta: number; programmatic: boolean; leavesEnd: boolean } {
+  scrolled(): { delta: number; programmatic: boolean; leavesEnd: boolean } | null {
     const element = this.#element;
     if (!element?.clientHeight) {
-      return { delta: 0, programmatic: true, leavesEnd: false };
+      this.#hide();
+      return null;
     }
     this.#takeBackGrowth(element);
     const top = this.#read(element);
-    const delta = top - this.#top;
-    const programmatic = this.gliding || top === this.#written || this.#clamped(element, top);
+    const clamped = this.#clamped(element, top);
+    const delta = clamped ? 0 : top - this.#eventTop;
+    const programmatic = this.gliding || clamped || (top === this.#written && delta === 0);
+    this.#eventTop = top;
     this.#written = null;
     this.#seen = top;
     const released = !programmatic && delta !== 0 && this.#control !== null;
     if (released) {
       this.#control = null;
     }
-    if (!programmatic) {
+    if (programmatic) {
+      this.#restPublished = false;
+    } else {
       this.#moved();
     }
     return {
@@ -344,6 +354,11 @@ export class TranscriptScrollOwner {
     }
   }
 
+  #hide(): void {
+    this.#hidden = true;
+    this.#written = null;
+  }
+
   #hold(): boolean {
     const element = this.#element;
     const content = this.host.contentElement;
@@ -351,7 +366,7 @@ export class TranscriptScrollOwner {
       return false;
     }
     if (!element.clientHeight) {
-      this.#hidden = true;
+      this.#hide();
       return false;
     }
     if (this.#hidden) {
@@ -365,8 +380,10 @@ export class TranscriptScrollOwner {
       return true;
     }
     const resized = element.clientHeight !== this.#viewHeight;
-    if (this.#clamped(element, this.#read(element))) {
-      this.#written = this.#read(element);
+    const top = this.#read(element);
+    if (top !== this.#eventTop && this.#clamped(element, top)) {
+      this.#written = top;
+      this.#eventTop = top;
     }
     this.#viewHeight = element.clientHeight;
     const row = content.lastElementChild;
@@ -378,7 +395,6 @@ export class TranscriptScrollOwner {
       return true;
     }
     const view = element.getBoundingClientRect().top;
-    const top = this.#read(element);
     const moved = !this.#keepPlace(content, view, top) || top !== this.#top;
     this.#hitStart ||=
       top - this.#top < -element.clientHeight &&
@@ -521,6 +537,9 @@ export class TranscriptScrollOwner {
       cancelAnimationFrame(this.#glide.frame);
       this.#glide = null;
       this.#setMarks([]);
+      if (!this.#restPublished) {
+        this.schedule();
+      }
     }
   }
 
@@ -550,6 +569,7 @@ export class TranscriptScrollOwner {
       box.getBoundingClientRect().top +
       paddingAbove(box) -
       first.getBoundingClientRect().top +
+      this.#growth.offset(first) +
       this.host.unmountedAbove
     );
   }
@@ -558,7 +578,8 @@ export class TranscriptScrollOwner {
     this.#frame ||= requestAnimationFrame(() => {
       this.#frame = 0;
       this.#stillFrames++;
-      if (this.host.updateWindow()) {
+      this.#movingFrame = this.moving;
+      if (this.host.updateWindow(this.#movingFrame)) {
         this.schedule();
       } else {
         this.finishFrame();
@@ -568,10 +589,13 @@ export class TranscriptScrollOwner {
 
   finishFrame(): void {
     const interacting = this.#releaseControl();
-    this.#hold();
-    if (this.#resizeBox() || interacting || (this.moving && !this.touching)) {
+    if (!this.#hold()) {
+      return;
+    }
+    const moving = this.#movingFrame || this.moving;
+    if (this.#resizeBox() || interacting || (moving && !this.touching)) {
       this.schedule();
-    } else if (!this.#frame && !this.#restPublished) {
+    } else if (!this.#frame && !this.gliding && this.#written === null && !this.#restPublished) {
       this.#restPublished = true;
       this.#publishRest();
     }
@@ -595,7 +619,7 @@ export class TranscriptScrollOwner {
     return Number(nativeScrollTop?.get?.call(element) ?? 0);
   }
 
-  #write(top: number): void {
+  #write(top: number, mode: "absolute" | "relative" = "absolute"): void {
     const element = this.#element;
     if (!element) {
       return;
@@ -606,6 +630,8 @@ export class TranscriptScrollOwner {
     if (this.#top !== before) {
       this.#written = this.#top;
     }
+    const pendingReaderDelta = mode === "relative" ? before - this.#eventTop : 0;
+    this.#eventTop = this.#top - pendingReaderDelta;
   }
 
   #setShift(content: HTMLElement, shift: number): void {
@@ -631,7 +657,19 @@ export class TranscriptScrollOwner {
     if (!atEnd) {
       this.#growth.forget();
     }
-    this.#growth.follow(content, element.clientHeight);
+    let travel = element.clientHeight;
+    if (atEnd && grown && !this.host.unmountedAbove) {
+      this.fitBox();
+      const box = boxOf(content);
+      const start = element.getBoundingClientRect().top + paddingAbove(element);
+      travel = Math.max(0, start - (box.getBoundingClientRect().top + paddingAbove(box)));
+      if (travel === 0) {
+        for (const finish of this.host.arriving.values()) {
+          finish();
+        }
+      }
+    }
+    this.#growth.follow(content, element.clientHeight, travel);
   }
 
   #releaseGrowth(): void {
@@ -655,7 +693,7 @@ export class TranscriptScrollOwner {
       const top = this.#read(this.#element);
       this.#setBoxHeight(box, Math.max(box.offsetHeight, content.offsetHeight + paddingAbove(box)));
       this.#setShift(content, exact ? 0 : this.#shift - whole);
-      this.#write(top - whole);
+      this.#write(top - whole, "relative");
       if (this.#top !== top - whole) {
         this.#setMarks([]);
         this.#control = null;

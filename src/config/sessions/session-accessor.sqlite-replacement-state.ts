@@ -32,6 +32,12 @@ import type { SessionMaintenancePreservationSnapshot } from "./store-maintenance
 import type { SessionEntry } from "./types.js";
 
 const TRANSCRIPT_BLOCK_EVENTS = 8;
+const CONDITIONAL_ACK_FIELDS = [
+  "lastActivityAt",
+  "activitySummary",
+  "agentStatus",
+  "lastReadAt",
+] as const;
 
 export function encodeTranscriptBlocks(events: readonly TranscriptEvent[]): Uint8Array[] {
   const blocks: Uint8Array[] = [];
@@ -82,9 +88,15 @@ export function commitSessionEntryReplacementsInDatabase(
     readValidation ??= prepareExactSessionEntryRowReads(
       database,
       input.validationKeys,
-      "full",
+      input.fieldPatch ? "list" : "full",
       undefined,
-      { includeWindowFacts: true, includeBoardPresence: true, includeMembership: true },
+      {
+        includeWindowFacts: true,
+        includeBoardPresence: true,
+        includeMembership: true,
+        includeRawDiffBaseline: input.fieldPatch?.returnBaseline,
+        includeMetadataColumns: Boolean(input.fieldPatch),
+      },
     );
     const transactionRow = readValidation(sessionKey);
     const expectedRow = input.expectedRows.get(sessionKey);
@@ -104,6 +116,15 @@ export function commitSessionEntryReplacementsInDatabase(
         continue;
       }
       throw new Error(`SQLite session entry changed before replacement for ${sessionKey}`);
+    }
+    if (
+      input.fieldPatch?.conditionalAckKeys?.has(sessionKey) &&
+      CONDITIONAL_ACK_FIELDS.some(
+        (field) => !isDeepStrictEqual(transactionRow?.entry[field], expectedRow?.entry[field]),
+      )
+    ) {
+      changed.add(sessionKey);
+      continue;
     }
     if (transactionRow) {
       transactionRows.set(sessionKey, transactionRow);
@@ -126,6 +147,9 @@ export function commitSessionEntryReplacementsInDatabase(
   const previous = new Map<string, SessionEntry>();
   const current = new Map<string, SessionEntry>();
   const membershipInvalidatedKeys: string[] = [];
+  const patchDiffBaselines = input.fieldPatch?.returnBaseline
+    ? new Map<string, string>()
+    : undefined;
   for (const replacement of input.replacements) {
     if (changed.has(replacement.sessionKey)) {
       continue;
@@ -152,6 +176,10 @@ export function commitSessionEntryReplacementsInDatabase(
       if (!canonical || !expected || replacement.previousSessionKeys?.length) {
         throw new Error("Field-scoped session patches require an existing canonical entry");
       }
+      const baseline = canonical.row.session_diff_baseline_json;
+      if (baseline) {
+        patchDiffBaselines?.set(replacement.sessionKey, baseline);
+      }
       next = { ...canonical.entry };
       for (const field of input.fieldPatch.fields) {
         const value = replacement.entry[field];
@@ -175,6 +203,7 @@ export function commitSessionEntryReplacementsInDatabase(
       {
         ...(input.consumePendingReset ? { consumePendingReset: true } : {}),
         archiveUndo: replacement.archiveUndo,
+        metadataOnly: Boolean(input.fieldPatch),
         previousEntry: selectedBefore ?? null,
         canonicalPreviousEntry: canonical?.entry ?? null,
         canonicalPreviousRow: canonical?.row,
@@ -274,15 +303,7 @@ export function commitSessionEntryReplacementsInDatabase(
     }
   }
   return {
-    ...(input.fieldPatch
-      ? {
-          patchDiffBaselines: new Map(
-            [...current].flatMap(([key, entry]) =>
-              entry.sessionDiffBaseline ? [[key, entry.sessionDiffBaseline] as const] : [],
-            ),
-          ),
-        }
-      : {}),
+    ...(patchDiffBaselines?.size ? { patchDiffBaselines } : {}),
     pendingArchiveRecovery:
       input.checkPendingArchiveRecovery === true &&
       previous.size > 0 &&

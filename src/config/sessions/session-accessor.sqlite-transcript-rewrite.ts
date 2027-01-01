@@ -23,8 +23,8 @@ import { retainSessionActorDeferredRewrite } from "./session-actor-transaction.j
 import { withSessionActorTranscriptRewrite } from "./session-actor-transcript-publication.worker.js";
 import { modelContextPageWriteScope } from "./session-model-context-pages.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import { updateTranscriptSearchTextInTransaction } from "./session-transcript-fts.js";
 import {
+  activeMessagesOwnIdentities,
   markSessionTranscriptIndexDirtyInTransaction,
   replaceTranscriptSearchTextInTransaction,
   sessionTranscriptIndexNeedsReconcile,
@@ -86,7 +86,9 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     !options.legacyTextStorage &&
     rewrites.every((row) =>
       transcriptRewritePreservesActivePath(row.expectedEventJson, row.eventJson),
-    );
+    ) &&
+    (isTranscriptV2(database.db, resolved.sessionId) ||
+      activeMessagesOwnIdentities(database.db, resolved.sessionId));
   const single = rewrites.length === 1 ? rewrites[0] : undefined;
   const confirmation =
     options.confirmRecording &&
@@ -96,22 +98,17 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     isRecordingConfirmation(single.expectedEventJson, single.eventJson)
       ? { ...single, update: options.confirmRecording }
       : undefined;
-  const replaceV2Search = onlySearchTextChanged && isTranscriptV2(database.db, resolved.sessionId);
+  const projectionReady =
+    projectionUnchanged || onlySearchTextChanged || confirmation !== undefined;
+  const rebuildSynchronously =
+    !options.legacyTextStorage &&
+    !projectionReady &&
+    shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
   const admissionUnchanged = rewrites.every((row) =>
     transcriptRewritePreservesAdmission(row.expectedEventJson, row.eventJson),
   );
   const run = () =>
     withSqliteDatabaseWriteScope(database.db, [...writeScopes], () => {
-      const projectionReady =
-        projectionUnchanged ||
-        confirmation !== undefined ||
-        replaceV2Search ||
-        (onlySearchTextChanged &&
-          updateTranscriptSearchTextInTransaction(database.db, resolved.sessionId, rewrites));
-      const rebuildSynchronously =
-        !options.legacyTextStorage &&
-        !projectionReady &&
-        shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
       const priorWorkspace =
         admissionUnchanged || options.legacyTextStorage
           ? undefined
@@ -235,17 +232,22 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       ) {
         priorWorkspace.commit(generation);
       }
-      if (replaceV2Search) {
-        replaceTranscriptSearchTextInTransaction(
-          database.db,
-          resolved.sessionId,
-          rewrites.map((row) => row.seq),
-        );
-      } else if (!projectionReady) {
+      if (!projectionUnchanged && !confirmation) {
         if (options.legacyTextStorage) {
           markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
+        } else if (onlySearchTextChanged) {
+          replaceTranscriptSearchTextInTransaction(
+            database.db,
+            resolved.sessionId,
+            rewrites.map((row) => row.seq),
+          );
         } else {
-          reconcileRewrittenTranscriptIndex(database, resolved.sessionId, rebuildSynchronously);
+          reconcileRewrittenTranscriptIndex(
+            database,
+            resolved.sessionId,
+            rebuildSynchronously,
+            options.onProjectionReconcileNeeded,
+          );
         }
       }
       const unchangedPrefix =
