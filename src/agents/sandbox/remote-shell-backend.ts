@@ -143,7 +143,7 @@ export async function createRemoteShellSandboxBackend(
     (params.cfg.workspaceAccess !== "rw" || params.sharedWorkspaceV1) &&
     !params.registeredRuntimeIds?.includes(handle.runtimeId)
   ) {
-    await backend.ensureRuntime({ requireFresh: true });
+    await backend.ensureRuntime({ requireFresh: true, signal: params.setupSignal });
   }
   if (
     handle.id === "ssh" &&

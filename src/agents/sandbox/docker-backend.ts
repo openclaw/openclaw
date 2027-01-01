@@ -26,6 +26,7 @@ import {
   containerHasTerminated,
   dockerSandboxIsStopped,
   inspectSharedDockerRuntime,
+  recordedPodmanContainerState,
 } from "./container-inspect.js";
 import {
   captureSandboxContainerTermination,
@@ -61,6 +62,7 @@ import {
   type SandboxPersistentExecCommand,
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
+import { assertSandboxRegistryRetirementCurrent } from "./registry-currentness.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 import { bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 
@@ -700,6 +702,34 @@ function createContainerSandboxBackendManager(
         return;
       }
       const runtimeEngine = await resolveEngine(entry);
+      if (engine.id === "podman" && entry.retainedParent) {
+        const { containerName, instanceId } = entry;
+        const state = await containerState(runtimeEngine, containerName, {
+          strict: true,
+          signal: sandboxInspectionSignal(),
+        });
+        if (!instanceId || (state.exists && state.id !== instanceId)) {
+          throw new Error(
+            "Shared Podman sandbox identity changed. Restore the original container before retrying.",
+          );
+        }
+        if (state.exists) {
+          await removeSandboxContainerRuntime(runtimeEngine, containerName, {
+            id: instanceId,
+            assertCurrent: () => assertSandboxRegistryRetirementCurrent("container", entry),
+          });
+        }
+        const signal = sandboxInspectionSignal();
+        if (
+          (await recordedPodmanContainerState(runtimeEngine, instanceId, signal)).exists ||
+          (await recordedPodmanContainerState(runtimeEngine, containerName, signal)).exists
+        ) {
+          throw new Error(
+            "Shared Podman sandbox removal is unconfirmed. Check the original container and its name.",
+          );
+        }
+        return;
+      }
       await removeSandboxContainerRuntime(runtimeEngine, entry.containerName);
     },
   };

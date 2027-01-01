@@ -33,6 +33,7 @@ export type CreateSandboxBackendParams = {
   sessionKey: string;
   scopeKey: string;
   registeredRuntimeIds?: readonly string[];
+  setupSignal?: AbortSignal;
   sharedWorkspaceV1?: SharedSandboxWorkspaceV1;
   runtimeId?: string;
   assertRuntimeCurrent?: () => void;

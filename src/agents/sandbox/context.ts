@@ -279,15 +279,16 @@ async function resolveSandboxContextWithAuthority(
               })()
             : undefined;
           phases.mark("attempt.setup.sandbox.layout");
+          const setupSignal =
+            ownedParams.abortSignal && operatorAuthority?.signal
+              ? AbortSignal.any([ownedParams.abortSignal, operatorAuthority.signal])
+              : (ownedParams.abortSignal ?? operatorAuthority?.signal);
           const layout = await timeWorktreePreparationPhase("workspaceLayout", () =>
             ensureSandboxWorkspaceLayout(
               {
                 ...ownedParams,
                 deferRuntimeAdmission: true,
-                abortSignal:
-                  ownedParams.abortSignal && operatorAuthority?.signal
-                    ? AbortSignal.any([ownedParams.abortSignal, operatorAuthority.signal])
-                    : (ownedParams.abortSignal ?? operatorAuthority?.signal),
+                abortSignal: setupSignal,
               },
               selected,
               guard,
@@ -378,6 +379,7 @@ async function resolveSandboxContextWithAuthority(
                 skillsWorkspaceDir,
                 readOnlyResourceMounts,
                 cfg: executionCfg,
+                ...(executionCfg.backend === "ssh" && scopeKey === "shared" ? { setupSignal } : {}),
                 ...(ownedParams.requireCurrentConfig !== undefined
                   ? { requireCurrentConfig: ownedParams.requireCurrentConfig }
                   : {}),

@@ -1,9 +1,11 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { sameFsObject } from "../../infra/path-case.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { normalizePathPrepend } from "../../infra/path-prepend.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -59,6 +61,28 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
   "syncWorkspaceSkills",
 );
+
+async function isRecordedParent(
+  entry: { configHash?: string; workspaceDir?: string },
+  dir: string,
+) {
+  if (!entry.configHash || !entry.workspaceDir) {
+    return false;
+  }
+  const parent = path.dirname(dir);
+  if (entry.workspaceDir === parent) {
+    return true;
+  }
+  try {
+    const [recorded, current] = await Promise.all([
+      fs.stat(entry.workspaceDir, { bigint: true }),
+      fs.stat(parent, { bigint: true }),
+    ]);
+    return sameFsObject(recorded, current);
+  } catch {
+    return false;
+  }
+}
 
 async function sharedMountCoversWorkspace(
   runtime: Awaited<ReturnType<typeof readSharedSandboxMounts>>[number],
@@ -130,7 +154,7 @@ async function sharedMountCoversWorkspace(
     shared,
     (await resolveDockerSourceNamespace(engine)) ?? "local",
   );
-  if (covers && runtime.entry.configHash && runtime.entry.workspaceDir === path.dirname(dir)) {
+  if (covers && (await isRecordedParent(runtime.entry, dir))) {
     return { engine, id: state.id };
   }
   return covers;
@@ -213,7 +237,7 @@ export async function resolveSandboxWorkspaceRefusal(
       }
     } catch {
       options.abortSignal?.throwIfAborted();
-      if (runtime.entry.configHash && runtime.entry.workspaceDir === path.dirname(dir)) {
+      if (await isRecordedParent(runtime.entry, dir)) {
         const unbound =
           !runtime.entry.backendTarget &&
           !runtime.entry.dockerDaemonId &&

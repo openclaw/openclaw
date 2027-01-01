@@ -833,6 +833,62 @@ describe("durable sandbox runtime generations", () => {
     });
   });
 
+  it("settles a cancelled first shared SSH upload before retrying", async () => {
+    const ssh = await import("./ssh.js");
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.backend = "ssh";
+    sandbox.scope = "shared";
+    sandbox.workspaceAccess = "none";
+    sandbox.ssh = { target: "user@fixture.invalid", workspaceRoot: "/remote/team" };
+    const abort = new AbortController();
+    const reason = new Error("chat stopped");
+    await using cleanup = heldGate();
+    const session = vi
+      .spyOn(ssh, "createSshSandboxSessionFromSettings")
+      .mockImplementation(async () => ({
+        command: "ssh",
+        host: "fixture.invalid",
+        configPath: path.join(state.root, "config"),
+      }));
+    const dispose = vi.spyOn(ssh, "disposeSshSandboxSession").mockResolvedValue();
+    let stage: string | undefined;
+    vi.spyOn(ssh, "runSshSandboxCommand").mockImplementation(async ({ remoteCommand, signal }) => {
+      signal?.throwIfAborted();
+      if (stage && remoteCommand.includes(stage)) {
+        stage = undefined;
+        await cleanup.wait();
+      }
+      return { code: 0, stdout: Buffer.from("0"), stderr: Buffer.alloc(0) };
+    });
+    const upload = vi
+      .spyOn(ssh, "uploadDirectoryToSshTarget")
+      .mockResolvedValue()
+      .mockImplementationOnce(async ({ signal, remoteRootDir }) => {
+        stage = remoteRootDir;
+        abort.abort(reason);
+        signal?.throwIfAborted();
+      });
+    const first = cleanup.track(
+      resolveSandboxContext({
+        config,
+        workspaceDir,
+        sessionKey: "agent:test:reservation",
+        abortSignal: abort.signal,
+      }),
+    );
+    await awaitGateBeforeSettlement(cleanup.entered, first, "first upload did not reach cleanup");
+    const next = cleanup.track(resolve("agent:another:peer"));
+    expect(session).toHaveBeenCalledTimes(1);
+    expect((await readRegistry()).entries).toEqual([]);
+    cleanup.release();
+    await expect(first).rejects.toMatchObject({ code: "sandbox_provisioning", cause: reason });
+    using peer = disposeContext(await next);
+    expect(peer.context?.backendId).toBe("ssh");
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(session.mock.invocationCallOrder[1]);
+    expect((await readRegistry()).entries).toHaveLength(1);
+  });
+
   it("recovers a verified OpenShell instance after the first upload is interrupted", async () => {
     await fs.mkdir(workspaceDir);
     const sandbox = config.agents!.defaults!.sandbox!;

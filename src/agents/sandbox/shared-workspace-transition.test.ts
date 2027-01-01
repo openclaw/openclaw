@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import * as commands from "./container-engine.js";
 import * as sources from "./docker-mount-source.js";
@@ -20,7 +21,7 @@ import {
 
 const state = useSandboxRegistryState("openclaw-shared-upgrade-");
 
-async function original(kind: "docker" | "browser" | "podman") {
+async function original(kind: "docker" | "browser" | "podman", savedRoot = "sandboxes") {
   const root = await fs.realpath(state.root);
   const workspaceRoot = path.join(root, "sandboxes");
   const workspaceDir = path.join(root, "agent");
@@ -57,7 +58,7 @@ async function original(kind: "docker" | "browser" | "podman") {
     configHash: "original",
     createdAtMs: 1,
     lastUsedAtMs: 1,
-    workspaceDir: workspaceRoot,
+    workspaceDir: path.join(root, savedRoot),
     backendTarget:
       kind === "podman"
         ? { key: "local", globalArgs: [] }
@@ -156,6 +157,64 @@ it.each(["docker", "browser", "podman"] as const)(
     expect(effects).toHaveLength(1);
   },
 );
+
+it("retains a shared parent recorded through an alias", async () => {
+  const fixture = await original("docker", "alias");
+  await fs.symlink(path.dirname(fixture.team), path.join(state.root, "alias"), "junction");
+  expect((await fixture.prepare()).workspaceDir).toBe(fixture.team);
+  expect(fixture.effects).toEqual([["stop", fixture.id]]);
+  expect(await fixture.read()).toBeUndefined();
+  expect(await fs.readFile(fixture.file, "utf8")).toBe("owner");
+});
+
+it("does not stop an overlapping mount registered for a different parent", async () => {
+  const fixture = await original("docker", "other");
+  await fs.mkdir(path.join(state.root, "other"));
+  await expect(fixture.prepare()).rejects.toThrow(/still mounts a private workspace/);
+  expect(fixture.effects).toEqual([]);
+});
+
+it("recreates only the retained Podman generation by ID", async () => {
+  const fixture = await original("podman");
+  await fixture.prepare();
+  setRuntimeConfigSnapshot({});
+  const { sandboxRecreateCommand } = await import("../../commands/sandbox.js");
+  const retained = await readSharedSandboxMounts();
+  const name = fixture.live.Name;
+  const runtime = {
+    log: vi.fn(),
+    error: vi.fn(),
+    exit: (code: number): never => {
+      throw new Error("exit " + code);
+    },
+  };
+  const recreate = () =>
+    sandboxRecreateCommand(
+      { session: "shared", runtime: name, all: false, browser: false, force: true },
+      runtime,
+    );
+  const removals: string[][] = [];
+  let removed = false;
+  vi.mocked(commands.execContainer).mockImplementation(async (_engine, args) => {
+    if (args[0] === "rm") {
+      removals.push(args);
+      removed = true;
+      return { code: 0, stdout: fixture.id, stderr: "" };
+    }
+    return removed
+      ? { code: 1, stdout: "", stderr: "no such container" }
+      : { code: 0, stdout: JSON.stringify(fixture.live), stderr: "" };
+  });
+  fixture.live.Id = "b".repeat(64);
+  await expect(recreate()).rejects.toThrow("exit 1");
+  expect(removals).toEqual([]);
+  expect(await readSharedSandboxMounts()).toEqual(retained);
+  fixture.live.Id = fixture.id;
+  await recreate();
+  expect(removals).toEqual([["rm", "-f", fixture.id]]);
+  expect(await readSharedSandboxMounts()).toEqual([]);
+  expect(await fs.readFile(fixture.file, "utf8")).toBe("owner");
+});
 
 it.each(["inspect", "info"])(
   "retains the shared browser if post-removal %s exceeds the inspection deadline",
