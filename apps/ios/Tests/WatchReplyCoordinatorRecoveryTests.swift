@@ -7,7 +7,7 @@ import Testing
 
 struct WatchReplyCoordinatorRecoveryTests {
     enum Interruption: CaseIterable {
-        case appClosed, commandCutOff, appClosedOnOlderGateway, appClosedWithoutRouting, connectionLost
+        case appClosed, commandCutOff, appClosedOnOlderGateway, appClosedWithoutRouting, connectionLost, targetChanged
     }
 
     @MainActor
@@ -20,10 +20,11 @@ struct WatchReplyCoordinatorRecoveryTests {
                 : .quickReply(promptId: "issued-prompt", actionId: "done", actionLabel: nil, note: nil))
             let now = WatchMessagingPayloadCodec.nowMs()
             _ = try await fixture.journal.admit(command, nowMs: now, destination: .phone)
-            if interruption != .connectionLost {
+            if ![.connectionLost, .targetChanged].contains(interruption) {
                 _ = try #require(try await fixture.journal.claim(command, nowMs: now))
             }
             let sent = Mutex([String]())
+            let catalogReads = Mutex(0)
             let makeSocket = { @Sendable in GatewayTestWebSocketTask(sendHook: { socket, message, _ in
                 let data: Data = switch message {
                 case let .data(value): value
@@ -34,6 +35,7 @@ struct WatchReplyCoordinatorRecoveryTests {
                 let payload: [String: Any]
                 switch frame["method"] as? String {
                 case "agents.list":
+                    catalogReads.withLock { $0 += 1 }
                     payload = ["scope": "per-sender", "mainKey": "main", "defaultId": "main", "agents": []]
                 case "chat.send":
                     let params = try #require(frame["params"] as? [String: Any])
@@ -41,8 +43,21 @@ struct WatchReplyCoordinatorRecoveryTests {
                     let attempt = sent.withLock { $0.append(id)
                         return $0.count
                     }
+                    #expect(params["expectedSessionRoutingContract"] as? String
+                        == command.context.sessionRoutingContract)
                     if interruption == .connectionLost, attempt == 1 {
                         socket.emitReceiveFailure()
+                        return
+                    }
+                    if interruption == .targetChanged {
+                        let refusal: [String: Any] = try [
+                            "type": "res", "id": #require(frame["id"] as? String), "ok": false,
+                            "error": [
+                                "code": "INVALID_REQUEST", "message": "Target changed",
+                                "details": ["reason": OpenClawChatSessionRoutingContract.changedErrorReason],
+                            ],
+                        ]
+                        try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: refusal)))
                         return
                     }
                     payload = ["runId": id, "status": "ok"]
@@ -86,13 +101,16 @@ struct WatchReplyCoordinatorRecoveryTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             let sends = switch interruption {
-            case .appClosed: 1
+            case .appClosed, .targetChanged: 1
             case .commandCutOff, .appClosedOnOlderGateway, .appClosedWithoutRouting: 0
             case .connectionLost: 2
             }
             #expect(sent.withLock { $0 } == Array(repeating: command.commandId, count: sends))
+            #expect(catalogReads.withLock { $0 } == (interruption == .appClosedOnOlderGateway ? 1 : 0))
             switch (sends, entry?.receipt?.terminal?.outcome) {
-            case (1..., .forwarded), (0, .uncertain): break
+            case (1, .failed("routing_changed", _)) where interruption == .targetChanged: break
+            case (1..., .forwarded) where interruption != .targetChanged: break
+            case (0, .uncertain): break
             default: Issue.record("unexpected outcome")
             }
         } catch {
