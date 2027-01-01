@@ -22,7 +22,11 @@ import {
 } from "../../shared/sandbox-node-runtime.js";
 import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
 
-function repairRequired(relative: string, problem: "incomplete" | "changed", cause: unknown) {
+function repairRequired(
+  relative: string,
+  problem: "incomplete" | "changed" | "unreadable",
+  cause: unknown,
+) {
   return Object.assign(
     new Error(
       `Node ${problem}. Stop Gateway and guests. Move ${relative} out of skills. Restart, retry.`,
@@ -66,6 +70,13 @@ export async function verifyExistingSandboxNode(
   const licensePath = `${relative}/LICENSE`;
   const policy = { hardlinks: "reject", symlinks: "reject" } as const;
   const refuse = (error: unknown): never => {
+    if (
+      hasErrnoCode(error, "EACCES") ||
+      hasErrnoCode(error, "EPERM") ||
+      (error instanceof FsSafeError && error.code === "permission-denied")
+    ) {
+      throw repairRequired(relative, "unreadable", error);
+    }
     if (
       error instanceof FsSafeError &&
       ["hardlink", "symlink", "not-file", "too-large"].includes(error.code)

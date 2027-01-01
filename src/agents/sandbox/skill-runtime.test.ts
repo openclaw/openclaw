@@ -157,10 +157,17 @@ it.skipIf(process.platform === "win32")(
       return { code: status ?? -1, stdout, stderr };
     });
     expect(await canRunReleasedSkill(input.backend)).toBe(false);
+    const compatible = '[ "$1" = -I ] && [ "$2" = -B ] && [ "$3" = -c ] && echo 1';
+    await install("python3", compatible);
+    expect(await canRunReleasedSkill(input.backend)).toBe(true);
     await install("python3", "echo 0");
     expect(await canRunReleasedSkill(input.backend)).toBe(false);
-    await install("python", '[ "$1" = -I ] && [ "$2" = -B ] && [ "$3" = -c ] && echo 1');
+    await install("python", compatible);
     expect(await canRunReleasedSkill(input.backend)).toBe(true);
+    await fs.unlink(path.join(bin, "python3"));
+    expect(await canRunReleasedSkill(input.backend)).toBe(true);
+    await install("python", "echo 0");
+    expect(await canRunReleasedSkill(input.backend)).toBe(false);
   },
 );
 
