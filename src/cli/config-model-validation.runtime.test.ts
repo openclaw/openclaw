@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { isAgentHarnessProvider } from "../agents/model-selection-cli.js";
 import {
   prepareModelRuntimeSnapshot,
   PreparedModelRuntimeOwnerNotPublishedError,
@@ -9,6 +10,7 @@ import {
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { requireKnownModelProvider } from "../commands/models/shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   clearPluginLoaderCache,
@@ -381,6 +383,15 @@ module.exports = { id: "harness-fixture", register() {} };`,
             }
             expect(imported("acp-fixture")).toBe(false);
             expect((await check("pin-alpha/typo-model")).errors).toHaveLength(1);
+            const entries = [buildCatalogModel("listed-model", { contextTokens: 64_000 })];
+            config.models = { providers: { "acp-fixture": { baseUrl: "", models: entries } } };
+            expect((await check("acp-fixture/any-model")).errors).toHaveLength(enabled ? 0 : 1);
+            config.models = {
+              providers: {
+                "acp-fixture": { baseUrl: "https://provider.invalid", models: entries },
+              },
+            };
+            expect(isAgentHarnessProvider("acp-fixture", config)).toBe(false);
           },
         );
       });

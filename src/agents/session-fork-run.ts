@@ -42,6 +42,7 @@ import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.
 import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
+import { resolveConfiguredProviderCatalogBaseUrl } from "../plugins/provider-config-owner.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type {
   SubagentForkedTurnParams,
@@ -94,7 +95,6 @@ import {
   NO_MODEL_CONFIGURED_MESSAGE,
   resolveDefaultModelForAgent,
 } from "./model-selection-config.js";
-import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 import { MODEL_WITHOUT_TOOLS_SURFACE } from "./model-tool-support.js";
 import type { ServedAccount, ServedRoute } from "./prompt-cache-keep-warm-candidates.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
@@ -368,7 +368,7 @@ async function resolveRuntimeOnlyModelHarness(
   model: { provider: string; model: string },
 ): Promise<string | undefined> {
   const { provider, model: modelId } = model;
-  if (findNormalizedProviderValue(config.models?.providers, provider)) {
+  if (resolveConfiguredProviderCatalogBaseUrl(config, provider)) {
     return undefined;
   }
   const [{ resolveProviderRefOwnership }, { resolveAgentHarnessSelectionDecision }] =
