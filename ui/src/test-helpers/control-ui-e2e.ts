@@ -896,7 +896,7 @@ function installControlUiMockGateway(
       return false;
     }
     if (hasRawConfig(view) && hasRawConfig(file)) {
-      return true;
+      return view.raw === file.raw;
     }
     return (
       preferenceFixtures.sameValue(authoredConfig(view), authoredConfig(file)) &&
@@ -1733,7 +1733,6 @@ function installControlUiMockGateway(
       }
       const selectedFile =
         scripted &&
-        // A case miss can return to the startup file, but must not reset its refreshed status.
         (configured.found || !sameConfigFile(rawFileOnLoad, configFixture)) &&
         selectConfigFixture(configured.found ? view : rawFileOnLoad, configured.scriptIndex);
       const literalFile = configScriptOnLoad && configured.found && selectedFile;

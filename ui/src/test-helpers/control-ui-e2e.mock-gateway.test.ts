@@ -1480,6 +1480,26 @@ it("keeps unmatched config reads independent of the last matched case", async ({
   expect(await request("rematch", "config.get", { probe: true })).toEqual(file);
 });
 
+it("restores the startup text after a matched case reuses its revision label", async ({
+  gatewayPage,
+}) => {
+  const initial = { hash: "file", raw: "{}" };
+  gatewayPage.execute(
+    createControlUiMockGatewayInitScript({ methodResponses: { "config.get": initial } }),
+  );
+  const { request } = gatewayPage.connect();
+  await flushMockTimers();
+  const other = { ...initial, raw: "{ logging: { level: 'debug' } }" };
+  getGateway(gatewayPage.window).setMethodResponse("config.get", {
+    cases: [{ match: { probe: true }, response: other }],
+  });
+  expect(await request("match", "config.get", { probe: true })).toMatchObject(other);
+  expect(await request("miss", "config.get", {})).toMatchObject(initial);
+  const edit = { ui: { prefs: { themeMode: "dark" } } };
+  const saved = await request("edit", "config.patch", { raw: JSON.stringify(edit) });
+  expect(saved.config).toEqual(edit);
+});
+
 it.for(["config.set", "config.apply"] as const)(
   "uses the startup file for %s after a scripted read misses",
   async (method, { gatewayPage }) => {
