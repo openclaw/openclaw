@@ -226,6 +226,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           }
           const beforeRetraction = http.texts();
           await replyOptions?.onPartialReply?.({ text: "", replace: true });
+          await http.settleDetachedDeletes();
           if (mode === "partial") {
             await http.waitForMethod("deleteMessage");
             expect(http.texts()).toEqual([first]);

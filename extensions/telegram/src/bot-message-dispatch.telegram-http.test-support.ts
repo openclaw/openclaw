@@ -587,6 +587,7 @@ export function createTelegramDispatchHttpFixture() {
     createContext,
     emitToolStart,
     dispatchProgressTurn,
+    settleDetachedDeletes,
     waitForBotApiCall,
     waitForTypingSend: () => typingSend,
     set respondToCall(value: typeof respondToCall) {

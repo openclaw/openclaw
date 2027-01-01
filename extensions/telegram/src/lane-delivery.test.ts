@@ -111,6 +111,7 @@ describe("createLaneTextDeliverer", () => {
       const answer = createTestDraftStream();
       const harness = createHarness({ answerStream: answer });
       const refusal = new PlatformMessageNotDispatchedError("Remainder refused", {
+        cause: new Error("Synthetic transport refusal"),
         retryable: false,
       });
       if (accepted) {
