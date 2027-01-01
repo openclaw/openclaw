@@ -30,6 +30,7 @@ import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.j
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { createReplyPrefixContext } from "../../channels/reply-prefix.js";
+import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
 import { createOutboundSendDeps, type CliDeps } from "../../cli/outbound-send-deps.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -594,6 +595,7 @@ export async function deliverAgentCommandResult(
   }
 
   let deliverySucceeded = false;
+  let queueWriteFailed = false;
   const printPayload = (payload: NormalizedOutboundPayload) => {
     if (opts.json || isNestedAgentLane(opts.lane)) {
       return;
@@ -671,11 +673,8 @@ export async function deliverAgentCommandResult(
         throw restartAbort.signal.reason;
       }
       deliveryStatus = deliveryStatusFromDurableSend(send);
-      const queueWriteFailed = send.status === "failed" && send.stage === "queue";
-      if (
-        (!bestEffortDeliver || queueWriteFailed) &&
-        (send.status === "failed" || send.status === "partial_failed")
-      ) {
+      queueWriteFailed = send.status === "failed" && send.stage === "queue";
+      if (!bestEffortDeliver && (send.status === "failed" || send.status === "partial_failed")) {
         completeDelivery(deliveryStatus, false, true);
         throw send.error;
       }
@@ -694,5 +693,8 @@ export async function deliverAgentCommandResult(
     runtime.error(message);
   }
 
-  return completeDelivery(deliveryStatus, deliverySucceeded);
+  const delivered = completeDelivery(deliveryStatus, deliverySucceeded);
+  return queueWriteFailed
+    ? recordAgentRunTerminalOutcome(delivered, "failed", deliveryStatus.errorMessage)
+    : delivered;
 }

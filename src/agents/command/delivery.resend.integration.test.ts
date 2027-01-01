@@ -175,7 +175,8 @@ it.each([
             {
               pluginId: "matrix",
               source: "test",
-              plugin: matrixPlugin(async () => {
+              plugin: matrixPlugin(async ({ text }) => {
+                writes.push(text);
                 throw new Error("channel rejected the reply");
               }),
             },
@@ -185,6 +186,7 @@ it.each([
         expect(failed?.payloads?.[0]?.text).toBe("mine");
         expect(failed?.deliveryStatus).toMatchObject({ status: "failed", succeeded: false });
         expect(readAgentRunTerminalOutcome(failed)).toBe("failed");
+        expect(writes).toEqual(["mine"]);
         return;
       }
 
@@ -196,7 +198,15 @@ it.each([
         result: { meta: { durationMs: 0 } },
         payloads,
       });
-      await expect(first).rejects.toThrow("Delivery queue admission rejected before publication");
+      const queueError = "Delivery queue admission rejected before publication";
+      if (bestEffortDeliver) {
+        const failed = await first;
+        expect(failed?.payloads?.[0]?.text).toBe("mine");
+        expect(failed?.deliveryStatus).toMatchObject({ status: "failed", reason: "queue" });
+        expect(readAgentRunTerminalOutcome(failed)).toBe("failed");
+      } else {
+        await expect(first).rejects.toThrow(queueError);
+      }
       expect(writes).toEqual([]);
 
       queueWriteFault.disable();

@@ -2,7 +2,11 @@ import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { recordGoalCommandSettlement } from "../../auto-reply/reply/goal-continuation.js";
-import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+  recordAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import {
@@ -645,10 +649,12 @@ export async function finalizeEmbeddedAgentCommand(params: {
     maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(
       deliveryResult,
-      hasResultError || classifyAgentRunTerminalOutcome(outcome) !== "success"
+      hasResultError ||
+        classifyAgentRunTerminalOutcome(outcome) !== "success" ||
+        readAgentRunTerminalOutcome(deliveryResult) === "failed"
         ? "failed"
         : "completed",
-      terminalError ? formatErrorMessage(terminalError) : undefined,
+      terminalError ? formatErrorMessage(terminalError) : readAgentRunTerminalError(deliveryResult),
     ),
     sessionEntry,
     runOwnedSessionId,
