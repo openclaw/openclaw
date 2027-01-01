@@ -441,6 +441,13 @@ test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] a
           phase = "second-wake";
           call("sessions_yield", { acknowledgment: "A2A_WAITING_FOR_SECOND_COMMAND" });
         } else if (phase === "second-wake") {
+          if (!input.includes("A2A_SECOND_BACKGROUND_DONE")) {
+            expect(input.includes("Your last turn with this result failed.")).toBe(true);
+            expect(input.includes("A2A_BACKGROUND_DONE")).toBe(true);
+            expect(input.includes("A2A_JOIN_REQUEST")).toBe(true);
+            reply("NO_REPLY");
+            return;
+          }
           expect(input.includes("A2A_SECOND_BACKGROUND_DONE")).toBe(true);
           expect(input.includes("A2A_JOIN_REQUEST")).toBe(true);
           resumedAgain.resolve();
