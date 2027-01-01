@@ -1,3 +1,5 @@
+import { matchesRestartTurnFilter } from "../config/sessions/session-restart-resume-scope.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
@@ -6,6 +8,7 @@ import { resolveGlobalSet } from "../shared/global-singleton.js";
 
 export type WaitingRestartTurn = Readonly<{
   agentId: string;
+  storePath: string;
   sessionKey: string;
   sessionId: string;
   runId?: string;
@@ -32,6 +35,7 @@ export function captureWaitingRestartTurns(
   target: {
     sessionKeys: readonly (string | undefined)[];
     agentId?: string;
+    storePath?: string;
     sessionId?: string;
     runId?: string;
   },
@@ -42,8 +46,9 @@ export function captureWaitingRestartTurns(
     (turn) =>
       matchesGateway(turn) &&
       target.sessionKeys.includes(turn.sessionKey) &&
-      (target.sessionId === undefined || target.sessionId === turn.sessionId) &&
-      (target.runId === undefined || target.runId === turn.runId) &&
+      matchesRestartTurnFilter(turn, target) &&
+      (target.storePath === undefined ||
+        sameSessionTranscriptStorePath(turn.storePath, target.storePath)) &&
       (!target.agentId || normalizeAgentId(target.agentId) === normalizeAgentId(turn.agentId)),
   );
   let settled: Promise<void> | undefined;

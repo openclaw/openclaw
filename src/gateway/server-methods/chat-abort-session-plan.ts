@@ -108,10 +108,15 @@ export function prepareChatSessionAbort(
         (includesUnboundActions && identity.sessionAction === true)) &&
       acceptsRequest(identity),
   );
+  const isCommandStop = isExplicitRunStopSource(params.stopSource);
+  // The dormant child hands its cancellation to this plan. Mutation drains own just
+  // that run, while a targeted Stop must also see other turns before committing.
   const waitingTurns = captureWaitingRestartTurns(
     {
-      sessionKeys: isExplicitRunStopSource(params.stopSource) ? sessionKeys : [],
+      sessionKeys: isCommandStop || selectedRunId !== undefined ? sessionKeys : [],
+      runId: isCommandStop ? undefined : selectedRunId,
       agentId: params.agentId,
+      storePath: session?.readSource?.path ?? params.controllerTargets?.[0]?.physicalStorePath,
       sessionId: params.requiredSessionId ?? params.sessionId,
     },
     resolveGatewayContext,
@@ -464,13 +469,15 @@ export function prepareChatSessionAbort(
           result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
         }
-        if (!hasUnauthorizedOwner && waitingTurns.stop(isLifecycleAbort && !keepQueued)) {
+        if (
+          !hasUnauthorizedOwner &&
+          waitingTurns.stop(isCommandStop && isLifecycleAbort && !keepQueued)
+        ) {
           result.aborted = true;
           waitingTurns.runIds.forEach(recordRun);
         }
       }
     };
-    const isCommandStop = isExplicitRunStopSource(params.stopSource);
     if (!params.hookContext && isCommandStop) {
       throw new Error(`Stop source ${params.stopSource} requires command hook context`);
     }
@@ -520,10 +527,12 @@ export function prepareChatSessionAbort(
         : stopSession({ ...stopRequest, source: params.stopSource });
     return result;
   };
+  const isOtherRun = (runId: string | undefined) => runId !== selectedRunId;
   const hasOtherWork =
-    matchedActiveRunIds.some((runId) => runId !== selectedRunId) ||
-    queuedPlan.matchedRunIds.some((runId) => runId !== selectedRunId) ||
-    stopCapture.effects.some((effect) => effect.run?.runId !== selectedRunId) ||
+    waitingTurns.turns.some((turn) => isOtherRun(turn.runId)) ||
+    matchedActiveRunIds.some(isOtherRun) ||
+    queuedPlan.matchedRunIds.some(isOtherRun) ||
+    stopCapture.effects.some((effect) => isOtherRun(effect.run?.runId)) ||
     (hasWorkerRun && (!selectedRunId || !workerCancellation?.runIds.includes(selectedRunId)));
   return {
     canCascade: canRunLifecycleCleanup && !hasUnauthorizedLifecycleOwner,

@@ -160,10 +160,12 @@ export async function mutateSubagentRunForKill(
     };
   }
   const childSessionKey = params.entry.childSessionKey;
-  const gatewaySourceSelection =
-    params.requiredSessionId !== undefined && params.beforeSessionKill !== undefined;
+
   const resolved = params.session;
   const legacy = resolveSubagentChildAuthority(initial).status === "legacy-unverified";
+  // The gateway plan owns both restart and mailbox selection. Recapturing here
+  // would cancel inputs that a session Stop kept or paused.
+  const gatewaySourceSelection = !legacy && params.beforeSessionKill !== undefined;
   const exactRun = legacy || params.exactRunSelection === true;
   const commands = params.commands ?? captureSubagentCommands(initial, resolved);
   const sessionId = resolved.entry?.sessionId;
@@ -177,8 +179,9 @@ export async function mutateSubagentRunForKill(
   });
   const waitingRestartTurns = captureWaitingRestartTurns(
     {
-      sessionKeys: captureSessionId ? [childSessionKey] : [],
+      sessionKeys: captureSessionId && !gatewaySourceSelection ? [childSessionKey] : [],
       agentId: resolved.agentId,
+      storePath: resolved.physicalStorePath,
       sessionId: captureSessionId,
       runId: initial.runId,
     },

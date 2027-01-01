@@ -675,6 +675,7 @@ export async function handleChatAbortRequestWithLifecycle(
       {
         sessionKeys: [canonicalAbortSessionKey],
         agentId: abortAgentId,
+        storePath: abortSession.ok ? abortSession.value.readSource?.path : undefined,
         sessionId: abortSessionEntry?.sessionId,
         runId,
       },

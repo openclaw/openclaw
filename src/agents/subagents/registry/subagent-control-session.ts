@@ -22,6 +22,7 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 export type SubagentKillSession = {
   agentId: string;
   storePath: string;
+  physicalStorePath?: string;
   entry?: SessionEntry;
   assertCurrent: () => void;
   prepareRead: () => Promise<void> | undefined;
@@ -186,6 +187,7 @@ export async function prepareSubagentKillSession(
         return {
           agentId,
           storePath,
+          physicalStorePath: database.path,
           entry,
           release,
           assertCurrent,

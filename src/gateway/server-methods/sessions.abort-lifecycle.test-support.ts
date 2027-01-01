@@ -35,7 +35,7 @@ export function stopSession(
   key: string,
   respond: RespondFn,
   context: ReturnType<typeof abortContext> | GatewayRequestContext = abortContext(),
-  params: { runId?: string; clearQueued?: boolean } = {},
+  params: { runId?: string; clearQueued?: boolean; pauseQueued?: boolean } = {},
   client: { connId?: string; connect: { scopes: string[] } } | null = {
     connId: "operator",
     connect: { scopes: ["operator.read", "operator.write"] },

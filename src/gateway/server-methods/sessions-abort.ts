@@ -531,6 +531,10 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
             });
           }
         : undefined;
+    const queuePolicy = {
+      ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
+      onStopAuthorized: pauseQueued,
+    };
     const dormant = captureDormantSubagentStop({
       sessionKey: canonicalKey,
       agentId: targetAgentId,
@@ -553,6 +557,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           diagnosticReason: p.userInitiated ? "user-stop" : "rpc",
           requester,
           stopSource: requestedRunId ? "client-run" : "client-session",
+          ...queuePolicy,
           onSessionQueueClearApplied: options.onSessionQueueClearApplied,
           hookContext: stopHookContext,
           assertCurrent: assertAbortCurrent,
@@ -646,8 +651,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       ),
       {
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
-        ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
-        onStopAuthorized: pauseQueued,
+        ...queuePolicy,
         pointRead,
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,

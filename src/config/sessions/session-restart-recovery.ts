@@ -5,10 +5,12 @@ import {
   applySessionEntryOperation,
   patchSessionEntryCore,
 } from "./session-accessor.sqlite-entry.js";
+import { isSameSessionOccurrence } from "./session-archive-undo.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "./session-entry-source-authority.js";
 import {
   isRestartResumeEntryOutOfScope,
+  isSameRestartTurn,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
   selectRestartResumeOperatorSource,
@@ -61,13 +63,15 @@ export async function acknowledgeRestartResumeMarker(
   marker: Marker,
   assertCurrent: () => void,
   refused: boolean,
+  stoppedTurn?: InternalSessionEntry,
 ) {
+  let acknowledged = false;
   await patchSessionEntryCore(
     target,
     (current) => {
       if (
-        current.sessionId !== entry.sessionId ||
-        current.lifecycleRevision !== entry.lifecycleRevision ||
+        !isSameSessionOccurrence(current, entry) ||
+        (stoppedTurn && !isSameRestartTurn(current, stoppedTurn)) ||
         !isDeepStrictEqual(current.resumeAfterRestart, marker)
       ) {
         return null;
@@ -92,8 +96,16 @@ export async function acknowledgeRestartResumeMarker(
           })),
       };
     },
-    { requireWriteSuccess: true, skipMaintenance: true, assertCommitAllowed: assertCurrent },
+    {
+      requireWriteSuccess: true,
+      skipMaintenance: true,
+      assertCommitAllowed: assertCurrent,
+      onCommitted: () => {
+        acknowledged = true;
+      },
+    },
   );
+  return acknowledged;
 }
 
 type InterruptedShellTarget = {

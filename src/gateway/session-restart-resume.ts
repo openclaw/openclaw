@@ -34,6 +34,8 @@ import {
   createLiveRestartResumeMarker,
   isCompletedRestartResumeSelection,
   isRestartResumeEntryOutOfScope,
+  isSameRestartTurn,
+  restartTurnRunId,
   restartResumeMarkerMatchesRun,
   restartResumeSelectionOwnsRetainedRun,
   selectPendingRestartShellCalls,
@@ -45,6 +47,7 @@ import {
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -383,9 +386,10 @@ function registerPreparedRestartTurns(
       const unregister = registerWaitingRestartTurn(
         {
           agentId: parseAgentSessionKey(sessionKey)?.agentId ?? store.target.agentId,
+          storePath: store.target.storePath,
           sessionKey,
           sessionId: entry.sessionId,
-          runId: entry.resumeAfterRestart?.sourceRunId ?? entry.lifecycleRunId,
+          runId: restartTurnRunId(entry),
           stop: async (clearQueued) => {
             pendingTurn.clearQueued ||= clearQueued;
             stop.abort(new Error("The interrupted turn was stopped."));
@@ -640,7 +644,7 @@ async function resumeRestartStore(
   const queuedByKey = new Map(orphaned.map((row) => [row.sessionKey, row]));
   const ended = new Set(outOfScope);
   const resumedInputIds = new Set<string>();
-  const waitingForAccess = new Set<RestartCustodyPreparation>();
+  const skipResume = new Set<RestartCustodyPreparation>();
   for (const { sessionKey } of entries) {
     summary.record(
       parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
@@ -765,7 +769,7 @@ async function resumeRestartStore(
       snapshotEntry: InternalSessionEntry,
       { assertCurrent: assertRecoveryCurrent, ownsInput }: RestartCompletionCustody,
       stop?: AbortSignal,
-    ): Promise<{ accessUnavailable: unknown } | undefined> => {
+    ): Promise<{ accessUnavailable: unknown } | { stopped: string } | undefined> => {
       const assertWanted = () => {
         signal.throwIfAborted();
         stop?.throwIfAborted();
@@ -782,8 +786,7 @@ async function resumeRestartStore(
           signal,
           owner: context.agentDatabaseStartup,
         });
-        const interruptedRunId =
-          snapshotEntry.resumeAfterRestart?.sourceRunId ?? snapshotEntry.lifecycleRunId;
+        const interruptedRunId = restartTurnRunId(snapshotEntry);
         if (interruptedRunId && !hasAgentRunContextExecutionOwner(interruptedRunId)) {
           await settleInterruptedSends({
             cfg: context.getRuntimeConfig(),
@@ -815,15 +818,7 @@ async function resumeRestartStore(
           requireWriteSuccess: true,
           update: async (current) => {
             const selected = current.find((row) => row.sessionKey === sessionKey)?.entry;
-            const snapshotRunId =
-              snapshotEntry.resumeAfterRestart?.sourceRunId ?? snapshotEntry.lifecycleRunId;
-            if (
-              !selected ||
-              (stop?.aborted &&
-                (selected.sessionId !== snapshotEntry.sessionId ||
-                  (selected.resumeAfterRestart?.sourceRunId ?? selected.lifecycleRunId) !==
-                    snapshotRunId))
-            ) {
+            if (!selected) {
               return { result: undefined };
             }
             const skip = restartResumeSkipReason(sessionKey, selected);
@@ -866,6 +861,9 @@ async function resumeRestartStore(
               ))
             ) {
               parked = undefined;
+            }
+            if (stop?.aborted && !isSameRestartTurn(selected, snapshotEntry)) {
+              return { result: undefined };
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
             const retained =
@@ -956,6 +954,7 @@ async function resumeRestartStore(
           );
         } else {
           let failed = false;
+          let stopped = false;
           let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
           let browser = false;
@@ -1136,7 +1135,7 @@ async function resumeRestartStore(
             if (admissionStage === "shell-recovery") {
               throw error;
             }
-            const stopped = stop?.aborted === true;
+            stopped = stop?.aborted === true;
             if (!stopped && isOperatorAuthorityUnavailable(error)) {
               return { accessUnavailable: error };
             }
@@ -1188,6 +1187,7 @@ async function resumeRestartStore(
               marker,
               assertRecoveryCurrent,
               failed,
+              stopped ? snapshotEntry : undefined,
             );
           if (replacement) {
             void replacement
@@ -1196,10 +1196,13 @@ async function resumeRestartStore(
                 log.warn(`Could not settle restart recovery for ${sessionKey}: ${String(error)}`),
               );
           } else {
-            await acknowledge();
-          }
-          if (failed) {
-            await settleRestartRetainedSubagentRun(sessionKey);
+            const acknowledged = await acknowledge();
+            if (failed && (!stopped || acknowledged)) {
+              await settleRestartRetainedSubagentRun(sessionKey);
+            }
+            if (stopped && acknowledged) {
+              return { stopped: entry.sessionId };
+            }
           }
         }
       } catch (error) {
@@ -1334,16 +1337,21 @@ async function resumeRestartStore(
       let flight: Promise<void> | undefined;
       const resume = async () => {
         const custody = await own.prepare();
-        const blocked = await resumeEntry(sessionKey, entry, custody, stop.signal);
-        if (blocked) {
-          throw blocked.accessUnavailable;
+        const result = await resumeEntry(sessionKey, entry, custody, stop.signal);
+        if (result && "accessUnavailable" in result) {
+          throw result.accessUnavailable;
         }
         waiting = false;
         unregister();
         signal.removeEventListener("abort", unregister);
         try {
           const queued = queuedByKey.get(sessionKey);
-          if (queued && clearSaved && queued.sessionId === entry.sessionId) {
+          if (
+            queued &&
+            clearSaved &&
+            result &&
+            matchesSessionTranscriptRef(queued, sessionKey, result.stopped)
+          ) {
             await clearSavedInputs(queued);
           } else if (queued) {
             await replayQueuedInputs(queued, custody, isHuman);
@@ -1391,13 +1399,13 @@ async function resumeRestartStore(
         },
         { settled: finished.promise },
       );
-      const marker = entry.resumeAfterRestart;
       const unregister = registerWaitingRestartTurn(
         {
           agentId,
+          storePath: target.storePath,
           sessionKey,
           sessionId: entry.sessionId,
-          runId: marker?.sourceRunId ?? entry.lifecycleRunId,
+          runId: restartTurnRunId(entry),
           stop: async (clearQueued) => {
             clearSaved ||= clearQueued;
             stop.abort(new Error("The interrupted turn was stopped."));
@@ -1418,7 +1426,7 @@ async function resumeRestartStore(
         context.resolveGatewayContext,
       );
       signal.addEventListener("abort", unregister, { once: true });
-      waitingForAccess.add(own);
+      skipResume.add(own);
       deferred.set(sessionKey, retry);
       deferred.track(finished.promise);
       summary.record(agentId, sessionKey, "waiting-for-access");
@@ -1484,28 +1492,41 @@ async function resumeRestartStore(
                 { target, entries: [] },
               ));
             signal.throwIfAborted();
-            let blocked =
+            let result =
               entry && (await resumeEntry(sessionKey, entry, settlement, pendingTurn?.stop.signal));
-            if (blocked && entry && pendingTurn?.stop.signal.aborted) {
-              blocked = await resumeEntry(sessionKey, entry, settlement, pendingTurn.stop.signal);
+            if (
+              result &&
+              "accessUnavailable" in result &&
+              entry &&
+              pendingTurn?.stop.signal.aborted
+            ) {
+              result = await resumeEntry(sessionKey, entry, settlement, pendingTurn.stop.signal);
             }
-            if (blocked && entry) {
-              retryWhenAccessReturns(planned, entry, blocked.accessUnavailable);
+            if (result && "accessUnavailable" in result && entry) {
+              retryWhenAccessReturns(planned, entry, result.accessUnavailable);
               pendingTurn?.finish();
               return;
             }
             const queued = queuedByKey.get(sessionKey);
-            if (pendingTurn?.clearQueued && queued && queued.sessionId === entry?.sessionId) {
+            if (
+              pendingTurn?.clearQueued &&
+              queued &&
+              result &&
+              "stopped" in result &&
+              matchesSessionTranscriptRef(queued, sessionKey, result.stopped)
+            ) {
               await clearSavedInputs(queued);
               pendingTurn.finish();
               return;
             }
             pendingTurn?.finish();
-            if (queued) {
+            if (queued || (pendingTurn?.stop.signal.aborted && !result)) {
               // Acknowledge Stop first. Replay stays inside this session's ordered
               // work and must regain normal admission before its first dispatch.
               admitted ??= await admit(signal);
-              await replayQueuedInputs(queued, admitted.custody, isHuman);
+              if (queued) {
+                await replayQueuedInputs(queued, admitted.custody, isHuman);
+              }
               if (pendingTurn?.stop.signal.aborted) {
                 preserved.add(own);
               }
@@ -1515,22 +1536,28 @@ async function resumeRestartStore(
           }
         })()
           .catch((error: unknown) => {
+            skipResume.add(own);
             pendingTurn?.finish(error);
             throw error;
           })
           .finally(session.ready.resolve),
       );
     }
-    throwIfSettledRejected(await Promise.allSettled(pending), "Restart session recovery failed");
+    const results = await Promise.allSettled(pending);
     summary.publish();
     for (const { own, session } of preparations.values()) {
       if (
-        !waitingForAccess.has(own) &&
+        !skipResume.has(own) &&
         (!pendingTurns.get(session)?.stop.signal.aborted || preserved.has(own))
       ) {
-        await own.resume();
+        try {
+          await own.resume();
+        } catch (reason) {
+          results.push({ status: "rejected", reason });
+        }
       }
     }
+    throwIfSettledRejected(results, "Restart session recovery failed");
   } finally {
     for (const { ready } of sessions.values()) {
       ready.resolve();

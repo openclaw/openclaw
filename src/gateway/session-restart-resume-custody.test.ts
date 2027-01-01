@@ -24,10 +24,13 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
+import * as pendingStore from "../config/sessions/session-pending-input-store.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
+import * as restartRecovery from "../config/sessions/session-restart-recovery.js";
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
@@ -78,6 +81,10 @@ const MISSING_SOURCE_NOTICE =
 
 it.each([
   { requester: "preserved", ended: false, correction: false },
+  { requester: "replaced without a row", ended: false, correction: false },
+  { requester: "replaced before selection", ended: false, correction: false },
+  { requester: "replaced before commit", ended: false, correction: false },
+  { requester: "preserved with failed peer", ended: false, correction: false },
   { requester: "historical", ended: false, correction: false },
   { requester: "current", ended: false, correction: false },
   { requester: "current", ended: true, correction: false },
@@ -138,7 +145,27 @@ it.each([
           ...(current ? { createdActor: current.entry.createdActor } : {}),
         };
         replaceSessionEntrySync(target, entry);
-        if (requester === "preserved") {
+        const withoutRow = requester === "replaced without a row";
+        const replaced =
+          withoutRow ||
+          requester === "replaced before selection" ||
+          requester === "replaced before commit";
+        const failedPeer =
+          requester === "preserved with failed peer"
+            ? { ...target, sessionKey: "agent:main:dashboard:peer", sessionId: "peer-session" }
+            : undefined;
+        if (failedPeer) {
+          replaceSessionEntrySync(failedPeer, {
+            ...entry,
+            sessionId: failedPeer.sessionId,
+            lifecycleRevision: "peer-revision",
+            resumeAfterRestart: {
+              sourceRunId: "peer-interrupted",
+              operatorSource: requesterOperatorSource,
+            },
+          });
+        }
+        if (requester === "preserved" || failedPeer || replaced) {
           replaceSessionEntrySync(target, {
             ...entry,
             resumeAfterRestart: {
@@ -261,12 +288,12 @@ it.each([
         });
         const database = openOpenClawAgentDatabase({ agentId: target.agentId });
         ensureSessionPendingInputsSchema(database.db);
-        database.db
-          .prepare(`INSERT INTO session_pending_inputs (
+        const insertPending = database.db.prepare(`INSERT INTO session_pending_inputs (
       input_id, session_key, session_id, idempotency_key, run_id, request_hash,
       message_json, lifecycle_generation, state, accepted_at, consumed_event_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, NULL)`)
-          .run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, NULL)`);
+        if (!withoutRow) {
+          insertPending.run(
             "queued-input",
             target.sessionKey,
             target.sessionId,
@@ -277,6 +304,25 @@ it.each([
             "release-generation",
             2,
           );
+        }
+        if (failedPeer) {
+          insertPending.run(
+            "failed-input",
+            failedPeer.sessionKey,
+            failedPeer.sessionId,
+            "failed:user",
+            "failed",
+            "request:peer-request-hash",
+            JSON.stringify({
+              role: "user",
+              content: "later",
+              timestamp: 2,
+              idempotencyKey: "failed:user",
+            }),
+            "release-generation",
+            2,
+          );
+        }
         await closeOpenClawAgentDatabasesAsync(stateDir);
         await closeOpenClawStateDatabaseAsync();
         clearSubagentRunsReadCacheForTest();
@@ -290,9 +336,9 @@ it.each([
           }
           expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
           const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
-          if (requester === "preserved") {
+          if (requester === "preserved" || failedPeer || replaced) {
             const before = (await readSessionQueuedInputPage(target)).rows;
-            expect(before).toHaveLength(1);
+            expect(before).toHaveLength(withoutRow ? 0 : 1);
             const create = admission.createRestartAdmissionQueue;
             const waiting = createDeferredCore();
             const release = createDeferredCore();
@@ -323,24 +369,81 @@ it.each([
             try {
               await Promise.race([waiting.promise, recovery]);
               expect(queue).toHaveBeenCalled();
-              const stop = captureWaitingRestartTurns(
-                {
-                  agentId: target.agentId,
-                  sessionKeys: [sessionKey],
-                  sessionId: target.sessionId,
-                  runId: "interrupted",
-                },
-                context.resolveGatewayContext,
-              );
-              expect(stop.stop()).toBe(true);
+              const capture = (storePath: string) =>
+                captureWaitingRestartTurns(
+                  {
+                    agentId: target.agentId,
+                    storePath,
+                    sessionKeys: [sessionKey],
+                    sessionId: target.sessionId,
+                    runId: "interrupted",
+                  },
+                  context.resolveGatewayContext,
+                );
+              expect(capture(path.join(stateDir, "other.sqlite")).turns).toHaveLength(0);
+              const stop = capture(target.storePath);
+              const replaceRun = () =>
+                replaceSessionEntrySync(target, {
+                  ...entry,
+                  resumeAfterRestart: {
+                    sourceRunId: "replacement",
+                    operatorSource: requesterOperatorSource,
+                  },
+                });
+              if (withoutRow || requester === "replaced before selection") {
+                replaceRun();
+              }
+              const acknowledge = restartRecovery.acknowledgeRestartResumeMarker;
+              using marker = vi.spyOn(restartRecovery, "acknowledgeRestartResumeMarker");
+              if (requester === "replaced before commit") {
+                marker.mockImplementationOnce(async (...args) => {
+                  replaceRun();
+                  return await acknowledge(...args);
+                });
+              }
+              expect(stop.stop(replaced)).toBe(true);
               await stop.settle();
+              if (replaced) {
+                expect(marker).toHaveBeenCalledTimes(
+                  requester === "replaced before commit" ? 1 : 0,
+                );
+                expect(
+                  (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart?.sourceRunId,
+                ).toBe("replacement");
+              }
+              if (failedPeer) {
+                const peer = captureWaitingRestartTurns(
+                  {
+                    agentId: failedPeer.agentId,
+                    sessionKeys: [failedPeer.sessionKey],
+                    sessionId: failedPeer.sessionId,
+                    runId: "peer-interrupted",
+                  },
+                  context.resolveGatewayContext,
+                );
+                using write = vi
+                  .spyOn(pendingStore, "preparePendingInputStore")
+                  .mockRejectedValueOnce(new Error("Queue storage unavailable"));
+                expect(peer.stop(true)).toBe(true);
+                await expect(peer.settle()).rejects.toThrow("Queue storage unavailable");
+                expect(write).toHaveBeenCalledTimes(1);
+              }
               expect(resume).not.toHaveBeenCalled();
             } finally {
               release.resolve();
-              await recovery;
+              if (failedPeer) {
+                await expect(recovery).rejects.toThrow("Queue storage unavailable");
+              } else {
+                await recovery;
+              }
             }
             expect((await readSessionQueuedInputPage(target)).rows).toEqual(before);
-            expect(resume).toHaveBeenCalledWith(child.runId);
+            expect(resume.mock.calls.map(([resumed]) => resumed)).toEqual([child.runId]);
+            if (failedPeer) {
+              expect((await readSessionQueuedInputPage(failedPeer)).rows).toMatchObject([
+                { input_id: "failed-input", state: "queued" },
+              ]);
+            }
             return;
           }
           const stores = await prepareRestartStores(restart, [target]);
