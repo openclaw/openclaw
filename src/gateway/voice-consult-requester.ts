@@ -1,4 +1,5 @@
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
@@ -57,9 +58,9 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
       ) {
         throw unavailable();
       }
-      return entry.lifecycleRevision;
+      return entry;
     };
-    const revision = await read();
+    const revision = (await read()).lifecycleRevision;
     async function run<T>(
       work: () => Promise<T>,
       model?: { provider: string; model: string },
@@ -80,13 +81,15 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         },
       });
       try {
-        if (!admitted.authority.grant.owner || (await read()) !== revision) {
+        const entry = await read();
+        if (!admitted.authority.grant.owner || entry.lifecycleRevision !== revision) {
           throw unavailable();
         }
         assertAdmittedRunOperatorAuthority(admitted.authority);
-        if (model) {
-          admitOperatorTurnModel(admitted.authority, model);
-        }
+        admitOperatorTurnModel(
+          admitted.authority,
+          model ?? resolveSessionModelRef(admitted.config, entry, agentId),
+        );
         const result = await voiceConsultScope.run(
           { agentId, sessionKey, sessionId, authority: admitted.authority },
           work,
