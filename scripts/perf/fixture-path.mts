@@ -4,7 +4,6 @@ import path from "node:path";
 export function resolveFixturePath(input: string, links = new Set<string>()): string {
   const dirname = path.dirname(input);
   try {
-    // macOS realpath can collapse file/.. before checking that file is a directory.
     lstatSync(input);
     return realpathSync.native(input);
   } catch (error) {
