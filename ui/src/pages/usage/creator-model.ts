@@ -30,45 +30,24 @@ type ComparisonOutcome =
 type ComparisonEntry = ComparisonKey & { outcome: ComparisonOutcome };
 
 function providerShares(
-  aggregates: SessionsUsageResult["aggregates"],
+  providers: Array<{ provider: string; tokens: number }> | undefined,
   rows: Array<{ tokens: number }>,
-  { model, query }: ComparisonKey,
 ) {
-  if (!model.model || model.provider !== undefined) {
+  if (!providers || providers.length < 2) {
     return [];
-  }
-  const providers = new Map<string, number>();
-  const add = (provider: string | undefined, tokens: number) => {
-    if (provider && provider !== "unknown" && tokens > 0) {
-      providers.set(provider, (providers.get(provider) ?? 0) + tokens);
-    }
-  };
-  if (query.selectedDays?.length) {
-    const days = new Set(query.selectedDays);
-    for (const entry of aggregates.modelDaily ?? []) {
-      if (entry.model === model.model && days.has(entry.date)) {
-        add(entry.provider, entry.tokens);
-      }
-    }
-  } else {
-    for (const entry of aggregates.byModel) {
-      if (entry.model === model.model) {
-        add(entry.provider, entry.totals.totalTokens);
-      }
-    }
   }
   const total = rows.reduce((sum, row) => sum + row.tokens, 0);
-  if (providers.size < 2 || [...providers.values()].reduce((sum, n) => sum + n, 0) !== total) {
+  if (total <= 0 || providers.reduce((sum, row) => sum + row.tokens, 0) !== total) {
     return [];
   }
-  return [...providers]
-    .toSorted((a, b) => b[1] - a[1])
-    .map(([provider, tokens]) => ({ provider, tokens, share: tokens / total }));
+  return providers
+    .toSorted((a, b) => b.tokens - a.tokens)
+    .map(({ provider, tokens }) => ({ provider, tokens, share: tokens / total }));
 }
 
-function outcome(result: SessionsUsageResult, key: ComparisonKey): ComparisonOutcome {
+function outcome(result: SessionsUsageResult, model: CreatorModel): ComparisonOutcome {
   const usage = result.overview?.creatorModelUsage;
-  if (!usage || !sameCreatorModel(usage, key.model)) {
+  if (!usage || !sameCreatorModel(usage, model)) {
     return { kind: "error" };
   }
   if (result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh")) {
@@ -82,7 +61,7 @@ function outcome(result: SessionsUsageResult, key: ComparisonKey): ComparisonOut
         kind: "rows",
         rows: usage.rows,
         groups: result.aggregates.byCreator,
-        providers: providerShares(result.aggregates, usage.rows, key),
+        providers: providerShares(usage.providers, usage.rows),
       }
     : { kind: "error" };
 }
@@ -105,7 +84,7 @@ export function createCreatorModelScope(
     if (inFlight) {
       entry = {
         ...inFlight,
-        outcome: result ? outcome(result, inFlight) : { kind: "error" },
+        outcome: result ? outcome(result, inFlight.model) : { kind: "error" },
       };
       inFlight = undefined;
     }
