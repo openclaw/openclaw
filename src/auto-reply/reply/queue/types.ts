@@ -112,7 +112,13 @@ export type InternalFollowupRun = FollowupRun & {
   turnAdoptionLifecycle?: FollowupRun["turnAdoptionLifecycle"] & {
     queuedThreadStarter?: QueuedThreadStarter;
     readQueuedReplyTarget?: () =>
-      | { messageId: string; threadId?: string; replyToId?: string }
+      | {
+          messageId: string;
+          threadId?: string;
+          replyToId?: string;
+          promptThreadId?: string | number;
+          timestamp?: number;
+        }
       | undefined;
   };
   queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;

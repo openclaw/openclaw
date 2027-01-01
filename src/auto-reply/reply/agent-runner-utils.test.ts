@@ -296,11 +296,7 @@ describe("agent-runner-utils", () => {
         }),
       },
     });
-    const run = makeRun({
-      agentAccountId: "work",
-      chatType: "direct",
-      messageThreadId: "deleted-topic",
-    });
+    const run = makeRun({ agentAccountId: "work", chatType: "direct" });
 
     const resolved = await buildExecution({
       run,

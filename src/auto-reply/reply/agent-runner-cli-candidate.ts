@@ -449,7 +449,7 @@ export async function runCliFallbackCandidate(
               },
               params.turn.followupRun.run.cliSessionBindingFacts?.sourceReplyDeliveryMode,
             ),
-            ...buildReplyRunStateParams(turn.followupRun.run, turn.followupRun.originatingThreadId),
+            ...buildReplyRunStateParams(turn.followupRun.run),
             ...(isMemoryScribeSelection(scribe) && { toolBindings: { knowledge_scribe: scribe } }),
             diagnosticOwner,
             publishContext,

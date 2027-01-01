@@ -322,7 +322,7 @@ export function buildEmbeddedRunContext(
   return {
     ...buildEmbeddedContextFromTemplate(params),
     ...buildTemplateSenderContext(params.sessionCtx),
-    ...buildReplyRunStateParams(params.run, params.replyRoute?.originatingThreadId),
+    ...buildReplyRunStateParams(params.run),
   };
 }
 

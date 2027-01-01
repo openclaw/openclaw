@@ -22,6 +22,8 @@ export type SlackQueuedReplyTarget = {
   messageId: string;
   threadId?: string;
   replyToId?: string;
+  promptThreadId?: string | number;
+  timestamp?: number;
 };
 
 export type PreparedSlackMessage = {

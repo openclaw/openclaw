@@ -31,6 +31,7 @@ import {
   buildSlackDebounceKey,
   buildTopLevelSlackConversationKey,
 } from "./message-handler/debounce-key.js";
+import { resolveSlackTimestampMs } from "./message-handler/timestamp.js";
 import type {
   PreparedSlackMessage,
   SlackMessageSourceOptions,
@@ -450,6 +451,12 @@ export function createSlackMessageHandler(params: {
                                 messageId: target.messageTs,
                                 threadId: prepared.forcedReplyThreadTs ?? target.messageThreadId,
                                 replyToId: target.replyToId,
+                                promptThreadId:
+                                  prepared.ctxPayload.MessageThreadId ===
+                                  prepared.ctxPayload.MessageSid
+                                    ? target.messageThreadId
+                                    : prepared.ctxPayload.MessageThreadId,
+                                timestamp: resolveSlackTimestampMs(latest.ts),
                               };
                             }
                             return text;

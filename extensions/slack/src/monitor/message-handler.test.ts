@@ -98,6 +98,7 @@ async function prepareTextBatch(params: Parameters<typeof prepareMock>[0]) {
     ctxPayload: {
       BodyForAgent: content.rawBody,
       MessageSid: params.message.ts,
+      MessageThreadId: params.message.ts,
       ...(content.effectiveDirectMedia ? { media: content.effectiveDirectMedia } : {}),
     },
     route: { sessionKey: "shared" },
@@ -468,6 +469,8 @@ describe("createSlackMessageHandler", () => {
                 messageId: latest,
                 threadId: latest,
                 replyToId: undefined,
+                promptThreadId: latest,
+                timestamp: Math.round(Number(latest) * 1000),
               });
             }
             await turnLifecycle.onAdopted();

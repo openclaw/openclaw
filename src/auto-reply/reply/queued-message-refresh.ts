@@ -1,6 +1,7 @@
 import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
+import { resolveEnvelopeFormatOptions } from "../envelope.js";
 import type { MsgContext } from "../templating.js";
 import { refreshQueuedReplyContext } from "./inbound-meta.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
@@ -12,12 +13,10 @@ import {
 
 export function bindQueuedMessageRefresh(
   source: InternalFollowupRun,
-  {
-    MediaUnderstanding: media,
-    LinkUnderstanding: links,
-  }: Pick<MsgContext, "MediaUnderstanding" | "LinkUnderstanding">,
+  context: MsgContext,
   selectPreparedLinks?: (edited: string) => string,
 ) {
+  const { MediaUnderstanding: media, LinkUnderstanding: links } = context;
   const lifecycle = source.turnAdoptionLifecycle;
   const message = lifecycle?.queuedMessage;
   const recorder = source.userTurnTranscriptRecorder;
@@ -103,7 +102,18 @@ export function bindQueuedMessageRefresh(
           messageId: reply.messageId,
           originatingThreadId: reply.threadId,
           originatingReplyToId: reply.replyToId,
-          currentInboundContext: refreshQueuedReplyContext(source.currentInboundContext, reply),
+          currentInboundContext: refreshQueuedReplyContext(
+            source.currentInboundContext,
+            context,
+            {
+              ...context,
+              MessageSid: reply.messageId,
+              MessageThreadId: reply.promptThreadId,
+              ReplyToId: reply.replyToId,
+              Timestamp: reply.timestamp,
+            },
+            resolveEnvelopeFormatOptions(source.run.config),
+          ),
         }
       : edited;
     return {
