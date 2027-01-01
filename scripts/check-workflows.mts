@@ -23,7 +23,7 @@ import {
   pinnedActionlintBuild,
   PREK_VERSION,
   stageZizmor,
-  prepareConfiguredHook,
+  withConfiguredHook,
   preparePrekConfig,
   ZIZMOR_VERSION,
   zizmorWheel,
@@ -343,59 +343,68 @@ function runActionlint(plan: Extract<WorkflowPlan, { kind: "stock" }>, filenames
   runManagedHook(plan, filenames);
 }
 
+function installedPreCommit(env: NodeJS.ProcessEnv) {
+  return [
+    { command: "pre-commit", args: [] },
+    { command: "python3", args: ["-m", "pre_commit"] },
+  ].find(
+    ({ command, args }) =>
+      spawnSync(command, [...args, "--version"], { env, stdio: "ignore" }).status === 0,
+  );
+}
+
 function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const { tool, configText } = plan;
-  const customized = plan.kind === "configured";
-  const { home, file } = customized
-    ? prepareConfiguredHook(configText)
-    : preparePrekConfig(configText, plan.cache);
-  const runnerArgs = ["run", "--config", file, tool];
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = process.platform === "win32" ? key.toUpperCase() : key;
     if (
       ["PREK_BINARY", "PREK_HOME", "PREK_SKIP"].includes(name) ||
-      (!customized && name === "SKIP")
+      (plan.kind === "stock" && name === "SKIP")
     ) {
       delete env[key];
     }
   }
-  env.PREK_HOME = home;
-  const warmed = customized && configuredPreCommitHome(plan.caches);
-  const local = installedPrek(env);
-
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
-  if (
-    customized &&
-    (!local ||
-      (warmed && spawnSync("pre-commit", ["--version"], { env, stdio: "ignore" }).status === 0))
-  ) {
-    env.PRE_COMMIT_HOME = warmed || home;
-    const failure = runChecked(
-      "pre-commit",
-      [...runnerArgs, "--files", ...selected],
-      undefined,
-      env,
-    );
-    if (failure) {
-      throw new WorkflowFailure({
-        ...failure,
-        message: failure.message
-          ? `Configured ${tool} hooks need installed prek ${PREK_VERSION} or pre-commit. ${failure.message}`
-          : null,
-      });
+  if (plan.kind === "configured") {
+    const runner = installedPreCommit(env);
+    const local = runner ? undefined : installedPrek(env);
+    if (!runner && !local) {
+      throw new Error(
+        `Configured ${tool} hooks need installed prek ${PREK_VERSION} or pre-commit.`,
+      );
     }
-    return;
+    const warmed = runner && configuredPreCommitHome(plan.caches);
+    return withConfiguredHook(configText, warmed, ({ home, file }) => {
+      const args = ["run", "--config", file, tool];
+      if (runner) {
+        env.PRE_COMMIT_HOME = home;
+        return hookExit(
+          runChecked(
+            runner.command,
+            [...runner.args, ...args, "--files", ...selected],
+            undefined,
+            env,
+          ),
+        );
+      }
+      env.PREK_HOME = home;
+      if (skipped.has(tool) && plan.caches.some((hook) => hook.selected)) {
+        return runPrek(local, ["validate-config", "--full", file], env, [], tool);
+      }
+      return runPrek(
+        local,
+        [...args, "--stage", "pre-commit", "--files0-from", "-"],
+        env,
+        selected,
+        tool,
+      );
+    });
   }
-  if (customized && skipped.has(tool) && plan.caches.some((hook) => hook.selected)) {
-    return runPrek(local, ["validate-config", file], env, [], tool);
-  }
-  const args = [
-    ...runnerArgs,
-    ...(customized ? ["--stage", "pre-commit"] : []),
-    "--files0-from",
-    "-",
-  ];
+  const { home, file } = preparePrekConfig(configText, plan.cache);
+  env.PREK_HOME = home;
+  const local = installedPrek(env);
+  const args = ["run", "--config", file, tool, "--files0-from", "-"];
   if (!local && !hasPrekPackage()) {
     return runCargoTool("prek", PREK_VERSION, (command) =>
       runPrek({ command, args: [] }, args, env, selected, tool),

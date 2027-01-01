@@ -1122,15 +1122,33 @@ function userHome() {
   }
 }
 
-/** Give each hook config a private store short enough for Git pack paths on Windows. */
-export function prepareConfiguredHook(contents: string) {
-  const root = ownCacheDirectory(join(cacheHome(), "openclaw", "hooks"));
-  const file = writeHookConfig(root, Buffer.from(contents));
-  if (!file) {
-    throw new Error("Cannot stage the configured workflow hook in a private directory.");
+export function withConfiguredHook<T>(
+  contents: string,
+  warmed: string | undefined,
+  run: (location: { home: string; file: string }) => T,
+) {
+  const bytes = Buffer.from(contents);
+  const file = tryToolInstall(() => {
+    const root = warmed ?? ownCacheDirectory(join(cacheHome(), "openclaw", "hooks"));
+    return writeHookConfig(root, bytes);
+  });
+  if (file) {
+    return run({ home: warmed ?? ownCacheDirectory(dirname(file)), file });
   }
-  const home = ownCacheDirectory(dirname(file));
-  return { home, file };
+  if (file === null) {
+    const stage = toolStage(tmpdir(), "prek");
+    if (stage) {
+      try {
+        const copy = cachePathAllowed(stage, stage) && writeHookConfig(stage, bytes);
+        if (copy) {
+          return run({ home: warmed ?? stage, file: copy });
+        }
+      } finally {
+        rmSync(stage, { recursive: true, force: true });
+      }
+    }
+  }
+  throw new Error("Cannot stage the configured workflow hook in a private directory.");
 }
 
 function* prekHomes() {

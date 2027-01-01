@@ -348,13 +348,14 @@ The checker preserves blank settings for the runner. For example, prek
 treats a blank `stages:` as unset and pre-commit rejects it.
 Pre-commit resolves hook definitions before applying `SKIP`. It can fetch
 a missing checkout even for a skipped hook. When you explicitly skip a
-scanner by ID, the checker asks prek to validate its configuration if that
-stage exists. Running prek directly in this case would report
+scanner by ID, the checker uses `prek validate-config --full` if that stage
+exists. This fetches missing manifests and validates the effective hook without
+running it. Running prek directly in this case would report
 [no matching hooks](https://github.com/j178/prek/blob/8b60ba11d50f6c73a33886d70a78876893a6b925/crates/prek/src/cli/run/run.rs#L158-L215).
 Aliases go through the runner's own selectors. In particular, prek treats
 `lint:ci` as a hook in a project and pre-commit reads it as a literal name.
-If you use Python-specific expressions such as `(?a)`, keep pre-commit on
-PATH and leave prek off PATH unless the pre-commit store is warm. The checker
+If you use Python-specific expressions such as `(?a)`, install pre-commit.
+It takes precedence when both runners are available. The checker
 returns a failing runner's exit code and also reports changes to untracked
 workflows, even when a hook such as `zizmor --fix` exits successfully.
 
@@ -384,8 +385,12 @@ as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
 can then use the package's Node entry point directly. A lint failure stops
 the command.
 
-For customized hooks the checker prefers an installed pre-commit with a
-protected, completed environment in `PRE_COMMIT_HOME`. This lets a primed
+For customized hooks the checker tries `pre-commit`, an already installed
+`python3 -m pre_commit` module, then prek 0.6.2. It never creates a Python
+environment to install pre-commit. The first available runner handles the
+entire scanner configuration even on a cold cache. For pre-commit, the checker
+reuses a protected, completed environment in `PRE_COMMIT_HOME` before it needs
+a writable general cache. This lets a primed
 `entry: zizmor --offline` run without downloading another copy. Both the
 base checkout that supplies the [manifest](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L155-L178)
 and each dependency checkout must match the configured revision. The checker
@@ -396,8 +401,8 @@ hooks require the checkouts, but no installed environment.
 For hooks with extra dependencies, the recorded list must also match in order.
 This distinguishes [cache keys that join packages with commas](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L115-L129).
 If the store does not qualify, the checker uses a private store for this
-configuration with installed prek or pre-commit. Custom hooks may need
-additional runtimes.
+configuration. When the cache is read-only, the checker uses a private temporary
+directory and removes it after the command. Custom hooks may need additional runtimes.
 
 For ordinary zizmor hooks the command uses version 1.31.1 from PATH or a
 completed hook environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a

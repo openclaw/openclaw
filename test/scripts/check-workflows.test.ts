@@ -25,7 +25,7 @@ import {
   goActionlint,
   hasPrekPackage,
   installedPrek,
-  prepareConfiguredHook,
+  withConfiguredHook,
   preparePrekConfig,
   pinnedActionlintBuild,
   stageZizmor,
@@ -437,7 +437,7 @@ describe("check-workflows", () => {
           ? 'if [ "$1" = run ] && [ "$4" = ' +
             excluded +
             ' ]; then /bin/cp "$3" checked; exit $?; fi'
-          : 'if [ "$1" = validate-config ]; then /bin/cp "$2" checked; exit $?; fi',
+          : 'if [ "$1" = validate-config ]; then test "$2" = --full && /bin/cp "$3" checked; exit $?; fi',
         'test "$1" = run && test "$2" = --config && test "$4" = ' + tool + " || exit 9",
         "echo run >> count",
         '/bin/cp "$3" selected',
@@ -507,7 +507,8 @@ describe("check-workflows", () => {
     writeCommand(temp, runner, [
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
       'test "$1" = ' + command + " || exit 9",
-      command === "run" ? '/bin/cp "$3" checked' : '/bin/cp "$2" checked',
+      'if [ "$1" = validate-config ]; then test "$2" = --full || exit 10; fi',
+      '/bin/cp "$3" checked',
       "exit 7",
     ]);
     const result = spawnSync(testNodeExecPath, [scriptPath], {
@@ -591,7 +592,10 @@ describe("check-workflows", () => {
     () => {
       const { temp, configPath, config } = workflowFixture();
       writeCommand(temp, "node", ["exit 0"]);
-      writeCommand(temp, "pre-commit", ['echo "$PRE_COMMIT_HOME" >> homes']);
+      writeCommand(temp, "pre-commit", [
+        'if [ "$1" = --version ]; then exit 0; fi',
+        'echo "$PRE_COMMIT_HOME" >> homes',
+      ]);
       for (const dependencies of [["one", "two"], ["one,two"], ["one", "two"]]) {
         writeFileSync(
           configPath,
@@ -1138,15 +1142,20 @@ describe("check-workflows", () => {
       writeCommand(caller, "node", ["exit 0"]);
       writeCommand(caller, "prek", [
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
-        'if [ "$1" = validate-config ]; then exit 0; fi',
-        'echo "private $PREK_HOME" > runner',
+        "exit 17",
       ]);
       writeCommand(caller, "pre-commit", [
         'if [ "$1" = --version ]; then echo "pre-commit 4.7.0"; exit 0; fi',
-        'echo "warmed $PRE_COMMIT_HOME" > runner',
+        'test -f "$3" || exit 8',
+        'if [ "$PRE_COMMIT_HOME" = "$WARM_HOME" ]; then echo "warmed $PRE_COMMIT_HOME" > runner; else echo "private $PRE_COMMIT_HOME" > runner; fi',
       ]);
       const selector = path.join(temp, "runner");
-      const run = (deps = dependencies, version = language, extra?: Record<string, unknown>) => {
+      const run = (
+        deps = dependencies,
+        version = language,
+        extra?: Record<string, unknown>,
+        cache?: string,
+      ) => {
         repo.hooks = extra ? [hook, { id: tool, ...extra }] : [hook];
         const rootVersion = go ? { golang: "system" } : { python: "python3" };
         Object.assign(hook, {
@@ -1165,6 +1174,8 @@ describe("check-workflows", () => {
           env: {
             HOME: temp,
             PRE_COMMIT_HOME: home,
+            WARM_HOME: realpathSync(home),
+            XDG_CACHE_HOME: cache,
             PATH: caller,
             SKIP: go ? "zizmor" : "actionlint, skipped-alias ",
           },
@@ -1174,6 +1185,7 @@ describe("check-workflows", () => {
         return readFileSync(selector, "utf8").trimEnd();
       };
       expect(run()).toBe("warmed " + realpathSync(home));
+      expect(run(dependencies, language, undefined, selector)).toBe("warmed " + realpathSync(home));
       expect(run(dependencies, "uninstalled")).toMatch(/^private /u);
       if (!go && extras) {
         const repeat = (extra: Record<string, unknown>) => run(dependencies, language, extra);
@@ -1301,11 +1313,61 @@ describe("check-workflows", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32").each([
+    ["pre-commit", 0],
+    ["python3", 7],
+    ["prek", 0],
+    ["prek", 7],
+  ] as const)(
+    "uses %s once and cleans the temporary hook store after exit %s",
+    (runner, status) => {
+      const { temp, config, configPath } = workflowFixture();
+      const blocked = path.join(temp, "blocked-cache");
+      const stage = path.join(temp, "stage");
+      mkdirSync(stage, { mode: 0o700 });
+      writeFileSync(blocked, "");
+      writeFileSync(
+        configPath,
+        config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline"),
+      );
+      writeCommand(temp, "node", ["echo post >> post"]);
+      if (runner !== "prek") {
+        writeCommand(temp, "prek", [
+          'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+          "exit 17",
+        ]);
+      }
+      writeCommand(temp, runner, [
+        ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 8', "shift 2"] : []),
+        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'test "$1" = run && test "$2" = --config && test -f "$3" && test "$4" = zizmor || exit 9',
+        runner === "prek"
+          ? 'test -d "$PREK_HOME" || exit 11'
+          : 'test -d "$PRE_COMMIT_HOME" || exit 11',
+        'echo "$3" >> calls',
+        "exit " + status,
+      ]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: temp, HOME: temp, SKIP: "actionlint", TMPDIR: stage, XDG_CACHE_HOME: blocked },
+      });
+      expect(result.status, result.stderr).toBe(status);
+      const calls = readFileSync(path.join(temp, "calls"), "utf8").trim().split("\n");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatch(/^.+\/openclaw-prek-/u);
+      expect(readdirSync(stage)).toEqual([]);
+      expect(existsSync(path.join(temp, "post"))).toBe(status === 0);
+    },
+  );
+
   it("leaves room for a Windows Git pack path inside each configured hook store", () => {
     const cache = realpathSync(tempDirs.make("workflow-hook-"));
     vi.stubEnv("XDG_CACHE_HOME", cache);
     try {
       const config = JSON.stringify({ additional_dependencies: ["first", "second"] });
+      const prepareConfiguredHook = (contents: string) =>
+        withConfiguredHook(contents, undefined, (location) => location);
       const first = prepareConfiguredHook(config);
       expect(prepareConfiguredHook(config)).toEqual(first);
       expect(readFileSync(first.file, "utf8")).toBe(config);
