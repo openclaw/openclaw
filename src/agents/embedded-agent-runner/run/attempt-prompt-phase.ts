@@ -718,6 +718,8 @@ export async function runEmbeddedAttemptPromptPhase(
           return pressure;
         },
         onModelRequest: preparedStreamRuntime.cache.onModelRequest,
+        getRunAbortRemainingMs: preparedStreamRuntime.timeout.getRunAbortRemainingMs,
+        effectiveResponseWindowMs: attempt.effectiveResponseWindowMs,
         measureRequestBoundaryCompaction: preparedStreamRuntime.measureRequestBoundaryCompaction,
         recordPrepWait: input.setup.recordPrepWait,
         startProviderRequestPreparation: preparedStreamRuntime.startProviderRequestPreparation,

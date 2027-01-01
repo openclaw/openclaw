@@ -5,10 +5,13 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
+import { SESSION_READ_CAPACITY_WAIT_MS } from "../../../infra/worker-task-capacity-wait.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
+import { readJobRemainingBudgetMs } from "../../../shared/abort-deadline-budget.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
 import {
@@ -17,6 +20,7 @@ import {
   withContextHandoff,
   withShortenedRequest,
 } from "../../harness/context-handoff.js";
+import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -34,6 +38,7 @@ import {
   recordAggregateTruncation,
 } from "../prompt-cache-observability.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
+import { checkpointSummaryRequest } from "../provider-prompt-state.js";
 import type { ActiveEmbeddedRunAttachment } from "../run-state.js";
 import { recordActiveEmbeddedRunPrompt } from "../runs.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
@@ -81,6 +86,36 @@ type PromptActiveSession = (
 
 type TrajectoryRecorder = Awaited<ReturnType<typeof createTrajectoryRuntimeRecorder>>;
 
+const HISTORY_DISPATCH_RESERVE_MS = 250;
+
+export function optionalHistoryCapacityWaitMs(input: {
+  attemptRemainingMs: number | undefined;
+  responseWindowMs: number | undefined;
+  trigger?: EmbeddedRunTrigger;
+  capacityWaitLimitMs?: number;
+}): number {
+  if (checkpointSummaryRequest.getStore() === true || input.responseWindowMs === undefined) {
+    return 0;
+  }
+  const externalRemainingMs = readJobRemainingBudgetMs();
+  if (input.trigger === "cron" && externalRemainingMs === undefined) {
+    return 0;
+  }
+  const budgetMs =
+    externalRemainingMs === undefined
+      ? input.attemptRemainingMs
+      : Math.min(input.attemptRemainingMs ?? Number.POSITIVE_INFINITY, externalRemainingMs);
+  if (budgetMs === undefined) {
+    return 0;
+  }
+  const effectiveResponseWindowMs = Math.min(budgetMs, input.responseWindowMs);
+  const spendableMs = budgetMs - effectiveResponseWindowMs - HISTORY_DISPATCH_RESERVE_MS;
+  return Math.min(
+    input.capacityWaitLimitMs ?? SESSION_READ_CAPACITY_WAIT_MS,
+    Math.max(0, spendableMs),
+  );
+}
+
 export async function submitEmbeddedAttemptPrompt(input: {
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -95,7 +130,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
     | "abortSignal"
-  >;
+    | "config"
+    | "trigger"
+  > &
+    Partial<Pick<EmbeddedRunAttemptParams, "runId">>;
   beforePrompt?: () => Promise<void>;
   onForegroundRequest?: () => void;
   registration?: ActiveEmbeddedRunAttachment;
@@ -123,7 +161,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
     extendsRequest?: MeasuredRequestContext,
+    capacityWaitDeadlineAtMs?: number,
   ) => RequestContextObservation | undefined | Promise<RequestContextObservation | undefined>;
+  getRunAbortRemainingMs?: () => number | undefined;
+  effectiveResponseWindowMs?: number;
   persistToolResultProjections: () => Promise<void>;
   recordPrepWait?: (name: string, startedAt: number) => void;
   startProviderRequestPreparation?: () => void;
@@ -140,6 +181,20 @@ export async function submitEmbeddedAttemptPrompt(input: {
   transcriptPrompt: string;
 }): Promise<void> {
   const { activeSession, attempt } = input;
+  const capacityWaitLimitMs = resolveTimeoutMs(
+    "agent.prompt-worker-capacity-wait",
+    SESSION_READ_CAPACITY_WAIT_MS,
+    attempt.config,
+  );
+  const historyCapacityWaitDeadlineAtMs = () => {
+    const allowanceMs = optionalHistoryCapacityWaitMs({
+      attemptRemainingMs: input.getRunAbortRemainingMs?.(),
+      responseWindowMs: input.effectiveResponseWindowMs,
+      trigger: input.attempt.trigger,
+      capacityWaitLimitMs,
+    });
+    return allowanceMs > 0 ? performance.now() + allowanceMs : 0;
+  };
   if (attempt.inputAlreadyDelivered) {
     attempt.abortSignal?.throwIfAborted();
     input.assertHostActive?.();
@@ -224,7 +279,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
         recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
       }
       const observation = foregroundRequest
-        ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
+        ? await input.onModelRequest?.(
+            model,
+            context,
+            options?.signal,
+            fixedTokenPressure,
+            undefined,
+            historyCapacityWaitDeadlineAtMs(),
+          )
         : undefined;
       assertBeforeScope();
       return runWithSessionSourceScope(
@@ -246,6 +308,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
                     compactionOptions?.signal,
                     input.prepareRequestTokenPressure?.(compactionContext),
                     extendsRequest,
+                    0,
                   );
                   assertRequestCurrent();
                   input.startProviderRequestPreparation?.();
@@ -268,6 +331,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
                   fitted,
                   options?.signal,
                   input.prepareRequestTokenPressure?.(fitted, model),
+                  undefined,
+                  historyCapacityWaitDeadlineAtMs(),
                 );
                 declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
                 assertRequestCurrent();

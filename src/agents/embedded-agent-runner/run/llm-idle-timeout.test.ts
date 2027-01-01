@@ -34,8 +34,9 @@ import {
 import { createAgentRunRestartAbortError } from "../../run-termination.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { activeFirstEventWatchdog } from "../provider-prompt-state.js";
 import { wrapStreamFnRepairMalformedToolCallArguments } from "./attempt.tool-call-argument-repair.js";
-import { streamWithIdleTimeout } from "./llm-idle-timeout.js";
+import { resolveLlmCapacityWaitMs, streamWithIdleTimeout } from "./llm-idle-timeout.js";
 import { withEmbeddedAttemptToolActivity } from "./tool-activity-heartbeat.js";
 
 function openStream(
@@ -276,6 +277,216 @@ describe("streamWithIdleTimeout", () => {
       }
       await vi.advanceTimersByTimeAsync(500);
       expect(onIdleTimeout).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("resolves the prompt-worker capacity wait from configured operation timeouts", async () => {
+    const cfg = {
+      timeouts: { "agent.prompt-worker-capacity-wait": 3_500 },
+    };
+    const waitMs = resolveLlmCapacityWaitMs({ cfg });
+    expect(waitMs).toBe(3_500);
+    expect(resolveLlmCapacityWaitMs()).toBe(2_000);
+    const source = createAssistantMessageEventStream();
+    let watchdog: ReturnType<typeof activeFirstEventWatchdog.getStore>;
+    const guarded = streamWithIdleTimeout(
+      () => {
+        watchdog = activeFirstEventWatchdog.getStore();
+        return source;
+      },
+      20_000,
+      vi.fn(),
+      { capacityWaitMs: waitMs },
+    )(
+      {} as Parameters<StreamFn>[0],
+      {} as Parameters<StreamFn>[1],
+      {
+        firstEventTimeoutMs: 20_000,
+      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+    );
+    const iterator = (await guarded)[Symbol.asyncIterator]();
+    const next = iterator.next();
+    try {
+      expect(watchdog?.capacityWaitMs).toBe(3_500);
+      source.push(textDelta("configured capacity reply"));
+      await next;
+    } finally {
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await iterator.return?.();
+    }
+  });
+
+  it("returns granted capacity wait time to the pending first-event deadline", async () => {
+    const created = createDeferred<AssistantMessageEventStream>();
+    const source = createAssistantMessageEventStream();
+    const onIdleTimeout = vi.fn();
+    let watchdog: ReturnType<typeof activeFirstEventWatchdog.getStore>;
+    const opening = streamWithIdleTimeout(
+      () => {
+        watchdog = activeFirstEventWatchdog.getStore();
+        return created.promise;
+      },
+      20_000,
+      onIdleTimeout,
+    )(
+      {} as Parameters<StreamFn>[0],
+      {} as Parameters<StreamFn>[1],
+      {
+        firstEventTimeoutMs: 20_000,
+      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+    );
+    const outcome = Promise.resolve(opening).then(
+      () => "resolved",
+      (error: unknown) => error,
+    );
+    try {
+      expect(watchdog?.capacityWaitMs).toBe(2_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      watchdog?.deferDeadlineBy(500);
+      watchdog?.deferDeadlineBy(5_000);
+      await vi.advanceTimersByTimeAsync(20_999);
+      expect(onIdleTimeout).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onIdleTimeout).toHaveBeenCalledOnce();
+      expect(await outcome).toMatchObject({ name: "LlmIdleTimeoutError" });
+    } finally {
+      created.resolve(source);
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await outcome;
+    }
+  });
+
+  it("preserves the shorter cron silence limit when the first-event limit is longer", async () => {
+    const source = createAssistantMessageEventStream();
+    const onIdleTimeout = vi.fn();
+    const stream = streamWithIdleTimeout(() => source, 60_000, onIdleTimeout)(
+      {} as Parameters<StreamFn>[0],
+      {} as Parameters<StreamFn>[1],
+      {
+        firstEventTimeoutMs: 120_000,
+      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+    );
+    const iterator = (await stream)[Symbol.asyncIterator]();
+    const next = iterator.next().catch((error: unknown) => error);
+    try {
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(onIdleTimeout).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onIdleTimeout).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: "LlmIdleTimeoutError" }),
+      );
+      expect(await next).toBe(onIdleTimeout.mock.calls[0]?.[0]);
+    } finally {
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await iterator.return?.();
+    }
+  });
+
+  it("declines capacity recovery whenever the earlier cron silence bound governs", async () => {
+    const source = createAssistantMessageEventStream();
+    let watchdog: ReturnType<typeof activeFirstEventWatchdog.getStore>;
+    const guarded = streamWithIdleTimeout(
+      () => {
+        watchdog = activeFirstEventWatchdog.getStore();
+        return source;
+      },
+      60_000,
+      vi.fn(),
+    )(
+      {} as Parameters<StreamFn>[0],
+      {} as Parameters<StreamFn>[1],
+      {
+        firstEventTimeoutMs: 120_000,
+      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+    );
+    const beforeReadCapacityWaitMs = watchdog?.capacityWaitMs;
+    const iterator = (await guarded)[Symbol.asyncIterator]();
+    const next = iterator.next().catch((error: unknown) => error);
+    try {
+      expect(beforeReadCapacityWaitMs).toBe(0);
+      expect(watchdog?.capacityWaitMs).toBe(0);
+      source.push(textDelta("cron reply"));
+      await next;
+    } finally {
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await iterator.return?.();
+    }
+  });
+
+  it("keeps the first-event budget readable in creation-only mode on an early-opening stream", async () => {
+    const source = createAssistantMessageEventStream();
+    let watchdog: ReturnType<typeof activeFirstEventWatchdog.getStore>;
+    const guarded = streamWithIdleTimeout(
+      () => {
+        watchdog = activeFirstEventWatchdog.getStore();
+        return source;
+      },
+      300_000,
+      vi.fn(),
+      { scope: "creation-only" },
+    )(
+      {} as Parameters<StreamFn>[0],
+      {} as Parameters<StreamFn>[1],
+      {
+        firstEventTimeoutMs: 300_000,
+      } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+    );
+    const iterator = (await guarded)[Symbol.asyncIterator]();
+    const next = iterator.next().catch((error: unknown) => error);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(watchdog?.remainingMs).toBeGreaterThan(299_000);
+      expect(watchdog?.capacityWaitMs).toBe(2_000);
+      source.push(textDelta("local reply"));
+      await next;
+    } finally {
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await iterator.return?.();
+    }
+  });
+
+  it.each([
+    { label: "forward", clockDeltaMs: 30_000 },
+    { label: "backward", clockDeltaMs: -30_000 },
+  ])(
+    "enforces the refunded first-response deadline from monotonic time ($label clock jump)",
+    async ({ clockDeltaMs }) => {
+      const created = createDeferred<AssistantMessageEventStream>();
+      const source = createAssistantMessageEventStream();
+      const onIdleTimeout = vi.fn();
+      let watchdog: ReturnType<typeof activeFirstEventWatchdog.getStore>;
+      const opening = streamWithIdleTimeout(
+        () => {
+          watchdog = activeFirstEventWatchdog.getStore();
+          return created.promise;
+        },
+        20_000,
+        onIdleTimeout,
+      )(
+        {} as Parameters<StreamFn>[0],
+        {} as Parameters<StreamFn>[1],
+        {
+          firstEventTimeoutMs: 20_000,
+        } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions,
+      );
+      const outcome = Promise.resolve(opening).then(
+        () => "resolved",
+        (error: unknown) => error,
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(1_000);
+        vi.setSystemTime(Date.now() + clockDeltaMs);
+        watchdog?.deferDeadlineBy(1_000);
+        await vi.advanceTimersByTimeAsync(19_999);
+        expect(onIdleTimeout).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(onIdleTimeout).toHaveBeenCalledOnce();
+        expect(await outcome).toMatchObject({ name: "LlmIdleTimeoutError" });
+      } finally {
+        created.resolve(source);
+        source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+        await outcome;
+      }
     },
   );
 

@@ -154,6 +154,9 @@ export type EmbeddedRunAttemptInternalParams<
     compactionCountOwner?: "subscription" | "caller";
     completionCheck?: EmbeddedRunCompletionCheck;
     prepareContinuationRetryCount?: (workspace: { cwd: string }) => void;
+    getRunAbortDeadlineAtMs?: () => number | undefined;
+    getRunAbortRemainingMs?: () => number | undefined;
+    effectiveResponseWindowMs?: number;
     allowThinkLevelClamp?: boolean;
     exchangedKeyHash?: string;
   };

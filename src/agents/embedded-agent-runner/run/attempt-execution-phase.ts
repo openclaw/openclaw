@@ -236,6 +236,8 @@ export async function runEmbeddedAttemptExecutionPhase(
       mergeTerminal({ kind: "timeout", phase: "prompt", source: "run_budget" }),
   });
   toolBase.bindRunAbortDeadline(attemptTimeout.getRunAbortDeadlineAtMs);
+  attempt.getRunAbortDeadlineAtMs = attemptTimeout.getRunAbortDeadlineAtMs;
+  attempt.getRunAbortRemainingMs = attemptTimeout.getRunAbortRemainingMs;
 
   const preparedStreamRuntime = {
     abortable,

@@ -65,6 +65,7 @@ import {
   wrapStreamFnRepairMalformedToolCallArguments,
 } from "./attempt.tool-call-argument-repair.js";
 import {
+  resolveLlmCapacityWaitMs,
   resolveLlmFirstEventTimeoutMs,
   resolveLlmIdleTimeoutMs,
   streamWithIdleTimeout,
@@ -344,6 +345,10 @@ export function installEmbeddedAttemptStreamGuards(
   };
   const idleTimeoutMs = resolveLlmIdleTimeoutMs({ ...timeoutOptions, trigger: attempt.trigger });
   const firstEventTimeoutMs = resolveLlmFirstEventTimeoutMs(timeoutOptions);
+  attempt.effectiveResponseWindowMs = Math.min(
+    idleTimeoutMs > 0 ? idleTimeoutMs : firstEventTimeoutMs,
+    firstEventTimeoutMs,
+  );
   if (idleTimeoutMs > 0 || firstEventTimeoutMs > 0) {
     installStreamWrapper(
       streamWithIdleTimeout,
@@ -353,6 +358,7 @@ export function installEmbeddedAttemptStreamGuards(
         runId: attempt.runId,
         watchdogAttempt: callbacks.diagnosticOwner.watchdogAttempt,
         scope: idleTimeoutMs > 0 ? "creation-and-gaps" : "creation-only",
+        capacityWaitMs: resolveLlmCapacityWaitMs(timeoutOptions),
       },
     );
   }
@@ -568,11 +574,17 @@ export function installEmbeddedAttemptStreamGuards(
       signal?: AbortSignal,
       fixedTokenPressure?: FixedRequestTokenPressure,
       extendsRequest?: MeasuredRequestContext,
+      capacityWaitDeadlineAtMs?: number,
     ) => {
       const previous = cacheObserver.getContextUsage();
       const measurePrepWait = modelCallSequence.value < firstModelCallNumber;
       const cacheStartedAt = measurePrepWait ? Date.now() : undefined;
-      const request = await cacheObserver.onModelRequest(model, context, signal);
+      const request = await cacheObserver.onModelRequest(
+        model,
+        context,
+        signal,
+        capacityWaitDeadlineAtMs,
+      );
       if (cacheStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
       }

@@ -8,6 +8,7 @@ import {
   resolveAgentRunAbortLifecycleFields,
 } from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { runWithJobBudget } from "../../shared/abort-deadline-budget.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -481,7 +482,11 @@ async function executeJobCoreWithTimeoutUnfinalized(
     };
     watchdog?.start();
     const learning: LearningProgress | undefined = keepsLearning(job) ? {} : undefined;
-    const execute = () => executeJobCore(state, job, runAbortController.signal, coreOptions);
+    const execute = () =>
+      runWithJobBudget(
+        () => watchdog?.remainingTimeoutMs(),
+        () => executeJobCore(state, job, runAbortController.signal, coreOptions),
+      );
     const corePromise = learning ? learningProgress.run(learning, execute) : execute();
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
     const runPromise = trackAsyncWork(async () => {

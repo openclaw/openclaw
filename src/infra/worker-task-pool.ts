@@ -8,7 +8,7 @@ import type {
   OwnedWorkerTaskOptions,
 } from "./worker-task-pool.types.js";
 
-export { WorkerTaskError } from "@openclaw/worker-runtime";
+export { isWorkerTaskError, WorkerTaskError } from "@openclaw/worker-runtime";
 export type { WorkerTaskResponse } from "./worker-task-pool.types.js";
 
 export class WorkerTaskPool<Input, Output> {

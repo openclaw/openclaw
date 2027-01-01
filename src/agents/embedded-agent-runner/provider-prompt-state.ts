@@ -21,7 +21,12 @@ import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/h
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { runSessionReadWithCapacityWait } from "../../infra/worker-task-capacity-wait.js";
+import {
+  isWorkerTaskError,
+  WorkerTaskError,
+  WorkerTaskPool,
+} from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
 import type {
@@ -80,6 +85,8 @@ type ThinkingRetry = { level: ThinkLevel; rejected: Map<string, Error> };
 
 const thinkingAttempt = Symbol.for("openclaw.thinkingAttempt");
 
+const PROVIDER_DISPATCH_RESERVE_MS = 250;
+
 export type ProviderPromptState = {
   [thinkingAttempt]?: {
     route: ReadonlySet<ThinkLevel>;
@@ -93,6 +100,14 @@ export type ProviderPromptState = {
 };
 
 export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
+
+export const activeFirstEventWatchdog = new AsyncLocalStorage<{
+  get deadlineAtMs(): number | undefined;
+  get remainingMs(): number | undefined;
+  capacityWaitMs: number;
+  get remainingCapacityWaitMs(): number;
+  deferDeadlineBy(ms: number): void;
+}>();
 
 const PROVIDER_PROMPT_STATES_KEY = Symbol.for("openclaw.providerPromptStates");
 const providerPromptStates = resolveGlobalSingleton(
@@ -339,6 +354,8 @@ async function recordProviderPrompt(params: {
   model: Model;
   payload: unknown;
   signal?: AbortSignal;
+  getRunAbortRemainingMs?: () => number | undefined;
+  getEnclosingRemainingMs?: () => number | undefined;
   effectiveContextTokenBudget: number;
   encode?: boolean;
   preparedRequest?: PreparedProviderRequest;
@@ -354,23 +371,95 @@ async function recordProviderPrompt(params: {
   });
   const inputBytes = providerPromptWorkerBytes(params.payload);
   const task = { payload: params.payload, encode: params.encode === true };
-  const payload =
-    inputBytes !== undefined
-      ? await promptHashPool
-          .run(() => task, { inputBytes, signal: params.signal })
-          .then((result) => {
-            if (result.kind !== "provider") {
-              throw new Error("Unexpected prompt preparation result");
-            }
-            return result.prompt;
-          })
-          .catch((error: unknown) => {
-            if (params.signal?.aborted) {
-              throw error;
-            }
-            return prepareProviderPrompt(task);
-          })
-      : prepareProviderPrompt(task);
+  const watchdog =
+    checkpointSummaryRequest.getStore() === true ? undefined : activeFirstEventWatchdog.getStore();
+  const preparationBudgetMs = () => {
+    if (watchdog === undefined) {
+      return 0;
+    }
+    const allowance = watchdog.remainingCapacityWaitMs;
+    const remainingMs = watchdog.remainingMs;
+    if (!(allowance > 0) || remainingMs === undefined) {
+      return 0;
+    }
+    if (remainingMs < allowance + PROVIDER_DISPATCH_RESERVE_MS) {
+      return 0;
+    }
+    const attemptRemainingMs = params.getRunAbortRemainingMs?.();
+    const enclosingRemainingMs = params.getEnclosingRemainingMs?.();
+    const budgetMs =
+      attemptRemainingMs === undefined
+        ? enclosingRemainingMs
+        : enclosingRemainingMs === undefined
+          ? attemptRemainingMs
+          : Math.min(attemptRemainingMs, enclosingRemainingMs);
+    if (budgetMs === undefined) {
+      return allowance;
+    }
+    const effectiveResponseWindowMs = Math.min(remainingMs, budgetMs);
+    const spendableMs = budgetMs - effectiveResponseWindowMs - PROVIDER_DISPATCH_RESERVE_MS;
+    return Math.min(allowance, Math.max(0, spendableMs));
+  };
+  const deferRecoveryDeadline = (recoveryStartedAt: number | undefined) => {
+    if (recoveryStartedAt === undefined) {
+      return;
+    }
+    watchdog?.deferDeadlineBy(performance.now() - recoveryStartedAt);
+  };
+  let payload;
+  if (inputBytes === undefined) {
+    params.signal?.throwIfAborted();
+    payload = prepareProviderPrompt(task);
+  } else {
+    const waitBudgetMs = preparationBudgetMs();
+    const preparationDeadline = performance.now() + waitBudgetMs;
+    let submission = 0;
+    let recoveryStartedAt: number | undefined;
+    payload = await runSessionReadWithCapacityWait(
+      () => {
+        const attempt = submission++;
+        if (attempt === 0) {
+          return promptHashPool.run(() => task, {
+            inputBytes,
+            signal: params.signal,
+          });
+        }
+        const timeoutMs = preparationDeadline - performance.now();
+        if (!(timeoutMs > 0)) {
+          return Promise.reject(
+            new WorkerTaskError(
+              "provider preparation budget exhausted before worker submission",
+              "timeout",
+            ),
+          );
+        }
+        return promptHashPool.run(() => task, {
+          inputBytes,
+          signal: params.signal,
+          timeoutMs,
+        });
+      },
+      waitBudgetMs,
+      params.signal,
+      () => {
+        recoveryStartedAt ??= performance.now();
+      },
+    )
+      .then((result) => {
+        deferRecoveryDeadline(recoveryStartedAt);
+        if (result.kind !== "provider") {
+          throw new Error("Unexpected prompt preparation result");
+        }
+        return result.prompt;
+      })
+      .catch((error: unknown) => {
+        deferRecoveryDeadline(recoveryStartedAt);
+        if (params.signal?.aborted) {
+          throw error;
+        }
+        return prepareProviderPrompt(task);
+      });
+  }
   params.signal?.throwIfAborted();
   const snapshot = {
     scopeDigest: sha256Hex(scope),
@@ -478,6 +567,8 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
   finalizePayload?: (payload: Record<string, unknown>, model: Model) => void;
+  getRunAbortRemainingMs?: () => number | undefined;
+  getEnclosingRemainingMs?: () => number | undefined;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const summary = checkpointSummaryRequest.getStore();
@@ -542,6 +633,8 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           payload: finalPayload,
           preparedRequest,
           signal: options?.signal,
+          getRunAbortRemainingMs: params.getRunAbortRemainingMs,
+          getEnclosingRemainingMs: params.getEnclosingRemainingMs,
           effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         });
         return finalPayload;
@@ -608,6 +701,8 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
         payload: wirePayload,
         preparedRequest,
         signal: options?.signal,
+        getRunAbortRemainingMs: params.getRunAbortRemainingMs,
+        getEnclosingRemainingMs: params.getEnclosingRemainingMs,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
         thinking,
@@ -707,6 +802,7 @@ export async function preparePromptCacheHistory(
   messages: readonly Message[],
   signal?: AbortSignal,
   preparePressure = false,
+  capacityWaitDeadlineAtMs?: number,
 ): Promise<void> {
   signal?.throwIfAborted();
   const missing: Message[] = [];
@@ -722,7 +818,12 @@ export async function preparePromptCacheHistory(
     }
   }
   const batchCount = Math.max(missing.length, standaloneTexts.length);
+  const capacityWaitDeadline =
+    checkpointSummaryRequest.getStore() === true || capacityWaitDeadlineAtMs === undefined
+      ? 0
+      : Math.max(0, capacityWaitDeadlineAtMs);
   for (let start = 0; start < batchCount; start += 128) {
+    signal?.throwIfAborted();
     const batch = missing.slice(start, start + 128);
     const texts = standaloneTexts.slice(start, start + 128);
     if (preparePressure) {
@@ -731,16 +832,44 @@ export async function preparePromptCacheHistory(
       }
     }
     let fingerprints: PromptHistoryFingerprint[];
+    let waitBudget = capacityWaitDeadline - performance.now();
     try {
       const textSources = texts.map(({ source }) => source);
-      const result = await promptHashPool.run(
-        { history: batch, ...(textSources.length > 0 ? { textSources } : {}) },
-        {
-          signal,
-          inputBytes:
-            promptHistoryInputBytes(batch) +
-            (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0),
+      const input = {
+        history: batch,
+        ...(textSources.length > 0 ? { textSources } : {}),
+      };
+      const inputBytes =
+        promptHistoryInputBytes(batch) +
+        (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0);
+      waitBudget = capacityWaitDeadline - performance.now();
+      let submission = 0;
+      const result = await runSessionReadWithCapacityWait(
+        () => {
+          const attempt = submission++;
+          if (attempt === 0) {
+            return promptHashPool.run(input, {
+              signal,
+              inputBytes,
+            });
+          }
+          const timeoutMs = capacityWaitDeadline - performance.now();
+          if (!(timeoutMs > 0)) {
+            return Promise.reject(
+              new WorkerTaskError(
+                "history preparation budget exhausted before worker submission",
+                "timeout",
+              ),
+            );
+          }
+          return promptHashPool.run(input, {
+            signal,
+            inputBytes,
+            timeoutMs,
+          });
         },
+        waitBudget,
+        signal,
       );
       if (result.kind !== "history") {
         throw new Error("Unexpected history preparation result");
@@ -758,7 +887,20 @@ export async function preparePromptCacheHistory(
       if (signal?.aborted) {
         throw error;
       }
-      log.warn("[prompt-cache] history preparation worker unavailable; preparing locally");
+      const budgetExpired = !(waitBudget > 0);
+      log.warn(
+        isWorkerTaskError(error, "overloaded")
+          ? !error.capacityAvailable
+            ? "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
+            : budgetExpired
+              ? checkpointSummaryRequest.getStore() === true
+                ? "[prompt-cache] history preparation worker is busy; preparing checkpoint summary history locally"
+                : "[prompt-cache] history preparation worker is busy and the turn has too little time to wait; preparing locally"
+              : "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
+          : isWorkerTaskError(error, "timeout")
+            ? "[prompt-cache] history preparation worker timed out; preparing locally"
+            : "[prompt-cache] history preparation worker unavailable; preparing locally",
+      );
       fingerprints = batch.map((message) => fingerprintMessage(message));
     }
     for (let index = 0; index < batch.length; index++) {

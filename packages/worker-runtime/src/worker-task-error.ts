@@ -1,6 +1,8 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import type { Slot } from "./worker-task-pool.types.js";
 
+const workerTaskErrorCode = Symbol.for("openclaw.workerTaskErrorCode");
+
 export class WorkerTaskQueueAbortError extends Error {}
 
 export class WorkerTaskError extends Error {
@@ -17,7 +19,29 @@ export class WorkerTaskError extends Error {
     this.name = "WorkerTaskError";
     this.capacityAvailable = options?.capacityAvailable;
     this.recheckCapacity = options?.recheckCapacity;
+    Object.defineProperty(this, workerTaskErrorCode, { value: code });
   }
+}
+
+export function isWorkerTaskError(
+  error: unknown,
+  code?: WorkerTaskError["code"],
+): error is WorkerTaskError {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  let actual: unknown;
+  try {
+    actual = Object.getOwnPropertyDescriptor(error, workerTaskErrorCode)?.value;
+  } catch {
+    return false;
+  }
+  return code === undefined
+    ? actual === "unavailable" ||
+        actual === "timeout" ||
+        actual === "failed" ||
+        actual === "overloaded"
+    : actual === code;
 }
 
 export function workerTaskUnavailableError<Input, Output>(

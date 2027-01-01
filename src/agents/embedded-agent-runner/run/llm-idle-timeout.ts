@@ -12,9 +12,11 @@ import {
   clampTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { areDiagnosticsEnabledForProcess } from "../../../infra/diagnostic-events.js";
 import { toErrorObject } from "../../../infra/errors.js";
+import { SESSION_READ_CAPACITY_WAIT_MS } from "../../../infra/worker-task-capacity-wait.js";
 import type { AssistantMessageEvent } from "../../../llm/types.js";
 import { markDiagnosticRunProgress } from "../../../logging/diagnostic-run-activity.js";
 import { SESSION_WATCHDOG_WARNING_MS } from "../../../sessions/session-controller.watchdog-state.js";
@@ -33,6 +35,7 @@ import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import type { StreamFn } from "../../runtime/index.js";
 import type { MutableAssistantMessageEventStream } from "../../stream-compat.js";
 import { createStreamIteratorWrapper } from "../../stream-iterator-wrapper.js";
+import { activeFirstEventWatchdog } from "../provider-prompt-state.js";
 import { abortable, createAbortableError } from "./abortable.js";
 import { EMBEDDED_ABORT_SETTLE_TIMEOUT_MS } from "./attempt-subscription-cleanup.js";
 
@@ -150,6 +153,14 @@ export function resolveLlmFirstEventTimeoutMs(params?: LlmTimeoutParams): number
   return resolveLlmTimeoutMs("first-event", params);
 }
 
+export function resolveLlmCapacityWaitMs(params?: LlmTimeoutParams): number {
+  return resolveTimeoutMs(
+    "agent.prompt-worker-capacity-wait",
+    SESSION_READ_CAPACITY_WAIT_MS,
+    params?.cfg,
+  );
+}
+
 export function streamWithIdleTimeout(
   baseFn: StreamFn,
   timeoutMs: number,
@@ -158,6 +169,7 @@ export function streamWithIdleTimeout(
     runId?: string;
     scope?: "creation-and-gaps" | "creation-only";
     watchdogAttempt?: Pick<SessionControllerWatchdogAttempt, "beginRequest">;
+    capacityWaitMs?: number;
   },
 ): StreamFn {
   const guardIterationGaps = opts?.scope !== "creation-only";
@@ -167,7 +179,12 @@ export function streamWithIdleTimeout(
     const trackCleanup = captureAsyncWorkTracker();
     const streamAbortController = new AbortController();
     const firstEventTimeoutMs = clampTimeoutMs(getFirstStreamEventTimeoutMs(options) ?? timeoutMs);
+    const firstEventCapacityWaitMs =
+      firstEventTimeoutMs >= 20_000 && timeoutMs >= firstEventTimeoutMs
+        ? clampTimeoutMs(opts?.capacityWaitMs ?? SESSION_READ_CAPACITY_WAIT_MS)
+        : 0;
     let watchdogDeadlineAtMs: number | undefined = Date.now() + firstEventTimeoutMs;
+    let firstEventDeadlineMonotonicMs: number | undefined = performance.now() + firstEventTimeoutMs;
     const endWatchdogRequest = opts?.watchdogAttempt?.beginRequest({
       get deadlineAtMs() {
         return watchdogDeadlineAtMs === undefined
@@ -202,6 +219,7 @@ export function streamWithIdleTimeout(
       | undefined;
     let iterationWatchdogActive = false;
     let requestTimedOut = false;
+    let refundedCapacityWaitMs = 0;
     let requestTimeout: Promise<never> | undefined = new Promise<never>((_, reject) => {
       requestDeadline = {
         timer: startTimer(firstEventTimeoutMs, reject, firstEventTimeoutMs),
@@ -215,6 +233,7 @@ export function streamWithIdleTimeout(
       requestDeadline = undefined;
       if (!iterationWatchdogActive) {
         watchdogDeadlineAtMs = undefined;
+        firstEventDeadlineMonotonicMs = undefined;
       }
       if (!requestTimedOut) {
         requestTimeout = undefined;
@@ -229,7 +248,8 @@ export function streamWithIdleTimeout(
       unsubscribeCreationActivity();
       if (guardIterationGaps && !iterationWatchdogActive) {
         watchdogDeadlineAtMs = Date.now() + timeoutMs;
-        if (firstEventTimeoutMs === timeoutMs) {
+        firstEventDeadlineMonotonicMs = performance.now() + timeoutMs;
+        if (firstEventTimeoutMs === timeoutMs && refundedCapacityWaitMs === 0) {
           requestDeadline.timer.refresh();
         } else {
           clearTimeout(requestDeadline.timer);
@@ -272,16 +292,66 @@ export function streamWithIdleTimeout(
       sourceSignal ? abortable(sourceSignal, promise) : promise;
     const withRequestTimeout = <T>(promise: Promise<T>) =>
       requestTimeout ? Promise.race([promise, requestTimeout]) : promise;
+    const deferFirstEventDeadline = (ms: number) => {
+      if (
+        !(ms > 0) ||
+        requestTimedOut ||
+        iterationWatchdogActive ||
+        !requestDeadline ||
+        requestDeadline.accepted ||
+        watchdogDeadlineAtMs === undefined ||
+        firstEventDeadlineMonotonicMs === undefined
+      ) {
+        return;
+      }
+      const refund = Math.min(ms, firstEventCapacityWaitMs - refundedCapacityWaitMs);
+      if (!(refund > 0)) {
+        return;
+      }
+      refundedCapacityWaitMs += refund;
+      firstEventDeadlineMonotonicMs += refund;
+      if (watchdogDeadlineAtMs !== undefined) {
+        watchdogDeadlineAtMs += refund;
+      }
+      clearTimeout(requestDeadline.timer);
+      requestDeadline.timer = startTimer(
+        Math.max(1, firstEventDeadlineMonotonicMs - performance.now()),
+        requestDeadline.reject,
+        firstEventTimeoutMs,
+      );
+    };
 
     let maybeStream: ReturnType<StreamFn>;
     try {
-      maybeStream = baseFn(
-        model,
-        context,
-        withProviderAcceptanceObserver(
-          { ...options, signal: streamAbortController.signal },
-          finishCreation,
-        ),
+      maybeStream = activeFirstEventWatchdog.run(
+        {
+          get deadlineAtMs() {
+            return watchdogDeadlineAtMs;
+          },
+          get remainingMs() {
+            return firstEventDeadlineMonotonicMs === undefined
+              ? undefined
+              : Math.max(0, firstEventDeadlineMonotonicMs - performance.now());
+          },
+          get capacityWaitMs() {
+            return iterationWatchdogActive ? 0 : firstEventCapacityWaitMs;
+          },
+          get remainingCapacityWaitMs() {
+            return iterationWatchdogActive
+              ? 0
+              : Math.max(0, firstEventCapacityWaitMs - refundedCapacityWaitMs);
+          },
+          deferDeadlineBy: deferFirstEventDeadline,
+        },
+        () =>
+          baseFn(
+            model,
+            context,
+            withProviderAcceptanceObserver(
+              { ...options, signal: streamAbortController.signal },
+              finishCreation,
+            ),
+          ),
       );
     } catch (error) {
       cleanupSourceSignal();
@@ -338,7 +408,10 @@ export function streamWithIdleTimeout(
           clearTimeout(idleTimer);
           clearTimeout(progressTimer);
           idleTimer = progressTimer = undefined;
-          watchdogDeadlineAtMs = undefined;
+          if (!requestDeadline || requestDeadline.accepted) {
+            watchdogDeadlineAtMs = undefined;
+            firstEventDeadlineMonotonicMs = undefined;
+          }
         };
         const rejectTimeout = (error: Error) => {
           clearTimers();
@@ -347,6 +420,9 @@ export function streamWithIdleTimeout(
         const armTimer = (progress = false) => {
           if (!guardIterationGaps || settled || (!producerCompletion && !rejectIdleTimeout)) {
             clearTimers();
+            return;
+          }
+          if (requestDeadline && !requestDeadline.accepted && timeoutMs >= firstEventTimeoutMs) {
             return;
           }
           const now = performance.now();
@@ -366,6 +442,10 @@ export function streamWithIdleTimeout(
           watchdogDeadlineAtMs = Math.min(
             Date.now() + timeoutMs,
             watchdogLastProgressAt + progressTimeoutMs,
+          );
+          firstEventDeadlineMonotonicMs = Math.min(
+            performance.now() + timeoutMs,
+            lastProgressAt + progressTimeoutMs,
           );
           if (
             progress &&
@@ -447,6 +527,9 @@ export function streamWithIdleTimeout(
               );
               const result = await withRequestTimeout(waiting);
               finishCreation();
+              if (requestDeadline?.accepted) {
+                clearRequestDeadline();
+              }
 
               if (result.done) {
                 finishIterator();

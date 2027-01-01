@@ -122,6 +122,17 @@ describe("prepareEmbeddedAttemptTimeout", () => {
     );
   });
 
+  it("publishes monotonic remaining budget across a wall-clock jump", async () => {
+    const harness = createTimeoutHarness({ timeoutMs: 100 });
+    expect(harness.timeout.getRunAbortRemainingMs?.()).toBe(100);
+    await vi.advanceTimersByTimeAsync(10);
+    vi.setSystemTime(Date.now() + 30_000);
+    expect(harness.timeout.getRunAbortRemainingMs?.()).toBe(90);
+    expect(harness.timeout.getRunAbortDeadlineAtMs()).toBe(100);
+    harness.timeout.clearTimers();
+    expect(harness.timeout.getRunAbortRemainingMs?.()).toBeUndefined();
+  });
+
   it("propagates the built-in deadline reason", async () => {
     const runAbortController = new AbortController();
     const abortRun = createEmbeddedAttemptRunAbort({

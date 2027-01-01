@@ -1,4 +1,5 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
+import { createChangeListeners } from "../../../shared/listeners.js";
 import { monotonicNow } from "../../../shared/monotonic-time.js";
 import { observeAgentRunApprovalWait } from "../../agent-run-approval-wait.js";
 import type { AgentSession } from "../../sessions/index.js";
@@ -47,6 +48,7 @@ export function prepareEmbeddedAttemptTimeout(input: {
   let deadline: ExecutionDeadline = { kind: "unlimited" };
   let abortTimer: NodeJS.Timeout | undefined;
   let abortWarnTimer: NodeJS.Timeout | undefined;
+  const deadlineChanged = createChangeListeners();
   const approvalWait = observeAgentRunApprovalWait(attempt);
   const oneShotStop = attempt.oneShotCliRun ? new AbortController() : undefined;
   const isYieldHandoff = () => oneShotStop && isAcceptedTurnHandoff(runAbortSignal.reason);
@@ -63,6 +65,8 @@ export function prepareEmbeddedAttemptTimeout(input: {
     runAbortSignal.removeEventListener("abort", onRunAbort);
     clearTimeout(abortTimer);
     clearTimeout(abortWarnTimer);
+    deadlineChanged.publish();
+    deadlineChanged.clear();
   };
   const timeout = {
     ...(oneShotStop && {
@@ -72,6 +76,13 @@ export function prepareEmbeddedAttemptTimeout(input: {
     }),
     getRunAbortDeadlineAtMs: () =>
       deadline.kind === "bounded" ? deadline.deadlineAtMs : undefined,
+    getRunAbortRemainingMs: () =>
+      deadline.kind === "bounded"
+        ? Math.max(0, deadline.monotonicDeadlineMs - monotonicNow())
+        : deadline.kind === "paused"
+          ? deadline.remainingMs
+          : undefined,
+    onRunAbortDeadlineChanged: deadlineChanged.subscribe,
     clearTimers,
   };
   if (runAbortSignal.aborted && !isYieldHandoff()) {
@@ -139,6 +150,7 @@ export function prepareEmbeddedAttemptTimeout(input: {
       Math.max(1, delayMs),
     );
     attempt.onAttemptDeadlineChanged?.({ kind: "bounded", deadlineAtMs: armed.deadlineAtMs });
+    deadlineChanged.publish();
   };
 
   approvalWait.onChange = (pending) => {
@@ -150,6 +162,7 @@ export function prepareEmbeddedAttemptTimeout(input: {
       };
       clearTimeout(abortTimer);
       attempt.onAttemptDeadlineChanged?.({ kind: "unlimited" });
+      deadlineChanged.publish();
     } else if (!pending && deadline.kind === "paused") {
       scheduleAbortTimer(deadline.remainingMs, deadline.compactionGraceUsed);
     }

@@ -3,6 +3,7 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runWithJobBudget } from "../../../shared/abort-deadline-budget.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -53,8 +54,15 @@ it("observes canonical request prefixes before managed cache consumption and ski
     observations,
   );
   const observeRequest = vi.fn(
-    async (...args: Parameters<typeof observer.onModelRequest>): Promise<undefined> => {
-      await observer.onModelRequest(...args);
+    async (
+      model: Parameters<typeof observer.onModelRequest>[0],
+      context: Parameters<typeof observer.onModelRequest>[1],
+      signal?: AbortSignal,
+      _fixedTokenPressure?: unknown,
+      _extendsRequest?: unknown,
+      capacityWaitDeadlineAtMs?: number,
+    ): Promise<undefined> => {
+      await observer.onModelRequest(model, context, signal, capacityWaitDeadlineAtMs);
     },
   );
   const provider: StreamFn = (model) =>
@@ -97,4 +105,66 @@ it("observes canonical request prefixes before managed cache consumption and ski
   });
 
   expect(observeRequest.mock.calls[0]?.[1]).toMatchObject({ systemPrompt, tools: [tool] });
+});
+
+it("passes absolute monotonic history recovery deadlines capped by policy and job budget", async () => {
+  const remainingFromDeadline: Array<number | undefined> = [];
+  const runCase = (options: {
+    limitMs?: number;
+    jobRemainingMs?: number;
+    attemptRemainingMs?: number;
+  }) =>
+    runWithJobBudget(
+      () => options.jobRemainingMs,
+      async () => {
+        const { activeSession } = createSession();
+        activeSession.agent.streamFn = (model) =>
+          createAssistantResultStream(createAssistant(model, "Done."));
+        const base = createBaseInput();
+        await submitEmbeddedAttemptPrompt({
+          ...base,
+          attempt: {
+            ...base.attempt,
+            trigger: "cron",
+            config:
+              options.limitMs !== undefined
+                ? { timeouts: { "agent.prompt-worker-capacity-wait": options.limitMs } }
+                : {},
+          },
+          activeSession,
+          getRunAbortRemainingMs: () => options.attemptRemainingMs,
+          effectiveResponseWindowMs: 20_000,
+          onModelRequest: (
+            _model,
+            _context,
+            _signal,
+            _pressure,
+            _extends,
+            capacityWaitDeadlineAtMs,
+          ) => {
+            remainingFromDeadline.push(
+              capacityWaitDeadlineAtMs === undefined
+                ? undefined
+                : capacityWaitDeadlineAtMs - performance.now(),
+            );
+            return undefined;
+          },
+          promptActiveSession: async (_prompt, promptOptions) => {
+            promptOptions?.preflightResult?.(true);
+            await activeSession.agent.streamFn(testModel, { messages: [] });
+          },
+        });
+      },
+    );
+
+  await runCase({ limitMs: 600, jobRemainingMs: 23_000, attemptRemainingMs: 25_000 });
+  await runCase({ limitMs: 600, jobRemainingMs: 20_600, attemptRemainingMs: 25_000 });
+  await runCase({ jobRemainingMs: 21_000, attemptRemainingMs: undefined });
+
+  for (const [index, expected] of [600, 350, 750].entries()) {
+    const remaining = remainingFromDeadline[index];
+    expect(remaining).toBeDefined();
+    expect(remaining ?? 0).toBeLessThanOrEqual(expected);
+    expect(remaining ?? 0).toBeGreaterThan(expected - 50);
+  }
 });
