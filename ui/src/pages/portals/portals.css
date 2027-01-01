@@ -239,6 +239,7 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
 }
 
 main.content:where(.content--portal-expanded) {
+  --content-gap: 0;
   padding: 0;
 }
 

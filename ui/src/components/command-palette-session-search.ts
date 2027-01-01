@@ -90,10 +90,12 @@ export async function searchPaletteWords(
       terms.map((term) => (term.length < 5 ? term : term.slice(0, Math.ceil(term.length / 2)))),
     ),
   ];
-  const [listed, ...responses] = await Promise.all([
-    titles(prefixes[0]!).catch(() => null),
-    ...prefixes.map(messages),
-  ]);
+  const titleSearch = titles(prefixes[0]!).catch(() => null);
+  const responses: Array<TranscriptPage | null> = [];
+  for (const prefix of prefixes) {
+    responses.push(await messages(prefix));
+  }
+  const listed = await titleSearch;
   const pages = responses.filter((page) => page !== null);
   const matches = (text: string, term: string) =>
     normalizeSessionSearchText(text)

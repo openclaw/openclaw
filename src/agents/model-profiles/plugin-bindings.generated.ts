@@ -77,8 +77,16 @@ const ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-sonnet-5-6","sources":[{"uri":"https://platform.claude.com/docs/en/build-with-claude/effort","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-sonnet-5-6"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+const ANTHROPIC_OPUS_56_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-5-6","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/10514844913f7d8e7d712604fd6ae346577e7f51/extensions/anthropic/model-profile-policy.ts","revision":"10514844913f7d8e7d712604fd6ae346577e7f51"}]},"extends":"openclaw/anthropic-opus-sonnet-5-6","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-5-6"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 const ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-sonnet-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/packages/llm-core/src/model-contracts/anthropic.ts#L26-L40","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-sonnet-5"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const ANTHROPIC_OPUS_5_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/10514844913f7d8e7d712604fd6ae346577e7f51/extensions/anthropic/model-profile-policy.ts","revision":"10514844913f7d8e7d712604fd6ae346577e7f51"}]},"extends":"openclaw/anthropic-opus-sonnet-5","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-5"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const ANTHROPIC_FABLE_5_MODEL_PROFILE = JSON.parse(
@@ -339,8 +347,13 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [AMAZON_BEDROCK_ERGO_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-ergo" }],
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
-  [ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5-6" }],
-  [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
+  [
+    ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE,
+    { classId: "openclaw:anthropic-opus-sonnet-5-6-default" },
+  ],
+  [ANTHROPIC_OPUS_56_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-6" }],
+  [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5-default" }],
+  [ANTHROPIC_OPUS_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5" }],
   [ANTHROPIC_FABLE_5_MODEL_PROFILE, { classId: "openclaw:anthropic-fable-5" }],
   [ANTHROPIC_MYTHOS_5_MODEL_PROFILE, { classId: "openclaw:anthropic-mythos-5" }],
   [VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE, { canonicalModelId: "anthropic/claude-opus-4.6" }],

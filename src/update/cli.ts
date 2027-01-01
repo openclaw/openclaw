@@ -2,7 +2,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { isOtherShellPackage } from "../cli/profile-launcher.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
@@ -60,8 +60,8 @@ import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
-const UPDATE_TIMEOUT_MESSAGE =
-  "The update did not finish in time. Run `openclaw update status` to see it.";
+const statusCommand = () => `\`${formatRecoveryCommand("openclaw update status")}\``;
+const timeoutText = () => `The update did not finish in time. Run ${statusCommand()} to see it.`;
 
 type ReleaseUpdateDeadline = { at: number; expired: Error };
 
@@ -127,7 +127,7 @@ export type ReleaseUpdateOptions = {
 
 function installedPackageRetry(root: string): string {
   const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
-  return formatCliCommand(`openclaw update --tag ${quote(`file:${path.resolve(root)}`)}`);
+  return formatRecoveryCommand(`openclaw update --tag ${quote(`file:${path.resolve(root)}`)}`);
 }
 
 export async function tryAdoptInstalledPackageForGateway(opts: {
@@ -162,7 +162,7 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
   for (;;) {
     const trial = await readTrial();
     if (!trial) {
-      return "The update trial is no longer available. Run `openclaw update status` to see the result.";
+      return `The update trial is no longer available. Run ${statusCommand()} to see the result.`;
     }
     if (trial.phase === "committed") {
       return undefined;
@@ -182,7 +182,7 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      return UPDATE_TIMEOUT_MESSAGE;
+      return timeoutText();
     }
     await sleep(Math.min(POLL_MS, remaining));
   }
@@ -208,11 +208,11 @@ async function delegateInstalledPackageUpdate(
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
   if (order === -1) {
     notice(
-      `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
+      `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatRecoveryCommand(`openclaw update --tag ${frontend.version}`)}`,
     );
   } else if (action && !installedTarget && !sameBuild) {
     notice(
-      `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`,
+      `CLI and active release have different or unknown builds. Run: ${formatRecoveryCommand("openclaw update")}`,
     );
   }
   if ((sameBuild || order === -1) && !(action && isOtherShellPackage(opts.runningRoot))) {
@@ -297,7 +297,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
-    expired: new UpdatePreMutationError("timeout", UPDATE_TIMEOUT_MESSAGE),
+    expired: new UpdatePreMutationError("timeout", timeoutText()),
   };
   const switchingToPackage =
     opts.channel !== undefined &&
@@ -452,7 +452,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     (record.status === "running" && !isPendingActivation(record)) ||
     (pin && record.reason === "timeout")
   ) {
-    defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
+    defaultRuntime.error(timeoutText());
   } else if (isPendingActivation(record)) {
     const overrideWarning = record.steps.find(
       (step) => step.step === "local-overrides" && step.status === "failed",
@@ -469,14 +469,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const noService = service?.installed === false && service.loadState.status === "not-loaded";
     defaultRuntime.log(
       noService
-        ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
+        ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatRecoveryCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
         : !opts.restart
           ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
           : followedActivation
-            ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
+            ? `The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run ${statusCommand()} to see the result.`
             : expiredBeforeRestart
-              ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
-              : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+              ? `The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run ${statusCommand()} to see the result.`
+              : `The release is prepared, but the Gateway restart could not be confirmed. Run ${statusCommand()} to see the result.`,
     );
   } else {
     const summary = renderUpdateRunSummary(record);
@@ -569,7 +569,7 @@ async function requestLocalGatewayRestart(
   } catch (error) {
     if (error === deadline.expired && reason === "plugins") {
       throw new Error(
-        "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
+        `Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run ${statusCommand()} before retrying the restart.`,
         { cause: error },
       );
     }
@@ -593,7 +593,7 @@ async function requestGatewayUpdate(
     ? {
         ...deadline,
         expired: new Error(
-          `Capability consent could not be confirmed before the update timeout. Run \`openclaw update status\` before retrying. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` to retry."}`,
+          `Capability consent could not be confirmed before the update timeout. Run ${statusCommand()} before retrying. ${consentRetry.origin.nextAction ?? `Run \`${formatRecoveryCommand("openclaw update --accept-capabilities")}\` to retry.`}`,
         ),
       }
     : deadline;
@@ -602,7 +602,7 @@ async function requestGatewayUpdate(
   if (!connection) {
     if (consentRetry) {
       throw new Error(
-        `Capability consent was not applied because the updated Gateway is no longer local. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` against that installation to retry."}`,
+        `Capability consent was not applied because the updated Gateway is no longer local. ${consentRetry.origin.nextAction ?? `Run \`${formatRecoveryCommand("openclaw update --accept-capabilities")}\` against that installation to retry.`}`,
       );
     }
     return null;
@@ -635,7 +635,7 @@ async function requestGatewayUpdate(
         }
         if (consentRetry && !supportsConsent) {
           throw new Error(
-            `Capability consent was not applied because the updated Gateway does not support it. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` to retry."}`,
+            `Capability consent was not applied because the updated Gateway does not support it. ${consentRetry.origin.nextAction ?? `Run \`${formatRecoveryCommand("openclaw update --accept-capabilities")}\` to retry.`}`,
           );
         }
       },
@@ -649,7 +649,7 @@ async function requestGatewayUpdate(
     return { runId: response.runId, supportsConsent, connection };
   } catch (error) {
     if (isGatewayTransportError(error) && error.requestDispatched === true) {
-      throw new Error(UPDATE_TIMEOUT_MESSAGE, { cause: error });
+      throw new Error(timeoutText(), { cause: error });
     }
     if (
       !consentRetry &&
@@ -681,7 +681,7 @@ async function followRun(
     }
     return trial === null ? "none" : (trial?.phase ?? "unreadable");
   };
-  const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
+  const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatRecoveryCommand("openclaw update status")} to see the result.`;
   return await runWithSignalExitAbort({ reason: new Error(stopped) }, async (signal) => {
     const pause = (active: AbortSignal) =>
       sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, { signal: active });
@@ -730,7 +730,7 @@ async function followRun(
         const phase = await readTrialPhase();
         if (!rollback && lock?.dead && ["none", "committed", "rolled-back"].includes(phase)) {
           throw new Error(
-            `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
+            `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatRecoveryCommand("openclaw update status")}.`,
             { cause: error },
           );
         }
