@@ -313,7 +313,7 @@ export function unwrapSearchProse(value: string): string {
     .join("\n\n");
 }
 
-function sanitizeExternalContentText(content: string): string {
+export function sanitizeExternalContentText(content: string): string {
   return sanitizeModelSpecialTokens(replaceMarkers(content));
 }
 
