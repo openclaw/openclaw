@@ -321,6 +321,28 @@ describe("application agent creation", () => {
     expect(context.chatSubmissions.creation).toBeUndefined();
   });
 
+  it("creates the agent in the background when the request was lost and the person left", async () => {
+    const verification = createDeferred<{ ok: boolean }>();
+    const options: Parameters<typeof fixture>[0] = { verification: verification.promise };
+    const { context, roster, publishGateway, settledNavigation, creationStarted, toast } =
+      await fixture(options);
+    const creating = createApplicationAgent(context, { name: "Scout", avatar: null });
+    await creationStarted;
+    publishGateway({ phase: "reconnecting" });
+    options.verification = undefined;
+    verification.resolve({ ok: false });
+    context.navigate("usage");
+    await settledNavigation();
+    publishGateway({ phase: "connected" });
+    await creating;
+    await settledNavigation();
+
+    expect(roster.agents.map(({ name }) => name)).toEqual(["Molty", "Scout"]);
+    expect(context.router.getState().location.pathname).toBe("/usage");
+    expectSelected(context, "main");
+    expect(toast.toasts).toEqual([]);
+  });
+
   it("returns to the form when the connection ends for good", async () => {
     const verification = createDeferred<{ ok: boolean }>();
     const { context, request, publishGateway, settledNavigation, creationStarted } = await fixture({
