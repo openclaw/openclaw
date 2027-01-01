@@ -154,27 +154,26 @@ export async function admitSandboxSkillRuntime(params: {
   };
   if (params.requiredRuntime?.kind !== "bundled") {
     const installedProbe = [
+      "const [executable,expectedFamily]=process.argv.slice(-2)",
       'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
       `const family=process.versions.bun?"bun":"node";const isolated=family!=="bun"||globalThis.Bun?.semver?.order(process.versions.bun,"${MINIMUM_BUN_VERSION}")>=0`,
-      'const supported=family===process.argv[2]&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
-      "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable:process.argv[1]}));if(!supported)process.exitCode=3;",
+      'const supported=family===expectedFamily&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
+      "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable}));if(!supported)process.exitCode=3;",
     ].join(";");
     const probeInstalled = `unset NODE_OPTIONS NODE_PATH
 probe() {
   runtime=$1
   required=$2
-  version=$("$runtime" --version 2>/dev/null) || return 3
-  case "$version" in
-    v[0-9]*) family=node; set -- ;;
-    [0-9]*) family=bun; set -- ${SANDBOX_BUN_FLAGS} ;;
-    *) return 3 ;;
-  esac
-  [ -z "$required" ] || [ "$required" = "$family" ] || return 3
-  if [ "$family" = bun ]; then
-    help=$("$runtime" --help 2>/dev/null) || return 3
+  set -- ${SANDBOX_BUN_FLAGS}
+  if help=$("$runtime" "$@" --help 2>/dev/null); then
     case "$help" in *--no-env-file*) ;; *) return 3 ;; esac
+    family=bun
+  else
+    version=$("$runtime" --version 2>/dev/null) || return 3
+    case "$version" in v[0-9]*) family=node; set -- ;; *) return 3 ;; esac
   fi
-  "$runtime" "$@" -e '${installedProbe}' "$runtime" "$family"
+  [ -z "$required" ] || [ "$required" = "$family" ] || return 3
+  "$runtime" "$@" -e '${installedProbe}' openclaw-skill-probe "$runtime" "$family"
 }`;
     const installed = await backend.runShellCommand({
       script: `${probeInstalled}\n${

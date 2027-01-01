@@ -453,6 +453,23 @@ it.skipIf(process.platform !== "linux").for([
     await expect(
       execute(process.execPath, ["-e", helper], { env: { PATH: bin } }),
     ).rejects.toMatchObject({ code: 9 });
+    if (name === "node" && family === "bun") {
+      await fs.unlink(wrapper);
+      await fs.symlink(executable, wrapper);
+      expect(await admitSandboxSkillRuntime(input)).toMatchObject(requiredRuntime);
+      expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject(
+        requiredRuntime,
+      );
+      await fs.writeFile(
+        path.join(root, "helper.mjs"),
+        'console.log(process.env.OPENCLAW_TEST_PROFILE ?? "absent")',
+      );
+      const { stdout } = await execute("/bin/sh", ["-c", `${invocation} ./helper.mjs`], {
+        cwd: root,
+        env: { PATH: bin },
+      });
+      expect(stdout.trim()).toBe("absent");
+    }
     shadowCommand = true;
     expect((await admitSandboxSkillRuntime(input)).kind).toBe("pending");
     expect(f.stage).not.toHaveBeenCalled();
