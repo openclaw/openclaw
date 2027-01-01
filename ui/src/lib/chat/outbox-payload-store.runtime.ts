@@ -295,6 +295,41 @@ function releaseCharge(usage: IDBObjectStore, totals: PayloadTotals, key: string
   usage.put(totals, OUTBOX_TOTALS_KEY);
 }
 
+export type PayloadMove = { from: PayloadReference; to: PayloadReference };
+
+export async function moveOutboxPayloads(moves: readonly PayloadMove[]): Promise<void> {
+  if (!moves.length) {
+    return;
+  }
+  await updatePayloadUsage(
+    async (payloads, usage, totals) => {
+      for (const { from, to } of moves) {
+        const row: unknown = await requestResult(payloads.get(from.key));
+        if (!isRecord(row) || !isRecord(row.owner) || row.owner.tabId !== from.tabId) {
+          continue;
+        }
+        if (
+          row.owner.recoveryScope !== from.recoveryScope ||
+          from.recoveryScope !== to.recoveryScope
+        ) {
+          throw new Error("Outbox payload scope changed");
+        }
+        if (totals !== OUTBOX_BACKFILL_PENDING) {
+          const charge = await readPayloadCharge(usage, from.key);
+          if (charge.tabId !== from.tabId || charge.recoveryScope !== from.recoveryScope) {
+            throw new Error("Outbox payload charge owner changed");
+          }
+          usage.delete([from.key]);
+          usage.add({ ...charge, tabId: to.tabId }, [to.key]);
+        }
+        payloads.delete(from.key);
+        payloads.add({ ...row, key: to.key, owner: { ...row.owner, tabId: to.tabId } });
+      }
+    },
+    { durability: "strict" },
+  );
+}
+
 export async function removeOutboxPayloads(references: readonly PayloadReference[]): Promise<void> {
   try {
     const tabId = await outboxPayloadTab();
