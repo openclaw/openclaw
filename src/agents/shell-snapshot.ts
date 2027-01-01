@@ -115,7 +115,14 @@ async function getOrCreateShellSnapshot(opts: ShellSnapshotWrapOptions): Promise
   }
   const created = createShellSnapshot(opts, key, Boolean(cached));
   snapshotCache.set(key, { createdAtMs: now, promise: created });
-  return await created;
+  try {
+    return await created;
+  } catch (error) {
+    if (snapshotCache.peek(key)?.promise === created) {
+      snapshotCache.delete(key);
+    }
+    throw error;
+  }
 }
 
 function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
@@ -178,13 +185,20 @@ async function createShellSnapshot(
   }
 
   const tmpPath = path.join(snapshotDir, `${key}.${process.pid}.${Date.now()}.tmp`);
-  await fs.writeFile(tmpPath, capture, { encoding: "utf8", mode: 0o600 });
-  await fs.chmod(tmpPath, 0o600);
-  if (!(await validateSnapshot(opts, tmpPath))) {
-    await fs.rm(tmpPath, { force: true });
-    return null;
+  let published = false;
+  try {
+    await fs.writeFile(tmpPath, capture, { encoding: "utf8", mode: 0o600 });
+    await fs.chmod(tmpPath, 0o600);
+    if (!(await validateSnapshot(opts, tmpPath))) {
+      return null;
+    }
+    await fs.rename(tmpPath, snapshotPath);
+    published = true;
+  } finally {
+    if (!published) {
+      await fs.rm(tmpPath, { force: true });
+    }
   }
-  await fs.rename(tmpPath, snapshotPath);
   await fs.chmod(snapshotPath, 0o600);
   return snapshotPath;
 }

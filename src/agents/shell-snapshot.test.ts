@@ -12,6 +12,7 @@ import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getBashShellConfig, getShellConfig } from "./shell-utils.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
 const isWin = process.platform === "win32";
 function resolveShellSnapshotDirForTest(env: NodeJS.ProcessEnv = process.env): string {
@@ -124,6 +125,47 @@ describe("exec shell snapshots", () => {
     vi.restoreAllMocks();
     envSnapshot.restore();
   });
+
+  it.skipIf(isWin)(
+    "retries a refused validation immediately without discarding other snapshots",
+    async () => {
+      const shell = "/bin/bash";
+      const { home, cwd } = setup(shell);
+      writeRc(home, "alias oc_retry='printf recovered'");
+      const env = { ...process.env };
+      const wrap = (dir: string, assertShell: () => Promise<void>) =>
+        maybeWrapCommandWithShellSnapshot({
+          shell,
+          shellArgs: ["--noprofile", "--norc", "-c"],
+          cwd: dir,
+          env,
+          command: "oc_retry",
+          assertShell,
+        });
+      const other = makeDir();
+      const valid = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const cached = await wrap(other, valid);
+      expect(cached).toContain("shell-snapshots/");
+      const refuse = vi
+        .fn<() => Promise<void>>()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new GatewayShellError("shell changed"));
+      await expect(wrap(cwd, refuse)).rejects.toThrow("shell changed");
+      const files = fs.readdirSync(resolveShellSnapshotDirForTest());
+      expect(files.some((entry) => entry.endsWith(".tmp"))).toBe(false);
+      valid.mockClear();
+      expect(await wrap(other, valid)).toBe(cached);
+      expect(valid).not.toHaveBeenCalled();
+      const recovered = await wrap(cwd, valid);
+      const result = spawnSync(shell, ["--noprofile", "--norc", "-c", recovered], {
+        cwd,
+        env,
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe("recovered");
+    },
+  );
 
   it("leaves commands unchanged for unsupported shells", async () => {
     const command = "echo unchanged";

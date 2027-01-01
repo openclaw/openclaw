@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { restrictedShellObjectKey } from "../../state/restricted-shell-write.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
 import {
@@ -18,6 +21,100 @@ export type InspectedSandboxMount = {
   destination: string;
   writable: boolean;
 };
+
+type BindMapping = { source: string; destination: string };
+export type PinnedDockerBind = BindMapping & { file: string; identity: string; directory: boolean };
+
+export function unverifiedDockerBind({ source, destination }: BindMapping): Error {
+  return new Error(
+    `Cannot verify writable Docker bind ${source} -> ${destination}. ` +
+      "Expose the source directory to the Gateway without a covering mount, verify the source and recreate the sandbox, " +
+      "or choose read-only if writes are unnecessary. Confine prior writers and verify or restore " +
+      "the Gateway shell before reuse.",
+  );
+}
+
+function bindIdentity(file: string) {
+  try {
+    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat && (stat.isFile() || stat.isDirectory())
+      ? { identity: restrictedShellObjectKey(stat), directory: stat.isDirectory() }
+      : undefined;
+  } catch (error) {
+    if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+export function resolvePinnedDockerBinds(
+  binds: ReadonlyMap<string, string>,
+  namespace?: readonly InspectedSandboxMount[],
+): PinnedDockerBind[] {
+  const pinned: PinnedDockerBind[] = [];
+  for (const [destination, spec] of binds) {
+    const bind = splitSandboxBindSpec(spec);
+    if (!bind || sandboxMountOptionsReadOnly(bind.options)) {
+      continue;
+    }
+    const source = normalizeSandboxHostPath(bind.host);
+    const mapping = { source, destination };
+    let visible: PinnedDockerBind | undefined;
+    let hidden = false;
+    for (const view of namespace ?? [{ type: "bind", source, destination: source }]) {
+      if (view.type !== "bind" || !isPathInside(view.source, source)) {
+        continue;
+      }
+      const file = path.join(view.destination, path.relative(view.source, source));
+      if (
+        namespace?.some(
+          (other) =>
+            other.destination.length > view.destination.length &&
+            isPathInside(other.destination, file),
+        )
+      ) {
+        hidden = true;
+        continue;
+      }
+      const current = bindIdentity(file);
+      if (!current) {
+        continue;
+      }
+      if (
+        visible &&
+        visible.identity !== current.identity &&
+        !(visible.directory && current.directory)
+      ) {
+        throw unverifiedDockerBind(mapping);
+      }
+      visible = { ...mapping, file, ...current };
+    }
+    if (visible) {
+      if (!visible.directory || hidden) {
+        pinned.push(visible);
+      }
+    } else if (hidden) {
+      throw unverifiedDockerBind(mapping);
+    }
+  }
+  return pinned;
+}
+
+export function assertDockerBindsCurrent(
+  files: readonly PinnedDockerBind[] | undefined,
+  mounts?: readonly InspectedSandboxMount[],
+) {
+  for (const bind of files ?? []) {
+    const actual = mounts?.find((mount) => mount.destination === bind.destination);
+    if (
+      (mounts && (actual?.type !== "bind" || !actual.writable || actual.source !== bind.source)) ||
+      bindIdentity(bind.file)?.identity !== bind.identity
+    ) {
+      throw unverifiedDockerBind(bind);
+    }
+  }
+}
 
 const SELF_INSPECT_TIMEOUT_MS = 5_000;
 const MAX_SELF_CANDIDATES = 8;

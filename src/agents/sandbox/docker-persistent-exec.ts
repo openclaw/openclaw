@@ -9,6 +9,11 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import {
+  assertDockerBindsCurrent,
+  parseInspectedSandboxMounts,
+  type PinnedDockerBind,
+} from "./docker-mount-source.js";
+import {
   assertDockerPersistentTargetCurrent,
   readDockerPersistentContainer,
 } from "./docker-persistent-target.js";
@@ -34,6 +39,7 @@ const STORE_LABEL = "openclaw.streamStore";
 
 type ChildContainer = {
   receipt: DockerPersistentExecReceipt;
+  mounts: unknown;
   custodyScope: string;
   status: string;
   hasStarted: boolean;
@@ -141,6 +147,7 @@ async function inspectChild(
   }
   return {
     receipt,
+    mounts: value.Mounts,
     custodyScope,
     status: value.State.Status,
     hasStarted:
@@ -248,6 +255,7 @@ export function createDockerPersistentExecCapability(params: {
   workdir: string;
   configHash: string;
   imageReference: string;
+  pinnedBinds?: readonly PinnedDockerBind[];
   resolveImage: () => Promise<string>;
   assertCurrent: () => void;
   allocate: (input: {
@@ -453,6 +461,12 @@ export function createDockerPersistentExecCapability(params: {
                 throw new Error("The prepared sandbox stream is no longer available for START.");
               }
               assertChildIdentity(current, receipt);
+              if (params.pinnedBinds?.length) {
+                assertDockerBindsCurrent(
+                  params.pinnedBinds,
+                  parseInspectedSandboxMounts(current.mounts ?? []),
+                );
+              }
               await admit();
               const startEngine = await assertParentCurrent();
               if (phase !== "starting") {
@@ -464,6 +478,7 @@ export function createDockerPersistentExecCapability(params: {
                   stripGatewayAllocatorEnv(baseEnv);
                   assertCurrent();
                   assertLaunch?.();
+                  assertDockerBindsCurrent(params.pinnedBinds);
                   return spawnCommand(
                     [
                       startEngine.command,

@@ -5,7 +5,12 @@ import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE } from "../../shared/sandbox-workspace-paths.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
-import { translateSandboxMountSources, type InspectedSandboxMount } from "./docker-mount-source.js";
+import {
+  resolvePinnedDockerBinds,
+  translateSandboxMountSources,
+  type PinnedDockerBind,
+  type InspectedSandboxMount,
+} from "./docker-mount-source.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import { isPathInsideContainerRoot } from "./path-utils.js";
 import type { SandboxWorkspaceAccess } from "./types.js";
@@ -19,6 +24,7 @@ import {
 
 export type SandboxMountPlan = {
   binds: string[];
+  pinnedBinds?: PinnedDockerBind[];
   protectedTargets: string[];
   pinnedAncestors?: readonly string[];
   skippedBinds: string[];
@@ -40,6 +46,7 @@ function gatewaySourceIsReadOnly(
 }
 
 export type SandboxMountPlanInput = {
+  docker?: boolean;
   namespace?: readonly InspectedSandboxMount[];
   workspaceDir: string;
   workspaceSource?: "managed-worktree";
@@ -178,8 +185,10 @@ export async function prepareSandboxMountPlanFilesystem(
     binds.set(target, bind);
     protectedTargets.delete(target);
   }
+  const pinnedBinds = params.docker || namespace ? resolvePinnedDockerBinds(binds, namespace) : [];
   return {
     binds: [...binds.values()],
+    ...(pinnedBinds.length ? { pinnedBinds } : {}),
     protectedTargets: [...protectedTargets],
     pinnedAncestors: [...pinnedAncestors],
     skippedBinds: selection.skippedBinds,

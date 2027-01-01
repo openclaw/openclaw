@@ -184,6 +184,7 @@ export async function containerState(
   return {
     exists: true as const,
     running: data.State.Running,
+    ...(typeof data.State.StartedAt === "string" ? { startedAt: data.State.StartedAt } : {}),
     ...(options.includePaused ? { paused: data.State.Paused } : {}),
     id: data.Id,
     readOnlyRoot: data.ReadonlyRootfs === true,

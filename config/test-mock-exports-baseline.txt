@@ -1600,7 +1600,6 @@
 ["src/agents/sandbox/docker.partial-create-cleanup.test.ts","./registry.js","36618a5e4ce64dcd16eb20c811927ba6cd9147a990e5069e8cdecd8a6ecb8f17",1]
 ["src/agents/sandbox/local-workspace-quiescence.test.ts","./docker.js","355e510de1b00f10447fb7d7b178d2f06b3b77ab027bb19db54ad66f2d4e7679",1]
 ["src/agents/sandbox/mount-plan.test.ts","./container-engine.js","290f6edad0e2e90a788e76c9f84be1cebacd7a08caaac78dbbecd14b55d18154",1]
-["src/agents/sandbox/mount-plan.test.ts","./docker-mount-source.js","29ffaeda98a989dee57c40b02b1d77c361d519268c9379de66f02e41f60ca525",1]
 ["src/agents/sandbox/prune.test.ts","../../config/config.js","21e80adb93849850f4c7b6c9f29d381ffd751918660653c24314b15e7db04977",1]
 ["src/agents/sandbox/prune.test.ts","../../plugin-sdk/browser-bridge.js","ec51f06c90e02b1172f2b2d0aabaf2f0ab5e28ab2aea951effd3096db2a74381",1]
 ["src/agents/sandbox/prune.test.ts","../../runtime.js","c8df2e7514eedbc95fecabf4278b9981cb151e8a0b1ddbe55d38c7a4cd15d4f9",1]

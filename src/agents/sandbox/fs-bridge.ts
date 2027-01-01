@@ -6,8 +6,9 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { readFileDescriptorBounded } from "../../infra/boundary-file-read.js";
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { isMissingPathError } from "../../infra/errors.js";
+import { withRestrictedShellWrite } from "../../state/restricted-shell-write.js";
 import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
-import { bindMountedWriter, recordWorkspaceWrite } from "../workspace-write-scope.js";
+import { bindMountedWriter } from "../workspace-write-scope.js";
 import {
   ADMITTED_DIRECTORY_PYTHON,
   admittedDirectoryListingErrorMessage,
@@ -379,20 +380,20 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       ? params.data
       : Buffer.from(params.data, params.encoding ?? "utf8");
     const pinned = await this.resolveMutationPin(target, params.pinnedPath, action, params.signal);
-    const result = await this.runCheckedCommand({
-      ...buildPinnedMutationPlan({
-        kind,
-        target,
-        pinned,
-        mkdir: params.mkdir !== false,
-      }),
-      allowFailure: kind === "create" ? true : undefined,
-      stdin: buffer,
-      signal: params.signal,
-    });
-    if (kind === "write" && result.code === 0) {
-      recordWorkspaceWrite(target.hostPath, buffer);
-    }
+    const run = () =>
+      this.runCheckedCommand({
+        ...buildPinnedMutationPlan({
+          kind,
+          target,
+          pinned,
+          mkdir: params.mkdir !== false,
+        }),
+        allowFailure: kind === "create" ? true : undefined,
+        stdin: buffer,
+        signal: params.signal,
+      });
+    const result =
+      kind === "write" ? await withRestrictedShellWrite(target.hostPath, buffer, run) : await run();
     return { result, containerPath: target.containerPath };
   }
 

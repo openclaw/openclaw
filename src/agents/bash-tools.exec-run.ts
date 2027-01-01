@@ -87,6 +87,7 @@ import {
 } from "./exec-tool-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
+import { readGatewayShellWrites } from "./shell-utils.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
@@ -501,6 +502,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
           ...preparedRunEnvironment,
           scratchEnv: await requestPreparation.prepareScratchEnv(host),
+          shellWrites:
+            host === "gateway" && !sandbox && process.platform !== "win32"
+              ? await readGatewayShellWrites()
+              : undefined,
           skillEnv: defaults?.skillEnv,
           warnings,
         });

@@ -7,7 +7,6 @@ import {
   resolvePathPrefix,
   resolvePathPrefixSync,
 } from "@openclaw/fs-safe/advanced";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { readGitMetadataFile } from "../infra/git-root.js";
 import {
   hasNodeErrorCode,
@@ -448,8 +447,6 @@ const operationWriters = new WeakMap<object, WorkspaceWriter>();
 const retiredWriters = new FinalizationRegistry<WeakRef<WorkspaceWriter>>((ref) => {
   workspaceWriters.delete(ref);
 });
-const installedExecutables = new Map<string, string>();
-const unresolvedWrites = new Map<string, string>();
 
 export function bindMountedWriter(
   bridge: object,
@@ -468,25 +465,6 @@ export function observeWorkspaceWriter(writer: WorkspaceWriter, operation: objec
   retiredWriters.register(writer, ref);
 }
 
-function executableKey(stat: fs.BigIntStats) {
-  return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
-}
-
-export function recordWorkspaceWrite(file: string, contents: string | Buffer) {
-  if (process.platform === "win32") {
-    return;
-  }
-  try {
-    const stat = fs.statSync(file, { bigint: true });
-    unresolvedWrites.delete(file);
-    if (stat.isFile() && (stat.mode & 0o111n) !== 0n) {
-      installedExecutables.set(executableKey(stat), sha256Hex(contents));
-    }
-  } catch {
-    unresolvedWrites.set(file, sha256Hex(contents));
-  }
-}
-
 function hasWorkspaceAccess(file: string, mode: number) {
   try {
     fs.accessSync(file, mode);
@@ -501,12 +479,6 @@ export class GatewayShellError extends Error {}
 export function assertShellOutsideWorkspaceWriters(realPath: string, stat: fs.BigIntStats) {
   const denied =
     "A file tool can replace the Gateway shell. Restrict its access and verify the shell before you retry.";
-  const installed = installedExecutables.get(executableKey(stat)) ?? unresolvedWrites.get(realPath);
-  if (installed && installed === sha256Hex(fs.readFileSync(realPath))) {
-    throw new GatewayShellError(
-      "A file tool replaced the Gateway shell. Restrict its access and restore the shell from a trusted copy before you retry.",
-    );
-  }
   if (
     !workspaceWriters.size ||
     stat.nlink !== 1n ||

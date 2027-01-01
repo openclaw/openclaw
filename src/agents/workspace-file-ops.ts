@@ -3,6 +3,7 @@ import { resolvePathPrefix } from "@openclaw/fs-safe/advanced";
 import { resolveRootPath } from "../infra/boundary-path.js";
 import { resolveFilesystemPathPair } from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError } from "../infra/fs-safe.js";
+import { withRestrictedShellWrite } from "../state/restricted-shell-write.js";
 import { prepareHostFileMutation, type HostFileMutationPreparer } from "./host-file-write.js";
 import { toRelativeWorkspacePath } from "./path-policy.js";
 import { runWorkspaceFilesystemOperation } from "./workspace-filesystem.js";
@@ -11,7 +12,7 @@ import {
   captureWorkspaceFilesystemEvidence,
   type WorkspaceFilesystemEvidence,
 } from "./workspace-state-guard.js";
-import { recordWorkspaceWrite, resolveHostRootAsync } from "./workspace-write-scope.js";
+import { resolveHostRootAsync } from "./workspace-write-scope.js";
 
 export async function prepareWorkspaceToolRoot(
   workspaceDir: string,
@@ -33,14 +34,21 @@ export async function mutateWorkspaceToolFile(
   signal?: AbortSignal,
 ): Promise<void> {
   await using effect = await prepareHostFileMutation(prepareMutation, signal);
-  await runWorkspaceFilesystemOperation(
-    { kind: "tool-file", dir: root.workspaceDir, ...input },
-    { filesystem: [root], assertHost: effect.assertCurrent },
-    undefined,
-    signal,
-  );
+  const run = () =>
+    runWorkspaceFilesystemOperation(
+      { kind: "tool-file", dir: root.workspaceDir, ...input },
+      { filesystem: [root], assertHost: effect.assertCurrent },
+      undefined,
+      signal,
+    );
   if (input.effect.type === "write") {
-    recordWorkspaceWrite(path.resolve(root.canonical, input.relativePath), input.effect.content);
+    await withRestrictedShellWrite(
+      path.resolve(root.canonical, input.relativePath),
+      input.effect.content,
+      run,
+    );
+  } else {
+    await run();
   }
 }
 

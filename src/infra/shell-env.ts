@@ -327,6 +327,12 @@ export function resolveShellEnvFallbackTimeoutMs(env: NodeJS.ProcessEnv): number
   return resolveTimeoutMs(parsed);
 }
 
+export function pendingLoginShell() {
+  return cachedShellPath === undefined && process.platform !== "win32"
+    ? resolveShell(process.env)
+    : undefined;
+}
+
 export function getShellPathFromLoginShell(opts: {
   assertShell?: (shell: string) => void;
   env: NodeJS.ProcessEnv;

@@ -1,4 +1,5 @@
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { recordWritableShellBind } from "../../state/restricted-shell-write.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { computeSandboxConfigHash } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
@@ -21,12 +22,18 @@ import {
   type ContainerSourceLease,
 } from "./container-lifecycle.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
-import type { InspectedSandboxMount } from "./docker-mount-source.js";
+import {
+  assertDockerBindsCurrent,
+  unverifiedDockerBind,
+  type PinnedDockerBind,
+  type InspectedSandboxMount,
+} from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
   dockerPersistentTargetFromEngineTarget,
   dockerPersistentTargetToEngineTarget,
 } from "./docker-persistent-target.js";
+import { hashTextSha256 } from "./hash.js";
 import {
   compareSandboxMountPlan,
   prepareSandboxMountPlan,
@@ -157,6 +164,52 @@ export async function ensureSandboxContainer<T>(
   );
 }
 
+async function checkDockerBindReceipts(
+  name: string,
+  state: Extract<Awaited<ReturnType<typeof containerState>>, { exists: true }>,
+  files: readonly PinnedDockerBind[] = [],
+  started = false,
+) {
+  const { readConfigMachineStateAsync, writeConfigMachineStateAsync } =
+    await import("../../state/config-machine-state-async.js");
+  const key = "exec.dockerFileBinds." + hashTextSha256(name);
+  const previous = started
+    ? undefined
+    : await readConfigMachineStateAsync<Record<string, string>>(key);
+  const receipts: Record<string, string> = {};
+  assertDockerBindsCurrent(files, state.mounts);
+  for (const mount of state.mounts) {
+    if (mount.type !== "bind" || !mount.writable) {
+      continue;
+    }
+    const entry = hashTextSha256(JSON.stringify([state.id, mount.source, mount.destination]));
+    const bind = files.find((file) => file.destination === mount.destination);
+    if (!bind) {
+      if (previous?.[entry]) {
+        throw unverifiedDockerBind(mount);
+      }
+      continue;
+    }
+    if (!state.running || !state.startedAt || !Number.isFinite(Date.parse(state.startedAt))) {
+      throw unverifiedDockerBind(bind);
+    }
+    const receipt = hashTextSha256(JSON.stringify([state.startedAt, bind.identity]));
+    if (!started && previous?.[entry] !== receipt) {
+      throw unverifiedDockerBind(bind);
+    }
+    receipts[entry] = receipt;
+  }
+  if (started) {
+    for (const bind of files) {
+      if (!bind.directory) {
+        await recordWritableShellBind(bind.file, bind.identity);
+      }
+    }
+    assertDockerBindsCurrent(files);
+    await writeConfigMachineStateAsync(key, receipts);
+  }
+}
+
 async function ensureSandboxContainerLifecycle<T>(
   params: EnsureSandboxContainerParams,
   containerName: string,
@@ -262,15 +315,36 @@ async function ensureSandboxContainerLifecycle<T>(
           dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         })
       : genericConfigHash;
+  const files = mountPlan.pinnedBinds;
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    assertDockerBindsCurrent(files);
+  };
   const start = async (rootIsReadOnly: boolean) => {
     const unsyncedRootArgs = rootIsReadOnly
       ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo?.volatileStorageConfigFile)
       : [];
-    return execContainer(
+    if (files?.[0]) {
+      const created = await containerState(engine, containerId, { strict: true });
+      if (!created.exists || created.id !== containerId || created.running) {
+        throw unverifiedDockerBind(files[0]);
+      }
+      assertDockerBindsCurrent(files, created.mounts);
+    }
+    assertCurrent();
+    await execContainer(
       { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
       ["start", containerId],
-      { assertCurrent: params.assertCurrent },
+      { assertCurrent },
     );
+    if (files?.[0]) {
+      const current = await containerState(engine, containerId, { strict: true });
+      assertCurrent();
+      if (!current.exists || current.id !== containerId) {
+        throw unverifiedDockerBind(files[0]);
+      }
+      await checkDockerBindReceipts(containerName, current, files, true);
+    }
   };
   const now = Date.now();
   const needsSetupReservation =
@@ -291,6 +365,10 @@ async function ensureSandboxContainerLifecycle<T>(
       throw new Error(
         `Sandbox ${containerName} setup did not complete. Inspect the retained container and preserve needed data before explicitly recreating it.`,
       );
+    }
+    if (engine.id === "docker" && state.running && (files || params.cfg.docker.binds?.length)) {
+      await checkDockerBindReceipts(containerName, state, files);
+      assertCurrent();
     }
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
@@ -381,6 +459,7 @@ async function ensureSandboxContainerLifecycle<T>(
     configHash: expectedHash,
   };
   const complete = async (configHash: string | null, currentConfig: boolean) => {
+    assertCurrent();
     const allocation = {
       containerName,
       containerId,
@@ -417,7 +496,7 @@ async function ensureSandboxContainerLifecycle<T>(
         configHash: expectedHash,
         mountPlan,
         podmanRuntimeInfo,
-        assertCurrent: params.assertCurrent,
+        assertCurrent,
       });
       allocated = true;
       if (source) {
@@ -428,11 +507,11 @@ async function ensureSandboxContainerLifecycle<T>(
       await start(params.cfg.docker.readOnlyRoot);
       const setupCommand = params.cfg.docker.setupCommand;
       if (setupCommand?.trim()) {
-        params.assertCurrent?.();
+        assertCurrent();
         phases.mark("attempt.setup.sandbox.backend.setup_command");
         await execContainer(engine, ["exec", "-i", containerId, "/bin/sh", "-lc", setupCommand], {
           signal: params.operatorAuthority?.signal,
-          assertCurrent: params.assertCurrent,
+          assertCurrent,
         });
       }
       params.assertCurrent?.();

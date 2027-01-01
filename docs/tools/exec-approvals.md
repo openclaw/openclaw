@@ -23,10 +23,9 @@ The **stricter** of `tools.exec.*` and the host's approvals policy wins. For exa
 
 ## Who can review session approvals
 
-Gateway clients need the `operator.approvals` scope to resolve approvals. A collaborator whose role has
-`sessions.others: "invited"` can see and resolve only approvals from their own turns. Session creators,
-administrators, and teammates with role-wide access can review all of them. This access never lets an agent
-approve its own action.
+Gateway clients need `operator.approvals` to resolve approvals. Collaborators with
+`sessions.others: "invited"` can see and resolve only their own turns' approvals. Session creators,
+administrators and teammates with role-wide access can review all turns. Agents cannot approve their own actions.
 
 ## Where it applies
 
@@ -40,9 +39,11 @@ The host running the command checks approvals: the Gateway or a node (the macOS 
 - Approval covers the command, working directory and environment. OpenClaw blocks changes to
   the [selected script](/tools/exec-approvals#interpreter%2Fruntime-commands), writable executables
   and launcher paths (including earlier `PATH` matches) before launch.
-- Keep the Gateway shell and its startup files outside agent write access. Unrestricted host writes can
-  affect later commands. Restricting writes won't undo earlier changes. Verify or restore the installation
-  and startup files before running commands again.
+- Keep the Gateway shell, its hard links and startup files outside agent-writable directories.
+  Unrestricted host writes can affect later commands. After exposure, restrict the writer and verify or
+  restore a trusted installation before reuse. Removing a link or container or restarting won't undo edits.
+- If OpenClaw can't verify a writable Docker bind, expose its source directory to the Gateway without
+  a covering mount. Verify the source and recreate the sandbox, or choose read-only access if you don't need writes.
 
 ### macOS split
 
@@ -54,9 +55,8 @@ Older nodes can ignore `nice`, leaving priority unchanged. Older apps can reject
 approved wrappers from updated nodes with `allowlist miss`. Unattended jobs may miss runs.
 Keep grants, update the app and verify the wrapper's effect before resuming.
 
-While an approval is pending, the agent cannot click on the approval panel with native computer use. This does not
-cover browser automation or other automation tools, so do not combine ask mode with unrestricted computer use for a
-model that you do not trust.
+Native computer use blocks clicks on pending approvals. Browser and other automation can still click.
+Avoid unrestricted computer use with ask mode for untrusted models.
 
 <a id="macos-ipc-flow" />
 

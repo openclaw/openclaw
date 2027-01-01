@@ -15,6 +15,7 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
 import { containerState } from "./container-inspect.js";
+import type { SandboxMountPlan } from "./mount-plan.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
@@ -57,6 +58,13 @@ const {
 } = await import("./docker-backend.js");
 
 const containerId = "a".repeat(64);
+const mountPlan: SandboxMountPlan = {
+  binds: [],
+  protectedTargets: [],
+  skippedBinds: [],
+  readOnlyWorkspaceSkillMounts: [],
+  tmpfs: [],
+};
 const scopeKey = `agent:coder:workspace:${"a".repeat(32)}`;
 const readOnlyResourceMounts = [
   { hostPath: "/host/attachments", containerPath: "/openclaw/attachments" },
@@ -120,7 +128,7 @@ function assertMasked(bridge: Bridge, paths: string[]) {
 
 function provision(containerName = "sandbox-container", podmanTarget?: typeof localTarget) {
   mocks.ensureSandboxContainer.mockImplementationOnce(async (_params, prepare) =>
-    prepare({ containerName, containerId, podmanTarget }),
+    prepare({ containerName, containerId, podmanTarget, mountPlan }),
   );
 }
 
@@ -240,7 +248,7 @@ it.each(["allocation", "mount inspection", "engine validation"] as const)(
       if (stage === "allocation") {
         current = false;
       }
-      return prepare({ containerName: "sandbox-container", containerId });
+      return prepare({ containerName: "sandbox-container", containerId, mountPlan });
     });
     const operation = createDockerSandboxBackend(
       backendParams({

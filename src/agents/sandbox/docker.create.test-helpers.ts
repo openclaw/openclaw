@@ -70,8 +70,7 @@ async function createNamespaceMock() {
     "./docker-mount-source.js",
   );
   return {
-    parseInspectedSandboxMounts: actual.parseInspectedSandboxMounts,
-    translateSandboxMountSources: actual.translateSandboxMountSources,
+    ...actual,
     resolveDockerSourceNamespace,
   };
 }

@@ -25,6 +25,7 @@ import {
   captureSandboxContainerTermination,
   removeSandboxContainerRuntime,
 } from "./container-lifecycle.js";
+import { assertDockerBindsCurrent } from "./docker-mount-source.js";
 import {
   bindDockerPersistentTarget,
   captureDockerPersistentTarget,
@@ -92,15 +93,15 @@ async function createContainerSandboxBackend(
   stateGuard?: WorkspaceStateGuard,
 ): Promise<SandboxBackendHandle> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.target");
-  const assertCurrent = () => params.assertRuntimeCurrent?.();
-  assertCurrent();
+  const assertRuntimeCurrent = () => params.assertRuntimeCurrent?.();
+  assertRuntimeCurrent();
   if (engine.id === "podman" && params.cfg.browser.enabled) {
     throw new Error(
       "Podman sandboxing does not support browser sandboxes. Install Docker and select the docker backend, or disable sandbox.browser.enabled.",
     );
   }
   const dockerTarget = engine.id === "docker" ? await captureDockerPersistentTarget() : undefined;
-  assertCurrent();
+  assertRuntimeCurrent();
   const configuredEngine = {
     ...(dockerTarget ? bindDockerPersistentTarget(dockerTarget) : engine),
     stateGuard,
@@ -113,7 +114,7 @@ async function createContainerSandboxBackend(
       scopeKey: params.scopeKey,
       workspaceDir: params.workspaceDir,
       workspaceSource: params.workspaceSource,
-      assertCurrent,
+      assertCurrent: assertRuntimeCurrent,
       operatorAuthority,
       agentWorkspaceDir: params.agentWorkspaceDir,
       skillsWorkspaceDir: params.skillsWorkspaceDir,
@@ -132,6 +133,10 @@ async function createContainerSandboxBackend(
       currentConfig,
       podmanTarget,
     }) => {
+      const assertCurrent = () => {
+        assertRuntimeCurrent();
+        assertDockerBindsCurrent(mountPlan.pinnedBinds);
+      };
       assertCurrent();
       const boundEngine = podmanTarget
         ? { ...bindPodmanSandboxEngine(podmanTarget), stateGuard }
@@ -413,6 +418,7 @@ async function createContainerSandboxBackend(
           workdir: params.cfg.docker.workdir,
           configHash,
           imageReference: allocation.cfg.image,
+          pinnedBinds: allocation.mountPlan.pinnedBinds,
           resolveImage,
           assertCurrent,
           async allocate(input: {
