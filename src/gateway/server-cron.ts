@@ -56,6 +56,7 @@ import { runCronHostCommand, withCronHostProcess } from "./cron-host-process.js"
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { assertCronOwnerSignIn } from "./cron-owner-admission.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
+import { readOperatorRefusalCause } from "./operator-refusal.js";
 import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
@@ -708,10 +709,12 @@ export function buildGatewayCronService(params: {
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         try {
           const status = cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus;
-          if (senderNotOwner && (patch.consecutiveErrors === 1 || status === "not-delivered")) {
-            await cron.recordExternalFailure(job.id, patch.lastError ?? "", {}, undefined, {
-              kind: "sender-not-owner",
-            });
+          if (
+            (senderNotOwner || readOperatorRefusalCause(patch.lastError)) &&
+            (patch.consecutiveErrors === 1 || status === "not-delivered")
+          ) {
+            const detail = senderNotOwner ? ({ kind: "sender-not-owner" } as const) : undefined;
+            await cron.recordExternalFailure(job.id, patch.lastError ?? "", {}, undefined, detail);
           }
           return await cron.updateWithPrecondition(job.id, { state: patch }, (current) => {
             if (

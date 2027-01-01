@@ -1,5 +1,6 @@
 import { DEFAULT_CRON_MAX_CONCURRENT_RUNS } from "../../config/cron-limits.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
+import { runWithCronAttemptTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import {
@@ -548,10 +549,12 @@ export async function launchCronRunQueueResult(
                 assertAgentDatabaseAdmitted(preparation.agentId, { env: state.deps.env });
                 await state.op;
               } else if (charge) {
-                await launchCronRun(state, entry, launch, charge, (reason) => {
-                  charge.release();
-                  return cancelUnstartedLaunch(state, receiptId, reason);
-                });
+                await runWithCronAttemptTrace(entry.job.id, entry.runReceipt.startedAtMs, () =>
+                  launchCronRun(state, entry, launch, charge, (reason) => {
+                    charge.release();
+                    return cancelUnstartedLaunch(state, receiptId, reason);
+                  }),
+                );
                 if (launch.receiptSettlement) {
                   void launch.receiptSettlement.then(() => {
                     launchState(state).contexts.delete(entry.runReceipt.receiptId);

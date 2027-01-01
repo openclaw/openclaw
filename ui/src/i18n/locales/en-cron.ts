@@ -16,6 +16,8 @@ const enCron = {
       "This automation is missing its configuration revision. Refresh and try again.",
     changedOnGateway:
       "This automation changed on the Gateway. Check the latest settings shown here, then try again.",
+    toggleConflict:
+      "Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.",
     changedOnGatewayLoadFailed:
       "This automation changed, but the latest version couldn’t load. Your edits are still here. Try again.",
     saveConflict:

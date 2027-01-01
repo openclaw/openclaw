@@ -188,13 +188,31 @@ fn is_release_version(version: &str) -> bool {
     version != "0.1.0"
 }
 
-// The renderer never receives external URLs, only a validated review destination.
-fn handle_deep_links(app: &AppHandle, urls: Vec<Url>) {
-    let scheme = if test_profile::enabled() {
+// Desktop startup can run without a configured Gateway. Use the existing
+// launch-time map and the same whole-millisecond range as the CLI.
+#[cfg(target_os = "linux")]
+fn operation_timeout(key: &str, fallback_ms: u64) -> Duration {
+    let ms = std::env::var("OPENCLAW_TIMEOUTS")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|map| map.get(key)?.as_f64())
+        .filter(|ms| ms.fract() == 0.0 && (1.0..=2_147_000_000.0).contains(ms))
+        .map(|ms| ms as u64)
+        .unwrap_or(fallback_ms);
+    Duration::from_millis(ms)
+}
+
+fn deep_link_scheme() -> &'static str {
+    if test_profile::enabled() {
         "openclaw-aot"
     } else {
         "openclaw"
-    };
+    }
+}
+
+// The renderer never receives external URLs, only a validated review destination.
+fn handle_deep_links(app: &AppHandle, urls: Vec<Url>) {
+    let scheme = deep_link_scheme();
     for url in urls {
         match deep_links::route(&url, scheme) {
             deep_links::DeepLinkRoute::Dashboard => tray::open_dashboard(app),
@@ -1079,8 +1097,8 @@ impl DesktopState {
             .lock()
             .map_err(|_| "Installer lock is unavailable.".to_string())?;
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        let cli = {
-            let runtime = bundled_runtime::seed(app)?;
+        let (cli, healthy) = {
+            let runtime = bundled_runtime::seed_for_install(app)?;
             let cli = match OpenClawCli::discover() {
                 Ok(cli) => cli,
                 Err(CliError::Missing) => {
@@ -1098,10 +1116,10 @@ impl DesktopState {
                 }
                 Err(error) => return Err(error.to_string()),
             };
-            runtime_action::fresh(&cli, &runtime, &|| {
+            let healthy = runtime_action::fresh(&cli, &runtime, &|| {
                 self.runtime_operation_is_current(app, selection)
             })?;
-            cli
+            (cli, healthy)
         };
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let cli = {
@@ -1144,8 +1162,16 @@ impl DesktopState {
             })?
             .mark_onboarding_pending();
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        let readiness =
-            gateway::status(&cli).and_then(|snapshot| gateway::dashboard(&cli, snapshot));
+        let readiness = {
+            if !healthy {
+                return Ok(GatewaySnapshot {
+                    installed: true,
+                    setup_error: Some("The Gateway is installed. Wait for database maintenance to finish, then choose Continue to check it again.".into()),
+                    ..GatewaySnapshot::unconfigured()
+                });
+            }
+            gateway::status(&cli).and_then(|snapshot| gateway::dashboard(&cli, snapshot))
+        };
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let readiness = gateway::ensure_ready(&cli);
         let ready = readiness.map_err(|error| {
@@ -4067,8 +4093,12 @@ fn main() {
         if let Some(urls) = app.deep_link().get_current()? {
             handle_deep_links(app.handle(), urls);
         }
+        #[cfg(target_os = "linux")]
+        let registration = deep_links::register_linux(app.handle(), deep_link_scheme());
+        #[cfg(all(debug_assertions, target_os = "windows"))]
+        let registration = app.deep_link().register_all();
         #[cfg(any(target_os = "linux", all(debug_assertions, target_os = "windows")))]
-        if let Err(error) = app.deep_link().register_all() {
+        if let Err(error) = registration {
             eprintln!("Deep-link registration unavailable: {error}");
         }
 
