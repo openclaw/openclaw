@@ -139,7 +139,8 @@ export function requiredSpeechEncoders(cfg: OpenClawConfig, env = process.env) {
     typeof refs === "string"
       ? refs === target
       : refs?.primary === target || refs?.fallbacks?.includes(target);
-  if (hosted && (base?.model === REALTIME_SPEECH_MODEL || selected)) {
+  const model = normalizeOptionalString(base?.model) ?? normalizeOptionalString(base?.modelId);
+  if (hosted && (model === REALTIME_SPEECH_MODEL || selected)) {
     add(base ?? {});
     for (const { settings } of scopedSettings(cfg)) {
       add({ ...base, ...settings });
@@ -177,10 +178,11 @@ export function migrateOpenAISpeech(
   const credentials =
     base?.apiKey || env.OPENAI_API_KEY || cfg.env?.vars?.OPENAI_API_KEY || cfg.env?.OPENAI_API_KEY;
   const autoOpenAI = !cfg.tts?.provider && auto && credentials;
+  const baseModel = normalizeOptionalString(base?.model) ?? normalizeOptionalString(base?.modelId);
   const replaceBase =
     hosted &&
-    (retiring(base?.model) ||
-      (!base?.model && !base?.modelId && !refs && (cfg.tts?.provider === "openai" || autoOpenAI)));
+    (retiring(baseModel) ||
+      (!baseModel && !refs && (cfg.tts?.provider === "openai" || autoOpenAI)));
   const shared = replaceBase || replaceRefs;
   const talkModel = effectiveTalkModel(cfg);
   const inheritsMigration =
@@ -197,7 +199,7 @@ export function migrateOpenAISpeech(
         retiring(talkModel ?? "gpt-4o-mini-tts")));
   const unchanged = { config: cfg, changes: [] as string[] };
   if (!shared && !replaceTalk) {
-    if (hosted && !base?.model && !base?.modelId && !refs && (credentials || base)) {
+    if (hosted && !baseModel && !refs && (credentials || base)) {
       return {
         ...unchanged,
         warnings: [
@@ -241,8 +243,9 @@ export function migrateOpenAISpeech(
       const url = normalizeOptionalString(settings.baseUrl);
       if (
         (url && isCustomOpenAITtsBaseUrl(url)) ||
-        (settings.model && !retiring(settings.model)) ||
-        (settings.modelId && !retiring(settings.modelId)) ||
+        [settings.model, settings.modelId].some(
+          (value) => value && value !== REALTIME_SPEECH_MODEL && !retiring(value),
+        ) ||
         hasExtraBody(settings)
       ) {
         return review(
@@ -262,11 +265,13 @@ export function migrateOpenAISpeech(
     }
   }
   if (replaceBase) {
-    paths.push("tts.providers.openai.model");
+    const key =
+      !normalizeOptionalString(base?.model) && retiring(base?.modelId) ? "modelId" : "model";
+    paths.push("tts.providers.openai." + key);
     config.tts ??= {};
     config.tts.providers ??= {};
     config.tts.providers.openai ??= {};
-    config.tts.providers.openai.model = REALTIME_SPEECH_MODEL;
+    config.tts.providers.openai[key] = REALTIME_SPEECH_MODEL;
   }
   if (replaceTalk || (hostedTalk && talk && inheritsMigration)) {
     config.talk ??= {};

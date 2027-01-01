@@ -422,3 +422,37 @@ it("warns when saved OpenAI preferences could override another provider", () => 
   });
   expect(migrateOpenAISpeech(cfg, {}).warnings).toBeUndefined();
 });
+
+it("migrates hosted modelId settings and checks their encoders before writing", async () => {
+  const openai = { modelId: "tts-1", apiKey, voice: "nova", responseFormat: "opus" };
+  const ctx = update({ tts: { providers: { openai } } });
+  const findings = await speechMigrationCheck.detect(ctx);
+  encoders("libmp3lame");
+  const blocked = await speechMigrationCheck.repair!(ctx, findings);
+  expect(blocked.reason).toContain("libopus");
+  expect(blocked).not.toHaveProperty("config");
+  encoders("libopus");
+  const fixed = await speechMigrationCheck.repair!(ctx, findings);
+  expect(fixed.config?.tts?.providers?.openai).toEqual({
+    ...openai,
+    modelId: model,
+    voice: "coral",
+  });
+  expect(fixed.changes.join(" ")).toContain("tts.providers.openai.modelId");
+  expect(migrateOpenAISpeech(fixed.config!, {}).changes).toEqual([]);
+  const customTts = { providers: { openai: { ...openai, baseUrl: custom } } };
+  expect(migrateOpenAISpeech({ tts: customTts }, {}).changes).toEqual([]);
+});
+
+it("keeps an already migrated agent while updating inherited and explicit hosted routes", () => {
+  const tts = { providers: { openai: { model: "tts-1" } } };
+  const agents = { entries: { reader: { tts: { providers: { openai: { model } } } } } };
+  const channels = { fixture: { tts: { providers: { openai: { modelId: "tts-1-hd" } } } } };
+  const result = migrateOpenAISpeech({ tts, agents, channels }, {});
+  expect(result.config).toEqual({
+    tts: { providers: { openai: { model } } },
+    agents,
+    channels: { fixture: { tts: { providers: { openai: { modelId: model } } } } },
+  });
+  expect(result.changes.join(" ")).not.toContain("agents.entries");
+});

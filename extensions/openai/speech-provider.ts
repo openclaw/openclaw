@@ -116,7 +116,11 @@ function normalizeOpenAIProviderConfig(
           })
         : normalizeOptionalString(raw.apiKey),
     baseUrl,
-    model: normalizeOptionalString(raw.model) ?? "gpt-4o-mini-tts",
+    model:
+      normalizeOptionalString(raw.model) ??
+      (usesRealtimeSpeech(normalizeOptionalString(raw.modelId) ?? "", baseUrl)
+        ? REALTIME_SPEECH_MODEL
+        : "gpt-4o-mini-tts"),
     voice: normalizeOptionalString(raw.voice) ?? OPENAI_SPEECH_DEFAULTS.voice,
     speed: normalizeOpenAISpeechSpeed(raw.speed, baseUrl),
     instructions: normalizeOptionalString(raw.instructions),
