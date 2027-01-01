@@ -756,6 +756,10 @@ describe("protected contributor capacity", () => {
     "code_quality",
     "code_coverage",
     "required_signatures",
+    "commit_message_pattern",
+    "commit_author_email_pattern",
+    "committer_email_pattern",
+    "unknown_future_rule",
   ]) {
     it(`reconciles unsupported required gate ${rule} without guessing protection`, async () => {
       const h = harness(inventory(21, 1));
@@ -776,6 +780,28 @@ describe("protected contributor capacity", () => {
       assert.match(h.state.get(21).comments[0].body, / admitted -->/);
     });
   }
+  it("keeps branch-operation and maintainer merge rules distinct from contributor gates", async () => {
+    const h = harness(inventory(21, 1));
+    const request = h.github.request;
+    h.github.request = async (route, params) => {
+      const result = await request(route, params);
+      result.data.push(
+        ...[
+          "creation",
+          "update",
+          "deletion",
+          "non_fast_forward",
+          "required_linear_history",
+          "merge_queue",
+        ].map((type) => ({ type })),
+      );
+      return result;
+    };
+    assert.equal((await h.read()).status, "admit");
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.match(h.state.get(21).comments[0].body, / admitted -->/);
+  });
   for (const created of ["2026-12-19", "2026-12-21"]) {
     it(`reconciles a hidden newer review created on ${created}`, async () => {
       const h = harness(inventory(21, 1));

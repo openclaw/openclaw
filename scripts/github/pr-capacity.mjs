@@ -428,15 +428,16 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
     !Array.isArray(data) ||
     data.some(
       (rule) =>
-        !rule?.type ||
-        [
-          "workflows",
-          "code_scanning",
-          "required_deployments",
-          "code_quality",
-          "code_coverage",
-          "required_signatures",
-        ].includes(rule.type),
+        ![
+          "creation",
+          "update",
+          "deletion",
+          "non_fast_forward",
+          "required_linear_history",
+          "merge_queue",
+          "pull_request",
+          "required_status_checks",
+        ].includes(rule?.type),
     )
   ) {
     throw new Error("Incomplete or unsupported required-check policy");
