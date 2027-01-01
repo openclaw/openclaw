@@ -168,7 +168,11 @@ it("verifies retained bytes without creating or repairing a generation", async (
     await fs.rm(binary);
     await expect(reuse()).rejects.toThrow();
     await fs.writeFile(binary, "node-tamper!", { mode: 0o700 });
-    await expect(reuse()).rejects.toThrow("bytes changed");
+    await expect(reuse()).rejects.toMatchObject({
+      code: "SANDBOX_NODE_REPAIR_REQUIRED",
+      message: `Node changed. Stop Gateway and guests. Move ${relative} out of skills. Restart, retry.`,
+      cause: { message: "Sandbox Node x64 payload does not match its source pin." },
+    });
   } finally {
     read.mockRestore();
   }
