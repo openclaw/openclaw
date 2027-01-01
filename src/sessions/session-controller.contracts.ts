@@ -714,6 +714,7 @@ export type SessionControllerSourceAdapter = {
   stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   readonly controlUiVisible?: boolean;
   readonly projectSessionActive?: boolean;
+  readonly optionalMaintenance?: true;
   readonly turnKind?: "main" | "btw";
   cancel?(reason?: unknown): void;
   cancellationAcknowledgment?(): Promise<void>;
