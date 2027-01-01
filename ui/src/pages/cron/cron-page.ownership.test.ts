@@ -5,11 +5,13 @@ import {
 } from "../../../../src/gateway/operator-refusal.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
+import { fillInput } from "./cron-assertions.test-support.ts";
 import {
   createContext,
   createGateway,
   createPage,
   cronListResponse,
+  editJob,
   operatorHello,
   waitForCronPage,
 } from "./cron-page.test-support.tsx";
@@ -814,6 +816,36 @@ it("offers the paused automations when the Gateway has one person", async () => 
       "Review paused automations",
     ),
   );
+});
+
+it("shows a former owner who took over and keeps their text", async () => {
+  let current: CronJob = {
+    ...scheduledJob("weekly", { ownerProfileId: "alex", configRevision: "first" }),
+    canManage: true,
+  };
+  const request = cronRpc({
+    "users.list": people,
+    "cron.list": () => cronListResponse([current]),
+    "cron.get": () => current,
+    "cron.update": () => {
+      throw new Error("Only this automation's owner or an administrator can change it.");
+    },
+  });
+  const { page } = await mountOwner(request, "alex", 1);
+  await editJob(page, current.id);
+  fillInput(page, "#cron-name", "My unsaved text");
+  await page.settle();
+  current = { ...current, ownerProfileId: "sam", canManage: false, configRevision: "second" };
+  page.querySelector<HTMLButtonElement>(shown("cron-submit"))!.click();
+  await waitForCronPage(() =>
+    expect(page.textContent).toContain(
+      "Sam took over this automation while you were editing, so your changes weren’t saved.",
+    ),
+  );
+  expect(page.textContent).not.toContain("Only this automation's owner");
+  expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe("My unsaved text");
+  expect(page.querySelector(shown("owner"))?.textContent).toContain("Owner: Sam");
+  expect(page.querySelector(shown("cron-submit"))).toBeNull();
 });
 
 const stream = { kind: "stream" as const, command: ["watch"] };
