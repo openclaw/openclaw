@@ -286,6 +286,17 @@ class HeldIdleCompactions {
     this.#prepared.clear();
   }
 
+  forgetRemoved(key: string, storePath: string) {
+    for (const slot of this.#prepared.get(key) ?? []) {
+      if (
+        [slot.target.storePath, slot.databasePath].includes(storePath) &&
+        !slot.idle?.pendingAppend
+      ) {
+        this.#remove(key, slot);
+      }
+    }
+  }
+
   beginAppend(
     idle: PromptCacheIdleCompaction,
     pending: NonNullable<PromptCacheIdleCompaction["pendingAppend"]>,
@@ -406,6 +417,12 @@ export function notePromptCacheKeepWarmChange(
     promptCacheKeepWarmState.summaries
       .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
       ?.cancelIfReplaced();
+  }
+  if (facts?.kind === "removed" && storePath) {
+    promptCacheKeepWarmState.held.forgetRemoved(
+      promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+      storePath,
+    );
   }
   if (change.scope !== "transcript" || !storePath) {
     return undefined;

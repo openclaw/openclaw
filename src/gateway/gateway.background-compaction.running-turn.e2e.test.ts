@@ -390,11 +390,44 @@ describe("shared helper gateway", () => {
     expect(unansweredToolCalls(helper.at(-1)!)).toEqual([]);
   }, 180_000);
 
+  it("forgets the unused summary of a helper that is deleted", async () => {
+    fx.summaries = "write";
+    const lookups = vi.spyOn(promptCacheKeepWarmState.held, "get");
+    await delegate("agent:main:helper-parent-deleted", [
+      { size: 50_000, calls: 4 },
+      { size: 60_000, calls: 4 },
+      { size: ABOVE_EARLY_MARK },
+      { size: ABOVE_EARLY_MARK + 1_000, before: summaryEnded, final: true },
+    ]);
+    const [key, target] = lookups.mock.calls.find(
+      ([, asked], index) =>
+        asked?.sessionKey.includes(":subagent:") && lookups.mock.results[index]!.value,
+    )!;
+    const unused = () => promptCacheKeepWarmState.held.get(key, target);
+    expect(unused()).toBeDefined();
+    const { sessionKey } = target!;
+    await chat.client.request("sessions.delete", { key: sessionKey });
+    expect(stored(sessionKey)).toBeUndefined();
+    expect(unused()).toBeUndefined();
+  }, 180_000);
+
   it("starts no summary once a helper is done", async () => {
     fx.summaries = "write";
-    await delegate("agent:main:helper-parent-done", [{ size: ABOVE_EARLY_MARK, final: true }]);
+    const spawnedBy = "agent:main:helper-parent-done";
+    await delegate(spawnedBy, [
+      { size: 50_000, calls: 4 },
+      { size: 60_000, calls: 4 },
+      { size: ABOVE_EARLY_MARK, final: true },
+    ]);
+    const { sessions } = await chat.client.request<{ sessions: { key: string }[] }>(
+      "sessions.list",
+      { spawnedBy },
+    );
+    const helper = sessions[0]!.key;
+    await waitForSessionMaintenance(helper);
+    await settled();
     expect(count("summary")).toBe(0);
-    expect(count("ping")).toBe(0);
+    expect(promptCacheKeepWarmState.candidates.has(`main\0${helper}`)).toBe(false);
   }, 180_000);
 });
 
