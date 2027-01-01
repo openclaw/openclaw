@@ -346,10 +346,13 @@ candidate workflow paths. The runner handles filename expressions, file
 types, stages, aliases, `always_run`, `pass_filenames` and `fail_fast`.
 The checker preserves blank settings for the runner. For example, prek
 treats a blank `stages:` as unset and pre-commit rejects it.
-When `SKIP` excludes every eligible hook for a scanner, the checker calls the
-runner's `validate-config` command. This catches invalid settings without
-installing skipped hooks. Running prek directly in that case would report
+Pre-commit resolves hook definitions before applying `SKIP`. It can fetch
+a missing checkout even for a skipped hook. When you explicitly skip a
+scanner by ID, the checker asks prek to validate its configuration if that
+stage exists. Running prek directly in this case would report
 [no matching hooks](https://github.com/j178/prek/blob/8b60ba11d50f6c73a33886d70a78876893a6b925/crates/prek/src/cli/run/run.rs#L158-L215).
+Aliases go through the runner's own selectors. In particular, prek treats
+`lint:ci` as a hook in a project and pre-commit reads it as a literal name.
 If you use Python-specific expressions such as `(?a)`, keep pre-commit on
 PATH and leave prek off PATH unless the pre-commit store is warm. The checker
 returns a failing runner's exit code and also reports changes to untracked

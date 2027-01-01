@@ -433,7 +433,11 @@ describe("check-workflows", () => {
       writeCommand(temp, runner, [
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
         'test -z "$PREK_SKIP$PREK_BINARY" && test "$SKIP" = "' + skip + '" || exit 8',
-        'if [ "$1" = validate-config ]; then /bin/cp "$2" checked; exit $?; fi',
+        runner === "pre-commit"
+          ? 'if [ "$1" = run ] && [ "$4" = ' +
+            excluded +
+            ' ]; then /bin/cp "$3" checked; exit $?; fi'
+          : 'if [ "$1" = validate-config ]; then /bin/cp "$2" checked; exit $?; fi',
         'test "$1" = run && test "$2" = --config && test "$4" = ' + tool + " || exit 9",
         "echo run >> count",
         '/bin/cp "$3" selected',
@@ -486,22 +490,24 @@ describe("check-workflows", () => {
   );
 
   it.skipIf(process.platform === "win32").each([
-    ["pre-commit", "actionlint"],
-    ["prek", "example"],
-  ] as const)("propagates %s validation errors even when SKIP matches %s", (runner, skip) => {
+    ["pre-commit", "actionlint", "run"],
+    ["pre-commit", "lint:ci", "run"],
+    ["prek", "actionlint", "validate-config"],
+    ["prek", "lint:ci", "run"],
+  ] as const)("preserves %s validation for SKIP=%s using %s", (runner, skip, command) => {
     const { temp, config, configPath } = workflowFixture();
     writeFileSync(
       configPath,
       config.replace(
         "- id: actionlint",
-        "- id: actionlint\n        alias: example\n        stages:",
+        "- id: actionlint\n        alias: lint:ci\n        stages:",
       ),
     );
     writeCommand(temp, "node", ["echo unexpected > post"]);
     writeCommand(temp, runner, [
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
-      'test "$1" = validate-config && test "$#" = 2 || exit 9',
-      '/bin/cp "$2" checked',
+      'test "$1" = ' + command + " || exit 9",
+      command === "run" ? '/bin/cp "$3" checked' : '/bin/cp "$2" checked',
       "exit 7",
     ]);
     const result = spawnSync(testNodeExecPath, [scriptPath], {
@@ -512,7 +518,7 @@ describe("check-workflows", () => {
     expect(result.status, result.stderr).toBe(7);
     expect(result.stderr).toContain("[check-workflows] FAILED (exit 7)");
     expect(parse(readFileSync(path.join(temp, "checked"), "utf8"))).toMatchObject({
-      repos: [{ hooks: [{ id: "actionlint", alias: "example", stages: null }] }],
+      repos: [{ hooks: [{ id: "actionlint", alias: "lint:ci", stages: null }] }],
     });
     expect(existsSync(path.join(temp, "post"))).toBe(false);
   });
@@ -1137,7 +1143,6 @@ describe("check-workflows", () => {
       ]);
       writeCommand(caller, "pre-commit", [
         'if [ "$1" = --version ]; then echo "pre-commit 4.7.0"; exit 0; fi',
-        'if [ "$1" = validate-config ]; then exit 0; fi',
         'echo "warmed $PRE_COMMIT_HOME" > runner',
       ]);
       const selector = path.join(temp, "runner");

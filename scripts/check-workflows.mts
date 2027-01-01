@@ -195,7 +195,6 @@ function workflowPlan(
         repo,
         revision,
         selected,
-        skip,
         checkoutOnly: !selected || skip || language === "system" || language === "script",
         args: hook.args,
         dependencies: hook.additional_dependencies,
@@ -365,11 +364,6 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const warmed = customized && configuredPreCommitHome(plan.caches);
   const local = installedPrek(env);
 
-  const validateOnly =
-    customized &&
-    plan.caches.some((hook) => hook.selected) &&
-    plan.caches.every((hook) => !hook.selected || hook.skip);
-  const validation = ["validate-config", file];
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
   if (
     customized &&
@@ -379,7 +373,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     env.PRE_COMMIT_HOME = warmed || home;
     const failure = runChecked(
       "pre-commit",
-      validateOnly ? validation : [...runnerArgs, "--files", ...selected],
+      [...runnerArgs, "--files", ...selected],
       undefined,
       env,
     );
@@ -393,8 +387,8 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     }
     return;
   }
-  if (validateOnly) {
-    return runPrek(local, validation, env, [], tool);
+  if (customized && skipped.has(tool) && plan.caches.some((hook) => hook.selected)) {
+    return runPrek(local, ["validate-config", file], env, [], tool);
   }
   const args = [
     ...runnerArgs,
