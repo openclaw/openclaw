@@ -27,7 +27,7 @@ export function agentReaderFloor(
   return Math.min(targetVersion, Math.max(existing, AGENT_STRICT_READER_FLOOR));
 }
 
-export const OPENCLAW_STATE_SCHEMA_VERSION = 42;
+export const OPENCLAW_STATE_SCHEMA_VERSION = 44;
 export const WITHDRAWN_STATE_SCHEMA_VERSION = 43;
 
 export type OpenClawSchemaVersions = {
