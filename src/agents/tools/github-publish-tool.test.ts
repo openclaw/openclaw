@@ -71,6 +71,28 @@ it("offers issue creation without workspace publication, but not in observation-
   expect(callGateway).toHaveBeenCalledTimes(1);
 });
 
+it("rejects issue numbers before assigning a pull request, even with a valid PR target", async () => {
+  const { callGateway, execute, tool } = setup();
+  const assignment = { action: "add_assignee", assignee: "octocat" };
+  const pr = {
+    ...assignment,
+    pullRequestUrl: "https://github.com/example/repository/pull/42",
+    expectedHeadCommit: "a".repeat(40),
+  };
+  for (const target of [assignment, pr]) {
+    const input = { ...target, issueNumber: 7 };
+    expect(Value.Check(tool.parameters, input)).toBe(true);
+    await expect(execute(input)).rejects.toThrow(/pull requests only.*issueNumber/);
+  }
+  expect(callGateway).not.toHaveBeenCalled();
+
+  await execute(pr);
+  expect(callGateway).toHaveBeenCalledExactlyOnceWith("sessions.github.action", {
+    sessionKey: caller.sessionKey,
+    ...pr,
+  });
+});
+
 it("does not execute inventory previews even with a current Gateway caller", async () => {
   const { callGateway } = setup();
   const tool = createGitHubPublishTool({ preview: true });

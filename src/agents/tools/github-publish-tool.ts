@@ -163,6 +163,11 @@ export function createGitHubPublishTool(
       if (input.assignee !== undefined && action !== "add_assignee") {
         throw new Error("The assignee field is only accepted with action add_assignee.");
       }
+      if (action === "add_assignee" && input.issueNumber !== undefined) {
+        throw new Error(
+          "add_assignee supports pull requests only. Omit issueNumber and provide the pullRequestUrl, expectedHeadCommit, and assignee.",
+        );
+      }
       if (options.observationOnly && action !== "readiness") {
         throw new Error(
           "Only publication readiness and existing receipt observation are available.",
