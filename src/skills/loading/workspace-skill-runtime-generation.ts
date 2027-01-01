@@ -189,16 +189,16 @@ export async function planSkillRetirement(
     ?.map((row) => ({ ...row }))
     .filter((row) => {
       const key = generationSlot(row);
-      const qualified = row.replacement && verified.get(key)?.destination === row.replacement;
+      const verifiedNow = row.replacement && verified.get(key)?.destination === row.replacement;
       if (!consumers || !row.consumer) {
-        return !qualified;
+        return !verifiedNow;
       }
       if (!consumers.has(row.consumer)) {
         departed.set(key, row.destination);
         return false;
       }
       if (
-        qualified ||
+        verifiedNow ||
         (row.qualified && row.replacement && selected.get(key) === row.replacement)
       ) {
         row.qualified = true;
