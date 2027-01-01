@@ -23,17 +23,12 @@ const callGatewayToolMock = vi.hoisted(() =>
 );
 
 vi.mock("./tools/gateway.js", () => ({ callGatewayTool: callGatewayToolMock }));
-vi.mock("./tools/nodes-utils.js", () => ({
-  listNodes: async () => [
-    {
-      nodeId: "node-1",
-      connected: true,
-      platform: nodePlatform,
-      commands: ["system.run", "system.run.prepare"],
-    },
-  ],
-  resolveNodeIdFromList: () => "node-1",
-}));
+
+function dispatchedSystemRun() {
+  return callGatewayToolMock.mock.calls.some(
+    ([method, , params]) => method === "node.invoke" && params?.command === "system.run",
+  );
+}
 
 function createPolicy(security: ExecSecurity, ask: ExecAsk): NodeApprovalPolicy {
   nodePolicy = { security, ask };
@@ -93,6 +88,18 @@ describe("node-host dispatch cancellation", () => {
     nodePolicy = { security: "full", ask: "off" };
     policySpy = vi.spyOn(execHostShared, "resolveExecHostApprovalContext");
     callGatewayToolMock.mockReset().mockImplementation(async (method, _options, params) => {
+      if (method === "node.list") {
+        return {
+          nodes: [
+            {
+              nodeId: "node-1",
+              connected: true,
+              platform: nodePlatform,
+              commands: ["system.run", "system.run.prepare"],
+            },
+          ],
+        };
+      }
       if (method === "exec.approvals.node.get") {
         return {
           file: {
@@ -147,11 +154,7 @@ describe("node-host dispatch cancellation", () => {
         checkpoint.resolve(policy);
 
         await expect(result).rejects.toBe(reason);
-        expect(
-          callGatewayToolMock.mock.calls.some(
-            ([method, , params]) => method === "node.invoke" && params?.command === "system.run",
-          ),
-        ).toBe(false);
+        expect(dispatchedSystemRun()).toBe(false);
         expect(
           callGatewayToolMock.mock.calls.filter(([method]) => method === "exec.approval.request"),
         ).toHaveLength(autoReview ? 1 : 0);
@@ -173,9 +176,7 @@ describe("node-host dispatch cancellation", () => {
       ),
     ).rejects.toThrow("Update the node and reconnect");
     expect(reviewer).not.toHaveBeenCalled();
-    expect(
-      callGatewayToolMock.mock.calls.some(([, , params]) => params?.command === "system.run"),
-    ).toBe(false);
+    expect(dispatchedSystemRun()).toBe(false);
   });
 
   it("forwards cancellation without removing auto-reviewed execution scopes", async () => {
