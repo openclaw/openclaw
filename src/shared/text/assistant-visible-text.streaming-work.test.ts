@@ -151,9 +151,9 @@ vi.mock("../../../packages/markdown-core/src/markdown-code-regions.js", async (i
   const actual = await importOriginal<typeof CodeRegions>();
   return {
     ...actual,
-    findMarkdownCodeRegions(text: string) {
-      markdownOwnershipWork.scannedCharacters += text.length;
-      return actual.findMarkdownCodeRegions(text);
+    findMarkdownCodeRegions(...args: Parameters<typeof actual.findMarkdownCodeRegions>) {
+      markdownOwnershipWork.scannedCharacters += args[0].length;
+      return actual.findMarkdownCodeRegions(...args);
     },
     findMarkdownCodeSpans(text: string) {
       markdownOwnershipWork.scannedCharacters += text.length;
@@ -230,6 +230,39 @@ it("skips repeated list parsing while a preview or block stream buffers whitespa
   expect(stream.append("again").text).toBe(source + " again");
   expect(block.append("again").text).toBe(source + "\u00a0".repeat(64) + "again");
 });
+
+it("resolves image references across ordered lists in bounded Markdown work", () => {
+  const sections = Array.from(
+    { length: 32 },
+    (_, i) => `### Example ${i}\n\n    log\n2. Build\n\n   - ![label \`a  b\`][id]`,
+  );
+  const definition = "\n\n[id]: /image";
+  const source = sections.map((s) => s + "\n\n    - ![label `a b`][id]").join("\n\n") + definition;
+  const before = markdownOwnershipWork.scannedCharacters;
+  expect(duplicateParagraphTextFilter.transform(source)).toBe(sections.join("\n\n") + definition);
+  expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(source.length * 3);
+});
+
+it.each(["~~~text\nlog\n~~~\n\n", "[x](u)\n\n`lit`\n\n"])(
+  "buffers whitespace without rescanning settled prose %#",
+  (prefix) => {
+    const block = createAssistantVisibleStreamText("final_answer", {
+      preserveTrailingWhitespace: true,
+    });
+    const tail = "x".repeat(4096);
+    const expected = prefix + "Ready.\n\n" + tail;
+    for (const space of ["\u00a0", " ", "\t"]) {
+      expect(block.replace(prefix + "Ready.\n\nReady.\n\n" + tail).text).toBe(expected);
+      const before = markdownOwnershipWork.scannedCharacters;
+      for (let i = 0; i < 64; i++) {
+        expect(block.append(space)).toEqual({ text: expected, delta: "" });
+      }
+      expect(markdownOwnershipWork.scannedCharacters).toBe(before);
+      const delta = space.repeat(64) + "again";
+      expect(block.append("again")).toEqual({ text: expected + delta, delta });
+    }
+  },
+);
 
 function expectBoundedListParsing(source: string, expected: string) {
   using parse = vi.spyOn(markdown, "markdownToIRWithMeta");

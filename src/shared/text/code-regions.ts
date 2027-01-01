@@ -13,20 +13,26 @@ export { findCodeRegions };
 export type { CodeRegion } from "./code-ranges.js";
 
 export function createCodeRegionResolver() {
-  const scans: Array<{
-    text: string;
-    retainStart: number;
-    regions: ReturnType<typeof findCodeRegions>;
-  }> = [];
-  return (text: string): ReturnType<typeof findCodeRegions> => {
+  const scan = createCodeRegionScan();
+  return (text: string) => scan(text).regions;
+}
+
+type CodeRegionScan = {
+  regions: ReturnType<typeof findCodeRegions>;
+  definitions: readonly { identifier: string }[];
+};
+
+export function createCodeRegionScan() {
+  const scans: Array<CodeRegionScan & { text: string; retainStart: number }> = [];
+  return (text: string): CodeRegionScan => {
     if (!/[`~\t]| {4}/u.test(text)) {
-      return [];
+      return { regions: [], definitions: [] };
     }
     const index = scans.findIndex((scan) => text.startsWith(scan.text));
     const previous = index < 0 ? undefined : scans.splice(index, 1)[0];
     if (previous?.text === text) {
       scans.unshift(previous);
-      return previous.regions;
+      return previous;
     }
     const offset = previous?.retainStart ?? 0;
     const tail = text.slice(offset);
@@ -44,9 +50,15 @@ export function createCodeRegionResolver() {
       ...(previous?.regions.filter((region) => region.end <= offset) ?? []),
       ...ownership.regions,
     ];
-    scans.unshift({ text, retainStart: offset + lineStart, regions });
+    const scan = {
+      text,
+      retainStart: offset + lineStart,
+      regions,
+      definitions: ownership.definitions,
+    };
+    scans.unshift(scan);
     scans.length = Math.min(scans.length, 2);
-    return regions;
+    return scan;
   };
 }
 

@@ -1,9 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { markdownToIRWithMeta } from "../../../packages/markdown-core/src/ir.js";
+import { findMarkdownCodeRegions } from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import {
   canReuseMarkdownOwnership,
   canReuseMarkdownOwnershipForAppend,
   createCodeRegionResolver,
+  createCodeRegionScan,
   findCodeOwnership,
   findCodeRegions,
 } from "./code-regions.js";
@@ -24,7 +26,9 @@ type PendingListItem = {
 };
 type ListMatch = { same: boolean; context?: string; continuation?: ListContinuation };
 type ListMatches = Map<string, ListMatch>;
+type Definitions = readonly { identifier: string }[];
 type RegionScans = {
+  definedIdentifiers: string[];
   settled: Map<number, { end: number; regions: CodeRegions }>;
   tail: ReturnType<typeof createCodeRegionResolver>;
 };
@@ -61,7 +65,8 @@ export function collapseDuplicateParagraphs(text: string): string {
   if (probeDuplicateParagraphs(text) === text) {
     return text;
   }
-  return collapseProtectedParagraphs(text, listCodeRegions(text, findCodeRegions(text)), collapse);
+  const { regions, definitions } = findCodeOwnership(text);
+  return collapseProtectedParagraphs(text, listCodeRegions(text, regions, definitions), collapse);
 }
 
 function orderedListsAfterCode(text: string, regions: CodeRegions) {
@@ -82,7 +87,12 @@ function orderedListsAfterCode(text: string, regions: CodeRegions) {
   return boundaries;
 }
 
-function listCodeRegions(text: string, regions: CodeRegions, scans?: RegionScans) {
+function listCodeRegions(
+  text: string,
+  regions: CodeRegions,
+  definitions: Definitions,
+  scans?: RegionScans,
+) {
   const boundaries = orderedListsAfterCode(text, regions);
   const first = boundaries[0];
   if (
@@ -91,18 +101,31 @@ function listCodeRegions(text: string, regions: CodeRegions, scans?: RegionScans
   ) {
     return regions;
   }
+  const definedIdentifiers = definitions.map(({ identifier }) => identifier.toUpperCase());
+  if (
+    scans &&
+    (scans.definedIdentifiers.length !== definedIdentifiers.length ||
+      definedIdentifiers.some((id, i) => id !== scans.definedIdentifiers[i]))
+  ) {
+    scans.settled.clear();
+    scans.definedIdentifiers = definedIdentifiers;
+  }
   const result = regions.filter((region) => region.end <= first);
   for (const [i, start] of boundaries.entries()) {
     const end = boundaries[i + 1];
     const cached = scans?.settled.get(start);
-    const parts =
-      cached && cached.end === end
-        ? cached.regions
-        : end === undefined && scans
-          ? scans.tail(text.slice(start))
-          : findCodeRegions(text.slice(start, end));
-    if (end !== undefined && scans && cached?.end !== end) {
-      scans.settled.set(start, { end, regions: parts });
+    let parts = cached?.end === end ? cached?.regions : undefined;
+    if (!parts) {
+      const section = text.slice(start, end);
+      parts =
+        section.includes("![") && section.includes("`")
+          ? findMarkdownCodeRegions(section, { definedIdentifiers })
+          : end === undefined && scans
+            ? scans.tail(section)
+            : findCodeRegions(section);
+      if (end !== undefined && scans) {
+        scans.settled.set(start, { end, regions: parts });
+      }
     }
     for (const region of parts) {
       result.push({ ...region, start: region.start + start, end: region.end + start });
@@ -294,11 +317,24 @@ export function createDuplicateParagraphProjector(
   let wasCollapsed = false;
   let wasDuplicate = false;
   let codeProtectionRequired = false;
-  const resolveRegions = createCodeRegionResolver();
-  const scans: RegionScans = { settled: new Map(), tail: createCodeRegionResolver() };
+  const resolveRegions = createCodeRegionScan();
+  const scans: RegionScans = {
+    definedIdentifiers: [],
+    settled: new Map(),
+    tail: createCodeRegionResolver(),
+  };
   const projectPlain = createPlainParagraphProjection(new Map());
-  const projectProtected = (value: string, regions = resolveRegions(value)) =>
-    collapseProtectedParagraphs(value, listCodeRegions(value, regions, scans), projectPlain);
+  let protectedProse = false;
+  const projectProtected = (value: string, { regions, definitions } = resolveRegions(value)) => {
+    const ranges = listCodeRegions(value, regions, definitions, scans);
+    const projected = collapseProtectedParagraphs(value, ranges, projectPlain);
+    const last = ranges.at(-1);
+    protectedProse =
+      projected !== value &&
+      (!last?.block || last.end < value.length - pending.length) &&
+      !/[\r\n]/u.test(pending);
+    return projected;
+  };
   let nonlocalMarkersSeen = false;
   let backticksSeen = false;
   let codeProbeTail: string | undefined;
@@ -477,14 +513,31 @@ export function createDuplicateParagraphProjector(
         normalizedLength += normalized.length;
       }
     }
+    const buffering = mode === "stream" && !added && !completedParagraph;
+    const pendingMarker =
+      buffering &&
+      /[-+*>.)]/u.test(paragraph.slice(-1)) &&
+      /^[ \t>]*(?:[-+*>]|\d{1,9}[.)])$/u.test(paragraph.slice(paragraph.lastIndexOf("\n") + 1));
+    const bufferProse =
+      buffering &&
+      protectedProse &&
+      wasCollapsed &&
+      Boolean(paragraph) &&
+      !newlines &&
+      !/[\r\n]/u.test(appended) &&
+      !pendingMarker &&
+      !/[-:|]/u.test(paragraph.slice(-1)) &&
+      !ownership?.unsettledDefinitionStarts.length;
     let refreshOwnership = false;
     if (protectCode) {
       nonlocalMarkersSeen ||= probe.includes("[") || probe.includes("]");
       backticksSeen ||= probe.includes("`");
       if (
-        nonlocalMarkersSeen &&
-        backticksSeen &&
-        (!ownership || !canReuseMarkdownOwnershipForAppend(previousSource, appended, ownership))
+        (pendingMarker && codeProtectionRequired && /[^ \t\r\n]/u.test(pending)) ||
+        (nonlocalMarkersSeen &&
+          backticksSeen &&
+          !bufferProse &&
+          (!ownership || !canReuseMarkdownOwnershipForAppend(previousSource, appended, ownership)))
       ) {
         ownership = findCodeOwnership(input.text);
         refreshOwnership = true;
@@ -497,24 +550,22 @@ export function createDuplicateParagraphProjector(
         Boolean(ownership?.unsettledDefinitionStarts.length);
       codeProbeTail = probe.slice(-3);
     }
-    const reuseListMatch =
-      mode === "stream" &&
-      !added &&
-      !completedParagraph &&
-      !refreshOwnership &&
-      !codeProtectionRequired;
     const duplicate =
       Boolean(paragraph) &&
       equal &&
       normalizedLength === lastNormalized?.length &&
-      (reuseListMatch ? wasDuplicate : compareLists().same);
+      (buffering && !refreshOwnership && !codeProtectionRequired
+        ? wasDuplicate
+        : compareLists().same);
     const collapsed = hasDuplicate || duplicate;
     let delta = input.delta;
-    if (refreshOwnership || (codeProtectionRequired && nonlocalMarkersSeen && backticksSeen)) {
-      const projected = projectProtected(
-        input.text,
-        refreshOwnership ? ownership?.regions : undefined,
-      );
+    if (bufferProse && collapsed) {
+      delta = "";
+    } else if (
+      refreshOwnership ||
+      (codeProtectionRequired && nonlocalMarkersSeen && backticksSeen)
+    ) {
+      const projected = projectProtected(input.text, refreshOwnership ? ownership : undefined);
       delta =
         input.delta !== null && projected.startsWith(text) ? projected.slice(text.length) : null;
       text = projected;

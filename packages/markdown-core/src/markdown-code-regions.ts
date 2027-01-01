@@ -12,6 +12,7 @@ export function findMarkdownCodeRegions(
   text: string,
   options?: {
     includeFenceBounds?: boolean;
+    definedIdentifiers?: string[];
     ignoreInlineCode?: (start: number, end: number) => boolean;
   },
 ): MarkdownCodeRegion[] {
@@ -44,7 +45,11 @@ export function findMarkdownCodeRegions(
       }
     }
   }
-  const events = postprocess(parser.document().write(preprocess()(text, undefined, true)));
+  const blocks = parser.document().write(preprocess()(text, undefined, true));
+  if (options?.definedIdentifiers) {
+    parser.defined = options.definedIdentifiers;
+  }
+  const events = postprocess(blocks);
   const regions: MarkdownCodeRegion[] = [];
   let imageDepth = 0;
   for (const [phase, token] of events) {

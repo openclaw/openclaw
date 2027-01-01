@@ -144,6 +144,18 @@ it.each([
     "![label `a  b`][id]\n\n![label `a b`][id]\n\n[id]: /url\n\nDone. More.",
     "![label `a  b`][id]\n\n[id]: /url\n\nDone. More.",
   ],
+  [
+    "[id]: /image\n\n    log\n2. Build\n\n   - Test\n\n    - Test\n\n![label `a  b`][id]\n\n![label `a b`][id]",
+    "[id]: /image\n\n    log\n2. Build\n\n   - Test\n\n![label `a  b`][id]",
+  ],
+  [
+    "    log\n2. Build\n\n![label `a  b`][id]\n\n![label `a b`][id]\n\n    log2\n3. Ship\n\n[id]: /image",
+    "    log\n2. Build\n\n![label `a  b`][id]\n\n    log2\n3. Ship\n\n[id]: /image",
+  ],
+  [
+    "    log\n2. Build\n\n   - ![label `a  b`][id]\n\n    - ![label `a b`][id]\n\n[id]: /image",
+    "    log\n2. Build\n\n   - ![label `a  b`][id]\n\n[id]: /image",
+  ],
   ["A\n\nA\n\n    code\n\n    code", "A\n\n    code\n\n    code"],
   ["Status ready.\n\n  Status ready.", "Status ready."],
   ["Start\n\n  Done.\n\n Done.\n\nNext", "Start\n\n  Done.\n\nNext"],
@@ -273,6 +285,8 @@ it.each([
   "Steps\n- Test\n  - Child\n\nSteps\n- Test\n- Child",
   "> - Test\n>   - Child\n\n> - Test\n> - Child",
   "~~~text\nlog\n~~~\n2. Build\n\n   - Test\n\n- Test",
+  "    log\n2. Build\n\n   - ![label `a  b`][id]\n\n    - ![label `a b`][id]",
+  "    log\n2. Build\n\n    [id]: /image\n\n   - ![label `a  b`][id]\n\n    - ![label `a b`][id]",
 ])("preserves distinct list items in a matching paragraph %#", (source) => {
   const filter = text.duplicateParagraphTextFilter;
   const stream = project(filter);
@@ -281,6 +295,39 @@ it.each([
     expect(stream.text).toBe(stream.source);
     expect(filter.transform(stream.source)).toBe(stream.source);
   }
+});
+
+it("resolves image references when a split definition title closes after the list", () => {
+  const first = "    log\n10) Build\n\n    - ![label `a  b`][id]";
+  const pair = first + "\n\n     - ![label `a b`][id]";
+  const title = '\n\n[id]: /image "' + "x".repeat(2100);
+  const stream = project(text.duplicateParagraphTextFilter);
+  expect(stream.append(pair + title).text).toBe(pair + title);
+  expectUpdate(stream.append('"'), first + title + '"', null);
+});
+
+it("preserves indented code after a split list marker while buffering whitespace", () => {
+  const stream = project(text.duplicateParagraphTextFilter);
+  const prefix = "    log\n\nA\n\n1)";
+  stream.append("    log\n\nA\n\nA\n\n1");
+  expectUpdate(stream.append(")"), prefix, ")");
+  expectUpdate(stream.append("\t\t\t"), prefix, "");
+  expectUpdate(stream.append("\u00a0"), prefix + "\t\t\t\u00a0", "\t\t\t\u00a0");
+});
+
+it("keeps paragraph context when whitespace follows a quoted list marker", () => {
+  const stream = project(text.duplicateParagraphTextFilter);
+  stream.append("A\n\nA\n\nx\n >4)");
+  expectUpdate(stream.append("\t\t"), "A\n\nx\n >4)", "");
+  expectUpdate(stream.append("\u00a0"), "A\n\nx\n >4)", "");
+});
+
+it("rechecks table delimiters before buffering trailing whitespace", () => {
+  const first = "Intro `x\ny  z` | q\n--- | ---";
+  const second = "Intro `x\ny z` | q\n--- | ---";
+  const stream = project(text.duplicateParagraphTextFilter);
+  expect(stream.append("A\n\nA\n\n" + first + "\n\n" + second).text).toBe("A\n\n" + first);
+  expect(stream.append("\u00a0").text).toBe("A\n\n" + first + "\n\n" + second);
 });
 
 it("preserves generated fenced code while collapsing surrounding duplicate prose", () => {
