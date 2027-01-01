@@ -422,11 +422,11 @@ it("keeps an explicit failure recipient owed when no channel can be selected", a
 });
 
 it.each([
-  { name: "default policy", failureAlert: undefined, notice: true },
-  { name: "failure notices turned off", failureAlert: { enabled: false }, notice: false },
-])("follows the $name for an owned job's unstarted run", async ({ failureAlert, notice }) => {
+  { name: "posts below the two-failure threshold", failureAlert: { after: 2 }, notice: true },
+  { name: "stays silent with notices off", failureAlert: { enabled: false }, notice: false },
+])("an owned job's first unstarted run $name", async ({ failureAlert, notice }) => {
   await withOwnerConversation(async ({ storePath, cfg, transcript }) => {
-    const cronConfig = failureAlert ? { failureAlert } : {};
+    const cronConfig = { failureAlert };
     let finished = false;
     const cron = new CronService({
       scheduler: createTestGatewayScheduler(),
