@@ -888,10 +888,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         pendingNativeText: restart ? tail : claudeVisibleText(pendingNativeText ?? ""),
       });
       if (restart && resolved && !output) {
-        resolved.preToolText = notes.filter((p) => p.text && p.offset + p.text.length < from);
+        const before = notes.filter((p) => p.text && p.offset + p.text.length < from);
+        const text = resolved.partialOutputRejected && before.pop()?.text;
+        if (text) {
+          return { text, sessionId, usage, pendingNativeText: text, preToolText: before };
+        }
+        resolved.preToolText = before;
         if (!resolved.pendingNativeText) {
-          const text = finalStreamedMessageText();
-          resolved.coveredNativeReplies ??= nativeReplies.coveredByResult(text, resumeCheckpointId);
+          const body = finalStreamedMessageText();
+          resolved.coveredNativeReplies ??= nativeReplies.coveredByResult(body, resumeCheckpointId);
         }
       }
       return resolved;

@@ -24,6 +24,7 @@ import {
   claudeStreamEvent,
   claudeTextDelta as delta,
   createClaudeBackend,
+  createClaudeParser,
   joinJsonlFrames,
 } from "../cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
@@ -239,13 +240,11 @@ describe("CLI execution cancellation", () => {
     const chunk = joinJsonlFrames(...frames, "");
     const adapter = createTestAdapter();
     const saved = createDeferred();
-    const unsubscribe = frames.includes(send)
-      ? onInternalSessionTranscriptUpdate(({ target: t }) => {
-          if (t?.storePath === target.storePath) {
-            saved.resolve();
-          }
-        })
-      : undefined;
+    const unsubscribe = onInternalSessionTranscriptUpdate(({ target: t }) => {
+      if (t?.storePath === target.storePath) {
+        saved.resolve();
+      }
+    });
     if (transport === "node") {
       context.executionTarget = { kind: "node", placement: { nodeId: "node-a" } };
       vi.spyOn(nodeRuntime, "invokeNodeClaudeCliRun").mockImplementation(async ({ onProgress }) => {
@@ -297,11 +296,18 @@ describe("CLI execution cancellation", () => {
   });
   const next = record("next", { type: "text", text: " the file." });
   const opening = record("opening", { type: "text", text: fence.split("\n")[0] });
-  const firstFrame = claudeMessageStart("first");
   const secondFrame = claudeMessageStart("second");
-  const later = [firstFrame, delta("One."), secondFrame, delta("<think>private</think>Two.")];
+  const visible = delta("<think>private</think>Two.");
+  const later = [claudeMessageStart("first"), delta("One."), secondFrame, visible];
   const answer = record("answer", { type: "text", text: "Done." }, "second");
   const short = delta("Checking the file.");
+  it("tracks the visible remainder after a short record and later reasoning", () => {
+    const parser = createClaudeParser();
+    parser.push(joinJsonlFrames(short, note, ""));
+    expect(parser.getOutput(true)?.pendingNativeText).toBe(" the file.");
+    parser.push(joinJsonlFrames(secondFrame, visible, ""));
+    expect(parser.getOutput(true)?.pendingNativeText).toBe(" the file.\n\nTwo.");
+  });
   const longer = record("note", { type: "text", text: "Checking the" });
   const partial = [secondFrame, delta("Partial")];
   const done = { type: "result", result: "Done." };
@@ -317,6 +323,7 @@ describe("CLI execution cancellation", () => {
   const rewrite = [...refusal, claudeMessageStart("response"), short, note, ...finish];
   const raw = delta("Looking.\n<invoke>");
   const clipped = delta("Done.\n<parameter>");
+  const markupOnly = [raw, tool, secondFrame, delta("<parameter>")];
   const ne = record("ne", { type: "text", text: "Ne" }, "second");
   const partialNext = [note, extension, secondFrame, delta("Next"), ne];
   it("filters original native replies on restart", async ({ onTestFinished }) => {
@@ -378,6 +385,7 @@ describe("CLI execution cancellation", () => {
   });
   it.each([
     ["result after interim", [interim, done], "First.\nDone."],
+    ["markup only after tool", markupOnly, "Looking.", undefined, "process"],
     ["after interim markup", [interim, raw, tool, ...last], "First.\nLooking.\n\nDone."],
     ["native opening fence", [delta(fence), opening], fence, "opening"],
     ["alternate process", [note], "Checking", "note", "process"],
@@ -391,8 +399,7 @@ describe("CLI execution cancellation", () => {
     ["unrecorded text before a tool", [delta("Looking."), tool, ...partial], "Looking.\n\nPartial"],
     ["protocol suffix", [delta('Ready.\n<invoke name="Read">')], "Ready."],
   ] as const)("one visible answer: %s", async (_, frames, text, id?: string, via?: string) => {
-    const provider = via ? "alternate-cli" : undefined;
-    const rows = await interrupt(frames, via, undefined, provider);
+    const rows = await interrupt(frames, via, undefined, via ? "alternate-cli" : undefined);
     expect(rows).toMatchObject([{ role: "assistant", stopReason: "aborted", content: [{ text }] }]);
     if (id) {
       expect(rows[0]).toHaveProperty("__openclaw.externalId", id);
