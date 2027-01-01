@@ -12,6 +12,7 @@ import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
+import { ConfiguredUtilityModel } from "../model-setup/configured-model.tsx";
 import { ModelDialog } from "../model-setup/model-dialog.tsx";
 import { renderProviderIcon } from "../model-setup/model-setup-icon-loader.tsx";
 import { formatModelSetupError } from "../model-setup/model-setup-task-result.ts";
@@ -168,6 +169,12 @@ export function ProviderCatalog(props: {
       });
     }
     for (const candidate of detected.candidates) {
+      if (
+        candidate.modelTarget === "utility" &&
+        candidate.modelRef === (detected.utilityModel ?? detected.setupModel)
+      ) {
+        continue;
+      }
       if (!include({ ...candidate, id: candidate.kind, hint: candidate.modelRef })) {
         continue;
       }
@@ -379,6 +386,9 @@ export function ProviderCatalog(props: {
             }}
           />
           <ActivationNotices {...props.setup} />
+          <Show when={!props.accountsOnly && result()}>
+            {(detected) => <ConfiguredUtilityModel {...props.setup} result={detected()} />}
+          </Show>
           <Show when={popular().length}>
             <h3>
               {t("modelProviders.catalog.popular")} ({popular().length})

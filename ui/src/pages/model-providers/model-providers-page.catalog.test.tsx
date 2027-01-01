@@ -447,3 +447,31 @@ it("returns from account methods to the same filtered catalog and local results"
   expect(catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]')).toBe(result);
   expect(page.querySelector("[data-models-login-api-key]")).toBeNull();
 });
+
+it.each(["utilityModel", "setupModel"] as const)(
+  "keeps %s available to open and repair from the catalog",
+  async (field) => {
+    const { page, context, request } = await openDetectedCatalog({
+      [field]: localModel.modelRef,
+      candidates: [{ ...localModel, modelTarget: "utility" }],
+    });
+    const utility = () => page.querySelector("[data-models-catalog] .model-setup__utility");
+    await waitForSolid(() => expect(utility()?.textContent).toContain(localModel.modelRef));
+    const controls = Array.from(utility()!.querySelectorAll("button"));
+    expect(page.querySelector('[data-candidate-kind="provider-auto:ollama"]')).toBeNull();
+    controls.find((button) => button.textContent?.includes("Open setup agent"))!.click();
+    expect(context.navigate).toHaveBeenCalledWith("custodian", { search: "?onboarding=1" });
+    controls.find((button) => button.textContent?.includes("Recheck & repair"))!.click();
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith(
+        "openclaw.setup.activate.start",
+        expect.objectContaining({
+          kind: localModel.kind,
+          modelRef: localModel.modelRef,
+          modelTarget: "utility",
+        }),
+        expect.anything(),
+      ),
+    );
+  },
+);
