@@ -59,6 +59,10 @@ it("exports each command and script tool under its own cron attempt", async () =
     });
     let rejectAlert: (() => Promise<void>) | undefined;
     const noticeDispatched = Promise.withResolvers<void>();
+    const repair = vi.fn(async () => {
+      logMessageDispatchStarted({ channel: "webchat", source: "replyResolver" });
+      logMessageProcessed({ channel: "webchat", outcome: "completed", durationMs: 1 });
+    });
     const cron = new CronService(
       cronTestDeps({
         storePath: state.statePath("cron", "jobs.json"),
@@ -74,6 +78,8 @@ it("exports each command and script tool under its own cron attempt", async () =
           return runCronCommandJob({ ...params, abortSignal: AbortSignal.abort(timeout) });
         },
         admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
+        evaluateCronTrigger: scripts.evaluateTrigger,
+        runCronFailureRepair: repair,
         sendCronFailureAlert: async ({ onDeliverySettled }) => {
           rejectAlert = async () => {
             await onDeliverySettled({
@@ -132,6 +138,23 @@ it("exports each command and script tool under its own cron attempt", async () =
       await evictRetainedContexts();
       await rejectAlert?.();
       await noticeDispatched.promise;
+      const quiet = await cron.add(
+        cronTestInput({
+          displayName: "Quiet monitor",
+          agentId: "main",
+          wakeMode: "now",
+          owner: { agentId: "main", sessionKey: "agent:main:dashboard:monitor" },
+          failureAlert: { after: 1 },
+          trigger: {
+            script: 'return {fire:false,checks:[{id:"reader",requestRepair:"Reader stopped"}]};',
+          },
+          delivery: { mode: "none" },
+        }),
+        { scheduledToolPolicy: { version: 1, mode: "trusted" } },
+      );
+      await cron.run(quiet.id, "force");
+      expect(repair, cron.getJob(quiet.id)?.state.lastError).toHaveBeenCalledOnce();
+      expect(cron.getJob(quiet.id)?.state.lastRunAtMs).toBeUndefined();
       const script = await cron.add(
         cronTestInput({
           displayName: "Read report",
@@ -184,8 +207,27 @@ it("exports each command and script tool under its own cron attempt", async () =
     }
     const spans = receiver.capturedSpans;
     const attempts = spans.filter((span) => span.name === "openclaw.cron.run");
-    expect(attempts).toHaveLength(5);
-    expect(new Set(attempts.map((span) => span.traceId)).size).toBe(5);
+    expect(attempts).toHaveLength(6);
+    expect(new Set(attempts.map((span) => span.traceId)).size).toBe(6);
+    const monitor = attempts.find(
+      (s) => s.attributes["openclaw.cron.job_name"] === "Quiet monitor",
+    );
+    expect(monitor?.spanId).toBeTruthy();
+    expect(monitor?.statusCode).not.toBe(2);
+    const checks = spans.filter((s) => s.name === "openclaw.cron.check");
+    expect(checks).toMatchObject([
+      {
+        traceId: monitor?.traceId,
+        parentSpanId: monitor?.spanId,
+        statusCode: 2,
+        attributes: { "openclaw.cron.job_id": monitor?.attributes["openclaw.cron.job_id"] },
+      },
+    ]);
+    expect(
+      spans.filter(
+        (s) => s.name === "openclaw.message.processed" && s.traceId === monitor?.traceId,
+      ),
+    ).toMatchObject([{ parentSpanId: checks[0]?.spanId }]);
     const idle = attempts.find((s) => s.attributes["openclaw.cron.job_name"] === "Idle only");
     expect.soft(idle?.statusCode).not.toBe(2);
     expect.soft(idle?.attributes["openclaw.outcome"]).toBe("deferred");

@@ -186,17 +186,17 @@ export function captureCronNoticeTrace(
     if (preferred?.spanId) {
       return runWithChildDiagnosticTraceContext(preferred, run);
     }
-    if (occurrence.kind === "run" && attempt?.root) {
-      const root = resolveExportedTraceContext(bridge, attempt.root);
-      if (root?.spanId) {
-        return runWithChildDiagnosticTraceContext(root, run);
-      }
+    const root = attempt?.root && resolveExportedTraceContext(bridge, attempt.root);
+    if (occurrence.kind === "run" && root?.spanId) {
+      return runWithChildDiagnosticTraceContext(root, run);
     }
     if (!bridge.recordCronFailure) {
       return run();
     }
     const { startedAt, endedAt, kind } = occurrence;
-    const trace = createDiagnosticTraceContext();
+    const trace = root?.spanId
+      ? createChildDiagnosticTraceContext(root)
+      : createDiagnosticTraceContext();
     try {
       bridge.recordCronFailure(trace, startedAt, Math.max(0, endedAt - startedAt), kind, jobId);
     } catch {

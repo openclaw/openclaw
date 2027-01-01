@@ -58,6 +58,7 @@ import { createOperationsRecorders, prepareRpcDispatch } from "./service-recorde
 import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
 import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
+import { contextForTraceContext } from "./service-trace-context.js";
 import { resolveTraceOptions } from "./service-trace-options.js";
 import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
@@ -754,7 +755,12 @@ export function createDiagnosticsOtelService(
                 kind === "check" ? "openclaw.cron.check" : "openclaw.cron.run",
                 { ...cronJobSpanAttributes({ id: jobId }), "error.type": "_OTHER" },
                 undefined,
-                { parentContext: ROOT_CONTEXT, startTimeMs: startedAtMs },
+                {
+                  parentContext: context.parentSpanId
+                    ? contextForTraceContext({ ...context, spanId: context.parentSpanId }, "local")
+                    : ROOT_CONTEXT,
+                  startTimeMs: startedAtMs,
+                },
               );
               span.setStatus({ code: SpanStatusCode.ERROR });
               diagnosticsTrace.completeTrackedLifecycleSpan(
