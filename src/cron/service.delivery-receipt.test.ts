@@ -162,6 +162,15 @@ it.each<[string, Runner]>([
       throw new Error("model unavailable");
     },
   ],
+  [
+    "ends with a fatal agent error",
+    async () => ({
+      status: "error",
+      error: "the agent gave no usable answer",
+      delivered: false,
+      deliveryAttempted: false,
+    }),
+  ],
 ])("reports no delivery when a run %s before any send starts", async (_name, runner) => {
   const h = await setup(runner);
   try {

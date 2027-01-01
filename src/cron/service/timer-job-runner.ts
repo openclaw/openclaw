@@ -610,7 +610,6 @@ export function authorCronRunCompletion<
   T extends Pick<
     CronJobRunResult,
     | "status"
-    | "error"
     | "deliveryError"
     | "deliverySuppressionReason"
     | "deliveryState"
@@ -627,7 +626,7 @@ export function authorCronRunCompletion<
       delivery: result.delivery,
       delivered: result.delivered,
       deliveryAttempted: result.deliveryAttempted,
-      error: result.deliveryError ?? result.error,
+      error: result.deliveryError,
       deliverySuppressionReason: result.deliverySuppressionReason,
       deliveryNotStarted,
     });
