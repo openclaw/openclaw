@@ -1,0 +1,37 @@
+---
+summary: "Reconnect to and maintain an existing Northflank OpenClaw deployment"
+title: "Maintain an existing Northflank deployment"
+hidden: true
+---
+
+<a id="how-to-get-started" />
+
+This page is for an existing OpenClaw Northflank template deployment. For a new
+self-managed installation, see [Linux server](/vps).
+
+## Reconnect to the dashboard
+
+Open the existing OpenClaw service's public URL with `/openclaw` appended. Sign
+in with its configured Gateway credential. The original template used
+`OPENCLAW_GATEWAY_TOKEN`; use your password instead if you changed to password
+authentication. Treat either value as an admin secret. See [signing in and
+pairing a browser](/web/control-ui#open-it).
+
+<a id="what-you-get" />
+
+## State and service settings
+
+The original template stored state in `/data/.openclaw` and the workspace in
+`/data/workspace` on a Northflank volume. Check your service variables and
+volume mount before replacing or redeploying the service; your deployment may
+use different paths.
+
+## Connect a channel
+
+Use the dashboard or the service shell to [configure a channel](/channels).
+
+## Next steps
+
+- [Back up and restore OpenClaw](/install/backups#full-archives).
+- [Check Gateway health](/vps#start-the-gateway) or [update OpenClaw](/install/updating).
+- [Move OpenClaw to another host](/install/migrating#move-openclaw-to-a-new-machine).

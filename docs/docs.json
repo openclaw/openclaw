@@ -1343,28 +1343,12 @@
       "destination": "/tools/plugin"
     },
     {
-      "source": "/install/exe-dev",
-      "destination": "/vps#existing-server-links"
-    },
-    {
-      "source": "/install/northflank",
-      "destination": "/vps#existing-server-links"
-    },
-    {
-      "source": "/install/railway",
-      "destination": "/vps#existing-server-links"
-    },
-    {
-      "source": "/install/upstash",
-      "destination": "/vps#existing-server-links"
+      "source": "/railway",
+      "destination": "/install/railway"
     },
     {
       "source": "/northflank",
-      "destination": "/vps#existing-server-links"
-    },
-    {
-      "source": "/railway",
-      "destination": "/vps#existing-server-links"
+      "destination": "/install/northflank"
     },
     {
       "source": "/render",
@@ -1400,11 +1384,11 @@
     },
     {
       "source": "/platforms/exe-dev",
-      "destination": "/vps#existing-server-links"
+      "destination": "/install/exe-dev"
     },
     {
       "source": "/platforms/railway",
-      "destination": "/vps#existing-server-links"
+      "destination": "/install/railway"
     },
     {
       "source": "/platforms/render",
@@ -1412,7 +1396,7 @@
     },
     {
       "source": "/platforms/northflank",
-      "destination": "/vps#existing-server-links"
+      "destination": "/install/northflank"
     },
     {
       "source": "/gateway/trusted-proxy",

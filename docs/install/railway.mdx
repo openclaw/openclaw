@@ -1,0 +1,50 @@
+---
+summary: "Reconnect to and maintain an existing Railway OpenClaw deployment"
+title: "Maintain an existing Railway deployment"
+hidden: true
+---
+
+<a id="one-click-deploy" />
+<a id="deploy-the-template" />
+
+This page is for an existing OpenClaw Railway template deployment. For a new
+self-managed installation, see [Linux server](/vps).
+
+<a id="connect" />
+
+## Reconnect to the dashboard
+
+In Railway, open your service's **Settings → Domains** and find its public
+address. Open `https://<your-railway-domain>/openclaw` and sign in with the
+configured Gateway credential. The original template used
+`OPENCLAW_GATEWAY_TOKEN`; use your password instead if you changed to password
+authentication. Treat either value as an admin secret. See [signing in and
+pairing a browser](/web/control-ui#open-it).
+
+<a id="what-you-get" />
+<a id="add-a-volume" />
+<a id="set-variables" />
+<a id="enable-public-networking" />
+
+## State and service settings
+
+The original template stored state in `/data/.openclaw` and the workspace in
+`/data/workspace` on a Railway volume. Check your service variables and volume
+mount before replacing or redeploying the service; your deployment may differ.
+The original public networking setting forwarded to port `8080`.
+
+## Connect a channel
+
+Use the dashboard or Railway shell to [configure a channel](/channels).
+
+## Backups and migration
+
+[Back up OpenClaw](/install/backups#full-archives) and keep a copy off the
+host before changing a volume or moving the deployment. Follow the [restore
+instructions](/install/backups#restore-a-full-archive) before activating a
+replacement.
+
+## Next steps
+
+- [Check Gateway health](/vps#start-the-gateway) or [update OpenClaw](/install/updating).
+- [Move OpenClaw to another host](/install/migrating#move-openclaw-to-a-new-machine).
