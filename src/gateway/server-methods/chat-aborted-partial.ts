@@ -2,7 +2,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
-import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunDirectAbortReason,
+  readAgentRunAbortCause,
+} from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -12,6 +15,7 @@ import {
 import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { isRequestedChatStop } from "../chat-abort-diagnostics.js";
 import { chatAbortMessageKey } from "../chat-abort-message.js";
 import { readSavedAssistantItemIds } from "../server-chat-transcript-publication.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -35,8 +39,7 @@ export async function prepareChatAbortSessionSnapshot(
   try {
     const value = await loadGatewaySessionEntryReadOnlyInWorker({
       ...params,
-      pointRead: true,
-      reuseAdmittedStore: true,
+      reuseAdmittedStore: params.pointRead,
     });
     return { ok: true, value };
   } catch (error) {
@@ -206,6 +209,7 @@ export function armAbortedPartialFallback(params: {
             cfg: context.getRuntimeConfig(),
             key: sessionKey,
             agentId,
+            pointRead: isRequestedChatStop(readAgentRunAbortCause(reason)) ? true : undefined,
           });
           const producerError = await producer.completed;
           if (isCliPartialOutputRejected(producerError)) {

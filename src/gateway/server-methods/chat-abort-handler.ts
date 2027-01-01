@@ -163,6 +163,7 @@ export async function handleChatAbortRequestWithLifecycle(
   const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) =>
     prepareChatAbortSessionSnapshot({
       excludeInternalEffects: true,
+      pointRead: true,
       cfg: abortCfg,
       key,
       agentId,
@@ -601,6 +602,7 @@ export async function handleChatAbortRequestWithLifecycle(
         hookContext: stopHookContext,
         afterParent: cancelWorker,
         persist: createSessionAbortPersistence({
+          stopRequested: true,
           sessionKey: canonicalAbortSessionKey,
           agentId: abortAgentId,
           lifecycleRevision: abortSessionEntry?.lifecycleRevision,

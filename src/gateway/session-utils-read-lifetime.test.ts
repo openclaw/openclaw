@@ -99,6 +99,22 @@ it("keeps retired-owner discovery on ordinary reads even for a requested point r
     expect(reads.mock.calls.some(([, options]) => options.pointRead)).toBe(false);
   }));
 
+it("leaves a recovery snapshot on ordinary admission", () =>
+  withTranscriptDatabase("retry", async ({ scope }) => {
+    const cfg = {};
+    setRuntimeConfigSnapshot(cfg);
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    using reads = vi.spyOn(sessionStoreLane.pool, "run");
+    const snapshot = await prepareChatAbortSessionSnapshot({
+      cfg,
+      key: scope.sessionKey,
+      agentId: scope.agentId,
+    });
+    expect(snapshot).toMatchObject({ ok: true, value: { entry: { sessionId: scope.sessionId } } });
+    expect(reads).toHaveBeenCalled();
+    expect(reads.mock.calls.some(([, options]) => options.pointRead)).toBe(false);
+  }));
+
 it.for(["sessions", "receipts"] as const)(
   "saves only the stopped chat in order while the %s pool is full",
   (kind, test) =>
@@ -148,7 +164,7 @@ it.for(["sessions", "receipts"] as const)(
           seq: 1,
           stream: "lifecycle",
           ts: 80,
-          data: { phase: "end", startedAt: 1, endedAt: 80 },
+          data: { phase: "end", startedAt: 1, endedAt: 80, aborted: true, stopReason: "timeout" },
         },
       });
       try {
@@ -164,6 +180,7 @@ it.for(["sessions", "receipts"] as const)(
         });
         const stopped = owner.observe({
           ...target,
+          stopRequested: true,
           event: {
             sessionId,
             runId,
@@ -199,6 +216,7 @@ it.for([
       const snapshot = await prepareChatAbortSessionSnapshot({
         cfg: getRuntimeConfig(),
         key,
+        pointRead: true,
       });
       if (!snapshot.ok) {
         throw snapshot.error;

@@ -108,6 +108,7 @@ export async function forceKillSession(params: {
     cfg,
     key: params.sessionKey,
     agentId: params.agentId,
+    pointRead: true,
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<undefined>((resolve) => {
@@ -468,7 +469,12 @@ function forceKillAdmittedSession(params: {
             matchesSessionGeneration({ ...fact, exact: "transcript" }, sessionEntry),
         ))
     ) {
-      const persist = createSessionAbortPersistence({ sessionKey, agentId, lifecycleGeneration });
+      const persist = createSessionAbortPersistence({
+        sessionKey,
+        agentId,
+        lifecycleGeneration,
+        stopRequested: true,
+      });
       await persist(
         { runId: yieldedRunId, sessionId },
         {

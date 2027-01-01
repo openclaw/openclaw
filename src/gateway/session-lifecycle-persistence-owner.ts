@@ -79,7 +79,7 @@ export function createSessionLifecyclePersistenceOwner() {
     const context = captureSessionLifecycleContext(params, cfg);
     const key = JSON.stringify([target.agentId, target.canonicalKey]);
     const previous = pendingBySession.get(key);
-    const stopping = params.event.data?.aborted === true;
+    const stopping = params.stopRequested;
     const promote = stopping ? undefined : (previous?.promote ?? new AbortController());
     const persist = () => prepareGatewaySessionLifecycleEvent(params, context, promote?.signal)();
     const promise = previous
@@ -126,6 +126,7 @@ export function createSessionLifecyclePersistenceOwner() {
     const persist = () =>
       enqueue({
         sessionKey: params.sessionKey,
+        ...(params.stopRequested ? { stopRequested: true } : {}),
         ...(params.agentId ? { agentId: params.agentId } : {}),
         event: params.event,
         ...(params.clientRunId ? { clientRunId: params.clientRunId } : {}),

@@ -65,6 +65,7 @@ import {
   createLazyRuntimeSurface,
 } from "../shared/lazy-runtime.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
+import { isRequestedChatStop } from "./chat-abort-diagnostics.js";
 import {
   bindChatAbortTerminalDispatch,
   captureChatAbortRegistrationGuard,
@@ -510,7 +511,12 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           ) {
             presentation.event = evt;
           }
+          const terminalEntry =
+            terminalEntries?.get(evt.runId) ?? terminalEntries?.get(clientRunId);
           const persistence = sessionLifecyclePersistence.observe({
+            stopRequested:
+              evt.data.aborted === true &&
+              isRequestedChatStop(terminalEntry?.adapter.abortDiagnosticReason),
             queuedCancellation:
               terminalEntries?.get(evt.runId)?.adapter.sessionLifecycleState ===
                 "cancelled-while-queued" && evt.data.startedAt === undefined,

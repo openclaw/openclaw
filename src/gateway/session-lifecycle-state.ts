@@ -39,6 +39,7 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 
 type GatewaySessionLifecycleEventParams = {
   sessionKey: string;
+  stopRequested?: boolean;
   agentId?: string;
   clientRunId?: string;
   event: LifecycleEventLike & { preserveSessionActivity?: true };
@@ -124,7 +125,7 @@ export function prepareGatewaySessionLifecycleEvent(
   }
   const { config, resumeOnShutdown, restartSource } = context;
   const runId = params.event.runId;
-  const priority = params.event.data?.aborted === true ? "stop" : promote;
+  const priority = params.stopRequested ? "stop" : promote;
   const load = ({ pointRead, signal }: LifecycleReadOptions) =>
     loadGatewaySessionEntryReadOnlyInWorker({
       cfg: config,

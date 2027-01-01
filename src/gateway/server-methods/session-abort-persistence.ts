@@ -11,6 +11,7 @@ import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.
 
 export function createSessionAbortPersistence(params: {
   sessionKey: string;
+  stopRequested: boolean;
   agentId?: string;
   lifecycleRevision?: string;
   startedAt?: number;
@@ -58,6 +59,7 @@ export function createSessionAbortPersistence(params: {
       }
     }
     await persistGatewaySessionLifecycleEvent({
+      stopRequested: params.stopRequested,
       sessionKey: yielded?.chat.sessionKey ?? params.sessionKey,
       agentId: yielded?.chat.agentId ?? params.agentId,
       event,
