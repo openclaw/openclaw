@@ -104,7 +104,6 @@ function packageFixture(fakeTools: boolean, prefix = "openclaw-dist-") {
   const tools = files.file("tools");
   const scripts = files.file("scripts");
   mkdirSync(tools);
-  installDiskImageRuntime(tools);
   mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
   for (const file of [
     "package-mac-dist.sh",
@@ -135,6 +134,7 @@ function packageFixture(fakeTools: boolean, prefix = "openclaw-dist-") {
 function makeCheckpointFixture(prefix?: string) {
   const f = packageFixture(true, prefix);
   const { root, tools } = f;
+  installDiskImageRuntime(tools);
   const fake = path.join(tools, "fake");
   writeFileSync(
     fake,
@@ -797,6 +797,58 @@ fi
     expectSuccess(f.run(options));
     expect(f.exists("fresh-build-started")).toBe(true);
     expect(f.read("submissions")).toBe(submissions.repeat(2));
+  },
+);
+
+it.runIf(process.platform === "darwin")(
+  "resolves a missing mount below a symlink and checks binary hdiutil data before cleanup",
+  () => {
+    const root = checkpointDirs.make("openclaw-disk-image-");
+    symlinkSync(".", path.join(root, "alias"), "dir");
+    symlinkSync("loop", path.join(root, "loop"), "dir");
+    const input = `<plist version="1.0"><dict><key>images</key><array>
+      <dict><key>image-path</key><string>loop/unrelated.dmg</string></dict>
+      <dict>
+      <key>image-path</key><string>alias/./archive.dmg</string>
+      <key>metadata</key><data>YWJj</data>
+      <key>system-entities</key><array>
+        <dict><key>dev-entry</key><string>/dev/disk8s1</string>
+          <key>mount-point</key><string>alias/removed/mount</string></dict>
+        <dict><key>dev-entry</key><string>/dev/disk8</string></dict>
+        <dict><key>dev-entry</key><string>/dev/disk12</string></dict>
+      </array></dict></array></dict></plist>`;
+    const binary = spawnSync("/usr/bin/plutil", ["-convert", "binary1", "-o", "-", "-"], {
+      input,
+    });
+    expect(binary.status, binary.stderr.toString()).toBe(0);
+    const probe = (plist: Buffer, status = 0) =>
+      spawnSync(
+        "/bin/bash",
+        [
+          "-c",
+          `source "$1"
+hdiutil() { [[ "$*" == "info -plist" ]] || exit 90; cat; return "$HDI_STATUS"; }
+disk_image_devices archive.dmg "" removed/mount`,
+          "probe",
+          path.resolve("scripts/lib/mac-disk-image.sh"),
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          input: plist,
+          env: { PATH: "/usr/bin:/bin", HDI_STATUS: String(status) },
+        },
+      );
+    const result = probe(binary.stdout);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("/dev/disk8\n");
+    const failed = probe(binary.stdout, 17);
+    expect(failed.status).not.toBe(0);
+    expect(failed.stdout).toBe("");
+    expect(failed.stderr).toContain("hdiutil info failed with exit code 17");
+    const malformed = probe(Buffer.from("not a property list"));
+    expect(malformed.status).not.toBe(0);
+    expect(malformed.stderr).toContain("invalid hdiutil info");
   },
 );
 

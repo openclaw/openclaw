@@ -6,7 +6,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -239,56 +238,6 @@ describe("create-dmg plist validation", () => {
 });
 
 describe.runIf(process.platform === "darwin")("create-dmg ownership boundaries", () => {
-  it("resolves a missing mount below a symlink and checks binary hdiutil data before cleanup", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "openclaw-disk-image-"));
-    tempDirs.push(root);
-    symlinkSync(".", path.join(root, "alias"), "dir");
-    symlinkSync("loop", path.join(root, "loop"), "dir");
-    const input = `<plist version="1.0"><dict><key>images</key><array>
-      <dict><key>image-path</key><string>loop/unrelated.dmg</string></dict>
-      <dict>
-      <key>image-path</key><string>alias/./archive.dmg</string>
-      <key>metadata</key><data>YWJj</data>
-      <key>system-entities</key><array>
-        <dict><key>dev-entry</key><string>/dev/disk8s1</string>
-          <key>mount-point</key><string>alias/removed/mount</string></dict>
-        <dict><key>dev-entry</key><string>/dev/disk8</string></dict>
-        <dict><key>dev-entry</key><string>/dev/disk12</string></dict>
-      </array></dict></array></dict></plist>`;
-    const binary = spawnSync("/usr/bin/plutil", ["-convert", "binary1", "-o", "-", "-"], {
-      input,
-    });
-    expect(binary.status, binary.stderr.toString()).toBe(0);
-    const probe = (plist: Buffer, status = 0) =>
-      spawnSync(
-        "/bin/bash",
-        [
-          "-c",
-          `source "$1"
-hdiutil() { [[ "$*" == "info -plist" ]] || exit 90; cat; return "$HDI_STATUS"; }
-disk_image_devices archive.dmg "" removed/mount`,
-          "probe",
-          path.resolve("scripts/lib/mac-disk-image.sh"),
-        ],
-        {
-          cwd: root,
-          encoding: "utf8",
-          input: plist,
-          env: { PATH: "/usr/bin:/bin", HDI_STATUS: String(status) },
-        },
-      );
-    const result = probe(binary.stdout);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe("/dev/disk8\n");
-    const failed = probe(binary.stdout, 17);
-    expect(failed.status).not.toBe(0);
-    expect(failed.stdout).toBe("");
-    expect(failed.stderr).toContain("hdiutil info failed with exit code 17");
-    const malformed = probe(Buffer.from("not a property list"));
-    expect(malformed.status).not.toBe(0);
-    expect(malformed.stderr).toContain("invalid hdiutil info");
-  });
-
   it.each(["", "nested/artifacts"])(
     "publishes to %s without touching caller siblings",
     (subdirectory) => {
