@@ -122,12 +122,21 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
   const modernArguments = new Map<number | string, ModernArgumentState>();
   const pendingFollowingDeltas: ChatCompletionChunk.Choice.Delta[] = [];
 
+  const discardPendingLegacyCall = () => {
+    if (pendingLegacyToolCall) {
+      normalize.discardedLegacyCall = true;
+      pendingLegacyArgumentBytes = 0;
+      pendingLegacyToolCall = undefined;
+    }
+  };
+
   // `null` means "no arguments yet" while the stream is open. A call that only
   // ever carried `null` still settles with no arguments, so keep the same
   // malformed-arguments rejection the re-encode path produced before. Called at
   // a finish_reason and again at the end of the stream, because managed streams
   // may terminate on a clean [DONE] without one.
   const settle = () => {
+    discardPendingLegacyCall();
     if ([...new Set(modernArguments.values())].some((state) => state.nullOnly)) {
       parseTerminalToolCallArguments(null);
     }
@@ -283,9 +292,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
     }
 
     if (finishReason) {
-      normalize.discardedLegacyCall = true;
-      pendingLegacyArgumentBytes = 0;
-      pendingLegacyToolCall = undefined;
+      discardPendingLegacyCall();
       return [...leadingDeltas, ...takePendingFollowingDeltas()];
     }
 
@@ -297,7 +304,7 @@ export function finalizeOpenAICompletionsToolCalls(
   output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">,
   options: {
     allowSilentToolCallPromotion?: boolean;
-    discardedLegacyCall?: boolean;
+    preserveEmptyToolFinish?: boolean;
     onConfirmedToolCall?: (block: ToolCall, contentIndex: number) => void;
   } = {},
 ): void {
@@ -308,7 +315,7 @@ export function finalizeOpenAICompletionsToolCalls(
     output.content.some((block) => block.type === "text" && block.text.trim().length > 0);
 
   if (output.stopReason === "toolUse" && !hasToolCalls) {
-    if (options.discardedLegacyCall || hasVisibleText()) {
+    if (!options.preserveEmptyToolFinish || hasVisibleText()) {
       output.stopReason = "stop";
     }
     return;

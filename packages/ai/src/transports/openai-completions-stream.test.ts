@@ -50,6 +50,46 @@ function toolDelta(args: string, name: string | undefined, id: string, index?: n
 }
 
 describe("openai completions stream", () => {
+  it("keeps the disabled reasoning error on a call-less tool finish", async () => {
+    const { run } = streamFixture(makeCompletionsModel({ reasoning: false }));
+    await expect(
+      run(
+        [
+          makeCompletionsChunk({ reasoning_content: "thinking" }),
+          makeCompletionsChunk({}, "tool_calls"),
+        ],
+        { emitReasoning: false },
+      ),
+    ).rejects.toMatchObject({ code: "reasoning_disabled" });
+  });
+
+  it("keeps a reasoning-only reply distinct from an empty tool finish", async () => {
+    const { run, output } = streamFixture(makeCompletionsModel({ reasoning: true }));
+    await run([makeCompletionsChunk({ reasoning_content: "thinking" }, "tool_calls")]);
+    expect(output.stopReason).toBe("stop");
+    expect(output.content).toMatchObject([{ type: "thinking", thinking: "thinking" }]);
+  });
+
+  it("does not retry a tool finish after stripping reasoning tags", async () => {
+    const { run, output } = streamFixture();
+    await run([makeCompletionsChunk({ content: "<think>thought</think>" }, "tool_calls")], {
+      strictReasoningTags: true,
+      emitReasoning: false,
+    });
+    expect(output.stopReason).toBe("stop");
+  });
+
+  it("discards a provisional legacy call on a finish-only tool_calls frame", async () => {
+    const { run, events, output } = streamFixture();
+    await run([
+      makeCompletionsChunk({ function_call: { name: "read", arguments: "{" } }),
+      { choices: [{ index: 0, finish_reason: "tool_calls" }] },
+    ]);
+    expect(output.stopReason).toBe("stop");
+    expect(output.content).toEqual([]);
+    expect(events.some((event) => event.type.startsWith("toolcall"))).toBe(false);
+  });
+
   it.each([
     { parts: [], expected: "toolUse" },
     { parts: ["   "], expected: "toolUse" },
