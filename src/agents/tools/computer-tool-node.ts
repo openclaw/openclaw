@@ -258,10 +258,12 @@ export class ComputerToolSession {
     imageCoordinates?: ComputerObservationState["imageCoordinates"],
   ): void {
     const observationId = result.observation?.observationId;
-    if (observationId && resolved.capabilities) {
+    const targetKey = computerHostKey(resolved.target);
+    const capabilities = this.executionTargets.get(targetKey)?.capabilities;
+    if (observationId && capabilities) {
       this.observationState = {
-        targetKey: computerHostKey(resolved.target),
-        providerGeneration: resolved.capabilities.provider.generation,
+        targetKey,
+        providerGeneration: capabilities.provider.generation,
         observationId,
         imageCoordinates,
       };
@@ -441,8 +443,7 @@ export class ComputerToolSession {
     signal?.throwIfAborted();
     this.setTarget(resolved.target);
     this.observationState = undefined;
-    const binding = this.executionTargets.get(computerHostKey(resolved.target))!;
-    const request: Parameters<ComputerBinding["invoke"]>[0] = {
+    await this.invokeReopeningGateway(resolved.target, {
       command: COMPUTER_ACT_COMMAND,
       commandParams: { action: "__take_control", executionId: this.options.executionId },
       idempotencyKey: nodeToolIdempotencyKey({
@@ -451,9 +452,17 @@ export class ComputerToolSession {
         toolCallId,
       }),
       signal,
-    };
+    });
+    signal?.throwIfAborted();
+  }
+
+  private async invokeReopeningGateway(
+    target: ComputerTarget,
+    request: Parameters<ComputerBinding["invoke"]>[0],
+  ): Promise<unknown> {
+    const binding = this.executionTargets.get(computerHostKey(target))!;
     try {
-      await binding.invoke(request);
+      return await binding.invoke(request);
     } catch (error) {
       if (
         binding.host.host !== "gateway" ||
@@ -462,10 +471,9 @@ export class ComputerToolSession {
       ) {
         throw error;
       }
-      const refreshed = await this.refreshGatewayBinding(binding, resolved.target, signal);
-      await refreshed.invoke(request);
+      const refreshed = await this.refreshGatewayBinding(binding, target, request.signal);
+      return await refreshed.invoke(request);
     }
-    signal?.throwIfAborted();
   }
 
   private async refreshGatewayBinding(
@@ -594,7 +602,8 @@ export class ComputerToolSession {
     }
     const dialogAction =
       "dialogAction" in params.wireParams ? params.wireParams.dialogAction : undefined;
-    if (isComputerObservationAction(params.wireParams.action, dialogAction)) {
+    const isObservation = isComputerObservationAction(params.wireParams.action, dialogAction);
+    if (isObservation) {
       this.retainFrame(params.resolved.target);
     } else {
       this.prepareScreenshotTarget(params.resolved.target);
@@ -605,21 +614,26 @@ export class ComputerToolSession {
     if (params.wireParams.action === "left_mouse_down") {
       this.heldButtonTarget = params.resolved.target;
     }
+    const request: Parameters<ComputerBinding["invoke"]>[0] = {
+      command: COMPUTER_ACT_COMMAND,
+      commandParams,
+      timeoutMs: invokeTimeoutMs,
+      idempotencyKey: nodeToolIdempotencyKey({
+        command: COMPUTER_ACT_COMMAND,
+        scope: this.options.idempotencyScope,
+        toolCallId: params.toolCallId,
+        purpose: params.purpose,
+      }),
+      signal: params.signal,
+    };
     let actResult: ComputerActResult;
     try {
       actResult = parseComputerActPayload(
-        await this.executionTargets.get(computerHostKey(params.resolved.target))!.invoke({
-          command: COMPUTER_ACT_COMMAND,
-          commandParams,
-          timeoutMs: invokeTimeoutMs,
-          idempotencyKey: nodeToolIdempotencyKey({
-            command: COMPUTER_ACT_COMMAND,
-            scope: this.options.idempotencyScope,
-            toolCallId: params.toolCallId,
-            purpose: params.purpose,
-          }),
-          signal: params.signal,
-        }),
+        isObservation
+          ? await this.invokeReopeningGateway(params.resolved.target, request)
+          : await this.executionTargets
+              .get(computerHostKey(params.resolved.target))!
+              .invoke(request),
       );
     } catch (err) {
       if (params.wireParams.action === "left_mouse_down" && isDefinitiveComputerActRejection(err)) {

@@ -392,10 +392,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             frozen.mixedInput === mixedInput
               ? frozen.tools
               : undefined;
-          const reuseFrozenTools =
-            frozenTools?.pairedComputerUseAvailabilityKey !== undefined ? frozenTools : undefined;
-          // Revalidate paired-computer tools through normal tool resolution so the
-          // live node catalog check runs in the grant's caller scope.
+          const reuseFrozenTools = frozenTools?.pairedComputerUse ? frozenTools : undefined;
           let scopedTools: McpLoopbackScopedTools;
           try {
             const restoreExecRequest = boundClientGrant?.withExecRequestTurn;
@@ -468,10 +465,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
             return;
           }
-          if (
-            grantRow &&
-            (scopedTools.reusable || scopedTools.pairedComputerUseAvailabilityKey !== undefined)
-          ) {
+          if (grantRow && (scopedTools.reusable || scopedTools.pairedComputerUse)) {
             grantTools.set(grantRow, { cfg: toolCfg, registry, mixedInput, tools: scopedTools });
           }
 

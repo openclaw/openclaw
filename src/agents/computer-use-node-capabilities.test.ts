@@ -140,6 +140,7 @@ it("updates the advertised surface after the local node and pairing owners chang
     const reconnected = await load();
     expect(reconnected?.prepared?.actions).toEqual(["screenshot", "type"]);
     expect(reconnected?.cacheKey).not.toBe(connected?.cacheKey);
+    expect(reconnected?.targetKey).not.toBe(connected?.targetKey);
     context.nodeRegistry.unregister("connection-paired-node");
     await expectPrepared({ actions: [] });
   });
@@ -194,6 +195,7 @@ it("observes the local computer owner's config and provider publications", async
       gateway: { configured: true, available: false },
     });
     expect(startComputerHostProcess).not.toHaveBeenCalled();
+    const stopped = await load();
 
     let active = true;
     vi.mocked(startComputerHostProcess).mockReturnValue({
@@ -208,8 +210,12 @@ it("observes the local computer owner's config and provider publications", async
     });
     await service.status({ probe: true });
     await expectPrepared({ gateway: { configured: true, available: true } });
+    const running = await load();
+    expect(running?.cacheKey).not.toBe(stopped?.cacheKey);
+    expect(running?.targetKey).toBe(stopped?.targetKey);
     active = false;
     await expectPrepared({ gateway: { configured: true, available: false } });
+    expect((await load())?.targetKey).toBe(stopped?.targetKey);
 
     publishProvider(["screenshot", "type"]);
     await expectPrepared({ actions: ["screenshot", "type"] });
@@ -219,6 +225,7 @@ it("observes the local computer owner's config and provider publications", async
       actions: [],
       gateway: { configured: false, available: false },
     });
+    expect((await load())?.targetKey).not.toBe(stopped?.targetKey);
     config = { plugins: { entries: { fixture: { enabled: true } } } };
     await expectPrepared({ actions: ["screenshot", "type"] });
   });

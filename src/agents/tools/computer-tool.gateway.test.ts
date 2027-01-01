@@ -480,17 +480,17 @@ describe("computer Gateway and node targets", () => {
     ["node", "screenshot"],
     ["gateway", "take_control"],
     ["node", "take_control"],
+    ["gateway", "list_windows"],
+    ["node", "list_windows"],
   ] as const)("bounds stale recovery on %s for %s", async (target, action) => {
-    gatewayComputerStatusMock.mockResolvedValue({
-      configured: true,
-      available: true,
-      computerUse: v2Descriptor(["screenshot"]),
-    });
+    const computerUse = v2Descriptor(["screenshot", "list_windows"]);
+    gatewayComputerStatusMock.mockResolvedValue({ configured: true, available: true, computerUse });
+    listNodesMock.mockResolvedValue([macComputerNode({ computerUse })]);
     callGatewayToolMock.mockRejectedValue(
       new Error(
-        action === "take_control"
-          ? "COMPUTER_STALE_OBSERVATION: refresh the Gateway computer before acting"
-          : "COMPUTER_STALE_OBSERVATION: native capture retired",
+        action === "screenshot"
+          ? "COMPUTER_STALE_OBSERVATION: native capture retired"
+          : "COMPUTER_STALE_OBSERVATION: refresh the Gateway computer before acting",
       ),
     );
     const tool = createHostedComputerTool();
@@ -500,6 +500,38 @@ describe("computer Gateway and node targets", () => {
     expect(callGatewayToolMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 1);
     expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 0);
     expect(listNodesMock).toHaveBeenCalledTimes(target === "gateway" ? 0 : 1);
+  });
+
+  it("accepts input bound to an observation that reopened the Gateway", async () => {
+    const first = v2Descriptor(["get_accessibility_tree", "left_click"]);
+    const second = { ...first, provider: { ...first.provider, generation: "generation-2" } };
+    gatewayComputerStatusMock
+      .mockResolvedValueOnce({ configured: true, available: true, computerUse: first })
+      .mockResolvedValue({ configured: true, available: true, computerUse: second });
+    callGatewayToolMock.mockImplementation(async (_method, _options, request) => {
+      if (request.generation === first.provider.generation) {
+        throw new Error("COMPUTER_STALE_OBSERVATION: Gateway computer generation changed");
+      }
+      return request.params.action === "get_accessibility_tree"
+        ? { payload: { ok: true, observation: { kind: "screen", observationId: "reopened" } } }
+        : screenshotPayload();
+    });
+    const tool = createHostedComputerTool();
+    await tool.execute("observe", { action: "get_accessibility_tree", target: "gateway" });
+    callGatewayToolMock.mockResolvedValueOnce({ payload: { ok: true } });
+    await tool.execute("input", {
+      action: "left_click",
+      elementRef: "button",
+      observationId: "reopened",
+    });
+    expect(
+      callGatewayToolMock.mock.calls
+        .map((call) => call[2])
+        .find((request) => request.params.action === "left_click"),
+    ).toMatchObject({
+      generation: second.provider.generation,
+      params: { elementRef: "button", observationId: "reopened" },
+    });
   });
 
   it("explains the paired-node retry for an explicit Gateway target when no Gateway provider is configured", async () => {

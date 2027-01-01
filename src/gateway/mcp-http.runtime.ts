@@ -75,8 +75,7 @@ export type McpLoopbackScopedTools = {
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
   sessionFacts: ReturnType<typeof captureMcpCatalogSessionFacts>;
-  /** Fingerprint of the live paired-computer catalog these tools were built from. */
-  pairedComputerUseAvailabilityKey?: string;
+  pairedComputerUse?: Pick<PairedComputerUseAvailability, "cacheKey" | "targetKey">;
   reusable: boolean;
 };
 
@@ -103,7 +102,6 @@ type McpLoopbackScopeParams = {
   onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
   nodeExecAvailability?: Awaited<ReturnType<typeof loadNodeExecAvailability>>;
   pairedComputerUseAvailability?: PairedComputerUseAvailability;
-  /** Frozen grant tool set to reuse if the live paired-computer catalog still matches. */
   reuseTools?: McpLoopbackScopedTools;
   signal?: AbortSignal;
 };
@@ -245,17 +243,18 @@ async function resolvePairedComputerNodeScope(
     return { params };
   }
   const reuseTools = params.reuseTools;
-  if (reuseTools?.pairedComputerUseAvailabilityKey !== undefined) {
+  if (reuseTools?.pairedComputerUse) {
     const availability = await loadPairedComputerUseAvailabilityForSurface({
       computerAllowed: true,
       modelHasVision: params.context.modelHasVision,
       signal: params.signal,
     });
     params.assertCurrent();
-    if (availability?.cacheKey === reuseTools.pairedComputerUseAvailabilityKey) {
+    if (availability?.targetKey === reuseTools.pairedComputerUse.targetKey) {
+      const catalogCurrent = availability.cacheKey === reuseTools.pairedComputerUse.cacheKey;
       return {
         params: { ...params, pairedComputerUseAvailability: availability },
-        ...(reuseTools.reusable ? { policyResolved: reuseTools } : {}),
+        ...(reuseTools.reusable && catalogCurrent ? { policyResolved: reuseTools } : {}),
       };
     }
   }
@@ -452,41 +451,38 @@ async function constructMcpLoopbackTools(
   );
   const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
   const resolvedTools = tools.filter((tool) => presentedNames.has(tool.name));
-  // Live-fact catalogs (node exec availability or portal session facts) rebuild
-  // each call, but the paired computer tool owns screenshot frames and
-  // observationIds. Carry that instance across rebuilds while the paired-node
-  // catalog fingerprint is unchanged.
-  const preservedComputerTool =
-    params.reuseTools?.pairedComputerUseAvailabilityKey !== undefined &&
-    params.reuseTools.pairedComputerUseAvailabilityKey ===
-      params.pairedComputerUseAvailability?.cacheKey
-      ? params.reuseTools.tools.find(
-          (tool) =>
-            readMcpLoopbackToolName(tool) === "computer" && isAgentToolExecutionAvailable(tool),
-        )
+  const pairedComputerUse = params.pairedComputerUseAvailability;
+  const isLiveComputer = (tool: McpLoopbackTool) =>
+    readMcpLoopbackToolName(tool) === "computer" && isAgentToolExecutionAvailable(tool);
+  const heldComputer =
+    pairedComputerUse &&
+    params.reuseTools?.pairedComputerUse?.targetKey === pairedComputerUse.targetKey
+      ? params.reuseTools.tools.find(isLiveComputer)
       : undefined;
-  const toolsWithPreservedComputer =
-    preservedComputerTool === undefined
-      ? resolvedTools
-      : resolvedTools.map((tool) =>
-          readMcpLoopbackToolName(tool) === "computer" &&
-          isAgentToolExecutionAvailable(tool) &&
-          tool !== preservedComputerTool
-            ? preservedComputerTool
-            : tool,
-        );
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools: toolsWithPreservedComputer,
+    tools: heldComputer
+      ? resolvedTools.map((tool) =>
+          isLiveComputer(tool)
+            ? copyAgentToolMetadata(heldComputer, {
+                ...heldComputer,
+                description: tool.description,
+                parameters: tool.parameters,
+              })
+            : tool,
+        )
+      : resolvedTools,
     toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
-    ...(params.pairedComputerUseAvailability
-      ? { pairedComputerUseAvailabilityKey: params.pairedComputerUseAvailability.cacheKey }
+    ...(pairedComputerUse
+      ? {
+          pairedComputerUse: {
+            cacheKey: pairedComputerUse.cacheKey,
+            targetKey: pairedComputerUse.targetKey,
+          },
+        }
       : {}),
-    // Computer tool state (screenshot frames, window observations) lives on the
-    // tool instance. A grant may keep that set while the paired-computer catalog
-    // fingerprint in pairedComputerUseAvailabilityKey stays current.
     reusable: !sessionFacts && !params.nodeExecAvailability,
   };
 }

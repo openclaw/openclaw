@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { createTestAdmittedRunContext } from "../agents/admitted-run-context.test-support.js";
 import {
   gateAgentToolExecution,
@@ -11,6 +12,11 @@ import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
 import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { attachToolAllowlistIntersection } from "../agents/tool-policy.js";
 import { createComputerTool } from "../agents/tools/computer-tool.js";
+import { wrapToolWithGatewayCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import {
+  claimAgentRunDelegatedAuthority,
+  releaseAgentRunDelegatedAuthority,
+} from "../infra/agent-run-registry.js";
 import {
   resolveMcpLoopbackPolicyTools as resolvePolicy,
   resolveMcpLoopbackScopedTools as resolveExact,
@@ -18,6 +24,7 @@ import {
 
 const resolveGatewayScopedTools = vi.hoisted(() => vi.fn());
 const listNodes = vi.hoisted(() => vi.fn());
+const callGatewayComputer = vi.hoisted(() => vi.fn());
 const gatewayContextMock = vi.hoisted(() => ({ value: undefined as object | undefined }));
 const sessionRowProjectionMock = vi.hoisted(() => ({ value: undefined as unknown }));
 
@@ -26,17 +33,22 @@ vi.mock("../agents/tools/gateway.js", async (importOriginal) => ({
   callGatewayTool: async (
     method: string,
     _opts: unknown,
-    _args: unknown,
+    args: unknown,
     options: { signal?: AbortSignal },
   ) => {
     if (method === "node.list") {
       return { nodes: await listNodes(options.signal) };
     }
-    if (method === "computer.status") {
-      return { configured: false, available: false };
+    if (method === "computer.status" || method === "computer.invoke") {
+      return await callGatewayComputer(method, args);
     }
     throw new Error(`Unexpected Gateway method: ${method}`);
   },
+}));
+
+vi.mock("../utils/sleep.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils/sleep.js")>()),
+  sleep: async () => {},
 }));
 
 vi.mock("./tool-resolution.js", () => ({
@@ -100,6 +112,7 @@ function scopeParams({
 
 beforeEach(() => {
   listNodes.mockReset().mockResolvedValue([]);
+  callGatewayComputer.mockReset().mockResolvedValue({ configured: false, available: false });
   gatewayContextMock.value = undefined;
   sessionRowProjectionMock.value = undefined;
   resolveGatewayScopedTools
@@ -376,13 +389,107 @@ describe("MCP loopback Computer Use schema", () => {
     const first = await resolveExact(params);
     expect(first.sessionFacts).toBeDefined();
     expect(first.reusable).toBe(false);
-    expect(first.pairedComputerUseAvailabilityKey).toBeDefined();
+    const buildsBeforeSecond = buildCount;
     const second = await resolveExact({ ...params, reuseTools: first });
 
-    expect(buildCount).toBeGreaterThan(1);
-    expect(second.tools.find((tool) => tool.name === "computer")).toBe(
-      first.tools.find((tool) => tool.name === "computer"),
+    expect(buildCount).toBeGreaterThan(buildsBeforeSecond);
+    expect(await second.tools[0]!.execute("second", {})).toEqual(
+      await first.tools[0]!.execute("first", {}),
     );
+  });
+
+  it("keeps a Gateway frame clickable through a driver start and recovers after it idles", async () => {
+    let starts = 0;
+    let running = false;
+    const clicks: unknown[] = [];
+    const describeDriver = () => {
+      const { computerUse } = computerNode("gateway", [
+        "screenshot",
+        "left_click",
+        ...(running ? ["list_windows"] : []),
+      ]);
+      const generation = running ? `driver-${starts}` : "declared";
+      return { ...computerUse, provider: { ...computerUse.provider, generation } };
+    };
+    callGatewayComputer.mockImplementation(async (method, request) => {
+      if (method === "computer.status") {
+        if (request.probe && !running) {
+          running = true;
+          starts += 1;
+        }
+        return { configured: true, available: running, computerUse: describeDriver() };
+      }
+      if (!running || request.generation !== `driver-${starts}`) {
+        throw new Error("COMPUTER_STALE_OBSERVATION: refresh the Gateway computer before acting");
+      }
+      if (request.command === "screen.snapshot") {
+        return {
+          payload: {
+            format: "png",
+            base64:
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+            displayFrameId: `${request.generation}-frame`,
+          },
+        };
+      }
+      if (request.params.action === "left_click") {
+        clicks.push([request.generation, request.params.displayFrameId]);
+      }
+      return { payload: { ok: true } };
+    });
+
+    const operationalRunInstance = createOperationalRunInstanceRef("gateway-driver-lifecycle");
+    const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+    resolveGatewayScopedTools.mockImplementation(({ pairedNodeComputerUse }) => ({
+      agentId: "main",
+      tools: [
+        wrapToolWithGatewayCallerIdentity(createComputerTool({ pairedNodeComputerUse }), {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          operationalRunInstance,
+          approvalAuthority: authority,
+          gatewayContextResolver: () => ({}) as never,
+        }),
+      ],
+    }));
+    const scope = scopeParams({
+      sessionKey: "agent:main:main",
+      senderIsOwner: true,
+      modelHasVision: true,
+    });
+    let resolved: Awaited<ReturnType<typeof resolveExact>> | undefined;
+    let calls = 0;
+    const call = async (args: Record<string, unknown>) => {
+      resolved = await resolveExact({ ...scope, reuseTools: resolved });
+      const computer = resolved.tools.find((tool) => tool.name === "computer")!;
+      return await computer.execute(`call-${++calls}`, args);
+    };
+    const takeScreenshot = async () =>
+      ((await call({ action: "screenshot" })) as { details: { frameId: string } }).details.frameId;
+    const click = (frameId: string) => call({ action: "left_click", coordinate: [0, 0], frameId });
+
+    try {
+      const coldFrame = await takeScreenshot();
+      expect(readComputerActions(resolved!)).not.toContain("list_windows");
+      await click(coldFrame);
+      expect(clicks).toEqual([["driver-1", "driver-1-frame"]]);
+      expect(readComputerActions(resolved!)).toContain("list_windows");
+
+      const lastFrame = await takeScreenshot();
+      running = false;
+      await expect(click(lastFrame)).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+      expect(clicks).toHaveLength(1);
+
+      await call({ action: "list_windows" });
+      await expect(click(lastFrame)).rejects.toThrow("Take a `screenshot` first");
+      await click(await takeScreenshot());
+      expect(clicks).toEqual([
+        ["driver-1", "driver-1-frame"],
+        ["driver-2", "driver-2-frame"],
+      ]);
+    } finally {
+      releaseAgentRunDelegatedAuthority(authority);
+    }
   });
 
   it("unions approved actions across distinct paired node identities", async () => {

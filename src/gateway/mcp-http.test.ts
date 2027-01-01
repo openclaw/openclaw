@@ -98,7 +98,9 @@ const loadPairedComputerUseAvailabilityMock = vi.hoisted(() =>
   vi.fn(
     async (
       _params: unknown,
-    ): Promise<{ cacheKey: string; prepared?: Record<string, unknown> } | undefined> => undefined,
+    ): Promise<
+      { cacheKey: string; targetKey: string; prepared?: Record<string, unknown> } | undefined
+    > => undefined,
   ),
 );
 
@@ -1574,10 +1576,12 @@ describe("mcp loopback server", () => {
     expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(builds + 1);
   });
 
-  it("keeps a grant's paired-computer tool instance until the node catalog changes", async () => {
-    let availabilityKey = "computer-v1";
+  it("relists a grant's computer tool on catalog changes and replaces it on target changes", async () => {
+    let cacheKey = "driver-stopped";
+    let targetKey = "computer-v1";
     loadPairedComputerUseAvailabilityMock.mockImplementation(async () => ({
-      cacheKey: availabilityKey,
+      cacheKey,
+      targetKey,
       prepared: { actions: ["screenshot"] },
     }));
     let buildCount = 0;
@@ -1589,6 +1593,7 @@ describe("mcp loopback server", () => {
           makeMessageTool(),
           makeMockTool({
             name: "computer",
+            description: cacheKey,
             execute: async () => ({
               content: [{ type: "text", text: `build-${build}` }],
             }),
@@ -1607,12 +1612,21 @@ describe("mcp loopback server", () => {
       return payload.result?.content?.[0]?.text;
     };
 
+    const readDescription = async () =>
+      (await readOkMcpPayload(await sendLoopbackToolsList(grant.scope))).result?.tools?.find(
+        (tool) => tool.name === "computer",
+      )?.description;
+
     const first = await readBuild();
     expect(first).toBeDefined();
     expect(await readBuild()).toBe(first);
 
+    cacheKey = "driver-running";
+    expect(await readBuild()).toBe(first);
+    expect(await readDescription()).toBe("driver-running");
+
     const buildsBeforeChange = buildCount;
-    availabilityKey = "computer-v2";
+    targetKey = "computer-v2";
     const afterChange = await readBuild();
     expect(afterChange).not.toBe(first);
     expect(buildCount).toBeGreaterThan(buildsBeforeChange);
@@ -1631,6 +1645,7 @@ describe("mcp loopback server", () => {
   ])("keeps the computer tool instance for $label", async ({ context }) => {
     loadPairedComputerUseAvailabilityMock.mockResolvedValue({
       cacheKey: "computer-node-v1",
+      targetKey: "computer-node-v1",
       prepared: { actions: ["screenshot"] },
     });
     let buildCount = 0;
