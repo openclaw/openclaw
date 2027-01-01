@@ -233,6 +233,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (ineligible) {
     return no(ineligible);
   }
+  if (Number.isFinite(snapshot.changeRequestedAt) && snapshot.changeRequestedAt > 0) {
+    return no("changes-requested");
+  }
   if (snapshot.strictChecks && snapshot.baseUpToDate === false) {
     return no("base-update-required");
   }
@@ -313,9 +316,6 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   }
   if (snapshot.lastCommentDeletedAt > marker.at) {
     return { state: "unknown", reason: "proof-comment-deleted-after-review" };
-  }
-  if (snapshot.changeRequestedAt) {
-    return no("changes-requested");
   }
   const { baseChangedAt } = snapshot;
   if (!Number.isFinite(baseChangedAt)) {

@@ -606,6 +606,44 @@ describe("protected contributor capacity", () => {
       assert.equal(policyReads, 0);
     });
   }
+  for (const failure of ["policy", "checks"]) {
+    it(`counts a verified outstanding change request as active with unavailable ${failure}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.reviews.push({
+        id: "review",
+        databaseId: 901,
+        author: { __typename: "User", id: 900, login: "reviewer" },
+        state: "CHANGES_REQUESTED",
+        submittedAt: "2026-12-21T00:00:00Z",
+        commit: { oid: s.pr.head.sha },
+        lastEditedAt: null,
+      });
+      const permission = h.github.rest.repos.getCollaboratorPermissionLevel;
+      h.github.rest.repos.getCollaboratorPermissionLevel = async (params) =>
+        params.username === "reviewer"
+          ? { data: { permission: "write", user: { id: 900 } } }
+          : permission(params);
+      h.classicProtection = true;
+      if (failure === "checks") {
+        h.github.rest.checks.listForRef = async () => {
+          throw new Error("checks unavailable");
+        };
+      }
+      let policyReads = 0;
+      const branch = h.github.rest.repos.getBranch;
+      h.github.rest.repos.getBranch = async (params) => {
+        policyReads++;
+        return branch(params);
+      };
+      const result = await h.read();
+      assert.equal(result.status, "restrict");
+      assert.equal(result.protected, 0);
+      assert.equal(policyReads, 0);
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+    });
+  }
   it("withholds the entire allowance when evidence is incomplete", async () => {
     const h = harness(inventory(21, 8));
     h.github.rest.checks.listForRef = async () => {
@@ -1061,7 +1099,13 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), []);
     }
   });
-  for (const unavailable of ["review", "checks", "policy", "policy-recheck"]) {
+  for (const unavailable of [
+    "review",
+    "checks",
+    "policy",
+    "policy-recheck",
+    "reviewer-authority",
+  ]) {
     it(`preserves a within-limit admission when ${unavailable} is initially unavailable`, async () => {
       const h = harness(inventory(20, 1));
       const target = h.state.get(20);
@@ -1070,8 +1114,24 @@ describe("protected contributor capacity", () => {
       const review = handoff.comments[0].body;
       const checks = h.github.rest.checks.listForRef;
       const policy = h.github.request;
+      const permission = h.github.rest.repos.getCollaboratorPermissionLevel;
       if (unavailable === "review") {
         handoff.comments[0].body = "Review evidence unavailable";
+      } else if (unavailable === "reviewer-authority") {
+        handoff.reviews.push({
+          id: "unknown-role-review",
+          databaseId: 901,
+          author: { __typename: "User", id: 900, login: "reviewer" },
+          state: "CHANGES_REQUESTED",
+          submittedAt: "2026-12-21T00:00:00Z",
+          commit: { oid: handoff.pr.head.sha },
+        });
+        h.github.rest.repos.getCollaboratorPermissionLevel = async (params) => {
+          if (params.username === "reviewer") {
+            throw Object.assign(new Error("reviewer authority unavailable"), { status: 403 });
+          }
+          return permission(params);
+        };
       } else if (unavailable === "checks") {
         h.github.rest.checks.listForRef = async () => {
           throw new Error("check read unavailable");
@@ -1104,6 +1164,7 @@ describe("protected contributor capacity", () => {
       handoff.comments[0].body = review;
       h.github.rest.checks.listForRef = checks;
       h.github.request = policy;
+      h.github.rest.repos.getCollaboratorPermissionLevel = permission;
       const next = entry(21);
       h.state.set(21, next);
       h.context.payload = { action: "opened", pull_request: structuredClone(next.pr) };
@@ -1442,17 +1503,24 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), [21]);
     });
   }
-  for (const mutation of ["deleted", "edited"]) {
-    it(`reconciles ${mutation} authenticated security protection without a label`, async () => {
-      const h = harness(inventory(21));
+  for (const [mutation, action] of ["deleted", "edited"].flatMap((change) =>
+    ["opened", "reopened"].map((event) => [change, event]),
+  )) {
+    it(`reconciles ${mutation} authenticated security protection on ${action} without a label`, async () => {
+      const h = harness(inventory(21), 21, action);
       const target = h.state.get(21);
+      if (action === "reopened") {
+        target.pr.updated_at = at(25);
+        target.timeline.push({ id: 800, event: "reopened", created_at: at(25), actor: author });
+        h.context.payload.pull_request = structuredClone(target.pr);
+      }
       target.comments.push({
         id: 901,
         node_id: "security-hold",
         user: sweeper,
         performed_via_github_app: { id: 3306130 },
-        created_at: at(30),
-        updated_at: at(30),
+        created_at: at(action === "reopened" ? 22 : 30),
+        updated_at: at(action === "reopened" ? 22 : 30),
         body: `<!-- clawsweeper-security:security-sensitive item=21 sha=${target.pr.head.sha} -->`,
       });
       await h.run();

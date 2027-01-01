@@ -1083,7 +1083,8 @@ export async function snapshotOf(
   ) {
     editHistory.activityProtection = "unknown-activity-identity";
   }
-  const checkReview = inspectChecks && hasReviewHandoff(pr, timeline);
+  const checkReview =
+    (inspectChecks || reviewScope === "all-heads") && hasReviewHandoff(pr, timeline);
   const uniqueSource =
     checkReview &&
     workflowRuns.some(

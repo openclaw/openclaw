@@ -768,7 +768,7 @@ export async function readContributorCapacity({
             item.number,
             "pull-request",
             false,
-            "all-heads",
+            inventory.length > ACTIVE_PR_LIMIT ? "all-heads" : undefined,
           );
           if (quotaReadiness(snapshot, now).state !== "not-ready") {
             if (inventory.length > ACTIVE_PR_LIMIT) {
@@ -829,14 +829,23 @@ export async function readContributorCapacity({
         const deletedAt = await lastCommentDeletion(io, candidate.number, true);
         if (
           (deletedAt && Math.floor(deletedAt / 1000) >= openingSecond) ||
-          current.comments.some(
-            (comment) =>
-              (trustedBarnacle(comment) || trustedClawSweeper(comment)) &&
-              (!time(comment.created_at) ||
-                Math.floor(time(comment.created_at) / 1000) >= openingSecond) &&
-              (comment.created_at !== comment.updated_at ||
-                current.edits.some((edit) => edit.commentId === comment.id)),
-          )
+          current.comments.some((comment) => {
+            const security = trustedClawSweeper(comment);
+            if (!security && !trustedBarnacle(comment)) {
+              return false;
+            }
+            const edits = current.edits.filter((edit) => edit.commentId === comment.id);
+            if (comment.created_at === comment.updated_at && !edits.length) {
+              return false;
+            }
+            if (security && !time(comment.updated_at)) {
+              return true;
+            }
+            const at = security
+              ? Math.max(time(comment.updated_at), ...edits.map((edit) => time(edit.editedAt)))
+              : time(comment.created_at);
+            return !at || Math.floor(at / 1000) >= openingSecond;
+          })
         ) {
           return {
             ...decision,
