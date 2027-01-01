@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
@@ -8,7 +8,9 @@ import {
   consumeSubagentCompletionToolHandoff,
   registerSubagentCompletionToolHandoff,
 } from "../gateway/subagent-completion-tool-handoff.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import {
   prepareAgentHarnessNativeToolPolicies,
@@ -469,6 +471,61 @@ describe("resolveRequesterToolPolicies", () => {
         },
       });
       expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+    },
+  );
+
+  it.each([
+    { saved: "gone", limits: "default", denied: true },
+    { saved: "off", limits: "default", denied: true },
+    { saved: "off", limits: "off", denied: false },
+    { saved: "off", named: "off", limits: "default", denied: true },
+    { saved: "off", named: "off", limits: "off", denied: false },
+    { saved: "gone", named: "work", limits: "default", denied: true },
+    { saved: "work", limits: "default", denied: false },
+    { saved: "work", limits: "work", denied: true },
+  ])(
+    "uses a saved bot's rules only while it runs (saved=$saved, named=$named, limits=$limits)",
+    async (row) => {
+      const plugin = createChannelTestPluginBase({
+        id: "telegram",
+        config: { listAccountIds: () => ["default", "work", "off"] },
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+      );
+      onTestFinished(resetPluginRuntimeStateForTest);
+      await writeSession(parentRoom, {
+        delivery: {
+          kind: "external",
+          route: { channel: "telegram", accountId: row.saved, target: { to: "-100123" } },
+          context: { channel: "telegram", to: "-100123", accountId: row.saved },
+          origin: { provider: "telegram", accountId: row.saved },
+        },
+      });
+      const groups = { "-100123": { tools: { deny: ["web_search"] } } };
+      const policies = await resolvePolicy({
+        config: config({
+          channels: {
+            telegram: {
+              accounts: {
+                default: { groups: {} },
+                work: { groups: {} },
+                off: { enabled: false, groups: {} },
+                [row.limits]: { enabled: row.limits !== "off", groups },
+              },
+            },
+          },
+        }),
+        sessionKey: parentRoom,
+        requesterOrigin: {
+          sessionKey: parentRoom,
+          messageProvider: "webchat",
+          chatType: "direct",
+          accountId: row.named,
+          senderId: "bob",
+        },
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!row.denied);
     },
   );
 

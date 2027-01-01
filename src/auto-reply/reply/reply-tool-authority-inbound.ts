@@ -515,7 +515,7 @@ export function inboundRequesterRestrictsTools(params: {
             config: params.config,
             agentId: resolveSessionAgentId({
               config: params.config,
-              sessionKey: origin.sessionKey,
+              sessionKey: params.sessionKey ?? origin.sessionKey,
               fallbackAgentId: params.ctx.AgentId,
             }),
           }),

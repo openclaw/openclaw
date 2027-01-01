@@ -417,6 +417,52 @@ describe("reply requester authority", () => {
     ).toBe(restricted);
   });
 
+  it.each([
+    { agent: "codex", group: "none", restricted: true },
+    { agent: "main", group: "none", restricted: false },
+    { agent: "main", group: "deny", restricted: true },
+    { agent: "main", group: "exception", restricted: false },
+    { agent: "codex", group: "exception", restricted: true },
+  ])("checks the bound ACP agent's rule ($agent) and the group's ($group)", (row) => {
+    const ctx = {
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      SessionKey: "agent:main:telegram:group:-100123",
+      SenderId: "carol",
+    };
+    const userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+      input: {
+        text: "hello",
+        requesterOrigin: {
+          sessionKey: ctx.SessionKey,
+          messageProvider: "webchat",
+          chatType: "direct",
+          senderId: "carol",
+        },
+      },
+      target: async () => undefined,
+    });
+    const tools = { toolsBySender: { "id:carol": { deny: ["exec"] } } };
+    const group = {
+      ...(row.group === "none" ? {} : { tools: { deny: ["exec"] } }),
+      ...(row.group === "exception" ? { toolsBySender: { "id:carol": {} } } : {}),
+    };
+    expect(
+      inboundRequesterRestrictsTools({
+        ctx,
+        config: {
+          agents: {
+            entries: { main: {}, codex: {}, [row.agent]: { tools } },
+          },
+          channels: { telegram: { groups: { "-100123": group } } },
+        },
+        sessionKey: "agent:codex:acp:bound",
+        userTurnTranscriptRecorder,
+      }),
+    ).toBe(row.restricted);
+  });
+
   it("passes the thread's parent conversation to the channel group policy", () => {
     const plugin: ChannelPlugin = {
       ...createChannelTestPluginBase({ id: "discord" }),
