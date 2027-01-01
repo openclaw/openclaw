@@ -445,6 +445,24 @@ it.each(kinds)(
 );
 
 it.each(kinds)(
+  "a %s switched on again after access returned no longer waits",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ marker, allow, add, pause, resume, read, until }) => {
+      allow("role-denies");
+      const id = await add(definition(kind, marker));
+      await until(async () => expect(waitingCause(await read(id))).toBe("role-denies"));
+      await pause(id);
+      allow("allowed");
+      await resume(id);
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await until(async () => expect(waitingCause(await read(id))).toBeUndefined());
+      expect((await read(id)).state.failureAlertIncident).toBeUndefined();
+    }, kind === "sandbox stream");
+  },
+);
+
+it.each(kinds)(
   "a %s does not run once its owner's profile is removed",
   { timeout: 60_000 },
   async (kind) => {
