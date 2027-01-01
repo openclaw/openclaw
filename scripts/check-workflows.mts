@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { accessSync, constants, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -106,6 +106,9 @@ const workflowConfig = filters.extend({
         filters.extend({
           id: z.string(),
           args: z.array(z.string()).optional(),
+          types: z.array(z.string()).default(["yaml"]),
+          types_or: z.array(z.string()).default([]),
+          exclude_types: z.array(z.string()).default([]),
           language_version: z.string().optional(),
         }),
       ),
@@ -156,6 +159,18 @@ function hookPattern(source: string) {
   return new RegExp(compact, mode.replace("x", "") + "u");
 }
 
+function workflowType(file: string, type: string) {
+  if (type !== "executable" && type !== "non-executable") {
+    return type === "file" || type === "text" || type === "yaml";
+  }
+  try {
+    accessSync(file, constants.X_OK);
+    return type === "executable";
+  } catch {
+    return type === "non-executable";
+  }
+}
+
 function selectPinnedHook(
   config: z.infer<typeof workflowConfig>,
   repo: string,
@@ -183,11 +198,16 @@ function selectPinnedHook(
   const skipped = process.env.SKIP?.split(",").some((value) => value.trim() === id);
   const selected = skipped
     ? []
-    : files.filter(
-        (name) =>
+    : files.filter((name) => {
+        const matches = (type: string) => workflowType(name, type);
+        return (
           include.every((pattern) => pattern.test(name)) &&
-          !exclude.some((pattern) => pattern.test(name)),
-      );
+          !exclude.some((pattern) => pattern.test(name)) &&
+          hook.types.every(matches) &&
+          (!hook.types_or.length || hook.types_or.some(matches)) &&
+          !hook.exclude_types.some(matches)
+        );
+      });
   const languageVersion =
     hook.language_version && hook.language_version !== "default"
       ? hook.language_version
@@ -197,14 +217,21 @@ function selectPinnedHook(
 
 type SelectedHook = ReturnType<typeof selectPinnedHook>;
 
-function serialZizmorHookGroups(files: string[], args: string[], hook: string) {
-  const windows = process.platform === "win32";
-  return chunkFormatFilesForCommand(
-    files,
-    [hook, ...args],
-    windows ? 30 * 1024 : 128 * 1024,
-    (arg) => (windows ? arg.length : Buffer.byteLength(arg)) + 1,
-  );
+function zizmorGroupLimit() {
+  if (process.platform === "win32") {
+    return 30 * 1024;
+  }
+  const cap = 128 * 1024;
+  const result = spawnSync("getconf", ["ARG_MAX"], { encoding: "utf8" });
+  const max = Number(result.stdout);
+  if (result.status !== 0 || !Number.isSafeInteger(max) || max <= 0) {
+    return cap;
+  }
+  let available = max - 2048;
+  for (const [key, value] of Object.entries(process.env)) {
+    available -= Buffer.byteLength(key) + Buffer.byteLength(value ?? "") + 10;
+  }
+  return Math.max(4096, Math.min(cap, available));
 }
 
 function emitSkippedFiles(stderr: Buffer): string | undefined {
@@ -228,11 +255,9 @@ function runHookBatches(
   tool: "actionlint" | "zizmor",
   command: string,
   args: string[],
-  files: string[],
-  hook: string = tool,
+  groups: string[][],
 ) {
   const prefix = [command, ...args];
-  const groups = tool === "zizmor" ? serialZizmorHookGroups(files, args, hook) : [files];
   let highestStatus = 0;
   for (const group of groups) {
     let hasInputs = false;
@@ -278,7 +303,8 @@ function runActionlint({ args: hookArgs, selected, cache }: SelectedHook) {
   if (!selected.length) {
     return;
   }
-  const lint = (command: string) => runHookBatches("actionlint", command, hookArgs ?? [], selected);
+  const lint = (command: string) =>
+    runHookBatches("actionlint", command, hookArgs ?? [], [selected]);
   const direct = hasPinnedActionlint()
     ? lint("actionlint")
     : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint, lint);
@@ -344,12 +370,20 @@ async function runZizmor({ args: hookArgs, selected, cache }: SelectedHook) {
   const args = hookArgs ?? ["--no-progress"];
   const version = `zizmor ${ZIZMOR_VERSION}`;
   const direct = matchesVersion("zizmor", version);
+  const limit = zizmorGroupLimit();
   const cached =
-    direct && chunkFormatFilesForCommand(selected, ["zizmor", ...args]).length === 1
+    direct &&
+    limit >= 30 * 1024 &&
+    chunkFormatFilesForCommand(selected, ["zizmor", ...args]).length === 1
       ? undefined
       : resolveCachedHook(cache, direct ? undefined : (file) => matchesVersion(file, version));
-  const lint = (command: string) =>
-    hookExit(runHookBatches("zizmor", command, args, selected, cached?.hookPath));
+  const groups = chunkFormatFilesForCommand(
+    selected,
+    [cached?.hookPath ?? "zizmor", ...args],
+    limit,
+    (arg) => (process.platform === "win32" ? arg.length : Buffer.byteLength(arg)) + 1,
+  );
+  const lint = (command: string) => hookExit(runHookBatches("zizmor", command, args, groups));
   if (direct) {
     lint("zizmor");
     return;
@@ -358,8 +392,7 @@ async function runZizmor({ args: hookArgs, selected, cache }: SelectedHook) {
     lint(cached.command);
     return;
   }
-  if (cached?.runPinnedZizmor) {
-    cached.runPinnedZizmor(lint);
+  if (cached?.runPinnedZizmor?.(lint)) {
     return;
   }
   const platform = zizmorWheel();

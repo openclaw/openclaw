@@ -299,6 +299,7 @@ fills up, the temporary build still works. If Go cannot install the revision, th
 checker tries the pinned hook without a second download attempt.
 On Unix, new Go and Cargo builds use private
 permissions even with a shared umask. A mismatched cached build stops the run.
+An inaccessible or shared Go cache leaves the pinned hook available, even after a successful build.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
 this suffix only for a completed hook with the pinned Git revision and no
 changes to tracked files. This check leaves the restored Git index untouched.
@@ -307,15 +308,19 @@ If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. Both the
 plain Cargo version and the official release build with its Git revision
 are accepted. The checker validates the hook filters and arguments first.
-The repository filters support verbose patterns, Unicode word boundaries,
-word characters and decimal digits. The checker batches long paths to fit the
+The filters support verbose patterns, Unicode word boundaries, word characters
+and decimal digits. For regular workflow YAML files the checker applies all
+`types`, any nonempty `types_or` list, then `exclude_types`. The file tags
+include `file`, `text`, `yaml` and either `executable` or `non-executable`. The checker batches long paths to fit the
 Windows command line. It checks later batches after lint findings. For zizmor,
 each serial hook group needs at least one usable file, even when the checker
 splits a group across several commands. When a completed hook is available, its executable
 path counts toward the group size even if zizmor runs from PATH. Otherwise the
 checker counts the hook name. It prints every skipped-file warning and reports one
 empty-input error for a group only if none of its commands audited a file. Each group fits within 30,720 UTF-16
-code units on Windows or 128 KiB on Linux and macOS. Use `[^\w]` for a non-word
+code units on Windows. On Linux and macOS, the checker subtracts the environment
+and 2 KiB of headroom from `getconf ARG_MAX`, then limits groups to 4–128 KiB.
+It uses 128 KiB if the host cannot report a limit. Use `[^\w]` for a non-word
 character instead of nesting `\W` inside a character class.
 
 The checker inspects the indexed hook checkout even when Git supplies a different
@@ -374,11 +379,18 @@ checker tries the next eligible installation. The first completed installation's
 path still determines how files are grouped, even if a later one supplies the
 executable.
 
+On Windows, direct execution and Git inspection require complete local
+permissions. Only the current account, SYSTEM or Administrators may own
+the checked paths or have write access to them. If the checker cannot verify
+these permissions, it skips those execution paths.
+
 For a group-writable store, supply actionlint separately. On a platform with
 a pinned wheel the checker can verify zizmor against the published digest
 without running Git in that checkout. It runs a private copy in the temporary
 directory or, if that volume cannot run executables, in your private tool cache.
-A lint failure removes the copy and returns the failure without running lint again.
+If neither location works, the checker can still use a verified executable in a
+read-only tool cache. Once lint starts, a failure removes the copy and returns
+the error without running lint again.
 
 Keep a copied cache at its original absolute path because its index records
 full checkout paths. A busy index gets a brief wait. An unreadable index

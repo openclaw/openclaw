@@ -269,10 +269,10 @@ describe("check-workflows", () => {
       chmodSync(temp, 0o770);
       try {
         writeFileSync(marker, "");
-        const refused = run();
-        expect(refused.status).toBe(1);
-        expect(refused.stderr).toContain("cache must be owned");
-        expect(readFileSync(marker, "utf8")).toBe("");
+        const fallback = run();
+        expect(fallback.status, fallback.stderr).toBe(0);
+        expect(readFileSync(marker, "utf8")).toMatch(/^prek run/u);
+        expect(statSync(cached).mode & 0o777).toBe(0o700);
       } finally {
         chmodSync(temp, 0o700);
       }
@@ -476,6 +476,46 @@ describe("check-workflows", () => {
   );
 
   it.skipIf(process.platform === "win32").each([
+    ["types: [file, text, yaml]", ["a.yaml", "run.yml"]],
+    ["types: [yaml, json]", []],
+    ["types: []\n        types_or: [json, executable]", ["run.yml"]],
+    ["types_or: [binary, python]", []],
+    ["exclude_types: [yaml]", []],
+    ["exclude_types: [non-executable]", ["run.yml"]],
+  ] as const)("honors workflow hook type filters %s", (filter, expected) => {
+    const { temp, workflowDir, config, configPath } = workflowFixture();
+    writeFileSync(path.join(workflowDir, "run.yml"), "", { mode: 0o755 });
+    writeFileSync(
+      configPath,
+      config.replace(/- id: (actionlint|zizmor)\n/gu, "- id: $1\n        " + filter + "\n"),
+    );
+    for (const [tool, version] of [
+      ["actionlint", "v1.7.13-0.20260419144658-011a6d15e749"],
+      ["zizmor", "zizmor 1.31.1"],
+    ]) {
+      writeCommand(temp, tool, [
+        'if [ "$1" = --version ]; then echo "' + version + '"; exit 0; fi',
+        'for file in "$@"; do case "$file" in .github/workflows/*) echo "$file" >> "' +
+          tool +
+          '.inputs" ;; esac; done',
+      ]);
+    }
+    writeCommand(temp, "node", ["exit 0"]);
+    const result = spawnSync(testNodeExecPath, [scriptPath], {
+      cwd: temp,
+      encoding: "utf8",
+      env: { HOME: temp, PATH: temp },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    for (const tool of ["actionlint", "zizmor"]) {
+      const inputs = path.join(temp, tool + ".inputs");
+      expect(existsSync(inputs) ? readFileSync(inputs, "utf8").trimEnd().split("\n") : []).toEqual(
+        expected.map((name) => ".github/workflows/" + name),
+      );
+    }
+  });
+
+  it.skipIf(process.platform === "win32").each([
     ["zizmor", 240, 0, 0, 0],
     ["zizmor", 240, 0, 12, 1],
     ["zizmor", 240, 11, 14, 1],
@@ -562,6 +602,8 @@ describe("check-workflows", () => {
   it
     .skipIf(process.platform === "win32")
     .each([
+      { extra: 0, hook: false, status: 0, smallHost: true },
+      { extra: 1, hook: false, status: 1, smallHost: true },
       { extra: 0, hook: false, status: 0 },
       { extra: 1, hook: false, status: 1 },
       { extra: 1, hook: "legacy", status: 0 },
@@ -573,8 +615,8 @@ describe("check-workflows", () => {
       { extra: 1, hook: "root", status: 1 },
       { extra: 1, hook: "override", status: 0 },
     ])(
-    "uses the same zizmor boundary on PATH and in a deep installation ($extra extra byte, completed hook $hook)",
-    ({ extra, hook, status }) => {
+    "uses the same zizmor boundary on PATH and in a deep installation ($extra extra byte, completed hook $hook, limited host $smallHost)",
+    ({ extra, hook, status, smallHost }) => {
       const { temp, workflowDir, config, configPath } = workflowFixture();
       const bin = path.join(temp, "bin");
       const cache = path.join(temp, "tool-cache-".repeat(10));
@@ -635,8 +677,12 @@ describe("check-workflows", () => {
       const last = "zz-last.yml";
       const count = 730;
       const executable = multiple ? realpathSync(generic) + "/zizmor" : "zizmor";
+      if (smallHost) {
+        writeCommand(bin, "getconf", ['test "$1" = ARG_MAX || exit 1', "echo 131072"]);
+      }
       const total =
-        128 * 1024 +
+        128 * 1024 -
+        (smallHost ? 2048 + 8192 : 0) +
         (multiple ? size(prefix + last) : extra) -
         [executable, ...args, prefix + "a.yaml", prefix + last].reduce(
           (n, arg) => n + size(arg),
@@ -675,6 +721,22 @@ describe("check-workflows", () => {
           }
         }
         const marker = path.join(temp, "launch-" + index);
+        const env: NodeJS.ProcessEnv = {
+          HOME: temp,
+          XDG_CACHE_HOME: cache,
+          PRE_COMMIT_HOME: hooks,
+          PATH: bin,
+          SKIP: "actionlint",
+          MARKER: marker,
+        };
+        if (smallHost) {
+          env.PADDING = "東京";
+          const used = Object.entries(env).reduce(
+            (sum, [key, value]) => sum + Buffer.byteLength(key + (value ?? "")) + 10,
+            0,
+          );
+          env.PADDING += "x".repeat(8192 - used);
+        }
         const result = spawnSync(
           testNodeExecPath,
           [
@@ -689,14 +751,7 @@ describe("check-workflows", () => {
           {
             cwd: temp,
             encoding: "utf8",
-            env: {
-              HOME: temp,
-              XDG_CACHE_HOME: cache,
-              PRE_COMMIT_HOME: hooks,
-              PATH: bin,
-              SKIP: "actionlint",
-              MARKER: marker,
-            },
+            env,
           },
         );
         expect(result.status, result.stderr).toBe(status);

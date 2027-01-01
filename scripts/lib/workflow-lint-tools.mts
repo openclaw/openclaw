@@ -207,20 +207,53 @@ function sha256(bytes: Buffer) {
 
 type CacheUse = "execute" | "pinned-input";
 
-function cacheEntryAllowed(stat: Stats, use: CacheUse) {
+const windowsPermissions =
+  process.platform === "win32" ? await import("@openclaw/fs-safe/permissions") : undefined;
+const WINDOWS_WRITE_RIGHTS = 0x500d0156;
+
+function windowsCacheEntryAllowed(file: string) {
+  try {
+    const acl = windowsPermissions?.readOwnerAndDacl(file);
+    if (acl?.status !== "supported" || !acl.complete || !acl.isLocal || !acl.daclPresent) {
+      return false;
+    }
+    const trusted = (sid: string) =>
+      sid === acl.currentUserSid ||
+      sid.toUpperCase() === "S-1-5-18" ||
+      sid.toUpperCase() === "S-1-5-32-544";
+    return (
+      trusted(acl.ownerSid) &&
+      !acl.aces.some(
+        (ace) =>
+          ace.aceType === "allow" &&
+          !ace.flags.inheritOnly &&
+          !trusted(ace.sid) &&
+          (ace.mask & WINDOWS_WRITE_RIGHTS) !== 0,
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function cacheEntryAllowed(file: string, stat: Stats, use: CacheUse) {
+  if (stat.isSymbolicLink()) {
+    return false;
+  }
+  if (process.platform === "win32") {
+    return use === "pinned-input" || windowsCacheEntryAllowed(file);
+  }
   const forbiddenWrites = use === "execute" ? 0o022 : 0o002;
   const uid = process.getuid?.();
   return (
-    !stat.isSymbolicLink() &&
-    (uid === undefined ||
-      ((stat.uid === uid || stat.uid === 0) && (stat.mode & forbiddenWrites) === 0))
+    uid !== undefined && (stat.uid === uid || stat.uid === 0) && (stat.mode & forbiddenWrites) === 0
   );
 }
 
 function cachePathAllowed(file: string, root: string, use: CacheUse = "execute") {
   for (let current = file; ; current = dirname(current)) {
     const stat = lstatSync(current, { throwIfNoEntry: false });
-    if (!stat || !cacheEntryAllowed(stat, use)) {
+    if (!stat || !cacheEntryAllowed(current, stat, use)) {
       return false;
     }
     if (current === root) {
@@ -344,7 +377,7 @@ function tryToolInstall(prepare: () => string | undefined, cached = false) {
   try {
     return prepare();
   } catch (error) {
-    if (!cached && error instanceof CacheOwnershipError) {
+    if (error instanceof CacheOwnershipError) {
       return null;
     }
     if (
@@ -514,7 +547,7 @@ function protectedGitMetadata(checkout: string) {
   while (pending.length > 0) {
     const file = pending.pop()!;
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (!stat || !cacheEntryAllowed(stat, "execute")) {
+    if (!stat || !cacheEntryAllowed(file, stat, "execute")) {
       return false;
     }
     if (stat.isDirectory()) {
@@ -580,7 +613,7 @@ type HookCache = {
 type HookSelection = {
   hookPath: string;
   command?: string;
-  runPinnedZizmor?: (lint: (command: string) => void) => void;
+  runPinnedZizmor?: (lint: (command: string) => void) => boolean;
 };
 type CheckHook = (file: string, verifiedCheckout?: string) => boolean;
 
@@ -602,12 +635,15 @@ function privateZizmorFromPinnedBytes(file: string) {
           stage = mkdtempSync(join(parent(), "openclaw-zizmor-"));
           const exe = join(stage, basename(file));
           writeFileSync(exe, bytes, { flag: "wx", mode: 0o700 });
+          if (!cachePathAllowed(exe, stage)) {
+            return undefined;
+          }
           accessSync(exe, constants.X_OK);
           return matchesVersion(exe, `zizmor ${ZIZMOR_VERSION}`) ? exe : undefined;
         });
         if (command) {
           lint(command);
-          return;
+          return true;
         }
       } finally {
         if (stage) {
@@ -615,9 +651,7 @@ function privateZizmorFromPinnedBytes(file: string) {
         }
       }
     }
-    throw new Error(
-      "Cannot stage verified zizmor. Set TMPDIR or XDG_CACHE_HOME to a writable, executable directory.",
-    );
+    return false;
   };
 }
 
