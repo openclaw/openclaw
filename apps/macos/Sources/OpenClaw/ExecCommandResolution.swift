@@ -20,13 +20,13 @@ struct ExecApprovalCwdSnapshot: Sendable, Equatable {
 
 struct ExecApprovalExecutableSnapshot: Sendable, Equatable {
     enum Check: Sendable {
-        case identity, content, protectedEnv
+        case identity, content, reviewed, protectedEnv
     }
 
     let rawExecutable: String
     let invocation: String?
     let check: Check
-    let content: SHA256.Digest?
+    let reviewDigest: SHA256.Digest?
     let isScript: Bool
     let path: String
     let device: UInt64
@@ -167,23 +167,27 @@ struct ExecCommandResolution {
               let device = attributes[.systemNumber] as? NSNumber,
               let inode = attributes[.systemFileNumber] as? NSNumber
         else { return nil }
-        var content: SHA256.Digest?
-        if check != .identity, isScript || (!path.hasPrefix("/usr/bin/") && !path.hasPrefix("/bin/")) {
-            content = self.fileDigest(path)
-            if content == nil {
+        var digest: SHA256.Digest?
+        if check != .identity, isScript || check == .reviewed || invocation != path ||
+            (!path.hasPrefix("/usr/bin/") && !path.hasPrefix("/bin/"))
+        {
+            digest = self.fileDigest(path)
+            if digest == nil {
                 guard check == .protectedEnv,
                       access(path, R_OK) != 0, errno == EACCES || errno == EPERM,
                       let invocation,
                       self.isProtectedPath(path),
                       invocation.utf8.elementsEqual(path.utf8) || self.isProtectedPath(invocation)
                 else { return nil }
+                let identity = "protected-env:\(device.uint64Value):\(inode.uint64Value)"
+                digest = SHA256.hash(data: Data(identity.utf8))
             }
         }
         return ExecApprovalExecutableSnapshot(
             rawExecutable: token,
             invocation: invocation,
             check: check,
-            content: content,
+            reviewDigest: digest,
             isScript: isScript,
             path: path,
             device: device.uint64Value,

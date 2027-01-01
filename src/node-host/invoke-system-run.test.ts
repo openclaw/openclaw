@@ -20,6 +20,7 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { applyExecAuthorizationCommit } from "../infra/exec-approvals-authorization.kernel.js";
 import { deleteExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import * as approvalsStore from "../infra/exec-approvals-store.test-support.js";
 import * as execApprovals from "../infra/exec-approvals.js";
@@ -36,6 +37,7 @@ import { requestExecHostViaSocket, type ExecHostResponse } from "../infra/exec-h
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import * as windowsInstallRoots from "../infra/windows-install-roots.js";
+import { resolveSafeChildProcessInvocation } from "../process/windows-command.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -1374,6 +1376,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/bin/mkdir --mode=700 /tmp/output",
         "/bin/rmdir -p /tmp/output",
         "/bin/rm -r /tmp/output",
+        "/usr/bin/tee",
+        "/usr/bin/tee -ai -- /tmp/output /tmp/second",
+        "/usr/bin/touch -t 202701010000 /tmp/output",
+        "/usr/bin/touch -mt202701010000 /tmp/output",
+        "/usr/bin/touch -r/tmp/source /tmp/output",
         "/usr/bin/grep -e pattern -- /etc/hosts",
       ]) {
         requireApprovalPlan(await prepare(input));
@@ -1394,6 +1401,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/bin/mkdir --mode 700 build",
         "/bin/rmdir build",
         "/bin/rm -r build",
+        "/usr/bin/tee output",
+        "/usr/bin/tee -a -- /tmp/output -second",
+        "/usr/bin/tee -",
+        "/usr/bin/touch -t 202701010000 output",
+        "/usr/bin/touch -r source /tmp/output",
         "/bin/cp -u /etc/hosts output",
         "/bin/cp /etc/hosts output",
         "/usr/bin/grep -f pattern /etc/hosts",
@@ -2204,6 +2216,44 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "checks the rendered nice grant after login even with a safe child",
+    async () => {
+      const cwd = fixtureDir("nice-work-");
+      const home = fixtureDir("nice-home-");
+      const nice = "/usr/bin/nice";
+      const payload = `${nice} wc -l`;
+      vi.stubEnv("PATH", "/usr/bin:/bin");
+      const wide = { pattern: fs.realpathSync(nice) };
+      const scoped = {
+        ...wide,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(
+          [nice, fs.realpathSync("/usr/bin/wc"), "-l"],
+          cwd,
+        ),
+      };
+      const invoke = async (...allowlist: execApprovals.ExecAllowlistEntry[]) => {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+        const result = await runLocal({
+          command: ["/bin/sh", "-lc", payload],
+          rawCommand: payload,
+          cwd,
+          security: "allowlist",
+          runCommand: (argv, dir, env, ...rest) =>
+            runLocalProcess(argv, dir, { ...env, HOME: home }, ...rest),
+        });
+        return await result.runCommand.mock.results[0]?.value;
+      };
+      expect(await invoke(scoped)).toMatchObject({ exitCode: 0 });
+      fs.writeFileSync(path.join(home, ".profile"), 'cd "$HOME" || exit 1\n');
+      expect(await invoke(scoped)).toMatchObject({ exitCode: 126, stdout: "" });
+      expect(await invoke(scoped, wide)).toMatchObject({ exitCode: 0 });
+      expect(await invoke(wide, scoped)).toMatchObject({ exitCode: 0 });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "keeps a child permission and its launcher in the approved directory after login",
     async () => {
       const home = fixtureDir("login-home-");
@@ -2312,6 +2362,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expect((await invoke("/bin/date -u", "date")).requestExecHost).not.toHaveBeenCalled();
       const explicit = await invoke("/bin/date -u", fs.realpathSync("/bin/date"));
       expect(readMacCall(explicit.requestExecHost).request).not.toHaveProperty("lookupName");
+      const selected = path.join(cwd, "report");
+      fs.symlinkSync("/bin/date", selected);
+      vi.stubEnv("PATH", `${cwd}:/bin:/usr/bin`);
+      const alias = await runMac({
+        command: ["report", "-u"],
+        cwd,
+        security: "allowlist",
+        runViaResponse: macSuccess(),
+      });
+      expect(readMacCall(alias.requestExecHost).request).toMatchObject({
+        command: [selected, "-u"],
+        reviewedFiles: { executables: [{ argvIndex: 0, path: fs.realpathSync("/bin/date") }] },
+      });
       approvalsStore.saveExecApprovals(
         policy("allowlist", "off", "deny", {
           main: { allowlist: [{ pattern: fs.realpathSync("/bin/cat") }] },
@@ -3420,9 +3483,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const transport = ["/bin/sh", "-c", `./nice /bin/sh '${script.pattern}' report`];
       expect((await invoke(transport)).runCommand).not.toHaveBeenCalled();
       save(launcher, script);
-      const relative = await invoke(["/bin/sh", "-c", argv.join(" ")]);
-      expect(relative.runCommand).not.toHaveBeenCalled();
-      expectError(relative.sendInvokeResult, "approved directory");
+      for (const command of [argv, ["/bin/sh", "-c", argv.join(" ")]]) {
+        const relative = await invoke(command);
+        expect(relative.runCommand).not.toHaveBeenCalled();
+        expectError(relative.sendInvokeResult, "approved directory");
+      }
       expect(loadExecApprovals().agents?.main?.allowlist?.some((entry) => entry.lastUsedAt)).toBe(
         false,
       );
@@ -3436,11 +3501,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expect(revoked.runCommand).not.toHaveBeenCalled();
       }
       save(launcher, script);
-      expect(runArgv((await invoke(argv)).runCommand)).toEqual([
+      const absolute = ["./nice", "/bin/sh", script.pattern, "report"];
+      expect(runArgv((await invoke(absolute)).runCommand)).toEqual([
         launcher.pattern,
-        "/bin/sh",
-        "./job.sh",
-        "report",
+        ...absolute.slice(1),
       ]);
       const restored = await invoke(transport);
       expectOk(restored.sendInvokeResult);
@@ -4242,6 +4306,149 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     });
   });
 
+  it.each(["cmd", "pwsh"])(
+    "requires the private Windows %s invocation as well as the child",
+    async (name) => {
+      const windowsApprovalWorker = process.platform === "win32";
+      await withMockedPlatform("win32", async () => {
+        const cwd = fixtureDir("windows-receiver-");
+        const shell = executable(cwd, name);
+        const child = executable(cwd, "report");
+        const payload = formatExecCommand([child, "ok"]);
+        const flags =
+          name === "cmd" ? ["/d", "/s", "/c"] : ["-NoProfile", "-NonInteractive", "-Command"];
+        const command = [shell, ...flags, payload];
+        const grant = (pattern: string, argv: string[]) => ({
+          pattern,
+          source: "allow-always" as const,
+          argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
+        });
+        const childRule = grant(child, [child, "ok"]);
+        const shellRule = grant(shell, command);
+        const invoke = (
+          allowlist: ExecAllowlistEntry[],
+          argv = command,
+          replace?: ExecAllowlistEntry[],
+        ) => {
+          approvalsStore.saveExecApprovals(
+            policy("allowlist", "off", "deny", { main: { allowlist } }),
+          );
+          return runLocal({
+            command: argv,
+            cwd,
+            security: "allowlist",
+            commitExecAuthorization: async (input) => {
+              if (replace) {
+                approvalsStore.saveExecApprovals(
+                  policy("allowlist", "off", "deny", { main: { allowlist: replace } }),
+                );
+              }
+              if (windowsApprovalWorker) {
+                return commitExecAuthorizationLocked(input);
+              }
+              const next = applyExecAuthorizationCommit(loadExecApprovals(), input);
+              if (next) {
+                approvalsStore.saveExecApprovals(next);
+              }
+              return () => {};
+            },
+          });
+        };
+        const denied = await invoke([childRule]);
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "allowlist miss for the shell invocation");
+        const allowed = await invoke([shellRule, childRule]);
+        expect(invokeResult(allowed.sendInvokeResult).error).toBeUndefined();
+        expect(runArgv(allowed.runCommand)).toEqual(command);
+        const used = loadExecApprovals().agents?.main?.allowlist?.filter(
+          (entry) => entry.lastUsedAt,
+        );
+        expect(used?.map((entry) => entry.pattern).toSorted()).toEqual([shell, child].toSorted());
+        expect((await invoke([shellRule])).runCommand).not.toHaveBeenCalled();
+        const exact = {
+          pattern: createExactCommandPattern(formatExecCommand(command)),
+          source: "allow-always" as const,
+        };
+        expect(runArgv((await invoke([exact])).runCommand)).toEqual(command);
+        if (name === "cmd") {
+          const manual = { pattern: shell, argPattern: shellRule.argPattern };
+          const mixed = [manual, childRule];
+          const permitted = await invoke(mixed);
+          expect(invokeResult(permitted.sendInvokeResult).error).toBeUndefined();
+          expect(runArgv(permitted.runCommand)).toEqual(command);
+          for (const replaced of [
+            [childRule],
+            [manual, { pattern: child, argPattern: childRule.argPattern }],
+          ]) {
+            const stale = await invoke(mixed, command, replaced);
+            expectWriteDenied(stale);
+            expect(stale.runCommand).not.toHaveBeenCalled();
+          }
+          using installed = vi.spyOn(windowsInstallRoots, "getWindowsCmdExePath");
+          installed.mockReturnValue(shell);
+          expect(runArgv((await invoke([childRule])).runCommand)).toEqual(command);
+          const changed = [shell, "/v:on", ...flags, payload];
+          expect((await invoke([shellRule, childRule], changed)).runCommand).not.toHaveBeenCalled();
+          expect(
+            runArgv((await invoke([grant(shell, changed), childRule], changed)).runCommand),
+          ).toEqual(changed);
+        }
+      });
+    },
+  );
+
+  it.each(["cmd.exe", "cmd", "explicit", "pwsh.exe"])(
+    "retains the reviewed Windows %s through dispatch",
+    async (name) => {
+      await withMockedPlatform("win32", async () => {
+        const cwd = fixtureDir("windows-lookup-");
+        const early = path.join(cwd, "earlier bin");
+        const bin = path.join(cwd, "selected bin");
+        fs.mkdirSync(early);
+        fs.mkdirSync(bin);
+        const file = executable(bin, name === "pwsh.exe" ? "pwsh" : "cmd");
+        const token = name === "explicit" ? path.join(bin, "cmd") : name;
+        const command =
+          name === "pwsh.exe"
+            ? [token, "-NoProfile", "-NonInteractive", "-Command", "echo ok"]
+            : [token, "/d", "/s", "/c", "echo ok"];
+        vi.stubEnv("PATH", '"earlier bin";"' + bin + '"');
+        vi.stubEnv("PATHEXT", ".COM;.EXE");
+        const spawnSelection = () =>
+          resolveSafeChildProcessInvocation({ argv: command, cwd, env: process.env }).command;
+        const warm = name === "cmd" || name === "explicit";
+        if (warm) {
+          expect(spawnSelection()).toBe(file);
+        }
+        const invoke = await reviewedOnce(command, cwd);
+        const stable = await invoke();
+        expect(runArgv(stable.runCommand)).toEqual(command);
+        expect(firstMockCall(stable.runCommand)[7]).toEqual({ windowsExecutable: file });
+        const shadow =
+          name === "explicit" ? path.join(bin, "cmd.com") : path.join(early, path.basename(file));
+        fs.writeFileSync(shadow, "different receiver");
+        if (warm) {
+          expect(spawnSelection()).toBe(file);
+        }
+        expect((await invoke()).runCommand).not.toHaveBeenCalled();
+        fs.unlinkSync(shadow);
+        const changed = await runLocal({
+          command,
+          cwd,
+          approvalDecision: "allow-once",
+          commitExecAuthorization: async (params) => {
+            const current = await commitExecAuthorizationLocked(params);
+            fs.appendFileSync(file, "changed");
+            return current;
+          },
+        });
+        expect(changed.runCommand).not.toHaveBeenCalled();
+        fs.writeFileSync(file, "");
+        expect(runArgv((await invoke()).runCommand)).toEqual(command);
+      });
+    },
+  );
+
   it("binds the Windows launcher and child under the stock cmd transport through approval", async () => {
     await withMockedPlatform("win32", async () => {
       const cwd = fixtureDir("cmd-launcher-");
@@ -4249,6 +4456,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const child = executable(cwd, "report");
       const expected = [launcher, "-n", "3", child, "ok"];
       const command = buildNodeShellCommand(expected.join(" "), "win32");
+      vi.stubEnv("PATH", cwd);
       const prepared = await prepareCwd(command, cwd);
       requireApprovalPlan(prepared);
       const approval = {
@@ -4256,7 +4464,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         security: "allowlist",
         approvalDecision: "allow-once",
       } as const;
-      expect(runArgv((await runLocal(approval)).runCommand)).toEqual(expected);
+      executable(cwd, "cmd");
+      const unchanged = await runLocal(approval);
+      expect(runArgv(unchanged.runCommand)).toEqual(expected);
+      expect(firstMockCall(unchanged.runCommand)[7]).toBeUndefined();
       for (const file of [launcher, child]) {
         const stale = await runLocal({
           ...approval,
@@ -4539,29 +4750,101 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     );
   });
 
+  it.runIf(process.platform !== "win32").each([
+    ["sed", "-f./rules", "input"],
+    ["php", "--file=./rules", "input"],
+    ["php8.4", "-nf./rules", "input"],
+    ["php", "--file", "./rules", "input"],
+    ["php", "./rules", "--file=input"],
+  ] as const)("rechecks the selected program at dispatch for %s %s", async (runtime, ...args) => {
+    const cwd = fixtureDir("openclaw-attached-program-");
+    const rules = path.join(cwd, "rules");
+    fs.writeFileSync(rules, "1p");
+    fs.writeFileSync(path.join(cwd, "input"), "data");
+    const command = [executable(cwd, runtime), ...args];
+    const prepared = await prepareCwd(command, cwd);
+    requireApprovalPlan(prepared);
+    const options = {
+      preparedPlan: prepared.plan,
+      cwd: prepared.plan.cwd ?? cwd,
+      approved: true,
+    };
+    expect(prepared.plan.argv).toEqual(command);
+    fs.writeFileSync(path.join(cwd, "input"), "updated");
+    const stable = await runLocal(options);
+    expect(runArgv(stable.runCommand)).toEqual(command);
+    fs.writeFileSync(rules, "1q");
+    const edited = await runLocal(options);
+    expect(edited.runCommand).not.toHaveBeenCalled();
+    expectError(edited.sendInvokeResult, "script operand changed before execution");
+  });
+
+  it.runIf(process.platform !== "win32")("requires a single verifiable PHP script", async () => {
+    const cwd = fixtureDir("php-file-");
+    const php = executable(cwd, "php");
+    fs.writeFileSync(path.join(cwd, "input"), "data");
+    for (const args of [["--file=missing"], ["--file="], ["-finput", "--file=input"]]) {
+      expect((await prepareCwd([php, ...args, "input"], cwd)).ok).toBe(false);
+    }
+  });
+
   it.runIf(process.platform !== "win32")(
-    "rechecks the program inside an attached option at dispatch",
+    "keeps the selected PHP script in the approved directory through a launcher",
     async () => {
-      const cwd = fixtureDir("openclaw-attached-program-");
-      const sed = executable(cwd, "sed");
-      const rules = path.join(cwd, "rules");
-      fs.writeFileSync(rules, "1p");
-      fs.writeFileSync(path.join(cwd, "input"), "data");
-      const command = [sed, "-f./rules", "input"];
-      const prepared = await prepareCwd(command, cwd);
-      requireApprovalPlan(prepared);
-      const options = {
-        preparedPlan: prepared.plan,
-        cwd: prepared.plan.cwd ?? cwd,
-        approved: true,
+      const cwd = fixtureDir("php-launch-");
+      const launch = [executable(cwd, "nice"), executable(cwd, "php")];
+      const script = path.join(cwd, "job");
+      fs.writeFileSync(script, "work");
+      const relative = await prepareCwd([...launch, "--file=job"], cwd);
+      expect(relative).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("approved directory"),
+      });
+      const absolute = [...launch, `--file=${script}`];
+      const invoke = await reviewedOnce(absolute, cwd);
+      expect(runArgv((await invoke()).runCommand)).toEqual(absolute);
+      fs.writeFileSync(script, "changed");
+      expect((await invoke()).runCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "uses only a directory-independent child grant after an opaque launcher",
+    async () => {
+      const cwd = fixtureDir("launcher-cwd-");
+      const launcher = { pattern: executable(cwd, "nice") };
+      const child = { pattern: executable(cwd, "php") };
+      const argv = [child.pattern, "--file=./job.php"];
+      fs.writeFileSync(path.join(cwd, "job.php"), "work");
+      const scoped = {
+        ...child,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
       };
-      expect(prepared.plan.argv).toEqual(command);
-      const stable = await runLocal(options);
-      expect(stable.runCommand).toHaveBeenCalledOnce();
-      fs.writeFileSync(rules, "1q");
-      const edited = await runLocal(options);
-      expect(edited.runCommand).not.toHaveBeenCalled();
-      expectError(edited.sendInvokeResult, "script operand changed before execution");
+      const command = [launcher.pattern, ...argv];
+      const invoke = (allowlist: (typeof child)[]) => {
+        approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
+        return runLocal({ security: "allowlist", ask: "off", cwd, command });
+      };
+      const denied = await invoke([launcher, scoped]);
+      expect(denied.runCommand).not.toHaveBeenCalled();
+      expectError(denied.sendInvokeResult, "approved directory");
+      expect(loadExecApprovals().agents?.main?.allowlist?.some((entry) => entry.lastUsedAt)).toBe(
+        false,
+      );
+      for (const entries of [
+        [scoped, child],
+        [child, scoped],
+      ]) {
+        const allowed = await invoke([launcher, ...entries]);
+        expect(runArgv(allowed.runCommand)).toEqual(command);
+        const used = loadExecApprovals().agents?.main?.allowlist?.filter(
+          (entry) => entry.lastUsedAt,
+        );
+        expect(used?.map((entry) => [entry.pattern, entry.argPattern])).toEqual([
+          [launcher.pattern, undefined],
+          [child.pattern, undefined],
+        ]);
+      }
     },
   );
 
@@ -5337,6 +5620,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       if (fs.existsSync("/usr/bin/sleep")) {
         requireApprovalPlan(await prepareCwd([shell, "-c", "/usr/bin/sleep 1"], cwd));
       }
+    },
+  );
+
+  it.runIf(fs.existsSync("/bin/sh"))(
+    "credits the required exact login command without separate shell text",
+    async () => {
+      const command = ["/bin/sh", "-lc", "/usr/bin/printf EXACT"];
+      const pattern = createExactCommandPattern(formatExecCommand(command));
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", {
+          main: { allowlist: [{ pattern, source: "allow-always", lastUsedAt: 1 }] },
+        }),
+      );
+      const result = await runLocal({ command, security: "allowlist", ask: "off" });
+      expect(runArgv(result.runCommand)).toEqual(command);
+      const entry = loadExecApprovals().agents?.main?.allowlist?.[0];
+      expect(entry?.lastUsedAt).toBeGreaterThan(1);
+      expect(entry?.lastUsedCommand).toBeUndefined();
     },
   );
 

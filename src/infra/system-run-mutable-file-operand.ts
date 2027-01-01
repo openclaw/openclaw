@@ -65,12 +65,13 @@ import {
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
+const PHP_EXECUTABLE = /^php(?:\d+(?:\.\d+)?)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^(?:node|nodejs)$/,
   /^perl$/,
-  /^php$/,
+  PHP_EXECUTABLE,
   PYTHON_EXECUTABLE,
   /^ruby$/,
 ] as const;
@@ -325,6 +326,36 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
   return hits.length === 1 ? expectDefined(hits[0], "hits entry at 0") : null;
 }
 
+function resolvePhpFileOption(argv: string[]): ReturnType<typeof resolveProgramFile> {
+  let selected: { index: number; file: string } | null = null;
+  let ambiguous = false;
+  for (let index = 1; index < argv.length; index++) {
+    const token = argv[index] ?? "";
+    if (!token.startsWith("-") || token === "--" || token === "-") {
+      break;
+    }
+    const flag = /^(?:--file(?==|$)|-[nqCHlsw]*f)/u.exec(token)?.[0];
+    if (!flag) {
+      ambiguous ||= !/^(?:-[nqCHlsw]+|--no-php-ini|--hide-args|--syntax-check|--strip)$/u.test(
+        token,
+      );
+      continue;
+    }
+    if (selected || ambiguous) {
+      return "ambiguous";
+    }
+    if (token === flag) {
+      index++;
+    }
+    const file = token === flag ? argv[index] : token.slice(flag.length).replace(/^=/u, "");
+    if (!file || file === "-") {
+      return "ambiguous";
+    }
+    selected = { index, file };
+  }
+  return selected;
+}
+
 async function resolveBunScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
@@ -438,7 +469,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   return isInformationalInvocation(unwrapped.argv);
 }
 
-function isMutableScriptRunner(executable: string): boolean {
+export function isMutableScriptRunner(executable: string): boolean {
   return (
     GENERIC_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
     OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
@@ -773,7 +804,8 @@ export async function resolveSystemRunMutableFileOperandTarget(
         "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.",
     };
   }
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
+  const name = normalizeExecutableToken(unwrapped.argv[0] ?? "");
+  const executable = PHP_EXECUTABLE.test(name) ? "php" : name;
   if (hasPosixShellCodeLoadingOption(unwrapped.argv, executable)) {
     return {
       ok: false,
@@ -852,15 +884,18 @@ export async function resolveSystemRunMutableFileOperandTarget(
           },
         )
       : null;
-  const program = resolveProgramFile(unwrapped.argv, executable, {
-    resolvedExecutable:
-      mawk && !mawk.policyBlocked
-        ? path.basename(mawk.execution.resolvedRealPath ?? "")
-        : undefined,
-    expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
-    sourceArgv: params.argv,
-    env: params.env,
-  });
+  const program =
+    executable === "php"
+      ? resolvePhpFileOption(unwrapped.argv)
+      : resolveProgramFile(unwrapped.argv, executable, {
+          resolvedExecutable:
+            mawk && !mawk.policyBlocked
+              ? path.basename(mawk.execution.resolvedRealPath ?? "")
+              : undefined,
+          expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
+          sourceArgv: params.argv,
+          env: params.env,
+        });
   if (program !== null) {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;

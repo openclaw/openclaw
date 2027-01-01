@@ -236,7 +236,7 @@ struct ExecAllowlistTests {
             cwd: root.path,
             env: [:]) == nil)
         let child = try #require(snapshots.last)
-        let digest = try #require(child.content).map { String(format: "%02x", $0) }.joined()
+        let digest = try #require(child.reviewDigest).map { String(format: "%02x", $0) }.joined()
         let reviewed = ExecReviewedExecutable(argvIndex: 0, path: child.path, sha256: digest)
         let cwd = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(root.path))
         func files(
@@ -264,6 +264,23 @@ struct ExecAllowlistTests {
             envCommand, cwd: cwd.path, env: [:], reviewed: files([viaEnv]), requireReview: true) != nil)
         #expect(await ExecHostExecutor.wrappedExecutables(
             envCommand, cwd: cwd.path, env: [:], reviewed: files([]), requireReview: true) == nil)
+        let alias = root.appendingPathComponent("clock").path
+        try manager.createSymbolicLink(atPath: alias, withDestinationPath: "/bin/date")
+        let date = try Data(contentsOf: URL(fileURLWithPath: "/bin/date"))
+        let reviewedDate = ExecReviewedExecutable(
+            argvIndex: 1,
+            path: "/bin/date",
+            sha256: SHA256.hash(data: date).map { String(format: "%02x", $0) }.joined())
+        let invocation = ["/usr/bin/env", alias, "-u"]
+        let verified = try #require(await ExecHostExecutor.wrappedExecutables(
+            invocation, cwd: cwd.path, env: [:], reviewed: files([reviewedDate]), requireReview: true))
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            invocation, cwd: cwd.path, env: [:], reviewed: files([reviewedDate, reviewedDate]), requireReview: true) == nil)
+        let clock = try #require(verified.last)
+        #expect(ExecCommandResolution.revalidateApprovalExecutable(clock, cwd: cwd.path, env: [:]))
+        try manager.removeItem(atPath: alias)
+        try manager.createSymbolicLink(atPath: alias, withDestinationPath: "/bin/ls")
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(clock, cwd: cwd.path, env: [:]))
         let script = root.appendingPathComponent("job.sh")
         try original.write(to: script)
         try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: script.path)

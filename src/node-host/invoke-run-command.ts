@@ -55,14 +55,16 @@ export async function runCommand(
   signal?: AbortSignal,
   assertCurrent?: () => void,
   pty = false,
-  guardCwd?: { index: number; fish: boolean },
+  binding?: { index: number; fish: boolean } | { windowsExecutable: string },
 ): Promise<RunResult> {
   assertCurrent?.();
   try {
     const launch = resolveShellCommandLaunch(argv);
-    if (guardCwd && cwd) {
+    if (binding && "windowsExecutable" in binding) {
+      launch.argv = [binding.windowsExecutable, ...launch.argv.slice(1)];
+    } else if (binding && cwd) {
       launch.argv = [...argv];
-      const { index, fish } = guardCwd;
+      const { index, fish } = binding;
       const dispatch = carriesLoginPath(argv, env) ? "command" : "builtin";
       const directory = fish ? quoteCliArg(cwd.replaceAll("\\", "\\\\")) : quoteCliArg(cwd);
       const check = `${dispatch} test . -ef ${directory}`;

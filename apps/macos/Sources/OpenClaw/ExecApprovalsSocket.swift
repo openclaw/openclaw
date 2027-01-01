@@ -85,7 +85,7 @@ struct ExecReviewedExecutable: Codable, Sendable {
     let sha256: String
 
     func matches(_ snapshot: ExecApprovalExecutableSnapshot) -> Bool {
-        guard let digest = snapshot.content else { return false }
+        guard let digest = snapshot.reviewDigest else { return false }
         return self.path.utf8.elementsEqual(snapshot.path.utf8) &&
             self.sha256 == digest.map { String(format: "%02x", $0) }.joined()
     }

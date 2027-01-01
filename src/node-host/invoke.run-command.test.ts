@@ -120,6 +120,31 @@ describe("runCommand", () => {
     const shellCommand = 'claude -p "Quel est le rôle du dossier checks ?" --permission-mode plan';
 
     const shell = "C:\\Windows\\System32\\CMD.EXE";
+    it.each(["cmd", "cmd.exe"])("pins %s after rendering the original payload", async (token) => {
+      mockProcessPlatform("win32");
+      const launch = vi
+        .spyOn(processExec, "runCommandWithTimeout")
+        .mockResolvedValueOnce(createCommandResult());
+      const argv = [token, "/d", "/s", "/c", shellCommand];
+      await runCommand(argv, undefined, undefined, undefined, undefined, undefined, false, {
+        windowsExecutable: shell,
+      });
+      expect(launch.mock.calls[0]?.[0]).toEqual([
+        shell,
+        "/d",
+        "/s",
+        "/c",
+        token === "cmd" ? shellCommand : `"${shellCommand}"`,
+      ]);
+      const options = launch.mock.calls[0]?.[1];
+      if (token === "cmd") {
+        expect(options).not.toHaveProperty("windowsVerbatimArguments");
+      } else {
+        expect(options).toHaveProperty("windowsVerbatimArguments", true);
+      }
+      expect(argv[0]).toBe(token);
+    });
+
     it.each([
       ["absolute mixed-case shell", "win32", [shell, "/d", "/s", "/c", shellCommand], true],
       ["four elements", "win32", ["cmd.exe", "/d", "/s", "/c"], false],

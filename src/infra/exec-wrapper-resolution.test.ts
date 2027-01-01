@@ -182,6 +182,8 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     expect(inspectDispatchEnvironment(["flock", "-V"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["flock", "-h"]).incomplete).toBe(false);
     for (const query of [
+      ["--help"],
+      ["-h"],
       ["--show-sdk-path"],
       ["--show-sdk-version"],
       ["--find", "clang"],
@@ -287,6 +289,20 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
       ...(unwrapped ? { argv: shellCommand } : {}),
     });
   });
+
+  test.runIf(process.platform === "darwin")(
+    "inspects a selected xcrun tool without trusting its lookup",
+    () => {
+      const prefix = ["xcrun", "--sdk", "macosx", "--toolchain", "default"];
+      const argv = [...prefix, "env", "A=B", "true"];
+      expect(inspectDispatchEnvironment(argv)).toEqual({
+        assignmentKeys: ["A"],
+        incomplete: false,
+      });
+      expect(resolveDispatchWrapperTrustPlan(argv)).toMatchObject({ argv, policyBlocked: true });
+      expect(inspectDispatchEnvironment(["xcrun", "--sdk"]).incomplete).toBe(true);
+    },
+  );
 
   test("keeps the transcript operand after the script option separator", () => {
     expect(

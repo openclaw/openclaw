@@ -37,6 +37,7 @@ import * as jsonlSocket from "../infra/jsonl-socket.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
+import * as windowsInstallRoots from "../infra/windows-install-roots.js";
 import * as nodeCommand from "../node-host/invoke-run-command.js";
 import { handleInvoke } from "../node-host/invoke.js";
 import {
@@ -2455,11 +2456,20 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
   expect(rpc.mock.calls.some(([method]) => method === "exec.approvals.node.get")).toBe(true);
 });
 
-it.each(["allow-once", "deny", "saved", "full"])(
+it.each(["allow-once", "deny", "saved", "full", "changed"])(
   "applies the Gateway floor to a full Windows node before dispatch (%s)",
   async (mode) => {
     const command = "whoami.exe /user";
     const argv = buildNodeShellCommand(command, "win32");
+    const bin = await fs.mkdtemp(path.join(request.workdir, "system-"));
+    const shell = path.join(bin, "cmd.exe");
+    await fs.writeFile(shell, "original");
+    vi.stubEnv("PATH", bin);
+    using installed = vi.spyOn(windowsInstallRoots, "getWindowsCmdExePath");
+    installed.mockReturnValue(await fs.realpath(shell));
+    if (mode === "changed") {
+      afterPrepare = () => fs.writeFile(shell, "changed");
+    }
     const pattern = `=command:${sha256Hex(formatExecCommand(argv)).slice(0, 16)}`;
     saveRules(mode === "saved" ? [{ pattern, source: "allow-always" }] : [{ pattern: "*" }], {
       security: "full",
@@ -2484,15 +2494,29 @@ it.each(["allow-once", "deny", "saved", "full"])(
       timedOut: false,
       truncated: false,
     });
-    resolveDecision({ decision: mode === "allow-once" ? mode : "deny" });
+    resolveDecision({
+      decision: mode === "allow-once" || mode === "changed" ? "allow-once" : "deny",
+    });
     const result = mode === "full" ? execute({ command }) : executeWithApproval({ command });
-    if (mode === "deny") {
+    if (mode === "changed") {
+      expect((await result).details).toMatchObject({
+        status: "failed",
+        reason: "policy-denied",
+        code: "SYSTEM_RUN_DENIED",
+        aggregated: expect.stringContaining("changed before execution"),
+      });
+      expect(invokeCount).toBe(1);
+      expect(launches).not.toHaveBeenCalled();
+    } else if (mode === "deny") {
       await expect(result).rejects.toThrow("user-denied");
       expect(invokeCount).toBe(0);
       expect(launches).not.toHaveBeenCalled();
     } else {
       expect((await result).details).toMatchObject({ status: "completed", aggregated: "reported" });
       expect(launches.mock.calls.map(([args]) => args)).toEqual([argv]);
+      if (mode !== "full") {
+        expect(launches.mock.calls[0]?.[7]).toEqual({ windowsExecutable: shell });
+      }
     }
     expect(rpc.mock.calls.filter(([method]) => method === "exec.approval.request")).toHaveLength(
       mode === "full" || mode === "saved" ? 0 : 1,

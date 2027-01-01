@@ -113,14 +113,20 @@ export function assertCurrentUsageAuthorization(params: {
     return;
   }
   const durable = params.authorization.requireDurableAllowlistApproval;
-  if (!params.authorization.allowlistSatisfied || (durable && params.matchKeys.size === 0)) {
+  const receivers = params.authorization.nodeReceiverKeys;
+  if (
+    !params.authorization.allowlistSatisfied ||
+    (durable && ![...params.matchKeys].some((key) => !receivers?.includes(key)))
+  ) {
     throw new Error("Exec approval changed before execution");
   }
   const currentKeys = new Set(
     current.allowlist
       .filter(
         (entry) =>
-          (!durable || entry.source === "allow-always") &&
+          (!durable ||
+            entry.source === "allow-always" ||
+            receivers?.includes(buildAllowlistEntryMatchKey(entry))) &&
           isActiveMatch(entry, params.authorization),
       )
       .map(buildAllowlistEntryMatchKey),

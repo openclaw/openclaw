@@ -60,27 +60,6 @@ const XCRUN_FLAG_OPTIONS = new Set([
   "--verbose",
 ]);
 
-function isXcrunQuery(argv: string[]) {
-  let index = 1;
-  while (argv[index] === "--sdk" || argv[index] === "--toolchain") {
-    const value = argv[index + 1];
-    if (!value || value.startsWith("-")) {
-      return false;
-    }
-    index += 2;
-  }
-  if (argv[index] === "--find" || argv[index] === "-f") {
-    const tool = argv[index + 1];
-    return index + 2 === argv.length && Boolean(tool && !tool.startsWith("-"));
-  }
-  return (
-    index === argv.length - 1 &&
-    /^--show-sdk-(?:path|version|build-version|platform-path|platform-version)$/u.test(
-      argv[index] ?? "",
-    )
-  );
-}
-
 function isKnownArchSelectorToken(token: string): boolean {
   return (
     token === "-arm64" ||
@@ -322,9 +301,6 @@ export function inspectDispatchInvocation(
   if (wrapper === "time") {
     return { wrapper, ...inspectTimeInvocation(argv) };
   }
-  if (wrapper === "xcrun" && isXcrunQuery(argv)) {
-    return { wrapper, command: null };
-  }
   if (
     argv.length === 2 &&
     (argv[1] === "--help" ||
@@ -458,16 +434,47 @@ function supportsDarwinDispatchWrapper(platform: NodeJS.Platform = process.platf
   return platform === "darwin";
 }
 
-function unwrapXcrunInvocation(argv: string[]): WrapperScanResult {
+function unwrapXcrunInvocation(
+  argv: string[],
+  platform?: NodeJS.Platform,
+  inspection = false,
+): WrapperScanResult {
+  if (!supportsDarwinDispatchWrapper(platform)) {
+    return null;
+  }
   return unwrapDashOptionInvocation(argv, {
     allowDoubleDash: false,
-    onFlag: (_flag, token) => (XCRUN_FLAG_OPTIONS.has(token) ? "continue" : "invalid"),
+    onFlag: (_flag, token, index) => {
+      if (XCRUN_FLAG_OPTIONS.has(token)) {
+        return "continue";
+      }
+      if (!inspection) {
+        return "invalid";
+      }
+      const next = argv[index + 1];
+      if (token === "--sdk" || token === "--toolchain") {
+        return next && !next.startsWith("-") && index + 2 < argv.length
+          ? "consume-next"
+          : "invalid";
+      }
+      if (token === "--find" || token === "-f") {
+        return next && !next.startsWith("-") && index + 2 === argv.length
+          ? "consume-next"
+          : "invalid";
+      }
+      return index === argv.length - 1 &&
+        /^(?:-h|--help|--version|--show-toolchain-path|--show-sdk-(?:path|version|build-version|platform-path|platform-version))$/u.test(
+          token,
+        )
+        ? "continue"
+        : "invalid";
+    },
   });
 }
 
 type DispatchWrapperSpec = {
   name: string;
-  unwrap?: (argv: string[], platform?: NodeJS.Platform) => WrapperScanResult;
+  unwrap?: (argv: string[], platform?: NodeJS.Platform, inspection?: boolean) => WrapperScanResult;
   dashOptions?: Parameters<typeof unwrapDashOptionInvocation>[1];
   transparentUsage?: boolean | ((argv: string[], platform?: NodeJS.Platform) => boolean);
   changesExecutableLookup?: true;
@@ -550,8 +557,7 @@ const DISPATCH_WRAPPER_SPECS: readonly DispatchWrapperSpec[] = [
   {
     name: "xcrun",
     changesExecutableLookup: true,
-    unwrap: (argv, platform) =>
-      supportsDarwinDispatchWrapper(platform) ? unwrapXcrunInvocation(argv) : null,
+    unwrap: unwrapXcrunInvocation,
     transparentUsage: (_argv, platform) => supportsDarwinDispatchWrapper(platform),
   },
   { name: "xvfb-run" },
@@ -609,7 +615,7 @@ function scanDispatchInvocation(
           ? { ...spec.dashOptions, attachedValues: true, caseSensitive: true }
           : spec.dashOptions,
       )
-    : spec.unwrap?.(argv, platform);
+    : spec.unwrap?.(argv, platform, inspection);
   if (typeof unwrapped === "string") {
     return unwrapped === "ambiguous" || inspection
       ? { kind: "blocked", wrapper, ambiguousUtility: true }

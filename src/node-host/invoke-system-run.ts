@@ -32,7 +32,6 @@ import {
   minSecurity,
   resolveApprovalAuditTrustPath,
   resolveAllowAlwaysPersistenceDecision,
-  resolveDurableExecApprovalRequirement,
   resolveExecApprovalsLocked,
   type ExecApprovalUsageAuthorization,
   type AllowAlwaysPattern,
@@ -94,6 +93,7 @@ import {
   resolvePlannedAllowlistArgv,
   resolvePosixShellPayload,
   resolveSystemRunExecArgv,
+  resolveWindowsLiteralSegment,
 } from "./invoke-system-run-allowlist.js";
 import {
   normalizeDeniedReason,
@@ -457,12 +457,14 @@ async function evaluateSystemRunPolicyPhase(
     path.win32.basename(cmdDetectionArgv[0]?.trim() ?? ""),
   );
   const cmdInvocation = cmdBase === "cmd.exe" || cmdBase === "cmd";
-  const durableApprovalSatisfied = hasDurableExecApproval({
-    analysisOk,
-    segmentAllowlistEntries,
-    allowlist: approvals.allowlist,
-    commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
-  });
+  const matchingCommand =
+    allowlistEvaluation.exactCommand ??
+    findExactCommandDurableExecApproval({
+      allowlist: approvals.allowlist,
+      commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
+    });
+  const durableApprovalSatisfied =
+    Boolean(matchingCommand) || hasDurableExecApproval({ analysisOk, segmentAllowlistEntries });
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
     segmentAllowlistEntries.some((entry) => entry?.source === "allow-always");
@@ -667,11 +669,6 @@ async function evaluateSystemRunPolicyPhase(
     (!policy.analysisOk ||
       !policy.allowlistSatisfied ||
       Boolean(exactCommand && segmentSatisfiedBy.some((basis) => basis !== "safeBuiltins")));
-  const durableApprovalRequirement = resolveDurableExecApprovalRequirement({
-    durableApprovalRequired,
-    allowlist: approvals.allowlist,
-    commandText: parsed.commandText,
-  });
 
   const approvalContextBound = policy.approvedByAsk || fallbackRequest;
   const hardenedPaths = await hardenApprovedExecutionPaths({
@@ -705,6 +702,7 @@ async function evaluateSystemRunPolicyPhase(
 
   const plannedAllowlistArgv = await resolvePlannedAllowlistArgv({
     security,
+    delegated: opts.preferMacAppExecHost,
     shellCommand: parsed.shellPayload,
     policy,
     segments,
@@ -725,7 +723,8 @@ async function evaluateSystemRunPolicyPhase(
     policy,
     approvalGrantSource,
     durableApprovalSatisfied,
-    durableApprovalRequirement,
+    requiredCommand: durableApprovalRequired ? matchingCommand : undefined,
+    requireDurableAllowlistApproval: durableApprovalRequired && !matchingCommand,
     exactCommand,
     strictInlineEval,
     inlineEvalHit,
@@ -781,6 +780,7 @@ async function revalidateSystemRunApprovedPathBindings(
       reviewedScript: undefined,
       reviewedDirectory: false,
       receivers: undefined,
+      windowsExecutable: undefined,
       boundArgv: undefined,
       lookupName: undefined,
       guardStartup: false,
@@ -797,6 +797,12 @@ async function revalidateSystemRunApprovedPathBindings(
     shellCommand: phase.shellPayload,
     env: phase.env,
     bindOperand,
+    literalWindowsDispatch: Boolean(
+      resolveWindowsLiteralSegment({
+        ...phase,
+        shellCommand: phase.shellPayload,
+      }),
+    ),
     plannedAllowlistArgv: phase.plannedAllowlistArgv,
     bindLaunchDirectory: bindOperand && Boolean(expected || phase.cwdBoundSegments?.size),
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
@@ -852,38 +858,33 @@ async function resolveLauncherAccess(
   delegated: boolean,
   reviewed = false,
 ) {
-  const check = (argv: string[], pin: boolean) =>
-    resolveSystemRunFiles({
-      argv,
-      shellCommand: command.shellPayload && extractShellWrapperInlineCommand(argv),
-      cwdBoundSegments: command.cwdBoundSegments,
-      exactCommand: command.exactCommand,
-      relativeScriptSegments: command.relativeScriptSegments,
-      segmentAllowlistEntries: command.segmentAllowlistEntries,
-      cwd: command.cwd,
-      env: command.env,
-      bindOperand: false,
-      reviewed,
-      delegated: pin,
-    });
-  let files = prepared;
-  if (!argvArraysMatch(execArgv, command.argv)) {
-    const rendered = await check(execArgv, delegated);
-    if (!rendered.ok) {
-      return rendered;
-    }
-    files = rendered;
+  const inspect = (argv: string[]) =>
+    argvArraysMatch(argv, command.argv)
+      ? { ok: true as const, ...prepared }
+      : resolveSystemRunFiles({
+          argv,
+          shellCommand: command.shellPayload && extractShellWrapperInlineCommand(argv),
+          cwdBoundSegments: command.cwdBoundSegments,
+          exactCommand: command.exactCommand,
+          relativeScriptSegments: command.relativeScriptSegments,
+          segmentAllowlistEntries: command.segmentAllowlistEntries,
+          cwd: command.cwd,
+          env: command.env,
+          bindOperand: false,
+          reviewed,
+          delegated,
+        });
+  const rendered = await inspect(execArgv);
+  if (!rendered.ok) {
+    return rendered;
   }
-  const argv = files.boundArgv ?? execArgv;
+  const argv = rendered.boundArgv ?? execArgv;
   if (command.exactCommand && !argvArraysMatch(argv, command.argv)) {
     return { ok: false as const, message: "SYSTEM_RUN_DENIED: execution plan mismatch" };
   }
-  if (!argvArraysMatch(argv, execArgv)) {
-    const pinned = await check(argv, delegated);
-    if (!pinned.ok) {
-      return pinned;
-    }
-    files = pinned;
+  const files = argvArraysMatch(argv, execArgv) ? rendered : await inspect(argv);
+  if (!files.ok) {
+    return files;
   }
   return {
     ok: true as const,
@@ -941,7 +942,8 @@ export async function prepareLauncherAccess(
     argv: command.argv,
     plannedAllowlistArgv: undefined,
     security: policy.security,
-    isWindows: false,
+    isWindows: process.platform === "win32",
+    retainWindowsShell: process.platform === "win32" && Boolean(files.receivers?.length),
     policy: { ...evaluation, approvedByAsk: false },
     shellCommand: command.shellPayload,
     authorizationPlan: evaluation.authorizationPlan,
@@ -977,6 +979,7 @@ async function executeSystemRunPhase(
   }
   const planned = await resolveSystemRunExecArgv({
     ...phase,
+    retainWindowsShell: phase.isWindows && Boolean(files.receivers?.length),
     shellCommand: phase.shellPayload,
   });
   if (!planned) {
@@ -1023,16 +1026,17 @@ async function executeSystemRunPhase(
     );
     return;
   }
-  const selectedExact =
-    phase.exactCommand && (launcher || phase.durableApprovalRequirement)
-      ? phase.exactCommand
-      : undefined;
+  const selectedExact = phase.requiredCommand ?? (launcher ? phase.exactCommand : undefined);
   const receiverMatches = selectedExact
     ? [selectedExact]
     : requiresLocalAllowlist
       ? (launcher?.matches ?? [])
       : [];
   const matches = selectedExact ? receiverMatches : [...phase.allowlistMatches, ...receiverMatches];
+  const receiverKeys = receiverMatches.map(buildAllowlistEntryMatchKey);
+  const childKeys = phase.requireDurableAllowlistApproval
+    ? new Set(phase.allowlistMatches.map(buildAllowlistEntryMatchKey))
+    : undefined;
 
   const requireLoginCwd = access.guardLogin;
   const canGuardLogin = !opts.preferMacAppExecHost && carriesLoginPath(execArgv, phase.env);
@@ -1050,12 +1054,15 @@ async function executeSystemRunPhase(
     allowlistSatisfied: phase.allowlistAuthorizationSatisfied || phase.durableApprovalSatisfied,
     ...(phase.approvalGrantSource ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
     requireAutoAllowSkills: !selectedExact && phase.segmentSatisfiedBy.includes("skills"),
-    requireExactCommandApproval:
-      phase.durableApprovalRequirement === "exact-command" || Boolean(selectedExact),
+    requireExactCommandApproval: Boolean(selectedExact),
     ...(requiresLocalAllowlist
-      ? { nodeReceiverKeys: receiverMatches.map(buildAllowlistEntryMatchKey) }
+      ? {
+          nodeReceiverKeys: childKeys
+            ? receiverKeys.filter((key) => !childKeys.has(key))
+            : receiverKeys,
+        }
       : {}),
-    requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
+    requireDurableAllowlistApproval: phase.requireDurableAllowlistApproval,
   };
 
   if (opts.preferMacAppExecHost) {
@@ -1309,6 +1316,10 @@ async function executeSystemRunPhase(
     }
   };
   let result: RunResult;
+  const binding =
+    files.windowsExecutable && argvArraysMatch(execArgv, phase.argv)
+      ? { windowsExecutable: files.windowsExecutable }
+      : guardCwd;
   try {
     assertCurrent();
     result = await opts.runCommand(
@@ -1319,7 +1330,7 @@ async function executeSystemRunPhase(
       opts.signal,
       assertCurrent,
       opts.params.pty === true,
-      ...(guardCwd ? [guardCwd] : []),
+      ...(binding ? [binding] : []),
     );
     if (authorizationDenied) {
       throw new Error("Exec approval changed before execution");

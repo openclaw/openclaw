@@ -127,7 +127,7 @@ export async function evaluateSystemRunAllowlist(params: {
     };
     for (const [index, match] of evaluation.segmentAllowlistEntries.entries()) {
       if (isCwdBoundHashedArgPattern(match?.argPattern)) {
-        (evaluation.cwdBoundSegments ??= new Set()).add(index);
+        (evaluation.cwdBoundSegments ??= new Map()).set(index, "child");
       }
     }
   }
@@ -141,6 +141,7 @@ export async function evaluateSystemRunAllowlist(params: {
 
 export async function resolvePlannedAllowlistArgv(params: {
   security: ExecSecurity;
+  delegated?: boolean;
   shellCommand: string | null;
   policy: {
     approvedByAsk: boolean;
@@ -171,24 +172,49 @@ export async function resolvePlannedAllowlistArgv(params: {
   const dispatch = segment.resolution?.dispatch;
   const target = dispatch ? execution?.resolvedRealPath : plannedAllowlistArgv[0];
   if (
-    execution?.resolvedPath &&
-    target &&
-    process.platform !== "win32" &&
-    path.basename(execution.resolvedPath) !== path.basename(target) &&
-    (isPosixScriptShell(execution.rawExecutable) || isPosixScriptShell(target))
+    !execution?.resolvedPath ||
+    !target ||
+    process.platform === "win32" ||
+    execution.resolvedPath === target
   ) {
+    return plannedAllowlistArgv;
+  }
+  const shell = isPosixScriptShell(execution.rawExecutable) || isPosixScriptShell(target);
+  if (shell && path.basename(execution.resolvedPath) !== path.basename(target)) {
     if (!(await isTrustedSystemExecutable(execution.rawExecutable, execution, !dispatch))) {
       return null;
     }
     if (!dispatch && selectSystemRunShell(segment.resolution?.effectiveArgv ?? segment.argv)) {
       plannedAllowlistArgv[0] = execution.resolvedPath;
     }
+  } else if (!shell && params.delegated && !dispatch && execution.resolvedRealPath === target) {
+    plannedAllowlistArgv[0] = execution.resolvedPath;
   }
   return plannedAllowlistArgv;
 }
 
+export function resolveWindowsLiteralSegment(params: {
+  isWindows: boolean;
+  security: ExecSecurity;
+  policy: { approvedByAsk: boolean };
+  shellCommand: string | null;
+  segments: ExecCommandSegment[];
+  argv: string[];
+}) {
+  const segment = params.segments[0];
+  return params.isWindows &&
+    (params.security === "allowlist" || params.policy.approvedByAsk) &&
+    params.shellCommand &&
+    segment &&
+    params.segments.length === 1 &&
+    isLiteralWindowsDispatch(params.shellCommand, segment, params.argv)
+    ? segment
+    : undefined;
+}
+
 export async function resolveSystemRunExecArgv(params: {
   exactCommand?: ExecApprovalsResolved["allowlist"][number];
+  retainWindowsShell?: boolean;
   plannedAllowlistArgv: string[] | undefined;
   argv: string[];
   security: ExecSecurity;
@@ -204,18 +230,11 @@ export async function resolveSystemRunExecArgv(params: {
   authorizationPlan: ExecAuthorizationPlan | undefined;
 }): Promise<string[] | null> {
   const execArgv = params.plannedAllowlistArgv ?? params.argv;
-  const segment = params.segments[0];
-  if (
-    params.isWindows &&
-    (params.security === "allowlist" || params.policy.approvedByAsk) &&
-    params.shellCommand &&
-    segment &&
-    params.segments.length === 1 &&
-    isLiteralWindowsDispatch(params.shellCommand, segment, params.argv)
-  ) {
+  const segment = resolveWindowsLiteralSegment(params);
+  if (segment) {
     return resolvePlannedSegmentArgv(segment);
   }
-  if (params.exactCommand) {
+  if (params.exactCommand || params.retainWindowsShell) {
     return params.argv;
   }
   if (

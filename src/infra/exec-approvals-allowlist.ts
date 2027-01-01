@@ -387,11 +387,25 @@ export function matchesWindowsDispatchScript(
   );
 }
 
+export function matchInvocation(
+  preferUnscoped: boolean,
+  ...args: Parameters<typeof matchingAllowlistEntries>
+) {
+  let scoped: ExecAllowlistEntry | null = null;
+  for (const entry of matchingAllowlistEntries(...args)) {
+    if (!preferUnscoped || !isCwdBoundHashedArgPattern(entry.argPattern)) {
+      return entry;
+    }
+    scoped ??= entry;
+  }
+  return scoped;
+}
+
 async function matchDispatch(
   resolution: CommandResolution | null,
   context: Pick<
     ExecAllowlistContext,
-    "allowlist" | "cwd" | "platform" | "remoteAbsolutePaths" | "preparedDispatch"
+    "allowlist" | "cwd" | "platform" | "remoteAbsolutePaths" | "preparedDispatch" | "transportArgv"
   >,
   rendered?: string[] | null,
 ) {
@@ -402,6 +416,7 @@ async function matchDispatch(
     return null;
   }
   const matches = [];
+  let scoped: ShellLauncher | undefined;
   for (const selected of resolution?.dispatch ?? []) {
     const prepared = context.preparedDispatch?.get(JSON.stringify(selected.argv));
     if (context.preparedDispatch && !prepared && hasLauncherParent(selected.rawExecutable)) {
@@ -444,7 +459,8 @@ async function matchDispatch(
     ) {
       return null;
     }
-    const match = matchAllowlist(
+    const match = matchInvocation(
+      Boolean(context.transportArgv && !isWindowsPlatform(context.platform)),
       rules,
       remote ? { ...launcher, resolvedPath: target, resolvedRealPath: target } : launcher,
       launcher.argv,
@@ -456,9 +472,12 @@ async function matchDispatch(
     if (!match) {
       return null;
     }
+    if (isCwdBoundHashedArgPattern(match.argPattern)) {
+      scoped = selected;
+    }
     matches.push({ ...match, resolvedPath: target });
   }
-  return matches;
+  return { matches, scoped };
 }
 
 async function resolveSegmentAllowlistMatch(params: {
@@ -469,7 +488,7 @@ async function resolveSegmentAllowlistMatch(params: {
 }): Promise<SegmentMatchEvaluation | null> {
   const dispatch = params.deferDispatch
     ? []
-    : await matchDispatch(params.segment.resolution, params.context);
+    : (await matchDispatch(params.segment.resolution, params.context))?.matches;
   if (!dispatch) {
     return null;
   }
@@ -536,9 +555,23 @@ async function resolveSegmentAllowlistMatch(params: {
   const executableRules = requiresBoundArgPattern
     ? invocationRules.filter((entry) => entry.argPattern?.trim() || entry.pattern.trim() === "*")
     : invocationRules;
-  let executableMatch = isPositionalCarrierInvocation
+  const preferUnscoped = Boolean(
+    (params.context.directNode &&
+      resolution?.dispatch?.length &&
+      !isShellWrapperInvocation &&
+      !isWindowsPlatform(params.context.platform)) ||
+    (params.context.transportArgv &&
+      ((!isWindowsPlatform(params.context.platform) &&
+        isPosixScriptShell(
+          segmentShell(params.segment, params.context) ?? params.context.transportArgv[0] ?? "",
+        )) ||
+        hasPosixShellStartupBeforeInlineCommand(effectiveArgv) ||
+        hasPosixShellStartupBeforeInlineCommand(params.context.transportArgv))),
+  );
+  const executableMatch = isPositionalCarrierInvocation
     ? null
-    : (matchAllowlist(
+    : (matchInvocation(
+        preferUnscoped,
         executableRules,
         candidateResolution,
         effectiveArgv,
@@ -547,7 +580,8 @@ async function resolveSegmentAllowlistMatch(params: {
         Boolean(resolution?.dispatch || resolution?.transport),
       ) ??
       (remoteAbsolutePath && executableResolution
-        ? matchAllowlist(
+        ? matchInvocation(
+            preferUnscoped,
             executableRules,
             {
               ...executableResolution,
@@ -559,24 +593,6 @@ async function resolveSegmentAllowlistMatch(params: {
             params.context.cwd,
           )
         : null));
-  if (
-    isCwdBoundHashedArgPattern(executableMatch?.argPattern) &&
-    params.context.transportArgv &&
-    ((!isWindowsPlatform(params.context.platform) &&
-      isPosixScriptShell(
-        segmentShell(params.segment, params.context) ?? params.context.transportArgv[0] ?? "",
-      )) ||
-      hasPosixShellStartupBeforeInlineCommand(effectiveArgv) ||
-      hasPosixShellStartupBeforeInlineCommand(params.context.transportArgv))
-  ) {
-    executableMatch =
-      matchAllowlist(
-        executableRules,
-        candidateResolution,
-        effectiveArgv,
-        params.context.platform,
-      ) ?? executableMatch;
-  }
   const shellPositionalArgvCandidate =
     inlineCommand !== null
       ? await resolveShellWrapperPositionalArgvCandidate({
@@ -976,15 +992,16 @@ async function evaluateAuthorizationPlan(params: {
       (index < trustedCount || hasIndependentLookup(segment, context))
     ) {
       const requiresArguments = candidate.sourceStep.dynamicShellPayload;
-      const deferDispatch = Boolean(context.renderTransport && resolution?.dispatch);
       const evaluation = await resolveSegmentAllowlistMatch({
         segment,
         context,
         requireArguments: requiresArguments,
-        deferDispatch,
+        deferDispatch: true,
       });
       match = evaluation?.match ?? null;
-      if (match && !evaluation?.relativeScript && !isCwdBoundHashedArgPattern(match.argPattern)) {
+      const childBound =
+        evaluation?.relativeScript || isCwdBoundHashedArgPattern(match?.argPattern);
+      if (match && !childBound) {
         (result.unscopedChildren ??= new Set()).add(index);
       }
       const assignment = candidate.sourceStep.assignment;
@@ -1004,26 +1021,27 @@ async function evaluateAuthorizationPlan(params: {
           skillBinTrust,
         });
       }
-      const dispatch = deferDispatch
+      const dispatch = resolution?.dispatch
         ? await matchDispatch(
             resolution,
             context,
-            satisfiedBy === "safeBins" || context.enforcePlannedArgv
+            context.renderTransport && (satisfiedBy === "safeBins" || context.enforcePlannedArgv)
               ? resolvePlannedSegmentArgv(segment, { safeBin: satisfiedBy === "safeBins" })
               : undefined,
           )
-        : [];
-      if (!dispatch) {
+        : undefined;
+      if (dispatch === null) {
         match = null;
         satisfiedBy = null;
       } else if (evaluation) {
         if (evaluation.relativeScript) {
           (result.relativeScriptSegments ??= new Set()).add(index);
         }
-        if (evaluation.relativeScript || isCwdBoundHashedArgPattern(match?.argPattern)) {
-          (result.cwdBoundSegments ??= new Set()).add(index);
+        const scope = childBound ? "child" : dispatch?.scoped;
+        if (scope) {
+          (result.cwdBoundSegments ??= new Map()).set(index, scope);
         }
-        result.allowlistMatches.push(...dispatch, ...evaluation.matches);
+        result.allowlistMatches.push(...(dispatch?.matches ?? []), ...evaluation.matches);
       }
     } else if (candidate.trustMode !== "prompt-only" && hasSafeBuiltin(segment, context)) {
       const explicit = await resolveSegmentAllowlistMatch({ segment, context });
@@ -1068,7 +1086,7 @@ export async function evaluateExecAllowlist(
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
   uncertainCwd?: boolean;
   unscopedChildren?: Set<number>;
-  cwdBoundSegments?: Set<number>;
+  cwdBoundSegments?: Map<number, ShellLauncher | "child">;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
   authorizationPlan?: ExecAuthorizationPlan;
@@ -1883,10 +1901,11 @@ export async function evaluateShellAllowlistWithAuthorization(
     result.allowlistSatisfied && params.renderTransport
       ? params.renderTransport(result)
       : undefined;
-  const matches = await matchDispatch(transport, params, rendered === argv ? undefined : rendered);
-  if (!matches) {
+  const dispatch = await matchDispatch(transport, params, rendered === argv ? undefined : rendered);
+  if (!dispatch) {
     return { ...result, ...emptyExecAllowlistEvaluation() };
   }
+  const { matches } = dispatch;
   if (windows) {
     const shell = matchAllowlist(
       params.allowlist.filter((entry) => entry.argPattern?.trim() || entry.pattern === "*"),

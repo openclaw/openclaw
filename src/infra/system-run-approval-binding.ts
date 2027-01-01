@@ -247,7 +247,10 @@ export async function resolveMutableFileOperandSnapshot(
     separateExecutableBinding?: boolean;
   },
   unwrapped = unwrapArgvForMutableOperand(params.argv),
-): Promise<{ ok: true; snapshot: SystemRunApprovalFileOperand | null } | SystemRunBindingFailure> {
+): Promise<
+  | { ok: true; snapshot: SystemRunApprovalFileOperand | null; programFile?: string }
+  | SystemRunBindingFailure
+> {
   const target = await resolveSystemRunMutableFileOperandTarget(params, unwrapped);
   if (!target.ok || target.argvIndex === null) {
     if (
@@ -302,6 +305,9 @@ export async function resolveMutableFileOperandSnapshot(
     };
   }
   const file = await snapshotFileOperandAtPath({ argvIndex: target.argvIndex, filePath });
+  if (file.ok && target.programFile) {
+    return { ...file, programFile: target.programFile };
+  }
   if (!file.ok || !target.powerShellFile) {
     return file;
   }
@@ -376,6 +382,8 @@ export async function resolvePreparedFileOperandSnapshot(
       ok: true;
       snapshot: SystemRunApprovalFileOperand | null;
       wrappedFile?: SystemRunApprovalFileOperand | null;
+      programFile?: string;
+      literalWindowsDispatch?: true;
     }
   | SystemRunBindingFailure
 > {
@@ -393,7 +401,11 @@ export async function resolvePreparedFileOperandSnapshot(
         return payload;
       }
       return payload.snapshot
-        ? { ok: true, snapshot: { ...payload.snapshot, argvIndex: 4 } }
+        ? {
+            ok: true,
+            literalWindowsDispatch: true,
+            snapshot: { ...payload.snapshot, argvIndex: 4 },
+          }
         : { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
   }
@@ -504,7 +516,7 @@ export async function resolvePreparedFileOperandSnapshot(
     });
   }
   return {
-    ok: true,
+    ...file,
     wrappedFile: script,
     snapshot: {
       argvIndex: script?.argvIndex ?? 0,
