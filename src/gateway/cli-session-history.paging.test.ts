@@ -1457,6 +1457,7 @@ const stopShapes: Array<{
   stop: string;
   blocks: NativeBlock[];
   tail: string;
+  late?: boolean;
 }> = [
   {
     name: "during text",
@@ -1498,6 +1499,13 @@ const stopShapes: Array<{
     stop: "Checking orders.\n\nChecking",
     blocks: [textBlock("Checking orders."), toolUse("orders"), textBlock("Checking status.")],
     tail: COVERED,
+  },
+  {
+    name: "block finished after the stop",
+    stop: "Checking orders.",
+    blocks: [textBlock("Checking orders. Checking status."), toolUse("status")],
+    tail: COVERED,
+    late: true,
   },
   {
     name: "partly matching word",
@@ -1554,7 +1562,7 @@ it.each(stopMatrix)("keeps native rows in place for a stop: $label", async (item
       JSON.stringify({
         type: "assistant",
         uuid: `native-${index}`,
-        timestamp: new Date(at(index + 1)).toISOString(),
+        timestamp: new Date(at(index + (shape.late ? 31 : 1))).toISOString(),
         message: { role: "assistant", content },
       }),
     );
@@ -1575,6 +1583,8 @@ it.each(stopMatrix)("keeps native rows in place for a stop: $label", async (item
         native("native-question", "Check the orders.", at(0) + 1, "user"),
         ...assistants,
         ...steers.map((id, index) => native(`native-${id}`, id, at(10 + index) + 1, "user")),
+        native("after-prompt", "Thanks.", at(35), "user"),
+        native("after-reply", "Checking orders.", at(36)),
       ].join("\n"),
     );
     await fixture.owner.run(fixture.target.database, async () => {
@@ -1614,8 +1624,24 @@ it.each(stopMatrix)("keeps native rows in place for a stop: $label", async (item
           records.map((_record, index) => `native-${index}`),
         );
         const ids = rows.map(readChatHistoryMessageId);
-        expect(ids.indexOf("stopped")).toBe(ids.indexOf("next") - 1);
-        expect(ids.indexOf("stopped")).toBeGreaterThan(ids.indexOf(`native-${records.length - 1}`));
+        const nativeIds = records.map((_record, index) => `native-${index}`);
+        const turnIds = new Set(["question", ...nativeIds, ...steers]);
+        const stopAt = ids.indexOf("stopped");
+        expect(new Set(ids.slice(0, stopAt).filter((id) => id && turnIds.has(id)))).toEqual(
+          turnIds,
+        );
+        expect(ids.filter((id) => id && nativeIds.includes(id))).toEqual(nativeIds);
+        expect(ids.filter((id) => id && steers.includes(id))).toEqual(steers);
+        expect(ids.slice(stopAt)).toEqual(["stopped", "next", "after-reply"]);
+        const paged: Array<string | undefined> = [];
+        for (let offset = 0; offset < ids.length; offset += 2) {
+          const page = await cli!.readers.readSessionMessagesPageWithStatsAsync(scope, {
+            offset,
+            maxMessages: 2,
+          });
+          paged.unshift(...page.messages.map(readChatHistoryMessageId));
+        }
+        expect(paged).toEqual(ids);
         const labels = rows.filter((row) => row.openclawAbort);
         expect(labels.map(textOf)).toEqual([shape.tail ? [shape.tail] : []]);
         for (const id of ["stopped", ...records.map((_record, index) => `native-${index}`)]) {

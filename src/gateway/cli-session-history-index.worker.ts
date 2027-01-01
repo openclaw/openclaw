@@ -72,6 +72,7 @@ export class CliSessionHistoryIndex {
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
   private uncoveredTexts: ReadonlyMap<number, string> = new Map();
+  private readonly stoppedAt = new Map<string, number>();
   count = 0;
   fileBytes = 0;
 
@@ -230,11 +231,15 @@ export class CliSessionHistoryIndex {
               isCliAssistantAggregateMessage(message, row.role ?? undefined)) &&
             !cliAssistantAggregateOwnsCanonicalAttachments(message)
           ) {
+            const runId = readStoppedRunId(message) ?? null;
             (aggregates ??= []).push({
               id,
               stoppedText: stoppedText === undefined ? null : JSON.stringify(stoppedText),
-              runId: readStoppedRunId(message) ?? null,
+              runId,
             });
+            if (stoppedText !== undefined && runId) {
+              this.stoppedAt.set(runId, row.timestamp ?? Infinity);
+            }
           } else if (
             row.text !== null &&
             this.nextImport > 0 &&
@@ -452,6 +457,7 @@ export class CliSessionHistoryIndex {
     const store: CliHistoryMergeStore = {
       nativeTurns: this.nativeTurns,
       localRuns: this.localRuns,
+      stoppedAt: this.stoppedAt,
       matchExternal,
       matchMedia,
       matchers,

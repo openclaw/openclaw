@@ -287,6 +287,7 @@ type HistoryTextMatchers = Record<
 export type CliHistoryMergeStore = {
   nativeTurns: ChatTurnVisibility;
   localRuns: ChatTurnVisibility;
+  stoppedAt: ReadonlyMap<string, number>;
   matchExternal: (key: string) => HistoryMatch | undefined;
   matchMedia: (key: string) => HistoryMatch | undefined;
   matchers: HistoryTextMatchers;
@@ -420,6 +421,10 @@ export function mergeCliHistoryRow(
     return true;
   }
   imported.metadata = projectImportedTurnRun(imported.metadata, store);
+  if (store.stoppedAt.size && imported.metadata && imported.timestamp !== null) {
+    const stoppedAt = store.stoppedAt.get(JSON.parse(imported.metadata).runId);
+    imported.timestamp = Math.min(imported.timestamp, (stoppedAt ?? Infinity) - 1);
+  }
   return false;
 }
 

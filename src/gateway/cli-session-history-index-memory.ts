@@ -48,6 +48,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   private readonly nativeToolResultImports = new Set<number>();
   private readonly stoppedTexts = new Map<number, string>();
   private readonly stoppedRunIds = new Map<number, string>();
+  private readonly stoppedAt = new Map<string, number>();
   private uncoveredTexts: ReadonlyMap<number, string> = new Map();
   private nextLocal = 0;
   count = 0;
@@ -59,13 +60,15 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
       const id = seq - 1;
       this.nextLocal = Math.max(this.nextLocal, id + 1);
       if (!this.messages.has(id)) {
-        this.messages.set(id, createCliHistoryRow(message, id, seq));
+        const row = createCliHistoryRow(message, id, seq);
+        this.messages.set(id, row);
         const stoppedText = readStoppedPartialText(message);
         if (stoppedText !== undefined && !cliAssistantAggregateOwnsCanonicalAttachments(message)) {
           this.stoppedTexts.set(id, stoppedText);
           const runId = readStoppedRunId(message);
           if (runId) {
             this.stoppedRunIds.set(id, runId);
+            this.stoppedAt.set(runId, row.timestamp ?? Infinity);
           }
         }
       }
@@ -180,6 +183,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     const store: CliHistoryMergeStore = {
       nativeTurns: this.nativeTurns,
       localRuns: this.localRuns,
+      stoppedAt: this.stoppedAt,
       matchExternal: (identity) => external.get(identity),
       matchMedia: (identity) =>
         media.get(identity)?.find((row) => row.consumed === RESERVED_FOR_MEDIA_MATCH),
