@@ -1,3 +1,4 @@
+import type { Model } from "@openclaw/llm-core";
 import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import { classifyToolUseResultPairing } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
@@ -84,16 +85,48 @@ export function emitContextHandoff(params: {
   }
 }
 
+export function withShortenedRequest<M extends object>(message: M): M {
+  return { ...message, __openclaw: { ...openclawMeta(message), shortenedRequest: true } };
+}
+
 function recordsContextHandoff(message: AgentMessage): boolean {
   const handoff = openclawMeta(message)?.contextHandoff;
   return Boolean(handoff && typeof handoff === "object");
 }
 
-export function mayHoldPartialMeasurement(messages: readonly AgentMessage[], route: string) {
-  return messages.some((message) => {
-    const answeredBy = messageRoute(message);
-    return answeredBy !== undefined && (answeredBy !== route || recordsContextHandoff(message));
-  });
+type MeasuringModel = Pick<Model, "provider" | "id" | "api">;
+
+export function readSiblingModel(
+  messages: readonly AgentMessage[],
+  model: MeasuringModel & Pick<Model, "textTokenProfile">,
+): MeasuringModel | undefined {
+  if (!model.textTokenProfile) {
+    return undefined;
+  }
+  const answers = createReplayAnswerPredicate(messages);
+  const last = messages.findLast((message) => messageRoute(message) && answers(message));
+  return last?.role === "assistant" &&
+    last.provider === model.provider &&
+    last.api === model.api &&
+    last.model !== model.id
+    ? { provider: last.provider, api: last.api, id: last.model }
+    : undefined;
+}
+
+export function mayHoldPartialMeasurement(
+  messages: readonly AgentMessage[],
+  model: MeasuringModel,
+) {
+  return messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      messageRoute(message) !== undefined &&
+      (message.provider !== model.provider ||
+        message.api !== model.api ||
+        openclawMeta(message)?.mirrorOrigin !== undefined ||
+        openclawMeta(message)?.shortenedRequest === true ||
+        recordsContextHandoff(message)),
+  );
 }
 
 function recordsIdleHandoff(message: AgentMessage): boolean {
