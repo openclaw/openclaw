@@ -362,22 +362,28 @@ Foreground:
 { "tool": "exec", "command": "ls -la" }
 ```
 
-Wait for a test or build:
+Wait for completion:
 
 ```json
 { "tool": "exec", "command": "npm run build", "awaitResults": true, "timeoutSeconds": 120 }
 ```
 
-Start a background build:
+Run a build:
 
 ```json
-{ "tool": "exec", "command": "npm run build", "background": true }
+{ "tool": "exec", "command": "npm run build" }
 ```
 
-Poll the returned `sessionId` (maximum: 30000 ms):
+If `exec` returns a `sessionId`, poll that session (maximum 30000 ms):
 
 ```json
 { "tool": "process", "action": "poll", "sessionId": "<id>", "timeout": 30000 }
+```
+
+Start background work:
+
+```json
+{ "tool": "exec", "command": "npm run build", "background": true }
 ```
 
 Interactive sessions accept `["Enter"]` or `["C-c"]`. Wait for output before sending arrow keys, Home, or End:
@@ -386,7 +392,7 @@ Interactive sessions accept `["Enter"]` or `["C-c"]`. Wait for output before sen
 { "tool": "process", "action": "send-keys", "sessionId": "<id>", "keys": ["Up", "Up", "Enter"] }
 ```
 
-Use `literal` for text and `hex` for exact bytes. They are sent in the order text, bytes, keys:
+Input order: text (`literal`), bytes (`hex`), then keys:
 
 ```json
 {
