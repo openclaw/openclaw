@@ -6,6 +6,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawFooter
 import ai.openclaw.app.ui.design.ClawPageTitle
 import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSearchField
 import ai.openclaw.app.ui.design.ClawSecondaryButton
@@ -26,11 +27,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -46,6 +49,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,8 +82,15 @@ import androidx.compose.ui.unit.sp
 
 private val catalogMaxWidth = 680.dp
 private val catalogWideWidth = 520.dp
-private val blankMargin = 45.dp
+private val catalogCompactWidth = 340.dp
+private val LocalCatalogWidth = compositionLocalOf { 374.dp }
 private const val CATALOG_LARGE_FONT_SCALE = 1.6f
+
+@Composable
+private fun catalogCompact() = LocalCatalogWidth.current <= catalogCompactWidth
+
+@Composable
+private fun blankMargin() = LocalCatalogWidth.current * 0.12f
 
 @Composable
 internal fun CatalogPage(
@@ -93,16 +105,16 @@ internal fun CatalogPage(
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
     Column {
       ClawTopBar(title = title, navigation = navigation, onNavigate = onNavigate, titleMaxLines = 2, actions = actions)
-      Column(
-        modifier =
-          Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-      ) {
-        CatalogColumn(modifier = Modifier.widthIn(max = catalogMaxWidth).fillMaxWidth(), content = content)
+      BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        val width = minOf(maxWidth - 16.dp, catalogMaxWidth)
+        Column(
+          modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          CompositionLocalProvider(LocalCatalogWidth provides width) {
+            CatalogColumn(modifier = Modifier.widthIn(max = catalogMaxWidth).fillMaxWidth(), content = content)
+          }
+        }
       }
       footer?.let {
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -182,7 +194,7 @@ internal fun CatalogIntro(
     // The title font is taller than its line, so its surplus comes out of the space around it.
     modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 17.dp, end = 12.dp, bottom = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(16.dp),
+    horizontalArrangement = Arrangement.spacedBy(if (catalogCompact()) 12.dp else 16.dp),
   ) {
     leading?.invoke()
     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -234,8 +246,15 @@ internal fun CatalogFacts(
   nested: Boolean = false,
 ) {
   val large = LocalDensity.current.fontScale >= CATALOG_LARGE_FONT_SCALE
+  val compact = catalogCompact()
   val rowPadding = if (nested) 4.dp else 8.dp
-  Column(modifier = Modifier.fillMaxWidth().padding(start = if (nested && !large) 52.dp else 12.dp, top = 4.dp, end = 12.dp, bottom = 12.dp)) {
+  val start =
+    when {
+      !nested || large -> 12.dp
+      compact -> 44.dp
+      else -> 52.dp
+    }
+  Column(modifier = Modifier.fillMaxWidth().padding(start = start, top = 4.dp, end = 12.dp, bottom = 12.dp)) {
     items.forEach { (label, value) ->
       if (large) {
         Column(modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = rowPadding)) {
@@ -245,7 +264,7 @@ internal fun CatalogFacts(
       } else {
         Row(
           modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = rowPadding),
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp),
         ) {
           CatalogFactLabel(label, Modifier.fillMaxWidth(0.36f))
           CatalogFactValue(value, Modifier.weight(1f))
@@ -286,6 +305,36 @@ internal fun CatalogPanel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
+internal fun CatalogRow(
+  title: String,
+  modifier: Modifier = Modifier,
+  detail: CharSequence? = null,
+  icon: ImageVector? = null,
+  leading: (@Composable () -> Unit)? = icon?.let { { ClawRowIcon(it) } },
+  trailing: (@Composable () -> Unit)? = null,
+  onClick: (() -> Unit)? = null,
+) {
+  ClawRow(
+    title = title,
+    modifier = modifier,
+    detail = detail,
+    emphasized = true,
+    horizontalPadding = catalogRowPadding(),
+    spacing = catalogRowSpacing(),
+    detailSpacing = 2.dp,
+    leading = leading,
+    trailing = trailing,
+    onClick = onClick,
+  )
+}
+
+@Composable
+internal fun catalogRowPadding(): Dp = if (catalogCompact()) 10.dp else 12.dp
+
+@Composable
+internal fun catalogRowSpacing(): Dp = if (catalogCompact()) 10.dp else 16.dp
+
+@Composable
 internal fun CatalogSwitchRow(
   title: String,
   detail: String,
@@ -295,11 +344,9 @@ internal fun CatalogSwitchRow(
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val shape = RoundedCornerShape(ClawTheme.radii.card)
-  ClawRow(
+  CatalogRow(
     title = title,
     detail = detail,
-    emphasized = true,
-    detailSpacing = 2.dp,
     modifier =
       Modifier
         .clip(shape)
@@ -403,7 +450,7 @@ internal fun CatalogFallback(
   Column(
     modifier =
       Modifier
-        .catalogMargin(top = blankMargin)
+        .catalogMargin(top = blankMargin())
         .fillMaxWidth()
         .heightIn(min = 260.dp)
         .padding(horizontal = 16.dp, vertical = 24.dp),
@@ -439,7 +486,7 @@ internal fun CatalogBlank(
   Column(
     modifier =
       Modifier
-        .catalogMargin(top = blankMargin)
+        .catalogMargin(top = blankMargin())
         .fillMaxWidth()
         .heightIn(min = 260.dp)
         .padding(horizontal = 16.dp, vertical = 24.dp),
@@ -475,10 +522,9 @@ internal fun CatalogDisclosureRow(
   onToggle: () -> Unit,
 ) {
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
-  ClawRow(
+  CatalogRow(
     title = title,
     icon = icon,
-    emphasized = true,
     modifier = Modifier.semantics { stateDescription = state },
     onClick = onToggle,
     trailing = {

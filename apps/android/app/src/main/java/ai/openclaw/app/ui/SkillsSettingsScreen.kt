@@ -23,7 +23,6 @@ import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPill
 import ai.openclaw.app.ui.design.ClawPlainIconButton
-import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatus
@@ -287,11 +286,9 @@ private fun InstalledSkills(
   }
   visible.forEach { skill ->
     key(skill.skillKey) {
-      ClawRow(
+      CatalogRow(
         title = skill.name,
         detail = skillRowDetail(skill, gatewayName, agentName),
-        emphasized = true,
-        detailSpacing = 2.dp,
         leading = { SkillIcon(skill) },
         onClick = { onSkillClick(skill) },
       )
@@ -393,12 +390,10 @@ private fun SkillDetailScreen(
           }
 
           GatewaySkillAvailability.AgentRestricted -> {
-            ClawRow(
+            CatalogRow(
               title = nativeString("View agents"),
               detail = nativeString("Skill lists vary by agent"),
               icon = ImageVector.vectorResource(R.drawable.ic_symbol_smart_toy),
-              emphasized = true,
-              detailSpacing = 2.dp,
               onClick = { onOpenRoute(SettingsRoute.Agents) },
             )
           }
