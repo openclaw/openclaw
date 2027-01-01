@@ -258,11 +258,17 @@ extension ChatViewModelOutboxTests {
         await transport.state.update { $0.pendingInputID = nil }
         #expect(await flush() == 1)
         #expect(await flush() == 0)
-        #expect(await timesAsked {
-            model.switchSession(to: "third")
-            await model.bootstrapTask?.value
-            model.flushOutboxIfNeeded()
-        } == 0)
+        func open(_ key: String) async -> Int {
+            await timesAsked {
+                model.switchSession(to: key)
+                await model.bootstrapTask?.value
+                model.flushOutboxIfNeeded()
+            }
+        }
+        #expect(await open("third") == 0)
+        #expect(await open(chat) == 1)
+        #expect(await flush() == 0)
+        #expect(await open("third") == 0)
 
         let asked = await transport.state.requestedInputIDs.count { $0 == stuck.id }
         model.handleTransportEvent(.seqGap)

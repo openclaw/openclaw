@@ -511,6 +511,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var answeredOutboxCommandIDs = Set<String>()
     @ObservationIgnored
+    var rechecksOpenChatCommands = false
+    @ObservationIgnored
     var outboxFailedReceiptChecks: [String: Int] = [:]
     @ObservationIgnored
     var outboxBranchConnectionGeneration: UInt64 = 0
@@ -1263,7 +1265,10 @@ extension OpenClawChatViewModel {
         self.invalidateProgressCardTarget()
         let answeredCommandIDs = self.answeredOutboxCommandIDs
         self.invalidateOutboxBranchReconciliation()
-        if requestedSessionKey != nil { self.answeredOutboxCommandIDs = answeredCommandIDs }
+        if requestedSessionKey != nil {
+            self.answeredOutboxCommandIDs = answeredCommandIDs
+            self.rechecksOpenChatCommands = true
+        }
         self.healthOK = false
         clearPendingRuns()
         self.clearStreamingActivity()
