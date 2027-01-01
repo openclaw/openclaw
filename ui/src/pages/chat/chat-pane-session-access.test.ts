@@ -194,6 +194,24 @@ describe("chat pane session access", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("keeps local-only recordings out of Edit without hiding sendable clips or failed text", () => {
+    const { pane, state } = createTestChatPane();
+    pane.context.gateway.snapshot.hello = hello("operator.write", ["chat.send"]);
+    const unsent = { sendAttempts: 0, sendSubmittedAtMs: 1 };
+    const clip = {
+      ...unsent,
+      attachments: [{ id: "clip", mimeType: "audio/webm", dataUrl: "data:audio/webm;base64,AQID" }],
+    };
+    state.chatQueue = [
+      queued("local", "Notes for Thursday", 1, "failed", { ...clip, savedRecording: "local" }),
+      queued("sendable", "Notes for Thursday", 2, "failed", { ...clip, savedRecording: "send" }),
+      queued("text", "Correct this", 3, "failed", unsent),
+    ];
+
+    const edit = pane.render().layout!.primary.chat.failedMessageEdit;
+    expect(edit?.ids).toEqual(new Set(["sendable", "text"]));
+  });
+
   it("offers transcript editing only for intact, unattempted messages with write access", () => {
     const { pane, state } = createTestChatPane();
     const unsent = { sendAttempts: 0, sendSubmittedAtMs: 1 };

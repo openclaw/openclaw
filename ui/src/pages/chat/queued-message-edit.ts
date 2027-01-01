@@ -131,6 +131,7 @@ function isEditableQueuedItem(
   source?: "transcript" | ChatQueueItem,
 ) {
   return (
+    item.savedRecording !== "local" &&
     (source !== "transcript" ||
       (item.sendState === "failed" &&
         item.sendAttempts === 0 &&
