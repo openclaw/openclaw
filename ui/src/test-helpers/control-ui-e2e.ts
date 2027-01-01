@@ -803,7 +803,7 @@ function installControlUiMockGateway(
   const configScriptOnLoad = isConfigScript(configFixture);
   let rawFileOnLoad = hasRawConfig(configFixture) ? configFixture : null;
   let configState: MockConfigSnapshot | null = null;
-  let refreshedDefaults: unknown;
+  let refreshedDefaults: { config: unknown; runtimeConfig: unknown } | undefined;
   let configReadbackIndexes = new Set<number>();
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
@@ -831,8 +831,11 @@ function installControlUiMockGateway(
       } else if (!sameConfigFile(configFixture, stored.fixture)) {
         configState = null;
       }
-      if (configState) {
-        refreshedDefaults = stored.defaults;
+      if (configState && isRecord(stored.defaults)) {
+        refreshedDefaults = {
+          config: stored.defaults.config,
+          runtimeConfig: stored.defaults.runtimeConfig,
+        };
       }
     }
   } catch {}
@@ -956,14 +959,45 @@ function installControlUiMockGateway(
     );
   }
 
+  function configProjection() {
+    if (refreshedDefaults) {
+      return { source: {}, ...refreshedDefaults };
+    }
+    const fixture = readMockSnapshot(configFixture, true);
+    const config = fixture?.config ?? {};
+    return {
+      source: fixture ? mockConfigSource(fixture) : {},
+      config,
+      runtimeConfig: fixture?.runtimeConfig ?? config,
+    };
+  }
+
   function refreshSavedConfig(saved: MockConfigSnapshot, view: Record<string, unknown>) {
     const updated: MockConfigSnapshot = { ...saved, ...view };
-    if (isRecord(view.config) && !preferenceFixtures.sameValue(saved.config, view.config)) {
-      const basis = refreshedDefaults ?? readMockSnapshot(configFixture, true)?.config ?? {};
-      refreshedDefaults = withFixtureDefaults(saved.config, view.config, basis);
-      if (!hasOwn(view, "runtimeConfig") && isRecord(saved.runtimeConfig)) {
-        updated.runtimeConfig = view.config;
-      }
+    if (!hasOwn(view, "runtimeConfig") && isRecord(saved.runtimeConfig)) {
+      updated.runtimeConfig = withFixtureDefaults(
+        saved.config,
+        updated.config,
+        saved.runtimeConfig,
+      );
+    }
+    const before = saved.runtimeConfig ?? saved.config;
+    const after = updated.runtimeConfig ?? updated.config;
+    if (
+      !preferenceFixtures.sameValue(saved.config, updated.config) ||
+      !preferenceFixtures.sameValue(before, after)
+    ) {
+      const projection = configProjection();
+      const refresh = (oldValue: unknown, newValue: unknown, effective: unknown) =>
+        withFixtureDefaults(
+          oldValue,
+          newValue,
+          withFixtureDefaults(projection.source, {}, effective),
+        );
+      refreshedDefaults = {
+        config: refresh(saved.config, updated.config, projection.config),
+        runtimeConfig: refresh(before, after, projection.runtimeConfig),
+      };
     }
     return readMockSnapshot(updated, true);
   }
@@ -1057,9 +1091,7 @@ function installControlUiMockGateway(
     parsed = config,
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
-    const fixture = readMockSnapshot(configFixture, true);
-    const before = fixture ? mockConfigSource(fixture) : {};
-    const effective = refreshedDefaults ?? fixture?.config ?? {};
+    const projection = configProjection();
     const wasApplied =
       snapshot.appliedConfigHash === (snapshot.configRevisionHash ?? snapshot.hash);
     const appliesRevision = method === "config.apply" || (method === "config.patch" && wasApplied);
@@ -1070,16 +1102,12 @@ function installControlUiMockGateway(
       ...(isRecord(snapshot.parsed) || (snapshot.valid === false && snapshot.parsed === null)
         ? { parsed }
         : {}),
-      config: withFixtureDefaults(before, config, effective),
+      config: withFixtureDefaults(projection.source, config, projection.config),
       ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
       ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
       ...(isRecord(snapshot.runtimeConfig)
         ? {
-            runtimeConfig: withFixtureDefaults(
-              before,
-              config,
-              refreshedDefaults ?? fixture?.runtimeConfig ?? effective,
-            ),
+            runtimeConfig: withFixtureDefaults(projection.source, config, projection.runtimeConfig),
           }
         : {}),
       valid: true,

@@ -1212,6 +1212,48 @@ it.for(["config.patch", "config.set", "config.apply"] as const)(
   },
 );
 
+it.for(["removed override", "separate runtime"] as const)(
+  "preserves a refreshed default across the next preference change (%s)",
+  async (mode, { gatewayPage }) => {
+    const reset = mode === "removed override";
+    const config = reset ? { ui: { prefs: { chatShowThinking: false } } } : {};
+    const extra = reset ? {} : { logging: { level: "info" } };
+    const file = {
+      hash: "start",
+      raw: JSON.stringify(config),
+      config,
+      runtimeConfig: { ...config, ...extra },
+    };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": file },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const prefs = reset ? { chatShowThinking: null } : { themeMode: "light" };
+    await request("save", "config.patch", { raw: JSON.stringify({ ui: { prefs } }) });
+    const saved = await request("read", "config.get", {});
+    const defaults = { chatShowThinking: true };
+    const effective = { ui: { prefs: reset ? defaults : { ...defaults, themeMode: "light" } } };
+    const refreshed = { ...saved, config: effective, runtimeConfig: { ...effective, ...extra } };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", refreshed);
+    expect(await request("refreshed", "config.get", {})).toMatchObject(refreshed);
+    gatewayPage.execute(script);
+    const client = gatewayPage.connect();
+    await flushMockTimers();
+    const ui = { prefs: { themeMode: "dark" } };
+    const raw = JSON.stringify({ ui });
+    const next = await client.request("edit", "config.patch", { raw });
+    const display = { ui: { prefs: { ...defaults, ...ui.prefs } } };
+    expect(await client.request("after", "config.get", {})).toMatchObject({
+      hash: next.hash,
+      raw,
+      config: display,
+      runtimeConfig: { ...display, ...extra },
+    });
+  },
+);
+
 it.for(["direct", "scripted"] as const)(
   "honors a %s validation change on a saved file",
   async (mode, { gatewayPage }) => {
