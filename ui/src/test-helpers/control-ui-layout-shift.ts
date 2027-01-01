@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 
-export function observeLayoutShifts(page: Page) {
-  return page.evaluateHandle(() => {
+export function observeLayoutShifts(page: Page, scopeSelector?: string) {
+  return page.evaluateHandle((scope) => {
     type Shift = PerformanceEntry & {
       hadRecentInput: boolean;
       value: number;
@@ -10,6 +10,19 @@ export function observeLayoutShifts(page: Page) {
         previousRect: DOMRectReadOnly;
         currentRect: DOMRectReadOnly;
       }>;
+    };
+    // When a scope selector is given, only shifts touching that subtree count: this lets a
+    // caller prove its own loading boundary stays still while ignoring unrelated shell chrome
+    // (e.g. the settings sidebar settling during app boot) that the change does not own.
+    const inScope = (node: Node | null): boolean => {
+      if (!scope) {
+        return true;
+      }
+      if (!node) {
+        return false;
+      }
+      const element = node instanceof Element ? node : node.parentElement;
+      return Boolean(element?.closest(scope));
     };
     const nodePath = (node: Node | null): string | null => {
       if (!node) {
@@ -43,6 +56,7 @@ export function observeLayoutShifts(page: Page) {
       startTime: number;
       value: number;
       hadRecentInput: boolean;
+      inScope: boolean;
       sources: Array<{
         node: string | null;
         previousRect: ReturnType<typeof rect>;
@@ -57,6 +71,7 @@ export function observeLayoutShifts(page: Page) {
           startTime: shift.startTime,
           value: shift.value,
           hadRecentInput: shift.hadRecentInput,
+          inScope: shift.sources.some((source) => inScope(source.node)),
           sources: shift.sources.map((source) => ({
             node: nodePath(source.node),
             previousRect: rect(source.previousRect),
@@ -72,7 +87,7 @@ export function observeLayoutShifts(page: Page) {
         record(observer.takeRecords());
         return {
           value: entries.reduce(
-            (total, entry) => total + (entry.hadRecentInput ? 0 : entry.value),
+            (total, entry) => total + (entry.hadRecentInput || !entry.inScope ? 0 : entry.value),
             0,
           ),
           entries,
@@ -80,5 +95,5 @@ export function observeLayoutShifts(page: Page) {
       },
       stop: () => observer.disconnect(),
     };
-  });
+  }, scopeSelector);
 }
