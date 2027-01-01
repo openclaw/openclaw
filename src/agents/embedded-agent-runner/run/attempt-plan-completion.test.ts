@@ -508,17 +508,26 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
-it("recognizes a declared conversation Scribe from its binding and tolerates trailing scope whitespace", () => {
+it("recognizes a declared conversation Scribe from its binding and tolerates surrounding scope whitespace", () => {
   const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
   const declared = (prompt: string) =>
-    ConversationScribeWork.fromPrompt(key, prompt, undefined, undefined, undefined, true);
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
   const scope = "- Conversations: active only, from the last 30 days.";
   const delegated = `${scope}\nFollow "Learn from conversations" in the knowledge-ingest skill.`;
   expect(ConversationScribeWork.fromPrompt(key, delegated)).toBeUndefined();
-  expect(declared(delegated)).toBeDefined();
-  expect(
-    ConversationScribeWork.fromPrompt(key, `${scope} \nUse knowledge_plan_conversations.`),
-  ).toBeDefined();
+  expect(declared(delegated)?.requiredAfter()).toBe(cutoff);
+  for (const line of [`${scope} `, `  ${scope}`, `\t${scope}`, ` \t${scope} \t`]) {
+    expect(
+      ConversationScribeWork.fromPrompt(
+        key,
+        `${line}\nUse knowledge_plan_conversations.`,
+        undefined,
+        now,
+      )?.requiredAfter(),
+    ).toBe(cutoff);
+  }
   expect(
     declared(
       "- Conversations: active only, since 1970-01-01T00:00:01.000Z.\nUse knowledge_plan_conversations.",

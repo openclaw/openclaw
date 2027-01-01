@@ -1979,32 +1979,37 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(await plan(s4)).toMatchObject({ pending: [src], covered: [] });
   await hist(s4, { offset: 0, limit: 1 });
   await hist(s4, { offset: 1, limit: 1 });
-  await expect(fin(s4, [])).rejects.toThrow("source settings don't match a supported option");
-  expect(
-    await plan(await open("codex-scribe-5", undefined, undefined, unreadableStore)),
-  ).toEqual({ pending: [src], covered: [] });
+  const refusal = await fin(s4, []).catch((error: unknown) => String(error));
+  expect(refusal).toContain("source settings don't match a supported option");
+  expect(refusal).toContain("use Upgrade automation when the run shows Upgrade available");
+  expect(refusal).toContain("then Reset the run message it keeps");
+  expect(await plan(await open("codex-scribe-5", undefined, undefined, unreadableStore))).toEqual({
+    pending: [src],
+    covered: [],
+  });
 
-  const trailingStore = await register();
-  const s6 = await open(
-    "codex-scribe-6",
-    undefined,
+  const savedRuns = [
     "- Conversations: active only, from any time. \nUse knowledge_plan_conversations.",
-    trailingStore,
-  );
-  expect(await plan(s6)).toMatchObject({ pending: [src], covered: [] });
-  await hist(s6, { offset: 0, limit: 1 });
-  await hist(s6, { offset: 1, limit: 1 });
-  expect(await fin(s6)).toMatchObject({ state: "published", through: 1003 });
-
-  const delegatedStore = await register();
-  const s7 = await open(
-    "codex-scribe-7",
-    undefined,
+    "  - Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    "\t- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
     '- Conversations: active only, from any time.\nFollow "Learn from conversations" in the "Scribe runs" section of the knowledge-ingest skill, for the conversations in the settings.',
-    delegatedStore,
-  );
-  expect(await plan(s7)).toMatchObject({ pending: [src], covered: [] });
-  await hist(s7, { offset: 0, limit: 1 });
-  await hist(s7, { offset: 1, limit: 1 });
-  expect(await fin(s7)).toMatchObject({ state: "published", through: 1003 });
+  ];
+  for (const [at, prompt] of savedRuns.entries()) {
+    const store = await register();
+    const run = await open(`codex-scribe-saved-${at}`, undefined, prompt, store);
+    expect(await plan(run)).toMatchObject({ pending: [src], covered: [] });
+    await hist(run, { offset: 0, limit: 1 });
+    await hist(run, { offset: 1, limit: 1 });
+    const saved = (await fin(run)) as { requestId: string; items: { key: string; id: string }[] };
+    expect(saved).toMatchObject({ state: "published", through: 1003 });
+    const checkpoint = saved.items.find((i) => i.key === "checkpoint")!.id;
+    expect((await store.detail(checkpoint)).body).toContain(`\t${listedAt}\t${saved.requestId}`);
+    const next = await open(`codex-scribe-saved-${at}-next`, undefined, prompt, store);
+    expect(await plan(next)).toEqual({
+      pending: [],
+      covered: [
+        { sessionKey: src, updatedAt: listedAt, through: 1003, requestId: saved.requestId },
+      ],
+    });
+  }
 });
