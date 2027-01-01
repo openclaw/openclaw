@@ -140,8 +140,15 @@ extension ChatViewModelOutboxTests {
             try? databases.close()
             try? FileManager.default.removeItem(at: directory)
         }
-        let model = await makeOutboxViewModel(
-            transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
+        var isVoiceNotePending = true
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: OutboxTestTransport(healthy: false),
+            activeAgentId: "main",
+            sessionRoutingContract: "per-sender|main|main",
+            attachmentOwnerIsActive: { isVoiceNotePending },
+            transcriptCache: store,
+            outbox: store)
         defer { model.detachTransport() }
         var openedNewChats = 0
         var closedKeyboards = 0
@@ -150,16 +157,15 @@ extension ChatViewModelOutboxTests {
         let reply = model.replyTarget
         let typed = "/new What does this mean?"
         model.input = typed
-        model.beginAttachmentStaging()
-        await model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })?.value
+        try await #require(model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })).value
         #expect(model.input == typed)
         #expect(reply != nil && model.replyTarget == reply)
         #expect(openedNewChats == 0)
         #expect(closedKeyboards == 0)
         #expect(await store.loadCommands().isEmpty)
 
-        model.endAttachmentStaging()
-        await model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })?.value
+        isVoiceNotePending = false
+        try await #require(model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })).value
         #expect(model.input.isEmpty)
         #expect(model.replyTarget == nil)
         #expect(openedNewChats == 1)
