@@ -579,40 +579,71 @@ describe("prepared status", () => {
     expect(result.text).toContain("text " + verbosity);
   });
 
-  it("defers named native verbosity when transcript usage changes to a route without a native row", async () => {
+  it.each([
+    {
+      name: "a transcript model without a native row",
+      selectedRuntime: "codex",
+      displayedRuntime: "openclaw",
+      hasRecordedModel: false,
+      namedProfile: "openclaw/base",
+    },
+    {
+      name: "a native transcript model when the selected model has no native row",
+      selectedRuntime: "openclaw",
+      displayedRuntime: "codex",
+      hasRecordedModel: false,
+      namedProfile: "openclaw/openai-gpt-6-astra",
+    },
+    {
+      name: "a native transcript model when both models have native rows",
+      selectedRuntime: "codex",
+      displayedRuntime: "codex",
+      hasRecordedModel: false,
+      namedProfile: "openclaw/base",
+    },
+    {
+      name: "the recorded native fallback model",
+      selectedRuntime: "openclaw",
+      displayedRuntime: "codex",
+      hasRecordedModel: true,
+      namedProfile: "openclaw/base",
+    },
+  ])("applies named native status verbosity only to the active route: $name", async (fixture) => {
     const provider = "openai";
     const model = "gpt-6.3-astra";
-    const transcriptModel = "gpt-6.2-astra";
-    const usage = vi
-      .spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync")
-      .mockResolvedValue({
-        modelProvider: provider,
-        model: transcriptModel,
-        inputTokens: 10,
-        outputTokens: 2,
-      });
+    const displayedModel = "gpt-6.2-sol";
+    vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync").mockResolvedValue({
+      modelProvider: provider,
+      model: displayedModel,
+      inputTokens: 10,
+      outputTokens: 2,
+    });
     const resolveProfile = vi.spyOn(builtInProfiles, "resolveBuiltInModelProfile");
-    await prepared({
-      cfg: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+    const result = await prepared({
+      cfg: { agents: { entries: { main: { modelProfile: fixture.namedProfile } } } },
       provider,
       model,
       resolvedHarness: "codex",
-      sessionEntry: entry(),
+      sessionEntry: entry(
+        fixture.hasRecordedModel ? { modelProvider: provider, model: displayedModel } : {},
+      ),
       includeTranscriptUsage: true,
       thinkingCatalog: [
-        { provider, id: model, nativeRuntime: "codex" },
-        { provider, id: transcriptModel, nativeRuntime: "openclaw" },
+        { provider, id: model, nativeRuntime: fixture.selectedRuntime },
+        { provider, id: displayedModel, nativeRuntime: fixture.displayedRuntime },
       ],
     });
-    expect(usage).toHaveBeenCalledOnce();
+    expect(result.text).toContain("Runtime: OpenAI Codex");
     expect(resolveProfile).toHaveBeenCalledWith(
       expect.objectContaining({
         providerId: provider,
-        canonicalModelId: transcriptModel,
+        canonicalModelId: displayedModel,
         runtime: "codex",
-        wireModelId: undefined,
+        wireModelId: fixture.displayedRuntime === "codex" ? displayedModel : undefined,
       }),
-      undefined,
+      fixture.hasRecordedModel
+        ? expect.objectContaining({ agent: fixture.namedProfile })
+        : undefined,
       expect.anything(),
     );
   });
