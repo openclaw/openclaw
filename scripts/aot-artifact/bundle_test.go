@@ -42,6 +42,9 @@ func fixture(t *testing.T, archive string, entries ...member) {
 		h := tar.Header{Name: item.name, Typeflag: item.kind, Mode: item.mode}
 		if item.kind == tar.TypeReg {
 			h.Size = int64(len(item.data))
+		} else if item.kind == tar.TypeXGlobalHeader {
+			h.Name, h.Format = "GlobalHead.0.0", tar.FormatPAX
+			h.PAXRecords = map[string]string{item.name: item.data}
 		} else if item.kind == tar.TypeSymlink || item.kind == tar.TypeLink {
 			h.Linkname = item.data
 		}
@@ -61,7 +64,10 @@ func TestBundle(t *testing.T) {
 	bundle, dest := filepath.Join(base, "compiler.tar.gz"), filepath.Join(base, "toolchain")
 	compiler := member{"toolchain/bin/bun", tar.TypeReg, 04711, "synthetic compiler"}
 	resource := "bin/aot-engine/ir/" + strings.Repeat("nested/", 22) + "AOTSchema.def"
-	fixture(t, bundle, member{"./toolchain/", tar.TypeDir, 0755, ""}, compiler, member{"toolchain/" + resource, tar.TypeReg, 0666, "schema"})
+	fixture(t, bundle,
+		member{"comment", tar.TypeXGlobalHeader, 0, "source archive"},
+		member{"./toolchain/", tar.TypeDir, 0755, ""}, compiler,
+		member{"toolchain/" + resource, tar.TypeReg, 0666, "schema"})
 	must(t, unpackBundle(bundle, dest))
 	for name, want := range map[string]struct {
 		data string
@@ -89,6 +95,8 @@ func TestInvalidMembersLeaveNoTree(t *testing.T) {
 		{"other/bin/bun", tar.TypeReg, 0, ""}, {`toolchain\bin\bun`, tar.TypeReg, 0, ""},
 		{"toolchain/./bin//bun", tar.TypeReg, 0, "second"}, {"toolchain", tar.TypeReg, 0, "x"},
 		{"toolchain/link", tar.TypeSymlink, 0777, "../../outside"}, {"toolchain/hard", tar.TypeLink, 0644, "toolchain/bin/bun"},
+		{"size", tar.TypeXGlobalHeader, 0, "invalid"}, {"path", tar.TypeXGlobalHeader, 0, "other/bin"}, {"size", tar.TypeXGlobalHeader, 0, "4096"},
+		{"linkpath", tar.TypeXGlobalHeader, 0, "another"}, {"GNU.sparse.map", tar.TypeXGlobalHeader, 0, "0,1"},
 		{"toolchain/device", tar.TypeChar, 0644, ""}, {"toolchain/pipe", tar.TypeFifo, 0644, ""},
 	} {
 		t.Run(bad.name, func(t *testing.T) {

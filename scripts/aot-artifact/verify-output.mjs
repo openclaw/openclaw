@@ -45,6 +45,11 @@ function smoke(root, binary, timeout) {
 
 async function verify(root, timeout) {
   assert(root && path.isAbsolute(root), "Set AOT_ROOT to the absolute workflow output directory");
+  const archive = path.join(root, archiveName + ".tar.gz");
+  assert(
+    !fs.existsSync(archive) && !fs.existsSync(path.join(root, "evidence/output.json")),
+    "This directory already has an archive or receipt. Use a fresh AOT_ROOT.",
+  );
   const read = (name) => JSON.parse(fs.readFileSync(path.join(root, name), "utf8"));
   const write = (name, data) =>
     fs.writeFileSync(path.join(root, name), JSON.stringify(data, null, 2) + "\n");
@@ -83,7 +88,6 @@ async function verify(root, timeout) {
   };
   write("output/experimental-artifact.json", descriptor);
 
-  const archive = path.join(root, archiveName + ".tar.gz");
   execFileSync(
     "/usr/bin/tar",
     [

@@ -101,6 +101,21 @@ func readBundle(in io.Reader, root *os.Root) error {
 		if err != nil {
 			return err
 		}
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			// archive/tar exposes global records without applying them to later
+			// members. Only ignore metadata that cannot change their extraction.
+			if len(h.PAXRecords) == 0 {
+				return errors.New("invalid global PAX header")
+			}
+			for key := range h.PAXRecords {
+				switch key {
+				case "comment", "uid", "gid", "uname", "gname", "atime", "mtime", "ctime":
+				default:
+					return fmt.Errorf("unsupported global PAX record %q", key)
+				}
+			}
+			continue
+		}
 		name := path.Clean(h.Name)
 		if strings.Contains(h.Name, `\`) || strings.Contains("/"+h.Name+"/", "/../") || (name != "toolchain" && !strings.HasPrefix(name, "toolchain/")) {
 			return fmt.Errorf("unsafe toolchain path %q", h.Name)

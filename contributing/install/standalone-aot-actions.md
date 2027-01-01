@@ -40,7 +40,8 @@ with WebKit `aaa690bfbf34c9d50775716ac2fc3c7d0573e0b8`; its executable SHA256 mu
 
 The selected Actions artifact contains one file, `toolchain.tar.gz`. Its gzip tar
 contains only regular files/directories under `toolchain/`; links and special
-files are rejected. Include `toolchain/bin/bun` and the compiler's required
+files are rejected. Global PAX headers may contain comments, owner information
+and timestamps. Include `toolchain/bin/bun` and the compiler's required
 adjacent resources with their original relative layout, plus this exact
 `toolchain/manifest.json`:
 
@@ -85,7 +86,9 @@ The verifier allows 120 seconds each for `--version` and `--help`. When
 repeating the check on a prepared output directory, pass `--timeout-ms` to
 `node scripts/aot-artifact/verify-output.mjs` to change the per-command limit.
 Use a whole number from 1 to 2147483647 milliseconds. A timeout stops the
-command and fails verification before archiving.
+command and fails verification before archiving. You can retry after a smoke
+timeout in the same directory. Once an archive or success receipt exists, use
+a fresh `AOT_ROOT` to preserve the earlier run and its logs.
 
 The `macos27-only` artifact name is intentional. Version/help smoke on the build
 host does not qualify other macOS versions or every native sidecar operation.
