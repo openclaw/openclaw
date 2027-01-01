@@ -325,6 +325,8 @@ const DEEPSEEK_FLASH_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"deepseek-flash"},"extends":"openclaw/base","appliesTo":{"providers":["deepseek"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+export const PLUGIN_MODEL_PROFILE_ANCESTORS: readonly AgentProfileV2Resource[] = [];
+
 export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [OPENAI_GPT5_MODEL_PROFILE, { classId: "openclaw:openai-gpt-5" }],
   [OPENAI_MODEL_PROFILE, { classId: "openclaw:openai" }],

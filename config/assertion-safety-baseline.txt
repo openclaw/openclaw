@@ -864,7 +864,7 @@ packages/ai/src/internal/anthropic-inline-images.ts	1
 packages/ai/src/internal/default-runtime.ts	2
 packages/ai/src/openai-completions-messages.ts	6
 packages/ai/src/provider-transcript-transform.ts	2
-packages/ai/src/providers/agent-tools-parameter-schema.ts	13
+packages/ai/src/providers/agent-tools-parameter-schema.ts	9
 packages/ai/src/providers/anthropic-model-contract.ts	1
 packages/ai/src/providers/anthropic-server-fallback.ts	3
 packages/ai/src/providers/anthropic-usage.ts	1
@@ -1386,7 +1386,7 @@ src/cli/exec-policy-cli.ts	1
 src/cli/gateway-cli/dev.ts	1
 src/cli/gateway-cli/register.ts	4
 src/cli/gateway-cli/run.ts	3
-src/cli/gateway-cli/suspend-cli.ts	2
+src/cli/gateway-cli/suspend-cli.ts	1
 src/cli/logs-cli.ts	1
 src/cli/models-cli.ts	1
 src/cli/native-hook-relay-cli.ts	1

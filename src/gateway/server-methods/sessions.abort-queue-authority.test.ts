@@ -320,6 +320,7 @@ it.each([
   expect(fixture.respond.mock.calls[0]?.[1]).toMatchObject({ queuePaused: run.stops });
   expect(aborted(fixture.active)).toBe(run.stops);
   expect(fixture.queued.input.paused).toBe(run.stops ? true : undefined);
+  expect(aborted(fixture.queued)).toBe(false);
   expect(readPausedAt() !== undefined).toBe(run.stops);
 });
 
