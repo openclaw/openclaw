@@ -200,13 +200,16 @@ it.each([
       });
       const queueError = "Delivery queue admission rejected before publication";
       if (bestEffortDeliver) {
-        const failed = await first;
-        expect(failed?.payloads?.[0]?.text).toBe("mine");
-        expect(failed?.deliveryStatus).toMatchObject({ status: "failed", reason: "queue" });
-        expect(readAgentRunTerminalOutcome(failed)).toBe("failed");
-      } else {
-        await expect(first).rejects.toThrow(queueError);
+        expect((await first)?.deliveryStatus?.status).toBe("sent");
+        expect(writes).toEqual(["mine"]);
+        queueWriteFault.disable();
+        for (const attempt of [await resend(), await resend()]) {
+          expect(attempt?.deliveryStatus).toMatchObject({ reason: "delivery_unknown" });
+        }
+        expect(writes).toEqual(["mine"]);
+        return;
       }
+      await expect(first).rejects.toThrow(queueError);
       expect(writes).toEqual([]);
 
       queueWriteFault.disable();

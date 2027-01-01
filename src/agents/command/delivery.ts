@@ -42,6 +42,8 @@ import {
   resolveAgentOutboundTarget,
 } from "../../infra/outbound/agent-delivery.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
+import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
+import { findDeliveryIntentOwner } from "../../infra/outbound/delivery-queue-storage.js";
 import { resolveAgentOutboundIdentity } from "../../infra/outbound/identity.js";
 import {
   createOutboundPayloadPlan,
@@ -114,6 +116,17 @@ export function formatAgentCommandJsonEnvelope(result: AgentCommandDeliveryResul
     ...(result.meta ? { meta: result.meta } : {}),
     ...(result.deliveryStatus ? { deliveryStatus: result.deliveryStatus } : {}),
   };
+}
+
+async function releaseUnqueuedReply(
+  completion: NonNullable<ReturnType<typeof resolvePendingFinalDeliveryCompletion>>,
+): Promise<boolean> {
+  const owner = await findDeliveryIntentOwner(completion.deliveryId);
+  if (owner && owner.namespace !== "preparing") {
+    return false;
+  }
+  const settled = await settlePendingFinalDelivery(completion, "unknown", ["prepared"]);
+  return settled.state === "unknown";
 }
 
 export async function deliverAgentCommandResult(
@@ -624,18 +637,17 @@ export async function deliverAgentCommandResult(
       const completion = resolvePendingFinalDeliveryCompletion(payloads);
       const assertPlatformSendCurrent = createAgentCommandDeliveryGuard(params, completion);
       const restartAbort = createRestartOnlyAbortSignal(opts.abortSignal);
-      let send: DurableSendResult;
-      try {
-        send = await sendDurableMessageBatchCore({
+      const sendReply = (recorded: typeof completion): Promise<DurableSendResult> =>
+        sendDurableMessageBatchCore({
           cfg,
           channel: deliveryChannel,
           to: deliveryTarget,
           accountId: resolvedAccountId,
           payloads: deliveryPayloads,
-          ...(completion
+          ...(recorded
             ? {
-                deliveryCompletion: completion,
-                deliveryIntentId: completion.deliveryId,
+                deliveryCompletion: recorded,
+                deliveryIntentId: recorded.deliveryId,
               }
             : {}),
           session: outboundSession,
@@ -665,6 +677,18 @@ export async function deliverAgentCommandResult(
           onPayload: printPayload,
           deps: createOutboundSendDeps(deps),
         });
+      let send: DurableSendResult;
+      try {
+        send = await sendReply(completion);
+        if (
+          bestEffortDeliver &&
+          completion &&
+          send.status === "failed" &&
+          send.stage === "queue" &&
+          (await releaseUnqueuedReply(completion).catch(() => false))
+        ) {
+          send = await sendReply(undefined);
+        }
       } finally {
         restartAbort.dispose();
         await assertPlatformSendCurrent.release();
