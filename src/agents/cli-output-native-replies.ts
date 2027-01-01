@@ -71,6 +71,9 @@ export function createClaudeNativeReplies(
       }
       return covered.length ? covered : undefined;
     },
+    get hasResponseText() {
+      return response.size > 0;
+    },
     get rejectedAt() {
       return rejectedAt;
     },
@@ -136,13 +139,11 @@ export function createClaudeNativeReplies(
         text,
         cliSessionId: sessionId,
         externalId,
+        ...((source.thinking || !source.supported) && { requiresSeparateWrite: true as const }),
         timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
         ...(endsAtTool && { phase: "commentary" as const }),
-        ...(line !== undefined && {
-          line,
-          sourceText,
-          ...(typeof id === "string" && { messageId: id }),
-        }),
+        ...(typeof id === "string" && { messageId: id }),
+        ...(line !== undefined && { line, sourceText }),
       });
       if (!endsAtTool) {
         canCoverResponse &&= source.supported && source.text === sourceText;

@@ -90,6 +90,189 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
   );
 }
 
+it("writes a held answer before trailing commentary on an empty close", async () => {
+  const { persist, target } = await transcriptFixture("ordered-close");
+  const first = { cliSessionId: "native", externalId: "first", text: "First.", timestamp: 1 };
+  const note = {
+    ...first,
+    externalId: "note",
+    text: "Checking.",
+    timestamp: 2,
+    phase: "commentary" as const,
+  };
+  const rows = resolveCliAssistantRows({
+    output: { text: "First.", answerNativeIds: { 0: ["first"] } },
+    nativeReplies: [first, note],
+    nativeFallbackParts: ["First."],
+    sourceReplyWasDelivered: false,
+  });
+  const receipt = await persist(rows);
+  const messages = await transcriptMessages(target);
+  expect(messages.map((m) => extractAssistantTranscriptSourceText(m))).toEqual([
+    "First.",
+    "Checking.",
+  ]);
+  expect(messages[1]).toMatchObject({
+    content: [{ textSignature: expect.stringContaining("commentary") }],
+  });
+  expect(receipt.terminalAnchor).toBeDefined();
+});
+
+const titledLink = '[Details](https://example.com "Release notes")';
+it.each([
+  { link: "[Details](https://example.com)", tail: [] },
+  {
+    answer: "**[Build log](https://example.com/log) and Details**",
+    head: ["[Build log](https://example.com/log) and"],
+    link: "Details",
+    tail: [],
+  },
+  {
+    answer: "**Details and [Build log](https://example.com/log)**",
+    link: "Details",
+    tail: ["and [Build log](https://example.com/log)"],
+  },
+  {
+    answer:
+      '*[Build log](https://example.com/log) and Details and [Notes](https://example.org "More")*',
+    head: ["[Build log](https://example.com/log) and"],
+    link: "Details",
+    tail: ['and [Notes](https://example.org "More")'],
+  },
+  { link: "[Build report](https://example.com)", tail: [], label: "Build" },
+  { link: "[Build report](https://example.com)", tail: [], label: "report" },
+  { link: "[Build report](https://example.com)", tail: [], label: "Build", continuation: "report" },
+  {
+    link: "[**Build** report](https://example.com)",
+    tail: ["[Follow-up](https://example.org)"],
+    label: "**Build**",
+    continuation: "report",
+    second: true,
+  },
+  { link: "[**Details**](https://example.com)", tail: [] },
+  { link: "[**Details**](https://example.com)", tail: [], label: "**Details**" },
+  {
+    link: "[**Details**](https://example.com)",
+    tail: ["[Follow-up](https://example.org)"],
+    label: "*Details*",
+    second: true,
+  },
+  { link: "[De**tai**ls](https://example.com)", tail: [] },
+  {
+    link: '[*Details*](https://example.com "Release notes")',
+    tail: ["[Follow-up](https://example.org)"],
+  },
+  { link: titledLink, tail: [] },
+  { link: titledLink, tail: ["[Follow-up](https://example.org)"] },
+  {
+    link: "[Details](https://example.com/Follow-up)",
+    tail: ["[Follow-up](https://example.org)"],
+    second: true,
+  },
+])(
+  "keeps links on separate records through a transcript hook %j",
+  async ({ link, tail, second, label = "Details", continuation, answer, head = [] }) => {
+    const { persist, target } = await transcriptFixture("native-link");
+    const registry = createEmptyPluginRegistry();
+    const seen: string[] = [];
+    registry.typedHooks.push({
+      pluginId: "observe-link",
+      source: "test",
+      hookName: "before_message_write",
+      handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
+        const block = message.role === "assistant" ? message.content[0] : undefined;
+        if (block?.type === "text") {
+          seen.push(block.text);
+        }
+      },
+    });
+    initializeGlobalHookRunner(registry);
+    const native = { cliSessionId: "session", timestamp: 10, externalId: "label", text: label };
+    const labels = [native];
+    if (continuation) {
+      labels.push({ ...native, externalId: "continuation", text: continuation });
+    }
+    if (second) {
+      labels.push({ ...native, externalId: "next", text: "Follow-up" });
+    }
+    await persist(
+      resolveCliAssistantRows({
+        output: { text: "NO_REPLY", answerNativeIds: { 0: labels.map((row) => row.externalId) } },
+        nativeReplies: [...labels, { ...native, externalId: "closing", text: "NO_REPLY" }],
+        preserveNativeWrites: true,
+        sourceReplyWasDelivered: false,
+        nativeFallbackParts: [answer ?? [link, ...tail].join("\n\n"), ""],
+      }),
+    );
+    expect(seen).toEqual([
+      ...head,
+      ...(continuation ? ["NO_REPLY"] : []),
+      link,
+      ...tail,
+      "NO_REPLY",
+    ]);
+    expect(await transcriptMessages(target)).toMatchObject([
+      ...head.map((text) => ({ content: [{ text }] })),
+      ...(continuation
+        ? [{ content: [{ text: "NO_REPLY" }], __openclaw: { externalId: "label" } }]
+        : []),
+      {
+        content: [{ text: link }],
+        __openclaw: { externalId: continuation ? "continuation" : "label" },
+      },
+      ...tail.map((text) => ({
+        content: [{ text }],
+        ...(second && { __openclaw: { externalId: "next" } }),
+      })),
+      { content: [{ text: "NO_REPLY" }] },
+    ]);
+  },
+);
+it("keeps streamed narration in recoverable history before an unbound final", async () => {
+  const { persist, target } = await transcriptFixture("streamed-narration");
+  const note = "Reading the file.";
+  const answer = "Second answer.";
+  const deliveryText = ["First answer.", note, answer].join("\n\n");
+  await persist(
+    resolveCliAssistantRows({
+      output: {
+        text: deliveryText,
+        answerNativeIds: { 0: [] },
+        resultOnlyClose: true,
+        preToolText: [{ text: note, offset: deliveryText.indexOf(note), timestamp: 10, line: 2 }],
+      },
+      deliveryText,
+      nativeFallbackParts: ["First answer.", ""],
+      nativeReplies: [],
+      finalMessageText: answer,
+      sourceReplyWasDelivered: false,
+    }),
+  );
+  const messages = await transcriptMessages(target);
+  expect(messages[1]).toMatchObject({ endTurn: false, excludeFromContext: true });
+  const history = projectChatDisplayMessagesWithState(messages, {
+    activity: false,
+    includeCommentaryFallbacks: true,
+  }).messages;
+  expect(history.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
+    "First answer.",
+    note,
+    answer,
+  ]);
+  expect(history[1]).toMatchObject({
+    openclawStreamFallback: { source: "segment", itemId: expect.stringMatching(/:narration:15$/u) },
+  });
+  const hidden = projectChatDisplayMessagesWithState(messages, { activity: false }).messages;
+  expect(hidden.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
+    "First answer.",
+    answer,
+  ]);
+  expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toMatchObject([
+    { content: [{ text: "First answer." }] },
+    { content: [{ text: answer }] },
+  ]);
+});
+
 it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
   const { persist, target } = await transcriptFixture("tool-narration");
   const registry = createEmptyPluginRegistry();

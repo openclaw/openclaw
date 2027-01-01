@@ -254,6 +254,7 @@ export type ReplyPayloadMetadata = {
   assistantMessageIndex?: number;
   assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
   assistantMessageStartIndex?: number;
+  independentInputAnswer?: true;
   precedingInputAnswer?: true;
   deferredFromFirstInput?: true;
   precedingInputSends?: {

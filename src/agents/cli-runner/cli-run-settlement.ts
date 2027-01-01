@@ -557,8 +557,13 @@ export function buildCliRunResult(params: {
   if (runParams.finalAnswerOnly) {
     textParts = [...textParts.slice(0, -1).map(() => ""), preparedReply.finalMessageText ?? ""];
   }
-  const payloads =
-    sourceReplyMirror.payloads.length > 0
+  const independentInputAnswer =
+    output.pendingUserReply &&
+    !sourceReplyMirror.delivered &&
+    runParams.sourceReplyDeliveryMode !== "message_tool_only" &&
+    preparedReply.terminalReply.disposition === "visible";
+  const replyPayloads =
+    sourceReplyMirror.delivered && sourceReplyMirror.payloads.length > 0
       ? sourceReplyMirror.payloads
       : shouldSuppressCliAutomaticFinal(output, runParams, sourceReplyMirror.delivered)
         ? undefined
@@ -569,10 +574,17 @@ export function buildCliRunResult(params: {
                 assistantMessageIndex < textParts.length - 1 &&
                 isSilentReplyText(partText))
                 ? []
-                : assistantTranscriptOwned || output.textParts
+                : independentInputAnswer || assistantTranscriptOwned || output.textParts
                   ? setReplyPayloadMetadata(
                       { text: partText },
                       {
+                        ...(independentInputAnswer &&
+                        !output.taskNotificationParts?.includes(assistantMessageIndex) &&
+                        (output.answerNativeIds?.[assistantMessageIndex] !== undefined ||
+                          (!output.taskNotificationClose &&
+                            assistantMessageIndex === textParts.length - 1))
+                          ? { independentInputAnswer: true as const }
+                          : {}),
                         ...(output.textParts ? { assistantMessageIndex } : {}),
                         ...(assistantTranscriptOwned ? { assistantTranscriptOwned: true } : {}),
                         ...(assistantTranscriptIdempotencyKey
@@ -583,6 +595,10 @@ export function buildCliRunResult(params: {
                   : { text: partText },
             )
           : undefined;
+  const payloads =
+    !sourceReplyMirror.delivered && sourceReplyMirror.payloads.length
+      ? [...sourceReplyMirror.payloads, ...(replyPayloads ?? [])]
+      : replyPayloads;
   const payloadsWithToolMedia = mergeAttemptToolMediaPayloads({
     payloads,
     toolMediaUrls: output.toolMediaUrls,

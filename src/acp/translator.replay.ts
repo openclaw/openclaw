@@ -5,16 +5,20 @@ import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/p
 import { CHAT_MESSAGE_MAX_CHARS } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatHistoryCursorResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { missingMessageBoundarySeparator } from "../agents/cli-output-records.js";
+import { cliAssistantItemId } from "../agents/cli-runner/assistant-identity.js";
 import type { GatewayClient } from "../gateway/client.js";
 
 type GatewayTranscriptMessage = {
   __openclaw?: {
     id?: string;
+    runId?: string;
+    idempotencyKey?: string;
     seq?: number;
     kind?: string;
     truncated?: boolean;
     truncatedField?: "activity" | "details";
   };
+  openclawStreamFallback?: { source?: string; itemId?: string };
   role?: unknown;
   endTurn?: unknown;
   excludeFromContext?: unknown;
@@ -136,9 +140,40 @@ export async function requestChatHistory<T>(
   }
 }
 
+export async function requestReplayPage(
+  gateway: GatewayClient,
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<ReplayPage> {
+  const page = await requestChatHistory<ReplayPage>(gateway, params, signal);
+  if (!Array.isArray(page.messages)) {
+    return page;
+  }
+  const messages = page.messages.map((message) => {
+    const runId = message["__openclaw"]?.runId;
+    const fallback = message.openclawStreamFallback;
+    const itemId =
+      fallback?.source === "segment"
+        ? fallback.itemId
+        : !fallback && needsFullText(message)
+          ? message["__openclaw"]?.idempotencyKey
+          : undefined;
+    if (message.role !== "assistant" || !runId || typeof itemId !== "string") {
+      return message;
+    }
+    const prefix = `${cliAssistantItemId(runId)}:narration:`;
+    if (!itemId.startsWith(prefix) || !/^-?\d+$/u.test(itemId.slice(prefix.length))) {
+      return message;
+    }
+    const { openclawStreamFallback: _segment, ...row } = message;
+    return { ...row, endTurn: false, excludeFromContext: true };
+  });
+  return { ...page, messages };
+}
+
 export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey: string) {
   const readPage = (window: { cursor?: string; offset?: number } = {}) =>
-    requestChatHistory<ReplayPage>(gateway, { sessionKey, maxChars: 500_000, ...window });
+    requestReplayPage(gateway, { sessionKey, maxChars: 500_000, ...window });
   const first = await readPage();
   let useOffsets = !first.olderCursor;
   const rechecks: (() => Promise<boolean>)[] = [];
@@ -195,7 +230,12 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
         if (!full.ok || !full.message || needsFullText(full.message)) {
           throw new Error("Full Gateway message unavailable for replay");
         }
-        message = full.message;
+        message =
+          message.endTurn === false &&
+          message.excludeFromContext === true &&
+          full.message.role === "assistant"
+            ? { ...full.message, endTurn: false, excludeFromContext: true }
+            : full.message;
         emitted.add(id);
         readFullMessage = true;
       }

@@ -36,7 +36,7 @@ export function createSteeredCliMessageInjection(params: {
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
     submittedUserTurns?: PreparedCliRunContext["submittedUserTurns"];
   };
-  onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
+  onInputSubmitted?: (fromUser: boolean, recorder?: UserTurnTranscriptRecorder) => void;
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   let lastInput: Promise<void> = Promise.resolve();
@@ -108,7 +108,7 @@ export function createSteeredCliMessageInjection(params: {
       }
       const readPromptContext = () =>
         deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
-      const fromUser = options?.isInboundUserMessage || options?.isInboundUserReply;
+      const fromUser = Boolean(options?.isInboundUserMessage || options?.isInboundUserReply);
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -124,7 +124,7 @@ export function createSteeredCliMessageInjection(params: {
               if (recorder) {
                 params.context.submittedUserTurns?.push(recorder);
               }
-              params.onInputSubmitted?.(fromUser ? recorder : undefined);
+              params.onInputSubmitted?.(fromUser, fromUser ? recorder : undefined);
             });
           } catch (cause) {
             if (submitted) {

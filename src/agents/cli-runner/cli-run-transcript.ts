@@ -43,12 +43,7 @@ import {
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import type {
-  CliNativeReply,
-  CliOutput,
-  CliPreToolText,
-  CliUsage,
-} from "../cli-output-contracts.js";
+import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
 import { buildCliTranscriptCounters, resolveCliTranscriptUsage } from "../cli-transcript-usage.js";
 import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
@@ -77,6 +72,7 @@ import {
   cliInterimAssistantItemId,
   cliUsageItemId,
 } from "./assistant-identity.js";
+import type { CliTranscriptRow } from "./assistant-rows.js";
 import type { readClaudeChildUsage } from "./claude-child-usage.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
@@ -279,12 +275,14 @@ export async function persistCliAssistantTranscript(params: {
   usage?: Usage;
   stopReason: StopReason;
   yielded?: true;
-  nativeIdentity?: { cliSessionId: string; externalId: string };
+  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   sourceReplyCheckpointKey?: string;
   interim?: true;
+  interimIndex?: number;
   phase?: "commentary";
   timestamp?: number;
-  nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
+  nativeReplies?: Iterable<CliTranscriptRow>;
+  finalRow?: CliTranscriptRow;
   tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
@@ -329,7 +327,28 @@ export async function persistCliAssistantTranscript(params: {
     const finalNativeItem = params.nativeIdentity
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
       : undefined;
+    let finalReceipt: Awaited<ReturnType<typeof persistCliAssistantTranscript>> | undefined;
     for (const reply of params.nativeReplies ?? []) {
+      if (reply === params.finalRow) {
+        finalReceipt = await persistCliAssistantTranscript({
+          ...params,
+          nativeReplies: undefined,
+          finalRow: undefined,
+        });
+        continue;
+      }
+      if ("interimIndex" in reply) {
+        await persistCliAssistantTranscript({
+          runParams,
+          modelId: params.modelId,
+          text: reply.text,
+          interimIndex: reply.interimIndex,
+          stopReason: params.stopReason,
+          tainted: params.tainted,
+          contextHandoff: params.contextHandoff,
+        });
+        continue;
+      }
       if (
         !("offset" in reply) &&
         cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem
@@ -343,7 +362,10 @@ export async function persistCliAssistantTranscript(params: {
         ...("offset" in reply
           ? { narrationOffset: reply.offset }
           : {
-              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+              nativeIdentity: {
+                cliSessionId: reply.cliSessionId,
+                externalId: reply.externalId,
+              },
               interim: true as const,
               phase: reply.phase,
             }),
@@ -352,6 +374,9 @@ export async function persistCliAssistantTranscript(params: {
         timestamp: reply.timestamp,
         contextHandoff: params.contextHandoff,
       });
+    }
+    if (finalReceipt) {
+      return finalReceipt;
     }
   }
   const admission = usageOnly
@@ -373,9 +398,11 @@ export async function persistCliAssistantTranscript(params: {
     ? cliUsageItemId(runParams.runId)
     : params.narrationOffset !== undefined
       ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
-      : params.interim && params.nativeIdentity
-        ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-        : cliAssistantItemId(runParams.runId);
+      : params.interimIndex !== undefined
+        ? `${cliAssistantItemId(runParams.runId)}:interim:${params.interimIndex}`
+        : params.interim && params.nativeIdentity
+          ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+          : cliAssistantItemId(runParams.runId);
   const narration =
     params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
   const receipt = usageOnly

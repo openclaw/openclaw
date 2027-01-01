@@ -33,7 +33,11 @@ import {
   type AcpPendingPrompt,
   type AcpSessionMessageSubscription,
 } from "./translator.prompt-state.js";
-import { requestChatHistory, type GatewayChatContentBlock } from "./translator.replay.js";
+import {
+  requestChatHistory,
+  requestReplayPage,
+  type GatewayChatContentBlock,
+} from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
@@ -920,7 +924,7 @@ export class AcpTranslatorPromptStream {
       result: noReply && recoverTools ? { ...result, terminalReply: undefined } : result,
       request: (method, params, requestSignal) =>
         method === "chat.history"
-          ? requestChatHistory(this.gateway, params, requestSignal)
+          ? requestReplayPage(this.gateway, params, requestSignal)
           : this.gateway.request(method, params, { signal: requestSignal }),
       signal,
       onMessage: recoverTools

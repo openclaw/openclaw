@@ -66,11 +66,8 @@ type CliLoopbackCall = Deadline.CliLoopbackCall;
 
 export function createCliToolTracking(context: PreparedCliRunContext) {
   const { mcpClientGrantCapture } = context.preparedBackend;
-  const turnInputs = [
-    context.params.promptOrigin === "host" || context.params.trigger === "memory"
-      ? undefined
-      : context.params.userTurnTranscriptRecorder,
-  ];
+  const hostInput = context.params.promptOrigin === "host" || context.params.trigger === "memory";
+  const turnInputs = [hostInput ? undefined : context.params.userTurnTranscriptRecorder];
   let gatewayCaptureKey: string | undefined;
   let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
@@ -82,6 +79,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let didSendViaMessagingTool = false;
   let didDeliverSourceReplyViaMessageTool = false;
   let sourceReplyDelivered: true | undefined;
+  let userInputs = hostInput ? 0 : 1;
   let terminalSourceReply: CliTerminalSourceReply | undefined;
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
@@ -112,6 +110,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     activeCliTools,
     () => cliLoopbackCorrelationOverflowed,
   );
+  const deliveredSourceTexts = new Set<string>();
+  const deliveredSourceMedia = new Set<string>();
   const messagingToolSentTexts = new Set<string>();
   const messagingToolSentMediaUrls = new Set<string>();
   const messagingToolSentTargets = new Map<string, MessagingToolSend>();
@@ -262,9 +262,16 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     }
     const toolArgs = params.args;
     const content = isMessagingSend ? extractCliMessagingContent(toolArgs, params.result) : {};
+    const finalSourceReply = deliveredCurrentSourceReply && sourceReplyFinal === true;
+    if (finalSourceReply && !progress) {
+      const delivered = sourceReplyPayload?.text ?? content.text;
+      if (delivered) {
+        appendUniqueCliMessagingEvidence(deliveredSourceTexts, [delivered.trim()]);
+      }
+    }
     if (params.isLatestToolResult) {
       terminalSourceReply =
-        deliveredCurrentSourceReply && sourceReplyFinal === true
+        finalSourceReply && userInputs <= 1
           ? {
               mirrorKey: sourceReplyPayload?.transcriptOwner
                 ? sourceReplyPayload.idempotencyKey
@@ -277,6 +284,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         appendUniqueCliMessagingEvidence(messagingToolSentTexts, [content.text]);
       }
       appendUniqueCliMessagingEvidence(messagingToolSentMediaUrls, content.mediaUrls ?? []);
+    }
+    if (deliveredCurrentSourceReply) {
+      appendUniqueCliMessagingEvidence(deliveredSourceMedia, content.mediaUrls ?? []);
     }
     if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
       didDeliverSourceReplyViaMessageTool ||= deliveredCurrentSourceReply && !progress;
@@ -685,11 +695,22 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       }
     },
     onInputSubmitted: (
+      fromUser: boolean,
       recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
     ) => {
       turnInputs.push(recorder);
+      if (fromUser) {
+        userInputs++;
+        terminalSourceReply = undefined;
+      }
       yieldTurnEnd.beginInput();
     },
+    isDeliveredTaskMedia: (url: string) =>
+      deliveredSourceMedia.has(url) ||
+      messagingToolSourceReplyPayloads.some(
+        (payload) => payload.mediaUrl === url || payload.mediaUrls?.includes(url),
+      ),
+    isDeliveredTaskEcho: (text: string) => deliveredSourceTexts.has(text.trim()),
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,
@@ -719,6 +740,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           : {}),
         ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
+        ...(userInputs > 1 && didDeliverSourceReplyViaMessageTool
+          ? { pendingUserReply: true as const }
+          : {}),
         ...projectCliMessagingDeliveryEvidence(current),
         ...turnInterrupt.sourceReplyEvidence(terminalSourceReply, output.resumeCheckpointId),
         ...(current.toolMediaUrls.length > 0 ? { toolMediaUrls: current.toolMediaUrls } : {}),

@@ -629,10 +629,12 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification";
-    const answersSubmittedInput = [
+    const answeredInputUuids = [
       message.user_message_uuid,
       ...(Array.isArray(message.user_message_uuids) ? message.user_message_uuids : []),
-    ].some((uuid) => typeof uuid === "string" && turn.submittedInputUuids.has(uuid));
+    ].filter(
+      (uuid): uuid is string => typeof uuid === "string" && turn.submittedInputUuids.has(uuid),
+    );
     const notifiedTaskId =
       taskNotification && origin.subkind === undefined
         ? typeof origin.runId === "string"
@@ -643,10 +645,14 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       turn.replayedTaskId = undefined;
     }
     const currentInputTask =
-      answersSubmittedInput ||
+      answeredInputUuids.length > 0 ||
       (notifiedTaskId !== undefined && session.taskOwners.get(notifiedTaskId) === turn.inputUuid);
     if (taskNotification) {
-      projectedMessage = { ...message, openclaw_current_input_task: currentInputTask };
+      projectedMessage = {
+        ...message,
+        openclaw_current_input_task: currentInputTask,
+        openclaw_answered_input_uuids: answeredInputUuids,
+      };
     }
     priorInputResult = taskNotification && !currentInputTask;
     if (taskNotification && message.subtype === "success" && !failed && notifiedTaskId) {

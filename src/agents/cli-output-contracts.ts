@@ -31,6 +31,7 @@ export type CliTerminalInterruption = {
 };
 
 export type CliNativeReply = {
+  requiresSeparateWrite?: true;
   phase?: "commentary";
   line?: number;
   sourceText?: string;
@@ -47,6 +48,7 @@ export type CliPreToolText = Pick<
   "messageId" | "tainted" | "text" | "timestamp"
 > & {
   line: number;
+  beforePart?: number;
   sourceText?: string;
   offset: number;
 };
@@ -56,11 +58,17 @@ export type CliOutput = {
   preToolText?: CliPreToolText[];
   textParts?: string[];
   streamedTextParts?: string[];
-  answerTextParts?: number[];
+  taskNotificationClose?: true;
+  taskEchoes?: { text: string; nativeIds: string[]; replay?: true; narration?: CliPreToolText[] }[];
+  taskNotificationParts?: number[];
+  answerNativeIds?: Partial<Record<number, string[]>>;
+  resultOnlyClose?: true;
   pendingNativeText?: string;
   coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;
   rawFinalText?: string;
+  terminalReplayText?: string;
+  terminalEchoMedia?: string;
   sessionId?: string;
   resumeCheckpointId?: string | null;
   usage?: CliUsage;
@@ -95,6 +103,7 @@ export type CliOutput = {
   didDeliverSourceReplyViaMessageTool?: boolean;
   sourceReplyDelivered?: true;
   terminalSourceReplyDelivered?: true;
+  pendingUserReply?: true;
   sourceReplyCheckpoint?: { mirrorKey: string; resultId: string };
   messagingToolSentTexts?: string[];
   messagingToolSentMediaUrls?: string[];
@@ -163,6 +172,8 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
   onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;
+  isDeliveredTaskMedia?: (url: string) => boolean;
+  isDeliveredTaskEcho?: (text: string) => boolean;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;

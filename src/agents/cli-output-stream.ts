@@ -69,11 +69,20 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let assistantText = "";
   let customThinkingText = "";
   let pendingClaudeText = "";
+  const commentaryMedia: string[] = [];
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
+  const resultNativeIds = new Set<string>();
   const nativeReplies = createClaudeNativeReplies(
-    params,
+    {
+      onNativeReply: params.onNativeReply,
+      onNativeReplyPhase: params.onNativeReplyPhase,
+      onNativeReplyRejected(id) {
+        resultNativeIds.delete(id);
+        params.onNativeReplyRejected?.(id);
+      },
+    },
     () => assistantText.length + pendingClaudeText.length,
   );
   let pendingMessageSeparator = false;
@@ -81,6 +90,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
   let lastAnswerText: string | undefined;
+  const answerInputs = new Map<string, Set<string>>();
   let segmentStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
@@ -140,6 +150,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     } else {
       nativeReplies.flushCommentary(assistantText.length);
       if (text) {
+        const media = omitCliPreToolText(text, "", {});
+        if (media) {
+          commentaryMedia.push(media);
+        }
         params.onCommentaryText?.(text);
       }
     }
@@ -323,8 +337,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     return true;
   };
 
-  const resetReplySegment = () => {
-    nativeReplies.start(undefined);
+  const resetReplySegment = (keepResponse = false) => {
+    if (keepResponse) {
+      nativeReplies.startSegment();
+    } else {
+      nativeReplies.start(undefined);
+    }
+    commentaryMedia.length = 0;
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
     preserveFrom = segmentStart;
@@ -389,6 +408,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         preToolText || output?.preToolText ? rawLines : undefined,
       );
       if (nativeSource) {
+        if (nativeId) {
+          resultNativeIds.add(nativeId);
+        }
         pendingNativeText = "";
       }
       params.onAssistantMessage?.(assistant);
@@ -431,7 +453,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText = "";
     }
     if (stopHook) {
-      resetReplySegment();
+      resetReplySegment(stopHook === "boundary");
     }
 
     const result = parseClaudeCliJsonlResult({
@@ -474,24 +496,80 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const candidate = (
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
       ).trim();
-      const nextText =
-        keepStreamed && params.omitPreToolText
+      const taskResult = isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
+      const inputs =
+        taskResult && Array.isArray(parsed.openclaw_answered_input_uuids)
+          ? parsed.openclaw_answered_input_uuids.filter(
+              (id): id is string => typeof id === "string" && id.length > 0,
+            )
+          : [];
+      const taskNotification = taskResult && !inputs.length;
+      const finalMessageText = result.text || finalStreamedMessageText();
+      const answer = finalMessageText.trim() || candidate;
+      const acceptedInputs = inputs.length ? answerInputs.get(answer) : undefined;
+      const replay = acceptedInputs && inputs.every((id) => acceptedInputs.has(id));
+      const taskText =
+        taskNotification || replay
+          ? prepareAgentRunTerminalReply({
+              rawText: finalMessageText,
+            }).text.trim()
+          : "";
+      const taskEcho = replay || (taskText && params.isDeliveredTaskEcho?.(taskText));
+      const suppress = replay || (interim && taskEcho);
+      const echoMedia =
+        taskEcho && (keepStreamed || commentaryMedia.length)
+          ? omitCliPreToolText(
+              [...commentaryMedia, keepStreamed ? candidate : result.text.trim()].join("\n"),
+              result.text.trim(),
+              { isDeliveredMedia: params.isDeliveredTaskMedia },
+            )
+          : undefined;
+      const terminalEchoMedia = !interim && taskNotification ? echoMedia : undefined;
+      const nextText = suppress
+        ? (echoMedia ?? "")
+        : keepStreamed && params.omitPreToolText
           ? omitCliPreToolText(candidate, result.text.trim())
           : candidate;
+      const narration =
+        interim && taskEcho && keepStreamed
+          ? preToolText?.map((note) =>
+              Object.assign({}, note, { beforePart: output?.textParts?.length ?? 0 }),
+            )
+          : undefined;
+      const taskEchoes =
+        taskEcho && (resultNativeIds.size || narration?.length)
+          ? [
+              ...(output?.taskEchoes ?? []),
+              {
+                text: taskText,
+                nativeIds: [...resultNativeIds],
+                ...(replay && { replay: true as const }),
+                narration,
+              },
+            ]
+          : output?.taskEchoes;
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         nextText,
-        !streamedText && candidate === lastAnswerText
+        !acceptedInputs && !streamedText && candidate === lastAnswerText
           ? output?.streamedTextParts?.at(-1)
           : candidate,
+        Boolean(acceptedInputs),
       );
       if (completedText) {
+        if (inputs.length) {
+          const ids = acceptedInputs ?? new Set<string>();
+          for (const id of inputs) {
+            ids.add(id);
+          }
+          answerInputs.set(answer, ids);
+        }
         lastAnswerText = result.text.trim() || completedText;
       }
       const completedStreamedText = completedText && streamedTextParts.at(-1);
       const partIndex = textParts.length - 1;
       let accepted = output?.preToolText;
-      if (completedStreamedText && preToolText?.length) {
+      if (!suppress && completedStreamedText && preToolText?.length) {
         accepted = [...(accepted ?? [])];
         const streamEnd = assistantText.trimEnd().length;
         const start = streamEnd - completedStreamedText.length;
@@ -507,15 +585,28 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
       }
       preToolText = undefined;
-      const finalMessageText = result.text || finalStreamedMessageText();
       const coveredNativeReplies =
         params.onNativeReply && !interim && !stoppedTurn
           ? nativeReplies.coveredByResult(finalMessageText.trimEnd(), resumeCheckpointId)
           : undefined;
       const completedInterim = interim && completedText;
+      const resultOnlyClose =
+        !interim &&
+        !nativeReplies.hasResponseText &&
+        (output?.answerNativeIds !== undefined || resultNativeIds.size > 0);
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
+        ...(taskEchoes && { taskEchoes }),
+        ...(terminalEchoMedia !== undefined && { terminalEchoMedia }),
+        ...(!interim && replay && { terminalReplayText: finalMessageText }),
+        ...(resultOnlyClose && { resultOnlyClose: true as const }),
+        ...(output?.taskNotificationParts && {
+          taskNotificationParts: output.taskNotificationParts,
+        }),
+        ...(!interim && taskNotification && taskEcho !== false
+          ? { taskNotificationClose: true as const }
+          : {}),
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),
@@ -530,15 +621,21 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
         if (textParts.length > 1 || output?.textParts || interim) {
           settled.textParts = textParts;
-          const answers = output?.answerTextParts ?? [];
+          const answers = output?.answerNativeIds;
           if (
-            completedInterim &&
+            (completedInterim || (replay && completedText)) &&
             prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply
               .disposition === "visible"
           ) {
-            settled.answerTextParts = [...answers, partIndex];
-          } else if (answers.length) {
-            settled.answerTextParts = answers;
+            settled.answerNativeIds = {
+              ...answers,
+              [partIndex]: suppress ? [] : [...resultNativeIds],
+            };
+            if (!suppress && taskNotification && taskEcho !== false) {
+              settled.taskNotificationParts = [...(output?.taskNotificationParts ?? []), partIndex];
+            }
+          } else if (answers) {
+            settled.answerNativeIds = answers;
           }
         }
         if (
@@ -553,10 +650,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           settled.terminalFailure = { reason: "synthetic_no_response" };
         }
       }
-      output = withCliRawFinalText(settled, finalMessageText);
+      output = withCliRawFinalText(settled, replay ? "" : finalMessageText);
       if (completedInterim) {
         params.onCompletedReply?.(completedInterim, partIndex);
       }
+      resultNativeIds.clear();
       resetReplySegment();
       return;
     }

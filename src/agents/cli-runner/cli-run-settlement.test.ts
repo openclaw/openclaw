@@ -732,7 +732,7 @@ it.each([
     output: {
       text: "First answer.\nSecond answer.\nNO_REPLY",
       textParts: ["First answer.", "Second answer.", "NO_REPLY"],
-      answerTextParts: [0, 1],
+      answerNativeIds: { 0: [], 1: [] },
       rawFinalText: "NO_REPLY",
     },
     delivered: [
@@ -745,7 +745,7 @@ it.each([
     output: {
       text: "NO_REPLY\nFirst answer.\nNO_REPLY\nSecond answer.\nNO_REPLY",
       textParts: ["NO_REPLY\nFirst answer.", "NO_REPLY", "Second answer.", "NO_REPLY"],
-      answerTextParts: [0, 2],
+      answerNativeIds: { 0: [], 2: [] },
       rawFinalText: "NO_REPLY",
     },
     delivered: [
@@ -759,7 +759,7 @@ it.each([
     output: {
       text: "Build green.\nNO_REPLY",
       textParts: ["Build green.", "NO_REPLY"],
-      answerTextParts: [0],
+      answerNativeIds: { 0: [] },
       rawFinalText: "NO_REPLY",
       didSendViaMessagingTool: true,
       didDeliverSourceReplyViaMessageTool: true,
@@ -774,7 +774,7 @@ it.each([
     output: {
       text: "Internal check.\nMEDIA:https://example.test/private.png\nNO_REPLY",
       textParts: ["Internal check.\nMEDIA:https://example.test/private.png", "NO_REPLY"],
-      answerTextParts: [0],
+      answerNativeIds: { 0: [] },
       rawFinalText: "NO_REPLY",
     },
     delivered: [],
