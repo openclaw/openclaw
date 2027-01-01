@@ -36,6 +36,7 @@ export type AgentRunContext = {
   restartTraceparent?: string;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
+  subagentCompletionRunIds?: readonly string[];
   sessionEventDelivery?: false;
   privateParentCompletion?: true;
   sessionEventScheduledOrigin?: true;

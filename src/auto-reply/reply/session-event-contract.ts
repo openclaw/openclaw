@@ -186,6 +186,7 @@ export type SessionEventOptions = {
   };
   recoverQueuedInput?: SessionPendingInputRow;
   recoveredInputProvenance?: InputProvenance;
+  isInputPaused?: () => boolean;
 };
 
 export type SessionEventSourcePolicy = Readonly<
@@ -242,6 +243,7 @@ export type ScheduledSessionAutomation = {
 };
 
 export type SessionEventExecution = {
+  isInputPaused?: () => boolean;
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
   privateParentCompletion?: true;

@@ -100,6 +100,39 @@ describe("toStreamingMarkdownParts", () => {
     },
   );
 
+  it.each([
+    { where: "a finished row", table: "| Operator |\n| --- |\n| a |\n| \\| |\n", cell: 2 },
+    { where: "a full render", table: "| Operator |\n| --- |\n| #abcdef |\n| \\| |\n", cell: 2 },
+    { where: "the header", table: "| \\| |\n| --- |\n", cell: 0 },
+  ])(
+    "keeps a pipe cell in $where unchanged while the next row starts",
+    ({ where, table, cell }) => {
+      const key = `table-pipe-cell-${where}`;
+      const target = document.createElement("div");
+      const reconciler = new MarkdownDomReconciler(target);
+      onTestFinished(() => reconciler.dispose());
+      const update = (source: string) => {
+        reconciler.update(key, source, toStreamingMarkdownDomParts(source, {}, key));
+        expect(target.innerHTML.replaceAll("<!---->", ""), source).toBe(streamHtml(source));
+      };
+      let source = table;
+      update(source);
+      source += "|";
+      update(source);
+      const finished = target.querySelectorAll("th, td")[cell]!;
+      for (const chunk of [" And", " more", " |\n", "| next"]) {
+        source += chunk;
+        const previewed = reconciler.canPreview(key, source);
+        if (previewed) {
+          reconciler.preview(source);
+        }
+        expect(finished.textContent).toBe("|");
+        expect(previewed).toBe(chunk === " more");
+        update(source);
+      }
+    },
+  );
+
   it("renders and canonicalizes only appended rows in interleaved streams", () => {
     const target = document.createElement("div");
     const reconciler = new MarkdownDomReconciler(target);

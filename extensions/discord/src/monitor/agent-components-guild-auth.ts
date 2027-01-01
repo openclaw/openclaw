@@ -17,6 +17,7 @@ import type {
 } from "./agent-components.types.js";
 import {
   normalizeDiscordAllowList,
+  normalizeDiscordSlug,
   resolveDiscordAllowListMatch,
   resolveDiscordChannelConfig,
   resolveDiscordChannelConfigWithFallback,
@@ -175,17 +176,26 @@ export async function resolveAuthorizedComponentInteraction(params: {
     }
   }
   if (parentName) {
-    const { channelKey = "" } = resolveDiscordPolicyScope({
-      cfg: ctx.cfg,
-      accountId: ctx.accountId,
-      groupId: interactionCtx.channelId,
-      groupParentId: parentId,
-      groupChannel: parentName,
-      groupSpace: guildInfo?.id,
-    });
-    const rule = resolveDiscordChannelConfig({ guildInfo, channelId: channelKey, channelSlug: "" });
-    if (channelKey && !(await admitMember(rule))) {
-      return null;
+    const findKey = (groupChannel: string) =>
+      resolveDiscordPolicyScope({
+        cfg: ctx.cfg,
+        accountId: ctx.accountId,
+        groupId: interactionCtx.channelId,
+        groupParentId: parentId,
+        groupChannel,
+        groupSpace: guildInfo?.id,
+      }).channelKey;
+    const channelKey = findKey(parentName) ?? findKey(normalizeDiscordSlug(parentName));
+    if (channelKey) {
+      const rule = resolveDiscordChannelConfig({
+        guildInfo,
+        channelId: channelKey,
+        channelSlug: "",
+      });
+      if (!(await admitMember(rule))) {
+        return null;
+      }
+      parentName = channelKey;
     }
   }
   const owner = resolveDiscordOwnerAccess({ allowFrom: ctx.allowFrom, sender, allowNameMatching });

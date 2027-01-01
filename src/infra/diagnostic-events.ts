@@ -75,6 +75,7 @@ import {
 } from "./diagnostic-trace-context.js";
 import {
   hasDiagnosticTracePropagationConsumer,
+  noteCronAttemptTrace,
   noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
   resetDiagnosticTracePropagationForTest,
@@ -1293,6 +1294,9 @@ function emitDiagnosticEventWithTrust(
         : owner.ownsHarness(enriched.runId))
     ) {
       cronJob = owner.job;
+      if (enriched.type === "harness.run.started") {
+        noteCronAttemptTrace(enriched.trace, cronJob.id);
+      }
     }
   }
   const trustedTraceContext = options.trustedTraceContext === true;

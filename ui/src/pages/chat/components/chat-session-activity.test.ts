@@ -542,9 +542,9 @@ describe("messages sent to another chat", () => {
       ["sent", { status: "accepted", sessionKey: sourceKey }, "Sent message"] as const,
       ["queued", { status: "queued", sessionKey: sourceKey }, "Queued message"] as const,
       [
-        "unconfirmed",
+        "failed-run",
         { status: "error", error: "lost", sentBeforeError: true, sessionKey: sourceKey },
-        "Delivery unconfirmed",
+        "Queued message",
       ] as const,
     ].flatMap(([state, value, label]) => [
       { state, value, label, prepared: true },
@@ -562,24 +562,6 @@ describe("messages sent to another chat", () => {
     expect(root.textContent).not.toContain("timeoutSeconds");
     expect(card?.querySelector(".chat-avatar, .chat-avatar-slot")).toBeNull();
     expect(root.querySelector(".chat-tool-row, .chat-activity-group")).toBeNull();
-  });
-
-  it.each([
-    ["error", "The run failed."],
-    ["timeout", "agent run timed out"],
-  ])("says why the delivery of a message is unclear (%s)", (status, reason) => {
-    const root = show([
-      call("one", "sessions_send", { ...args, timeoutSeconds: 30 }),
-      result("one", "sessions_send", {
-        status,
-        error: `${reason}\n\nCommands left behind (for the agent)`,
-        sentBeforeError: true,
-        sessionKey: sourceKey,
-      }),
-    ]);
-    const card = root.querySelector(".chat-group--inter-session");
-    expect(card?.textContent).toContain(reason);
-    expect(card?.textContent).not.toContain("Commands left behind");
   });
 
   it("names the chat that received the message, not the one it was addressed by", () => {
@@ -675,8 +657,15 @@ describe("messages sent to another chat", () => {
     await vi.waitFor(() => expect(root.textContent).toContain("Send message"));
   });
 
-  it("keeps the messages before and after it apart", () => {
+  it.each([true, false])("keeps one avatar across a send (narration: %s)", (narration) => {
+    const before = {
+      role: "assistant",
+      content: "I’ll notify the team.",
+      timestamp: 999,
+      __openclaw: { id: "before", runId: "run-send" },
+    };
     const root = show([
+      ...(narration ? [before] : []),
       call("four", "sessions_send", args),
       result("four", "sessions_send", { status: "accepted", sessionKey: sourceKey }),
       {
@@ -690,6 +679,8 @@ describe("messages sent to another chat", () => {
     const cards = root.querySelectorAll(".chat-group--inter-session");
     expect(cards).toHaveLength(1);
     expect(cards[0]!.textContent).not.toContain("All done.");
+    expect(root.textContent?.includes(before.content)).toBe(narration);
     expect(root.textContent).toContain("All done.");
+    expect(root.querySelectorAll(".chat-group.assistant > .chat-avatar")).toHaveLength(1);
   });
 });

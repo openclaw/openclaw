@@ -96,15 +96,23 @@ export function chatFailureRunId(
 }
 
 export function canRetryChatRun(messages: readonly unknown[], runId: string) {
-  const latest = latestTurnEntry(messages);
-  const receipt = readRunFailureNotice(latest);
-  const last = readChatThreadMessageIdentity(latest);
-  if (!receipt && last?.role === "assistant" && last.runId === runId) {
-    return false;
+  for (const entry of messages.toReversed()) {
+    const receipt = readRunFailureNotice(entry);
+    if (receipt?.runId === runId) {
+      return true;
+    }
+    if (receipt || isExcludedFromModelReplay(entry)) {
+      continue;
+    }
+    const identity = readChatThreadMessageIdentity(entry);
+    if (identity?.role === "assistant" && identity.runId === runId) {
+      return false;
+    }
+    if (isRealUserInput(entry)) {
+      return !identity?.runId || identity.runId === runId;
+    }
   }
-  const input = messages.findLast(isRealUserInput);
-  const inputRunId = readChatThreadMessageIdentity(input)?.runId;
-  return inputRunId ? inputRunId === runId : Boolean(input && !receipt?.cause);
+  return false;
 }
 
 export type ChatRunUiStatus = {

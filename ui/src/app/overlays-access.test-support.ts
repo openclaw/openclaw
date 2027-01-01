@@ -17,6 +17,28 @@ export function approval(id: string, createdAtMs: number) {
   };
 }
 
+export function approvalRecord(id: string, status: string, decision?: string) {
+  const reason = { allowed: "user", denied: "user", expired: "timeout", cancelled: "run-aborted" }[
+    status
+  ];
+  return {
+    approval: {
+      id,
+      urlPath: `/approve/${id}`,
+      createdAtMs: 1_000,
+      expiresAtMs: 60_000,
+      presentation: {
+        kind: "exec",
+        commandText: `echo ${id}`,
+        allowedDecisions: ["allow-once", "deny"],
+      },
+      status,
+      ...(reason ? { resolvedAtMs: 2_000, reason } : {}),
+      ...(decision ? { decision } : {}),
+    },
+  };
+}
+
 export function createGatewayHarness(
   initialClient: GatewayBrowserClient | null,
   initialConnected = initialClient !== null,
