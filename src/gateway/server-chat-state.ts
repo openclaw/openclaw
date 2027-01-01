@@ -409,31 +409,27 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     },
     captureStoppedBuffer: (runId: string) => {
       const record = store.runs.get(runId);
-      const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
-      const items = Array.from(record?.assistantItems ?? [], ([id, item]) => ({ id, ...item }));
-      return (savedItemIds: readonly string[] = []) =>
-        projectBuffer(
-          snapshot && {
-            ...snapshot,
-            assistantItems: new Map(
-              items.map(({ id, source, start, end, scope, committed }) => [
-                id,
-                {
-                  source,
-                  start,
-                  end,
-                  scope,
-                  ...(committed ||
-                  source?.committedMessageSeq !== undefined ||
-                  (typeof id === "string" && savedItemIds.includes(id))
-                    ? { committed: true as const }
-                    : {}),
-                },
-              ]),
-            ),
-          },
-          { final: true },
-        );
+      const items = new Map(
+        Array.from(
+          record?.assistantItems ?? [],
+          ([id, item]) => [id, { ...item, published: undefined }] as const,
+        ),
+      );
+      const snapshot =
+        record?.bufferIsCurrent?.() === false
+          ? undefined
+          : record && { ...record, assistantItems: items, display: undefined };
+      return (savedItemIds: readonly string[] = []) => {
+        for (const { source } of items.values()) {
+          if (source) {
+            assistantText.retireSource(snapshot, source);
+          }
+        }
+        if (snapshot) {
+          assistantText.retireBuffer(snapshot, savedItemIds);
+        }
+        return projectBuffer(snapshot, { final: true });
+      };
     },
     updateBuffer: (
       runId: string,

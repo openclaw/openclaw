@@ -168,7 +168,7 @@ function hasStorageWorkerMemoryFailure(error: unknown): boolean {
   return false;
 }
 
-function classifyStorageFailure(error: unknown): GatewayStorageFailure | undefined {
+export function classifyStorageFailure(error: unknown): GatewayStorageFailure | undefined {
   if (isSqliteWorkerError(error, "unavailable")) {
     return "unavailable";
   }
