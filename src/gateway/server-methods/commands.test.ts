@@ -312,7 +312,7 @@ describe("commands.list handler", () => {
     expect(commands.find((c) => c.name === "android_only")).toBeUndefined();
   });
 
-  it("defaults text plugin commands to WebChat without narrowing native catalogs", async () => {
+  it("filters explicit WebChat commands without narrowing providerless catalogs", async () => {
     setGatewayRegistry([
       registration("card", { channels: ["line"] }),
       registration("controlui", { channels: ["telegram"] }),
@@ -320,7 +320,7 @@ describe("commands.list handler", () => {
       registration("voice"),
     ]);
     for (const [params, expected] of [
-      [{ scope: "text" }, ["web", "voice"]],
+      [{ scope: "text" }, ["card", "controlui", "web", "voice"]],
       [{ scope: "text", provider: "webchat" }, ["web", "voice"]],
       [{ scope: "text", provider: "line" }, ["card", "voice"]],
       [{ scope: "text", provider: "telegram" }, ["controlui", "voice"]],

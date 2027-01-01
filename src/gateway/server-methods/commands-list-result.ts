@@ -175,12 +175,11 @@ export async function buildCommandsListResult(params: {
     });
   }
 
-  const pluginProvider = nameSurface === "text" ? textChannel : provider;
   const pluginSpecs = gatewayRegistry
-    ? getPluginCommandEntrySpecsFromRegistrations(gatewayRegistry.commands, pluginProvider, {
+    ? getPluginCommandEntrySpecsFromRegistrations(gatewayRegistry.commands, provider, {
         config: params.cfg,
       })
-    : getPluginCommandEntrySpecs(pluginProvider, { config: params.cfg });
+    : getPluginCommandEntrySpecs(provider, { config: params.cfg });
   for (const spec of pluginSpecs) {
     if (nameSurface === "native" && !spec.nativeName) {
       continue;
