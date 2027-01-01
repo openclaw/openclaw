@@ -112,7 +112,12 @@ extension OpenClawChatViewModel {
             return sidebarData.addressedChatName(for: key, agentID: self.currentSessionSnapshot().deliveryAgentID)
         }
         _ = self.sessionDisplayNamesRevision
-        return ChatSessionSidebarModel.addressedChatName(for: key, in: self.unobservedLegacySessions)
+        let name = ChatSessionSidebarModel.addressedChatName(for: key, in: self.unobservedLegacySessions)
+        if self.observedLegacyAddressedNames.count >= 64, self.observedLegacyAddressedNames[key] == nil {
+            self.observedLegacyAddressedNames.removeAll(keepingCapacity: true)
+        }
+        self.observedLegacyAddressedNames[key] = name
+        return name
     }
 }
 

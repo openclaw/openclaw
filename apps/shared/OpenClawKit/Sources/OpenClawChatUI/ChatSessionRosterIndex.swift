@@ -110,15 +110,18 @@ extension OpenClawChatViewModel {
 
     func updateLegacySessions(_ update: () -> Void) {
         let openRow = self.currentSessionEntry()
-        let previousNames = self.unobservedLegacySessions.map { ($0.key, $0.label, $0.displayName, $0.autoLabel) }
         update()
         if self.currentSessionEntry() != openRow { self.openSessionRowRevision &+= 1 }
-        let updatedRows = self.unobservedLegacySessions
-        let namesChanged = previousNames.count != updatedRows.count ||
-            zip(previousNames, updatedRows).contains { prev, cur in
-                prev.0 != cur.key || prev.1 != cur.label || prev.2 != cur.displayName || prev.3 != cur.autoLabel
+        if !self.observedLegacyAddressedNames.isEmpty {
+            let rows = self.unobservedLegacySessions
+            let namesChanged = self.observedLegacyAddressedNames.contains { key, cached in
+                ChatSessionSidebarModel.addressedChatName(for: key, in: rows) != cached
             }
-        if namesChanged { self.sessionDisplayNamesRevision &+= 1 }
+            if namesChanged {
+                self.observedLegacyAddressedNames.removeAll(keepingCapacity: true)
+                self.sessionDisplayNamesRevision &+= 1
+            }
+        }
     }
 
     func aliasIndex(for key: String, in index: ChatSessionRosterIndex) -> Int? {
