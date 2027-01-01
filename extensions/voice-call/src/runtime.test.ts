@@ -579,6 +579,52 @@ describe("createVoiceCallRuntime lifecycle", () => {
     );
   });
 
+  it("routes by remote party and direction without changing the call session", async () => {
+    const key = "agent:main:desk";
+    const runAgentTurn = answeringAgent("Answer.");
+    const handler = await startConsult(
+      createRealtimeConfig({
+        consultSessions: {
+          "*": { inbound: "per-call", outbound: "none" },
+          "+15550001234": { inbound: "per-phone", outbound: "per-phone" },
+          "+15550009999": { outbound: key },
+        },
+      }),
+      createConsultRuntime(runAgentTurn, { [key]: { sessionId: "desk-id", updatedAt: 1 } }),
+    );
+    const ask = (direction: "inbound" | "outbound", phone: string, metadata = {}) => {
+      setConsultCall({
+        direction,
+        [direction === "inbound" ? "from" : "to"]: phone,
+        sessionKey: "agent:main:original",
+        metadata,
+      });
+      return handler({ question: "Status?" }, "call-1", {});
+    };
+    await ask("inbound", "+15550001234");
+    await ask("outbound", "+15550001234");
+    await ask("inbound", "+15550009999");
+    await ask("inbound", "+15550001234", { callbackOfCallId: "prior" });
+    mocks.resolveRealtimeFastContextConsult.mockClear();
+    await ask("outbound", "+15550009999", { requesterSessionKey: "agent:main:private" });
+    await expect(ask("outbound", "+15550000000")).resolves.toEqual({
+      error: "Agent consultation is disabled for this call.",
+    });
+    expect(runAgentTurn.mock.calls.map(([p]) => p.sessionKey)).toEqual([
+      "agent:main:voice:15550001234",
+      "agent:main:voice:15550001234",
+      "agent:main:voice:call:call-1",
+      "agent:main:original",
+      key,
+    ]);
+    expect(runAgentTurn.mock.calls.at(-1)?.[0]).toMatchObject({
+      sessionId: "desk-id",
+      senderIsOwner: false,
+      toolPolicyCeilingSessionKey: "agent:main:private",
+    });
+    expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();
+  });
+
   it("reuses the routed agent's pinned session across inbound realtime calls", async () => {
     const sessionKey = "agent:support:phone-desk";
     const sessionId = "phone-desk-session";

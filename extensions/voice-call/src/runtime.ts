@@ -29,6 +29,7 @@ import {
 import { readCallToolPolicyCeilingSessionKey } from "./call-tool-policy-ceiling.js";
 import type { VoiceCallConfig } from "./config.js";
 import {
+  resolveConsultRoute,
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
   resolveVoiceCallSessionKey,
@@ -325,21 +326,25 @@ export async function createVoiceCallRuntime(params: {
           const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
           const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
           const agentId = resolveCallAgentId(call);
-          const pinnedKey =
-            call.direction === "inbound" && typeof call.metadata?.callbackOfCallId !== "string"
-              ? effectiveConfig.realtime.inboundConsultSessionKey
-              : undefined;
+          const { disabled, pinnedKey, scope } = resolveConsultRoute(
+            effectiveConfig.realtime,
+            call,
+          );
+          if (disabled) {
+            return { error: "Agent consultation is disabled for this call." };
+          }
           const sessionKey = resolveVoiceCallSessionKey({
-            config: { ...effectiveConfig, agentId },
+            config: { agentId, sessionScope: scope ?? effectiveConfig.sessionScope },
             callId: call.callId,
             phone: call.direction === "outbound" ? call.to : call.from,
-            explicitSessionKey: pinnedKey ?? call.sessionKey,
+            explicitSessionKey: scope ? undefined : (pinnedKey ?? call.sessionKey),
             coreSession: cfg.session,
           });
           const requesterSessionKey =
             typeof call.metadata?.requesterSessionKey === "string"
               ? call.metadata.requesterSessionKey
               : undefined;
+          const parentKey = scope || pinnedKey ? undefined : requesterSessionKey;
           const assertCallCurrent = () => {
             handlerContext.abortSignal?.throwIfAborted();
             if (manager.getCall(callId) !== call || TerminalStates.has(call.state)) {
@@ -353,7 +358,7 @@ export async function createVoiceCallRuntime(params: {
               sessionKey !== pinnedKey ||
               isIncognitoSessionKey(pinnedKey)
             ) {
-              return { error: "The configured inbound consult session is not eligible." };
+              return { error: `The configured ${call.direction} consult session is not eligible.` };
             }
             const entry = await agentRuntime.session.getSessionEntryAsync({
               agentId,
@@ -364,7 +369,9 @@ export async function createVoiceCallRuntime(params: {
             assertCallCurrent();
             consultTarget = sessionWorkTargetFromEntry(entry);
             if (!consultTarget) {
-              return { error: "The configured inbound consult session no longer exists." };
+              return {
+                error: `The configured ${call.direction} consult session no longer exists.`,
+              };
             }
           }
           const modelLockParams = {
@@ -372,7 +379,7 @@ export async function createVoiceCallRuntime(params: {
             agentRuntime,
             agentId,
             sessionKey,
-            spawnedBy: requesterSessionKey,
+            spawnedBy: parentKey,
           };
           await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
           assertCallCurrent();
@@ -454,9 +461,9 @@ export async function createVoiceCallRuntime(params: {
               thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
               fastMode: effectiveConfig.realtime.consultFastMode,
               timeoutMs: effectiveConfig.responseTimeoutMs,
-              spawnedBy: requesterSessionKey,
+              spawnedBy: parentKey,
               toolPolicyCeilingSessionKey,
-              contextMode: requesterSessionKey ? "fork" : undefined,
+              contextMode: parentKey ? "fork" : undefined,
               toolsAllow: (() => {
                 const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
                   effectiveConfig.realtime.toolPolicy,

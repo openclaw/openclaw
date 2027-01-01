@@ -415,6 +415,23 @@ describe("RealtimeCallHandler lifecycle", () => {
     },
   );
 
+  it("keeps a no-consult call connected but refuses native delegation", async () => {
+    const { handler, callbacks } = await openBridge(
+      vi.fn(),
+      {},
+      {
+        consultSessions: { "*": { inbound: "none", outbound: "none" } },
+      },
+      true,
+    );
+    const consult = vi.fn();
+    handler.registerToolHandler("openclaw_agent_consult", consult);
+    const delegate = expectDefined(callbacks.runAgentConsult, "native delegation");
+    await expect(delegate({ prompt: "Check notes" })).rejects.toThrow("disabled for this call");
+    expect(consult).not.toHaveBeenCalled();
+    await handler.close();
+  });
+
   it.each(["complete", "abort", "close", "disabled"] as const)(
     "uses the call-owned consult handler and preserves its %s outcome",
     async (outcome) => {

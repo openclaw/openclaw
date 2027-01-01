@@ -37,6 +37,7 @@ export function createCarrierLifecycleHarness(
     endCall?: CallManager["endCall"];
     initialMessage?: string;
     toolPolicy?: ReturnType<typeof createRealtimeConfig>["toolPolicy"];
+    consultSessions?: ReturnType<typeof createRealtimeConfig>["consultSessions"];
     resolveCallRegistration?: ResolveRealtimeCallRegistration;
     streamDisconnectLifecycle?: StreamDisconnectGrace;
   } = {},
@@ -71,6 +72,7 @@ export function createCarrierLifecycleHarness(
     {
       ...createRealtimeConfig(),
       ...(options.toolPolicy ? { toolPolicy: options.toolPolicy } : {}),
+      consultSessions: options.consultSessions,
     },
     {
       processEvent,

@@ -194,6 +194,11 @@
       "help": "Optional fast mode override for the regular agent run behind realtime openclaw_agent_consult calls.",
       "advanced": true
     },
+    "realtime.consultSessions": {
+      "label": "Realtime Consult Sessions",
+      "help": "Choose inbound and outbound consult sessions by remote E.164 number. Set both directions on *. Shared sessions can disclose earlier conversations.",
+      "advanced": true
+    },
     "realtime.inboundConsultSessionKey": {
       "label": "Inbound Consult Session Key",
       "help": "Use an existing session of the routed agent for inbound realtime consults. Does not apply to callbacks or outbound calls.",
@@ -820,6 +825,7 @@
       },
       "realtime": {
         "type": "object",
+        "not": { "required": ["consultSessions", "inboundConsultSessionKey"] },
         "additionalProperties": false,
         "properties": {
           "enabled": {
@@ -852,6 +858,49 @@
           },
           "consultFastMode": {
             "type": "boolean"
+          },
+          "consultSessions": {
+            "type": "object",
+            "required": [
+              "*"
+            ],
+            "properties": {
+              "*": {
+                "type": "object",
+                "required": [
+                  "inbound",
+                  "outbound"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "inbound": {
+                    "type": "string",
+                    "pattern": "^(?:(?:none|per-call|per-phone|main)|agent:[^:\\s]+:\\S+)$"
+                  },
+                  "outbound": {
+                    "type": "string",
+                    "pattern": "^(?:(?:none|per-call|per-phone|main)|agent:[^:\\s]+:\\S+)$"
+                  }
+                }
+              }
+            },
+            "patternProperties": {
+              "^\\+[1-9]\\d{1,14}$": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "inbound": {
+                    "type": "string",
+                    "pattern": "^(?:(?:none|per-call|per-phone|main)|agent:[^:\\s]+:\\S+)$"
+                  },
+                  "outbound": {
+                    "type": "string",
+                    "pattern": "^(?:(?:none|per-call|per-phone|main)|agent:[^:\\s]+:\\S+)$"
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
           },
           "inboundConsultSessionKey": {
             "type": "string",

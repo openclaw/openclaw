@@ -39,7 +39,11 @@ import {
   WebSocketServer,
 } from "openclaw/plugin-sdk/websocket-runtime";
 import { resolveCallTranscriptionLanguage } from "../call-brief.js";
-import { resolveVoiceCallPublicPathPrefix, type VoiceCallRealtimeConfig } from "../config.js";
+import {
+  resolveConsultRoute,
+  resolveVoiceCallPublicPathPrefix,
+  type VoiceCallRealtimeConfig,
+} from "../config.js";
 import type { CallManager } from "../manager.js";
 import {
   REALTIME_VOICE_END_CALL_TOOL_NAME,
@@ -673,6 +677,7 @@ export class RealtimeCallHandler {
       return null;
     }
 
+    const route = resolveConsultRoute(this.config, callRecord);
     let registration: RealtimeCallRegistration;
     let sessionPolicy: ReturnType<typeof resolveVoiceCallSessionPolicy>;
     try {
@@ -680,7 +685,7 @@ export class RealtimeCallHandler {
       sessionPolicy = resolveVoiceCallSessionPolicy(
         this.coreConfig ?? {},
         registration.agentId,
-        this.config,
+        route.disabled ? { toolPolicy: "none", consultPolicy: "auto" } : this.config,
         registration.capabilities,
         Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage)),
       );
@@ -748,6 +753,7 @@ export class RealtimeCallHandler {
     if (
       this.coreConfig &&
       sessionPolicy.canConsult &&
+      !route.pinnedKey &&
       this.config.fastContext.enabled &&
       this.config.fastContext.sources.includes("sessions") &&
       (callRecord.direction === "outbound" ||
@@ -876,6 +882,7 @@ export class RealtimeCallHandler {
       consultTranscript: TranscriptSnapshot | undefined,
     ): void => {
       if (
+        route.disabled ||
         this.config.consultPolicy !== "always" ||
         this.activeBridgesByCallId.get(callId) !== session
       ) {
@@ -997,7 +1004,11 @@ export class RealtimeCallHandler {
       instructions: handlesAgentConsult
         ? `${sessionInstructions}\n\nUse native agent delegation for OpenClaw work. To end the current call, say out loud that you are hanging up and delegate; the OpenClaw agent acts on the transcript. Other custom realtime function tools are unavailable in this session.`
         : sessionInstructions,
-      tools: handlesAgentConsult ? [] : this.config.tools,
+      tools: handlesAgentConsult
+        ? []
+        : route.disabled
+          ? this.config.tools.filter((tool) => tool.name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME)
+          : this.config.tools,
       ...(handlesAgentConsult
         ? {
             runAgentConsult: async (request) => {

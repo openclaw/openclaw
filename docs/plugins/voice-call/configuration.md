@@ -219,6 +219,31 @@ To choose what happens when a machine answers, see
 
 `main` uses `agent:<agentId>:main`, or `global` when core `session.scope` is `"global"`. It ignores a custom `session.mainKey`.
 
+### Consult sessions by remote number
+
+Set `realtime.consultSessions` instead of `realtime.inboundConsultSessionKey` to
+route live consults by caller (inbound) or recipient (outbound), not by the
+OpenClaw line. Include both defaults under `"*"`. Each exact E.164 entry
+overrides only the directions it lists.
+
+```json5 validate=false
+{
+  realtime: {
+    consultSessions: {
+      "*": { inbound: "per-call", outbound: "none" },
+      "+15550100123": { inbound: "per-phone", outbound: "per-phone" },
+      "+15550100456": { outbound: "agent:support:desk" },
+    },
+  },
+}
+```
+
+Use a scope from the table above, an existing session key owned by the routed
+agent, or `none` to keep the call connected without agent consultation or fast
+lookup. `per-phone` shares history in both directions. A wildcard pin shares
+history across everyone who matches it. Caller ID is not authentication.
+These rules don't change admission, callbacks, reports, or tool permissions.
+
 ### Shared session for inbound realtime consults
 
 Set `realtime.inboundConsultSessionKey` to the exact key of an existing session

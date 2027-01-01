@@ -18,6 +18,30 @@ import {
 } from "./config.js";
 import { createVoiceCallBaseConfig } from "./test-fixtures.js";
 
+it("validates remote consult routes at both configuration boundaries", () => {
+  const { configSchema } = JSON.parse(
+    readFileSync(new URL("../openclaw.plugin.json", import.meta.url), "utf8"),
+  );
+  const defaults = { inbound: "per-phone", outbound: "none" };
+  const routes = { "*": defaults, "+15550001234": { outbound: "agent:main:desk" } };
+  for (const [realtime, accepted] of [
+    [{ consultSessions: routes }, true],
+    [{ consultSessions: { "*": { inbound: "per-call" } } }, false],
+    [{ consultSessions: { "+15550001234": defaults } }, false],
+    [{ consultSessions: { ...routes, local: defaults } }, false],
+    [{ consultSessions: { "*": { ...defaults, outbound: "requester" } } }, false],
+    [{ consultSessions: routes, inboundConsultSessionKey: "agent:main:desk" }, false],
+  ] as const) {
+    const value = { realtime };
+    expect(validateJsonSchemaValue({ schema: configSchema, value }).ok).toBe(accepted);
+    if (accepted) {
+      expect(normalizeVoiceCallConfig(value).realtime.consultSessions).toEqual(routes);
+    } else {
+      rejectsConfig(value);
+    }
+  }
+});
+
 describe("errand features config", () => {
   it("accepts Twilio recording only as an explicit boolean in both config schemas", () => {
     const manifest = JSON.parse(
