@@ -1,6 +1,9 @@
 import { asPositiveFiniteNumber as resolvePositiveContextTokens } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { hasOwedSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import {
+  hasAcceptedSessionSpawn,
+  hasOwedSessionSpawn,
+} from "../../agents/accepted-session-spawn.js";
 import { listChatRunningSessions } from "../../agents/bash-tools.exec-notify.js";
 import {
   formatMcpCatalogMissMessage,
@@ -94,7 +97,7 @@ export async function finalizeCronRun(params: {
     prepared.input.onExecutionPhase?.({ jobId: prepared.input.job.id, phase: "result_ready" });
   if (
     prepared.deliveryRequested &&
-    !hasOwedSessionSpawn(execution.runResult.acceptedSessionSpawns)
+    !hasAcceptedSessionSpawn(execution.runResult.acceptedSessionSpawns)
   ) {
     onResultReady();
   }
