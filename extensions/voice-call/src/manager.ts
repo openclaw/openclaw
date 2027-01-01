@@ -332,6 +332,7 @@ export class CallManager {
 
     for (const call of persisted.activeCalls.values()) {
       if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
+        this.pendingCallAdmissions.add(call.callId);
         this.trackCallWork(this.settleInterruptedRequester(provider, call));
       }
     }
@@ -350,6 +351,7 @@ export class CallManager {
           await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
         }
       }
+      this.pendingCallAdmissions.delete(callId);
       markRestoredCallSkipped(call, "hangup-bot");
       await persistCallRecord(this.storePath, call, this.stateRuntime);
     } catch {

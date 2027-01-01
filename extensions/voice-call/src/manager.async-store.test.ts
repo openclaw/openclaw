@@ -293,6 +293,7 @@ it("keeps interrupted requester cleanup retryable without blocking ordinary call
   const store = await createDelayedStore({ initialize: false });
   await store.persist("stuck", "prov-stuck", { metadata: { requesterConsult: true } });
   await store.persist("ordinary", "prov-ordinary");
+  store.config.maxConcurrentCalls = 2;
   const pending = createDeferred<void>();
   const entered = createDeferred<void>();
   vi.spyOn(store.provider, "hangupCall").mockImplementationOnce(async () => {
@@ -305,6 +306,10 @@ it("keeps interrupted requester cleanup retryable without blocking ordinary call
   try {
     expect(await store.manager.getCallForStream("ordinary")).toBeDefined();
     expect(store.manager.getCall("stuck")).toBeUndefined();
+    await expect(store.manager.initiateCall("+15550001000")).resolves.toMatchObject({
+      success: false,
+      error: "Maximum concurrent calls (2) reached",
+    });
   } finally {
     pending.resolve();
   }

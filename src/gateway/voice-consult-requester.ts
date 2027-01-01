@@ -1,5 +1,7 @@
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
+import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
@@ -13,6 +15,7 @@ import { admitOperatorTurnModel } from "./operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "./operator-invocation-authority.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
+import { resolveEffectiveSessionModelRef } from "./session-utils-model-selection.js";
 import { voiceConsultScope } from "./voice-consult-scope.js";
 
 type Target = {
@@ -94,7 +97,24 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         assertAdmittedRunOperatorAuthority(admitted.authority);
         admitOperatorTurnModel(
           admitted.authority,
-          model ?? resolveSessionModelRef(admitted.config, entry, agentId),
+          model ??
+            resolveOperatorModelDefault({
+              cfg: admitted.config,
+              agentId,
+              policy: admitted.authority.modelPolicy,
+              model: resolveEffectiveSessionModelRef({
+                cfg: admitted.config,
+                entry,
+                agentId,
+                sessionKey,
+              }),
+              allows: createModelVisibilityPolicy({
+                cfg: admitted.config,
+                agentId,
+                catalog: [],
+                defaultProvider: DEFAULT_PROVIDER,
+              }).allows,
+            }),
         );
         const result = await voiceConsultScope.run(
           { agentId, sessionKey, sessionId, authority: admitted.authority },
