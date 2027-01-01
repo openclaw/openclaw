@@ -173,7 +173,7 @@ const GITHUB_PUBLICATION_READ_METHODS = new Set([
   "sessions.github.status",
 ]);
 
-const QUEUE_INDEPENDENT_DIRECT_READS = [
+const QUEUE_INDEPENDENT_DIRECT_READS = new Set([
   "talk.catalog",
   "board.get",
   "chat.history",
@@ -192,7 +192,11 @@ const QUEUE_INDEPENDENT_DIRECT_READS = [
   ...GITHUB_PUBLICATION_READ_METHODS,
   "talk.voice.get",
   "tools.effective",
-];
+]);
+
+export function isQueueIndependentSessionRead(method: string) {
+  return QUEUE_INDEPENDENT_DIRECT_READS.has(method);
+}
 
 const DIRECT_SESSION_READ_METHODS = new Set([
   ...QUEUE_INDEPENDENT_DIRECT_READS,

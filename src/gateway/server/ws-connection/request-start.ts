@@ -46,6 +46,7 @@ import {
 import type { GatewayContextResolver } from "../../server-methods/types.js";
 import {
   browserSessionQueueEffect,
+  isQueueIndependentSessionRead,
   isSessionStopTarget,
   sessionMutationPatch,
   sessionQueueTargetPolicy,
@@ -943,7 +944,9 @@ export function scheduleGatewayRequestStart(
     if (!kind) {
       return null;
     }
-    const { preparation, interrupt, priority, independentRead } = policy;
+    const { preparation, interrupt, priority } = policy;
+    const independentRead =
+      policy.independentRead || (!browserStart && isQueueIndependentSessionRead(request.method));
     const budget = budgets[kind];
     const connection = budget.connections.get(connId);
     const { promise, resolve: grant, reject } = createDeferredCore();

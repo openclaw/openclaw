@@ -267,6 +267,7 @@ describe("Gateway request start fairness", () => {
       start("gateway.suspend.resume", "b"),
       start("update.status", "operator"),
       requestStart(4096, { method: "sessions.abort" }, "a").then(() => starts.push("a:stop")),
+      start("sessions.get", "a", { key: "other" }),
       requestStart(4096, withdrawalRequest, "a").then(() => starts.push("a:withdraw")),
       start("chat.abort", "a", { sessionKey: "main" }),
       requestStart(4096, withdrawalRequest, "b").then(() => starts.push("b:withdraw")),
@@ -275,11 +276,18 @@ describe("Gateway request start fairness", () => {
       start("chat.send", "a"),
     ];
     await nextTurn();
-    expect(starts).toEqual(["operator:update.status", "a:stop", "a:withdraw", "a:chat.abort"]);
+    expect(starts).toEqual([
+      "operator:update.status",
+      "a:stop",
+      "a:sessions.get",
+      "a:withdraw",
+      "a:chat.abort",
+    ]);
     held[0]!.resolve();
     await Promise.all(waiting);
     expect(starts.filter((event) => event.startsWith("a:"))).toEqual([
       "a:stop",
+      "a:sessions.get",
       "a:withdraw",
       "a:chat.abort",
       "a:sessions.subscribe",
