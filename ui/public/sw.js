@@ -439,7 +439,7 @@ async function isRecoveryWindow(clientId) {
   return false;
 }
 
-function reusableBundleMiss(response, path) {
+function reusableBundleMiss(response, path, requestedAt) {
   if (response.status !== 404 || response.redirected || response.headers.has("WWW-Authenticate")) {
     return false;
   }
@@ -458,10 +458,13 @@ function reusableBundleMiss(response, path) {
   // max-age takes precedence over Expires, then the cache can use Last-Modified.
   const maxAge = /(?:^|,)\s*max-age\s*=\s*"?(\d+)"?\s*(?:,|$)/i.exec(control);
   const expires = response.headers.get("Expires");
+  // A fresh entry can expire before fetch resumes. Compare against the start
+  // of the lookup and the server's Date so a fast server clock can't extend it.
+  const servedAt = Date.parse(response.headers.get("Date") || "") || 0;
   const reusable = maxAge
     ? Number(maxAge[1]) > 0
     : expires !== null
-      ? Date.parse(expires) > Date.now()
+      ? Date.parse(expires) > Math.max(requestedAt, servedAt)
       : response.headers.has("Last-Modified");
   if (
     !reusable &&
@@ -484,8 +487,9 @@ async function fetchControlUiRequest(event, cacheable, bundlePath) {
       request.cache === "default" &&
       clientId &&
       (await isRecoveryWindow(clientId));
+    const requestedAt = recovering ? Date.now() : 0;
     let response = await fetch(request);
-    if (recovering && reusableBundleMiss(response, bundlePath)) {
+    if (recovering && reusableBundleMiss(response, bundlePath, requestedAt)) {
       const refreshed = await fetch(request, {
         cache: "reload",
         referrer: request.referrer,

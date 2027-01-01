@@ -352,6 +352,39 @@ describe("Control UI service worker HTTP recovery", () => {
     },
   );
 
+  it.each([
+    ["00:00:00", "00:00:03", true],
+    ["00:10:00", "00:10:00", false],
+    ["00:00:00", "00:00:02", false],
+  ] as const)(
+    "checks Expires against lookup time and server time (%s to %s)",
+    async (date, expires, refresh) => {
+      const scope = "https://control.example/";
+      const worker = createFetchServiceWorker(scope, {
+        clientUrl: scope + "debug?openclaw_mount_recovery=1",
+      });
+      const httpDate = (time: string) => `Thu, 01 Jan 2026 ${time} GMT`;
+      const start = Date.parse(httpDate("00:00:02"));
+      const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      try {
+        worker.fetch
+          .mockImplementationOnce(async () => {
+            clock.mockReturnValue(start + 1_001);
+            return new Response("missing", {
+              status: 404,
+              headers: { Date: httpDate(date), Expires: httpDate(expires) },
+            });
+          })
+          .mockResolvedValueOnce(new Response("recovered"));
+        const result = await worker.dispatch({ url: scope + "assets/app-AbCd1234.js" });
+        expect(await result?.text()).toBe(refresh ? "recovered" : "missing");
+        expect(worker.fetch).toHaveBeenCalledTimes(refresh ? 2 : 1);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   it.each(["offline", "missing", "unauthorized"])(
     "refreshes once and preserves the HTTP result when the server is %s",
     async (outcome) => {
