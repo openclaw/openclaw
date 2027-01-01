@@ -26,12 +26,12 @@ const maxHistoryCharacters = 512 * 1024;
 function retainStep(steps: NativeStep[], step: NativeStep) {
   steps.push(step);
   let characters = 0;
-  for (let i = steps.length - 1; i >= 0; i--) {
-    characters += steps[i].before.value.length + steps[i].after.value.length;
-    if (steps.length - i > maxHistorySteps || characters > maxHistoryCharacters) {
-      steps.splice(0, Math.min(i + 1, steps.length - 1));
-      break;
-    }
+  const cutoff = steps.findLastIndex(({ before, after }, index) => {
+    characters += before.value.length + after.value.length;
+    return steps.length - index > maxHistorySteps || characters > maxHistoryCharacters;
+  });
+  if (cutoff >= 0) {
+    steps.splice(0, Math.min(cutoff + 1, steps.length - 1));
   }
 }
 
@@ -42,7 +42,7 @@ function recordUndo({ applied, redo }: NativeComposerHistory, reverted: NativeSt
     ({ before, after }) => before.value === restored || after.value === restored,
   );
   if (boundary >= 0) {
-    applied.length = applied[boundary].after.value === restored ? boundary + 1 : boundary;
+    applied.length = applied[boundary]?.after.value === restored ? boundary + 1 : boundary;
   } else if (last?.after.value === reverted.after.value) {
     applied.pop();
   }
