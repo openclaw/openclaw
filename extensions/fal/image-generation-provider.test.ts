@@ -578,6 +578,8 @@ describe("fal image-generation provider", () => {
     ["openai/gpt-image-2", "16:9", "4K", undefined, { width: 3840, height: 2160 }],
     ["openai/gpt-image-2", "3:2", "2K", undefined, { width: 2048, height: 1360 }],
     ["openai/gpt-image-2", "1:1", "4K", undefined, { width: 2880, height: 2880 }],
+    ["openai/gpt-image-2", undefined, "4K", undefined, { width: 2880, height: 2880 }],
+    ["openai/gpt-image-2/edit", undefined, "4K", undefined, { width: 2880, height: 2880 }],
     ["openai/gpt-image-2", "1:3", "2K", undefined, { width: 256, height: 1024 }],
     ["openai/gpt-image-2", "4:1", "2K", undefined, { width: 1024, height: 256 }],
     ["openai/gpt-image-2", "1:4", "2K", undefined, { width: 256, height: 1024 }],
