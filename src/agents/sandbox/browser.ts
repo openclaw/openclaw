@@ -445,6 +445,9 @@ async function ensureSandboxBrowserContainer(
     params.assertCurrent?.();
     const files = mountPlan.pinnedBinds;
     if (observed.exists) {
+      if (!observed.running) {
+        validateSandboxBindsBeforeRestart(containerName, bindCheck);
+      }
       if (files || browserDockerCfg.binds?.length) {
         await checkDockerBindReceipts(containerName, observed, files);
         params.assertCurrent?.();
@@ -452,9 +455,8 @@ async function ensureSandboxBrowserContainer(
       if (observed.running) {
         return;
       }
-      validateSandboxBindsBeforeRestart(containerName, bindCheck);
     }
-    if (files?.some((file) => !file.ordinaryDirectory)) {
+    if (files?.length) {
       await startSandboxWithBinds({
         containerName,
         containerId: observed.exists ? observed.id : undefined,

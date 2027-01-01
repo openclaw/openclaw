@@ -37,14 +37,21 @@ export async function mutateWorkspaceToolFile(
   signal?: AbortSignal,
 ): Promise<void> {
   await using effect = await prepareHostFileMutation(prepareMutation, signal);
+  const relativePath =
+    input.effect.type === "write"
+      ? await toCanonicalRelativeWorkspacePath(
+          root.canonical,
+          path.resolve(root.canonical, input.relativePath),
+        )
+      : input.relativePath;
   const run = () =>
     runWorkspaceFilesystemOperation(
-      { kind: "tool-file", dir: root.workspaceDir, ...input },
+      { kind: "tool-file", dir: root.workspaceDir, ...input, relativePath },
       { filesystem: [root], assertHost: effect.assertCurrent },
       undefined,
       signal,
     );
-  const file = path.resolve(root.canonical, input.relativePath);
+  const file = path.resolve(root.canonical, relativePath);
   if (input.effect.type === "write") {
     await withRestrictedShellWrite(file, input.effect.content, run);
   } else if (input.effect.type === "remove") {

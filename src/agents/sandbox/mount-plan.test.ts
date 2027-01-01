@@ -96,6 +96,21 @@ describe("managed mount plan", () => {
     expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
   });
 
+  it("allows Docker to create a missing directory but rejects a file at start", async () => {
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
+    const source = path.join(root, "agent/data/extra");
+    const plan = await prepare("rw", { binds: [source + ":/extra:rw"] });
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.writeFileSync(source, "file");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/extra.*recreate/i);
+    fs.unlinkSync(source);
+    fs.mkdirSync(source);
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.renameSync(source, source + ".old");
+    fs.mkdirSync(source);
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/extra.*recreate/i);
+  });
+
   it("checks a visible directory is still a directory at delayed start", async () => {
     vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
     const source = path.join(root, "agent/data/extra");
@@ -127,23 +142,30 @@ describe("managed mount plan", () => {
     expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
   });
 
-  it.each(["missing", "redirected"])("recognizes a cover on the way to a %s leaf", async (leaf) => {
-    const agent = path.join(root, "agent");
-    fs.symlinkSync("data", path.join(agent, "link"), "dir");
-    if (leaf === "redirected") {
-      fs.writeFileSync(path.join(agent, "neighbor"), "unrelated");
-      fs.symlinkSync("../neighbor", path.join(agent, "data/runner"));
-    }
-    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-      namespaceBind("/host/state", root),
-      namespaceBind("/host/agent", agent),
-      namespaceBind("/host/cover", path.join(agent, "data")),
-      namespaceBind("/host/materialized skills", path.join(root, "materialized")),
-    ]);
-    await expect(
-      prepare("rw", { binds: ["/host/agent/link/runner:/tools/runner:rw"] }),
-    ).rejects.toThrow(/runner.*recreate/i);
-  });
+  it.each(["missing", "redirected", "absolute"])(
+    "recognizes a cover while resolving a bind (%s)",
+    async (leaf) => {
+      const agent = path.join(root, "agent");
+      fs.symlinkSync(
+        leaf === "absolute" ? "/host/agent/data" : "data",
+        path.join(agent, "link"),
+        "dir",
+      );
+      if (leaf === "redirected") {
+        fs.writeFileSync(path.join(agent, "neighbor"), "unrelated");
+        fs.symlinkSync("../neighbor", path.join(agent, "data/runner"));
+      }
+      vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+        namespaceBind("/host/state", root),
+        namespaceBind("/host/agent", agent),
+        namespaceBind("/host/cover", path.join(agent, "data")),
+        namespaceBind("/host/materialized skills", path.join(root, "materialized")),
+      ]);
+      await expect(
+        prepare("rw", { binds: ["/host/agent/link/runner:/tools/runner:rw"] }),
+      ).rejects.toThrow(/runner.*recreate/i);
+    },
+  );
 
   it.each(["file", "directory", "missing"])(
     "checks a covered writable source when the covering leaf is %s",

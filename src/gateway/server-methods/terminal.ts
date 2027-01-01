@@ -20,6 +20,7 @@ import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
 import { NODE_TERMINAL_UPLOAD_COMMAND } from "../../infra/node-commands.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
+import { withLoginShellPathCheck } from "../../infra/shell-env.js";
 import type { TerminalUploadFile } from "../../infra/terminal-file-upload.js";
 import type { SessionCatalogTerminalPlan } from "../../plugins/session-catalog.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -241,9 +242,10 @@ async function openTerminalSessionWithSource(
   let stageUpload: ((file: TerminalUploadFile) => Promise<TerminalUploadResult>) | undefined;
   if (request.resolveCatalogPlan) {
     const resolveCatalogPlan = request.resolveCatalogPlan;
+    const resolve = () => resolveCatalogPlan(launch.plan.agentId);
     try {
       catalogPlan = await waitForTerminalOpenDeadline(
-        () => resolveCatalogPlan(launch.plan.agentId),
+        request.catalogNodeId ? resolve : () => withLoginShellPathCheck(resolve),
         deadline,
       );
     } catch (error) {

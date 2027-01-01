@@ -696,23 +696,46 @@ describe("sandbox browser lifecycle", () => {
     const cfg = buildConfig(false);
     cfg.workspaceAccess = "rw";
     cfg.docker.binds = [`${source}:/cache:rw`];
-    await ensureTestSandboxBrowser({ cfg });
-    reuseCreatedBrowser();
-    dockerContainerState.mockResolvedValue({
-      exists: true,
-      running: false,
-      id: "a".repeat(64),
-      mounts: [{ type: "bind", source, destination: "/cache", writable: true }],
+    const id = "a".repeat(64);
+    const startedAt = "2026-01-01T00:00:00Z";
+    const mounts = [{ type: "bind", source, destination: "/cache", writable: true }];
+    let running = false;
+    const starts: string[] = [];
+    namespaceMocks.execContainer.mockImplementation(async (_engine, args) => {
+      if (args[0] === "start") {
+        starts.push(args[1] ?? "");
+        running = true;
+      }
+      return {
+        code: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          Id: id,
+          State: { Running: running, Paused: false, StartedAt: startedAt },
+          Mounts: [{ Type: "bind", Source: source, Destination: "/cache", RW: true }],
+        }),
+      };
     });
     await ensureTestSandboxBrowser({ cfg });
-    expect(dockerCalls("start")).toHaveLength(2);
+    reuseCreatedBrowser();
+    const observed = { exists: true, id, startedAt, mounts };
+    dockerContainerState.mockResolvedValue({ ...observed, running: true });
+    renameSync(source, source + ".held");
+    mkdirSync(source);
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/cache.*recreate/i);
+    renameSync(source, source + ".fresh");
+    renameSync(source + ".held", source);
+    running = false;
+    dockerContainerState.mockResolvedValue({ ...observed, running });
+    await ensureTestSandboxBrowser({ cfg });
+    expect(starts).toEqual([id, id]);
 
-    renameSync(source, `${source}.orig`);
+    renameSync(source, source + ".orig");
     symlinkSync(outside, source);
     await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(
       `Sandbox container "${browserName}" was not restarted.`,
     );
-    expect(dockerCalls("start")).toHaveLength(2);
+    expect(starts).toEqual([id, id]);
   });
 
   it("skips browser user binds that conflict with protected skill overlay container paths", async () => {

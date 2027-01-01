@@ -491,6 +491,20 @@ function hasWorkspaceAccess(file: string, mode: number) {
 
 export class GatewayShellError extends Error {}
 
+export function assertGatewayShellPin(file: string, stat: fs.BigIntStats) {
+  const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (
+    !current ||
+    current.dev !== stat.dev ||
+    current.ino !== stat.ino ||
+    current.ctimeNs !== stat.ctimeNs
+  ) {
+    throw new GatewayShellError(
+      "The Gateway shell changed before launch. Check the shell installation and retry.",
+    );
+  }
+}
+
 function* checkWorkspaceWriters(
   realPath: string,
   stat: fs.BigIntStats,

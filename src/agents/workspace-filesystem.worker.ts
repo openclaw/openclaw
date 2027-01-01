@@ -201,7 +201,7 @@ export async function executeWorkspaceFilesystemOperation(
           case "write":
             await root.write(absolutePath, effect.content, {
               mkdir: operation.boundary === "workspace" ? true : undefined,
-              mutationSymlinks: "follow-parents-within-root",
+              mutationSymlinks: "reject",
               assertBeforeMutation,
             });
             break;

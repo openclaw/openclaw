@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type ExecFileSyncOptionsWithBufferEncoding,
   execFileSync,
@@ -11,6 +12,7 @@ import {
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import {
+  assertGatewayShellPin,
   checkSynchronousLoginShell,
   GatewayShellError,
   verifyGatewayShellFile,
@@ -358,24 +360,25 @@ export async function prepareLoginShellCheck(
   try {
     const { stat } = await verifyGatewayShellFile(shell);
     return (file: string) => {
-      const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
-      if (
-        file !== shell ||
-        !current ||
-        current.dev !== stat.dev ||
-        current.ino !== stat.ino ||
-        current.ctimeNs !== stat.ctimeNs
-      ) {
+      if (file !== shell) {
         throw new GatewayShellError(
           "The Gateway login shell changed. Check its installation and retry.",
         );
       }
+      assertGatewayShellPin(file, stat);
     };
   } catch (error) {
     return () => {
       throw error;
     };
   }
+}
+
+const pathCheck = new AsyncLocalStorage<(file: string) => void>();
+
+export async function withLoginShellPathCheck<T>(run: () => Promise<T>) {
+  const check = await prepareLoginShellCheck(process.env, "path");
+  return check ? pathCheck.run(check, run) : run();
 }
 
 export function getShellPathFromLoginShell(opts: {
@@ -391,7 +394,11 @@ export function getShellPathFromLoginShell(opts: {
     return cachedShellPath;
   }
 
-  const probe = probeLoginShellEnv({ ...opts, purpose: "path" });
+  const probe = probeLoginShellEnv({
+    ...opts,
+    purpose: "path",
+    assertShell: opts.assertShell ?? pathCheck.getStore(),
+  });
   if (!probe.ok) {
     return null;
   }

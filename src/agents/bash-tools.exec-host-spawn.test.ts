@@ -6,7 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
-import { prepareHostExecSpawn } from "./bash-tools.exec-host-spawn.js";
+import { bindHostExecShell, prepareHostExecSpawn } from "./bash-tools.exec-host-spawn.js";
 
 vi.mock("./shell-utils.js", async (original) => ({
   ...(await original<typeof import("./shell-utils.js")>()),
@@ -42,12 +42,26 @@ it.skipIf(process.platform === "win32")(
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
     vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
     vi.stubEnv("PATH", bin + path.delimiter + process.env.PATH);
-    const prepared = await prepareHostExecSpawn({
+    const login = path.join(home, "login");
+    fs.mkdirSync(login);
+    fs.symlinkSync("/bin/bash", path.join(login, "bash"));
+    vi.stubEnv("SHELL", "bash");
+    const request = {
       command: "snapshot_hook_ready",
       workdir: home,
-      env: sanitizeHostExecEnv({ baseEnv: process.env }),
+      env: {
+        ...sanitizeHostExecEnv({ baseEnv: process.env }),
+        PATH: login + path.delimiter + process.env.PATH,
+        OPENCLAW_SHELL: "exec",
+      },
       shellPathBaseline: process.env.PATH,
       pathPrepend: [bin],
+    };
+    const shellBinding = await bindHostExecShell(request);
+    expect(shellBinding.config.shell).toBe(path.join(login, "bash"));
+    const prepared = await prepareHostExecSpawn({
+      ...request,
+      shellBinding,
       usePty: false,
     });
     const result = spawnSync(prepared.argv[0]!, prepared.argv.slice(1), {

@@ -304,27 +304,32 @@ export async function processGatewayAllowlist(
     const delayedAuthorization =
       options.source === "explicit-approval" || options.source === "auto-review";
     await params.shellBinding?.assertCurrent();
-    assertCommittedAuthorization = await commitExecAuthorizationLocked({
-      agentId: params.agentId,
-      matches: allowlistMatches,
-      command: params.command,
-      resolvedPath: options.resolvedPath,
-      authorization: {
-        source: options.source,
-        security: options.source === "ask-fallback" ? fallbackSecurity : hostSecurity,
-        ask: hostAsk,
-        bypassHostApprovalFloors: params.bypassHostApprovalFloors,
-        allowlistSatisfied: allowlistAuthorizationSatisfied || durableApprovalSatisfied,
-        ...(delayedAuthorization ? { policySnapshot: evaluationPolicySnapshot } : {}),
-        requireAutoAllowSkills:
-          policyAuthorization && allowlistEval.segmentSatisfiedBy.includes("skills"),
-        requireExactCommandApproval:
-          policyAuthorization && durableApprovalRequirement === "exact-command",
-        requireDurableAllowlistApproval:
-          policyAuthorization && durableApprovalRequirement === "segment-allowlist",
+    assertCommittedAuthorization = await commitExecAuthorizationLocked(
+      {
+        agentId: params.agentId,
+        matches: allowlistMatches,
+        command: params.command,
+        resolvedPath: options.resolvedPath,
+        authorization: {
+          source: options.source,
+          security: options.source === "ask-fallback" ? fallbackSecurity : hostSecurity,
+          ask: hostAsk,
+          bypassHostApprovalFloors: params.bypassHostApprovalFloors,
+          allowlistSatisfied: allowlistAuthorizationSatisfied || durableApprovalSatisfied,
+          ...(delayedAuthorization ? { policySnapshot: evaluationPolicySnapshot } : {}),
+          requireAutoAllowSkills:
+            policyAuthorization && allowlistEval.segmentSatisfiedBy.includes("skills"),
+          requireExactCommandApproval:
+            policyAuthorization && durableApprovalRequirement === "exact-command",
+          requireDurableAllowlistApproval:
+            policyAuthorization && durableApprovalRequirement === "segment-allowlist",
+        },
+        ...(options.allowAlwaysDecision
+          ? { allowAlwaysDecision: options.allowAlwaysDecision }
+          : {}),
       },
-      ...(options.allowAlwaysDecision ? { allowAlwaysDecision: options.allowAlwaysDecision } : {}),
-    });
+      params.shellBinding?.assertPinned,
+    );
   };
   const hasHeredocSegment =
     allowlistEval.authorizationPlan?.groups.some((group) =>

@@ -13,7 +13,11 @@ import {
 } from "../infra/executable-path.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { getBinDir } from "./config.js";
-import { verifyGatewayShellFile, GatewayShellError } from "./workspace-write-scope.js";
+import {
+  assertGatewayShellPin,
+  verifyGatewayShellFile,
+  GatewayShellError,
+} from "./workspace-write-scope.js";
 
 type ShellConfig = {
   shell: string;
@@ -203,7 +207,7 @@ export async function getShellConfig(): Promise<ShellConfig> {
 const shellDrift =
   "The Gateway shell changed before launch. Check the shell installation and retry.";
 
-async function resolveShellReceiver(shell: string, cwd: string, env: NodeJS.ProcessEnv) {
+export async function resolveShellReceiver(shell: string, cwd: string, env: NodeJS.ProcessEnv) {
   const file = shell.includes("/")
     ? path.isAbsolute(shell)
       ? shell
@@ -262,17 +266,7 @@ export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defa
     }
     verified = current.stat;
   };
-  const assertPinned = () => {
-    const current = fs.statSync(initial.file, { bigint: true, throwIfNoEntry: false });
-    if (
-      !current ||
-      current.dev !== verified.dev ||
-      current.ino !== verified.ino ||
-      current.ctimeNs !== verified.ctimeNs
-    ) {
-      throw new GatewayShellError(shellDrift);
-    }
-  };
+  const assertPinned = () => assertGatewayShellPin(initial.file, verified);
   assertPinned();
   return { config, assertCurrent, assertPinned };
 }

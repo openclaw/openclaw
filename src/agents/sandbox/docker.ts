@@ -183,8 +183,9 @@ export async function checkDockerBindReceipts(
       continue;
     }
     const entry = hashTextSha256(JSON.stringify([state.id, mount.source, mount.destination]));
-    const bind = files.find((file) => file.destination === mount.destination);
-    if (!bind || bind.ordinaryDirectory) {
+    const views = files.filter((file) => file.destination === mount.destination);
+    const bind = views[0];
+    if (!bind) {
       if (previous?.[entry]) {
         throw unverifiedDockerBind(mount);
       }
@@ -193,15 +194,24 @@ export async function checkDockerBindReceipts(
     if (!state.startedAt || !Number.isFinite(Date.parse(state.startedAt))) {
       throw unverifiedDockerBind(bind);
     }
-    const receipt = hashTextSha256(JSON.stringify([state.startedAt, bind.identity]));
-    if (!started && previous?.[entry] !== receipt) {
+    const identities = [...new Set(views.map((view) => view.identity))].toSorted((a, b) =>
+      (a ?? "").localeCompare(b ?? ""),
+    );
+    const receipt = hashTextSha256(
+      JSON.stringify([state.startedAt, identities.length === 1 ? bind.identity : identities]),
+    );
+    if (
+      !started &&
+      previous?.[entry] !== receipt &&
+      (!bind.ordinaryDirectory || previous?.[entry])
+    ) {
       throw unverifiedDockerBind(bind);
     }
     receipts[entry] = receipt;
   }
   if (started) {
     for (const bind of files) {
-      if (!bind.directory) {
+      if (!bind.directory && bind.identity) {
         await recordWritableShellBind(bind.file, bind.identity);
       }
     }
@@ -220,7 +230,7 @@ export async function startSandboxWithBinds(params: {
 }) {
   const { containerName, engine, files } = params;
   let id = params.containerId ?? containerName;
-  const tracked = files?.find((bind) => !bind.ordinaryDirectory);
+  const tracked = files?.[0];
   if (tracked) {
     const created = await containerState(engine, id, { strict: true });
     if (

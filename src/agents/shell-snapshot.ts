@@ -50,7 +50,7 @@ const SECRET_SHELL_STATE_PATTERNS = [
 
 type ShellSnapshotWrapOptions = {
   shellBinding?: {
-    assertCurrent: (env: NodeJS.ProcessEnv) => Promise<void>;
+    assertCurrent: () => Promise<void>;
     assertPinned: () => void;
   };
   enabled?: boolean;
@@ -464,7 +464,7 @@ async function runShell(opts: {
   timeoutMs: number;
 }): Promise<number | null> {
   const binding = opts.shellBinding;
-  await binding?.assertCurrent(opts.env);
+  await binding?.assertCurrent();
   return await new Promise((resolve, reject) => {
     const child = withChildProcessOperation("shell.snapshot", () =>
       spawnPlacedAgentShell(
