@@ -349,24 +349,26 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (marker.verdict !== "pass") {
     return { state: "unknown", reason: "unverified-current-proof" };
   }
-  if (
-    (snapshot.bodyEditedAt != null &&
-      (!time(snapshot.bodyEditedAt) || time(snapshot.bodyEditedAt) > marker.at)) ||
-    [...snapshot.comments, ...snapshot.reviewComments].some(
-      (comment) =>
-        !trustedClawSweeper(comment) &&
-        time(comment.created_at) <= marker.at &&
-        time(comment.updated_at) > marker.at &&
-        comment.created_at !== comment.updated_at,
-    ) ||
-    snapshot.reviews.some(
-      (review) =>
-        review.state !== "PENDING" &&
-        review.lastEditedAt != null &&
-        (!time(review.submittedAt) || time(review.submittedAt) <= marker.at) &&
-        (!time(review.lastEditedAt) || time(review.lastEditedAt) > marker.at),
-    )
-  ) {
+  const proofEdits = [
+    ...(snapshot.bodyEditedAt != null ? [time(snapshot.bodyEditedAt)] : []),
+    ...[...snapshot.comments, ...snapshot.reviewComments]
+      .filter(
+        (comment) =>
+          !trustedClawSweeper(comment) &&
+          time(comment.created_at) <= marker.at &&
+          comment.created_at !== comment.updated_at,
+      )
+      .map((comment) => time(comment.updated_at)),
+    ...snapshot.reviews
+      .filter(
+        (review) =>
+          review.state !== "PENDING" &&
+          review.lastEditedAt != null &&
+          (!time(review.submittedAt) || time(review.submittedAt) <= marker.at),
+      )
+      .map((review) => time(review.lastEditedAt)),
+  ];
+  if (proofEdits.some((editedAt) => !editedAt || editedAt > marker.at)) {
     return { state: "unknown", reason: "proof-edited-after-review" };
   }
   const { baseChangedAt } = snapshot;
@@ -447,6 +449,8 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   const interruptedAt = Math.max(
     baseChangedAt,
     forcePushedAt,
+    snapshot.lastCommentDeletedAt,
+    ...proofEdits,
     marker.previousHeadAt ?? 0,
     marker.handback === READY_FOR_MAINTAINER ? marker.prior : 0,
     ...(snapshot.changeRequests ?? []).map((request) => request.until || request.at),

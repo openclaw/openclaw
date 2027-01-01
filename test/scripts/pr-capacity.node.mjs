@@ -4546,6 +4546,90 @@ describe("protected contributor capacity", () => {
     });
   }
 
+  for (const history of ["retained", "truncated"]) {
+    for (const evidence of [
+      "body",
+      "comment",
+      "review-comment",
+      "submitted-review",
+      "deleted-comment",
+    ]) {
+      it(`restarts protected priority after reverified ${evidence} proof with ${history} history`, async () => {
+        const h = harness(inventory(31, 11));
+        const s = h.state.get(11);
+        const original = "2026-12-19T00:00:00Z";
+        const edited = "2026-12-21T00:00:00Z";
+        const reviewed = "2026-12-23T00:00:00Z";
+        s.timeline.forEach((event) => {
+          event.created_at = original;
+        });
+        const marker = s.comments[0];
+        marker.created_at = marker.updated_at = original;
+        marker.body = marker.body.replaceAll("2026-12-20T00:00:00Z", original);
+        s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = original;
+        s.runs[0].started_at = s.runs[0].completed_at = original;
+        s.statuses[0].created_at = original;
+        const originalBody = marker.body;
+        const publishReview = () => {
+          marker.updated_at = reviewed;
+          marker.body = originalBody.replaceAll(original, reviewed);
+          if (history === "truncated") {
+            marker.body = marker.body.replace(
+              "source_revision=" + "b".repeat(64) + " -->",
+              "source_revision=" + "b".repeat(64) + ` handoff_since=${original} -->`,
+            );
+          } else {
+            marker.body = [
+              "<!-- clawsweeper-review-history v=1 total=1 -->",
+              `- reviewed ${original} sha ${s.pr.head.sha} :: passed. :: retained`,
+              "</details>",
+              marker.body,
+            ].join("\n");
+          }
+        };
+        publishReview();
+        assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        marker.body = originalBody;
+        marker.updated_at = original;
+        if (evidence === "body") {
+          s.bodyEditedAt = edited;
+        } else if (evidence === "deleted-comment") {
+          s.deletedComments.push({
+            id: "proof-deletion",
+            createdAt: edited,
+            deletedCommentAuthor: { __typename: "User", databaseId: author.id },
+          });
+        } else if (evidence === "submitted-review") {
+          s.reviews.push({
+            id: "proof-review",
+            databaseId: 901,
+            author: { __typename: "User", ...author },
+            state: "COMMENTED",
+            commit: { oid: s.pr.head.sha },
+            submittedAt: original,
+            lastEditedAt: edited,
+          });
+        } else {
+          s[evidence === "comment" ? "comments" : "reviewComments"].push({
+            id: 901,
+            node_id: "proof-comment",
+            body: "Proof: https://example.test/evidence",
+            user: author,
+            created_at: original,
+            updated_at: edited,
+          });
+        }
+        assert.equal((await h.read()).status, "reconcile");
+        publishReview();
+        assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        h.state.get(1).pr.state = "closed";
+        assert.ok((await h.read()).protectedNumbers.includes(11));
+        await h.run();
+        assert.deepEqual(closed(h), []);
+      });
+    }
+  }
+
   it("preserves authenticated continuous handoff priority when review history is truncated", async () => {
     const h = harness(inventory(12, 11));
     const s = h.state.get(11);
