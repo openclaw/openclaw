@@ -109,10 +109,14 @@ export function resolveCliEmbeddingProviderId(id: string, cfg?: OpenClawConfig):
   if (hasExactConfiguredProvider(trimmed, cfg)) {
     return trimmed;
   }
-  if (getEmbeddingProvider(trimmed, cfg)) {
+  const configuredKey = findConfiguredEmbeddingProviderKey(trimmed, cfg);
+  const adapter = getEmbeddingProvider(trimmed, cfg);
+  if (adapter) {
+    if (configuredKey && adapter.id !== OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID) {
+      return configuredKey;
+    }
     return trimmed;
   }
-  const configuredKey = findConfiguredEmbeddingProviderKey(trimmed, cfg);
   if (configuredKey) {
     return configuredKey;
   }

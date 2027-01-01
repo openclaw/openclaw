@@ -246,6 +246,27 @@ describe("embedding provider runtime resolution", () => {
     );
   });
 
+  it("passes the configured key to native adapters for non-exact selector spellings", () => {
+    const nativeAdapter = createCapabilityAdapter("openai");
+    mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>
+      providerId.toLowerCase() === "openai" ? nativeAdapter : undefined,
+    );
+    const nativeCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          openai: {
+            api: "openai-responses",
+            baseUrl: "https://gateway.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI", nativeCfg)).toBe("openai");
+    expect(runtimeModule.getEmbeddingProviderForCli("OpenAI", nativeCfg)).toBe(nativeAdapter);
+  });
+
   it("recognizes automatic selectors before probing configured adapters", () => {
     const ollama = createCapabilityAdapter("ollama");
     mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>

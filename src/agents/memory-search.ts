@@ -422,6 +422,7 @@ function produceMemorySearchConfig(
   options?: {
     scopeInheritedCredentialsToDestination?: boolean;
     skipIndexMediaChecks?: boolean;
+    skipFallbackAdapterLookup?: boolean;
     withholdRemoteCredentials?: boolean;
     resolvedProviderAdapters?: readonly {
       providerId: string;
@@ -525,7 +526,9 @@ function produceMemorySearchConfig(
       };
     }
   }
-  const configuredFallback = overrides?.fallback ?? defaults?.fallback ?? "none";
+  const configuredFallback = options?.skipFallbackAdapterLookup
+    ? "none"
+    : (overrides?.fallback ?? defaults?.fallback ?? "none");
   const fallback = configuredFallback.toLowerCase() === "none" ? "none" : configuredFallback;
   const fallbackAdapter =
     normalizeProviderId(provider) !== "none" && fallback && fallback !== "none"
@@ -691,6 +694,7 @@ export function resolveMemorySearchConfigForProvider(
   const inheritedModel = produceMemorySearchConfig(memoryConfig, agentId, {
     scopeInheritedCredentialsToDestination: true,
     skipIndexMediaChecks: true,
+    skipFallbackAdapterLookup: true,
     withholdRemoteCredentials,
     resolvedProviderAdapters: [
       { providerId: memoryProvider, adapter: requestedAdapter },

@@ -617,6 +617,57 @@ describe("memory search config", () => {
     });
   });
 
+  it("does not consult a saved Memory fallback for provider-only request fields", () => {
+    let fallbackTransportReads = 0;
+    const fallbackAdapter: MemoryEmbeddingProviderAdapter = {
+      id: "provider-only-fallback",
+      defaultModel: "fallback-model",
+      create: async () => ({ provider: null }),
+    };
+    Object.defineProperty(fallbackAdapter, "transport", {
+      get() {
+        fallbackTransportReads += 1;
+        return "remote";
+      },
+    });
+    registerEmbeddingProvider(fallbackAdapter);
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "embedding",
+          fallback: "provider-only-fallback",
+          outputDimensionality: 4,
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: { search: { provider: "embedding", model: "bge-m3" } },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://embedding.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")).toMatchObject({
+      provider: "embedding",
+      model: "bge-m3",
+      outputDimensionality: 4,
+      fallback: "none",
+    });
+    expect(fallbackTransportReads).toBe(0);
+  });
+
   it("does not borrow memory credentials when case-distinct provider entries disagree", () => {
     const cfg = asConfig({
       memory: {
