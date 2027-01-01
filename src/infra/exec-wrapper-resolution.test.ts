@@ -156,6 +156,7 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
 
   test.each([
     ["-o", "Elapsed"],
+    ["--portability", "-o", "Elapsed"],
     ["-ap", "-o", "Elapsed"],
     ["-pq", "-aoElapsed"],
     ["-oElapsed"],

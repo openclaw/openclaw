@@ -118,13 +118,20 @@ function scanWrapperInvocation(
 }
 
 export function extractEnvAssignmentKeysFromDispatchWrappers(argv: string[]): string[] {
+  return inspectDispatchEnvironment(argv).assignmentKeys;
+}
+
+export function inspectDispatchEnvironment(argv: string[]) {
   const assignmentKeys: string[] = [];
-  for (const { env } of inspectDispatchChain(argv)) {
+  for (const { env, ambiguousUtility } of inspectDispatchChain(argv)) {
+    if (ambiguousUtility) {
+      return { assignmentKeys, incomplete: true };
+    }
     if (env?.prelude) {
       assignmentKeys.push(...env.prelude.assignmentKeys);
     }
   }
-  return sortUniqueStrings(assignmentKeys);
+  return { assignmentKeys: sortUniqueStrings(assignmentKeys), incomplete: false };
 }
 
 function unwrapDashOptionInvocation(
@@ -228,14 +235,20 @@ function unwrapFlockInvocation(argv: string[]): WrapperScanResult {
 
 function inspectTimeInvocation(argv: string[]) {
   let file: string | undefined;
+  let incomplete = false;
   const command = unwrapDashOptionInvocation(argv, {
     caseSensitive: true,
     onFlag: (flag, token, index) => {
       const short = /^-[alpqv]*([of]|$)/u.exec(token);
-      if (TIME_FLAG_OPTIONS.has(flag) || short?.[1] === "") {
+      if (
+        TIME_FLAG_OPTIONS.has(flag) ||
+        short?.[1] === "" ||
+        (token.startsWith("--p") && "--portability".startsWith(token))
+      ) {
         return "continue";
       }
       if (!short && !TIME_OPTIONS_WITH_VALUE.has(flag)) {
+        incomplete = true;
         return "invalid";
       }
       const offset = short ? short[0].length : flag.length + 1;
@@ -249,7 +262,7 @@ function inspectTimeInvocation(argv: string[]) {
   return {
     file,
     command: Array.isArray(command) ? command : null,
-    ambiguousUtility: command === "ambiguous" ? (true as const) : undefined,
+    ambiguousUtility: incomplete || command === "ambiguous" ? (true as const) : undefined,
   };
 }
 
@@ -297,7 +310,7 @@ export function inspectDispatchInvocation(argv: string[]): DispatchInspection | 
 
 export function* inspectDispatchChain(argv: string[]) {
   let current = argv;
-  for (let depth = 0; depth < MAX_DISPATCH_WRAPPER_DEPTH; depth++) {
+  for (;;) {
     const invocation = inspectDispatchInvocation(current);
     if (!invocation) {
       break;

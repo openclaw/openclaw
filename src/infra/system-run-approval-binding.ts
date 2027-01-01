@@ -941,16 +941,19 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
               normalizeExecutableToken(invocation.argv[0] ?? ""),
             )
           : null;
-      const shellIndex = reviewed ? reviewed.argv.length - invocation.argv.length : -1;
+      const prefix = reviewed && effective ? reviewed.argv.length - effective.length : -1;
       const inspectedShell =
         reviewed &&
         !powerShellFile &&
         (wrapper === "flock" || wrapper === "time") &&
         (params.shellCommand ||
-          (invocation.argv.every((arg, offset) => reviewed.argv[shellIndex + offset] === arg) &&
-            ((invocation.inspectedPayload &&
-              reviewed.mutableFileOperand?.argvIndex === shellIndex) ||
-              (script && reviewed.mutableFileOperand?.argvIndex === shellIndex + script.index))));
+          (prefix >= 0 &&
+            effective &&
+            effective.every((arg, offset) => reviewed.argv[prefix + offset] === arg) &&
+            ((invocation.inspectedPayload && reviewed.mutableFileOperand) ||
+              (script &&
+                reviewed.mutableFileOperand?.argvIndex ===
+                  prefix + invocation.baseIndex + script.index))));
       if (
         !inspectedShell &&
         (wrapper !== "env" || (isPosixScriptShell(invocation.argv[0] ?? "") && params.shellCommand && innerLaunchers.length > 0))

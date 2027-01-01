@@ -1132,6 +1132,33 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const cwd = fixtureDir("timed-");
       const report = executable(cwd, "report");
       vi.stubEnv("PATH", [cwd, "/usr/bin", "/bin"].join(path.delimiter));
+      const prefix = ["/usr/bin/time", "-p", "/usr/bin/env"];
+      const args = ["a", "", "c"];
+      const delegated = await runMac({
+        command: [...prefix, "report", ...args],
+        cwd,
+        approved: true,
+        security: "allowlist",
+        runViaResponse: macSuccess(),
+      });
+      expect(readMacCall(delegated.requestExecHost).request?.command).toEqual([
+        ...prefix,
+        report,
+        ...args,
+      ]);
+      const changedLookup = [...prefix, "-P", "/usr/bin"];
+      expect(await prepareCwd([...changedLookup, "report"], cwd)).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("absolute"),
+      });
+      const absolute = [...changedLookup, report];
+      const recovery = await prepareCwd(absolute, cwd);
+      requireApprovalPlan(recovery);
+      expect(recovery.plan.argv).toEqual(absolute);
+      expect(await prepareCwd(["/usr/bin/time", "--unknown", report], cwd)).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("absolute"),
+      });
       const run = await reviewedOnce(
         ["/usr/bin/time", "-o", "/tmp/elapsed", "report", "note.txt"],
         cwd,
@@ -1235,6 +1262,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "test -t 1",
         "/bin/ls --human-readable --size /etc/hosts",
         "/bin/ln /tmp/input /tmp/output",
+        "/bin/ln -s /tmp/input /tmp/output",
+        "/bin/ln -sf -- /tmp/input /tmp/output",
         "[ ! -f /dev/null ]",
         "test /etc -ef /etc",
         fs.existsSync("/bin/test") ? "/bin/test -f /dev/null" : "/usr/bin/test -f /dev/null",
@@ -1254,6 +1283,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "test -n *",
         "/bin/ls --directory",
         "/bin/ln /tmp/input",
+        "/bin/ln -s /tmp/input",
+        "/bin/ln -s /tmp/input output",
         "/bin/ln /tmp/input output",
       ]) {
         expect(await prepare(input)).toMatchObject({
@@ -1297,6 +1328,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           ok: false,
           message: expect.stringContaining("approved directory"),
         });
+        vi.stubEnv("PATH", "/usr/bin:/bin");
+        const named = await reviewedOnce(
+          ["/usr/bin/flock", "-w1", "/tmp/job.lock", "env", "/bin/sh", "-c", "/usr/bin/printf OK"],
+          cwd,
+        );
+        expect((await named()).runCommand).toHaveBeenCalledOnce();
         const env = executable(fixtureDir("lock-bin-"), "env");
         vi.stubEnv("PATH", [path.dirname(env), "/usr/bin", "/bin"].join(path.delimiter));
         const check = (payload: string) => prepareCwd(["/bin/sh", "-c", payload], cwd);
@@ -1387,15 +1424,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
 
   it.each(
     [
-      { shell: "/bin/bash", flag: "-lc" },
-      { shell: "/bin/zsh", flag: "-c" },
+      { shell: "/bin/bash", flag: "-lc", payload: "uname" },
+      { shell: "/bin/bash", flag: "-lc", payload: "env /usr/bin/printf OK" },
+      { shell: "/bin/zsh", flag: "-c", payload: "uname" },
     ].filter(({ shell }) => fs.existsSync(shell)),
   )(
-    "keeps startup lookup inside an independently authorized $shell $flag",
-    async ({ shell, flag }) => {
+    "keeps startup lookup inside an independently authorized $shell $flag $payload",
+    async ({ shell, flag, payload }) => {
       const cwd = fixtureDir("nested-startup-");
-      const inner = [shell, flag, "uname"];
-      const command = ["/bin/sh", "-c", `${shell} ${flag} 'uname'`];
+      const inner = [shell, flag, payload];
+      const command = ["/bin/sh", "-c", `${shell} ${flag} '${payload}'`];
       const rule = {
         pattern: fs.realpathSync(shell),
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(inner, cwd),
@@ -4675,6 +4713,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       {
         label: "blocked assignment behind an attached timeout",
         command: ["flock", "-w1", "job.lock", "env", "LD_PRELOAD=", "sh", "-c", "true"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
+      },
+      {
+        label: "blocked assignment beyond the reusable wrapper limit",
+        command: [
+          "time",
+          "-p",
+          "flock",
+          "-w1",
+          "lock",
+          "timeout",
+          "10",
+          "nice",
+          "env",
+          "LD_PRELOAD=",
+          "true",
+        ],
         message: "SYSTEM_RUN_DENIED: command env assignment rejected",
         details: ["LD_PRELOAD"],
       },

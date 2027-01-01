@@ -100,6 +100,7 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
   let unboundLauncher = false;
   let unboundPosix = false;
   let unboundPowerShell = false;
+  let unboundLookup = false;
   let changedLookup = false;
   let ambiguousUtility = false;
   const launchers: string[] = [];
@@ -147,7 +148,7 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
     }
     launchers.push(current[0] ?? "");
     unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH || next[0] !== next[0]?.trim();
-    unboundPowerShell ||= changedLookup && !path.isAbsolute(next[0] ?? "");
+    unboundLookup ||= changedLookup && !path.isAbsolute(next[0] ?? "");
     baseIndex += current.length - next.length;
     current = next;
   }
@@ -166,8 +167,9 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
     uncertainCwd,
     unboundLauncher:
       ambiguousUtility ||
+      (fileWrapper && unboundLookup) ||
       ((unboundLauncher || unboundPosix) && isPosixScriptShell(current[0] ?? "")) ||
-      ((unboundLauncher || unboundPowerShell) && powerShell?.kind === "file"),
+      ((unboundLauncher || unboundPowerShell || unboundLookup) && powerShell?.kind === "file"),
     powerShell,
     launchers,
     dispatches,
