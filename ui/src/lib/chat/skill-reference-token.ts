@@ -12,26 +12,33 @@ let matchLinks:
 const markdown = createIdleImport(() => import("../../components/markdown-web-links.ts"));
 
 function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
-  const possibleAddress = /<https?:\/\/(?:\\.|[^\\<>\r\n])*|https?:\/\/[^ \t\r\n]*/giu;
-  let candidate = 0;
-  for (let address; (address = possibleAddress.exec(value));) {
-    if (candidates[candidate]!.start < address.index) {
-      return true;
-    }
-    if (!address[0].startsWith("<") && !mayStartMarkdownDestination(value, address.index)) {
+  const angled = /<https?:\/\/(?:\\.|[^\\<>\r\n])*/giu;
+  const bare = /(?<!<)https?:\/\/[^ \t\r\n]*/giu;
+  function nextBare() {
+    const address = bare.exec(value);
+    if (address && !mayStartMarkdownDestination(value, address.index)) {
       const scheme = address[0].indexOf(":") + 1;
       const github = githubLinkLengthBeforeCjk(address[0].slice(scheme));
       if (github !== undefined) {
-        possibleAddress.lastIndex = address.index + scheme + github;
+        bare.lastIndex = address.index + scheme + github;
       }
     }
-    while (candidates[candidate]!.start < possibleAddress.lastIndex) {
-      if (++candidate === candidates.length) {
-        return false;
-      }
-    }
+    return address;
   }
-  return true;
+  let angle = angled.exec(value);
+  let address = nextBare();
+  return candidates.some(({ start }) => {
+    while (angle && angled.lastIndex <= start) {
+      angle = angled.exec(value);
+    }
+    if (angle && angle.index < start) {
+      return false;
+    }
+    while (address && bare.lastIndex <= start) {
+      address = nextBare();
+    }
+    return !address || start < address.index;
+  });
 }
 
 export function hasSkillOutsideWebAddresses(

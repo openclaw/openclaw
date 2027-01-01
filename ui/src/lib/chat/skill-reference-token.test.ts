@@ -3,9 +3,17 @@ import { hasSkillOutsideWebAddresses } from "./skill-reference-token.ts";
 
 it("only admits skills synchronously when they remain outside the loaded URL spans", async () => {
   const issue = "https://github.com/openclaw/openclaw/issues/123，";
-  const separate = ["https://example.org/ use (", "[docs](<https://example.org/a b>) ", issue].map(
-    (prefix) => `${prefix}$cla`,
-  );
+  const adjacent = [
+    "https://example.org",
+    "[a](https://example.org)",
+    "[a](<https://example.org/a b>)",
+  ];
+  const separate = [
+    "https://example.org/ use (",
+    "[docs](<https://example.org/a b>) ",
+    issue,
+    `See docs](${issue}`,
+  ].map((prefix) => `${prefix}$cla`);
   const literal = [
     "[docs](<https://example.org/a $cla>)",
     "[docs](<https://example.org/a\\> $cla>)",
@@ -16,6 +24,13 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     `[docs]\n\n[docs]: \t\n ${issue}$cla`,
     `${issue}https://example.net/?q=$cla`,
   ];
+  for (const prefix of adjacent) {
+    literal.push(
+      `${prefix}[b](<https://example.net/a $cla>)`,
+      `${prefix}[b](<https://example.net/a\\> $cla>)`,
+    );
+    separate.push(`${prefix}[b](<https://example.net/a b>) $cla`);
+  }
   const classify = (text: string) =>
     hasSkillOutsideWebAddresses(text, [{ start: text.indexOf("$cla") }]);
   const loaded = new Promise<boolean>((resolve) => {

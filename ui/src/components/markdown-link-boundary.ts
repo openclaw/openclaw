@@ -22,7 +22,7 @@ export function mayStartMarkdownDestination(source: string, index: number) {
     start = skipDestinationSpace(source, start - (source.endsWith("\r\n", start) ? 2 : 1));
   }
   const prefix = source.slice(Math.max(0, start - 2), start);
-  return prefix === "](" || prefix === "]:";
+  return (prefix === "](" || prefix === "]:") && source.lastIndexOf("[", start - 3) >= 0;
 }
 
 export function hasMarkdownLinkBoundaries(value: string, start: number, end: number): boolean {

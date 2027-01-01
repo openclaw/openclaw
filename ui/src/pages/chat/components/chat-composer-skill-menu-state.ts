@@ -1,6 +1,7 @@
 import { createSignal, createStore } from "solid-js";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
+import { t } from "../../../i18n/index.ts";
 import {
   getSkillCommandCompletions,
   getSkillDisplayName,
@@ -13,6 +14,7 @@ import {
   readComposerEditor,
   selectComposerInput,
 } from "../../../lib/composer-input.ts";
+import { showToast } from "../../../lib/toast.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 
 const SKILL_MENTION_CHAR = /[\p{L}\p{M}\p{N}_:-]/u;
@@ -122,9 +124,12 @@ export function getActiveSkillMenuOptionLabel(state: SkillMenuState): string {
 
 export function createSkillMenu() {
   let generation = 0;
+  let loadingMenuGeneration: number | undefined;
   let refreshTargetStart: number | null = null;
   let pendingEnter: { value: string; caret: number } | undefined;
-  let classification: { value: string; caret: number; resume?: () => void } | undefined;
+  let classification:
+    | { value: string; caret: number; resume?: () => void; retried?: boolean }
+    | undefined;
   const [classifying, setClassifying] = createSignal(false);
   function setClassification(next: typeof classification) {
     classification = next;
@@ -160,6 +165,11 @@ export function createSkillMenu() {
     }
     const requestGeneration = ++generation;
     state.skillCommandRefreshPending = true;
+    queueMicrotask(() => {
+      if (requestGeneration === generation) {
+        loadingMenuGeneration = requestGeneration;
+      }
+    });
     void refresh
       .catch(() => undefined)
       .finally(() => {
@@ -193,7 +203,7 @@ export function createSkillMenu() {
     const pending =
       classification?.value === value && classification.caret === caret
         ? classification
-        : { value, caret, resume: undefined };
+        : { value, caret, resume: undefined, retried: false };
     setClassification(undefined);
     let target = value.trimStart().startsWith("/")
       ? null
@@ -202,9 +212,19 @@ export function createSkillMenu() {
             return;
           }
           setClassification(undefined);
-          if (loaded && host.getDraft() === value && host.getTextarea()?.selectionStart === caret) {
+          if (host.getDraft() !== value || host.getTextarea()?.selectionStart !== caret) {
+            return;
+          }
+          if (loaded) {
             setState((draft) => updateSkillMenu(value, caret, draft, host, opts));
             pending.resume?.();
+          } else if (pending.resume) {
+            if (pending.retried) {
+              showToast({ severity: "error", message: t("lazyView.staleSubtitle") });
+              return;
+            }
+            setClassification({ ...pending, retried: true });
+            setState((draft) => updateSkillMenu(value, caret, draft, host, opts));
           }
         });
     if (target) {
@@ -308,7 +328,10 @@ export function createSkillMenu() {
           count: items.length,
           index: draft.skillMenuIndex,
           consumeEmpty:
-            event.key !== "Enter" || resumeSubmit !== undefined || draft.skillMenuItems.length > 0,
+            event.key !== "Enter" ||
+            resumeSubmit !== undefined ||
+            draft.skillMenuItems.length > 0 ||
+            loadingMenuGeneration === generation,
           close: () => {
             resetSkillMenuState(draft);
           },

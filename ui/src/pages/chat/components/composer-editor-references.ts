@@ -37,14 +37,22 @@ function pastedLinkHistory(
       return undefined;
     });
     if (eligible) {
-      const steps = [after];
-      for (const next of paste.applied.slice(index + 1)) {
+      let first = index;
+      while (
+        first > 0 &&
+        paste.applied[first - 1]!.after.value === paste.applied[first]!.before.value
+      ) {
+        first--;
+      }
+      const origin = paste.applied[first]!;
+      const steps = [origin.after];
+      for (const next of paste.applied.slice(first + 1)) {
         if (steps.at(-1)?.value === next.before.value) {
           steps.pop();
         }
         steps.push(next.before, next.after);
       }
-      return { ...before, steps, redo: paste.redo.toReversed() };
+      return { ...origin.before, steps, redo: paste.redo.toReversed() };
     }
   }
   return undefined;
@@ -62,7 +70,12 @@ export function mountReferenceComposerEditor(
   paste?: NativeComposerPaste,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
-  const editingAt = editing?.value === input.value ? input.selectionStart : undefined;
+  const editingAt =
+    editing?.value === input.value
+      ? nativeHistory?.value === input.value
+        ? nativeHistory.selection.start
+        : input.selectionStart
+      : undefined;
   const links = webLinkDecorations(input.value, editingAt);
   if (
     !reason &&

@@ -119,16 +119,18 @@ export function createReferenceComposerBinding(
               const redo = pasteOrigin && event.inputType === "historyRedo";
               if (redo) {
                 pasteOrigin?.redo.pop();
-              } else if (pasteOrigin && !pasteOrigin.hasUrl && hasUrl) {
+              } else if (
+                pasteOrigin &&
+                !pasteOrigin.hasUrl &&
+                (hasUrl || event.inputType === "insertFromPaste") &&
+                (event.inputType !== "insertFromPaste" ||
+                  pasteOrigin.applied.at(-1)?.after.value !== previousInput?.value)
+              ) {
                 pasteOrigin = undefined;
               } else if (pasteOrigin) {
                 pasteOrigin.redo.length = 0;
               }
-              if (
-                previousInput &&
-                (event.inputType === "insertFromPaste" || redo) &&
-                (pasteOrigin || hasUrl)
-              ) {
+              if (previousInput && (event.inputType === "insertFromPaste" || redo)) {
                 pasteOrigin ??= { applied: [], redo: [], hasUrl };
                 pasteOrigin.applied.push({ before: previousInput, after: entryHistory });
               }

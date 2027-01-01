@@ -118,7 +118,9 @@ describe.each(["chat", "new-session"] as const)(
       "https://example.org/ use (",
       "https://example.org/ use ",
       "[docs](<https://example.org/a b>) ",
+      "[a](https://example.org)[b](<https://example.net/a b>) ",
       "https://github.com/openclaw/openclaw/issues/123，",
+      "See docs](https://github.com/openclaw/openclaw/issues/123，",
     ];
     it.each(separateSkillPrefixes)(
       "completes a separate skill after %j on plain Enter before the matcher loads in modifier mode",
@@ -143,6 +145,29 @@ describe.each(["chat", "new-session"] as const)(
     });
 
     if (kind === "chat") {
+      it("holds Enter for a matching skill missing from the refreshing catalog", async () => {
+        const { f, input } = withSkill("", "modifier-enter");
+        const refresh = Promise.withResolvers<void>();
+        f.onSlashIntent.mockReturnValue(refresh.promise);
+        focusComposerInput(input);
+        f.edit("Use $project");
+        await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        f.expectValue("Use $project");
+        replaceSlashCommands([
+          {
+            key: "project",
+            name: "project",
+            description: "Project",
+            source: "skill",
+            skillReferenceable: true,
+          },
+        ]);
+        refresh.resolve();
+        await expect.poll(() => f.value().draft).toBe("Use $project ");
+        expect(f.send).not.toHaveBeenCalled();
+      });
+
       it("guards Send while resolving a separate skill after a URL", async () => {
         const { f, input } = withSkill("");
         const refresh = Promise.withResolvers<void>();
@@ -549,6 +574,22 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
+    it("retains the plain paste immediately before a URL paste", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/notes";
+      f.edit("Review ", { inputType: "insertFromPaste", data: "Review " });
+      f.edit(`Review ${url}`, { inputType: "insertFromPaste", data: url });
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      for (const expected of ["Review ", ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.refresh();
+        f.expectValue(expected);
+      }
+    });
+
     it("restores a selected URL prefix even when the suffix repeats", async () => {
       const f = composerFixture(kind, "", []);
       vi.useRealTimers();
@@ -595,6 +636,9 @@ describe.each(["chat", "new-session"] as const)(
       await vi.dynamicImportSettled();
       expect(readComposerEditor(input)).toBeUndefined();
       selectComposerInput(input, 0, input.value.length);
+      input.setAttribute("aria-label", "Edit draft");
+      await new Promise(requestAnimationFrame);
+      expect(readComposerEditor(input)).toBeUndefined();
       const next = "See https://example.net/";
       await userEvent.keyboard(next);
       await vi.dynamicImportSettled();

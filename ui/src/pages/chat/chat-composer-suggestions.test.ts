@@ -9,6 +9,8 @@ import {
   replaceSlashCommands,
   SLASH_COMMANDS,
 } from "../../lib/chat/commands.ts";
+import * as tokens from "../../lib/chat/skill-reference-token.ts";
+import * as notifications from "../../lib/toast.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -21,11 +23,54 @@ import {
   keydownComposer,
   replaceSkillCommands,
 } from "./chat-view.test-helpers.ts";
+import { createSkillMenu } from "./components/chat-composer-skill-menu-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+
+it.each(["recover", "fail", "edit", "dispose"])(
+  "guards intercepted Enter across a failed matcher import: %s",
+  (outcome) => {
+    const callbacks: ((loaded: boolean) => void)[] = [];
+    const toast = vi.spyOn(notifications, "showToast").mockReturnValue(true);
+    const classify = vi
+      .spyOn(tokens, "hasSkillOutsideWebAddresses")
+      .mockImplementation((_text, _targets, refresh) => {
+        callbacks.push(expectDefined(refresh, "matcher callback"));
+        return undefined;
+      });
+    const input = document.createElement("textarea");
+    input.value = "https://example.org/?q=$cla";
+    const host = {
+      paneId: "chat",
+      getDraft: () => input.value,
+      getTextarea: () => input,
+      commitDraft: vi.fn(),
+    };
+    const menu = createSkillMenu();
+    const submit = vi.fn();
+    menu.update(input.value, input.selectionStart, host);
+    expect(menu.handleKeydown(new KeyboardEvent("keydown", { key: "Enter" }), host, submit)).toBe(
+      true,
+    );
+    expectDefined(callbacks[0], "initial load")(false);
+    expect(submit).not.toHaveBeenCalled();
+    expect(callbacks).toHaveLength(2);
+    if (outcome === "edit") {
+      input.value = "replacement";
+    } else if (outcome === "dispose") {
+      menu.dispose();
+    }
+    classify.mockReturnValue(false);
+    const retry = expectDefined(callbacks[1], "retry");
+    retry(outcome !== "fail");
+    retry(true);
+    expect(submit).toHaveBeenCalledTimes(outcome === "recover" ? 1 : 0);
+    expect(toast).toHaveBeenCalledTimes(outcome === "fail" ? 1 : 0);
+  },
+);
 
 beforeEach(() => {
   onTestFinished(installChatComposerPickerDismissal(document));
