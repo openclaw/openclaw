@@ -24,7 +24,10 @@ export async function slideSheetOut(
   );
   surface.style.pointerEvents = "none";
   const timing = { duration: durationMs, easing, fill: "forwards" } as const;
-  backdrop?.animate([{ opacity: getComputedStyle(backdrop).opacity }, { opacity: 0 }], timing);
+  const fade = backdrop?.animate(
+    [{ opacity: getComputedStyle(backdrop).opacity }, { opacity: 0 }],
+    timing,
+  );
   const slide = surface.animate(
     [{ transform: `translateY(${from}px)` }, { transform: "translateY(100%)" }],
     timing,
@@ -35,6 +38,15 @@ export async function slideSheetOut(
       setTimeout(resolve, durationMs + FINISH_GRACE_MS);
     }),
   ]);
+  if (slide.playState === "idle") {
+    return;
+  }
+  surface.style.transform = "translateY(100%)";
+  slide.cancel();
+  if (backdrop) {
+    backdrop.style.opacity = "0";
+    fade?.cancel();
+  }
 }
 
 export function bindSheetDismissGesture(options: {
