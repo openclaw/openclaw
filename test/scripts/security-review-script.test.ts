@@ -1384,6 +1384,7 @@ describe("combined security review entry point", () => {
   const jobPage = (from: number, count: number, total: number) => ({
     total_count: total,
     jobs: Array.from({ length: count }, (_, index) => ({
+      id: from + index + 1,
       name: from + index === total - 1 ? "openclaw/ci-gate" : `job ${from + index}`,
       status: "completed",
       conclusion: "success",
@@ -2064,8 +2065,16 @@ describe("combined security review entry point", () => {
       const prior = { ...current, run_attempt: 2 };
       const original = { ...current, run_attempt: 1 };
       const omitted = (attempt: number) => ({
-        total_count: 1,
-        jobs: [{ ...gate, id: 80 + attempt, name: "other", run_attempt: attempt, conclusion }],
+        responses: [0, 1].map((page) => ({
+          total_count: 101,
+          jobs: Array.from({ length: page === 0 ? 100 : 1 }, (_, index) => ({
+            ...gate,
+            id: attempt * 1_000 + page * 100 + index,
+            name: `other-${page * 100 + index}`,
+            run_attempt: attempt,
+            conclusion,
+          })),
+        })),
       });
       const result = evaluate({
         ...listedRuns([current]),
@@ -2090,6 +2099,13 @@ describe("combined security review entry point", () => {
     "approval-blocked-job",
     "jobless-latest-attempt",
     "jobless-prior-attempt",
+    ...[
+      "repeated-page",
+      "changing-total",
+      "excess-jobs",
+      "missing-job-id",
+      "negative-total",
+    ].flatMap((fault) => [2, 3].map((attempt) => `${fault}-${attempt}`)),
     "wrong-attempt",
     "wrong-head",
     "unfinished-attempt",
@@ -2122,11 +2138,42 @@ describe("combined security review entry point", () => {
         },
       ],
     });
-    const result = evaluate({
+    const inventory = (attempt: number) => {
+      const complete = omitted(attempt);
+      if (!fault.endsWith(`-${attempt}`)) {
+        return complete;
+      }
+      const job = complete.jobs[0];
+      if (fault.startsWith("repeated-page")) {
+        const page = Array.from({ length: 100 }, (_, index) => ({ ...job, id: 100 + index }));
+        return {
+          responses: [
+            { total_count: 200, jobs: page },
+            { total_count: 200, jobs: page },
+          ],
+        };
+      }
+      if (fault.startsWith("changing-total")) {
+        return {
+          responses: Array.from({ length: 4 }, () => [
+            { total_count: 2, jobs: [job] },
+            { total_count: 1, jobs: [{ ...job, id: 99 }] },
+          ]).flat(),
+        };
+      }
+      if (fault.startsWith("excess-jobs")) {
+        return { total_count: 1, jobs: [job, { ...job, id: 99 }] };
+      }
+      if (fault.startsWith("missing-job-id")) {
+        return { total_count: 1, jobs: [{ ...job, id: undefined }] };
+      }
+      return { total_count: -1, jobs: [job] };
+    };
+    const routes = {
       ...listedRuns([current]),
       [`GET ${actions}/runs/10`]: current,
       [`GET ${actions}/runs/10/attempts/3/jobs`]:
-        fault === "jobless-latest-attempt" ? { total_count: 0, jobs: [] } : omitted(3),
+        fault === "jobless-latest-attempt" ? { total_count: 0, jobs: [] } : inventory(3),
       [`GET ${actions}/runs/10/attempts/2`]:
         fault === "missing-attempt" ? { httpError: 404 } : prior,
       [`GET ${actions}/runs/10/attempts/2/jobs`]:
@@ -2134,7 +2181,7 @@ describe("combined security review entry point", () => {
           ? { total_count: 1, jobs: [{ ...secondGate, conclusion: "failure" }] }
           : fault === "jobless-prior-attempt"
             ? { total_count: 0, jobs: [] }
-            : omitted(2),
+            : inventory(2),
       [`GET ${actions}/runs/10/attempts/1`]: { ...current, run_attempt: 1 },
       [jobsPath]:
         fault === "wrong-check-url"
@@ -2149,17 +2196,30 @@ describe("combined security review entry point", () => {
             }
           : jobs,
       ...(fault === "pending-security" ? { [rolePath]: { role_name: "read" } } : {}),
-    });
-    const uncertain = [
-      "approval-blocked-workflow",
-      "wrong-attempt",
-      "wrong-head",
-      "unfinished-attempt",
-      "missing-attempt",
-      "wrong-check-url",
-    ].includes(fault);
+    };
+    const result = evaluate(routes);
+    const inventoryFault = /-[23]$/.test(fault);
+    const uncertain =
+      [
+        "approval-blocked-workflow",
+        "wrong-attempt",
+        "wrong-head",
+        "unfinished-attempt",
+        "missing-attempt",
+        "wrong-check-url",
+      ].includes(fault) || inventoryFault;
+    expect(result.combined).not.toContain("success");
     expectReview(result, false, uncertain ? 1 : 0);
     expect(result.combined[0]).toBe("pending");
+    if (inventoryFault) {
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+      const attempt = Number(fault.at(-1));
+      const recovered = evaluate({
+        ...routes,
+        [`GET ${actions}/runs/10/attempts/${attempt}/jobs`]: omitted(attempt),
+      });
+      expectReview(recovered, ["pending", "success"], 0, []);
+    }
     if (fault === "pending-security") {
       expect(
         result.reviews.some(

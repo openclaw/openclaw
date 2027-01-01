@@ -343,6 +343,8 @@ async function ciState(review) {
       let attemptRun = run;
       for (;;) {
         const jobs = [];
+        const jobIds = new Set();
+        let total;
         for (let perPage = 100, page = 1; ; page += 1) {
           let result;
           try {
@@ -358,11 +360,21 @@ async function ciState(review) {
             page = 2 * page - 2;
             continue;
           }
-          if (!Array.isArray(result.jobs)) {
-            throw new Error("CI returned an invalid job list.");
+          if (
+            !Array.isArray(result?.jobs) ||
+            !Number.isSafeInteger(result.total_count) ||
+            result.total_count < 0 ||
+            (total !== undefined && total !== result.total_count)
+          ) {
+            throw new GitHubCiEvidenceError("CI returned an inconsistent job inventory.");
           }
+          total = result.total_count;
           let newerAttempt = attemptRun.run_attempt;
           for (const job of result.jobs) {
+            if (!Number.isSafeInteger(job?.id) || job.id <= 0 || jobIds.has(job.id)) {
+              throw new GitHubCiEvidenceError("CI returned an invalid or repeated job identity.");
+            }
+            jobIds.add(job.id);
             if (
               job?.run_id === run.id &&
               job.head_sha === run.head_sha &&
@@ -379,15 +391,12 @@ async function ciState(review) {
               run_attempt: newerAttempt,
             });
           }
-          if (!Number.isSafeInteger(result.total_count)) {
-            throw new Error("CI returned an invalid job list.");
-          }
           jobs.push(...result.jobs);
-          if (jobs.length >= result.total_count) {
+          if (jobs.length === total) {
             break;
           }
-          if (result.jobs.length === 0 || page >= 100) {
-            throw new Error("CI did not return the complete job list.");
+          if (jobs.length > total || result.jobs.length === 0 || page >= 100) {
+            throw new GitHubCiEvidenceError("CI did not return the complete job inventory.");
           }
         }
         const gates = jobs.filter((job) => job.name === "openclaw/ci-gate");
