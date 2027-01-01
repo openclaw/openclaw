@@ -47,6 +47,8 @@ public final class OpenClawChatPaneAnchor: UIView {
         case ownMessage
         /// A row in the middle of the column.
         case centeredRow
+        /// Something that floats in the middle of the pane, outside the messages.
+        case centered
         /// The floating header or the composer, which stays in place and stretches from its leading edge.
         case bar
     }
@@ -108,26 +110,32 @@ extension View {
 
     /// Starts something in the middle of the pane from where it was when the chat slides.
     func chatPaneCentered() -> some View {
-        self.modifier(ChatPaneTravel(edges: .init(leading: 0.5, trailing: -0.5)))
+        self.modifier(ChatPaneCentered())
     }
 
     /// Stretches or shrinks the floating header or the composer from its leading edge while the chat slides. The
     /// pane already has its final width, so only these bars lay out per frame.
     func chatPaneBar() -> some View {
-        self.modifier(ChatPaneTravel(edges: .init(leading: -1)))
+        self.modifier(ChatPaneTravel())
             .background { ChatPaneAnchor(part: .bar) }
+    }
+}
+
+/// The host slides it with the page. A travel laid out here would drift from that slide whenever a frame is late.
+private struct ChatPaneCentered: ViewModifier {
+    @Environment(\.openClawChatPane) private var pane
+
+    func body(content: Content) -> some View {
+        content
+            .background { ChatPaneAnchor(part: .centered) }
+            // Gives the content and its anchor one view for the host to move.
+            .geometryGroup()
+            .transaction(value: self.pane?.isInset) { $0.animation = nil }
     }
 }
 
 private struct ChatPaneTravel: ViewModifier {
     @Environment(\.openClawChatPane) private var pane
-    /// How much of the pane's change in width is still added to each edge.
-    let edges: Edges
-
-    struct Edges {
-        var leading: CGFloat
-        var trailing: CGFloat = 0
-    }
 
     func body(content: Content) -> some View {
         let inset = self.pane.map { $0.isInset ? $0.sidebarWidth : 0 } ?? 0
@@ -137,8 +145,7 @@ private struct ChatPaneTravel: ViewModifier {
             .modifier(Step(
                 inset: inset,
                 target: inset,
-                isCut: self.pane?.isSlideCut == true,
-                edges: self.edges))
+                isCut: self.pane?.isSlideCut == true))
             .animation(self.pane?.animation, value: self.pane?.isInset)
     }
 
@@ -146,7 +153,6 @@ private struct ChatPaneTravel: ViewModifier {
         nonisolated var inset: CGFloat
         let target: CGFloat
         let isCut: Bool
-        let edges: Edges
 
         nonisolated var animatableData: CGFloat {
             get { self.inset }
@@ -156,9 +162,7 @@ private struct ChatPaneTravel: ViewModifier {
         func body(content: Content) -> some View {
             let travel = self.isCut ? 0 : self.target - self.inset
             // Glass ignores an offset; padding moves it.
-            content
-                .padding(.leading, travel * self.edges.leading)
-                .padding(.trailing, travel * self.edges.trailing)
+            content.padding(.leading, -travel)
         }
     }
 }
