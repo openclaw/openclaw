@@ -258,17 +258,18 @@ export function createWorkerMemoryBudget(params: {
         isCurrent: () => !retired && pools.has(entry),
         admitGrowth() {
           const { floorBytes, pendingBytes } = ledger();
-          lastUsage = params.readUsageBytes() ?? null;
+          const usage = params.readUsageBytes() ?? null;
+          lastUsage = usage;
           const floorUsageNowExceeded =
-            lastUsage !== null &&
-            lastUsage >= budgetBytes &&
+            usage !== null &&
+            usage >= budgetBytes &&
             [...families.values()].every((held) => held.growth === 0);
           if (floorUsageNowExceeded) {
             floorUsageExceeded = true;
             if (!floorUsageWarned) {
               floorUsageWarned = true;
               log.warn(
-                `Lean Gateway memory use with only floor workers (${Math.round(lastUsage / MiB)} MiB measured) exceeds the ${Math.round(budgetBytes / MiB)} MiB worker memory budget. No worker growth will be admitted, and the Gateway may still reach its memory limit. Raise the memory limit or reduce enabled features.`,
+                `Lean Gateway memory use with only floor workers (${Math.round(usage / MiB)} MiB measured) exceeds the ${Math.round(budgetBytes / MiB)} MiB worker memory budget. No worker growth will be admitted, and the Gateway may still reach its memory limit. Raise the memory limit or reduce enabled features.`,
               );
             }
           } else if (lastUsage !== null && lastUsage < budgetBytes) {
