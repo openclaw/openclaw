@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -75,6 +74,7 @@ internal fun ChatContextSheet(
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val scopes by viewModel.operatorScopes.collectAsState()
   val runs by viewModel.pendingRunCount.collectAsState()
+  val activeRun by viewModel.chatSelectedActiveRunPresentation.collectAsState()
   val session = sessions.firstOrNull { isActiveSessionChoice(it.key, sessionKey, mainSessionKey) }
   val usage = resolveChatContextUsage(sessionKey, mainSessionKey, sessions)
   val scope = rememberCoroutineScope()
@@ -93,8 +93,9 @@ internal fun ChatContextSheet(
     categories = viewModel.loadChatContextReport(session)?.let { chatContextCategories(it, used) }
     loading = false
   }
+  val canCompact = connection.isConnected && operatorScopesAllowAdmin(scopes) && runs == 0 && activeRun.count == 0 && usage.totalTokens != null
   val compact = {
-    if (!compacting) {
+    if (canCompact && !compacting && viewModel.chatSessionKey.value == sessionKey && operatorScopesAllowAdmin(viewModel.operatorScopes.value)) {
       compacting = true
       compaction = null
       scope.launch {
@@ -110,7 +111,7 @@ internal fun ChatContextSheet(
     onDismissRequest = onDismiss,
     modifier = modifier,
     footer =
-      if (connection.isConnected && operatorScopesAllowAdmin(scopes) && runs == 0 && usage.totalTokens != null) {
+      if (canCompact) {
         { ClawSecondaryButton(nativeString("Compact"), compact, enabled = !compacting, loading = compacting) }
       } else {
         null
@@ -119,7 +120,7 @@ internal fun ChatContextSheet(
     if (compaction == ChatCompaction.NothingToCompact) {
       ClawStatusStrip(nativeString("Nothing to compact yet"), Modifier.padding(horizontal = 8.dp, vertical = 4.dp), icon = ImageVector.vectorResource(R.drawable.ic_symbol_info))
     }
-    if (compaction == ChatCompaction.Failed) {
+    if (canCompact && compaction == ChatCompaction.Failed) {
       ClawStatusStrip(
         nativeString("Couldn’t compact this chat"),
         Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -148,7 +149,7 @@ internal fun ColumnScope.ChatContextContent(
   val simple = summary == null || summary.overLimit
   ChatContextMeter(usage, summary, categories.orEmpty().takeUnless { simple }.orEmpty())
   when {
-    (usage.totalTokens ?: 0L) == 0L -> {}
+    usage.totalTokens == null -> {}
 
     categories != null && simple -> {
       val byKind = categories.associate { it.kind to it.tokens }
@@ -276,7 +277,7 @@ private fun ChatContextCategoryRow(
     horizontalPadding = 16.dp,
     leading = { Box(Modifier.padding(horizontal = 6.dp).size(12.dp).background(contextColor(category.kind), CircleShape)) },
     trailing = {
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
         ClawRowValue(contextTokens(category.tokens))
         if (expandable) {
           Icon(
@@ -285,8 +286,6 @@ private fun ChatContextCategoryRow(
             modifier = Modifier.size(20.dp),
             tint = ClawTheme.colors.textMuted,
           )
-        } else {
-          Spacer(Modifier.size(20.dp))
         }
       }
     },

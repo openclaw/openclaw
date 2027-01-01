@@ -48,7 +48,7 @@ class AndroidReleasePhoneTest {
         }
 
         "relaunch" -> {
-          assertFalse("Saved pairing must not reopen onboarding", ui.device.hasObject(By.text("Scan QR or setup code")))
+          assertFalse("Saved pairing must not reopen onboarding", ui.device.hasObject(By.text("Enter setup code")))
           ui.requireObject(By.desc("Show Sidebar"), "Saved pairing did not return to the native shell").click()
           ui.clickText("Home")
           ui.reply(marker("PHONE_SECOND"))
@@ -125,24 +125,21 @@ class AndroidReleasePhoneTest {
     app: NodeApp,
   ) {
     ui.clickText("Continue")
-    ui.clickText("Scan QR or setup code")
     ui.clickText("Enter setup code")
     val code = File(app.filesDir, "release-setup-code").readText().trim()
     check(code.isNotEmpty()) { "Host did not provide the private setup code" }
     ui.requireObject(By.clazz("android.widget.EditText"), "Setup code field was not available").text = code
-    ui.clickText("Use setup code")
-    ui.requireObject(By.text("Connect to this Gateway?"), "Gateway connection review was not available")
-    ui.clickText("Connect")
-    ui.requireObject(By.text("Gateway paired"), "Real Gateway setup-code pairing did not complete", 60_000)
     ui.clickText("Continue")
+    ui.requireObject(By.text("Connect to Gateway?"), "Gateway connection review was not available")
+    ui.clickText("Connect")
     repeat(4) {
       val next =
         ui.device.wait(
           Condition<UiDevice, String?> {
             when {
               ui.device.hasObject(By.desc("Show Sidebar")) -> "done"
-              ui.device.hasObject(By.text("Approve access and continue").enabled(true)) -> "Approve access and continue"
-              ui.device.hasObject(By.text("Continue").enabled(true)) -> "Continue"
+              ui.device.hasObject(By.text("Allow node access").enabled(true)) -> "Allow node access"
+              ui.device.hasObject(By.text("Open chat").enabled(true)) -> "Open chat"
               else -> null
             }
           },

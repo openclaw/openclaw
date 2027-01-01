@@ -231,7 +231,6 @@ class ChatModelPickerTest {
     assertFalse(limit.appliesTo("main", "anthropic/claude"))
     assertFalse(limit.appliesTo("other", "openai/gpt-5.5"))
     assertTrue(failure("""{"failoverReason":"rate_limit","rateLimitResetAt":3600000}""") != null)
-    assertTrue(failure("""{"provider":"claude-cli","failoverReason":"rate_limit","providerErrorCode":"claude_five_hour_limit"}""") != null)
     for (temporary in listOf("""{"failoverReason":"rate_limit","rateLimitResetAt":31000}""", """{"failoverReason":"rate_limit"}""", """{"failoverReason":"overloaded"}""", "{}")) {
       assertEquals(null, failure(temporary))
     }

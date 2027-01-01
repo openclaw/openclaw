@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.boolean
 import ai.openclaw.app.long
 import ai.openclaw.app.mapObjects
 import ai.openclaw.app.nonBlankString
@@ -99,6 +100,7 @@ internal suspend fun readChatContextReport(
     }
   val response = Json.parseToJsonElement(request("sessions.usage", params.toString())) as JsonObject
   val row = (response["sessions"] as? JsonArray).mapObjects { it }.firstOrNull { it.nonBlankString("key") == session.key } ?: return null
+  if (response.boolean("partial") || row.boolean("computing")) return null
   val report = row["contextWeight"]?.takeUnless { it is JsonNull } as? JsonObject ?: return null
 
   fun sameWhenKnown(

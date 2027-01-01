@@ -41,7 +41,13 @@ export function createWorkspaceMemoryFileClient(options: {
     assertCurrent?.();
     let response: {
       result: T;
-      error?: { message: string; code?: string; name?: string; publication?: string };
+      error?: {
+        message: string;
+        code?: string;
+        name?: string;
+        publication?: string;
+        memoryPath?: string;
+      };
     };
     try {
       const reply = await options.request(JSON.stringify(request), options.signal, assertCurrent);
@@ -60,6 +66,9 @@ export function createWorkspaceMemoryFileClient(options: {
       throw Object.assign(new Error(response.error.message), {
         ...(response.error.code ? { code: response.error.code } : {}),
         ...(response.error.name ? { name: response.error.name } : {}),
+        ...(typeof response.error.memoryPath === "string"
+          ? { memoryPath: response.error.memoryPath }
+          : {}),
         ...(["uncertain", "committed"].includes(response.error.publication ?? "")
           ? { publication: response.error.publication }
           : {}),

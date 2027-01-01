@@ -24,7 +24,6 @@ private const val MOMENTARY_RATE_LIMIT_MS = 10 * 60_000L
 private val usageLimitCodes =
   setOf(
     "usage_limit_reached",
-    "claude_five_hour_limit",
     "insufficient_quota",
     "subscription_sharing_usage_limit_exceeded",
     "subscription_sharing_workplace_individual_usage_limit_exceeded",

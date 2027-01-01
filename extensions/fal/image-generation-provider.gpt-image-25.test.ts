@@ -42,6 +42,7 @@ afterEach(() => vi.restoreAllMocks());
 
 it.each([
   ["5:4", 1536, 1232, false],
+  ["1:3", 512, 1536, false],
   ["4:5", 1232, 1536, true],
   ["2.35:1", 1536, 656, true],
 ] as const)("maps %s to dimensions", async (aspectRatio, width, height, edit) => {

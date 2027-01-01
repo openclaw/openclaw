@@ -414,10 +414,29 @@ it.each([
     expected: allow.tools,
   },
   {
+    name: "the deny of a parent channel that loads on the second try",
+    guild: { ...allow, channels: { "*": {}, lobby: deny } },
+    fetchChannel: vi.fn(lobby).mockRejectedValueOnce(new Error("temporary network failure")),
+    expected: deny.tools,
+    requests: 2,
+  },
+  {
     name: "the deny of a parent channel with an accent in its name",
     guild: { ...allow, channels: { "*": {}, café: deny, caf: allow } },
     fetchChannel: cafe,
     expected: deny.tools,
+  },
+  {
+    name: "the deny of a parent channel listed by its short name",
+    guild: { ...allow, channels: { "*": {}, caf: deny } },
+    fetchChannel: cafe,
+    expected: deny.tools,
+  },
+  {
+    name: "the allow of a parent listed by its short name with the sender",
+    guild: { ...deny, channels: { "*": {}, caf: { ...allow, users: ["123456789"] } } },
+    fetchChannel: cafe,
+    expected: allow.tools,
   },
   {
     name: "the allow of a parent channel with an accent that lists the sender",
@@ -497,6 +516,18 @@ it.each([
     expected: deny.tools,
   },
   {
+    name: "the server's rules beside another channel's ID",
+    guild: { ...deny, channels: { "*": {}, "222222222222222222": allow, meadow: {} } },
+    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "222222222222222222" }),
+    expected: deny.tools,
+  },
+  {
+    name: "the server's rules beside another channel's # ID",
+    guild: { ...deny, channels: { "*": {}, "#222222222222222222": allow, meadow: {} } },
+    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "222222222222222222" }),
+    expected: deny.tools,
+  },
+  {
     name: "the parent's entry by ID",
     guild: { ...allow, channels: { "*": {}, "9001": deny, lobby: allow } },
     fetchChannel: missing,
@@ -548,6 +579,16 @@ it.each([
     fetchChannel: cafe,
   },
   {
+    name: "a parent listed by its short name without the sender",
+    channels: { "*": {}, caf: { users: ["1"] } },
+    fetchChannel: cafe,
+  },
+  {
+    name: "a disabled parent listed by its short name",
+    channels: { "*": {}, caf: { enabled: false } },
+    fetchChannel: cafe,
+  },
+  {
     name: "a named # parent without the sender",
     parent: { name: "café" },
     channels: { "*": {}, "#café": { users: ["1"] } },
@@ -564,6 +605,7 @@ it.each([
     channels: { "*": {}, lobby: {} },
     fetchChannel: missing,
     notice: tryAgain,
+    requests: 2,
   },
   {
     name: "an unknown parent channel",

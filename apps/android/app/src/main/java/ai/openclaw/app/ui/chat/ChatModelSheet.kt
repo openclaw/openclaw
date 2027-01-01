@@ -21,7 +21,6 @@ import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawFocusRing
 import ai.openclaw.app.ui.foldAwareSheet
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,7 +30,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -61,9 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -75,7 +71,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -148,7 +143,7 @@ internal fun ChatModelSheet(
         routes = chatModelRoutes(chatModelPickerChoices(catalog, emptyList(), recents)),
         favorites = favorites,
         selectedRef = selectedRef,
-        canUseDefault = selectedRef != null && defaultRef != null && selectedRef != defaultRef,
+        canUseDefault = selectedRef != null,
         lockedModel = session?.takeIf { it.modelSelectionLocked == true }?.let { selectedModel?.name ?: selectedRef?.substringAfterLast('/') ?: nativeString("Model") },
         levels = if (chatThinkingSupported(levels, thinkingSupportedForSelection(selectedRef, catalog))) levels.options else emptyList(),
         level = level,
@@ -396,13 +391,12 @@ private fun ChatModelMenu(
   onUseDefault: () -> Unit,
 ) {
   val title = nativeString("More providers")
-  val shape = RoundedCornerShape(ClawTheme.radii.card)
   Surface(
-    modifier = modifier.width(260.dp).dropShadow(shape, Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.133f), offset = DpOffset(0.dp, 4.dp))).semantics { paneTitle = title },
-    shape = shape,
+    modifier = modifier.width(260.dp).semantics { paneTitle = title },
+    shape = RoundedCornerShape(ClawTheme.radii.card),
     color = ClawTheme.colors.surfaceRaised,
     contentColor = ClawTheme.colors.text,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
+    shadowElevation = 8.dp,
   ) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(6.dp)) {
       if (hasFavorites) ChatModelMenuRow(R.drawable.ic_symbol_star, nativeString("Favorites"), scope == CHAT_MODEL_FAVORITES, onFavorites)

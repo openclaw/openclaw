@@ -285,6 +285,15 @@ struct ChatBlockReaderTests {
         try await TestWait.state("diagram settled") {
             reader.item?.drawing != nil || reader.item?.failure != nil
         }
+        for _ in 0..<3 {
+            guard let retry = reader.item?.failure?.retry else { break }
+            retry()
+            try await TestWait.state("diagram draws again") { reader.item?.failure == nil }
+            try await TestWait.state("diagram settled after a retry") {
+                reader.item?.drawing != nil || reader.item?.failure != nil
+            }
+        }
+        #expect(reader.item?.failure?.retry == nil)
         #expect((reader.item?.drawing != nil) == isDrawn)
         #expect((reader.item?.failure != nil) == !isDrawn)
     }

@@ -89,9 +89,11 @@ internal fun SettingsShellScreen(
     SettingsColumns {
       SettingsGroup(nativeString("This phone")) {
         Page(SettingsRoute.Appearance, R.drawable.ic_symbol_palette, value = appearanceThemeSummary(themeMode))
+        Page(SettingsRoute.Chat, R.drawable.ic_symbol_chat_bubble)
         Page(SettingsRoute.Notifications, R.drawable.ic_symbol_notifications)
         Page(SettingsRoute.Voice, R.drawable.ic_symbol_graphic_eq)
         Page(SettingsRoute.PhoneCapabilities, R.drawable.ic_symbol_verified_user)
+        Page(SettingsRoute.General, R.drawable.ic_symbol_tune, detail = nativeString("Language and screen"))
       }
       SettingsGroup(nativeString("OpenClaw")) {
         Page(
@@ -131,7 +133,7 @@ internal fun SettingsShellScreen(
           title = nativeString("Sign out"),
           icon = ImageVector.vectorResource(R.drawable.ic_symbol_logout),
           detail = nativeString("Return to setup"),
-          onClick = viewModel::returnToGatewaySetup,
+          onClick = { onRouteChange(SettingsRoute.SignOut) },
         )
       }
       SettingsGroup {
@@ -144,13 +146,15 @@ internal fun SettingsShellScreen(
 
 /** The name people gave the active Gateway, for labels of settings that live there. */
 @Composable
-internal fun settingsGatewayName(viewModel: MainViewModel): String {
+internal fun settingsGatewayName(viewModel: MainViewModel): String = namedGateway(viewModel) ?: nativeString("Gateway")
+
+@Composable
+internal fun namedGateway(viewModel: MainViewModel): String? {
   val activeId by viewModel.activeGatewayStableId.collectAsState()
   val gateways by viewModel.pairedGateways.collectAsState()
   val serverName by viewModel.serverName.collectAsState()
   return gateways.firstOrNull { it.stableId == activeId }?.displayName?.takeIf(String::isNotBlank)
     ?: serverName?.takeIf(String::isNotBlank)
-    ?: nativeString("Gateway")
 }
 
 internal fun approvalsSummary(count: Int): String =
