@@ -330,7 +330,6 @@ it.each(["previous", "published", "unexpected"])(
     await fs.writeFile(license, "notice");
     using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
     const prototype = Object.getPrototypeOf(await root(directory)) as Root;
-    const publish = prototype.writeJson;
     const failed = Object.assign(new Error("write interrupted"), { code: "EIO" });
     using write = vi.spyOn(prototype, "writeJson").mockImplementationOnce(async function (
       this: Root,
@@ -339,7 +338,8 @@ it.each(["previous", "published", "unexpected"])(
       options,
     ) {
       if (state === "published") {
-        await publish.call(this, file, value, options);
+        // The one-shot spy has been consumed, so this call publishes with the real worker root.
+        await this.writeJson(file, value, options);
       } else if (state === "unexpected") {
         await fs.writeFile(manifest, JSON.stringify({ unrelated: true }));
       }
