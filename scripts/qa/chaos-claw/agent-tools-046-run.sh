@@ -167,7 +167,7 @@ original
 git --git-dir="$stock/.git" --work-tree="$root/app" diff --quiet HEAD --
 install -m 0444 "$assets/agent-tools-046.test.ts.txt" "$suite"
 patched() {
-  printf '%s  %s\n' 2346ea4332e3925e72e276a0f8a3511d43e077fa96265da7b18bd1a771360633 "$suite" \
+  printf '%s  %s\n' 7bb6aebdc89ee39fe320764f9fc3acf1f5eccf51726a9373779eaf7056c01f82 "$suite" \
     1cdc0eb1434bee87b9ff8ffd9c1859e63a00aea15b03f96d51bd6afb982c4c99 pnpm-lock.yaml \
     8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942 "$root/tool/pnpm" | sha256sum -c --status
 }

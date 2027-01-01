@@ -180,6 +180,47 @@ it(TITLE, { retry: 0, timeout: 90000 }, async ({ signal }) => {
   let freshPromise: Promise<Result> | undefined;
   let mutation: Promise<unknown> | undefined;
   let stage = "dispatch";
+  const steps046 = ['prepare-source', 'pending-key-empty', 'sql-before', 'before-active', 'before-environment', 'before-generation', 'mark-before', 'admit-call', 'await-accepted', 'pending-key-read', 'entry-ok', 'entry-payload', 'sql-after', 'mark-after', 'same-active-row', 'admission-still-pending', 'no-old-controller', 'factory-read', 'factory-count', 'owner-context', 'owner-run', 'owner-session', 'owner-message', 'attempt-join', 'run-join', 'session-join', 'key-join', 'request-join', 'write-count', 'write-entry', 'provision-counts', 'reservation-tags'] as const;
+  let step046 = -1;
+  let phase046: "not-called" | "called" | "pending" | "fulfilled-ok" | "fulfilled-refused" | "rejected" = "not-called";
+  let request046: Params["request"] | undefined;
+  let sameGeneration046: boolean | null = null;
+  let sameTarget046: boolean | null = null;
+
+  function snapshot046() {
+    const first = step046 < 0 ? "not-reached" : (steps046[step046] ?? "none");
+    // '+' passed, '!' first unmet, '-' not reached. No later cleanup activity is sampled.
+    const trace = steps046.map((_, i) => i < step046 ? "+" : i === step046 ? "!" : "-").join("");
+    const base = { first, trace, promise: phase046, sameGeneration: sameGeneration046, sameTarget: sameTarget046 };
+    if (phase046 === "not-called") return { ...base, map: null };
+    try {
+      const hits = writes.mock.calls.flatMap(([key], i) => key === pendingKey ? [i] : []);
+      const owners = factory.mock.calls.filter(([p]) => request046 !== undefined && p.request === request046);
+      const i = hits.length === 1 ? hits[0] : undefined;
+      const entry = i === undefined ? undefined : writes.mock.calls[i][1];
+      const returned = i === undefined ? undefined : writes.mock.results[i];
+      const owner = owners.length === 1 ? owners[0][0] : undefined;
+      const raw = entry?.payload;
+      const p = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+        ? raw as Record<string, unknown> : undefined;
+      return { ...base, map: {
+        sets: Math.min(2, hits.length), owners: Math.min(2, owners.length),
+        setReturned: i === undefined ? null : returned?.type === "return" && returned.value === context.dedupe,
+        sameEntry: entry === undefined ? null : context.dedupe.get(pendingKey) === entry,
+        accepted: entry === undefined ? null : entry.ok === true && p?.status === "accepted",
+        attempt: !p || !owner ? null : typeof owner.attemptId === "string" && p.attemptId === owner.attemptId,
+        run: !p ? null : p.runId === oldId,
+        session: !p ? null : p.sessionId === sessionId,
+        key: !p ? null : p.sessionKey === sessionKey,
+        request: !entry || !request046 ? null : typeof request046.requestIdentity === "string" &&
+          entry.requestIdentity === request046.requestIdentity,
+      } };
+    } catch {
+      // Diagnostics are not an admission or grading dependency.
+      return { ...base, map: null };
+    }
+  }
+  let frozen046: ReturnType<typeof snapshot046> | undefined;
   let tick = 0;
   const order: Record<string, number> = {};
   function mark(name: string) {
@@ -219,53 +260,99 @@ it(TITLE, { retry: 0, timeout: 90000 }, async ({ signal }) => {
     await withinTest(awaitGateBeforeSettlement(entered.promise, stopping, "Mutation not held"), signal);
 
     stage = "reservation";
+    step046 = 0;
     const old = await prepareMessage(context, storePath, entry, oldId, OLD);
+    step046 = 1;
+    request046 = old.params.request;
     assert.equal(context.dedupe.has(pendingKey), false);
+    step046 = 2;
     const before = readPlacement(database.path);
+    step046 = 3;
     assert.equal(before.state, "active");
+    step046 = 4;
     assert.equal(before.environment, tag(active.environmentId));
+    step046 = 5;
     assert.equal(before.generation, active.generation);
+    step046 = 6;
     mark("activeBefore");
 
+    step046 = 7;
+    phase046 = "called";
     oldPromise = admitChatSend(old.params);
     let oldSettled = false;
-    void oldPromise.then(() => { oldSettled = true; }, () => { oldSettled = true; });
+    phase046 = "pending";
+    void oldPromise.then(result => {
+      oldSettled = true;
+      phase046 = result.ok ? "fulfilled-ok" : "fulfilled-refused";
+    }, () => {
+      oldSettled = true;
+      phase046 = "rejected";
+    });
     // Wait on a positive predicate without blocking the mutation or allowing Stop.
+    step046 = 8;
     await withinTest(awaitGateBeforeSettlement(
       vi.waitFor(() => assert.equal(object(context.dedupe.get(pendingKey)?.payload).status, "accepted")),
       oldPromise, "Old admission settled before its reservation was observed",
     ), signal);
+    step046 = 9;
     const acceptedEntry = context.dedupe.get(pendingKey);
+    step046 = 10;
     assert.equal(acceptedEntry?.ok, true);
+    step046 = 11;
     const accepted = object(acceptedEntry?.payload);
+    step046 = 12;
     const after = readPlacement(database.path);
+    step046 = 13;
     mark("activeAfter");
+    step046 = 14;
+    sameGeneration046 = after.generation === before.generation;
+    sameTarget046 = after.session === before.session && after.key === before.key &&
+      after.agent === before.agent && after.environment === before.environment && after.state === before.state;
     assert.deepEqual(after, before);
+    step046 = 15;
     assert.equal(oldSettled, false);
+    step046 = 16;
     assert.equal(rpcSourceTesting.has(oldId), false);
 
+    step046 = 17;
     const native = factory.mock.calls.filter(([p]) => p.request === old.params.request);
+    step046 = 18;
     assert.equal(native.length, 1);
     const [owner] = native[0];
+    step046 = 19;
     assert.equal(owner.context, context);
+    step046 = 20;
     assert.equal(owner.session.clientRunId, oldId);
+    step046 = 21;
     assert.equal(owner.session.backingSessionId, sessionId);
+    step046 = 22;
     assert.equal(owner.request.p.message, OLD);
+    step046 = 23;
     assert.equal(accepted.attemptId, owner.attemptId);
+    step046 = 24;
     assert.equal(accepted.runId, oldId);
+    step046 = 25;
     assert.equal(accepted.sessionId, sessionId);
+    step046 = 26;
     assert.equal(accepted.sessionKey, sessionKey);
+    step046 = 27;
     assert.equal(acceptedEntry?.requestIdentity, old.params.request.requestIdentity);
     const pendingWrites = () => writes.mock.calls.filter(([key]) => key === pendingKey);
+    step046 = 28;
     assert.equal(pendingWrites().length, 1);
+    step046 = 29;
     assert.equal(pendingWrites()[0][1], acceptedEntry);
+    step046 = 30;
     assert.deepEqual(counts(), initial);
+    step046 = 31;
     const reservation = {
       status: accepted.status, attempt: tag(accepted.attemptId), run: tag(accepted.runId),
       session: tag(accepted.sessionId), key: tag(accepted.sessionKey),
       message: tag(owner.request.p.message), nativeAttempt: tag(owner.attemptId),
     };
 
+    step046 = steps046.length;
+    frozen046 = snapshot046();
     stage = "stop";
     mark("allowStop");
     permitStop = true;
@@ -371,6 +458,7 @@ it(TITLE, { retry: 0, timeout: 90000 }, async ({ signal }) => {
     await rename("/evidence/case.tmp", "/evidence/case.json");
     stage = "complete";
   } finally {
+    frozen046 ??= snapshot046();
     decision.resolve();
     try {
       if (mutation) await Promise.allSettled([mutation]);
@@ -383,7 +471,7 @@ it(TITLE, { retry: 0, timeout: 90000 }, async ({ signal }) => {
     } finally {
       context.chatRunState.clear();
       vi.restoreAllMocks();
-      await writeFile("/evidence/diagnostic.json", JSON.stringify({ ...bind, stage }), { flag: "wx" });
+      await writeFile("/evidence/diagnostic.json", JSON.stringify({ ...bind, stage, reservation: frozen046 }), { flag: "wx" });
     }
   }
 });

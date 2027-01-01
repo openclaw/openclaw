@@ -2,12 +2,12 @@
 import hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-046"
-PARENT="db10bf124d16f9e605a9789ae8824b288fcb4402"
+PARENT="6137084503845ac8ce10c9ebf0226945058d3934"
 PRODUCT="d99cd0bbb7bf0d1f7c336558f1378532db3a8363"
 TREE="915a878f881070937af07253604757fb8db55ebc"
 SUITE="src/gateway/server.worker-placement.agent-tools-046.test.ts"
 TITLE="refuses the reserved pre-Stop attempt without reviving the reclaimed placement"
-PRIOR=dict(run="53090125208",attempt=1,head=PARENT,authorization="164399520593",authorizationStep=2,authorizationOutcome="failure",trial="164399556633",trialOutcome="skipped",totalJobs=57,skippedJobs=56,artifacts=0,outcome="authorization-stop")
+PRIOR=dict(run="53092402007",attempt=1,head=PARENT,authorization="164406725071",trial="164406761498",totalJobs=56,skippedJobs=54,artifact="18382982563",zipBytes=645,zipSha256="4b501fbbe8f702ca8871acd6424405ec42c9701e3d38101d09e7bf597ce6899d",receiptSha256="e1a1da6687dc6684c0174ed362903dd4a179759f2cda5680c26022cf53310380",outcome="inconclusive",previous=dict(run="53090125208",attempt=1,head="db10bf124d16f9e605a9789ae8824b288fcb4402",authorization="164399520593",authorizationStep=2,authorizationOutcome="failure",trial="164399556633",trialOutcome="skipped",totalJobs=57,skippedJobs=56,artifacts=0,outcome="authorization-stop"))
 def need(value):
     if not value: raise ValueError("missing observation")
 def keys(data,names):need(type(data) is dict and set(data)==set(names.split()))
@@ -145,9 +145,66 @@ def main():
     result["boundary"]=stage
     try:
         d=read(out/"diagnostic.json",1024);bound(d)
-        keys(d,"validation product tree run attempt stage")
-        need(d["stage"] in ("dispatch","barrier","reservation","stop","old-settlement","fresh","complete"))
-        result["diagnostic"]={"stage":d["stage"]}
+        keys(d, "validation product tree run attempt stage reservation")
+        need(d["stage"] in ("dispatch", "barrier", "reservation", "stop",
+                            "old-settlement", "fresh", "complete"))
+        s = d["reservation"]
+        keys(s, "first trace promise sameGeneration sameTarget map")
+        steps = (
+            "prepare-source pending-key-empty sql-before before-active before-environment "
+            "before-generation mark-before admit-call await-accepted pending-key-read entry-ok "
+            "entry-payload sql-after mark-after same-active-row admission-still-pending "
+            "no-old-controller factory-read factory-count owner-context owner-run owner-session "
+            "owner-message attempt-join run-join session-join key-join request-join write-count "
+            "write-entry provision-counts reservation-tags"
+        ).split()
+        first = s["first"]
+        need(first in ("not-reached", "none") or first in steps)
+        if first == "not-reached":
+            pos = -1
+            trace = "-" * len(steps)
+        elif first == "none":
+            pos = len(steps)
+            trace = "+" * len(steps)
+        else:
+            pos = steps.index(first)
+            trace = "+" * pos + "!" + "-" * (len(steps) - pos - 1)
+        need(s["trace"] == trace)
+        need((d["stage"] in ("dispatch", "barrier")) == (pos == -1))
+        need((d["stage"] in ("stop", "old-settlement", "fresh", "complete")) == (first == "none"))
+
+        phase = s["promise"]
+        need(phase in ("not-called", "called", "pending", "fulfilled-ok",
+                       "fulfilled-refused", "rejected"))
+        admit = steps.index("admit-call")
+        need((phase == "not-called") == (pos < admit))
+        if pos == admit:
+            need(phase == "called")
+        if pos > admit:
+            need(phase in ("pending", "fulfilled-ok", "fulfilled-refused", "rejected"))
+
+        compared = pos >= steps.index("same-active-row")
+        for k in ("sameGeneration", "sameTarget"):
+            need(type(s[k]) is bool if compared else s[k] is None)
+        if pos > steps.index("same-active-row"):
+            need(s["sameGeneration"] is True and s["sameTarget"] is True)
+
+        m = s["map"]
+        if phase == "not-called":
+            need(m is None)
+        if m is not None:
+            keys(m, "sets owners setReturned sameEntry accepted attempt run session key request")
+            need(all(type(m[k]) is int and 0 <= m[k] <= 2 for k in ("sets", "owners")))
+            flags = ("setReturned", "sameEntry", "accepted", "attempt", "run", "session", "key", "request")
+            need(all(m[k] is None or type(m[k]) is bool for k in flags))
+            if m["sets"] != 1:
+                need(all(m[k] is None for k in flags))
+            else:
+                need(all(type(m[k]) is bool for k in ("setReturned", "sameEntry", "accepted")))
+            if m["owners"] != 1:
+                need(m["attempt"] is None)
+
+        result["diagnostic"] = {"stage": d["stage"], "reservation": s}
     except errors:pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     payload=encode()
