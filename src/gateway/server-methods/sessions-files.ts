@@ -355,8 +355,8 @@ async function handleSessionFilesRead(
                                   performance.timeOrigin +
                                   performance.now() +
                                   resolveTimeoutMs(
-                                    "gateway.session-file-content-search",
-                                    30_000,
+                                    "gateway.session-file-stat-probe",
+                                    2_000,
                                     context.getRuntimeConfig(),
                                   ),
                               },

@@ -1173,7 +1173,7 @@ describe("sessions.files RPC handlers", () => {
       {
         getRuntimeConfig: () => ({
           agents: { entries: { main: {} } },
-          timeouts: { "gateway.session-file-content-search": 100 },
+          timeouts: { "gateway.session-file-stat-probe": 100 },
         }),
       },
     );

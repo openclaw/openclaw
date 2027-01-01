@@ -85,7 +85,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       sessionKey: key,
       path: options.path ?? "",
       search: options.search ?? "",
-      ...(options.contents ? { contents: true } : {}),
+      contents: options.contents,
       ...(options.agentId?.trim() ? { agentId: options.agentId.trim() } : {}),
     });
 

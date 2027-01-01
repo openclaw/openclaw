@@ -117,12 +117,11 @@ type FileListing = Awaited<ReturnType<SessionWorkspaceHost["sessions"]["listFile
 const fileLoads = new WeakMap<SessionWorkspaceState, Map<string, Promise<FileListing>>>();
 const artifactRefreshPending = new WeakSet<SessionWorkspaceArtifacts>();
 
-export function requestWorkspaceFiles(
+function requestWorkspaceFiles(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
   path: string,
   search = "",
-  contents = false,
 ) {
   let requests = fileLoads.get(workspace);
   if (!requests) {
@@ -130,20 +129,17 @@ export function requestWorkspaceFiles(
     fileLoads.set(workspace, requests);
   }
   const key = JSON.stringify([path, search]);
-  const pending = contents ? undefined : requests.get(key);
+  const pending = requests.get(key);
   if (pending) {
     return pending;
   }
   const request = state.sessions.listFiles(workspace.sessionKey, {
     path,
     search,
-    ...(contents ? { contents } : {}),
     agentId: workspace.agentId,
   });
-  if (!contents) {
-    requests.set(key, request);
-    void request.finally(() => requests.delete(key)).catch(() => {});
-  }
+  requests.set(key, request);
+  void request.finally(() => requests.delete(key)).catch(() => {});
   return request;
 }
 
@@ -455,8 +451,7 @@ export function loadSessionWorkspace(
         workspace.directories = directories;
         fileLoads.delete(workspace);
       }
-      const previousSearch = workspace.list?.browser;
-      const previousRoot = workspace.list?.root;
+      const previous = workspace.list;
       workspace.list = {
         ...files,
         sessionKey,
@@ -464,10 +459,6 @@ export function loadSessionWorkspace(
         artifacts: workspace.artifacts?.items ?? [],
       };
       if (browserSearch && browser?.search && workspace.searchContents) {
-        const carried =
-          previousSearch?.search === browser.search && previousRoot === files?.root
-            ? previousSearch
-            : undefined;
         const contentSearch = {
           search: browserSearch,
           request: retryControlUiImport(
@@ -476,9 +467,14 @@ export function loadSessionWorkspace(
         };
         workspace.contentSearch = contentSearch;
         contentSearch.request.then(
-          ({ searchSessionWorkspaceContents }) =>
-            workspace.contentSearch === contentSearch &&
-            searchSessionWorkspaceContents(state, workspace, isCurrentListing, carried),
+          (runtime) =>
+            runtime.searchSessionWorkspaceContents(
+              state,
+              workspace,
+              isCurrentListing,
+              contentSearch,
+              previous,
+            ),
           () => {
             const list = workspace.list;
             if (workspace.contentSearch === contentSearch && isCurrentListing() && list?.browser) {

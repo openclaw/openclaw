@@ -271,7 +271,7 @@ export function workspaceCatalogSearch(
         results.set(key, {
           ...existing,
           activity: mergeActivity(existing.activity, entry.sessionKind),
-          ...(entry.match ? { match: entry.match } : {}),
+          match: entry.match,
         });
       } else {
         results.set(key, {
@@ -282,7 +282,7 @@ export function workspaceCatalogSearch(
           origin: "workspace",
           activity: entry.sessionKind,
           size: entry.kind === "file" ? entry.size : undefined,
-          ...(entry.match ? { match: entry.match } : {}),
+          match: entry.match,
           ...(filePlacement === "session" ? { directory: entry.kind === "directory" } : {}),
         });
       }

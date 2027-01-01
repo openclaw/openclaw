@@ -1,11 +1,12 @@
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
-import { requestWorkspaceFiles, sessionWorkspaceForHost } from "./chat-session-workspace-state.ts";
+import { sessionWorkspaceForHost } from "./chat-session-workspace-state.ts";
 import type {
   SessionWorkspaceHost,
   SessionWorkspaceState,
 } from "./chat-session-workspace-types.ts";
 
 type WorkspaceBrowser = NonNullable<SessionWorkspaceListResult["browser"]>;
+type ContentSearch = NonNullable<SessionWorkspaceState["contentSearch"]>;
 
 const withContentMatches = (
   names: WorkspaceBrowser,
@@ -25,23 +26,31 @@ export function searchSessionWorkspaceContents(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
   isCurrentListing: () => boolean,
-  carried?: WorkspaceBrowser,
+  pending: ContentSearch,
+  previous: SessionWorkspaceState["list"],
 ) {
-  const search = workspace.contentSearch?.search;
-  if (search === undefined || !isCurrentListing()) {
+  if (workspace.contentSearch !== pending || !isCurrentListing()) {
     return;
   }
+  const { search } = pending;
   const current = workspace.list;
+  const carried =
+    previous?.browser?.search === search && previous.root === current?.root
+      ? previous.browser
+      : undefined;
   if (carried && current?.browser) {
     workspace.list = {
       ...current,
       browser: withContentMatches(current.browser, carried, current.browser.truncated),
     };
   }
-  const contentSearch = {
+  const request = state.sessions.listFiles(workspace.sessionKey, {
+    path: "",
     search,
-    request: requestWorkspaceFiles(state, workspace, "", search, true),
-  };
+    contents: true,
+    agentId: workspace.agentId,
+  });
+  const contentSearch: ContentSearch = { search, request };
   workspace.contentSearch = contentSearch;
   const incomplete: WorkspaceBrowser = { path: "", entries: [], truncated: true };
   const finish = (browser: WorkspaceBrowser) => {
@@ -55,7 +64,7 @@ export function searchSessionWorkspaceContents(
     }
     sessionWorkspaceForHost(state).publish();
   };
-  contentSearch.request.then(
+  request.then(
     (files) =>
       finish(
         files && files.root === workspace.list?.root && files.browser ? files.browser : incomplete,
