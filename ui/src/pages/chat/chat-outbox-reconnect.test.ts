@@ -2254,6 +2254,54 @@ it("delivers a fresh known route past a held sibling in the folded bucket", asyn
   ]);
 });
 
+it("drains an idle sibling and retains priority during a receipt read", async () => {
+  useFakeClock();
+  const read = createDeferred<ReturnType<typeof idleChatHistory>>();
+  const route = { routingSessionKey: second };
+  const lost = { ...route, sendRunId: "lost", sendAttempts: 1 };
+  const idle = idleChatHistory(first);
+  const history = vi.fn((params: unknown) =>
+    requireRecord(params, "read").sessionKey === second ? read.promise : idle,
+  );
+  const send = vi.fn(ack("started"));
+  const host = makeChatHost({
+    sessionKey: second,
+    currentSessionId: "original",
+    chatRunId: "active",
+    chatMessage: "Priority",
+    chatQueue: [
+      queued("lost", "Lost", 1, "waiting-reconnect", lost),
+      queued("next", "Blocked", 2, "waiting-idle", route),
+      queued("ready", "Ready", 3, "waiting-idle", { routingSessionKey: first }),
+    ],
+    requestHandlers: { "chat.history": history, "chat.send": send },
+  });
+  admitAndSubscribe(host);
+  idle.sessionInfo.hasActiveRun = true;
+  const drains: Promise<unknown>[] = [resumeStoredChatOutboxes(host)];
+  try {
+    await waitForFast(() => expect(history).toHaveBeenCalledTimes(2));
+    idle.sessionInfo.hasActiveRun = false;
+    drains.push(handleSendChat(host, undefined, { followUpMode: "steer" }, new Event("submit")));
+    await waitForFast(() =>
+      expect(send.mock.calls).toMatchObject([[{ sessionKey: first, message: "Ready" }]]),
+    );
+  } finally {
+    read.resolve(idleChatHistory(second));
+    await Promise.all(drains);
+  }
+  const inputReceipts = [{ runId: "lost", state: "pending" }];
+  const confirmed = { ...idleChatHistory(second), sessionId: "original", inputReceipts };
+  history.mockReturnValueOnce(confirmed);
+  await vi.advanceTimersByTimeAsync(500);
+  await vi.dynamicImportSettled();
+  expect(send.mock.calls[1]?.[0]).toMatchObject({
+    sessionKey: second,
+    message: "Priority",
+    queueMode: "steer",
+  });
+});
+
 it("keeps FIFO within one recorded route while another route is held", async () => {
   const host = makeChatHost({
     sessionKey: first,

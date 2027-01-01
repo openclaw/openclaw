@@ -176,6 +176,9 @@ export async function sendPreparedChatQueueItem(
       if (!retryOwnerIsCurrent()) {
         return "failed";
       }
+      if (options?.drainSignal?.aborted) {
+        return "pending";
+      }
       const expectedLeafEntryId =
         backgroundRetryLeaf !== undefined
           ? backgroundRetryLeaf
@@ -436,6 +439,7 @@ export async function sendPreparedChatQueueItem(
         const joinsSessionRun = (steering || waitingForInjection) && !host.chatRunId;
         const request = routingSessionKey === undefined ? requestStoredChatSend : requestChatSend;
         const ack = await request(host, {
+          drainSignal: options?.drainSignal,
           message,
           workContext: prepared.workContext,
           appContext: prepared.appContext,
@@ -672,6 +676,16 @@ export async function sendPreparedChatQueueItem(
         return retirement === "retained" ? "pending" : "sent";
       } catch (err) {
         if (!requestConnectionIsCurrent()) {
+          return "pending";
+        }
+        if (options?.drainSignal?.aborted && err === options.drainSignal.reason) {
+          sendTiming?.cancel();
+          const current = readQueuedMessageById(host, id);
+          if (current && sameQueuedDeliveryVersion(current, sendingItem)) {
+            return updateQueuedSendItem(host, storageMode, id, () => settledItem)
+              ? "pending"
+              : storageFailed();
+          }
           return "pending";
         }
         const details =

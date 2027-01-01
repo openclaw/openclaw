@@ -90,6 +90,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   refreshTarget?: ChatRefreshSendTarget;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
+  drainSignal?: AbortSignal;
   retryAbortedAttempt?: string;
   retryGuard?: RetryGuard;
   offlineAdmission?: {
@@ -123,6 +124,7 @@ type StoredChatOutboxDrainLane = {
   promise: Promise<void>;
   reconcileActiveRun: boolean;
   rerun: boolean;
+  wakeReceiptScan?: () => void;
   waitingForVisibleOwner?: Set<string>;
   commandLoad?: { isVisible: (host: ChatHost) => boolean; isCurrent: () => boolean };
   deferredWakes?: Map<ChatHost, () => Promise<QueuedChatSendResult | undefined> | undefined>;
@@ -160,18 +162,20 @@ async function reconcileStoredChatOutboxHead(
   reconcileActiveRun = false,
   ownsOfflineDelivery?: () => boolean,
   verifyRetry = false,
+  drainSignal?: AbortSignal,
 ): Promise<StoredChatOutboxReadiness> {
   const client = host.client;
   const connectionEpoch = host.connectionEpoch;
-  if (!client || !host.connected) {
+  if (!client || !host.connected || drainSignal?.aborted) {
     return "stop";
   }
   const ownerKey = outboxOwnerKey(host);
-  const isCurrent = () =>
+  const ownsConnection = () =>
     host.connected &&
     host.client === client &&
     host.connectionEpoch === connectionEpoch &&
     outboxOwnerKey(host) === ownerKey;
+  const isCurrent = () => !drainSignal?.aborted && ownsConnection();
   const routingSessionKey = item.routingSessionKey;
   if (!hasValidQueuedRoutingSessionKey(item, outbox)) {
     if (
@@ -266,7 +270,9 @@ async function reconcileStoredChatOutboxHead(
     return "blocked";
   }
   const resolveOwner = () =>
-    isCurrent() && readQueuedMessageById(host, item.id)?.sendRunId === receipt ? host : undefined;
+    ownsConnection() && readQueuedMessageById(host, item.id)?.sendRunId === receipt
+      ? host
+      : undefined;
   const guard = key ? { resolveOwner } : undefined;
   const result = await recovery.reconcileStoredChatOutboxHead(
     host,
@@ -323,7 +329,15 @@ async function drainStoredChatOutbox(
   const skippedItemIds = new Set<string>();
   const scopeKey = storedChatOutboxScopeKey(scope);
   let retryDeferred = false;
+  const pendingReceipts = new Set<string>();
+  let deferredCommands: Set<string> | undefined;
+  const scan = new AbortController();
+  let receiptError: { cause: unknown } | undefined;
   const stop = () => {
+    if (scan.signal.aborted) {
+      return;
+    }
+    scan.abort();
     // A global failure cannot spend peer wakes recorded before it.
     lane.waitingForVisibleOwner = undefined;
     lane.rerun = false;
@@ -332,10 +346,14 @@ async function drainStoredChatOutbox(
     | (typeof import("./chat-command-dispatch.runtime.ts"))["executeQueuedChatCommand"]
     | undefined;
   while (true) {
+    if (receiptError) {
+      throw receiptError.cause;
+    }
     const host = lane.host;
     // Recovery can be revoked across an awaited read. Do not resolve a new
     // outbox owner until its connection scope is ready again.
     if (
+      scan.signal.aborted ||
       !host.connected ||
       !host.client ||
       host.gatewayWorkPaused ||
@@ -353,7 +371,7 @@ async function drainStoredChatOutbox(
         return false;
       }
       const key = chatOutboxConversationKey(host, outbox, entry);
-      return key === undefined || !blockedRoutes.has(key);
+      return key === undefined || (!blockedRoutes.has(key) && !pendingReceipts.has(key));
     };
     const receipt = outbox.queue.find((entry) => eligible(entry) && unconfirmedChatSend(entry));
     const priority = outbox.queue.filter(
@@ -424,7 +442,22 @@ async function drainStoredChatOutbox(
           )) ??
       chatOutboxHead(host, outbox.queue, eligible, scope, lane.freshAdmissions);
     if (!storedItem) {
-      return;
+      if (!pendingReceipts.size) {
+        return;
+      }
+      if (lane.rerun) {
+        lane.rerun = false;
+        blockedRoutes.clear();
+        deferredCommands = undefined;
+        skippedItemIds.clear();
+        retryDeferred = false;
+        continue;
+      }
+      const wake = Promise.withResolvers<void>();
+      lane.wakeReceiptScan = wake.resolve;
+      await wake.promise;
+      lane.wakeReceiptScan = undefined;
+      continue;
     }
     const freshItem = lane.freshAdmissions.has(storedItem.id);
     const item = freshItem
@@ -525,6 +558,11 @@ async function drainStoredChatOutbox(
     }
     holds.delete(item.id);
     if (item.localCommandName && !checkReceipt) {
+      if (pendingReceipts.size) {
+        (deferredCommands ??= new Set()).add(routeKey);
+        blockRoute();
+        continue;
+      }
       // Commands execute against the current pane, including a legacy row's stored destination.
       const commandVisible = visibleSessionMatches(host, route, outbox.agentId);
       if (!commandVisible || isChatBusy(host)) {
@@ -670,7 +708,7 @@ async function drainStoredChatOutbox(
       lane.reconcileActiveRun = false;
     }
     if (checkReceipt || (!backgroundRetry && (!freshAdmission || !visible))) {
-      const reconciled = await reconcileStoredChatOutboxHead(
+      const readiness = reconcileStoredChatOutboxHead(
         host,
         outbox,
         storedItem,
@@ -678,7 +716,34 @@ async function drainStoredChatOutbox(
         reconcileActiveRun,
         offline?.isCurrent,
         checkReceipt,
+        scan.signal,
       );
+      if (checkReceipt) {
+        blockRoute();
+        pendingReceipts.add(routeKey);
+        const settle = (result: StoredChatOutboxReadiness) => {
+          pendingReceipts.delete(routeKey);
+          if (result === "continue") {
+            blockedRoutes.delete(routeKey);
+          } else if (result === "stop") {
+            stop();
+          }
+          if (!pendingReceipts.size) {
+            deferredCommands?.forEach((key) => blockedRoutes.delete(key));
+            deferredCommands = undefined;
+          }
+          lane.wakeReceiptScan?.();
+        };
+        void readiness.then(settle, (cause: unknown) => {
+          receiptError = { cause };
+          settle("stop");
+        });
+        continue;
+      }
+      const reconciled = await readiness;
+      if (scan.signal.aborted) {
+        continue;
+      }
       if (reconciled === "stop" || reconciled === "blocked") {
         if (offline && !offline.isCurrent() && transferOfflineHead()) {
           continue;
@@ -731,6 +796,7 @@ async function drainStoredChatOutbox(
                 reconcileActiveRun,
                 offline?.isCurrent,
                 true,
+                scan.signal,
               )
             : Promise.resolve("stop" as const)
       : undefined;
@@ -742,6 +808,7 @@ async function drainStoredChatOutbox(
       item.id,
       {
         ...pendingOptions,
+        drainSignal: scan.signal,
         idleConfirmed,
         retryGuard,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
@@ -869,6 +936,7 @@ export async function scheduleStoredChatOutboxDrain(
     }
     existing.rerun ||=
       (changed ?? ownerRequestedRecovery) || Boolean(itemId) || ownerConnectionChanged;
+    existing.wakeReceiptScan?.();
     if (itemId && options) {
       existing.pendingOptions.set(itemId, options);
     }

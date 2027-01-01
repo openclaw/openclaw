@@ -72,6 +72,7 @@ export async function requestChatSend(
     replyToId?: string;
     expectedLeafEntryId?: string | null;
     settingsPrepared?: boolean;
+    drainSignal?: AbortSignal;
     widgetPrompt?: true;
   },
   pickerScope: "live" | "stored" = "live",
@@ -170,6 +171,7 @@ export async function requestChatSend(
         }
       }
     }
+    params.drainSignal?.throwIfAborted();
     const dispatch = pendingReconnectDispatch(client);
     const notify = state.onChatSendDispatched;
     const onSent =
