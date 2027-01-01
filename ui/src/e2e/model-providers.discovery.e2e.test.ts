@@ -63,7 +63,7 @@ suite.define(() => {
           catalog.locator("button:enabled").evaluateAll((buttons) =>
             Object.fromEntries(
               buttons
-                .filter((button) => button.getClientRects().length)
+                .filter((button) => button.checkVisibility({ visibilityProperty: true }))
                 .map((button) => {
                   const { x, y, width: buttonWidth, height } = button.getBoundingClientRect();
                   return [
@@ -84,7 +84,7 @@ suite.define(() => {
           await settleCatalog(page);
           const after = await boxes();
           for (const id of Object.keys(before)) {
-            if (id in after) {
+            if (id.startsWith("account:") || id in after) {
               expect.soft(after[id], name + ": " + id).toEqual(before[id]);
             }
           }
@@ -111,6 +111,9 @@ suite.define(() => {
           await local.waitFor();
         });
         const check = catalog.getByRole("button", { name: "Check again", exact: true });
+        expect(Object.keys(await boxes())).toEqual(
+          expect.arrayContaining(["account:openai", "account:anthropic"]),
+        );
         await stable("empty detection", async () => {
           await gateway.deferNext(rpc.detect);
           await check.click();
