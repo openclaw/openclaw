@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { MODEL_PRICING_SOURCES } from "@openclaw/model-catalog-core/model-catalog-pricing";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ModelCatalogCost } from "@openclaw/model-catalog-core/model-catalog-types";
-import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import { findInlineModelMatch } from "../agents/embedded-agent-runner/model.configured-overrides.js";
 import { normalizeProviderId } from "../agents/model-ref-shared.js";
 import { createStaticProviderModelIdNormalizer } from "../agents/model-selection-normalize.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
@@ -314,7 +314,10 @@ export function resolveModelPricing(
   key: string,
 ): PricingValue | undefined {
   const provider = key.slice(0, key.indexOf("/"));
-  if (hasPrivatePricingEndpoint(context, provider, key)) {
+  const modelId = key.slice(provider.length + 1);
+  const providers = context.config.models?.providers;
+  const model = providers && findInlineModelMatch({ providers, provider, modelId });
+  if (isPrivateOrLoopbackUrl(model?.baseUrl) || hasPrivatePricingEndpoint(context, provider, key)) {
     return undefined;
   }
   const own = resolveProviderModelPricing(context, provider, key);
@@ -325,7 +328,6 @@ export function resolveModelPricing(
   if (policy?.external === false) {
     return undefined;
   }
-  const modelId = key.slice(provider.length + 1);
   const target = policy?.priceAs ?? context.vendorKeys.get(modelId)?.split("/", 1)[0];
   if (!target || target === provider) {
     return undefined;
@@ -341,8 +343,7 @@ function hasPrivatePricingEndpoint(
   provider: string,
   key: string,
 ): boolean {
-  const providers = context.config.models?.providers;
-  const providerConfig = providers?.[provider] ?? findNormalizedProviderValue(providers, provider);
+  const providerConfig = context.config.models?.providers?.[provider];
   const configuredModel = providerConfig?.models?.find(
     (entry) => context.normalizeKey(provider, entry.id) === key,
   );
@@ -398,14 +399,16 @@ function resolveProviderModelPricing(
 
 export function modelCatalogPricingFingerprint(context: PricingContext): string {
   const resolvedConfig = context.config;
-  const configuredEndpoints = Object.entries(resolvedConfig.models?.providers ?? {}).map(
-    ([provider, providerConfig]) => ({
+  const configuredEndpoints = Object.entries(resolvedConfig.models?.providers ?? {})
+    .toSorted(([a], [b]) => a.localeCompare(b))
+    .map(([provider, providerConfig]) => ({
       provider,
       baseUrl: providerConfig.baseUrl,
       models: (providerConfig.models ?? [])
         .map((model) => ({ id: model.id, baseUrl: model.baseUrl }))
         .toSorted((a, b) => a.id.localeCompare(b.id)),
-    }),
-  );
-  return JSON.stringify({ policyVersion: 4, pricing: context.fingerprint, configuredEndpoints });
+    }));
+  const order = Object.keys(resolvedConfig.models?.providers ?? {});
+  const pricing = context.fingerprint;
+  return JSON.stringify({ policyVersion: 4, pricing, configuredEndpoints, order });
 }

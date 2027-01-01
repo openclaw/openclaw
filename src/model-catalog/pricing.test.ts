@@ -381,6 +381,12 @@ describe("hosted model pricing", () => {
     const key = "claude-cli/claude-opus-5-5";
     const privateEndpoint = configFor(privateUrl, [], "claude-cli");
 
+    const mapped = configFor(
+      hostedUrl,
+      [{ id: "claude-opus-5-5", name: "Local", baseUrl: privateUrl }],
+      "Anthropic",
+    );
+    expect(resolveModelPricing(contextFor(mapped, true), key)).toEqual(rates);
     expect(resolveModelPricing(contextFor({}, true), key)).toEqual(rates);
     expect(resolveModelPricing(contextFor({}, false), key)).toBeUndefined();
     expect(resolveModelPricing(contextFor(privateEndpoint, true), key)).toBeUndefined();
@@ -629,6 +635,18 @@ describe("hosted model pricing", () => {
     },
   );
 
+  it("prices the provider that lists the requested model, skipping a local alias", async () => {
+    const config = {
+      models: {
+        providers: {
+          ...configFor(privateUrl, [{ id: "other", name: "Other" }], "OPENAI").models?.providers,
+          ...configFor(hostedUrl, undefined, "OpenAI").models?.providers,
+        },
+      },
+    };
+    expect(await costFor(config, "gpt-external")).toEqual(tokenRates(2.5, 10, 1.25));
+  });
+
   it("invalidates pricing when normalized provider priority changes the endpoint", async () => {
     const hosted = expectDefined(
       configFor("https://proxy.example.com/v1").models?.providers?.openai,
@@ -640,7 +658,7 @@ describe("hosted model pricing", () => {
     );
     const entries = [
       ["OpenAI", hosted],
-      [" openai ", privateProvider],
+      ["OPENAI", privateProvider],
     ] as const;
     const before: OpenClawConfig = { models: { providers: Object.fromEntries(entries) } };
     const after: OpenClawConfig = {
