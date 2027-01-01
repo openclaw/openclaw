@@ -81,6 +81,7 @@ describe("FaceTime runtime admission", () => {
       expect(talk.readyForAudio).not.toHaveBeenCalled();
       expect(talk.activate).not.toHaveBeenCalled();
       expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+      expect(mocks.helper.answerCallWithMutedDownlink).not.toHaveBeenCalled();
       expect(mocks.helper.safetyMute).not.toHaveBeenCalled();
       expect(mocks.helper.setMuted).not.toHaveBeenCalled();
       expect(mocks.helper.startTransmission).not.toHaveBeenCalled();

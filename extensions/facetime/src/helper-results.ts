@@ -36,6 +36,8 @@ export class FaceTimeHelperUnavailableError extends Error {
   }
 }
 
+export class FaceTimeHelperUnsupportedActionError extends Error {}
+
 export function readHelperResults(result: HelperActionResult): HelperActionResult[] {
   return result.helperResults ?? [result];
 }
@@ -49,7 +51,7 @@ function requireCompleteTopology(result: HelperActionResult): HelperActionResult
 }
 
 export function assertFaceTimeNativeAction(
-  action: "answer" | "safe-mute" | "unmute" | "activate" | "terminate",
+  action: "answer" | "answer-muted-downlink" | "safe-mute" | "unmute" | "activate" | "terminate",
   result: HelperActionResult,
 ): void {
   const results = requireCompleteTopology(result);
@@ -63,6 +65,7 @@ export function assertFaceTimeNativeAction(
       (observed) =>
         observed.muted === false &&
         observed.is_uplink_muted === false &&
+        (observed.downlink_muted === undefined || observed.downlink_muted === false) &&
         typeof observed.conversation_audio_error !== "string" &&
         (action === "unmute" ||
           (observed.is_sending_audio === true && observed.is_sending_transmission === true)),
@@ -71,14 +74,13 @@ export function assertFaceTimeNativeAction(
     return;
   }
   if (
-    (action === "answer" || action === "safe-mute") &&
+    (action === "answer" || action === "answer-muted-downlink" || action === "safe-mute") &&
     present.every(
       (observed) =>
         observed.muted === true &&
         observed.is_uplink_muted === true &&
-        (action === "answer"
-          ? observed.outcome === "answered-muted"
-          : observed.downlink_muted === true),
+        (action === "safe-mute" || observed.outcome === "answered-muted") &&
+        (action === "answer" || observed.downlink_muted === true),
     )
   ) {
     return;

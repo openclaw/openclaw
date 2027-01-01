@@ -54,6 +54,60 @@ function outgoingCall(
 describe("FaceTime runtime call sequencing", () => {
   beforeEach(resetRuntimeTestState);
 
+  it("answers with both directions muted before capture and unmutes only after readiness", async () => {
+    let connected = false;
+    let releaseReadiness = () => {};
+    const talk = createTalkDriver({
+      readyForAudio: () =>
+        new Promise<void>((resolve) => {
+          releaseReadiness = resolve;
+        }),
+    });
+    mocks.helper.answerCallWithMutedDownlink.mockImplementationOnce(async () => {
+      connected = true;
+      return completeSharedAction({
+        outcome: "answered-muted",
+        muted: true,
+        is_uplink_muted: true,
+        downlink_muted: true,
+      });
+    });
+    mocks.startTalk.mockImplementationOnce(async () => {
+      if (!connected) {
+        throw new Error("native audio bridge exited (1)");
+      }
+      return talk;
+    });
+    const runtime = await createRuntime();
+    const answering = mocks.helperParams?.onMessage(incomingCall());
+    await vi.waitFor(() => expect(talk.readyForAudio).toHaveBeenCalledOnce());
+    expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+    expect(mocks.helper.setMuted).not.toHaveBeenCalled();
+    releaseReadiness();
+    await answering;
+    expect(talk.activate).toHaveBeenCalledOnce();
+    expect(mocks.helper.setMuted).toHaveBeenCalledWith("call-1", false);
+    await runtime.stop();
+  });
+
+  it("does not start media or use legacy pickup without a complete downlink mute", async () => {
+    mocks.helper.answerCallWithMutedDownlink.mockResolvedValueOnce(
+      completeSharedAction({
+        outcome: "answered-muted",
+        muted: true,
+        is_uplink_muted: true,
+        downlink_muted: false,
+      }),
+    );
+    const runtime = await createRuntime();
+    await mocks.helperParams?.onMessage(incomingCall());
+    expect(mocks.startTalk).not.toHaveBeenCalled();
+    expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+    expect(mocks.helper.setMuted).not.toHaveBeenCalled();
+    expect(mocks.helper.leaveCall).toHaveBeenCalledWith("call-1");
+    await runtime.stop();
+  });
+
   it("answers muted after suppression, then waits for provider and route readiness", async () => {
     const order: string[] = [];
     let releaseReadiness = () => {};

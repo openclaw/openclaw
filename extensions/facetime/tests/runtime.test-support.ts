@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     start: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
     answerCall: vi.fn(),
+    answerCallWithMutedDownlink: vi.fn(),
     leaveCall: vi.fn(),
     safetyMute: vi.fn(),
     setMuted: vi.fn(),
@@ -103,6 +104,7 @@ vi.mock("../src/config.js", async (importOriginal) => {
 });
 
 import { resolveFaceTimeConfig } from "../src/config.js";
+import { FaceTimeHelperUnsupportedActionError } from "../src/helper-results.js";
 import { createFaceTimeRuntime } from "../src/runtime.js";
 
 export const carrierPeer = {
@@ -303,6 +305,9 @@ export async function resetRuntimeTestState() {
     return commandResult();
   });
   mocks.helper.answerCall.mockResolvedValue(completeAction(mutedResult("answered-muted", true)));
+  mocks.helper.answerCallWithMutedDownlink.mockRejectedValue(
+    new FaceTimeHelperUnsupportedActionError("Unknown action"),
+  );
   mocks.helper.setMuted.mockResolvedValue(completeAction(mutedResult("media-configured", false)));
   mocks.helper.startTransmission.mockResolvedValue(
     completeAction({

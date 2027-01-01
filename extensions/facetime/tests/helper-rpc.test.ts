@@ -1,6 +1,9 @@
 import net from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { FaceTimeHelperUnavailableError } from "../src/helper-results.js";
+import {
+  FaceTimeHelperUnavailableError,
+  FaceTimeHelperUnsupportedActionError,
+} from "../src/helper-results.js";
 import { FaceTimeHelperSocketServer } from "../src/helper-rpc.js";
 import {
   HelperClient,
@@ -129,6 +132,7 @@ it("sends set-muted actions over newline-framed JSON and resolves acknowledgemen
 
 it.each([
   ["answerCall", "answer-call"],
+  ["answerCallWithMutedDownlink", "answer-call-muted-downlink"],
   ["leaveCall", "leave-call"],
 ] as const)(
   "routes %s only through FaceTime when an old Phone helper connects",
@@ -144,6 +148,37 @@ it.each([
     faceTimeClient.send({ transactionId: faceTimePayload.transactionId, handled: true });
     await expect(actionPromise).resolves.toMatchObject(receipt({ handled: true }, 1));
     expect(phoneReceivedAction).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["Unknown action", "cannot confirm mute", "ambiguous", "answered"])(
+  "permits legacy answer fallback only after every helper rejects the new action (%s)",
+  async (secondReply) => {
+    const first = await connectHelper();
+    const second = await connectHelper("com.apple.FaceTime.FTConversationService", 5678);
+    const pending = rpc.answerCallWithMutedDownlink("call-1");
+    const settled = pending.catch((error: unknown) => error);
+    const [firstRequest, secondRequest] = await Promise.all([first.read(), second.read()]);
+    first.send({ transactionId: firstRequest.transactionId, error: "Unknown action" });
+    second.send({
+      transactionId: secondRequest.transactionId,
+      ...(secondReply === "answered"
+        ? { outcome: "answered-muted", muted: true, is_uplink_muted: true, downlink_muted: true }
+        : secondReply === "ambiguous"
+          ? { error: "Unknown action", ambiguous: true }
+          : { error: secondReply }),
+    });
+    const result = await settled;
+    if (secondReply === "Unknown action") {
+      expect(result).toBeInstanceOf(FaceTimeHelperUnsupportedActionError);
+    } else {
+      expect(result).not.toBeInstanceOf(FaceTimeHelperUnsupportedActionError);
+      if (secondReply === "answered") {
+        expect(result).toMatchObject({ topologyComplete: false, helpersContacted: 2 });
+      } else {
+        expect(result).toBeInstanceOf(Error);
+      }
+    }
   },
 );
 
