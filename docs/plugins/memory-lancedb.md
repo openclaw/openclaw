@@ -139,16 +139,20 @@ until you restart the Gateway.
 Plugin versions without this setting have no owner-only protection. If you go
 back to one, guests can recall and delete stored memories again. Remove the
 setting before you install that version, because it will not install while the
-setting is saved, even as `false`:
+setting is saved, even as `false`.
 
-```bash
-openclaw config unset plugins.entries.memory-lancedb.config.ownerOnly
-```
+If you remove the setting while the Gateway is running, the protection ends
+without a restart. To keep guests out, stop the Gateway first and keep it stopped
+until LanceDB is disabled:
 
-To keep guests out on the older version, run
-`openclaw plugins disable memory-lancedb` after you install it and before you
-start the Gateway. That turns memory off for you too, and keeps the plugin's
-settings and stored memories.
+1. Run `openclaw gateway stop`.
+2. Run `openclaw config unset plugins.entries.memory-lancedb.config.ownerOnly`.
+3. Install the older version. Do not let the install start the Gateway.
+4. Run `openclaw plugins disable memory-lancedb`.
+5. Run `openclaw gateway start`.
+
+Disabling LanceDB turns memory off for you too, and keeps the plugin's settings
+and stored memories.
 
 If the older version is already installed and the Gateway will not start, delete
 `ownerOnly` from `openclaw.json` by hand. Do not use `openclaw doctor --fix` for
