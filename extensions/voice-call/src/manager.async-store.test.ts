@@ -362,12 +362,53 @@ it("releases an interrupted leg only on the matching terminal event and preserve
     to: "+15550000000",
     timestamp: Date.now(),
   });
+  expect(
+    store.manager.getCallByProviderCallId("prov-return")?.metadata?.requesterSessionKey,
+  ).toBeUndefined();
   expect(store.manager.getCallByProviderCallId("prov-return")).toMatchObject({
     agentId: "support",
-    metadata: { callbackOfCallId: "held", requesterSessionKey: "agent:support:desk" },
+    metadata: { callbackOfCallId: "held", callbackReportKey: "agent:support:desk" },
   });
 });
 
+it("preserves the confirmed carrier result while cleanup is in flight", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("race", "carrier-race", { metadata: { requesterConsult: true } });
+  const gate = createDeferred<void>();
+  const entered = createDeferred<void>();
+  vi.spyOn(store.provider, "hangupCall").mockImplementationOnce(async () => {
+    entered.resolve();
+    await gate.promise;
+  });
+  await store.initialize();
+  await entered.promise;
+  const timestamp = Date.now();
+  try {
+    await store.manager.processEvent({
+      type: "call.ended",
+      id: "terminal",
+      callId: "race",
+      providerCallId: "carrier-race",
+      reason: "completed",
+      timestamp,
+    });
+  } finally {
+    gate.resolve();
+  }
+  await store.manager.stop();
+  expect(await store.read("race")).toMatchObject({ state: "completed", endedAt: timestamp });
+});
+it("reconciles a transient status failure on the next dial", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("stale-leg", "provider-stale", { metadata: { requesterConsult: true } });
+  vi.spyOn(store.provider, "getCallStatus").mockRejectedValueOnce(new Error("unavailable"));
+  await store.initialize();
+  await nextEventLoopTurn();
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: true,
+  });
+  expect((await store.read("stale-leg"))?.state).toBe("hangup-bot");
+});
 it("reserves pending capacity without publishing or dialing an uncommitted call", async () => {
   const { manager, provider, holdNextWrite } = await createDelayedStore();
   const dial = vi.spyOn(provider, "initiateCall");

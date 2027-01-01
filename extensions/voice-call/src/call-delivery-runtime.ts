@@ -33,7 +33,7 @@ type LiveCallDelivery = {
 };
 
 function requesterSession(call: CallRecord, config: VoiceCallConfig): string | undefined {
-  const session = call.metadata?.requesterSessionKey;
+  const session = call.metadata?.callbackReportKey ?? call.metadata?.requesterSessionKey;
   return typeof session === "string" && session.trim()
     ? session.trim()
     : call.direction === "inbound"

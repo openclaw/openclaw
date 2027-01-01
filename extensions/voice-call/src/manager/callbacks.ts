@@ -49,7 +49,6 @@ export async function findRecentOutboundCallback(
     return {
       ...match,
       agentId: match.metadata.callbackAgentId,
-      metadata: { ...match.metadata, requesterSessionKey: match.metadata.callbackRequesterKey },
     };
   }
   return match;
@@ -63,9 +62,14 @@ export function buildCallbackMetadata(
   return {
     callbackOfCallId: original.callId,
     ...(original.metadata?.brief ? { callbackOriginalBrief: original.metadata.brief } : {}),
-    ...(original.metadata?.requesterSessionKey
-      ? { requesterSessionKey: original.metadata.requesterSessionKey }
-      : {}),
+    ...(original.metadata?.requesterConsult === true
+      ? {
+          callbackReportKey:
+            original.metadata.callbackRequesterKey ?? original.metadata.requesterSessionKey,
+        }
+      : original.metadata?.requesterSessionKey
+        ? { requesterSessionKey: original.metadata.requesterSessionKey }
+        : {}),
     ...(original.metadata?.sessionCreation
       ? { sessionCreation: original.metadata.sessionCreation }
       : {}),

@@ -403,6 +403,8 @@ export function createRuntimeAgent(
                     toolPolicyCeilingOrigin,
                     ...(voiceConsult
                       ? {
+                          runtimePolicySessionKey: voiceConsult.policyKey,
+                          bootstrapContextMode: "lightweight" as const,
                           operatorAuthority: voiceConsult.authority,
                           toolsAllow: (
                             opts.toolsAllow ?? ["read", "web_search", "web_fetch", "voice_call"]

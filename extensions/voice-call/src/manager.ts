@@ -73,6 +73,7 @@ export class CallManager {
   >();
   private readonly mutationQueue = new KeyedAsyncQueue();
   private readonly pendingCallAdmissions = new Set<CallId>();
+  private readonly retrySettlement = new Map<CallId, CallRecord>();
   private readonly pendingWork = new Set<Promise<unknown>>();
   private readonly notifyHangupTimers = new Map<CallId, NodeJS.Timeout>();
   private initialization: Promise<void> | null = null;
@@ -351,12 +352,26 @@ export class CallManager {
           await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
         }
       }
-      this.pendingCallAdmissions.delete(callId);
-      markRestoredCallSkipped(call, "hangup-bot");
-      await persistCallRecord(this.storePath, call, this.stateRuntime);
+      await this.mutationQueue.enqueue("state", async () => {
+        if (!this.pendingCallAdmissions.has(callId)) {
+          return;
+        }
+        const current = await findCallInStore(this.storePath, callId, this.stateRuntime);
+        if (!current) {
+          throw new Error("Missing interrupted call");
+        }
+        if (!TerminalStates.has(current.state)) {
+          markRestoredCallSkipped(current, "hangup-bot");
+          await persistCallRecord(this.storePath, current, this.stateRuntime);
+        }
+        this.pendingCallAdmissions.delete(callId);
+      });
     } catch {
+      if (this.pendingCallAdmissions.has(callId)) {
+        this.retrySettlement.set(callId, call);
+      }
       console.warn(
-        "[voice-call] Interrupted requester call not settled. Check the carrier; the next startup will retry.",
+        "[voice-call] Interrupted call not settled. Check the carrier; retry on next dial or startup.",
       );
     }
   }
@@ -504,9 +519,18 @@ export class CallManager {
     sessionKey?: string,
     options?: OutboundCallOptions,
   ): Promise<{ callId: CallId; success: boolean; error?: string }> {
-    return this.runOperation(() =>
-      initiateCallWithContext(this.getContext(), to, sessionKey, options),
-    );
+    return this.runOperation(async () => {
+      if (this.provider && this.retrySettlement.size) {
+        const retry = [...this.retrySettlement.values()];
+        this.retrySettlement.clear();
+        for (const call of retry) {
+          if (this.pendingCallAdmissions.has(call.callId) && !this.closing) {
+            await this.settleInterruptedRequester(this.provider, call);
+          }
+        }
+      }
+      return initiateCallWithContext(this.getContext(), to, sessionKey, options);
+    });
   }
 
   async speak(

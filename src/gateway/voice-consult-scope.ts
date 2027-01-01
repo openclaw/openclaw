@@ -2,6 +2,7 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { AsyncContext } from "../shared/async-context.js";
 
 export const voiceConsultScope = new AsyncContext<{
+  policyKey: string;
   agentId: string;
   sessionKey: string;
   sessionId: string;

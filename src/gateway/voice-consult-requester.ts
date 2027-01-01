@@ -2,12 +2,14 @@ import {
   assertAdmittedRunOperatorAuthority,
   createAdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { prepareCommandModelCatalog } from "../agents/command/model-selection-catalog.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
+import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import {
   getInProcessGatewayRequestContext,
   getPluginRuntimeGatewayRequestScope,
@@ -98,11 +100,18 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
           throw unavailable();
         }
         assertAdmittedRunOperatorAuthority(admitted.authority);
-        const visibility = createModelVisibilityPolicy({
+        const metadataSnapshot = getGatewayPluginMetadataSnapshot();
+        const { visibilityPolicy: visibility } = prepareCommandModelCatalog({
           cfg: admitted.config,
           agentId,
-          catalog: [],
+          sessionEntry: entry,
+          hasExplicitRunOverride: Boolean(model),
+          metadataSnapshot,
+          pluginsEnabled: admitted.config.plugins?.enabled !== false,
+          workspaceDir: resolveAgentWorkspaceDir(admitted.config, agentId),
           defaultProvider: DEFAULT_PROVIDER,
+          defaultModel: undefined,
+          modelManifestContext: { manifestPlugins: metadataSnapshot ?? [] },
         });
         const selected =
           model ??
@@ -132,7 +141,16 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
           recoverySnapshot: undefined,
         });
         const result = await voiceConsultScope.run(
-          { agentId, sessionKey, sessionId, authority: guest },
+          {
+            agentId,
+            sessionKey,
+            sessionId,
+            authority: guest,
+            policyKey:
+              entry.sandbox === "required"
+                ? sessionKey
+                : `agent:${agentId}:voice:guest:${sessionId}`,
+          },
           () => work(selected),
         );
         assertAdmittedRunOperatorAuthority(admitted.authority);
