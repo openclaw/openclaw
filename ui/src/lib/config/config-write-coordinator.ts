@@ -143,6 +143,10 @@ export function createConfigWriteCoordinator({
     isDisposed,
     pauseAutoSaveDraftConnection,
     clearAutoSaveDraftConnection,
+    resendDraft: () => {
+      captureAutoSaveDraftConnection(true);
+      scheduleAutoSave();
+    },
     publish,
     reconcileAppliedRefresh: appliedRefresh.reconcile,
   });

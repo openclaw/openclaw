@@ -12,6 +12,7 @@ import {
   resetStaleAutoSaveStatus,
   serializeFormForSubmit,
 } from "./config-draft-model.ts";
+import { configIncludesDraftEdits } from "./config-draft-replay.ts";
 import {
   teardownFlushConfigDraft,
   type ConfigSubmission,
@@ -27,7 +28,10 @@ import {
 
 registerSettingsSidebarEnglish();
 
-type ConfigWriteReceipt = ConfigSubmission & { gatewayUrl: string };
+type ConfigWriteReceipt = ConfigSubmission & {
+  client: GatewayBrowserClient;
+  gatewayUrl: string;
+};
 
 export type ConfigWriteFlight = {
   promise: Promise<unknown>;
@@ -44,6 +48,7 @@ export function createConfigWriteReconciliation({
   isDisposed,
   pauseAutoSaveDraftConnection,
   clearAutoSaveDraftConnection,
+  resendDraft,
   publish,
   reconcileAppliedRefresh,
 }: {
@@ -55,6 +60,7 @@ export function createConfigWriteReconciliation({
   isDisposed: () => boolean;
   pauseAutoSaveDraftConnection: () => void;
   clearAutoSaveDraftConnection: () => void;
+  resendDraft: () => void;
   publish: () => void;
   reconcileAppliedRefresh: () => void;
 }) {
@@ -115,9 +121,11 @@ export function createConfigWriteReconciliation({
       submitted &&
       matchesGateway(submitted, state.client) &&
       getFlight()?.submission !== submitted &&
-      snapshotRaw === submitted.raw &&
       snapshot.hash &&
-      config
+      config &&
+      (snapshotRaw === submitted.raw ||
+        (snapshot.hash !== state.configDraftBaseHash &&
+          configIncludesDraftEdits(state.configFormOriginal, submitted.form, config)))
     ) {
       const ack = { config, hash: snapshot.hash };
       const confirmed =
@@ -166,7 +174,7 @@ export function createConfigWriteReconciliation({
         if (!client) {
           return;
         }
-        const receipt = { ...submission, gatewayUrl: client.gatewayUrl };
+        const receipt = { ...submission, client, gatewayUrl: client.gatewayUrl };
         if (!submission.ack && !submission.rejected) {
           flight.snapshotAtDispatch = state.configSnapshot;
         }
@@ -261,9 +269,27 @@ export function createConfigWriteReconciliation({
         }
         if (canWriteDraft()) {
           clearInterruptedWrite();
-          if (interruptedRaw !== null && state.configSnapshot?.raw !== interruptedRaw) {
-            const snapshotRaw = state.configSnapshot?.raw;
-            const unchanged = draftBefore && snapshotRaw === draftBefore.originalRaw;
+          const snapshotRaw = state.configSnapshot?.raw;
+          const unchanged = draftBefore && snapshotRaw === draftBefore.originalRaw;
+          if (interrupted && snapshotRaw !== interruptedRaw && lastSubmission?.ack) {
+            if (state.configFormDirty) {
+              pauseAutoSaveDraftConnection();
+            } else {
+              clearAutoSaveDraftConnection();
+            }
+          } else if (
+            unchanged &&
+            interrupted?.operation === "save" &&
+            interrupted.form &&
+            interrupted.client === state.client &&
+            state.configFormDirty &&
+            state.configFormMode === "form" &&
+            state.configSnapshot?.hash === state.configDraftBaseHash
+          ) {
+            state.configAutoSaveStatus = "idle";
+            state.lastError = null;
+            resendDraft();
+          } else if (interruptedRaw !== null && snapshotRaw !== interruptedRaw) {
             if (draftBefore && unchanged && !draftBefore.dirty) {
               resetConfigPendingChanges(state);
             }
