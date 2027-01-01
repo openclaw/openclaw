@@ -31,7 +31,6 @@ import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepare
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -433,7 +432,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["locke
 );
 
 it.each([false, true])(
-  "keeps retired plugin files at Gateway start and in status, with broken database=%s",
+  "keeps retired plugin files aside at Gateway start, with broken database=%s",
   (broken) =>
     withOpenClawTestState({ label: "retired-plugin-files" }, async (state) => {
       await state.writeConfig({ plugins: { allow: ["device-pair"] } });
@@ -443,11 +442,13 @@ it.each([false, true])(
       if (broken) {
         await state.writeText("state/openclaw.sqlite", "broken database ".repeat(512));
         await expect(upgradeStateOnGatewayStart(state.env, () => true)).rejects.toThrow();
+        expect(fs.readFileSync(source, "utf8")).toBe("{}");
       } else {
         await upgradeStateOnGatewayStart(state.env, () => true);
-        expect(readStartupMigrationWarning()).toContain(`no longer used: ${source}`);
+        expect(fs.existsSync(source)).toBe(false);
+        const kept = state.statePath("retired-before-july-2026", "device-pair-notify.json");
+        expect(fs.readFileSync(kept, "utf8")).toBe("{}");
       }
-      expect(fs.readFileSync(source, "utf8")).toBe("{}");
     }),
 );
 

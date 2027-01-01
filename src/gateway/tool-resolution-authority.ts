@@ -7,6 +7,7 @@ import { readPersonalCronGrant } from "../agents/cron-creator-authority-context.
 import { participationAllowsTool } from "../agents/participation-ceiling.js";
 import {
   isInternalOwnerRequester,
+  isOwnerWebChatTurn,
   resolveRequesterToolPolicies,
 } from "../agents/requester-tool-policy.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
@@ -98,6 +99,7 @@ export async function resolveGatewayRequesterToolPolicies(
             ? "never"
             : "always"
           : "when-sender-id",
+      requesterIsOwner: isOwnerWebChatTurn(params),
       scheduledOwnerSender: params.scheduledToolPolicy?.ownerSender,
       groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
       requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",

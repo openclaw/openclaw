@@ -45,7 +45,7 @@ export const enUpdateToast = {
         "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
       doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
       managedServiceHandoffFailed:
-        "Update outcome unconfirmed. Ask whoever manages this Gateway to check its update status before retrying.",
+        "The result of this update is unknown. Check its status before trying again.",
       managedServiceHandoffSpawnFailed:
         "The update command didn’t start. Ask whoever manages this Gateway to check this installation’s update logs.",
       managedServiceHandoffParentTimeout:

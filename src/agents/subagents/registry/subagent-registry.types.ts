@@ -42,6 +42,7 @@ export type SubagentCompletionRequest = {
   startedAt?: number;
   suppressSessionEffects?: boolean;
   recoveryCurrent?: SubagentRecoveryCurrent;
+  recoveredAfterReadback?: boolean;
   sessionEffects?: SubagentSessionEffects;
   completionSnapshot?: { resultText: string | null; capturedAt: number };
   terminalReply?: AgentRunTerminalReplySnapshot;
@@ -178,6 +179,7 @@ export type SubagentRunRecord = Omit<
   retireAfterSettle?: true;
   requesterOrigin?: DeliveryContext;
   requesterOperatorSource?: QueuedOperatorRecoverySource;
+  toolsAllow?: string[];
   progressOrigin?: SubagentProgressOrigin;
   requesterDisplayKey: string;
   task: string;

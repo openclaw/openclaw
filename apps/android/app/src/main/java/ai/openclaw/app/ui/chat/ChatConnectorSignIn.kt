@@ -56,7 +56,7 @@ internal fun ChatConnectorSignInCard(
     ) {
       ClawRow(
         request.domain,
-        detail = nativeString("Opens in your browser. Signing in doesn’t approve any command."),
+        detail = nativeString("Opens in your browser. If this connection is shared, other people with access can use the account you connect. Signing in doesn’t approve any command."),
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_account_circle),
         horizontalPadding = 16.dp,
       )

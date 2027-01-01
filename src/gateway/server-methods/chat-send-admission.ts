@@ -52,7 +52,10 @@ import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import type { ClaimedChatImage } from "../chat-image-upload.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
-import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import {
+  isRestoredInputPaused,
+  readQueuedChatInputAdmission,
+} from "../queued-chat-input-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
@@ -512,6 +515,7 @@ export async function admitChatSend(
           acpMeta,
         );
         const idleForInput =
+          !p.replacesQueued &&
           (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
           !(admittedRunAbort.entry && hasEarlierTurnInput(admittedRunAbort.entry.input)) &&
@@ -520,6 +524,7 @@ export async function admitChatSend(
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined &&
+          !isRestoredInputPaused(clientRunId, latestEntry) &&
           !isChatSendSessionAwaitingResult(session, latestEntry);
         if (p.requireIdle && !idleForInput) {
           throw new Error(CHAT_SESSION_BUSY);
