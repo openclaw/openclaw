@@ -52,6 +52,7 @@ type PluginRegistryLifecycleStore = {
   registryResourceOwners?: WeakMap<PluginRegistry, PluginRegistry>;
   registryLifetimes?: WeakMap<PluginRegistry, PluginRegistryLifetime>;
   gatewayOwners?: WeakMap<PluginRegistry, PluginRegistryGatewayOwner | null>;
+  gatewayPublications?: WeakSet<PluginRegistry>;
   gatewayChannels?: WeakMap<PluginRegistry, ReadonlyMap<string, GatewayChannelAdmission>>;
   borrowedRecords?: WeakMap<PluginRegistry, WeakSet<PluginRecord>>;
 };
@@ -71,6 +72,7 @@ const registryLoads = (lifecycle.registryLoads ??= new WeakMap());
 const registryResourceOwners = (lifecycle.registryResourceOwners ??= new WeakMap());
 const registryLifetimes = (lifecycle.registryLifetimes ??= new WeakMap());
 const gatewayOwners = (lifecycle.gatewayOwners ??= new WeakMap());
+const gatewayPublications = (lifecycle.gatewayPublications ??= new WeakSet());
 const gatewayChannels = (lifecycle.gatewayChannels ??= new WeakMap());
 const borrowedRecords = (lifecycle.borrowedRecords ??= new WeakMap());
 const loadRegistryDisposer = (lifecycle.loadRegistryDisposer ??= createLazyRuntimeNamedExport(
@@ -104,6 +106,9 @@ export function bindPluginRegistryGatewayOwner(
 ): void {
   const key = getPluginRegistryResourceOwner(registry);
   const existing = gatewayOwners.get(key);
+  if (!admittedFrom) {
+    gatewayPublications.add(key);
+  }
   if (existing === undefined) {
     const inherited =
       admittedFrom && getPluginRegistryGatewayOwner(admittedFrom) === owner
@@ -157,10 +162,9 @@ export function isPluginRegistryGatewayViewOf(
 }
 
 export function getPluginRegistrySuccessor(registry: PluginRegistry): PluginRegistry | undefined {
-  const current = getPluginRegistryGatewayOwner(registry)?.current();
-  return current && current !== registry && !isPluginRegistryGatewayViewOf(registry, current)
-    ? current
-    : undefined;
+  const publication = getPluginRegistryResourceOwner(registry);
+  const current = getPluginRegistryGatewayOwner(publication)?.current();
+  return current !== publication && gatewayPublications.has(publication) ? current : undefined;
 }
 
 export function getPluginRegistryGatewayChannelRegistration(

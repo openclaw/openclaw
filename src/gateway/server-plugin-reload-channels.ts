@@ -157,9 +157,12 @@ export function createPluginReloadChannels({
         channelTargets.add(channel.plugin.id);
       }
     }
-    const refreshSkillCommands = canChangeSkillCommands(nextMetadata, changedPluginIds);
+    const canOverlap = [...previousRegistry.plugins, ...nextRegistry.plugins].some(
+      ({ id, generationOverlap }) => generationOverlap === true && changedPluginIds.has(id),
+    );
+    const mustRestart = canOverlap || canChangeSkillCommands(nextMetadata, changedPluginIds);
     for (const { plugin, pluginId } of nativeCommandChannels) {
-      if (refreshSkillCommands || !preparesCommandsPerInvocation(pluginId)) {
+      if (mustRestart || !preparesCommandsPerInvocation(pluginId)) {
         channelTargets.add(plugin.id);
       }
     }

@@ -876,19 +876,23 @@ it.each([
     restarts: ["native", "plain"],
   },
   {
-    reload: "an overlapping plugin that is still handling a call",
+    reload: "an overlapping plugin beside another plugin's command",
     adapter: bundled,
     overlap: true,
-    holdsCall: true,
-    restarts: [],
+    restarts: ["native"],
+  },
+  {
+    reload: "an overlapping plugin that adds a command beside another plugin's command",
+    adapter: bundled,
+    overlap: true,
+    addsCommand: true,
+    restarts: ["native", "plain"],
   },
 ])("restarts $restarts when reloading $reload", async (row) => {
   const adapterId = row.adapterId ?? "slack";
   const starts: string[] = [];
-  const call = heldWork();
   let firstLoads = 0;
-  let prepareRetained = () => async (): Promise<unknown> => undefined;
-  const runRetained = () => prepareRetained()();
+  let runRetained = async (): Promise<unknown> => undefined;
   const makeSnapshot = (generation: 0 | 1) => {
     const skill = row.skills?.[generation];
     const installedAt = row.installedAt?.[generation];
@@ -937,10 +941,6 @@ it.each([
       const handler = async () => ({ text: "ok" });
       if (owner === "first") {
         firstLoads += 1;
-        api.registerGatewayMethod("first.hold", async ({ respond }) => {
-          await call.run();
-          respond(true);
-        });
         if (row.addsCommand && firstLoads > 1) {
           api.registerCommand({ name: "added", description: "k", handler });
         }
@@ -954,19 +954,18 @@ it.each([
           starts.push(id);
           const candidate = createPluginCommandRuntime().listNativeCandidates(id)[0];
           const inStartupScope = AsyncLocalStorage.snapshot();
-          prepareRetained = () =>
-            inStartupScope(() => {
+          runRetained = () =>
+            inStartupScope(async () => {
               expect(abortSignal.aborted).toBe(false);
               expect(isActiveRunSafePluginCommand("/go", { channel: id })).toBe(true);
               const dispatch = candidate?.prepareDispatch();
               assert(dispatch?.kind === "plugin");
-              return () =>
-                dispatch.execute({
-                  channel: id,
-                  isAuthorizedSender: true,
-                  commandBody: "/go",
-                  config: {},
-                });
+              return dispatch.execute({
+                channel: id,
+                isAuthorizedSender: true,
+                commandBody: "/go",
+                config: {},
+              });
             });
           await waitForChannelAbort(abortSignal);
         };
@@ -980,37 +979,19 @@ it.each([
   try {
     await manager.startChannel("plain");
     await manager.startChannel("native");
-    const held = row.holdsCall && invokeReloadMethod(fixture.previousRegistry, "first.hold");
-    if (held) {
-      await call.entered;
-    }
-    const preparedBefore = prepareRetained();
     await fixture.reload(undefined, undefined, row.changedPaths);
     expect(starts.slice(2).toSorted()).toEqual(row.restarts);
     await expect(runRetained()).resolves.toEqual({ text: "ok" });
-    if (held) {
-      await expect(preparedBefore()).resolves.toMatchObject({
-        text: expect.stringContaining("registry changed"),
-      });
-      expect(fixture.firstStop).not.toHaveBeenCalled();
-      call.release();
-      await held;
-      await fixture.runtime.kernel.pluginMetadata.waitForRetirement();
-      expect(fixture.firstStop).toHaveBeenCalledOnce();
-      await expect(runRetained()).resolves.toEqual({ text: "ok" });
-    }
   } finally {
-    call.release();
     await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
   }
 });
 
 it.each([
-  { reply: "holds the plugin", otherCommand: true, cleanupFails: false },
-  { reply: "does not hold the plugin", otherCommand: false, cleanupFails: false },
-  { reply: "does not hold the plugin", otherCommand: false, cleanupFails: true },
+  { cleanup: "succeeds", cleanupFails: false },
+  { cleanup: "fails", cleanupFails: true },
 ])(
-  "delivers a reply that $reply when an overlapping reload adds a command (other command: $otherCommand, cleanup fails: $cleanupFails)",
+  "keeps replies and the published plugin when an overlapping plugin adds the first command (cleanup $cleanup)",
   async (row) => {
     const work = heldWork();
     const cleanupFailure = new Error("candidate cleanup failed");
@@ -1023,16 +1004,11 @@ it.each([
       candidateStart: () => assert.fail("candidate start failed"),
       expectedMetadataCloseError: row.cleanupFails ? cleanupFailure : undefined,
       register(api, owner, record) {
-        const handler = async () => ({ text: "ok" });
         if (owner === "first") {
           const load = ++loads;
           api.registerGatewayMethod("first.answer", ({ respond }) => respond(true, { load }));
-          api.registerGatewayMethod("first.reply", async ({ respond }) => {
-            await work.run();
-            respond(true);
-          });
           if (load > 1) {
-            api.registerCommand({ name: "added", description: "k", handler });
+            api.registerCommand({ name: "added", description: "k", handler: async () => ({}) });
             assert(api.lifecycle.onDispose);
             api.lifecycle.onDispose(() => {
               if (row.cleanupFails) {
@@ -1043,14 +1019,8 @@ it.each([
           return;
         }
         Object.assign(record, bundled);
-        if (row.otherCommand) {
-          api.registerCommand({ name: "go", description: "k", handler });
-        }
         const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
-          const answer =
-            row.reply === "holds the plugin"
-              ? invokeReloadMethod(fixture.previousRegistry, "first.reply")
-              : work.run();
+          const answer = work.run();
           const cancelled = waitForChannelAbort(abortSignal);
           replies.push(
             Promise.race([answer.then(() => "delivered"), cancelled.then(() => "cancelled")]),

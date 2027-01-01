@@ -26,9 +26,14 @@ import {
 import type { OpenClawPluginCommandDefinition } from "./plugin-command.types.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
-import { bindPluginRegistryGatewayOwner, markPluginRegistryRetired } from "./registry-lifecycle.js";
+import {
+  bindPluginRegistryGatewayOwner,
+  getPluginRegistryGatewayOwner,
+  markPluginRegistryRetired,
+} from "./registry-lifecycle.js";
 import {
   clearActivePluginRegistry,
+  createPluginRegistryOwner,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "./runtime.js";
@@ -383,35 +388,77 @@ describe("plugin command runtime", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it("prepares retained commands against the replacement registry and refuses stale ones", async () => {
-    const first = createEmptyPluginRegistry();
-    const retired = vi.fn(async () => ({ text: "old" }));
-    registerCommand(first, { name: "stay", handler: async () => ({ text: "retained" }) });
-    registerCommand(first, { name: "swap", handler: retired });
-    registerCommand(first, { name: "gone", handler: retired });
-    setActivePluginRegistry(first);
-    const [stay, swap, gone] = createPluginCommandRuntime().listNativeCandidates("telegram");
-    const preparedBefore = requirePluginDispatch(stay!);
+  it.each([
+    { predecessor: "retired", retire: true },
+    { predecessor: "still finishing work", retire: false },
+  ])(
+    "prepares retained commands against the replacement registry and refuses stale ones ($predecessor)",
+    async ({ retire }) => {
+      const first = createEmptyPluginRegistry();
+      const retired = vi.fn(async () => ({ text: "old" }));
+      registerCommand(first, { name: "stay", handler: async () => ({ text: "retained" }) });
+      registerCommand(first, { name: "swap", handler: retired });
+      registerCommand(first, { name: "gone", handler: retired });
+      setActivePluginRegistry(first);
+      const [stay, swap, gone] = createPluginCommandRuntime().listNativeCandidates("telegram");
+      const preparedBefore = requirePluginDispatch(stay!);
+
+      const next = createEmptyPluginRegistry();
+      next.commands.push(first.commands[0]!);
+      registerCommand(next, { name: "swap", handler: async () => ({ text: "new" }) });
+      bindPluginRegistryGatewayOwner(first, { current: () => next });
+      setActivePluginRegistry(next);
+      if (retire) {
+        markPluginRegistryRetired(first);
+      }
+
+      const run = (dispatch: PluginCommandDispatch) => dispatch.execute(executionContext);
+      await expect(run(requirePluginDispatch(stay!))).resolves.toEqual({ text: "retained" });
+      for (const stale of [
+        preparedBefore,
+        requirePluginDispatch(swap!),
+        requirePluginDispatch(gone!),
+      ]) {
+        await expect(run(stale)).resolves.toMatchObject({
+          text: expect.stringContaining("registry changed"),
+        });
+      }
+      expect(retired).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps an agent workspace's command in its own registry across a Gateway reload", async () => {
+    const gateway = createEmptyPluginRegistry();
+    registerCommand(gateway, { name: "shared", handler: async () => ({ text: "shared" }) });
+    setActivePluginRegistry(gateway);
+    const owner = createPluginRegistryOwner(gateway);
+    const workspace = createEmptyPluginRegistry();
+    registerCommand(workspace, {
+      name: "local",
+      activeRunSafe: true,
+      handler: async () => ({ text: "workspace" }),
+    });
+    bindPluginRegistryGatewayOwner(workspace, getPluginRegistryGatewayOwner(gateway)!, gateway);
+    const inWorkspace = <T>(run: () => T) => withPluginRuntimeRegistryScope(workspace, run);
+    const matchLocal = () => match(createPluginCommandRuntime(), "/local");
+    const preparedBefore = inWorkspace(matchLocal);
 
     const next = createEmptyPluginRegistry();
-    next.commands.push(first.commands[0]!);
-    registerCommand(next, { name: "swap", handler: async () => ({ text: "new" }) });
-    bindPluginRegistryGatewayOwner(first, { current: () => next });
+    next.commands.push(...gateway.commands);
     setActivePluginRegistry(next);
-    markPluginRegistryRetired(first);
-
-    const run = (dispatch: PluginCommandDispatch) => dispatch.execute(executionContext);
-    await expect(run(requirePluginDispatch(stay!))).resolves.toEqual({ text: "retained" });
-    for (const stale of [
-      preparedBefore,
-      requirePluginDispatch(swap!),
-      requirePluginDispatch(gone!),
-    ]) {
-      await expect(run(stale)).resolves.toMatchObject({
-        text: expect.stringContaining("registry changed"),
-      });
+    owner.publish(next);
+    try {
+      for (const prepared of [preparedBefore, inWorkspace(matchLocal)]) {
+        await expect(prepared?.dispatch.execute(executionContext)).resolves.toEqual({
+          text: "workspace",
+        });
+      }
+      expect(
+        inWorkspace(() => isActiveRunSafePluginCommand("/local", { channel: "telegram" })),
+      ).toBe(true);
+    } finally {
+      await owner.close();
     }
-    expect(retired).not.toHaveBeenCalled();
   });
 
   it("keeps overlapping executions locked until both handlers settle", async () => {
