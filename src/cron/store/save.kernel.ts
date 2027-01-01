@@ -122,7 +122,8 @@ function assertCronStoreChangesCurrent(
     if (
       (before &&
         current &&
-        resolveCronJobConfigRevision(current) !== resolveCronJobConfigRevision(before)) ||
+        (current.failureDeliveryIntent !== before.failureDeliveryIntent ||
+          resolveCronJobConfigRevision(current) !== resolveCronJobConfigRevision(before))) ||
       (after && before && !current) ||
       (after && !before && current && !opts?.preserveConcurrentAdds)
     ) {
