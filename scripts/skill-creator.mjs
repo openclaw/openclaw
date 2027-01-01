@@ -56,13 +56,11 @@ function decimalDigits(value) {
 const integerRadices = {
   2: [/^(?:0b)?([01]+)$/i, "0b"],
   8: [/^(?:0o)?([0-7]+)$/i, "0o"],
-  // CPython's default conversion limit applies to decimal, including each base-60 part.
   10: [/^([0-9]{1,4300})$/, ""],
   16: [/^(?:0x)?([0-9a-f]+)$/i, "0x"],
 };
 
 function integerPart(value, radix) {
-  // int(text, base) accepts Unicode decimal digits, a sign and its own radix prefix.
   const text = decimalDigits(value).replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
   const digits = text.replace(/^[+-]/, "");
   const [grammar, prefix] = integerRadices[radix];
@@ -83,8 +81,6 @@ function resolveInteger(value) {
 
 function resolveBinary(value) {
   if (Buffer.byteLength(value) !== value.length) throw new Error("Invalid !!binary character");
-  // The legacy skills CI pinned CPython 3.14.8. Its decoder counts every data
-  // character, even after padding. Older Pythons and Buffer.from truncate there.
   const encoded = value.replace(/[^A-Za-z0-9+/=]/g, "");
   const digits = encoded.replaceAll("=", "");
   const rest = digits.length % 4;
@@ -124,8 +120,6 @@ function resolveTimestamp(value) {
   if (!match) throw new Error("Invalid !!timestamp value");
   const [, year, month, day, hour, minute, second, fraction, sign, tzHour, tzMinute] = match;
   const date = new Date(0);
-  // Date.UTC remaps years below 100. Check the source date before applying the
-  // offset so rolling into the next month cannot turn an invalid date valid.
   date.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
   const offset = Number(tzHour ?? 0) * 60 + Number(tzMinute ?? 0);
   if (
@@ -148,21 +142,13 @@ function resolveTimestamp(value) {
   return new Date(date.getTime() - (sign === "-" ? -offset : offset) * 60_000);
 }
 
-// The shipped validator used PyYAML's SafeLoader. Its implicit scalar grammar
-// preserves single-letter names, invalid octal forms, short dates and
-// exponent-only descriptions as strings.
 function skillYamlTags(tags) {
   const resolved = tags.flatMap((tag) => {
-    // SafeLoader constructs every set entry and retains its key, even when
-    // the entry has a non-null value.
     if (tag.tag === yamlTag("set")) return { ...tag, resolve: undefined };
-    // The library collapses each pairs/omap entry before aliases can see its
-    // anchors. SafeLoader keeps the mapping intact until construction.
     if (pairSequenceTags.has(tag.tag)) return { ...tag, nodeClass: undefined, resolve: undefined };
     if (tag.tag === "tag:yaml.org,2002:null") return [tag, { ...tag, default: false }];
     if (tag.tag === "tag:yaml.org,2002:binary") return { ...tag, resolve: resolveBinary };
     if (tag.tag === mergeTag) {
-      // Resolve merge markers in value position too, so construction can reject them.
       return [
         { ...tag, default: true },
         { ...tag, default: false },
@@ -189,7 +175,6 @@ function skillYamlTags(tags) {
         return { ...tag, test: /^(?:[-+]?\d[\d_]*\.[\d_]*|\.\d[\d_]*)[eE][-+]\d+$/ };
       }
       if (!tag.format && tag.test.test("1.")) {
-        // An explicit tag chooses its constructor independently of the implicit grammar.
         return [
           { ...tag, test: /^(?:[-+]?\d[\d_]*\.[\d_]*|\.\d[\d_]*)$/ },
           { ...tag, default: false, resolve: explicitFloat },
@@ -275,8 +260,6 @@ function constructedNodes(doc, targets, projected) {
       const pair = view.entries[index];
       const key = targets.get(pair.key) ?? pair.key;
       if (!isMergeKey(key)) {
-        // SafeLoader retags value keys before construction. Mapping-shaped
-        // keys then use the same scalar projection as an explicit !!str.
         if (valueKey(key)) {
           strings.add(key);
           if (isMap(key)) projected.add(key);
@@ -284,8 +267,6 @@ function constructedNodes(doc, targets, projected) {
         index++;
         continue;
       }
-      // A recursive merge sees the remaining entries after the current key
-      // has been removed. Keep the syntax tree intact for alias resolution.
       view.entries.splice(index, 1);
       const operand = targets.get(pair.value) ?? pair.value;
       if (isMap(operand)) merged.push(flattenMapping(operand));
@@ -295,7 +276,6 @@ function constructedNodes(doc, targets, projected) {
           if (!isMap(source)) throw new Error("Merge requires a mapping");
           return flattenMapping(source);
         });
-        // Flatten in source order. Earlier sequence operands take precedence.
         for (let i = sources.length - 1; i >= 0; i--) merged.push(sources[i]);
       } else throw new Error("Merge requires a mapping or sequence of mappings");
     }
@@ -307,12 +287,9 @@ function constructedNodes(doc, targets, projected) {
     const entries = new Set();
     const output = new Set();
     let arity = 0;
-    // Constructors visit a node once. Tuple wrappers still distinguish zero,
-    // one and multiple entries, including repeated references to the same pair.
     for (const part of [...merged, own]) {
       arity = Math.min(2, arity + (part.arity ?? part.entries.length));
       for (const entry of part.entries) entries.add(entry);
-      // Repeated aliases construct once, but their last insertion still wins.
       for (const entry of part.output ?? part.entries) {
         output.delete(entry);
         output.add(entry);
@@ -323,8 +300,6 @@ function constructedNodes(doc, targets, projected) {
     return result;
   }
   function construct(node) {
-    // A merge key is consumed by flattenMapping. A reference to the same
-    // anchor in a value or tuple position still needs its own role check.
     if (isMergeKey(targets.get(node) ?? node)) throw new Error("Merge tag requires a mapping key");
     if (!node || live.has(node)) return;
     live.add(node);
@@ -340,8 +315,6 @@ function constructedNodes(doc, targets, projected) {
     } else if (isCollection(node)) pending.push(node);
   }
   construct(doc.contents);
-  // SafeLoader creates containers first, then populates them in order. Each
-  // mapping turns its value-tagged keys into strings before constructing values.
   for (const coll of pending) {
     if (isSeq(coll) && pairSequenceTags.has(coll.tag)) {
       for (const child of coll.items) {
@@ -349,8 +322,6 @@ function constructedNodes(doc, targets, projected) {
         const view = flattened.get(item);
         if (!isMap(item) || (view?.arity ?? item.items.length) !== 1)
           throw new Error("Expected a single mapping entry in pairs or omap");
-        // PyYAML constructs these as tuples. The enclosing mapping is only
-        // constructed as a dictionary if another reference requests it.
         const [entry] = view?.entries ?? item.items;
         construct(entry.key);
         construct(entry.value);
@@ -399,8 +370,6 @@ function constructFields(doc, source) {
     Pair(_position, pair, parents) {
       const parent = parents.at(-1);
       if (!isMap(parent) || !parent.flow || !pair.srcToken) return;
-      // SafeLoader accepts multiline explicit keys and key-only flow entries.
-      // An implicit key followed by a colon must end on the line where it began.
       const { start, key, sep } = pair.srcToken;
       const colon = sep?.find((token) => token.type === "map-value-ind");
       if (!colon || start.some((token) => token.type === "explicit-key-ind")) return;
@@ -412,8 +381,6 @@ function constructFields(doc, source) {
         throw new Error("Implicit mapping key is too long");
     },
     Node(position, node, parents) {
-      // The composer reports explicit tags on their property token and implicit
-      // tags on the scalar. A block map can start at exactly its first key.
       if (problems.length) {
         if (node.tag) {
           const parent = parents.at(-1);
@@ -437,8 +404,6 @@ function constructFields(doc, source) {
     },
   });
   const { live, fields } = constructedNodes(doc, targets, projected);
-  // Composition validates syntax throughout the document. Merges read mapping
-  // entries directly, and scalar-tagged maps construct only their selected value.
   for (const problem of problems) {
     const tagProblem =
       problem.code === "TAG_RESOLVE_FAILED" || problem.code === "BAD_COLLECTION_TYPE";
@@ -483,7 +448,6 @@ async function validate(directory) {
       { cause: error },
     );
   }
-  // Match the legacy splitlines() boundaries, including file, group and record separators.
   for (const separator of ["\x1c", "\x1d", "\x1e"]) {
     text = text.replaceAll(separator, "\n");
   }
@@ -572,8 +536,6 @@ async function lstatIfPresent(file) {
 }
 
 async function outputTarget(file) {
-  // Resolve a dangling output symlink too. Repacking replaces its destination,
-  // preserving an operator's link. realpath reports cycles and other failures.
   try {
     return await realpath(file);
   } catch (error) {
@@ -588,8 +550,6 @@ async function outputTarget(file) {
     const parts = link.slice(root.length).split(process.platform === "win32" ? /[\\/]+/ : /\/+/);
     const name = parts.pop();
     let parent = root || path.dirname(file);
-    // Bun normalizes ".." before realpath. Resolve each physical directory
-    // first so a dangling archive link never redirects publication to a neighbor.
     for (const part of parts) {
       parent = await realpath(path.join(parent, part));
       if (!(await lstat(parent)).isDirectory()) throw new Error("Not a directory: " + parent);
@@ -637,7 +597,6 @@ async function writeArchive(root, staging, target, archive) {
   const entries = await listFiles(root, staging, target);
   const sink = createWriteStream(archive, { flags: "wx" });
   const closed = finished(sink);
-  // An early output error can precede the first asynchronous file read.
   closed.catch(() => {});
   try {
     const zip = new ZipWriter(Writable.toWeb(sink), {
@@ -667,7 +626,6 @@ async function writeArchive(root, staging, target, archive) {
         if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) {
           throw new Error("Skill file changed during packaging: " + entry.file);
         }
-        // A read error must release the stream's reference before finally closes the handle.
         const stream = Readable.toWeb(input.createReadStream({ autoClose: false }));
         await zip.add(entry.name, stream, {
           uncompressedSize: info.size,

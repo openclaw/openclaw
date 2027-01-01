@@ -599,8 +599,6 @@ export async function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
     if (listSkillCreatorOutputs(phaseParams).length === 0) {
       return;
     }
-    // Source launches and release builds share this owner; run-node's tracked
-    // inputs and required outputs keep current launches out of postbuild.
     execFileSync(
       resolveNodeRuntimeExecutable({ env: params.env }) ?? process.execPath,
       [path.join(rootDir, "scripts/prepare-skill-creator.mjs")],

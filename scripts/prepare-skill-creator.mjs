@@ -32,7 +32,6 @@ async function standaloneCli() {
       [yamlRoot, zipRoot].map((dir) => readFile(path.join(dir, "LICENSE"), "utf8")),
     ),
   );
-  // The ZIP distribution also credits bundled codec authors in its module headers.
   for (const source of Object.keys(result.metafile.inputs).toSorted()) {
     const relative = path.relative(zipRoot, path.resolve(root, source));
     if (relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {

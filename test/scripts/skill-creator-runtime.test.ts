@@ -26,8 +26,6 @@ it("refreshes missing or changed skill-creator assets while current source launc
   const cwd = dirs.make("skill-creator-runtime-");
   const output = "skills/skill-creator/scripts/skill-creator.mjs";
   writeSkillCreatorSourceFixture(cwd);
-  // This fixture isolates CLI freshness. Real declared-tree packaging is covered
-  // in skill-creator.test.ts; it must not download a sandbox runtime here.
   const manifest = path.join(cwd, "skills/skill-creator/SKILL.md");
   fs.writeFileSync(manifest, fs.readFileSync(manifest, "utf8").replace(/^metadata:.*\n/mu, ""));
   await setupStampedProject(cwd, {
