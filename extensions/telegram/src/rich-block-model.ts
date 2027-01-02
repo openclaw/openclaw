@@ -315,7 +315,10 @@ function captionToPlainText(caption: RichBlockCaption | undefined): string {
   return caption ? richTextWithCreditToPlainText(caption).trim() : "";
 }
 
-export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): string {
+export function inputRichBlocksToPlainText(
+  blocks: readonly InputRichBlock[],
+  renderMedia: (media: string) => string = (media) => media,
+): string {
   type Frame = {
     blocks: readonly InputRichBlock[];
     index: number;
@@ -404,19 +407,19 @@ export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): s
         }
         break;
       case "photo":
-        push(`${captionToPlainText(block.caption)} ${block.photo.media}`.trim());
+        push(`${captionToPlainText(block.caption)} ${renderMedia(block.photo.media)}`.trim());
         break;
       case "video":
-        push(`${captionToPlainText(block.caption)} ${block.video.media}`.trim());
+        push(`${captionToPlainText(block.caption)} ${renderMedia(block.video.media)}`.trim());
         break;
       case "audio":
-        push(`${captionToPlainText(block.caption)} ${block.audio.media}`.trim());
+        push(`${captionToPlainText(block.caption)} ${renderMedia(block.audio.media)}`.trim());
         break;
       case "animation":
-        push(`${captionToPlainText(block.caption)} ${block.animation.media}`.trim());
+        push(`${captionToPlainText(block.caption)} ${renderMedia(block.animation.media)}`.trim());
         break;
       case "voice_note":
-        push(`${captionToPlainText(block.caption)} ${block.voice_note.media}`.trim());
+        push(`${captionToPlainText(block.caption)} ${renderMedia(block.voice_note.media)}`.trim());
         break;
       case "map":
         push(
