@@ -348,6 +348,9 @@ final class OpenClawChatComposerCapabilityState {
     var phase = Phase.idle
     var addRows: ChatComposerAddRows?
     var catalog = OpenClawChatComposerCapabilityCatalog()
+    /// The last complete read on this connection. Another chat with the same agent starts from it.
+    var lastRead: (agentID: String, catalog: OpenClawChatComposerCapabilityCatalog)?
+    var reusesLastRead = false
     var isMutating = false
     var notice: String?
     var errorMessage: String?

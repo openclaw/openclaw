@@ -1,5 +1,4 @@
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { expect, onTestFinished } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/config.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
@@ -7,7 +6,6 @@ import { admitScheduledOccurrence } from "../../../cron/execution-context-admiss
 import { runCronIsolatedAgentTurn } from "../../../cron/isolated-agent/run.js";
 import { CronService } from "../../../cron/service.js";
 import { createNoopLogger } from "../../../cron/service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "../../../cron/service/jobs-tool-policy.js";
 import { runCronSessionTurn } from "../../../cron/session-run.js";
 import {
   createOperatorRecoveryFixture,
@@ -17,7 +15,6 @@ import { createScheduledGatewayRunner } from "../../../gateway/scheduled-run-gat
 import { setCanonicalUserProfileRole } from "../../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../../test-utils/gateway-scheduler-clock.js";
-import { captureScheduledOperatorSource } from "../../operator-run-recovery-source.js";
 import type { NativePluginSpawnTestOptions } from "./subagent-spawn.production-boundary.test-support.js";
 
 type CronAccessProofOptions = NativePluginSpawnTestOptions & { parentSessionKey: string };
@@ -58,7 +55,7 @@ export async function runCronAccessLifecycle({
   };
   const profile = ensureProfileForEmail("cron-access@example.test");
   await setCanonicalUserProfileRole(profile.id, "runner");
-  const recovery = await createOperatorRecoveryFixture({
+  await createOperatorRecoveryFixture({
     stateDir: bound.cfg.agents!.defaults!.workspace!,
     context,
     config: bound.cfg,
@@ -69,15 +66,6 @@ export async function runCronAccessLifecycle({
     { storePath: bound.storePath, sessionKey: options.parentSessionKey },
     { createdActor: { type: "human", source: "profile", id: profile.id } },
   );
-  const restored = await recovery.restore();
-  const operatorSource = captureScheduledOperatorSource({
-    authority: restored.authority,
-    agentId: "main",
-    independent: true,
-    sourceRunId: "cron-access-source",
-  });
-  restored.release();
-
   const cron = new CronService({
     scheduler: createTestGatewayScheduler(),
     runSchedulerOwned: createScheduledGatewayRunner(context.resolveGatewayContext),
@@ -126,7 +114,7 @@ export async function runCronAccessLifecycle({
       delivery: { mode: "none" },
       cyberAccessProgram: program,
     },
-    { operatorSource },
+    { saver: { profileId: profile.id } },
   );
   context.cron = cron;
   if (adapter === "cron-session") {
@@ -148,17 +136,7 @@ export async function runCronAccessLifecycle({
   }
   if (outcome === "allowed") {
     expect(await cron.run(job.id, "force")).toMatchObject({ ok: true, ran: true });
-    await cron.update(
-      job.id,
-      { cyberAccessProgram: "standard" },
-      {
-        operatorSource,
-        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-          ...expectDefined(cron.getJob(job.id), "current job"),
-          cyberAccessProgram: "standard",
-        }),
-      },
-    );
+    await cron.update(job.id, { cyberAccessProgram: "standard" });
     expect(await cron.run(job.id, "force")).toMatchObject({ ok: true, ran: true });
     expect(writes).toHaveLength(3);
     expect(writes[1]).toMatchObject({ access_programs: { cyber: program } });

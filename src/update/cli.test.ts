@@ -15,6 +15,7 @@ import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as gatewayCall from "../gateway/call.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import * as executables from "../infra/executable-path.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import type { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
@@ -190,8 +191,13 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
         : { runId: null, ok: false, message: "refused for the test" };
     }
     if (request.method === "update.runs.get" && runsGet.length) {
-      const { run } = runsGet.shift()!();
-      return { run: run ? createUpdateRunRecordFixture(gatewayRunId, run) : null };
+      const read = async () => {
+        const { run } = runsGet.shift()!();
+        return { run: run ? createUpdateRunRecordFixture(gatewayRunId, run) : null };
+      };
+      const result = await read();
+      await request.onResponse?.(vi.fn().mockImplementation(read), request.signal!, result);
+      return result;
     }
     throw new Error(`unexpected ${request.method}`);
   },
@@ -646,7 +652,7 @@ it.each([true, false])(
       expect(output).toHaveBeenCalledWith(
         expect.objectContaining({ status: "running", phase: "activating", finishedAtMs: null }),
       );
-      expect(log).not.toHaveBeenCalled();
+      expect(log.mock.calls).toEqual([["activating"]]);
     } else {
       expect(log.mock.calls.map(([message]) => message)).toContain(
         "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result.",
@@ -1466,6 +1472,14 @@ it.each([
   { ...newerBunPackage, action: "restart", failedBuild: "different-build" },
   { ...newerBunPackage, action: undefined, failedBuild: "installed" },
   { manager: "bun", version: "2026.11.7", target: false, action: "restart", pending: false },
+  ...(["bin/openclaw", "../other/openclaw.mjs"] as const).map((shell) => ({
+    manager: "npm" as const,
+    version: "2026.11.7" as const,
+    target: false as const,
+    action: "start" as const,
+    pending: false as const,
+    shell,
+  })),
 ] as const)(
   "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
   async (scenario) => {
@@ -1548,6 +1562,8 @@ it.each([
     }
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
+      const shell = "shell" in scenario ? scenario.shell : "openclaw.mjs";
+      vi.spyOn(executables, "resolveExecutablePath").mockReturnValue(path.join(frontend, shell));
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
       expect(await tryAdoptInstalledPackageForGateway({ json: true, action })).toBe(
         pending ? "prepared-without-forwarding" : undefined,
@@ -1555,9 +1571,13 @@ it.each([
       expect(stdout).not.toHaveBeenCalled();
       if (!target && !pending) {
         await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
-        expect(await fs.readFile(path.join(frontend, ".openclaw-launcher"), "utf8")).toBe(
-          `${launcher}\n`,
-        );
+        const marker = path.join(frontend, ".openclaw-launcher");
+        const attached = fs.readFile(marker, "utf8");
+        if (shell.startsWith("..")) {
+          await expect(attached).rejects.toMatchObject({ code: "ENOENT" });
+        } else {
+          await expect(attached).resolves.toBe(`${launcher}\n`);
+        }
         return;
       }
     } else {
@@ -1646,6 +1666,16 @@ it.each(["pending", "trial", "restoring"] as const)(
   },
 );
 
+it.each(["lab", "default"])("keeps --profile %s in update hints", async (profile) => {
+  vi.stubEnv("OPENCLAW_PROFILE", profile);
+  expect(await waitForReleaseUpdateFailure()).toContain(
+    `\`openclaw --profile ${profile} update status\``,
+  );
+  expect(new installationIdentity.UnverifiedForegroundUpdateOwnerError(123).message).toContain(
+    `\`openclaw --profile ${profile} update\``,
+  );
+});
+
 it("waits for activation of an old pending trial instead of expiring its preparation clock", async () => {
   const trial = await createTrialPending({
     runId: "delayed-adoption",
@@ -1730,7 +1760,7 @@ it("logs phases once and deduplicates preparation progress across the restart", 
   expect(json).not.toHaveBeenCalled();
 });
 
-it("routes preparation progress to stderr for --tag --json", async () => {
+it("logs preparation progress as information for --tag --json", async () => {
   install.kind = "package";
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
@@ -1754,7 +1784,7 @@ it("routes preparation progress to stderr for --tag --json", async () => {
     tag: "./openclaw-next.tgz",
   });
 
-  expect(log).not.toHaveBeenCalled();
-  expect(error).toHaveBeenCalledWith("staging: prepare:install");
+  expect(log).toHaveBeenCalledWith("staging: prepare:install");
+  expect(error).not.toHaveBeenCalled();
   expect(json).toHaveBeenCalledTimes(1);
 });

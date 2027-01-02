@@ -1,4 +1,6 @@
-import { expect, it } from "vitest";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it, vi } from "vitest";
+import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
 import {
   createPluginCache,
   preparePluginCacheFact,
@@ -7,9 +9,33 @@ import {
 } from "../../../plugins/plugin-cache.js";
 import { PluginInventoryRetiredError } from "../../../plugins/plugin-instance-error.js";
 import { isPreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
+import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { useContextEngineAttemptHarness } from "./attempt-context-engine.test-support.js";
 
 const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:inventory-retired");
+
+it("lets a sandbox-required plugin admit a prepared sandbox", async () => {
+  hoisted.resolveSandboxContextMock.mockResolvedValue(createSandboxTestContext());
+  const gate = vi.fn(async (_event: unknown, ctx: unknown) =>
+    isRecord(ctx) && ctx.sandboxed === true
+      ? { outcome: "pass" as const }
+      : { outcome: "block" as const, reason: "Sandbox required" },
+  );
+  const { runner } = createHookRunnerWithRegistry([
+    { hookName: "before_agent_run", handler: gate },
+  ]);
+  hoisted.getGlobalHookRunnerMock.mockReturnValue(runner);
+  const sessionPrompt = vi.fn(async () => {});
+  await runAttempt({
+    attemptOverrides: {
+      config: { agents: { defaults: { sandbox: { mode: "all" } } } },
+      sessionPersistence: "detached",
+    },
+    sessionPrompt,
+  });
+  expect(gate.mock.calls[0]?.[1]).toMatchObject({ sandboxed: true });
+  expect(sessionPrompt).toHaveBeenCalledOnce();
+});
 
 async function attemptFailure(buildTools: () => Promise<unknown>) {
   hoisted.createOpenClawCodingToolsMock.mockImplementation(buildTools as never);

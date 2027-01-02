@@ -66,6 +66,7 @@ import {
   assertRemoteControlUiIngressCurrent,
   isOpenClawIdBrowserChannelRequest,
 } from "./ingress-attribution.js";
+import { handleManagedImageThumbnailResponse } from "./managed-image-thumbnail-response.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 import { projectPendingInputMessage } from "./server-methods/chat-pending-inputs.js";
@@ -482,17 +483,14 @@ export async function handleControlUiAssistantMediaRequest(
       );
       await byteStream.close();
       await publishResponse(() => {
-        res.setHeader("Content-Type", thumbnail.mimeType);
-        res.setHeader("Content-Length", String(thumbnail.data.byteLength));
-        res.setHeader("Cache-Control", "private, no-cache");
-        res.setHeader(
-          "Content-Disposition",
-          buildAssistantMediaContentDisposition(
+        handleManagedImageThumbnailResponse(req, res, {
+          thumbnail,
+          cacheControl: "private, no-cache",
+          contentDisposition: buildAssistantMediaContentDisposition(
             `${filename}-preview${thumbnail.extension}`,
             thumbnail.mimeType,
           ),
-        );
-        res.end(req.method === "HEAD" ? undefined : thumbnail.data);
+        });
       });
       return true;
     }

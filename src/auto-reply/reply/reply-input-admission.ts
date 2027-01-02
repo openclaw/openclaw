@@ -5,7 +5,10 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import { derivePersistedSessionLifecyclePatch } from "../../config/sessions/session-run-lifecycle-projection.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
-import { captureChatRunRecoveryStart } from "../../gateway/operator-run-recovery-source.js";
+import {
+  captureChatRunRecoveryStart,
+  isRecoverableChatInput,
+} from "../../gateway/operator-run-recovery-source.js";
 import { resolveSessionWorkerPlacementContext } from "../../gateway/session-worker-placement-context.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -21,6 +24,7 @@ import {
   acquireReplyOperationSessionActor,
   getReplyOperationSessionTarget,
 } from "../../sessions/session-controller.state.js";
+import { captureRunSourcePolicy } from "../../sessions/source-policy.js";
 import { bindDeferredUserTurnAdmission } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
@@ -113,11 +117,14 @@ export function createReplyInputAdmission(params: {
       });
       const input = followupRun.controllerInput;
       const provenance = followupRun.run.inputProvenance;
+      const authority = followupRun.operatorAuthority;
       const recoveryStart =
-        (input?.protocolRunId &&
-          getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
-            "chat-send" &&
-          (!provenance || provenance.kind === "external_user")) ||
+        ((authority?.channelOwner ||
+          authority?.channelRecoverySource ||
+          (input?.protocolRunId &&
+            getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
+              "chat-send")) &&
+          isRecoverableChatInput(provenance, entry)) ||
         (followupRun.run.internalEventExecution &&
           provenance?.kind === "internal_system" &&
           provenance.sourceTool === "restart")
@@ -125,9 +132,10 @@ export function createReplyInputAdmission(params: {
               runId: params.runId,
               sessionKey,
               entry,
-              authority: followupRun.operatorAuthority,
+              authority,
               permissionCeiling: input?.sourceAdapter?.permissionCeiling,
-              originatingChannel: followupRun.originatingChannel,
+              sourcePolicy: captureRunSourcePolicy(followupRun),
+              route: followupRun.recoveryRoute,
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
             })
           : undefined;

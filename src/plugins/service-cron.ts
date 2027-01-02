@@ -1,5 +1,5 @@
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../cron/normalize.js";
-import { readCronOwnerApprovedAccount } from "../cron/owner-transfer-account.js";
+import { readCronOwnerApprovedAccount } from "../cron/owner-account.js";
 import { refuseCronOwnerAccountRun } from "../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import type { GatewayCronServiceContract } from "../gateway/server-cron-contract.js";

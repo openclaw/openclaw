@@ -46,17 +46,6 @@ internal fun gatewayStatusLabel(
 
 internal fun gatewayStatusLabel(display: GatewayConnectionDisplay): String = gatewayStatusLabel(display.statusText, display.isConnected, display.problem)
 
-/** Resolves the best non-secret endpoint label available to diagnostics surfaces. */
-internal fun gatewayDiagnosticsEndpoint(
-  remoteAddress: String?,
-  manualHost: String,
-  manualPort: Int,
-  manualTls: Boolean,
-): String {
-  remoteAddress?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-  return composeGatewayManualUrl(manualHost, manualPort.toString(), manualTls)?.let { parseGatewayEndpoint(it)?.displayUrl } ?: "Not set"
-}
-
 /** Detects pairing/approval status text so UI can offer pairing-specific actions. */
 internal fun gatewayStatusLooksLikePairing(statusText: String): Boolean {
   val lower = statusText.trim().lowercase()

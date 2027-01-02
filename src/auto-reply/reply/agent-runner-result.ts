@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import { owesIdleSummaryNotes } from "../../agents/prompt-cache-idle-summary-store.js";
 import { createMissingReplyNotice } from "../../agents/reply-completion.js";
 import {
   createSessionMaintenanceFollowup,
@@ -7,6 +8,7 @@ import {
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { createAgentReplyDeliveryId } from "../../infra/outbound/agent-reply-delivery.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
@@ -41,6 +43,7 @@ async function scheduleMaintenance(
   context: FinalizeReplyAgentRunInput,
   accounting: Awaited<ReturnType<typeof accountAgentTurn>>,
   sessionEntry: FinalizeReplyAgentRunInput["activeSessionEntry"],
+  earlySummaryOnly = accounting.runResult.meta?.yielded,
 ): Promise<void> {
   const { cfg, execution, followupRun, replyOperation, sessionKey, storePath } = context;
   const meta = accounting.runResult.meta;
@@ -54,7 +57,8 @@ async function scheduleMaintenance(
     accounting.preserveUserFacingSessionState ||
     execution.status !== "ok" ||
     accounting.fallbackExhausted ||
-    accounting.autoCompactionCount > 0 ||
+    (accounting.autoCompactionCount > 0 &&
+      !owesIdleSummaryNotes(followupRun.run.agentId, sessionKey)) ||
     meta?.aborted ||
     meta?.error ||
     meta?.agentMeta?.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID ||
@@ -86,7 +90,7 @@ async function scheduleMaintenance(
     lifecycleRevision: sessionEntry.lifecycleRevision,
     lifecycleGeneration: replyOperation.lifecycleGeneration,
     startedAt: replyOperation.startedAtMs,
-    earlySummaryOnly: meta?.yielded,
+    earlySummaryOnly,
   });
   if (request) {
     scheduleSessionMaintenance(
@@ -137,9 +141,7 @@ export async function finalizeReplyAgentRun(
           preflightCompactionApplied: context.preflightCompactionApplied,
         });
         const entry = (await completion?.complete()) ?? accounting.activeSessionEntry;
-        if (accounting.runResult.meta?.yielded) {
-          await scheduleMaintenance(context, accounting, entry);
-        }
+        await scheduleMaintenance(context, accounting, entry, true);
         if (!diagnostics) {
           return { result: prepared.value, accounting };
         }
@@ -350,16 +352,28 @@ export async function finalizeReplyAgentRun(
             : undefined;
           const pendingFinalDeliveryIntentId = crypto.randomUUID();
           const expectedSessionId = activeSessionEntry?.sessionId ?? followupRun.run.sessionId;
+          const deliverySource = {
+            agentId: followupRun.run.agentId,
+            sessionId: expectedSessionId,
+            sessionKey,
+          };
           const pendingFinalDeliveries = sendableFinalPayloads.map((payload) => {
-            const deliveryId = crypto.randomUUID();
+            const deliveryId =
+              sessionKey &&
+              sendableFinalPayloads.length === 1 &&
+              followupRun.run.inputProvenance?.sourceTool === "restart"
+                ? createAgentReplyDeliveryId(
+                    { ...deliverySource, sessionKey, runId: context.runId },
+                    sendableFinalPayloads,
+                    runResult,
+                  )
+                : crypto.randomUUID();
             setReplyPayloadMetadata(payload, {
               pendingFinalDeliveryCompletion: {
                 commandOwnerReference,
-                agentId: followupRun.run.agentId,
+                ...deliverySource,
                 deliveryId,
                 intentId: pendingFinalDeliveryIntentId,
-                sessionId: expectedSessionId,
-                sessionKey,
                 storePath,
               },
             });

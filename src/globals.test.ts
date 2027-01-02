@@ -3,15 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getLogger: vi.fn(),
   isFileLogLevelEnabled: vi.fn(),
-  isVerbose: vi.fn(),
   loggerDebug: vi.fn(),
-}));
-
-vi.mock("./global-state.js", () => ({
-  isVerbose: mocks.isVerbose,
-  isYes: vi.fn(),
-  setVerbose: vi.fn(),
-  setYes: vi.fn(),
 }));
 
 vi.mock("./logging/logger.js", () => ({
@@ -29,18 +21,18 @@ vi.mock("../packages/terminal-core/src/theme.js", () => ({
   },
 }));
 
-import { isVerbose } from "./global-state.js";
-import { logVerbose } from "./globals.js";
+import { logVerbose, setVerbose } from "./globals.js";
 import { isFileLogLevelEnabled } from "./logging/logger.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getLogger.mockReturnValue({ debug: mocks.loggerDebug });
-  vi.mocked(isVerbose).mockReturnValue(false);
+  setVerbose(false);
   vi.mocked(isFileLogLevelEnabled).mockReturnValue(false);
 });
 
 afterEach(() => {
+  setVerbose(false);
   vi.restoreAllMocks();
 });
 
@@ -65,7 +57,7 @@ describe("logVerbose", () => {
   });
 
   it("still logs to console when the file logger throws", () => {
-    vi.mocked(isVerbose).mockReturnValue(true);
+    setVerbose(true);
     mocks.getLogger.mockImplementation(() => {
       throw new Error("logger unavailable");
     });

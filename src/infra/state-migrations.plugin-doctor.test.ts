@@ -27,7 +27,15 @@ import {
 const controls = vi.hoisted(() => ({
   entries: [] as Entry[],
   failSettlement: false,
+  revokeLeaseIn: undefined as string | undefined,
 }));
+
+const expiredLoss = {
+  reason: "expired",
+  expiresAt: 1_800_000_080_000,
+  expiredByMs: 1_250,
+  heartbeatAgeMs: 61_250,
+} as const;
 
 vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof DoctorContractRegistry>();
@@ -49,6 +57,12 @@ vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => {
     withPluginLifecycleLease: ((options, run) =>
       actual.withPluginLifecycleLease(options, async (lease) => {
         const result = await run(lease);
+        if (controls.revokeLeaseIn) {
+          using db = new DatabaseSync(controls.revokeLeaseIn);
+          db.exec(
+            "DELETE FROM state_leases WHERE scope = 'core:agent-database-maintenance' AND lease_key = 'global'",
+          );
+        }
         if (controls.failSettlement) {
           throw createOpenClawStateLeaseLostError(
             {
@@ -59,6 +73,7 @@ vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => {
             new Error(
               "state lease heartbeat exited: lease expired or ownership lost (exitCode=0, acquiredAt=1800000000000, lastRenewedAt=1800000020000)",
             ),
+            expiredLoss,
           );
         }
         return result;
@@ -106,6 +121,7 @@ afterEach(async () => {
   vi.useRealTimers();
   controls.entries = [];
   controls.failSettlement = false;
+  controls.revokeLeaseIn = undefined;
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   await closeStateDatabaseForTest();
@@ -204,11 +220,12 @@ it.each([
     env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
   });
 
-  expect(result.warnings).toContain(
-    `Old settings: these files are from before July 2026 and are no longer used: ${source}. Nothing was changed. To stop this message, move them out of the state folder.`,
-  );
-  expect(result.warningDisposition).toBe(row.stops ? undefined : "recoverable");
-  expect(fs.readFileSync(source, "utf8")).toBe("{}");
+  const kept = path.join(path.dirname(source), "retired-before-july-2026", path.basename(source));
+  expect(result.changes).toContainEqual(expect.stringContaining(kept));
+  expect(result.warningDisposition).toBeUndefined();
+  expect(result.warnings.length > 0).toBe(row.stops);
+  expect(fs.existsSync(source)).toBe(false);
+  expect(fs.readFileSync(kept, "utf8")).toBe("{}");
 });
 
 it("refuses pre-July shared schema before plugin migrations", async () => {
@@ -307,21 +324,26 @@ it.each([
 );
 
 it.each([
-  ["none", undefined],
-  ["later-action", "second action failed"],
-  ["later-warning", "refusal"],
-  ["detector", "second detector failed"],
+  ["none", undefined, undefined],
+  ["later-action", "second action failed", undefined],
+  ["later-warning", "refusal", undefined],
+  ["detector", "second detector failed", undefined],
+  ["missing-lease", "lease loss: missing", { reason: "missing" }],
   [
     "lease-settlement",
     "lease expired or ownership lost (exitCode=0, acquiredAt=1800000000000, lastRenewedAt=1800000020000)",
+    expiredLoss,
   ],
 ] as const)(
   "preserves completed mutations and replay truth when failure is %s",
-  async (failure, message) => {
+  async (failure, message, expectedLoss) => {
     const env = await repairEnv();
     const root = env.OPENCLAW_STATE_DIR;
     const markers = [path.join(root, "first"), path.join(root, "second")] as const;
     controls.failSettlement = failure === "lease-settlement";
+    if (failure === "missing-lease") {
+      controls.revokeLeaseIn = resolveOpenClawStateSqlitePath(env);
+    }
     controls.entries = markers.map((marker, index) =>
       postEntry("settlement-owner", `action-${index}`, {
         label: `Action ${index}`,
@@ -354,6 +376,7 @@ it.each([
 
     expect(first.requiredPluginIds).toEqual(["settlement-owner"]);
     expect(first.completedPluginIds).toBeUndefined();
+    expect(first.leaseLoss).toEqual(expectedLoss);
     expect(fs.readFileSync(markers[0], "utf8")).toBe("committed");
     expect(fs.existsSync(markers[1])).toBe(!["later-action", "detector"].includes(failure));
     expect(first.changes).toEqual(
@@ -371,6 +394,7 @@ it.each([
 
     const replay = await repairPluginState(params);
     expect(replay).toMatchObject({ requiredPluginIds: ["settlement-owner"], changes: [] });
+    expect(replay.leaseLoss).toEqual(expectedLoss);
     expect(replay.completedPluginIds).toEqual(
       failure === "none" || failure === "later-warning" ? ["settlement-owner"] : undefined,
     );

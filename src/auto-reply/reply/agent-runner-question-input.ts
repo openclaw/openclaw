@@ -49,6 +49,7 @@ export async function runReplyQuestionInput(
     params.steeringIntent?.kind === "new-execution" ||
     params.resetTriggered ||
     isExplicitFollowupCommandTurn(params.sessionCtx) ||
+    followupRun.controllerInput?.steer?.allowPendingUserInputAnswer === false ||
     opts?.messageInjectionDisposition === "accepted" ||
     !external ||
     !text ||
@@ -130,6 +131,11 @@ export async function runReplyQuestionInput(
       if (error instanceof QuestionDispatchRefusedError) {
         if (state) {
           state.admission = { status: "skipped", reason: "question-response-refused" };
+        }
+        if (injection && !followupRun.userTurnTranscriptRecorder?.getPendingInputMessage?.()) {
+          assertSourceCurrent();
+          consumed = true;
+          completeFollowupRunLifecycle(followupRun, "consumed");
         }
         return {
           handled: true,

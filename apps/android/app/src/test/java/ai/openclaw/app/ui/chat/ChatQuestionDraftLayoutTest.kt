@@ -34,8 +34,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -46,10 +44,14 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -198,33 +200,36 @@ class ChatQuestionDraftLayoutTest {
   @Test
   fun unsentQuestionAnswerSurvivesReadingEarlierMessages() {
     val history = showPendingQuestion()
-    val answer = composeRule.onNode(hasSetTextAction() and hasText("Other answer"))
+    val answer = composeRule.onNode(hasSetTextAction() and hasText("Your answer"))
     answer.assertIsDisplayed().performTextReplacement("Mention the keyboard fix")
     answer.assertTextContains("Mention the keyboard fix")
     composeRule.onNodeWithText("Submit").assertIsEnabled()
-    composeRule.onNode(hasSetTextAction() and hasText("Other answer").not()).performClick()
+    composeRule.onNode(hasSetTextAction() and hasText("Your answer").not()).performClick()
     assertQuestionUnchanged()
 
     val worked = hasText("Worked", substring = true) and hasClickAction()
     history.performScrollToNode(worked)
-    composeRule.onNode(worked).performClick()
+    composeRule.onNode(worked).performSemanticsAction(SemanticsActions.OnClick)
+    val firstNote = hasText("Earlier discussion 1:", substring = true)
+    composeRule.onNode(firstNote).assertIsDisplayed()
+    composeRule.onNodeWithText("0 steps").assertDoesNotExist()
+    composeRule
+      .onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+      .onLast()
+      .performScrollToNode(hasText("Earlier discussion 23:", substring = true))
+    assertQuestionUnchanged()
+    composeRule.onNodeWithContentDescription("Close").performClick()
     history.performScrollToIndex(0)
     repeat(3) { history.performTouchInput { swipeUp(durationMillis = 500) } }
     answer.assertIsDisplayed().assertTextContains("Mention the keyboard fix")
     assertQuestionUnchanged()
 
-    val visitedMessages = mutableSetOf<String>()
     repeat(12) {
-      history.performTouchInput { swipeDown(durationMillis = 500) }
+      history.performTouchInput { swipeDown(startY = height * 0.25f, durationMillis = 500) }
       composeRule.waitForIdle()
-      composeRule.onAllNodes(hasText("Earlier discussion", substring = true)).fetchSemanticsNodes().forEach { node ->
-        if (node.boundsInRoot.height > 0f) {
-          node.config.getOrNull(SemanticsProperties.Text)?.forEach { visitedMessages += it.text }
-        }
-      }
       assertQuestionUnchanged()
     }
-    assertTrue("Must read more than eight distinct earlier messages: $visitedMessages", visitedMessages.size > 8)
+    composeRule.onNodeWithText("Earlier discussion 24:", substring = true).assertIsDisplayed()
     answer.assertIsNotDisplayed()
     repeat(12) {
       history.performTouchInput { swipeUp(durationMillis = 500) }
@@ -249,7 +254,7 @@ class ChatQuestionDraftLayoutTest {
   private fun assertRetiredActionCannotResolveReloadedQuestion(label: String) {
     showPendingQuestion()
     composeRule
-      .onNode(hasSetTextAction() and hasText("Other answer"))
+      .onNode(hasSetTextAction() and hasText("Your answer"))
       .performTextReplacement("Mention the keyboard fix")
     val action = composeRule.onNode(hasText(label) and hasClickAction())
     action.assertIsDisplayed().assertIsEnabled()
@@ -271,9 +276,9 @@ class ChatQuestionDraftLayoutTest {
     assertEquals("Retired $label must not claim the reloaded prompt", replacement, controller.questions.value.single())
 
     composeRule
-      .onNode(hasSetTextAction() and hasText("Other answer"))
+      .onNode(hasSetTextAction() and hasText("Your answer"))
       .performTextReplacement("Use the current question")
-    action.assertIsEnabled().performClick()
+    action.performScrollTo().assertIsEnabled().performClick()
     composeRule.waitUntil {
       controller.questions.value
         .single()
@@ -302,7 +307,6 @@ class ChatQuestionDraftLayoutTest {
             talkActive = false,
             showSidebarButton = true,
             onOpenSidebar = {},
-            onToggleTalk = {},
             onOpenDashboard = {},
             onOpenGatewaySettings = {},
           )

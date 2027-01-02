@@ -261,6 +261,7 @@ export type ReplyPayloadMetadata = {
     sentTexts: string[];
     sentMediaUrls?: string[];
   };
+  currentInputMediaSends?: MessagingToolSend[];
   carriedMediaSends?: readonly {
     sources: readonly string[];
     messagingToolSentTargets: MessagingToolSend[];
@@ -272,6 +273,7 @@ export type ReplyPayloadMetadata = {
   streamedSourceBoundary?: true;
   acpSourceRange?: AcpSourceRange;
   blockReplySources?: readonly BlockReplySource[];
+  blockReplyTimeout?: true;
   tts?: AssistantDeliveryTtsFacts;
   ttsDirectivesParsed?: true;
   ttsExplicit?: true;

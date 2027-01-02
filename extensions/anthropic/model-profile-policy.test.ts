@@ -12,9 +12,14 @@ const context: ProviderModelProfileClassesContext = Object.freeze({
 });
 
 describe("Anthropic model profile identity classes", () => {
-  it.each(["opus", " SONNET "])("binds %s to the shared 5.6 profile", (modelId) => {
+  it.each([
+    ["opus", "anthropic-opus-5-6"],
+    ["anthropic/CLAUDE.OPUS.5.6", "anthropic-opus-5-6"],
+    [" SONNET ", "anthropic-opus-sonnet-5-6-default"],
+  ])("selects the 5.6 binding for %s and keeps its cohort class", (modelId, autoClass) => {
     expect(resolveModelProfileClasses({ ...context, classes: [], modelId })).toEqual([
       "openclaw:anthropic-opus-sonnet-5-6",
+      `openclaw:${autoClass}`,
     ]);
   });
 
@@ -104,19 +109,25 @@ describe("Anthropic model profile identity classes", () => {
 describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
   const route = { ...context, classes: Object.freeze(["existing:class"]) };
   const classId = "openclaw:anthropic-opus-sonnet-5";
+  const opusClass = "openclaw:anthropic-opus-5";
+  const defaultClass = "openclaw:anthropic-opus-sonnet-5-default";
 
   it.each([
-    "claude-opus-5",
-    "opus-5",
-    "claude-sonnet-5",
-    " SONNET-5 ",
-    "anthropic/CLAUDE.OPUS.5",
-    "claude-opus-5-20260724",
-    "team/claude-sonnet-5-20261101",
-    "us.anthropic.claude-opus-5-v1:0",
-    "global.anthropic.claude-sonnet-5-20261101-v1:0",
-  ])("classifies the exact release %s", (modelId) => {
-    expect(resolveModelProfileClasses({ ...route, modelId })).toEqual([...route.classes, classId]);
+    ["claude-opus-5", opusClass],
+    ["opus-5", opusClass],
+    ["claude-sonnet-5", defaultClass],
+    [" SONNET-5 ", defaultClass],
+    ["anthropic/CLAUDE.OPUS.5", opusClass],
+    ["claude-opus-5-20260724", opusClass],
+    ["team/claude-sonnet-5-20261101", defaultClass],
+    ["us.anthropic.claude-opus-5-v1:0", opusClass],
+    ["global.anthropic.claude-sonnet-5-20261101-v1:0", defaultClass],
+  ])("classifies the exact release %s", (modelId, autoClass) => {
+    expect(resolveModelProfileClasses({ ...route, modelId })).toEqual([
+      ...route.classes,
+      classId,
+      autoClass,
+    ]);
     expect(route.classes).toEqual(["existing:class"]);
   });
 
@@ -145,13 +156,13 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
   ])("leaves %s/%s eligibility to profile applicability", (provider, runtime) => {
     expect(
       resolveModelProfileClasses({ ...route, provider, runtime, modelId: "claude-opus-5" }),
-    ).toEqual([...route.classes, classId]);
+    ).toEqual([...route.classes, classId, opusClass]);
   });
 
   it("leaves task eligibility to profile applicability", () => {
     const input = { ...route, modelId: "claude-opus-5" };
     Object.assign(input, { task: "decision" });
-    expect(resolveModelProfileClasses(input)).toEqual([...route.classes, classId]);
+    expect(resolveModelProfileClasses(input)).toEqual([...route.classes, classId, opusClass]);
   });
 
   it.each(["claude-opus-5", "claude-sonnet-5"])(
@@ -163,14 +174,31 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
   );
 
   it.each([
-    ["opus-5", "anthropic/CLAUDE.OPUS.5"],
-    ["global.anthropic.claude-sonnet-5-20261101-v1:0", "sonnet-5"],
-  ])("admits matching 5.0 identities %s and %s", (modelId, catalogCanonicalModelId) => {
+    ["opus-5", "anthropic/CLAUDE.OPUS.5", opusClass],
+    ["global.anthropic.claude-sonnet-5-20261101-v1:0", "sonnet-5", defaultClass],
+  ])("admits matching 5.0 identities %s and %s", (modelId, catalogCanonicalModelId, autoClass) => {
     expect(resolveModelProfileClasses({ ...route, modelId, catalogCanonicalModelId })).toEqual([
       ...route.classes,
       classId,
+      autoClass,
     ]);
   });
+
+  it.each([
+    ["opus-5", "sonnet-5", "5"],
+    ["sonnet-5", "opus-5", "5"],
+    ["opus", "sonnet", "5-6"],
+    ["sonnet", "opus", "5-6"],
+  ])(
+    "preserves the cohort default for conflicting identities %s and %s",
+    (modelId, catalogCanonicalModelId, release) => {
+      expect(resolveModelProfileClasses({ ...route, modelId, catalogCanonicalModelId })).toEqual([
+        ...route.classes,
+        `openclaw:anthropic-opus-sonnet-${release}`,
+        `openclaw:anthropic-opus-sonnet-${release}-default`,
+      ]);
+    },
+  );
 
   it.each([
     ["deployment", "claude-opus-5"],
@@ -198,7 +226,7 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
   );
 
   it("preserves an existing class and the caller's source", () => {
-    const classes = Object.freeze([...route.classes, classId]);
+    const classes = Object.freeze([...route.classes, classId, defaultClass]);
     expect(resolveModelProfileClasses({ ...route, modelId: "sonnet-5", classes })).toBe(classes);
   });
 });

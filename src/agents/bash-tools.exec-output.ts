@@ -124,6 +124,7 @@ export function buildBackgroundExecFollowUp(
 export const EXEC_TIMEOUT_RETRY_GUIDANCE =
   "The command was terminated, but external side effects may already have completed. Verify the resulting state before retrying. Do not automatically rerun commands unless repeating them is safe. Use a higher timeout only when the command is known to be safe to retry.";
 
+export const EXEC_EARLIER_OUTPUT_OMITTED = "[earlier output omitted]";
 const EXEC_RETENTION_CAP_NOTE =
   "[earlier output was discarded at the retention cap and cannot be recovered]\n\n";
 

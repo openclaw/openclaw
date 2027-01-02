@@ -92,7 +92,7 @@ describe("Agents API native session receipts", () => {
       });
       // Wait for the terminal event's saved-state read before publishing the idle receipt.
       await stream.send({ type: "fixture.recovery_barrier" });
-      expect(projection.tokenUsage).toMatchObject({
+      expect(projection.takeUsage()).toMatchObject({
         input: 130,
         cacheRead: 20,
         cacheUnmeasuredInput: 50,
@@ -119,7 +119,7 @@ describe("Agents API native session receipts", () => {
             })
           : savedStateResponse(url);
       projection.recordUsage(usageModel, await session.readUsageTurns());
-      expect(projection.tokenUsage).toMatchObject({
+      expect(projection.takeUsage()).toMatchObject({
         input: 140,
         cacheRead: 30,
         cacheUnmeasuredInput: 50,
@@ -267,9 +267,11 @@ describe("Agents API native session receipts", () => {
         expect(outcome).toMatchObject({ kind: "settled", value: { turn: { id: currentTurn.id } } });
         expect(inputTypes).toEqual(["agent.session.input.message"]);
         expect(onReconcile.mock.calls.map(([turn]) => turn.id)).toEqual(
-          priorStatus === "completes before input"
-            ? [priorTurn.id, currentTurn.id]
-            : [currentTurn.id],
+          {
+            active: [priorTurn.id, priorTurn.id],
+            completed: [currentTurn.id],
+            "completes before input": [priorTurn.id, currentTurn.id, priorTurn.id, currentTurn.id],
+          }[priorStatus],
         );
         if (priorStatus !== "completed") {
           expect(onReconcile.mock.calls[0]?.[1]).toContainEqual({
@@ -543,6 +545,18 @@ function createEventStream() {
 
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
 
+it("shows the agent environment only when its connection is lost or restored", async () => {
+  const { projection, events } = createProjection();
+  for (const status of ["pending", "ready", "connected", "disconnected", "connected", "failed"]) {
+    await projection.observe({ type: `agent.session.environment.${status}` });
+  }
+  expect(events.map(({ data }) => data.title)).toEqual([
+    "Agent environment disconnected",
+    "Agent environment connected",
+    "Agent environment failed",
+  ]);
+});
+
 it.each(["added", "done"])("projects commentary discovered at %s once", async (knownAt) => {
   const { projection, events } = createProjection();
   const item: AgentsApiItem = {
@@ -624,7 +638,7 @@ it("replaces matching canonical usage while retaining omitted turns without coun
   const totals = { input: 130, output: 9, cacheRead: 40 };
   for (let pass = 0; pass < 2; pass++) {
     projection.recordUsage(usageModel, [canonicalTurn, canonicalTurn]);
-    expect(projection.tokenUsage).toMatchObject({
+    expect(projection.takeUsage()).toMatchObject({
       ...totals,
       reasoningTokens: 4,
       total: 179,
@@ -652,11 +666,11 @@ it.each([undefined, 0] as const)(
         turn: { id, subagent_id: null, usage },
       });
     }
-    const streamed = projection.tokenUsage;
+    const streamed = projection.takeUsage();
     const turn = createTurn({ id: "turn-a", usage: makeUsage(120, 30, 6, 2) });
     projection.recordUsage(usageModel, [turn, turn]);
     expect(streamed).toMatchObject({ input: 130, output: 8, cacheRead: 20, total: 158 });
-    const canonical = projection.tokenUsage;
+    const canonical = projection.takeUsage();
     expect(canonical).toMatchObject({ input: 140, output: 9, cacheRead: 30, total: 179 });
     expect(projection.reply.assistantUsage).toMatchObject({
       input: 140,
@@ -684,7 +698,7 @@ it("distinguishes missing cache details on every turn from zero prompt calls", a
     });
   }
   projection.recordUsage(usageModel, []);
-  expect(projection.tokenUsage).toMatchObject({
+  expect(projection.takeUsage()).toMatchObject({
     input: 100,
     output: 4,
     total: 104,
@@ -694,15 +708,15 @@ it("distinguishes missing cache details on every turn from zero prompt calls", a
   projection.recordUsage(usageModel, [
     createTurn({ id: "turn-100", usage: makeUsage(100, 25, 2, 1) }),
   ]);
-  expect(projection.tokenUsage).toMatchObject({ input: 75, cacheRead: 25, output: 4, total: 104 });
-  expect(projection.tokenUsage?.cacheTelemetry).toBeUndefined();
+  expect(projection.takeUsage()).toMatchObject({ input: 75, cacheRead: 25, output: 4, total: 104 });
+  expect(projection.takeUsage().cacheTelemetry).toBeUndefined();
 });
 
 it("keeps a reported zero when a repeated saved turn has no counters", () => {
   const { projection } = createProjection();
   const zero = createTurn({ id: "a", usage: makeUsage(0, 0, 0, 0) });
   projection.recordUsage(usageModel, [zero, createTurn({ id: "a" })]);
-  expect(projection.tokenUsage).toMatchObject({
+  expect(projection.takeUsage()).toMatchObject({
     input: 0,
     output: 0,
     cacheRead: 0,
@@ -714,11 +728,24 @@ it("keeps a reported zero when a repeated saved turn has no counters", () => {
     usageReport: { state: "available" },
   });
 });
+it("counts a turn that is measured later without repeating the turn before it", () => {
+  const countedTurns = new Set<string>();
+  const first = createTurn({ id: "a", usage: makeUsage(1, 0, 1, 0) });
+  const attempt = (last: Parameters<typeof createTurn>[0]) => {
+    const { projection } = createProjection();
+    projection.recordUsage(usageModel, [first, createTurn(last)]);
+    return projection.takeUsage(countedTurns);
+  };
+  expect(attempt({ id: "b" })).toMatchObject({ total: 2 });
+  expect(attempt({ id: "b", usage: makeUsage(2, 0, 1, 0) })).toMatchObject({ total: 3 });
+  expect(attempt({ id: "b", usage: makeUsage(2, 0, 1, 0) })).toEqual({});
+});
+
 it("leaves missing turn usage unavailable after restart", () => {
   const { projection } = createProjection();
   projection.recordUsage(usageModel, [createTurn({ id: "a" })]);
-  expect(projection.tokenUsage?.total).toBeUndefined();
-  for (const usage of [projection.tokenUsage, projection.reply.assistantUsage]) {
+  expect(projection.takeUsage().total).toBeUndefined();
+  for (const usage of [projection.takeUsage(), projection.reply.assistantUsage]) {
     expect(usage).toMatchObject({
       usageReport: { state: "unavailable" },
       contextUsage: { state: "unavailable" },
@@ -730,7 +757,17 @@ function createProjection() {
   const events: AgentEvent[] = [];
   const emit = (event: AgentEvent) => void events.push(event);
   const params = createAttemptParams();
-  const projection = new AgentsApiMessageProjection(params, "session-fixture", emit, () => {});
+  const projection = new AgentsApiMessageProjection(
+    params,
+    {
+      append: async (messages) =>
+        messages.map((message) => ({ message, messageId: "saved", appended: true })),
+      user: async () => {},
+    },
+    "session-fixture",
+    emit,
+    () => {},
+  );
   return { projection, events };
 }
 
