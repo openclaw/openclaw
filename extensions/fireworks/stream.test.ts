@@ -130,6 +130,50 @@ it.each([
   },
 );
 
+it.each([
+  ["no rows", [], false],
+  ["only unrelated rows", [customId], false],
+  ["a matching row", [glmId], true],
+] as const)(
+  "respects inline selection when the canonical entry has %s",
+  async (_name, ids, enabled) => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const catalog = buildFireworksProvider();
+    const template = catalog.models.find((row) => row.id === glmId);
+    assert(template);
+    const config = {
+      models: {
+        providers: {
+          Fireworks: {
+            ...catalog,
+            models: [{ ...template, compat: { supportsUsageInStreaming: false } }],
+          },
+          fireworks: { ...catalog, models: ids.map((id) => ({ ...template, id })) },
+        },
+      },
+    };
+    const model = provider.normalizeResolvedModel?.({
+      config,
+      provider: "fireworks",
+      modelId: glmId,
+      model: createModel({ id: glmId }),
+    });
+    assert(model);
+    const stream = await streamSimple(
+      model,
+      { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },
+      {
+        apiKey: "synthetic-unused-key",
+        onPayload(payload) {
+          expect(Object.hasOwn(payload, "stream_options")).toBe(enabled);
+          throw new Error("captured before request");
+        },
+      },
+    );
+    expect((await stream.result()).errorMessage).toBe("captured before request");
+  },
+);
+
 type SavedOptOut = {
   id: string;
   provider?: string;
