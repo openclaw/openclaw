@@ -161,17 +161,19 @@ Stop the local Gateway first. A running Gateway refreshes this metadata on its o
 ### Set default / image model
 
 ```bash
-openclaw models set <model-or-alias>
-openclaw models set-image <model-or-alias>
+openclaw models set <model-or-alias> [--json]
+openclaw models set-image <model-or-alias> [--json]
 ```
 
-`set` writes `agents.defaults.model.primary`. `set-image` writes `agents.defaults.imageModel.primary`. `set` also repairs the Codex or Copilot runtime plugin when the model needs it.
+`set` writes `agents.defaults.model.primary` and repairs the Codex or Copilot runtime plugin if needed. `set-image` writes `agents.defaults.imageModel.primary`.
 
-Use `provider/model` or a configured alias. If you omit the provider, OpenClaw tries an alias, then a unique match among configured providers, then the default provider with a deprecation warning.
+With `--json`, stdout gives `ok` and the saved `model` (aliases resolved). Check stderr for warnings. Saving doesn’t test the model.
 
-An unknown provider exits nonzero without changing config. This also applies when you add aliases and fallbacks. If the provider is known but the model is not in the catalog, `set` and `set-image` save it and warn. `openclaw doctor --json` reports configured unknown providers; add `--severity-min info` to include unconfirmed models.
+Use `provider/model` or an alias. Without a provider, OpenClaw tries aliases, unique configured matches, then the default provider with a deprecation warning.
 
-If the config changes while the command runs, the write is rejected. Rerun it.
+Unknown providers block these writes and alias or fallback additions. Both setters warn but save unknown models from known providers. Run `openclaw doctor --json` for unknown providers. Add `--severity-min info` for unconfirmed models.
+
+Retry if a concurrent config change blocks the write.
 
 ### Scan
 
@@ -210,12 +212,14 @@ Each model has one alias at `agents.defaults.models.<key>.alias`. Adding another
 
 ```bash
 openclaw models fallbacks list [--json] [--plain]
-openclaw models fallbacks add <model-or-alias>
-openclaw models fallbacks remove <model-or-alias>
-openclaw models fallbacks clear
+openclaw models fallbacks add <model-or-alias> [--json]
+openclaw models fallbacks remove <model-or-alias> [--json]
+openclaw models fallbacks clear [--json]
 ```
 
-Manage `agents.defaults.model.fallbacks`; `models image-fallbacks` manages `agents.defaults.imageModel.fallbacks`. Both accept `--json` for add/remove/clear.
+`fallbacks` manages `agents.defaults.model.fallbacks`. Use `image-fallbacks` for `agents.defaults.imageModel.fallbacks`.
+
+`list --json` returns an object with `fallbacks`. Writes add `ok`. For example, `clear --json` returns `{"ok":true,"fallbacks":[]}`.
 
 ## Personal model accounts
 
