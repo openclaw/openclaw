@@ -12,6 +12,32 @@ Long polling is the default and needs no public URL. Use webhook mode when you h
 <a id="long-polling-and-webhooks" />
 <a id="long-polling-vs-webhook" />
 
+## Long polling timeouts
+
+If a proxy takes longer than 45 seconds to return updates, increase the request timeout in the [operation timeout map](/gateway/configuration-reference#operation-timeouts). You don't need to change the watchdog too.
+
+| Key under `timeouts`                  | Type         | Default | Description                                                                                               |
+| ------------------------------------- | ------------ | ------- | --------------------------------------------------------------------------------------------------------- |
+| `plugin.telegram.get-updates-request` | Milliseconds | 45000   | HTTP deadline for one `getUpdates` request, including the response body.                                  |
+| `plugin.telegram.long-poll`           | Milliseconds | 30000   | How long to ask Telegram to wait for updates after polling starts, rounded up to whole seconds.           |
+| `plugin.telegram.polling-stall`       | Milliseconds | 120000  | Restart a silent poller after this much inactivity. An explicit value is limited to 30000 through 600000. |
+
+For example, setting `plugin.telegram.get-updates-request` to `180000` allows three minutes for the HTTP response. It does not change the default 30-second server wait. OpenClaw reserves five seconds for the response, so even a longer `plugin.telegram.long-poll` setting requests at most 175 seconds in this example. With an HTTP deadline of five seconds or less, Telegram is asked to respond immediately.
+
+By default, the watchdog and Gateway health checks allow an active request to finish within its deadline. This includes a poll that starts before the [Gateway reconnect grace period](/gateway/health#readiness-responses) ends (two minutes by default). Failed retries do not restart that period. Once the response arrives or the request fails, the usual inactivity limit applies again. An explicit watchdog setting takes precedence and can stop a longer request early.
+
+When you link your account during setup, each check allows 20 seconds for response headers and another 20 seconds for the body (at most 10 seconds between chunks). Set `plugin.telegram.owner-link-request` to share one budget across headers and body. `plugin.telegram.owner-link-long-poll` controls how long Telegram waits (default 5000 ms), with the same five-second reserve.
+
+## API requests and uploads
+
+| Key under `timeouts`          | Type         | Default          | Description                                                                            |
+| ----------------------------- | ------------ | ---------------- | -------------------------------------------------------------------------------------- |
+| `plugin.telegram.api-request` | Milliseconds | Varies by method | Sets the base timeout for sending messages and media. It does not change `getUpdates`. |
+
+Telegram confirms an upload only after it receives the file. OpenClaw uses the longer of the request timeout and an upload allowance of one second per 2 MiB (rounded up) plus 15 seconds. The allowance uses the total size of an album and tops out at 30 minutes.
+
+For example, sending a 40 MiB document allows 35 seconds even if you set `plugin.telegram.api-request` to `32000`. Setting it to `60000` allows 60 seconds.
+
 ## Webhook mode
 
 Point your public HTTPS address at the Gateway HTTP port (default `18789`) and `webhookPath`.

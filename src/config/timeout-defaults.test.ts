@@ -1,6 +1,6 @@
 import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "./runtime-snapshot.js";
-import { resolveTimeoutMs } from "./timeout-defaults.js";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "./timeout-defaults.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import { OpenClawSchemaShape } from "./zod-schema.root-shape.js";
 
@@ -24,6 +24,7 @@ it("resolves only the selected operation and follows the current published snaps
   ).toBe(777);
   setRuntimeConfigSnapshot({ timeouts: { "session-title": 1_001 } });
   expect(read()).toBe(1_001);
+  expect(resolveTimeoutSeconds("session-title", 15)).toBe(2);
   clearRuntimeConfigSnapshot();
   expect(read()).toBe(12_000);
   vi.stubEnv("OPENCLAW_TIMEOUTS", "not json");

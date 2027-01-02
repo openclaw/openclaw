@@ -41,6 +41,7 @@ type RuntimeLifecycleSnapshot = {
     | null;
   lastEventAt?: number | null;
   lastTransportActivityAt?: number | null;
+  activeTransportRequest?: ChannelAccountSnapshot["activeTransportRequest"];
   healthState?: string | null;
   lifecycle?: ChannelAccountSnapshot["lifecycle"] | null;
   ingressUnavailable?: true | null;
@@ -342,6 +343,9 @@ export function buildRuntimeAccountStatusSnapshot<TExtra extends StatusSnapshotE
       : {}),
     ...(runtime?.lastDisconnect ? { lastDisconnect: runtime.lastDisconnect } : {}),
     ...(typeof runtime?.lastEventAt === "number" ? { lastEventAt: runtime.lastEventAt } : {}),
+    ...(runtime?.activeTransportRequest
+      ? { activeTransportRequest: runtime.activeTransportRequest }
+      : {}),
     ...(typeof runtime?.lastTransportActivityAt === "number"
       ? { lastTransportActivityAt: runtime.lastTransportActivityAt }
       : {}),

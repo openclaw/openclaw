@@ -8,6 +8,7 @@ import {
   WorkerTaskPool,
 } from "openclaw/plugin-sdk/process-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { TelegramWidgetCheckInput, TelegramWidgetCheckResult } from "./widget-check-run.js";
 
 const log = createSubsystemLogger("telegram/widgets");
@@ -47,7 +48,7 @@ export async function checkTelegramWidget(
       sharedCompute: true,
     });
     const result = await pool.run(async () => ({ ...input, wasm: await getQuickJsWasm() }), {
-      timeoutMs: CHECK_TASK_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.telegram.widget-check", CHECK_TASK_TIMEOUT_MS),
       inputBytes: input.source.length * 2,
     });
     if (result.unavailable) {

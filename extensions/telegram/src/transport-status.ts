@@ -10,12 +10,13 @@ export function createTelegramStatusPublisher(
   mode: "polling" | "webhook",
   setStatus?: TelegramStatusSink,
 ) {
-  const disconnected = { mode, connected: false };
-  let lastDisconnect: { at: number; error?: string } | undefined;
-  const disconnectPatch = (error?: string) => {
+  const resetPoll = mode === "polling" ? { activeTransportRequest: undefined } : {};
+  const disconnected = { mode, connected: false, ...resetPoll };
+  let lastDisconnect: { at: number; error?: string } | null | undefined;
+  const disconnectPatch = (error?: string, at = Date.now()) => {
     lastDisconnect = {
       ...lastDisconnect,
-      at: lastDisconnect?.at ?? Date.now(),
+      at: lastDisconnect?.at ?? at,
       ...(error !== undefined ? { error } : {}),
     };
     return { ...disconnected, lastDisconnect };
@@ -30,13 +31,24 @@ export function createTelegramStatusPublisher(
         lastTransportActivityAt: null,
       });
     },
+    notePollRequest(activeTransportRequest: ChannelAccountSnapshot["activeTransportRequest"]) {
+      if (mode === "polling") {
+        setStatus?.({ activeTransportRequest });
+      }
+    },
+    noteFloodWait(startedAt: number, deadlineAt: number) {
+      setStatus?.({
+        activeTransportRequest: lastDisconnect === null ? undefined : { startedAt, deadlineAt },
+      });
+    },
     noteReady(at = Date.now()) {
-      lastDisconnect = undefined;
+      lastDisconnect = null;
       setStatus?.(
         channelReadyPatch({
           lastConnectedAt: at,
+          ...resetPoll,
           lastEventAt: at,
-          lastDisconnect: null,
+          lastDisconnect,
           ...(mode === "polling" ? createTransportActivityStatusPatch(at) : {}),
           mode,
         }),
@@ -45,8 +57,8 @@ export function createTelegramStatusPublisher(
     noteActivity(at = Date.now()) {
       setStatus?.({ lastEventAt: at });
     },
-    noteRecovery() {
-      setStatus?.({ ...disconnectPatch(), lifecycle: "recovering" });
+    noteRecovery(at?: number) {
+      setStatus?.({ ...disconnectPatch(undefined, at), lifecycle: "recovering" });
     },
     noteError(error: string, lifecycle?: "recovering" | "blocked") {
       setStatus?.({

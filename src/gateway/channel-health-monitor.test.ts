@@ -206,6 +206,27 @@ describe("channel-health-monitor", () => {
     }
   });
 
+  it("does not restart Telegram's first retry after startup grace", async () => {
+    const start = Date.now() - 70_000;
+    const account = disconnectedAccount(start, { mode: "polling", lastConnectedAt: null });
+    const manager = createAccountManager("telegram", account);
+    const monitor = startDefaultMonitor(manager);
+    try {
+      await clock.advanceBy(40_000);
+      account.lifecycle = "recovering";
+      account.lastDisconnect = { at: Date.now(), error: "connection reset" };
+      await clock.advanceBy(12_000);
+      account.activeTransportRequest = { startedAt: Date.now(), deadlineAt: start + 240_000 };
+      await clock.advanceBy(8_000);
+      expect(manager.isHealthMonitorEnabled).toHaveBeenCalledWith("telegram", "default");
+      expect(manager.captureAccountRestart).not.toHaveBeenCalled();
+      await advanceHealthCheck();
+      expectRecovery(manager, "telegram");
+    } finally {
+      monitor.stop();
+    }
+  });
+
   it("treats crash-loop suppressed accounts as expected stopped", async () => {
     let suppressed = true;
     let allowRecovery = false;
@@ -460,6 +481,50 @@ describe("channel-health-monitor", () => {
 
   describe("stale socket detection", () => {
     const STALE_THRESHOLD = 30 * 60_000;
+
+    it.each(["connected", "recovering"])(
+      "defers only the active %s account's restart until its request expires",
+      async (state) => {
+        const minute = 60_000;
+        const timeout = (state === "recovering" ? 10 : 45) * minute;
+        const startedAt = Date.now() + 5 * minute - timeout;
+        const active =
+          state === "recovering"
+            ? disconnectedAccount(startedAt - 10 * minute, {
+                mode: "polling",
+                lifecycle: "recovering",
+                lastConnectedAt: startedAt - minute,
+                lastDisconnect: { at: startedAt - 30_000 },
+              })
+            : {
+                running: true,
+                connected: true,
+                lastStartAt: startedAt - minute,
+                lastTransportActivityAt: startedAt,
+              };
+        const manager = createSnapshotManager({
+          telegram: {
+            waiting: {
+              ...active,
+              activeTransportRequest: { startedAt, deadlineAt: startedAt + timeout },
+            },
+            stale: active,
+          },
+        });
+        const monitor = await startAndRunCheck(manager);
+        try {
+          expect(
+            vi.mocked(manager.captureAccountRestart).mock.calls.map(([, account]) => account),
+          ).toEqual(["stale"]);
+          await advanceHealthCheck();
+          expect(
+            vi.mocked(manager.captureAccountRestart).mock.calls.map(([, account]) => account),
+          ).toEqual(["stale", "waiting"]);
+        } finally {
+          monitor.stop();
+        }
+      },
+    );
 
     it("skips channels with recent transport activity", async () => {
       const now = Date.now();

@@ -9,6 +9,7 @@ import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-de
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
 import {
   buildSyntheticContext,
@@ -100,11 +101,12 @@ export function createTelegramInboundBuffers({
       ? 300
       : resolveInboundDebounceMs({ cfg: current, channel: "telegram" });
   };
-  const fragmentGapMs =
+  const explicitFragmentGapMs =
     typeof opts.testTimings?.textFragmentGapMs === "number" &&
     Number.isFinite(opts.testTimings.textFragmentGapMs)
       ? Math.max(10, Math.floor(opts.testTimings.textFragmentGapMs))
-      : 1500;
+      : undefined;
+  const fragmentGapMs = explicitFragmentGapMs ?? 1500;
   const isNearLimit = (entry: TelegramDebounceEntry) => (entry.msg.text?.length ?? 0) >= 4000;
   const resolveTelegramDebounceEntryMs = (
     entry: TelegramDebounceEntry,
@@ -158,7 +160,12 @@ export function createTelegramInboundBuffers({
   const handovers = new Map<string, Promise<void>>();
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
-    maxWaitMs: (entry) => (entry.debounceLane === "forward" ? undefined : fragmentGapMs * 5),
+    maxWaitMs: (entry) =>
+      entry.debounceLane === "forward"
+        ? undefined
+        : explicitFragmentGapMs !== undefined
+          ? explicitFragmentGapMs * 5
+          : resolveTimeoutMs("plugin.telegram.text-fragment-hold", 7500, cfg),
     serializeImmediate: true,
     resolveDebounceMs: resolveTelegramDebounceEntryMs,
     buildKey: (entry) => entry.debounceKey,

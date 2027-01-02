@@ -145,6 +145,36 @@ it.each([
   expect(cancel).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
 });
 
+it.each(["headers", "body"] as const)(
+  "rejects membership %s at the audit deadline",
+  async (phase) => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const cancel = vi.fn();
+    respond = () => {
+      now.mockReturnValue(phase === "headers" ? 4_000 : 3_500);
+      return new Response(
+        new ReadableStream(
+          {
+            pull(controller) {
+              now.mockReturnValue(4_000);
+              controller.enqueue(Buffer.from('{"ok":true,"result":{"status":"member"}}'));
+              controller.close();
+            },
+            cancel,
+          },
+          { highWaterMark: 0 },
+        ),
+      );
+    };
+    const result = await auditGroups(["-1001", "-1002"], 4_000);
+    expect(result.groups.map((group) => group.ok)).toEqual([false, false]);
+    expect(result.groups[0]?.error).toMatch(/timed out/);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.dispatcher.destroyed).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(phase === "headers" ? 1 : 0);
+  },
+);
+
 it.each(["network failure", "malformed JSON"] as const)(
   "closes its owned audit transport after %s without changing the request",
   async (outcome) => {

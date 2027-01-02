@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
 import { isTelegramCloudApiRoot } from "./api-root.js";
@@ -71,13 +72,12 @@ const mediaLog = createSubsystemLogger("telegram/media");
 const HOUR_MS = 60 * 60_000;
 const SENDER_MEDIA_MAX_AGE_MS = 2 * 60_000;
 const SENDER_MEDIA_LIMIT = 4;
-const TELEGRAM_MEDIA_BATCH_BUDGET_MS = 2 * 60_000;
 
-function createMediaBatchBudget() {
+function createMediaBatchBudget(timeoutMs: number) {
   const budget = new AbortController();
   const timer = setTimeout(
     () => budget.abort(new Error("Telegram media budget for this message ran out")),
-    TELEGRAM_MEDIA_BATCH_BUDGET_MS,
+    timeoutMs,
   );
   timer.unref?.();
   return { budget: budget.signal, [Symbol.dispose]: () => clearTimeout(timer) };
@@ -159,9 +159,10 @@ export function createTelegramMessagePipeline({
     ].filter((signal): signal is AbortSignal => signal !== undefined);
     return {
       ...mediaRuntimeOptions,
+      cfg,
       resolveLimit: resolveInboundMediaLimit,
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
-      ...createMediaBatchBudget(),
+      ...createMediaBatchBudget(resolveTimeoutMs("plugin.telegram.media-batch", 2 * 60_000, cfg)),
     };
   };
   const sessionRuntime = createTelegramMessageSessionRuntime({

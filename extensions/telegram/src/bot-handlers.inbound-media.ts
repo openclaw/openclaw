@@ -19,6 +19,7 @@ import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-de
 import { danger, logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveTelegramAccountConfig } from "./accounts.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import type { NormalizedAllowFrom } from "./bot-access.js";
@@ -138,6 +139,7 @@ export function createTelegramInboundMedia({
 }: {
   params: Pick<
     RegisterTelegramHandlerParams,
+    | "cfg"
     | "accountId"
     | "ownerAgentId"
     | "bot"
@@ -646,7 +648,9 @@ export function createTelegramInboundMedia({
       messages: [{ msg: input.msg, ctx: input.ctx }],
       spooledReplayParticipants: participant ? [participant] : [],
       collectionClosed: createDeferred<void>(),
-      holdDeadlineMs: performance.now() + MEDIA_GROUP_MAX_HOLD_MS,
+      holdDeadlineMs:
+        performance.now() +
+        resolveTimeoutMs("plugin.telegram.media-group-hold", MEDIA_GROUP_MAX_HOLD_MS, params.cfg),
       ...promptContextBoundaryOptions(
         input.promptContextMinTimestampMs,
         input.promptContextAmbientWatermark,

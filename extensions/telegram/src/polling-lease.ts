@@ -1,9 +1,9 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { fingerprintTelegramBotToken } from "./token-fingerprint.js";
 
 const TELEGRAM_POLLING_LEASES_KEY = Symbol.for("openclaw.telegram.pollingLeases");
-const DEFAULT_TELEGRAM_POLLING_LEASE_WAIT_MS = 5_000;
 
 type TelegramPollingLeaseEntry = {
   accountId: string;
@@ -11,11 +11,13 @@ type TelegramPollingLeaseEntry = {
   done: Promise<void>;
   resolveDone: () => void;
   startedAt: number;
+  cfg?: Pick<OpenClawConfig, "timeouts">;
 };
 
 type TelegramPollingLeaseRegistry = Map<string, TelegramPollingLeaseEntry>;
 
 type AcquireTelegramPollingLeaseOpts = {
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   token: string;
   accountId: string;
   abortSignal?: AbortSignal;
@@ -39,13 +41,14 @@ function pollingLeaseRegistry(): TelegramPollingLeaseRegistry {
 async function waitForPreviousRelease(params: {
   done: Promise<void>;
   signal?: AbortSignal;
+  cfg?: Pick<OpenClawConfig, "timeouts">;
 }): Promise<WaitForPreviousResult> {
   if (params.signal?.aborted) {
     return "aborted";
   }
   return await raceWithTimeout(
     params.done.then(() => "released" as const),
-    DEFAULT_TELEGRAM_POLLING_LEASE_WAIT_MS,
+    resolveTimeoutMs("plugin.telegram.polling-lease-wait", 5_000, params.cfg),
     (): WaitForPreviousResult => "timeout",
     { ref: false, signal: params.signal, onAbort: () => "aborted" },
   );
@@ -75,6 +78,7 @@ export async function acquireTelegramPollingLease(opts: AcquireTelegramPollingLe
     const waitResult = await waitForPreviousRelease({
       done: existing.done,
       signal: opts.abortSignal,
+      cfg: opts.cfg ?? existing.cfg,
     });
     if (waitResult === "aborted") {
       throw new Error(
@@ -96,6 +100,7 @@ export async function acquireTelegramPollingLease(opts: AcquireTelegramPollingLe
     done,
     resolveDone,
     startedAt: Date.now(),
+    cfg: opts.cfg && { timeouts: opts.cfg.timeouts },
   };
   registry.set(fingerprint, entry);
 
@@ -129,6 +134,7 @@ export async function releaseStoppedTelegramPollingLease(
 
   const waitResult = await waitForPreviousRelease({
     done: existing.done,
+    cfg: existing.cfg,
   });
   if (waitResult === "released" || registry.get(fingerprint) !== existing) {
     return false;

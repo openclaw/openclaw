@@ -166,6 +166,24 @@ describe("resolveMedia local paths and original filenames", () => {
     },
   );
 
+  it.each([
+    [3000, 1500],
+    [240000, 90000],
+  ])("passes the %i ms header and %i ms idle budgets to the download", async (headerMs, idleMs) => {
+    const ctx = makeCtx("document", mockDownload("file.pdf", "application/pdf", "/tmp/file.pdf"));
+    await resolveMediaWithDefaults(ctx, {
+      cfg: {
+        timeouts: {
+          "plugin.telegram.media-download-headers": headerMs,
+          "plugin.telegram.media-download-idle": idleMs,
+        },
+      },
+    });
+    expect(saveRemoteMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ responseHeaderTimeoutMs: headerMs, readIdleTimeoutMs: idleMs }),
+    );
+  });
+
   it("constructs correct download URL with custom apiRoot for stickers", async () => {
     const getFile = mockDownload("stickers/file_0.webp", "image/webp", "/tmp/file_0.webp");
 

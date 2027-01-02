@@ -7,6 +7,7 @@ import {
   sleepWithAbort,
   type BackoffPolicy,
 } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveTelegramAllowedUpdates } from "./allowed-updates.js";
 import { normalizeTelegramApiRoot } from "./api-root.js";
 import { createTelegramTransport } from "./fetch-transport.js";
@@ -116,7 +117,16 @@ export async function runTelegramIngressWorkerRuntime(params: {
   let nextSpoolRequestId = 0;
   let pendingSpoolRequest: PendingSpoolRequest | undefined;
   const getUpdatesUrl = `${apiRoot}/bot${options.token}/getUpdates`;
-  const pollTimeoutSeconds = resolveTelegramLongPollTimeoutSeconds(options.timeoutSeconds);
+  const requestTimeoutMs = resolveTimeoutMs(
+    "plugin.telegram.get-updates-request",
+    TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS,
+    options.timeoutConfig,
+  );
+  const pollTimeoutSeconds = resolveTelegramLongPollTimeoutSeconds(
+    options.timeoutSeconds,
+    options.timeoutConfig,
+    requestTimeoutMs,
+  );
   let lastUpdateId = options.initialUpdateId;
   let failures = 0;
   let consecutiveEmptyPolls = 0;
@@ -127,7 +137,7 @@ export async function runTelegramIngressWorkerRuntime(params: {
     activeController = controller;
     const timeout = setTimeout(() => {
       controller.abort(new Error("Telegram getUpdates timed out"));
-    }, TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS);
+    }, requestTimeoutMs);
     timeout.unref?.();
     try {
       const response = await fetchImpl(getUpdatesUrl, {
@@ -197,8 +207,9 @@ export async function runTelegramIngressWorkerRuntime(params: {
   const transport = options.debugProxyCapture
     ? (await import("./fetch.js")).resolveTelegramTransport(proxyFetch, {
         network: options.network,
+        cfg: options.timeoutConfig,
       })
-    : createTelegramTransport(proxyFetch, { network: options.network });
+    : createTelegramTransport(proxyFetch, { network: options.network, cfg: options.timeoutConfig });
   const fetchImpl = transport.fetch;
   try {
     for (;;) {
@@ -207,7 +218,7 @@ export async function runTelegramIngressWorkerRuntime(params: {
       }
       const offset = lastUpdateId === null ? null : lastUpdateId + 1;
       const startedAt = Date.now();
-      port.postMessage({ type: "poll-start", offset, startedAt });
+      port.postMessage({ type: "poll-start", offset, startedAt, requestTimeoutMs });
       try {
         const result = await fetchJson({
           timeout: pollingConfirmed ? pollTimeoutSeconds : 0,

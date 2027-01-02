@@ -129,6 +129,8 @@ openclaw pairing approve telegram <CODE>
 
     You can also ask your agent, if you own the Gateway. It proposes the change, and OpenClaw asks you to approve it, naming the bot and what it will be able to read. It asks every time, even with Full access.
 
+    By default, OpenClaw waits up to 10 seconds for the privacy change response headers, another 10 seconds for the body (at most 5 seconds between chunks), and 10 seconds to verify the change. Set `plugin.telegram.bot-settings` in [operation timeouts](/gateway/configuration-reference#operation-timeouts) to share one budget across all three steps. For example, `10000` allows 10 seconds total. If the change times out, check BotFather before retrying: Telegram may already have applied it.
+
     With privacy mode on, a plain `@<bot_username>` message may not reach the bot. Commands addressed to it, such as `/status@<bot_username>`, and replies to its messages do.
 
     You do not need to restart the Gateway after changing privacy mode. If group messages still do not arrive, remove and re-add the bot in that group.

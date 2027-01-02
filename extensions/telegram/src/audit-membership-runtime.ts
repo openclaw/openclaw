@@ -1,7 +1,6 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { makeProxyFetch } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fetchWithTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import type {
@@ -10,9 +9,9 @@ import type {
   TelegramGroupMembershipAuditEntry,
 } from "./audit.types.js";
 import { resolveTelegramApiBase, resolveTelegramTransport } from "./fetch.js";
+import { readTelegramDiagnosticJson } from "./probe.js";
 
 type TelegramGroupMembershipAuditData = Omit<TelegramGroupMembershipAudit, "elapsedMs">;
-const TELEGRAM_BOT_API_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export async function auditTelegramGroupMembershipImpl(
   params: AuditTelegramGroupMembershipParams,
@@ -20,6 +19,7 @@ export async function auditTelegramGroupMembershipImpl(
   const proxyFetch = params.proxyUrl ? makeProxyFetch(params.proxyUrl) : undefined;
   const transport = resolveTelegramTransport(proxyFetch, {
     network: params.network,
+    cfg: params.cfg,
   });
   try {
     const apiBase = resolveTelegramApiBase(params.apiRoot);
@@ -46,18 +46,9 @@ export async function auditTelegramGroupMembershipImpl(
       try {
         const url = `${base}/getChatMember?chat_id=${encodeURIComponent(chatId)}&user_id=${encodeURIComponent(String(params.botId))}`;
         const res = await fetchWithTimeout(url, {}, requestTimeoutMs, transport.fetch);
-        const bodyTimeoutMs = Math.max(1, deadlineMs - performance.now());
-        const body = await readResponseWithLimit(res, TELEGRAM_BOT_API_MAX_RESPONSE_BYTES, {
-          timeoutMs: bodyTimeoutMs,
-          chunkTimeoutMs: bodyTimeoutMs / 2,
-          onIdleTimeout: ({ chunkTimeoutMs }) =>
-            new Error(`Telegram membership audit response body stalled for ${chunkTimeoutMs}ms`),
-          onTimeout: ({ timeoutMs: resolvedTimeoutMs }) =>
-            new Error(
-              `Telegram membership audit response body timed out after ${resolvedTimeoutMs}ms`,
-            ),
+        const json = await readTelegramDiagnosticJson(res, deadlineMs, {
+          label: "Telegram membership audit",
         });
-        const json: unknown = JSON.parse(body.toString("utf8"));
         if (!res.ok || !isRecord(json) || !json.ok) {
           entry.error =
             isRecord(json) && !json.ok && typeof json.description === "string"
