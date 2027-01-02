@@ -425,13 +425,20 @@ it(
       let turn = 1;
       chat.respondWith(async ({ kind, records }) => {
         if (kind === "ordinary") {
-          chat.finishAfter(turn === 1 && records.size >= 24 ? 0 : 1);
+          chat.finishAfter(turn === 1 && records.size >= 20 ? 0 : 1);
         }
         return undefined;
       });
       await chat.send();
+      const defaults = config.agents!.defaults!;
       const flushed = await runMemoryFlushIfNeeded({
-        cfg: config,
+        cfg: {
+          ...config,
+          agents: {
+            ...config.agents,
+            defaults: { ...defaults, compaction: { memoryFlush: { softThresholdTokens: 16_000 } } },
+          },
+        },
         defaultModel: `${provider}/${model}`,
         sessionEntry: entry(),
         sessionStore: { [sessionKey]: entry() },
@@ -447,6 +454,7 @@ it(
       await chat.send();
       await chat.maintained();
       expect(compactions()).toBe(1);
+      expect(sent.find(({ kind }) => kind === "summary")?.records.size).toBeGreaterThan(20);
       expect(recordsNeverOfferedToNotes(sent)).toEqual([[]]);
     }),
 );
