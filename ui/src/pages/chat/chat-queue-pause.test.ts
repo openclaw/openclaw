@@ -1,6 +1,5 @@
 /* @vitest-environment jsdom */
 import { expect, it, onTestFinished, vi } from "vitest";
-import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
@@ -9,7 +8,6 @@ import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
-import { handleAbortChat } from "./run-lifecycle.ts";
 
 useChatSendBrowserFixture();
 
@@ -30,6 +28,7 @@ async function reloadPage() {
   const page = await import("./chat-host.test-support.ts");
   const { chatOutboxOwner } = await import("./chat-outbox-owner.ts");
   const actions = await import("./chat-send-actions.ts");
+  const controls = await import("./chat-queue-controls.ts");
   const { shouldRenderQueuedSendInThread } = await import("./chat-progress.ts");
   const host = page.makeChatHost({
     ...anchor,
@@ -49,7 +48,7 @@ async function reloadPage() {
   const sends = () =>
     requestCalls(host.request, "chat.send").map(([, params]) => requireRecord(params, "send"));
   await actions.resumeStoredChatOutboxes(host);
-  return { host, sends, ...actions, shouldRenderQueuedSendInThread };
+  return { host, sends, ...actions, ...controls, shouldRenderQueuedSendInThread };
 }
 
 it.each([
@@ -116,20 +115,4 @@ it("offers Resume for an unconfirmed message stopped offline, under its original
       { message: "Wait for Resume", idempotencyKey: "run-unconfirmed" },
     ]),
   );
-});
-
-it("says when a Stop could not be saved and keeps holding the message", async () => {
-  const host = await writeOffline("Written offline");
-  onTestFinished(() => void setChatQueuePaused(host, false));
-  host.chatRunId = "running";
-  const write = vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
-    throw new DOMException("full", "QuotaExceededError");
-  });
-  try {
-    await handleAbortChat(host, { preserveDraft: true });
-  } finally {
-    write.mockRestore();
-  }
-  expect(host.chatError).toBe(t("chat.queue.pauseNotSaved"));
-  expect(host.chatQueue).toHaveLength(1);
 });

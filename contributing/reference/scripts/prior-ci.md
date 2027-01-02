@@ -47,6 +47,14 @@ attribution instead binds the current failed attempt, effective gate check-run,
 tested merge/base, unchanged failure inputs, and inspected qualification artifacts.
 Planned PR jobs finish after sibling failures; cancelled coverage stays unrun.
 
+GitHub Actions can publish a required security guard as a commit status without
+a same-name CheckRun. In pre-existing-failure admission only, the wrapper binds
+that status to the protected Security Review run and its current clearance.
+It checks the Actions app and bot separately, then verifies that GitHub marks
+the exact successful status node required for this repository, PR and head.
+Missing or ambiguous evidence, a conflicting CheckRun, or an unavailable
+GraphQL projection blocks admission. The CI gate still needs its own CheckRun.
+
 Read `pr-failure-report` or `openclaw/ci-gate`: **pre-existing** with matching signatures needs no further attribution; for job-name-only **pre-existing**, check the failing tests against main before attributing the failure.
 
 Historical cancelled runs retain their tested cancellation policy and require

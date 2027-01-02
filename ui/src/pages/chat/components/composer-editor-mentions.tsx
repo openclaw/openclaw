@@ -37,6 +37,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
 import {
   mountComposerEditor,
+  type ComposerEditorHistory,
   type ComposerEditorOptions,
   type ComposerEditorSnapshot,
 } from "./composer-editor-view.tsx";
@@ -244,7 +245,21 @@ export type ComposerMentionSnapshot = ComposerEditorSnapshot & {
   mentions: readonly HumanMention[];
 };
 
-function precedesSelection(before: string, after: string) {
+type MentionHistoryStep = ComposerEditorSnapshot & { mentions?: readonly HumanMention[] };
+type MentionHistory = ComposerMentionSnapshot & ComposerEditorHistory<MentionHistoryStep>;
+
+function matchesNativeHistory({ value: before, selection, steps }: MentionHistory, after: string) {
+  if (steps?.length) {
+    return steps.at(-1)?.value === after;
+  }
+  if (
+    selection.start < selection.end &&
+    after.length >= before.length - (selection.end - selection.start) &&
+    after.startsWith(before.slice(0, selection.start)) &&
+    after.endsWith(before.slice(selection.end))
+  ) {
+    return true;
+  }
   let start = 0;
   while (start < before.length && before[start] === after[start]) {
     start += 1;
@@ -258,21 +273,23 @@ function precedesSelection(before: string, after: string) {
     end -= 1;
   }
   const token = Math.max(before.lastIndexOf("@", start), before.lastIndexOf("$", start));
-  return end === start || (token >= 0 && !before.slice(token, end).includes("\n"));
+  return (
+    end === start ||
+    (selection.start <= start && end <= selection.end) ||
+    (token >= 0 && !before.slice(token, end).includes("\n"))
+  );
 }
 
 export function mountMentionComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],
   application?: ApplicationContext,
-  nativeHistory?: ComposerMentionSnapshot,
+  nativeHistory?: MentionHistory,
   avatarUrls?: ReadonlyMap<string, string>,
   extensions: Extension = [],
 ) {
   const initialHistory =
-    nativeHistory && precedesSelection(nativeHistory.value, input.value)
-      ? nativeHistory
-      : undefined;
+    nativeHistory && matchesNativeHistory(nativeHistory, input.value) ? nativeHistory : undefined;
   const canEdit = () => !input.disabled && !input.readOnly;
 
   let pendingTransfer: HumanMentionTransfer | undefined;
@@ -348,7 +365,8 @@ export function mountMentionComposerEditor(
   }
 
   const admittedMentions = readHumanMentions(input.value, mentions()) ?? [];
-  const options: ComposerEditorOptions = {
+  const options: ComposerEditorOptions<MentionHistoryStep> = {
+    replayEffects: (step) => (step.mentions ? [restoreMentions.of(step.mentions)] : []),
     extensions: [
       extensions,
       mentionWidgetContext.of({ application, avatarUrls }),
@@ -479,6 +497,7 @@ export function mountMentionComposerEditor(
   };
   const editor = mountComposerEditor(input, options, initialHistory);
   return {
+    view: editor.view,
     sync: editor.sync,
     destroy: editor.destroy,
     transfer(text: string, raw: string, drop: boolean) {

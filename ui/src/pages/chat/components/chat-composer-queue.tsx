@@ -32,8 +32,8 @@ import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
 import { mutateChatPendingInput } from "../chat-pending-inputs.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "../chat-progress.ts";
+import { clearChatQueue, resumeChatQueue } from "../chat-queue-controls.ts";
 import { isSteerableQueuedMessage } from "../chat-queue.ts";
-import { clearChatQueue, resumeChatQueue } from "../chat-send-actions.ts";
 import type { ChatQueueControlHost } from "../chat-send-contract.ts";
 import {
   describeChatQueueAttachmentLabels,
@@ -543,7 +543,9 @@ function ChatQueueItem(rowProps: {
       case "waiting-reconnect":
         return isChatSendReconnecting(queueItem.sendState, connected)
           ? t("chat.queue.states.waitingForReconnect")
-          : waitingLabel();
+          : queueItem.admissionPending
+            ? t("chat.queue.states.waitingForConfirmation")
+            : waitingLabel();
       case "held":
         return t("chat.queue.states.needsReview");
       case "failed":
@@ -662,7 +664,7 @@ function ChatQueueItem(rowProps: {
       }}
       onDblClick={(event) => {
         const row = event.currentTarget;
-        if (!canEdit() || !queueDoubleClickEditRows.has(row)) {
+        if (!canEdit() || !queueDoubleClickEditRows.has(row) || row.closest("fieldset:disabled")) {
           return;
         }
         queueDoubleClickEditRows.delete(row);
