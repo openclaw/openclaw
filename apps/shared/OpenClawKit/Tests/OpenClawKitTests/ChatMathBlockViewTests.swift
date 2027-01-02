@@ -26,7 +26,6 @@ struct ChatMathBlockViewTests {
                     style: .standard,
                     markdownVariant: .standard,
                     displayOptions: [],
-                    showsAssistantAvatar: usesSplitView,
                     contextWindowTokens: nil,
                     userMessageExpanded: false,
                     onToggleUserMessageExpanded: {},

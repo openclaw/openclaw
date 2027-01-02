@@ -139,6 +139,7 @@ fun ChatMarkdown(
   textColor: Color,
   isStreaming: Boolean = false,
   bodyStyle: TextStyle = ClawTheme.type.body.copy(lineHeight = 25.sp),
+  linkColor: Color = ClawTheme.colors.accent,
   progressBars: Boolean = false,
 ) {
   val blocks = remember(text, isStreaming) { segmentChatMarkdown(text, isStreaming) }
@@ -147,7 +148,7 @@ fun ChatMarkdown(
     InlineStyles(
       inlineCodeBg = ClawTheme.colors.codeBg,
       inlineCodeColor = ClawTheme.colors.codeText,
-      linkColor = textColor,
+      linkColor = linkColor,
       baseCallout = bodyStyle,
     )
 

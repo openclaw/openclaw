@@ -21,6 +21,7 @@ data class GatewayProviderAccount(
   val profileId: String? = null,
   val name: String? = null,
   val plan: String? = null,
+  val removable: Boolean = false,
 ) {
   val managedOnGateway: Boolean
     get() = profileId == null
@@ -55,7 +56,10 @@ data class GatewayProviderSignInMethod(
   val kind: GatewayProviderSignInKind,
   val choiceId: String? = null,
   val label: String? = null,
-)
+) {
+  val key: String
+    get() = choiceId ?: "api-key:$provider"
+}
 
 enum class GatewayProviderSignInKind {
   Browser,
@@ -107,6 +111,7 @@ private fun parseProviderProfile(profile: JsonObject): GatewayProviderAccount? {
     profileId = profileId,
     name = profile.nonBlankString("displayName") ?: profile.nonBlankString("email"),
     plan = profile.nonBlankString("planLabel"),
+    removable = profile.nonBlankString("source") == "saved" && profile.boolean("logoutSupported"),
   )
 }
 
@@ -154,4 +159,4 @@ internal fun parseProviderSignInMethods(capabilities: JsonArray?): List<GatewayP
         ).takeIf { capability.boolean("apiKeySupported") && capability.boolean("quickApiKeySetup") }
       options + listOfNotNull(apiKey)
     }.flatten()
-    .distinctBy { it.choiceId ?: "api-key:${it.provider}" }
+    .distinctBy { it.key }

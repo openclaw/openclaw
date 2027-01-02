@@ -11,6 +11,17 @@ enum ChatSideChat {
         return "\(prefix) · \(title)"
     }
 
+    /// Archiving stops a chat's work, so one that is still working waits, as it does in the other chat menus.
+    /// Closing the side chat discards its unsent voice note, so that waits too.
+    static func canArchive(
+        _ chat: OpenClawChatSessionEntry,
+        isReplying: Bool = false,
+        holdsVoiceNote: Bool = false) -> Bool
+    {
+        !chat.isArchived && !isReplying && !holdsVoiceNote &&
+            ChatSessionSidebarModel.canArchiveSession(chat, mainSessionKey: chat.parentSessionKey ?? "main")
+    }
+
     static func canCreate(scopes: Set<String>) -> Bool {
         !scopes.isDisjoint(with: ["operator.admin", "operator.write", "operator.sessions.write"])
     }
@@ -172,7 +183,16 @@ struct ChatSideChatLookup {
         guard case let .sessionsChanged(change) = OpenClawChatGatewayPayloadCodec.event(from: frame),
               change.reason == "delete" || change.session?.archived == true,
               let key = change.session?.key ?? change.sessionKey else { return }
+        self.remove(key)
+    }
+
+    mutating func remove(_ key: String) {
         self.chats.removeAll { $0.key == key }
+    }
+
+    mutating func restore(_ chat: OpenClawChatSessionEntry) {
+        self.remove(chat.key)
+        self.chats.append(chat)
     }
 
     /// Rows belong to the Gateway and person that returned them.
@@ -323,17 +343,24 @@ struct ChatSideChatVisit: Identifiable {
 struct ChatSideChatSwitcher {
     let chats: [OpenClawChatSessionEntry]
     let parent: OpenClawChatSessionEntry?
+    let holdsVoiceNote: Bool
     let select: (String) -> Void
     let startNew: () -> Void
+    let archive: (OpenClawChatSessionEntry) -> Void
 }
 
 extension ChatSideChat {
     /// A chat's side chats, most recently used first.
     static func existing(
-        in sessions: [OpenClawChatSessionEntry], parentKey: String) -> [OpenClawChatSessionEntry]
+        in sessions: [OpenClawChatSessionEntry],
+        parentKey: String,
+        except archiving: Set<String> = []) -> [OpenClawChatSessionEntry]
     {
         sessions
-            .filter { $0.createdSurface == "side-chat" && $0.archived != true && $0.parentSessionKey == parentKey }
+            .filter {
+                $0.createdSurface == "side-chat" && $0.archived != true && $0.parentSessionKey == parentKey &&
+                    !archiving.contains($0.key)
+            }
             .sorted { self.lastUsed($0) > self.lastUsed($1) }
     }
 
@@ -379,7 +406,6 @@ struct ChatSideChatSheet: View {
                 userAccent: self.userAccent,
                 displayOptions: self.options,
                 assistantName: self.assistantName,
-                showsAssistantAvatars: false,
                 composerChrome: .clean,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
@@ -428,6 +454,16 @@ struct ChatSideChatSheet: View {
             Picker("Side chats", selection: Binding(get: { current }, set: { switcher.select($0) })) {
                 ForEach(switcher.chats, id: \.key) { chat in
                     Text(verbatim: ChatSideChat.shortTitle(chat)).tag(chat.key)
+                }
+            }
+            if !isNew, let chat = switcher.chats.first(where: { $0.key == current }) {
+                Section {
+                    Button("Archive this side chat", systemImage: "archivebox") { switcher.archive(chat) }
+                        .disabled(!ChatSideChat.canArchive(
+                            self.visit.model.activeSessionEntry() ?? chat,
+                            isReplying: ChatSideChat.parentIsReplying(self.visit.model),
+                            holdsVoiceNote: switcher.holdsVoiceNote))
+                        .accessibilityIdentifier("chat-side-chat-archive")
                 }
             }
         } label: {

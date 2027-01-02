@@ -7,6 +7,7 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawFooter
+import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSearchField
 import ai.openclaw.app.ui.design.ClawSecondaryButton
@@ -16,7 +17,6 @@ import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,10 +35,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.UnfoldMore
-import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTonalElevationEnabled
@@ -77,7 +74,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 internal fun SidebarGatewayControl(
   viewModel: MainViewModel,
   connection: GatewayConnectionDisplay,
-  palette: SidebarPalette,
   openSettings: () -> Unit,
 ) {
   val entries by viewModel.pairedGateways.collectAsState()
@@ -99,46 +95,39 @@ internal fun SidebarGatewayControl(
     onDispose { opening?.revoke() }
   }
   LaunchedEffect(entries.size) { if (entries.size <= 1) dismiss() }
-  val label = if (entries.isEmpty()) nativeString("Add Gateway") else focused?.displayName ?: nativeString("Gateways")
-  Row(
-    modifier =
-      Modifier
-        .fillMaxWidth()
-        .heightIn(min = 56.dp)
-        .testTag("sidebar-gateway-control")
-        .clickable(role = Role.Button) {
-          if (entries.isEmpty()) {
-            viewModel.openGatewayAddition()
-          } else if (entries.size == 1) {
-            openSettings()
-          } else if (opening == null) {
-            var next: FoldAwareSheetState? = null
-            next =
-              FoldAwareSheetState(activity, host, lifecycle) {
-                // Geometry can be revoked during placement; defer Compose removal, not revocation.
-                host.post { if (opening === next) opening = null }
-              }
-            next.publishFeatures(features)
-            if (next.canOpen()) opening = next
+  val state =
+    when {
+      connection.isConnected -> nativeString("connected")
+      connection.statusText.contains("connecting", ignoreCase = true) -> nativeString("reconnecting")
+      else -> nativeString("offline")
+    }
+  val label =
+    if (entries.isEmpty()) {
+      nativeString("Add Gateway")
+    } else {
+      nativeString("Gateway: \$name, \$state", focused?.displayName ?: nativeString("Gateways"), state)
+    }
+  ClawPlainIconButton(
+    icon = ImageVector.vectorResource(if (connection.isConnected) R.drawable.ic_symbol_sensors else R.drawable.ic_symbol_cloud_off),
+    contentDescription = label,
+    modifier = Modifier.testTag("sidebar-gateway-control"),
+    onClick = {
+      if (entries.isEmpty()) {
+        viewModel.openGatewayAddition()
+      } else if (entries.size == 1) {
+        openSettings()
+      } else if (opening == null) {
+        var next: FoldAwareSheetState? = null
+        next =
+          FoldAwareSheetState(activity, host, lifecycle) {
+            // Geometry can be revoked during placement; defer Compose removal, not revocation.
+            host.post { if (opening === next) opening = null }
           }
-        }.padding(horizontal = 12.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    Icon(Icons.Outlined.Storage, contentDescription = null, tint = palette.muted, modifier = Modifier.size(20.dp))
-    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-      Text(label, style = ClawTheme.type.body, color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      if (entries.isNotEmpty()) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          GatewayStatus(connection, palette, Modifier.weight(1f, fill = false))
-          Text(savedGatewayCount(entries.size), style = ClawTheme.type.caption, color = palette.muted, maxLines = 1)
-        }
+        next.publishFeatures(features)
+        if (next.canOpen()) opening = next
       }
-    }
-    if (entries.size > 1) {
-      Icon(Icons.Default.UnfoldMore, contentDescription = null, tint = palette.muted, modifier = Modifier.size(20.dp))
-    }
-  }
+    },
+  )
   val discovered by viewModel.gateways.collectAsState()
   opening?.let { geometry ->
     key(geometry) {
@@ -311,7 +300,6 @@ private fun GatewayPickerSheet(
 @Composable
 private fun GatewayStatus(
   connection: GatewayConnectionDisplay,
-  palette: SidebarPalette,
   modifier: Modifier = Modifier,
 ) {
   Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -319,14 +307,14 @@ private fun GatewayStatus(
       Modifier
         .size(6.dp)
         .clip(CircleShape)
-        .background(if (connection.isConnected) ClawTheme.colors.success else palette.muted)
+        .background(if (connection.isConnected) ClawTheme.colors.success else ClawTheme.colors.textMuted)
         .clearAndSetSemantics {},
     )
     Text(
       gatewayStatusLabel(connection),
       modifier = Modifier.weight(1f, fill = false),
       style = ClawTheme.type.caption,
-      color = palette.muted,
+      color = ClawTheme.colors.textMuted,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )

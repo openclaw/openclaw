@@ -3,6 +3,7 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.chat.copyChatText
+import ai.openclaw.app.ui.design.ClawFooter
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawReaderSheet
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -34,6 +35,7 @@ internal fun WorkspaceTextReader(
   text: String?,
   onShare: () -> Unit,
   onDismiss: () -> Unit,
+  shareFailure: (@Composable () -> Unit)?,
   content: @Composable () -> Unit,
 ) {
   val context = LocalContext.current
@@ -50,7 +52,7 @@ internal fun WorkspaceTextReader(
         )
       }
     },
-    footer = text?.let { { ClawTextButton(nativeString("Share file"), onShare, icon = ImageVector.vectorResource(R.drawable.ic_symbol_share)) } },
+    footer = shareFailure ?: text?.let { { ClawFooter { ClawTextButton(nativeString("Share file"), onShare, icon = ImageVector.vectorResource(R.drawable.ic_symbol_share)) } } },
   ) {
     Box(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.TopCenter) {
       if (text.isNullOrEmpty()) {
