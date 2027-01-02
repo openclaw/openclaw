@@ -16,19 +16,106 @@ import {
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync, sqliteStringSet } from "./kysely-sync.js";
-import type {
-  UsageOverviewSqlCreator,
-  UsageOverviewSqlFile,
-  UsageOverviewSqlRefusal,
-  UsageOverviewSqlReport,
-  UsageOverviewSqlViewer,
-} from "./session-cost-usage-overview-sql.worker.js";
-import {
-  TOTAL_COLUMNS,
-  UNTIMESTAMPED_USAGE_QUARTER,
-  type UsageTotalsColumns,
-} from "./session-cost-usage-rows.js";
+import { UNTIMESTAMPED_USAGE_QUARTER, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
+import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 import type { EngineConnection } from "./sql-connection.js";
+
+export type UsageOverviewSqlCreator = {
+  actor: string | null;
+  channel: string | null;
+  accountId: string | null;
+};
+
+export type UsageOverviewSqlFile = {
+  rollupKey: string;
+  sessionFile: string;
+  sessionId?: string;
+  mtimeMs: number;
+  observed?: UsageCostTranscriptFile;
+};
+
+export type UsageOverviewSqlViewer = {
+  creatorIds: string[];
+  sessionCap: "write" | "suggest" | "view" | "invited" | "none";
+};
+
+export type UsageOverviewSqlPageRow = {
+  sessionId: string;
+  sessionKey: string;
+  mtimeMs: number;
+  sessionFile: string;
+  historyOwnerKey?: string;
+  metric: number;
+  updatedAt: number;
+};
+
+export type UsageOverviewSqlReport = {
+  creatorScoped?: boolean;
+  creatorModelTokens?: Array<UsageOverviewSqlCreator & { tokens: number; provider?: string }>;
+  population: number;
+  instances: number;
+  pending: number;
+  refreshedAt: number;
+  counted: number;
+  longestDurationMs: number;
+  durationMs: number;
+  durationCount: number;
+  tableTotals: { tokens: number; cost: number; errors: number };
+  channels: Array<{
+    channel: string;
+    sessions: number;
+    latest: number;
+    totals: UsageTotalsColumns | null;
+    missing?: Record<string, number>;
+  }>;
+  creators: Array<
+    UsageOverviewSqlCreator & {
+      counted: number;
+      latest: number;
+      totals: UsageTotalsColumns | null;
+      missing?: Record<string, number>;
+    }
+  >;
+  creatorOptions: Array<UsageOverviewSqlCreator & { sessions: number; latest: number }>;
+  creatorDays: Array<
+    UsageOverviewSqlCreator & {
+      day: number;
+      totals: UsageTotalsColumns;
+      missing?: Record<string, number>;
+    }
+  >;
+  creatorActivity: Array<UsageOverviewSqlCreator & { days: string; sessions: number }>;
+  filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
+  page: UsageOverviewSqlPageRow[];
+  matched?: UsageOverviewSqlMatched;
+  entries: Record<string, { entry: SessionEntry; sessionFile: string; hasContext: boolean }>;
+  families?: Record<string, string[]>;
+  rangeKeys: string[];
+  refresh: string[];
+  refreshFiles: string[];
+};
+
+export type UsageOverviewSqlMatched = Pick<
+  UsageOverviewSqlReport,
+  | "population"
+  | "counted"
+  | "longestDurationMs"
+  | "durationMs"
+  | "durationCount"
+  | "tableTotals"
+  | "channels"
+  | "creators"
+  | "creatorDays"
+  | "creatorActivity"
+>;
+
+export type UsageOverviewSqlRefusal =
+  | "unsupported-engine"
+  | "no-fact-columns"
+  | "foreign-keys"
+  | "split-quarters"
+  | "busy"
+  | "private-sessions";
 
 export type UsageOverviewSqlIncremental = {
   epoch: string;
@@ -815,14 +902,23 @@ function tryUpdateBaselineIncrementally(
   const quartersBySource = new Map<number, QuarterRow[]>();
   if (dirtySourceIds.length > 0) {
     const distinctSourceIds = [...new Set(dirtySourceIds)];
-    const cols = params.includeUntimestamped
-      ? sql`q.source_id, q.quarter_time, q.messages_total, ${sql.join(TOTAL_COLUMNS.map((c) => sql.ref(`q.${c}`)))}`
-      : sql`q.source_id, q.quarter_time, ${sql.join(TOTAL_COLUMNS.map((c) => sql.ref(`q.${c}`)))}`;
-    const quarterQuery = /* kysely-allow-raw: primary-key lookup of quarters for dirty sessions only. */ sql<QuarterRow>`
-      SELECT ${cols}
-      FROM session_usage_quarters q
-      WHERE q.source_id IN ${sqliteStringSet(distinctSourceIds.map(String))}
-        AND q.quarter_time BETWEEN ${usageFrom} AND ${params.endMs}`;
+    const quarterQuery = params.includeUntimestamped
+      ? /* kysely-allow-raw: primary-key lookup of quarters for dirty sessions only. */ sql<QuarterRow>`
+          SELECT q.source_id, q.quarter_time, q.messages_total,
+            q.input, q.output, q.cache_read, q.cache_write, q.total_tokens,
+            q.total_cost, q.input_cost, q.output_cost, q.cache_read_cost, q.cache_write_cost,
+            q.missing_cost_entries, q.cache_unmeasured_input
+          FROM session_usage_quarters q
+          WHERE q.source_id IN ${sqliteStringSet(distinctSourceIds.map(String))}
+            AND q.quarter_time BETWEEN ${usageFrom} AND ${params.endMs}`
+      : /* kysely-allow-raw: primary-key lookup of quarters for dirty sessions only. */ sql<QuarterRow>`
+          SELECT q.source_id, q.quarter_time,
+            q.input, q.output, q.cache_read, q.cache_write, q.total_tokens,
+            q.total_cost, q.input_cost, q.output_cost, q.cache_read_cost, q.cache_write_cost,
+            q.missing_cost_entries, q.cache_unmeasured_input
+          FROM session_usage_quarters q
+          WHERE q.source_id IN ${sqliteStringSet(distinctSourceIds.map(String))}
+            AND q.quarter_time BETWEEN ${usageFrom} AND ${params.endMs}`;
     for (const q of helpers.iterateStatement(db, quarterQuery)) {
       const list = quartersBySource.get(q.source_id) ?? [];
       list.push(q);
@@ -1517,8 +1613,8 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
 
   if (hasRows && sourceTargets.size > 0) {
     const cols = params.includeUntimestamped
-      ? sql`q.source_id, q.quarter_time, q.messages_total, ${sql.join(TOTAL_COLUMNS.map((c) => sql.ref(`q.${c}`)))}`
-      : sql`q.source_id, q.quarter_time, ${sql.join(TOTAL_COLUMNS.map((c) => sql.ref(`q.${c}`)))}`;
+      ? /* kysely-allow-raw: static column list for session_usage_quarters scan. */ sql`q.source_id, q.quarter_time, q.messages_total, q.input, q.output, q.cache_read, q.cache_write, q.total_tokens, q.total_cost, q.input_cost, q.output_cost, q.cache_read_cost, q.cache_write_cost, q.missing_cost_entries, q.cache_unmeasured_input`
+      : /* kysely-allow-raw: static column list for session_usage_quarters scan. */ sql`q.source_id, q.quarter_time, q.input, q.output, q.cache_read, q.cache_write, q.total_tokens, q.total_cost, q.input_cost, q.output_cost, q.cache_read_cost, q.cache_write_cost, q.missing_cost_entries, q.cache_unmeasured_input`;
     const quartersQuery = params.viewer
       ? /* kysely-allow-raw: primary-key lookup of quarters scoped to sources visible to the restricted viewer. */ sql<QuarterRow>`
           SELECT ${cols}

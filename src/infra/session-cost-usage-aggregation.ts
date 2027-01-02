@@ -7,7 +7,10 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
-import { publishSessionCostUsageUpdated } from "./session-cost-usage-events.js";
+import {
+  publishSessionCostUsageUpdated,
+  recordSessionCostUsagePublishedSessions,
+} from "./session-cost-usage-events.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import type { UsageCostPendingFile } from "./session-cost-usage-worker.types.js";
 
@@ -118,7 +121,10 @@ export async function refreshCostUsageCacheForAgent(params: {
             refreshedSessionIds = parsedIds;
           }
         }
-        publishSessionCostUsageUpdated(agentId, false, refreshedSessionIds);
+        if (refreshedSessionIds) {
+          recordSessionCostUsagePublishedSessions(agentId, refreshedSessionIds);
+        }
+        publishSessionCostUsageUpdated(agentId);
       }
       if (result.archiveSources) {
         params.onArchiveSources?.(

@@ -21,45 +21,21 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
 import { createCreatorModelUsage } from "../../shared/usage-creator-model.js";
 import { rankUsageOverviewPageRows, usageOverviewRowKey } from "../../shared/usage-overview.js";
-import type {
-  SessionUsageEntry,
-  SessionsUsageAggregates,
-  SessionsUsageOverview,
-  SessionUsageCreator,
-  UsageFilterOptionCounts,
-} from "../../shared/usage-types.js";
+import type { SessionsUsageAggregates, SessionUsageCreator } from "../../shared/usage-types.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { SessionActorProfileIdentity } from "../session-identity-projection.js";
 import { resolveGatewaySessionDisplayName } from "../session-utils-display.js";
 import {
   commitActivitySqlIncremental,
   prepareActivitySqlIncremental,
+  type UsageOverviewSqlSummary,
 } from "./usage-result-cache.js";
 import { runUsageAgentTasks } from "./usage-session-loading.js";
 import { projectUsageCreator, type UsageSessionSelection } from "./usage-session-selection.js";
 
 type AgentOverview = Extract<UsageOverviewSqlLoad, { report: unknown }> & { agentId: string };
 
-export type UsageOverviewSqlSummary = {
-  creatorModelUsage?: SessionsUsageOverview["creatorModelUsage"];
-  usage: Array<NonNullable<SessionUsageEntry["usage"]>>;
-  attribution: SessionsUsageAggregates;
-  population: number;
-  tableTotals: { tokens: number; cost: number; errors: number };
-  durationMs: number;
-  durationCount: number;
-  filterOptionCounts: UsageFilterOptionCounts;
-  creatorOptions: Array<SessionUsageCreator & { sessionCount: number }>;
-  cachedFiles: number;
-  pending: number;
-  queued: number;
-  refreshedAt: number;
-  pageKeys: string[];
-  matched?: Pick<
-    UsageOverviewSqlSummary,
-    "usage" | "attribution" | "population" | "tableTotals" | "durationMs" | "durationCount"
-  >;
-};
+export type { UsageOverviewSqlSummary };
 
 function usageOverviewSqlPageKeys(
   agents: readonly AgentOverview[],

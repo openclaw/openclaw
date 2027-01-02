@@ -33,7 +33,14 @@ import {
 } from "../../sessions/transcript-events.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import type {
+  SessionUsageCreator,
+  SessionUsageEntry,
+  SessionsUsageAggregates,
+  SessionsUsageOverview,
+  SessionsUsageResult,
+  UsageFilterOptionCounts,
+} from "../../shared/usage-types.js";
 import {
   readUserProfileAliasRevision,
   readUserProfileVersion,
@@ -46,7 +53,6 @@ import {
   type UsageCacheEntry,
 } from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
-import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
 import {
   mergeUsageCacheStatus,
   runUsageAgentTasks,
@@ -54,6 +60,27 @@ import {
   type UsageRequestBudget,
 } from "./usage-session-loading.js";
 import type { UsageSessionSelection, UsageGroupingMode } from "./usage-session-selection.js";
+
+export type UsageOverviewSqlSummary = {
+  creatorModelUsage?: SessionsUsageOverview["creatorModelUsage"];
+  usage: Array<NonNullable<SessionUsageEntry["usage"]>>;
+  attribution: SessionsUsageAggregates;
+  population: number;
+  tableTotals: { tokens: number; cost: number; errors: number };
+  durationMs: number;
+  durationCount: number;
+  filterOptionCounts: UsageFilterOptionCounts;
+  creatorOptions: Array<SessionUsageCreator & { sessionCount: number }>;
+  cachedFiles: number;
+  pending: number;
+  queued: number;
+  refreshedAt: number;
+  pageKeys: string[];
+  matched?: Pick<
+    UsageOverviewSqlSummary,
+    "usage" | "attribution" | "population" | "tableTotals" | "durationMs" | "durationCount"
+  >;
+};
 
 const costUsageCache = new Map<string, UsageCacheEntry<CostUsageSummary>>();
 export type SessionsUsageSnapshot = Pick<
