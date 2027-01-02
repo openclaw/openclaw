@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import { withSessionControllerOwner } from "../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
@@ -75,6 +76,11 @@ function startOperation(sessionKey = CHAT, isEmbedded = true) {
   return operation;
 }
 
+const readerOf = (operation: ReplyOperation) =>
+  startingRun(chatRef({ agentId: "main", storePath, sessionKey: CHAT }), {
+    startedBy: new WeakRef(operation),
+  } as Parameters<typeof startingRun>[1]);
+
 async function launch(operation: ReplyOperation | undefined, resultsTo = CHAT) {
   const exec = createExecTool({
     ...fullGatewayExec,
@@ -103,12 +109,19 @@ async function launch(operation: ReplyOperation | undefined, resultsTo = CHAT) {
 
 it
   .skipIf(process.platform === "win32")
-  .each<[string, () => Promise<{ exit: () => Promise<unknown>; expected?: ReplyOperation }>]>([
+  .each<
+    [
+      string,
+      () => Promise<{ exit: () => Promise<unknown>; expected?: ReturnType<typeof readerOf> }>,
+    ]
+  >([
     [
       "to the operation that launched it",
       async () => {
-        const expected = startOperation();
-        return { ...(await launch(expected)), expected };
+        const operation = startOperation();
+        const expected = readerOf(operation);
+        expect(expected).toBeDefined();
+        return { ...(await launch(operation)), expected };
       },
     ],
     [
@@ -160,7 +173,7 @@ it.skipIf(process.platform === "win32")("keeps the operation out of saved data",
   expect(session.startedBy?.deref()).toBe(operation);
   await command.exit();
   expect(JSON.stringify(getFinishedSession(command.sessionId)?.startedBy)).toBe("{}");
-  const to = { agentId: "main", storePath, sessionKey: CHAT } as Parameters<typeof startingRun>[0];
+  const to = chatRef({ agentId: "main", storePath, sessionKey: CHAT });
   expect(startingRun(to, { ...session, startedBy: undefined })).toBeUndefined();
   expect(launchingRun()).toBeUndefined();
 });

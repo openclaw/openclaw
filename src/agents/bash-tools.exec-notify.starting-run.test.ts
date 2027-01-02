@@ -586,6 +586,13 @@ async function playChat(
       "a request skipped an older result",
     ).toEqual([]);
     see(sent);
+    for (const row of chat.rows.filter(isWaiting)) {
+      const joinedNames = names([row.message_json])[0]!.split("+");
+      const [from, to] = [place(joinedNames[0]!), place(joinedNames.at(-1)!)];
+      if (chat.saved.slice(from, to).some((name) => unread(name) && !joinedNames.includes(name))) {
+        joinedNames.forEach((name) => readableBy.delete(name));
+      }
+    }
     if (wasFull || fails) {
       return;
     }
@@ -1183,6 +1190,54 @@ it.each(
     expect(names(run.taken)).toEqual([isReadable ? "a+b+c" : "a"]);
     await finish();
     expect(names(chat.followUps)).toEqual(isReadable ? [] : ["b", "c"]);
+  },
+);
+
+const report = async (run: Run, reports: boolean) => {
+  Object.assign(run, { reports, route: reports ? "route" : "silent" });
+  await request();
+};
+it.each<[string, (run: Run) => unknown, ((run: Run) => unknown) | undefined, string[]]>([
+  ["cannot confirm", (run) => report(run, false), undefined, ["a+c", "b"]],
+  [
+    "has sent no request",
+    (run) => {
+      run.end();
+      const next = startRun(RUN, false);
+      next.attempt = startAttempt(next);
+    },
+    undefined,
+    ["a+c", "b"],
+  ],
+  [
+    "can confirm again before the timer",
+    async (run) => {
+      await report(run, false);
+      await report(run, true);
+    },
+    undefined,
+    ["a", "b", "c"],
+  ],
+  [
+    "can confirm again after the timer",
+    (run) => report(run, false),
+    (run) => report(run, true),
+    ["a+c", "b"],
+  ],
+])(
+  "shares a follow-up past an MCP job only while the run's route %s",
+  async (_name, before, after, expected) => {
+    await before(startRun());
+    await exit("a");
+    await exit("b", { mcpTask: true });
+    await exit("c");
+    await vi.advanceTimersByTimeAsync(SETTLE_WINDOW);
+    const run = chat.active!;
+    await after?.(run);
+    expect(await reads()).toEqual(expected[0] === "a" ? ["a"] : []);
+    await accept();
+    await finish();
+    expect(names([...run.taken, ...chat.followUps])).toEqual(expected);
   },
 );
 

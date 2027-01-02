@@ -26,6 +26,7 @@ type ResultMessage = {
 };
 
 type RunResults = {
+  canRead?: boolean;
   message?: ResultMessage;
   attempt?: object;
 };
@@ -41,11 +42,10 @@ export function startingRun({ agentId, sessionKey }: ChatRef, { startedBy }: Pro
   const run = startedBy?.deref();
   return run &&
     !run.result &&
-    resultsByRun.has(run) &&
     isCurrentSessionControllerOperation(run) &&
     getSessionControllerEntryForOperation(run).aliases.has(sessionKey) &&
     (!run.agentId || run.agentId === normalizeAgentId(agentId))
-    ? run
+    ? resultsByRun.get(run)
     : undefined;
 }
 
@@ -55,7 +55,7 @@ function openRun(run: ReplyOperation): RunResults {
   const end = () => {
     resultsByRun.delete(run);
     results.message = undefined;
-    releaseOwedOfRun(run);
+    releaseOwedOfRun(results);
   };
   void run.ownerSettlement.then(end, end);
   return results;
@@ -89,15 +89,21 @@ export function createAttemptResults(
   }
   const isCurrent = () => results?.attempt === attempt;
   let sent: ResultMessage | undefined;
-  let nextRoute: string | undefined;
+  let route: string | undefined;
   let reportedRoute: string | undefined;
+  const noteRoute = () => {
+    if (run && results && isCurrent()) {
+      results.canRead = reportedRoute === route && !readReplyOperationPermissionCeiling(run);
+    }
+  };
   return {
     startCall() {
       sent = undefined;
     },
     noteSent(readUserTexts?: () => string[]) {
       const message = results?.message;
-      reportedRoute = readUserTexts && nextRoute;
+      reportedRoute = readUserTexts && route;
+      noteRoute();
       sent =
         message?.results.isUnread() &&
         readUserTexts?.().some((text) => text.includes(message.update.content))
@@ -108,20 +114,19 @@ export function createAttemptResults(
       }
     },
     take(model: Pick<Model, "provider" | "api" | "id" | "baseUrl">) {
-      nextRoute = JSON.stringify([model.provider, model.api, model.id, model.baseUrl]);
+      route = JSON.stringify([model.provider, model.api, model.id, model.baseUrl]);
+      noteRoute();
       const message = results?.message;
       const isLost = message && !message.wasSent && message.attempt !== attempt;
       if (
-        !run ||
         !results ||
         !isCurrent() ||
-        reportedRoute !== nextRoute ||
-        (!isLost && message?.results.isUnread()) ||
-        readReplyOperationPermissionCeiling(run)
+        !results.canRead ||
+        (!isLost && message?.results.isUnread())
       ) {
         return [];
       }
-      const taken = takeOwedForRun(run);
+      const taken = takeOwedForRun(results);
       if (!taken) {
         return [];
       }

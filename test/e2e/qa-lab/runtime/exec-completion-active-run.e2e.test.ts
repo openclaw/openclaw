@@ -3,6 +3,8 @@ import { createServer, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterEach, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
@@ -612,6 +614,119 @@ it(
       [2, 0, false],
       [2, 1, true],
     ]);
+  },
+);
+
+async function prepareMcpJob(root: string) {
+  const open = (gate: string) => writeFile(path.join(root, gate), "");
+  let isEnding = false;
+  const handler = createMcpHandler(
+    () => {
+      const server = new McpServer({ name: "jobs", version: "1.0.0" });
+      server.registerTool("report", {}, async () => ({ content: [] }));
+      return server;
+    },
+    { legacy: "reject" },
+  );
+  const serve = toNodeHandler({
+    async fetch(request, options) {
+      const method = request.headers.get("mcp-method");
+      if (method !== "tools/call" && !method?.startsWith("tasks/")) {
+        return handler.fetch(request, options);
+      }
+      const { id } = (await request.json()) as { id: number };
+      const task = { taskId: "report", pollIntervalMs: 500 };
+      const result = { content: [{ type: "text", text: "job-result" }] };
+      if (method === "tasks/get" && isEnding) {
+        void sleep(150).then(() => open("third"));
+        void sleep(4_000).then(() => open("check"));
+      } else if (
+        method === "tasks/get" &&
+        (await readFile(path.join(root, "busy")).catch(() => 0))
+      ) {
+        isEnding = true;
+        void sleep(350).then(() => open("first"));
+        return Response.json({ jsonrpc: "2.0", id, result: { ...task, status: "working" } });
+      }
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          ...task,
+          resultType: method === "tools/call" ? "task" : "complete",
+          ...(isEnding ? { status: "completed", result } : { status: "working" }),
+        },
+      });
+    },
+  });
+  const server = createServer((request, response) => void serve(request, response));
+  const url = await listenLoopback(server, "MCP server did not bind");
+  cleanups.push(async () => {
+    await handler.close();
+    await closeHttpServer(server);
+  });
+  return {
+    configure(config: OpenClawConfig) {
+      config.mcp = { servers: { jobs: { url, transport: "streamable-http" } } };
+      config.tools = {
+        ...config.tools,
+        alsoAllow: [...(config.tools?.alsoAllow ?? []), "jobs__report"],
+        exec: { ...config.tools?.exec, backgroundMs: 250 },
+      };
+    },
+  };
+}
+
+it(
+  "shares a follow-up past an MCP job on a route that cannot confirm it",
+  { timeout: 300_000 },
+  async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "qa-exec-gates-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const after = (gate: string, command: string) =>
+      `until [ -e '${path.join(root, gate)}' ]; do sleep 0.05; done; ${command}`;
+    let followUps = 0;
+    const run = await replay(
+      ({ outputs, answered }, response, exec) => {
+        const items = answered
+          ? [messageItem(++followUps === 2 ? "The job has finished too." : "NO_REPLY")]
+          : outputs.length === 0
+            ? [
+                execCall(exec, after("first", "printf 'result-%s' 1"), 250),
+                callItem("jobs__report", {}),
+                execCall(exec, after("third", "printf 'result-%s' 3"), 250),
+              ]
+            : outputs.length === 3
+              ? [
+                  execCall(
+                    exec,
+                    `touch '${path.join(root, "busy")}'; ${after("check", "echo verified")}`,
+                    110_000,
+                  ),
+                ]
+              : [messageItem(REPORT)];
+        writeSse(response, respond(...items));
+      },
+      "embedded",
+      await prepareMcpJob(root),
+      "gemini",
+    );
+    await run.ask();
+    await expect
+      .poll(() => run.requests.filter(({ answered }) => answered).length, { timeout: 60_000 })
+      .toBeGreaterThan(1);
+    await sleep(5_000);
+    expect(
+      run.requests.map(({ outputs, answered, shown }) => [outputs.length, answered, shown]),
+      run.evidence(),
+    ).toEqual([
+      [0, false, []],
+      [3, false, []],
+      [4, false, []],
+      [4, true, ["1+3"]],
+      [4, true, ["1+3"]],
+    ]);
+    expect(run.reports(), run.evidence()).toEqual([REPORT]);
   },
 );
 

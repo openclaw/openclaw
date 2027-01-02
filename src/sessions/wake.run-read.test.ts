@@ -77,6 +77,7 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", async (importOriginal) =
       },
     };
     queued.push(turn);
+    turns.push(text);
     return { ...turn, id: "turn", accepted: Promise.resolve({ ok: true }) };
   },
 }));
@@ -85,9 +86,14 @@ vi.mock("./session-controller.message-injection.js", async (importOriginal) => (
   ...(await importOriginal<typeof import("./session-controller.message-injection.js")>()),
   readReplyOperationPermissionCeiling: () => undefined,
 }));
+vi.mock("./session-controller.identity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-controller.identity.js")>()),
+  isCurrentSessionControllerOperation: () => true,
+  getSessionControllerEntryForOperation: () => ({ aliases: new Set([sessionKey]) }),
+}));
 
 const { wakeForOwed } = await import("./wake.js");
-const { createAttemptResults } = await import("../agents/exec-result-offers.js");
+const { createAttemptResults, startingRun } = await import("../agents/exec-result-offers.js");
 
 const sessionKey = "agent:main:chat";
 const target: SessionEventTarget = {
@@ -111,6 +117,8 @@ let crashRun: () => void;
 let attempt: AttemptResults;
 let branch: SessionTreeEntry[];
 let sent: string[];
+let route: string | undefined;
+const turns: string[] = [];
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -118,6 +126,7 @@ beforeEach(() => {
   rows.clear();
   queued.length = 0;
   log.length = 0;
+  route = "model";
   startRun();
   vi.spyOn(owedStore, "readPendingOwed").mockImplementation(async (item) => {
     const text = rows.get(item.id);
@@ -167,8 +176,12 @@ function startRun() {
   send();
 }
 
+const chatOwed = chatRef({ agentId: "main", sessionKey, storePath: "chat" });
+const reader = () =>
+  startingRun(chatOwed, { startedBy: new WeakRef(run) } as Parameters<typeof startingRun>[1]);
+
 function take(): string | undefined {
-  const [message] = attempt.take(model);
+  const [message] = attempt.take({ ...model, id: route ?? "silent" });
   if (message?.role !== "custom" || typeof message.content !== "string") {
     return undefined;
   }
@@ -190,7 +203,7 @@ function take(): string | undefined {
 }
 function send() {
   attempt.startCall();
-  attempt.noteSent(() => sent);
+  attempt.noteSent(route ? () => sent : undefined);
 }
 async function read() {
   const text = take();
@@ -205,7 +218,7 @@ function owed(
     sourceRunId = "run",
     ...extra
   }: Partial<Omit<Parameters<typeof wakeForOwed>[0], "owed">> & { sourceRunId?: string } = {
-    startedBy: run,
+    startedBy: reader(),
   },
   text = id,
 ) {
@@ -213,7 +226,7 @@ function owed(
   return wakeForOwed({
     owed: {
       id,
-      to: chatRef({ agentId: "main", sessionKey, storePath: "chat" }),
+      to: chatOwed,
       kind: "exec",
       text,
       originFacts: { sourceRunId },
@@ -367,9 +380,9 @@ test.each([false, true])(
 
 test("a result that its run can still read does not join one of an earlier run", async () => {
   const options = askedBy("request");
-  owed("a", { startedBy: run, options });
+  owed("a", { startedBy: reader(), options });
   owed("b", { options });
-  owed("c", { startedBy: run, options });
+  owed("c", { startedBy: reader(), options });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(texts()).toEqual(["a"]);
   expect(await read()).toBe("a");
@@ -380,7 +393,7 @@ test("a result that its run can still read does not join one of an earlier run",
 test("a result joins an older one that keeps its run from reading it", async () => {
   const options = askedBy("request");
   const first = owed("a", { options });
-  owed("b", { startedBy: run, options });
+  owed("b", { startedBy: reader(), options });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(texts()).toEqual(["a\nb"]);
   expect(await read()).toBeUndefined();
@@ -463,7 +476,7 @@ test.each([
 ])("a run keeps its order around a result that $name", async ({ extra, end, expected }) => {
   const { size = 0, ...wake } = { size: undefined, ...extra };
   owed("a");
-  const middle = owed("b", { startedBy: run, ...wake }, "b".padEnd(size));
+  const middle = owed("b", { startedBy: reader(), ...wake }, "b".padEnd(size));
   owed("c");
   if (end) {
     middle.withdraw();
@@ -476,26 +489,66 @@ test.each([
   expect(given).toEqual(expected ?? ["a\nb\nc"]);
 });
 
-test("a result polled while the next one is checked is not told with it", async () => {
+async function whileRowIsRead(id: string, event: () => unknown) {
   const released = createDeferredCore();
   const real = vi.mocked(owedStore.readPendingOwed).getMockImplementation()!;
   let isHeld = false;
   vi.mocked(owedStore.readPendingOwed).mockImplementation(async (item) => {
-    if (item.id === "b" && !isHeld) {
+    if (item.id === id && !isHeld) {
       isHeld = true;
       await released.promise;
     }
     return await real(item);
   });
-  const receipt = owed("a", {});
-  owed("b", {});
   await vi.advanceTimersByTimeAsync(1_000);
   expect(isHeld).toBe(true);
-  receipt.withdraw();
+  await event();
   released.resolve(undefined);
   await vi.advanceTimersByTimeAsync(5_000);
+}
+
+test("a result polled while the next one is checked is not told with it", async () => {
+  const receipt = owed("a", {});
+  owed("b", {});
+  await whileRowIsRead("b", () => receipt.withdraw());
   expect(texts()).toEqual(["b"]);
   expect(log).toEqual(["end a user-stop"]);
+});
+
+test("a result taken as soon as the route confirms again is not joined with a later one", async () => {
+  route = undefined;
+  send();
+  owed("a");
+  owed("b", {});
+  await whileRowIsRead("b", async () => {
+    route = "model";
+    take();
+    send();
+    expect(take()).toBe("a");
+    send();
+  });
+  await attempt.onTurnAccepted();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(log).toContain("cancel a");
+  expect(texts()).toEqual(["a", "b"]);
+});
+
+test("a result taken before the route stopped confirming is not joined with a later one", async () => {
+  owed("a");
+  take();
+  send();
+  route = undefined;
+  take();
+  send();
+  owed("b");
+  await vi.advanceTimersByTimeAsync(1_000);
+  route = "model";
+  take();
+  send();
+  await attempt.onTurnAccepted();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(log).toContain("cancel a");
+  expect(texts()).toEqual(["a", "b"]);
 });
 
 test("a result whose turn failed is not offered to a run and comes back with its note", async () => {
@@ -575,9 +628,18 @@ type Play = {
   failures: ("before" | "after" | undefined)[];
   ending: "turns" | "drain";
   isOneRequest: boolean;
+  routes: "reports" | "silent" | "changes";
+  isHolding: boolean;
 };
 
-async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
+async function play(
+  { owners, picks, failures, ending, isOneRequest, routes, isHolding: startsHolding }: Play,
+  bindsRun = true,
+) {
+  turns.length = 0;
+  route = routes === "silent" ? undefined : "model";
+  take();
+  send();
   const names = ["a", "b", "c"].slice(0, owners.length);
   const held: (() => void)[] = [];
   const seen = new Set<string>();
@@ -590,7 +652,7 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
   const options = isOneRequest ? askedBy("request") : undefined;
   const receipts = new Map<string, ReturnType<typeof owed>>();
   const launchers = new Map<string, ReplyOperation>();
-  let isHolding = true;
+  let isHolding = startsHolding;
   let isDraining = false;
   let inRequest: string[] | undefined;
   let isRequestStopped = false;
@@ -686,7 +748,7 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
         const receipt = wakeForOwed({
           owed: {
             id: name,
-            to: chatRef({ agentId: "main", sessionKey, storePath: "chat" }),
+            to: chatOwed,
             kind: "exec",
             text: name,
             originFacts: {
@@ -697,7 +759,7 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
           requester: "owner",
           admit: async () => ({ target }),
           sessionId: "chat",
-          startedBy: owner === "this run" ? run : undefined,
+          startedBy: bindsRun && owner === "this run" ? reader() : undefined,
           options,
         });
         receipts.set(name, receipt);
@@ -735,7 +797,7 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
       can: () => true,
       run: () => {
         send();
-        inRequest = sent.slice();
+        inRequest = route ? sent.slice() : undefined;
       },
     },
     {
@@ -758,6 +820,14 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
         const name = [...receipts.keys()][detail % receipts.size]!;
         closed.add(name);
         receipts.get(name)!.withdraw();
+      },
+    },
+    {
+      weight: 2,
+      can: () => routes === "changes",
+      run: (detail) => {
+        route = [undefined, "model", "other"][detail % 3];
+        inRequest = undefined;
       },
     },
     { weight: 3, can: () => true, run: () => vi.advanceTimersByTimeAsync(1_000) },
@@ -834,29 +904,38 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
   if (!isDraining) {
     expect([...rows.keys()]).toEqual([]);
   }
+  return { turns: turns.slice(), rows: [...rows], read: [...claimed] };
 }
+
+const plays = fc.record<Play>({
+  owners: fc.array(fc.constantFrom("this run", "this run", "own job", "same ID", "other ID"), {
+    minLength: 2,
+    maxLength: 3,
+  }),
+  picks: fc.array(fc.tuple(fc.nat(10_000), fc.nat(10_000)), { maxLength: 50, size: "max" }),
+  failures: fc.array(fc.option(fc.constantFrom("before", "after"), { nil: undefined, freq: 4 }), {
+    maxLength: 15,
+    size: "max",
+  }),
+  ending: fc.constantFrom("turns", "drain"),
+  isOneRequest: fc.boolean(),
+  isHolding: fc.boolean(),
+  routes: fc.constantFrom("reports", "silent", "changes", "changes"),
+});
+
+test("a run that cannot confirm results changes no turn", async () => {
+  await fc.assert(
+    fc.asyncProperty(plays, async (one) => {
+      const silent = { ...one, routes: "silent" as const };
+      expect(await play(silent)).toEqual(await play(silent, false));
+    }),
+    { seed: 210_441, numRuns: 2_000 },
+  );
+}, 120_000);
 
 test("marks no result delivered that no model saw, however storage is held", async () => {
   await fc.assert(
-    fc.asyncProperty(
-      fc.record({
-        owners: fc.array(
-          fc.constantFrom("this run", "this run", "own job", "same ID", "other ID"),
-          {
-            minLength: 2,
-            maxLength: 3,
-          },
-        ),
-        picks: fc.array(fc.tuple(fc.nat(10_000), fc.nat(10_000)), { maxLength: 50, size: "max" }),
-        failures: fc.array(
-          fc.option(fc.constantFrom("before", "after"), { nil: undefined, freq: 4 }),
-          { maxLength: 15, size: "max" },
-        ),
-        ending: fc.constantFrom("turns", "drain"),
-        isOneRequest: fc.boolean(),
-      }),
-      play,
-    ),
+    fc.asyncProperty(plays, async (one) => void (await play(one))),
     { seed: 210_441, numRuns: 5_000 },
   );
 }, 120_000);
@@ -917,7 +996,7 @@ test.each([false, true])(
   "a result that the run did not confirm stays for the next start (Stop: %s)",
   async (stopped) => {
     const request = createExecRequestOwner({ runId: "run", agentId: "main", sessionKey });
-    owed("a", { startedBy: run, options: withExecRequestOwners({}, [request]) });
+    owed("a", { startedBy: reader(), options: withExecRequestOwners({}, [request]) });
     take();
     send();
     gatewayWork.markGatewayRestartDraining();
@@ -952,7 +1031,7 @@ test("a run takes nothing new during a drain, and the next start gets it", async
 
 test.each(POINTS.slice(0, 2))("Stop %s withholds the result", async (point) => {
   const request = createExecRequestOwner({ runId: "run", agentId: "main", sessionKey });
-  owed("a", { startedBy: run, options: withExecRequestOwners({}, [request]) });
+  owed("a", { startedBy: reader(), options: withExecRequestOwners({}, [request]) });
   await readWith(point, async () => {
     const stop = captureExecRequestCancellation({ agentId: "main", sessionKey });
     stop.cancel();
@@ -1000,7 +1079,7 @@ test.each(POINTS.slice(0, 2))(
   "access lost %s ends the result once, with that reason",
   async (point) => {
     const request = createExecRequestOwner({ runId: "run", agentId: "main", sessionKey });
-    owed("a", { startedBy: run, options: withExecRequestOwners({}, [request]) });
+    owed("a", { startedBy: reader(), options: withExecRequestOwners({}, [request]) });
     await readWith(
       point,
       async () => {
@@ -1021,7 +1100,7 @@ test.each([
   { refusal: new WorkTurnedOffError("Notifications are disabled"), cause: "policy-refused" },
 ])("a result taken before its wake was refused is withheld: $cause", async ({ refusal, cause }) => {
   const receipt = owed("a", {
-    startedBy: run,
+    startedBy: reader(),
     admit: async () => {
       throw refusal;
     },
@@ -1038,7 +1117,7 @@ test.each(POINTS)(
     const admit = vi.fn(async () => {
       throw new Error("the chat's queue is full");
     });
-    owed("a", { startedBy: run, admit });
+    owed("a", { startedBy: reader(), admit });
     await readWith(point, () => vi.advanceTimersByTimeAsync(1_000));
     await vi.advanceTimersByTimeAsync(5_000);
     expect(log).toEqual(["end a interrupted"]);

@@ -22,7 +22,7 @@ import type { ReplyOperation } from "../sessions/session-controller.contracts.js
 import { takeOwedForRun } from "../sessions/wake.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { normalizeMessagesForLlmBoundary } from "./embedded-agent-runner/run/attempt-llm-boundary.js";
-import { createAttemptResults, type AttemptResults } from "./exec-result-offers.js";
+import { createAttemptResults, startingRun, type AttemptResults } from "./exec-result-offers.js";
 import { sessionManagerCaptureCustomMessageWrite } from "./sessions/session-manager-entries.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -39,6 +39,12 @@ vi.mock("../sessions/wake.js", () => ({
 vi.mock("../sessions/session-controller.message-injection.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../sessions/session-controller.message-injection.js")>()),
   readReplyOperationPermissionCeiling: () => undefined,
+}));
+
+vi.mock("../sessions/session-controller.identity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../sessions/session-controller.identity.js")>()),
+  isCurrentSessionControllerOperation: () => true,
+  getSessionControllerEntryForOperation: () => ({ aliases: new Set(["chat"]) }),
 }));
 
 const model = {
@@ -64,13 +70,18 @@ function startAttempt(of: ReplyOperation) {
   started.noteSent(() => []);
   return started;
 }
-const offerTo = (to: ReplyOperation) =>
-  waiting.set(to, {
+function offerTo(to: ReplyOperation) {
+  const reader = startingRun(
+    { agentId: "main", sessionKey: "chat" } as Parameters<typeof startingRun>[0],
+    { startedBy: new WeakRef(to) } as Parameters<typeof startingRun>[1],
+  )!;
+  waiting.set(reader, {
     confirm: async () => {
-      waiting.delete(to);
+      waiting.delete(reader);
       delivered();
     },
   });
+}
 
 function startRunWithResult() {
   const started = startRun();

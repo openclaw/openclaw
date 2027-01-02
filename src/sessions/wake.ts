@@ -84,8 +84,10 @@ export type OwedWake = {
   onStartFailed?: () => void;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
-  startedBy?: object;
+  startedBy?: ResultReader;
 };
+
+type ResultReader = { canRead?: boolean };
 
 type OwedWakeReceipt = {
   /** Takes the result back, for example because the agent already read it. */
@@ -97,7 +99,7 @@ type OwedWakeReceipt = {
 /** One producer's claim on a waiting result. Folded results carry the claims of all their parts. */
 type Part = {
   text?: string;
-  startedBy?: object;
+  startedBy?: ResultReader;
   withdrawn: boolean;
   done?: true;
   settled: Deferred<boolean>;
@@ -148,7 +150,7 @@ export function openAdmissions() {
 const log = createSubsystemLogger("sessions/wake");
 /** Loops by Gateway start: a restart inside this process must not join a loop of the old Gateway. */
 const loopsByGateway = new WeakMap<AbortSignal, Map<string, Waiting[]>>();
-const listsByRun = new WeakMap<object, Set<Waiting[]>>();
+const listsByRun = new WeakMap<ResultReader, Set<Waiting[]>>();
 const listsWithoutLoop = new WeakSet<Waiting[]>();
 
 export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
@@ -216,7 +218,7 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   return { withdraw: () => withdraw(waiting, part), settled: part.settled.promise };
 }
 
-export function takeOwedForRun(run: object) {
+export function takeOwedForRun(run: ResultReader) {
   const lists = getGatewayRestartDrainSignal().aborted ? undefined : listsByRun.get(run);
   for (const waiting of lists ?? []) {
     const items: Waiting[] = [];
@@ -252,7 +254,7 @@ export function takeOwedForRun(run: object) {
   return undefined;
 }
 
-function textFor(run: object, item: Waiting): string | undefined {
+function textFor(run: ResultReader, item: Waiting): string | undefined {
   const unread = partsOf(item).filter((part) => part.text !== undefined && !isOver(part));
   return unread.length > 0 && unread.every((part) => part.startedBy === run)
     ? unread.map((part) => part.text).join("\n")
@@ -273,7 +275,7 @@ async function confirmRead(waiting: Waiting[], parts: readonly Part[]) {
   }
 }
 
-export function releaseOwedOfRun(run: object) {
+export function releaseOwedOfRun(run: ResultReader) {
   const lists = [...(listsByRun.get(run) ?? [])];
   listsByRun.delete(run);
   lists.filter((waiting) => listsWithoutLoop.has(waiting)).forEach(letGo);
@@ -542,12 +544,14 @@ async function gather(
   const others: Waiting[] = [];
   const folding = (head.folding = { others, owed: head.owed });
   let passedOne = false;
+  const isBarred = (item: Waiting) =>
+    !sharesReader(head, item) || (passedOne && readerOf(item) !== undefined);
   for (const item of waiting.filter((candidate) => candidate !== head)) {
     if (!sharesTurn(head, item)) {
       passedOne = true;
       continue;
     }
-    if (!sharesReader(head, item) || (passedOne && liveRunOf(item))) {
+    if (isBarred(item)) {
       break;
     }
     if (!(await refresh(waiting, item))) {
@@ -569,6 +573,12 @@ async function gather(
     }
     if (isStopped(item)) {
       continue;
+    }
+    if (isBarred(item)) {
+      break;
+    }
+    if (passedOne) {
+      [...head.parts, ...item.parts].forEach((part) => (part.startedBy = undefined));
     }
     unchecked.forEach((admit) => admits.add(admit));
     item.taken = true;
@@ -702,19 +712,20 @@ const endStopped = (waiting: Waiting[], item: Waiting) =>
     ? end(waiting, item, "failed", "interrupted")
     : end(waiting, item, stopCause(ownersOf(item)));
 
-const liveRunOf = ({ parts }: Waiting) =>
-  parts.find(({ startedBy }) => startedBy && listsByRun.has(startedBy))?.startedBy;
+const readerOf = ({ parts, takenByRun }: Waiting) =>
+  parts.find(({ startedBy: run }) => run && listsByRun.has(run) && (run.canRead || takenByRun))
+    ?.startedBy;
 
-const heldBy = (item: Waiting) => liveRunOf(item) && item.takenByRun;
+const heldBy = (item: Waiting) => readerOf(item) && item.takenByRun;
 
 const sharesReader = (head: Waiting, next: Waiting) =>
-  heldBy(head) === heldBy(next) && [undefined, liveRunOf(next)].includes(liveRunOf(head));
+  heldBy(head) === heldBy(next) && [undefined, readerOf(next)].includes(readerOf(head));
 
 function letGo(waiting: Waiting[]) {
   const kept = new Set(
     waiting
       .map(groupOf)
-      .filter((group) => group.some(liveRunOf))
+      .filter((group) => group.some(readerOf))
       .flat(),
   );
   for (const item of waiting.slice()) {
