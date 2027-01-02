@@ -20,6 +20,7 @@ const oauthStatus = vi.hoisted(() => vi.fn());
 const startAuthorization = vi.hoisted(() => vi.fn());
 const startOperatorLink = vi.hoisted(() => vi.fn());
 const completeOperatorLink = vi.hoisted(() => vi.fn());
+const wakeChat = vi.hoisted(() => vi.fn(() => false));
 const authorizationUrl = "https://auth.example/authorize?state=opaque";
 const unavailableContent = [
   { type: "text", text: expect.stringContaining("This turn will continue without MCP tools") },
@@ -63,6 +64,12 @@ vi.mock("./mcp-oauth.js", () => ({
 vi.mock("./mcp-oauth-link.js", () => ({
   startOperatorMcpOAuthLink: startOperatorLink,
   completeOperatorMcpOAuthLink: completeOperatorLink,
+}));
+
+// mock-isolation: Waking a chat starts a model turn; record which sign-in was finished.
+vi.mock("./mcp-sign-in-wake.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mcp-sign-in-wake.js")>()),
+  wakeChatAfterMcpSignIn: wakeChat,
 }));
 
 function createTestRuntime(params: Parameters<CreateSessionMcpRuntime>[0]) {
@@ -152,6 +159,11 @@ describe("requester MCP connect runtime", () => {
       callbackUrl,
     });
     expect(startOperatorLink).toHaveBeenCalledTimes(1);
+    wakeChat.mockReturnValueOnce(true);
+    expect(await next.tools[0]!.execute("paste-waiting", { callbackUrl })).toMatchObject({
+      content: [{ type: "text", text: expect.stringContaining("continues by itself") }],
+    });
+    expect(wakeChat).toHaveBeenLastCalledWith("opaque");
     completeOperatorLink.mockResolvedValueOnce("expired");
     expect(await next.tools[0]!.execute("expired-redirect", { callbackUrl })).toMatchObject({
       details: { status: "error" },

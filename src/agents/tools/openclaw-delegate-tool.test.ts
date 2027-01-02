@@ -198,6 +198,18 @@ it.each([
   expect(startOperatorLink).toHaveBeenCalledTimes(signIns);
 });
 
+it("answers a denied MCP server without mentioning sign-in", async () => {
+  const reply = "Denied. No change.";
+  callGateway.mockResolvedValue({ reply });
+  const result = await delegate({
+    config: {},
+    senderIsOwner: true,
+    currentChatType: "direct",
+  }).execute("denied", { message: "Connect Linear.", connectMcpServer: "linear" });
+  expect(result.details).toEqual({ reply });
+  expect(startOperatorLink).not.toHaveBeenCalled();
+});
+
 it("lets an owner replace an existing MCP server on purpose", async () => {
   const message = "config set mcp.servers['docs'] {url:'https://new.example/mcp'}";
   const config = { mcp: { servers: { docs: { url: "https://old.example/mcp" } } } };

@@ -161,6 +161,9 @@ export async function handleMcpOAuthCallback(
       return true;
     }
     respondHtml(res, 200, CONNECTED_HTML);
+    void import("../agents/mcp-sign-in-wake.js")
+      .then(({ wakeChatAfterMcpSignIn }) => wakeChatAfterMcpSignIn(state))
+      .catch((error: unknown) => params.log.warn(`MCP wake: ${formatErrorMessage(error)}`));
   } catch (error) {
     params.log.warn(
       `MCP OAuth callback failed for server "${configuredServer.serverName}": ${formatErrorMessage(error)}`,

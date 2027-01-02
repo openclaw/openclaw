@@ -187,7 +187,8 @@ export class SystemAgentChatEngine {
         },
         denied: () => {
           this.proposalResolution = "declined";
-          return { text: "Denied. No change.", action: "none" as const, applied: false };
+          const text = SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES.denied;
+          return { text, action: "none" as const, applied: false };
         },
       });
       if (reply && terminalStatus && !reply.applied) {

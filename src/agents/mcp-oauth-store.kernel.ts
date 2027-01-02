@@ -23,7 +23,7 @@ import {
   type McpOAuthPrincipalStatus,
 } from "./mcp-oauth-status.js";
 import { McpOAuthStoreCorruptionError } from "./mcp-oauth-store-error.js";
-import type { McpOAuthStore } from "./mcp-oauth-store.types.js";
+import { MCP_OAUTH_PENDING_STATE_TTL_MS, type McpOAuthStore } from "./mcp-oauth-store.types.js";
 
 export type McpOAuthDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -225,8 +225,6 @@ export function readMcpOAuthStoreInDatabase(
   );
   return storeFromRow(storeKey, row);
 }
-
-export const MCP_OAUTH_PENDING_STATE_TTL_MS = 10 * 60 * 1000;
 
 export type McpOAuthReadOnlyOperations = {
   "mcpOAuth.statuses": { input: readonly string[]; output: McpOAuthPrincipalStatus[] };

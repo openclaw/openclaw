@@ -4,6 +4,8 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/client";
 
+export const MCP_OAUTH_PENDING_STATE_TTL_MS = 10 * 60 * 1000;
+
 export type McpOAuthStore = {
   authorizationId?: string;
   credentialState?: "uninitialized" | "cleared";

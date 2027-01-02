@@ -269,6 +269,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               chatType: params.attempt.chatType,
               toolOverrides: params.attempt.toolOverrides,
               toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
+              ...(bundleToolsAllow
+                ? {}
+                : { readTurnToolNames: () => [...sessionEventToolNamesRef] }),
             }
           : undefined,
         ...(isDeliverableMessageChannel(messageChannel ?? "")

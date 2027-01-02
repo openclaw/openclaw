@@ -14,9 +14,10 @@ import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import type { RequesterMcpConnect, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { setMcpCodeModeGuestResultFromAgentResult } from "./mcp-content.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
+import { completeOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import { readMcpOAuthCredentialsStatuses } from "./mcp-oauth.js";
 import { withMcpSignInCards } from "./mcp-sign-in-elicitation.js";
+import { startChatMcpSignIn, wakeChatAfterMcpSignIn } from "./mcp-sign-in-wake.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 export type OperatorMcpConnectContext = {
@@ -26,6 +27,7 @@ export type OperatorMcpConnectContext = {
   chatType?: string;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
+  readTurnToolNames?: () => readonly string[];
 };
 
 function canOfferOperatorMcpSignIn(
@@ -102,14 +104,16 @@ async function createOperatorMcpConnect(
                   details: { status: "error", mcpServer: serverName },
                 };
               }
-              return formatOperatorMcpOAuthLinkResult({ status, serverName });
+              const state = new URL(callbackUrl).searchParams.get("state") ?? "";
+              const continues = wakeChatAfterMcpSignIn(state);
+              return formatOperatorMcpOAuthLinkResult({ status, serverName }, continues);
             }
-            return formatOperatorMcpOAuthLinkResult(
-              await startOperatorMcpOAuthLink({
-                cfg: context.cfg,
-                metadata: context.metadata,
-                serverName,
-              }),
+            return await startChatMcpSignIn(
+              { cfg: context.cfg, metadata: context.metadata, serverName },
+              context.readTurnToolNames && {
+                workspaceDir: runtime.workspaceDir,
+                toolNames: context.readTurnToolNames(),
+              },
             );
           }
         : undefined,

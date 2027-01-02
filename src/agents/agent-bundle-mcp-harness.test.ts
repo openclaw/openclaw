@@ -175,7 +175,7 @@ it("projects shared owner sign-in through the CLI harness with the same direct-c
   startOperatorLink.mockResolvedValue({
     status: "redirect",
     serverName: "linear",
-    authorizationUrl: "https://linear.example/authorize",
+    authorizationUrl: "https://linear.example/authorize?state=linear",
     redirectUrl: "https://gateway.example/oauth/mcp/callback",
     usesPublicOrigin: true,
   });
@@ -194,8 +194,13 @@ it("projects shared owner sign-in through the CLI harness with the same direct-c
   const [saved] = prepareSessionToolSurface({ ...pin, tools: owner.tools });
   prepareSessionSystemPrompt({ ...pin, systemPrompt: "Sign in" }).commit();
   expect(await saved!.execute("connect", {})).toMatchObject({
-    content: [{ type: "text", text: expect.stringContaining("sign-in button for linear") }],
-    details: { mcpConnect: { authorizationUrl: "https://linear.example/authorize" } },
+    content: [
+      {
+        type: "text",
+        text: expect.stringMatching(/sign-in button for linear.*works on their next message/),
+      },
+    ],
+    details: { mcpConnect: { authorizationUrl: "https://linear.example/authorize?state=linear" } },
   });
   await owner.dispose();
   const group = await staticTools(sessionId, {

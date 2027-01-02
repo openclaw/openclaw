@@ -22,11 +22,10 @@ import {
 import {
   readMcpOAuthStoreInDatabase,
   replaceMcpOAuthStoreInDatabase,
-  MCP_OAUTH_PENDING_STATE_TTL_MS,
   type McpOAuthDatabase,
 } from "./mcp-oauth-store.kernel.js";
 import { applyMcpOAuthMutation } from "./mcp-oauth-store.mutations.js";
-import type { McpOAuthMutation } from "./mcp-oauth-store.types.js";
+import { MCP_OAUTH_PENDING_STATE_TTL_MS, type McpOAuthMutation } from "./mcp-oauth-store.types.js";
 
 type McpOAuthOwnedStore = { storeKey: string; identity: OpenClawStateLeaseIdentity };
 

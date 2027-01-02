@@ -71,7 +71,7 @@ openclaw mcp add docs \
 openclaw mcp doctor docs --probe
 ```
 
-For an HTTP server that uses OAuth, run `openclaw mcp login <name>`. You can also ask the agent to connect in a direct chat, and it returns a sign-in link. After you approve access, send another message to use the server.
+For an HTTP server that uses OAuth, run `openclaw mcp login <name>`. You can also [ask the agent to connect in a direct chat](#an-http-server-needs-authorization).
 
 See the [MCP CLI reference](/cli/mcp) for every command and flag.
 
@@ -149,6 +149,8 @@ Browser sign-in works only when you open Settings at one of these addresses:
 - the linked claw's address through [OpenClaw ID](/gateway/remote#openclaw-id-alongside-existing-access)
 
 If the provider's client metadata document does not list the Gateway's address, use the [Control UI callback relay](/cli/mcp/transports#control-ui-callback-relay).
+
+**From a direct chat:** ask the agent to connect the server, then select **Sign in**. For a shared account, an owner's chat continues by itself after you approve access. Send another message if the Gateway restarted first, another chat was already waiting for the same sign-in, the chat runs on Codex, or each person signs in with their own account.
 
 **From a terminal** on the Gateway host (you do not need to stop the Gateway):
 

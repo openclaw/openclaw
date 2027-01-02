@@ -57,11 +57,13 @@ async function connectRequesterOAuthServer(params: {
   };
 }
 
-function connectButtonText(serverName: string): string {
+function connectButtonText(serverName: string, continues = false): string {
   return (
     `The user now sees a sign-in button for ${serverName} with your reply. ` +
     "Ask them to tap it; do not write a sign-in link yourself. " +
-    `After the page says they're connected, ${serverName} works on their next message.`
+    (continues
+      ? "Then end your turn without polling: this chat continues by itself once they are connected."
+      : `After the page says they're connected, ${serverName} works on their next message.`)
   );
 }
 
@@ -130,12 +132,13 @@ export function listOAuthServers(
 
 export function formatOperatorMcpOAuthLinkResult(
   result: McpOAuthLinkStart,
+  continues = false,
 ): AgentToolResult<unknown> {
   const text =
     result.status === "authorized"
-      ? `MCP server "${result.serverName}" is connected. Send any message and I'll use ${result.serverName}.`
+      ? `MCP server "${result.serverName}" is connected. ${continues ? "End your turn now: the chat that asked for it continues by itself with the new tools." : `Send any message and I'll use ${result.serverName}.`}`
       : "Tell the user that anyone allowed to use this Gateway connection can use the account they connect. " +
-        connectButtonText(result.serverName) +
+        connectButtonText(result.serverName, continues) +
         (result.usesPublicOrigin
           ? ""
           : "\nIf the page doesn't load because they're on another device, they can paste the address from their browser here.");
