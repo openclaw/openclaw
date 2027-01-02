@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
@@ -250,8 +250,65 @@ describe("createCapturedChatSession on a chat with a board", () => {
   });
 });
 
+function deliverHandoff(context: ApplicationContext) {
+  const sessionKey = "agent:main:new-chat";
+  const handoff = expectDefined(
+    consumePaneSessionHandoff(context, "pane", sessionKey),
+    "captured handoff",
+  );
+  const destination = makeChatHost({
+    sessionKey,
+    currentSessionId: "new-session",
+    chatMessage: handoff.draft,
+    chatAttachments: handoff.attachments,
+    requestHandlers: {
+      "chat.history": () => idleChatHistory(sessionKey),
+      "chat.send": { status: "ok" },
+    },
+  });
+  onTestFinished(chatOutboxOwner(destination).subscribe(destination));
+  const delivery = expectDefined(handoff.send, "captured sender")(destination, {
+    state: undefined,
+    presentationId: "captured-handoff",
+    active: false,
+    isConnected: false,
+    headerOutcomeOwner: "",
+    ownsHeaderOutcome: () => false,
+  });
+  return { destination, delivery };
+}
+
 describe("createCapturedChatSession on a chat without a board", () => {
-  it("keeps submitted files through reconnect without newer input or removed references", async (test) => {
+  it("delivers the first text from memory when its storage writes are rejected", async () => {
+    const { run, context } = startNewChat({
+      preservesBoard: false,
+      newCommandText: "First message",
+      prepare: (state) => {
+        state.chatMessage = "Keep this later draft";
+      },
+    });
+    await run;
+    let rejected = 0;
+    for (const storage of [localStorage, sessionStorage]) {
+      const write = storage.setItem.bind(storage);
+      vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+        if (key.startsWith("openclaw.control.chatComposer.v4:")) {
+          rejected++;
+          throw new DOMException("Synthetic quota", "QuotaExceededError");
+        }
+        write(key, value);
+      });
+    }
+    const { destination, delivery } = deliverHandoff(context);
+    await delivery;
+    expect(rejected).toBeGreaterThan(0);
+    expect(requestCalls(destination.request, "chat.send").map(([, input]) => input)).toMatchObject([
+      { message: "First message" },
+    ]);
+    expect(destination.chatMessage).toBe("Keep this later draft");
+  });
+
+  it("keeps submitted files through reconnect without newer input or removed references", async () => {
     const text = "Write a checklist for moving house";
     const nextSessionKey = "agent:main:new-chat";
     const started = Promise.withResolvers<void>();
@@ -285,23 +342,6 @@ describe("createCapturedChatSession on a chat without a board", () => {
     state.composerDraftChanged();
     created.resolve(nextSessionKey);
     await run;
-    const handoff = expectDefined(
-      consumePaneSessionHandoff(context, "pane", nextSessionKey),
-      "ordinary new-chat handoff",
-    );
-    if (typeof handoff.send !== "function") {
-      throw new Error("Missing submitted first message");
-    }
-    const destination = makeChatHost({
-      sessionKey: nextSessionKey,
-      currentSessionId: "new-session",
-      chatMessage: handoff.draft ?? "",
-      chatAttachments: handoff.attachments ?? [],
-      requestHandlers: {
-        "chat.history": () => idleChatHistory(nextSessionKey),
-        "chat.send": { status: "ok" },
-      },
-    });
     const saving = Promise.withResolvers<void>();
     const saved = Promise.withResolvers<void>();
     const write = outboxPayloadStore.writeOutboxPayload;
@@ -310,15 +350,7 @@ describe("createCapturedChatSession on a chat without a board", () => {
       await saved.promise;
       return write(...args);
     });
-    test.onTestFinished(chatOutboxOwner(destination).subscribe(destination));
-    const delivery = handoff.send(destination, {
-      state: undefined,
-      presentationId: "captured-handoff",
-      active: false,
-      isConnected: false,
-      headerOutcomeOwner: "",
-      ownsHeaderOutcome: () => false,
-    });
+    const { destination, delivery } = deliverHandoff(context);
     const originalScope = destination.client!.recoveryScope;
     const scope = vi.spyOn(destination.client!, "recoveryScope", "get");
     let pendingId = "";

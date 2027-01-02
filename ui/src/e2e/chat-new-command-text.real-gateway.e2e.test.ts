@@ -2,7 +2,7 @@ import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { Locator, Page, WebSocketRoute } from "playwright";
+import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
 import type { GatewayServer } from "../../../src/gateway/server-public.ts";
@@ -17,7 +17,6 @@ import { getFreePort } from "../../../src/test-utils/ports.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
-import type { ChatPaneElement } from "../pages/chat/chat-pane.tsx";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
@@ -44,7 +43,6 @@ const firstMessage = "Write a checklist for moving house";
 const imagePrompt = "Describe this image";
 const creationFirst = "/tmp/report.log needs investigation";
 const creationFollowup = "Here are more details";
-const creationLaterDraft = "Keep these later notes unsent";
 const agentTurns: { text: string; hasImage: boolean }[][] = [];
 const boardSessionKey = "agent:main:board-new-command";
 const boardWidget = "moving-board";
@@ -68,18 +66,19 @@ async function submitNewChat(page: Page, send: Locator) {
   ]);
 }
 
-async function holdNewChatHistory(page: Page, initialHold = true) {
+async function holdSessionResponse(
+  page: Page,
+  method: "sessions.create" | "sessions.reset",
+  initialHold: boolean,
+) {
   let holdHistory = initialHold;
-  const created = Promise.withResolvers<() => void>();
+  const response = Promise.withResolvers<() => void>();
   const history = Promise.withResolvers<void>();
   const sends: Record<string, unknown>[] = [];
   const heldHistory: (() => void)[] = [];
   let armed = false;
   let target = "";
-  let historySocket: WebSocketRoute | undefined;
-  let connections = 0;
   await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
-    connections++;
     const server = socket.connectToServer();
     const frames = new ControlUiWebSocketFrames();
     const historyIds = new Set<string>();
@@ -95,7 +94,7 @@ async function holdNewChatHistory(page: Page, initialHold = true) {
       if (frame.method === "chat.send" && frame.params) {
         sends.push(frame.params);
       }
-      if (armed && frame.method === "sessions.create") {
+      if (armed && frame.method === method) {
         createId = frame.id;
         armed = false;
       }
@@ -109,7 +108,6 @@ async function holdNewChatHistory(page: Page, initialHold = true) {
           frame.method === "chat.history" ||
           (frame.method === "sessions.messages.subscribe" && frame.params?.initialHistory))
       ) {
-        historySocket = socket;
         historyIds.add(frame.id);
       }
       server.send(message);
@@ -121,7 +119,7 @@ async function holdNewChatHistory(page: Page, initialHold = true) {
         if (frame.complete) {
           const result = JSON.parse(frame.text) as { payload?: { key?: string } };
           target = result.payload?.key ?? "";
-          created.resolve(() => {
+          response.resolve(() => {
             createId = undefined;
             for (const part of createParts.splice(0)) {
               socket.send(part);
@@ -141,7 +139,7 @@ async function holdNewChatHistory(page: Page, initialHold = true) {
     });
   });
   return {
-    created: created.promise,
+    response: response.promise,
     history: history.promise,
     sends,
     target: () => target,
@@ -154,16 +152,6 @@ async function holdNewChatHistory(page: Page, initialHold = true) {
         deliver();
       }
     },
-    async reconnect() {
-      if (!historySocket) {
-        throw new Error("No held initial-history connection");
-      }
-      const before = connections;
-      holdHistory = false;
-      heldHistory.length = 0;
-      await historySocket.close({ code: 1012, reason: "Synthetic connection loss" });
-      await expect.poll(() => connections, { timeout: 30_000 }).toBeGreaterThan(before);
-    },
   };
 }
 
@@ -171,36 +159,23 @@ async function holdOutboxPayloads(page: Page) {
   return page.evaluateHandle(async () => {
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open("openclaw-control-ui");
-      request.addEventListener("success", () => resolve(request.result), { once: true });
-      request.addEventListener(
-        "error",
-        () => reject(request.error ?? new Error("IndexedDB open failed")),
-        { once: true },
-      );
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error("IndexedDB open failed"));
     });
     let held = true;
     const transaction = database.transaction("outboxPayloads", "readwrite");
     const complete = new Promise<void>((resolve) => {
-      transaction.addEventListener(
-        "complete",
-        () => {
-          database.close();
-          resolve();
-        },
-        { once: true },
-      );
+      transaction.oncomplete = () => {
+        database.close();
+        resolve();
+      };
     });
     const keepAlive = () => {
-      const request = transaction.objectStore("outboxPayloads").get("synthetic-payload-barrier");
-      request.addEventListener(
-        "success",
-        () => {
-          if (held) {
-            keepAlive();
-          }
-        },
-        { once: true },
-      );
+      transaction.objectStore("outboxPayloads").get("synthetic-payload-barrier").onsuccess = () => {
+        if (held) {
+          keepAlive();
+        }
+      };
     };
     keepAlive();
     return () => {
@@ -296,7 +271,7 @@ suite.define(() => {
         run: () =>
           suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
             await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-            const gate = await holdNewChatHistory(page, false);
+            const gate = await holdSessionResponse(page, "sessions.create", false);
             const { sends } = gate;
             await pairFixture(page, instance);
             await page.goto(new URL("chat/main", suite.server.baseUrl).href);
@@ -320,7 +295,7 @@ suite.define(() => {
             gate.arm();
             await composer.fill(`/new ${firstMessage}`);
             await send.click();
-            const releaseCreate = await gate.created;
+            const releaseCreate = await gate.response;
             const pasted = await page.evaluate(
               async (png) => {
                 const image = new Blob([new Uint8Array(png)], { type: "image/png" });
@@ -382,14 +357,7 @@ suite.define(() => {
     180_000,
   );
 
-  for (const scenario of [
-    "reconnect",
-    "follow-up",
-    "storage",
-    "saving",
-    "steer",
-    "interrupt",
-  ] as const) {
+  for (const scenario of ["follow-up", "steer", "interrupt"] as const) {
     it(
       `keeps the submitted first message recoverable and ordered: ${scenario}`,
       (test) =>
@@ -397,16 +365,13 @@ suite.define(() => {
           retainedState: () => instance.stateDir,
           run: () =>
             suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-              const gate = await holdNewChatHistory(page);
+              const gate = await holdSessionResponse(page, "sessions.create", true);
               const sourceKey = `agent:main:new-first-${scenario}`;
               await callGateway(instance, "sessions.create", {
                 key: sourceKey,
                 agentId: "main",
                 label: "Creation reliability",
               });
-              const explicitMode = scenario === "steer" || scenario === "interrupt";
-              const firstOnly =
-                scenario === "reconnect" || scenario === "storage" || scenario === "saving";
               if (scenario === "interrupt") {
                 const current = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
                 const messages = asOptionalRecord(asOptionalRecord(current?.config)?.messages);
@@ -433,8 +398,6 @@ suite.define(() => {
               await assertServedUi(page, suite.server.baseUrl);
               const source = new URL(page.url()).pathname;
               const { pane, composer, send, stop } = chatControls(page);
-              const bubble = (text: string) =>
-                pane.locator(".chat-bubble").getByText(text, { exact: true }).last();
               const turnsStart = agentTurns.length;
               const order = () =>
                 (agentTurns.slice(turnsStart).at(-1) ?? []).flatMap((turn) =>
@@ -442,90 +405,37 @@ suite.define(() => {
                     .filter((message) => turn.text.includes(message))
                     .toSorted((a, b) => turn.text.indexOf(a) - turn.text.indexOf(b)),
                 );
-              const firstImage = () =>
-                (agentTurns.slice(turnsStart).at(-1) ?? []).some(
-                  (turn) => turn.text.includes(creationFirst) && turn.hasImage,
-                );
-              const payloads =
-                explicitMode || scenario === "saving" ? await holdOutboxPayloads(page) : undefined;
-              if (scenario !== "storage") {
+              const payloads = await holdOutboxPayloads(page);
+              try {
                 await pane.locator(".agent-chat__file-input").setInputFiles({
                   name: "first-message.png",
                   mimeType: "image/png",
                   buffer: encodePngRgba(Buffer.from([40, 140, 210, 255]), 1, 1),
                 });
-              }
-              gate.arm();
-              await composer.fill(`/new ${creationFirst}`);
-              await send.click();
-              const releaseCreate = await gate.created;
-              if (firstOnly && scenario !== "saving") {
-                await composer.fill(creationLaterDraft);
-              }
-              const rejectedWrites =
-                scenario === "storage"
-                  ? await page.evaluateHandle(() => {
-                      let rejected = 0;
-                      const writeLocal = localStorage.setItem.bind(localStorage);
-                      const writeSession = sessionStorage.setItem.bind(sessionStorage);
-                      Storage.prototype.setItem = function (key: string, value: string) {
-                        if (key.startsWith("openclaw.control.chatComposer.v4:")) {
-                          rejected++;
-                          throw new DOMException("Synthetic queue quota", "QuotaExceededError");
-                        }
-                        return (this === localStorage ? writeLocal : writeSession)(key, value);
-                      };
-                      return () => rejected;
-                    })
-                  : undefined;
-              releaseCreate();
-              await page.waitForURL((url) => url.pathname !== source);
-              await gate.history;
-              try {
-                if (scenario === "saving") {
-                  gate.release();
-                  await expect
-                    .poll(() =>
-                      pane.evaluate((element: ChatPaneElement) => element.transcriptReady),
-                    )
-                    .toBe(true);
-                  await screenshot(page, "new-first-saving-in-progress");
-                  expect(
-                    await pane.getByRole("button", { name: "Retry queued message" }).count(),
-                  ).toBe(0);
-                  await gate.reconnect();
-                  await waitForControlUiGatewayReady(page);
-                  expect(
-                    await pane.getByRole("button", { name: "Retry queued message" }).count(),
-                  ).toBe(0);
-                  await payloads?.evaluate((release) => release());
-                }
-                if (firstOnly) {
-                  if (scenario === "reconnect") {
-                    await gate.reconnect();
-                    await waitForControlUiGatewayReady(page);
-                  } else {
-                    gate.release();
-                  }
-                  await bubble("First message received.").waitFor({ timeout: 30_000 });
-                  expect(await composer.inputValue()).toBe(
-                    scenario === "saving" ? "" : creationLaterDraft,
-                  );
-                } else {
-                  await composer.fill(creationFollowup);
-                  await send.click();
-                  await expect.poll(() => composer.inputValue()).toBe("");
-                  await payloads?.evaluate((release) => release());
-                  gate.release();
-                  await bubble("Follow-up received.").waitFor({ timeout: 30_000 });
-                }
+                gate.arm();
+                await composer.fill(`/new ${creationFirst}`);
+                await send.click();
+                (await gate.response)();
+                await page.waitForURL((url) => url.pathname !== source);
+                await gate.history;
+                await composer.fill(creationFollowup);
+                await send.click();
+                await expect.poll(() => composer.inputValue()).toBe("");
+                await payloads.evaluate((release) => release());
+                gate.release();
+                await pane
+                  .locator(".chat-bubble")
+                  .getByText("Follow-up received.", { exact: true })
+                  .last()
+                  .waitFor({ timeout: 30_000 });
                 await expect
                   .poll(order, { timeout: 30_000 })
-                  .toEqual(firstOnly ? [creationFirst] : [creationFirst, creationFollowup]);
-                expect(firstImage()).toBe(scenario !== "storage");
-                if (scenario === "storage") {
-                  expect(await rejectedWrites?.evaluate((count) => count())).toBeGreaterThan(0);
-                }
+                  .toEqual([creationFirst, creationFollowup]);
+                expect(
+                  (agentTurns.slice(turnsStart).at(-1) ?? []).some(
+                    (turn) => turn.text.includes(creationFirst) && turn.hasImage,
+                  ),
+                ).toBe(true);
                 expect(
                   gate.sends.filter(
                     (item) =>
@@ -536,9 +446,8 @@ suite.define(() => {
                 await stop.waitFor({ state: "hidden" });
                 await screenshot(page, `new-first-${scenario}-delivered`);
               } finally {
-                await payloads?.evaluate((release) => release());
-                await payloads?.dispose();
-                await rejectedWrites?.dispose();
+                await payloads.evaluate((release) => release());
+                await payloads.dispose();
                 gate.release();
               }
             }),
@@ -555,52 +464,8 @@ suite.define(() => {
         run: () =>
           suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
             await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-            const sends: Record<string, unknown>[] = [];
-            let holdReset = false;
-            const resetResponse = Promise.withResolvers<() => void>();
-            await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
-              const server = socket.connectToServer();
-              const observed = new ControlUiWebSocketFrames();
-              let resetId: string | undefined;
-              const held: (string | Buffer)[] = [];
-              socket.onMessage((message) => {
-                observed.sent(message);
-                const frame = JSON.parse(message.toString()) as {
-                  type?: string;
-                  id?: string;
-                  method?: string;
-                  params?: Record<string, unknown>;
-                };
-                if (
-                  frame.type === "req" &&
-                  frame.params?.sessionKey === boardSessionKey &&
-                  frame.method === "chat.send"
-                ) {
-                  sends.push(frame.params);
-                }
-                if (holdReset && frame.method === "sessions.reset") {
-                  resetId = frame.id;
-                  holdReset = false;
-                }
-                server.send(message);
-              });
-              server.onMessage((message) => {
-                const frame = observed.received(message);
-                if (resetId && frame?.responseId === resetId) {
-                  held.push(message);
-                  if (frame.complete) {
-                    resetResponse.resolve(() => {
-                      resetId = undefined;
-                      for (const part of held.splice(0)) {
-                        socket.send(part);
-                      }
-                    });
-                  }
-                  return;
-                }
-                socket.send(message);
-              });
-            });
+            const gate = await holdSessionResponse(page, "sessions.reset", false);
+            const { sends } = gate;
             const boardWidgets = async () =>
               JSON.stringify(
                 JSON.parse(
@@ -683,9 +548,9 @@ suite.define(() => {
             const sendCount = sends.length;
             const inputCount = userInputs.length;
             const imageInputCount = imageInputs.length;
-            holdReset = true;
+            gate.arm();
             await confirmReset(`/new ${firstMessage}`);
-            const releaseReset = await resetResponse.promise;
+            const releaseReset = await gate.response;
             await composer.fill(newerDraft);
             await page.evaluate((text) => navigator.clipboard.writeText(text), newerPaste);
             await composer.focus();
