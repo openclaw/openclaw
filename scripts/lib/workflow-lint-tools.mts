@@ -441,8 +441,6 @@ export function matchesVersion(...args: Parameters<typeof probeVersion>): boolea
 }
 
 export function probeCachedZizmor(file: string) {
-  // The checkout pins a PyPI dependency. Its install marker alone cannot attest
-  // the executable, even when the checkout and environment are private.
   const platform = zizmorWheel();
   if (platform && sha256(readFileSync(file)) !== wheels[platform].binary) {
     return false;

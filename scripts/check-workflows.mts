@@ -512,8 +512,6 @@ function runConfiguredHook(
       }
       return;
     }
-    // prek prunes an entirely skipped remote before checking its stage. Inspect
-    // only the scanner's skips so unrelated offline repositories stay excluded.
     const selectors = new Set<string>([tool]);
     for (const { hooks } of matches) {
       for (const hook of hooks) {
