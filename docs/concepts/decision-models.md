@@ -64,7 +64,7 @@ for it.
 | [OpenRouter](/providers/openrouter)                          | Hosted Jev 1.14.                                                                                                                                                                         |
 | [Perplexity](/providers/perplexity-provider#decision-models) | Hosted Decider v1.2. Needs its own key setup, separate from search. No web grounding.                                                                                                    |
 | [Rerank](/providers/rerank)                                  | Any reranker with a `/rerank` endpoint: Cohere, Hugging Face TEI, Infinity, Jina, llama.cpp, vLLM, or Voyage. Good for matching, not for rubric scores. Self-hosted servers need no key. |
-| [SubQ](/plugins/subq)                                        | Text and JSON only. No SubQ model is listed at present.                                                                                                                                  |
+| [SubQ](/plugins/subq)                                        | Text and JSON only. Snap (latest) follows SubQ releases.                                                                                                                                 |
 | [TypeSafe AI](/plugins/typesafe)                             | Hosted Jev, or Kev on your own [System One server](/plugins/typesafe#custom-endpoint-and-provider-request-settings).                                                                     |
 
 The plugins declare these model references:
@@ -88,6 +88,8 @@ The plugins declare these model references:
 | `openai/gpt-6-luna`                                  | GPT-6 Luna             | OpenAI Platform API key and Decisions API access       |
 | `openrouter/typesafe/jev-1.14`                       | Jev 1.14               | OpenRouter credential                                  |
 | `perplexity-decisions/pplx-decider-v1.2`             | Decider v1.2           | Perplexity credential                                  |
+| `subq/subq-snap-latest`                              | SubQ Snap (latest)     | SubQ credential                                        |
+| `subq/subq-snap-1.3`                                 | SubQ Snap 1.3          | SubQ credential                                        |
 | `typesafe/jev-1.13.0`                                | Jev 1.13.0             | TypeSafe credential                                    |
 | `typesafe/jev-latest`                                | Jev                    | TypeSafe credential; follows the vendor's latest model |
 | `typesafe/kev-latest`                                | Kev (local server)     | Running System One server and explicit loopback URL    |

@@ -67,6 +67,16 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetch);
 });
 
+it.each(["subq-snap-latest", "subq-snap-1.3"])(
+  "forwards the selected Snap ID %s unchanged",
+  async (model) => {
+    await evaluate({ model });
+    const body = fetch.mock.calls[0]?.[1]?.body;
+    assert(typeof body === "string");
+    expect(JSON.parse(body).model).toBe(model);
+  },
+);
+
 it("posts the documented typed contract and preserves fractional/rounded results", async () => {
   expect(await evaluate()).toEqual({ status: "ok", result: normalized });
   const [url, init] = fetch.mock.calls[0]!;
@@ -98,6 +108,8 @@ it.each<Decisions.DecisionBatch>([
 
 it("refuses retired model IDs and observes prepared credential rotation/loss, not ambient keys", async () => {
   expect(await evaluate({ model: "subq-snap-preview" })).toEqual(unavailable("unsupported-input"));
+  expect(await evaluate({ model: "subq-snap-1.1" })).toEqual(unavailable("unsupported-input"));
+  expect(await evaluate({ model: "subq-snap-1.2" })).toEqual(unavailable("unsupported-input"));
   expect(fetch).not.toHaveBeenCalled();
   for (const value of ["synthetic-rotated", undefined, "synthetic-restored"]) {
     vi.mocked(getPreparedPluginSecretInput).mockReturnValue({ revision: 2, value });

@@ -13,14 +13,15 @@ to the SubQ Decisions API, which hosts **SubQ Snap** models for Boolean judgment
 choices, and rubric scores. It does not provide chat, text generation, or agent
 tool calling.
 
-<Warning>
-OpenClaw currently lists no SubQ Decision model. SubQ models will appear in the
-**Decision** picker once the hosted model catalog publishes them. SubQ retired
-`subq-snap-preview` on November 11, 2026
-([SubQ Models page](https://docs.subq.ai/using-the-api/models/)). A saved
-`subq/subq-snap-preview` selection shows as unavailable, and its evaluations return
-`unsupported-input` without contacting SubQ. `openclaw doctor --fix` removes it.
-</Warning>
+Use `subq/subq-snap-latest` by default for new SubQ decisions. This alias
+follows SubQ's current Snap release, so results can change without an OpenClaw
+update. For a fixed version, select `subq/subq-snap-1.3` instead. Neither
+selection changes your chat model.
+
+[SubQ retired](https://docs.subq.ai/using-the-api/models/) `subq-snap-preview`,
+`subq-snap-1.1`, and `subq-snap-1.2`. OpenClaw rejects these selections without
+contacting SubQ. Run `openclaw doctor --fix` to clear a retired selection, then
+choose a replacement explicitly.
 
 ## Install and configure
 
@@ -33,10 +34,11 @@ openclaw plugins install @openclaw/subq
 
 Create a SubQ API key at [console.subq.ai](https://console.subq.ai/) and store it
 in **Settings → Secrets**. Merge this configuration with your existing settings;
-preserve other entries in `plugins.allow`:
+preserve other entries in `plugins.allow` and any existing Decision model you want to keep:
 
 ```json5
 {
+  agents: { defaults: { decisionModel: "subq/subq-snap-latest" } },
   plugins: {
     allow: ["subq"],
     entries: {
@@ -52,8 +54,8 @@ preserve other entries in `plugins.allow`:
 ```
 
 The plugin is disabled by default. Enabling it does not select a model or change
-your primary model. Select a SubQ model in the Decision picker when the catalog
-lists one. An individual agent can set its own `decisionModel`; an empty override
+your primary model. Select **SubQ Snap (latest)** in the Decision picker once the hosted
+catalog includes it. An individual agent can set its own `decisionModel`; an empty override
 disables that role for the agent.
 
 Credentials must be SecretRefs, not plaintext. Environment, file, and exec
