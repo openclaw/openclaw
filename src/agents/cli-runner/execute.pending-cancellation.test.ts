@@ -439,6 +439,24 @@ describe("CLI execution cancellation", () => {
       "Earlier. Working.",
     ]);
   });
+  it("keeps commentary out after a result resets the raw pending buffer", async () => {
+    context.params.emitCommentaryText = true;
+    const rows = await interrupt([
+      note,
+      tool,
+      claudeMessageStart("earlier"),
+      delta("Earlier. "),
+      claudeMessageStop(),
+      claudeMessageStart("reasoning"),
+      delta("<think>hidden</think>"),
+      { type: "result", result: "Acknowledged.", openclaw_interim_result: true },
+      claudeMessageStart("narration"),
+      delta("Looking."),
+      claudeBlockStart({ type: "tool_use", id: "second-read", name: "Read", input: {} }, 1),
+      ...tail,
+    ]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Working."]);
+  });
   it("keeps only the unrecorded suffix of a native answer with commentary enabled", async () => {
     context.params.emitCommentaryText = true;
     const suffix = " More.";

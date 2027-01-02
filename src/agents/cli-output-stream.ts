@@ -434,6 +434,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preToolText = retained?.length ? retained : undefined;
       params.onAssistantDelta({ text: assistantText, delta: "", replace: true, sessionId, usage });
       resumeCheckpointId = undefined;
+      pendingRawStart = undefined;
       pendingNativeText = "";
     }
     if (stopHook) {
@@ -449,6 +450,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
+      pendingRawStart = undefined;
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
