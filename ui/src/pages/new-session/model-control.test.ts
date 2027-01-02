@@ -1,6 +1,7 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { CyberAccessProgram, GatewayAgentRow, ModelCatalogEntry } from "../../api/types.ts";
+import { resolveChatThinkingSelectState } from "../../lib/chat/thinking.ts";
 import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -1269,6 +1270,466 @@ it.each([
     );
   },
 );
+
+const placeholderLevels = (ids: string[]) => [
+  ...levels(ids).map((level) => Object.assign(level, { fallback: true as const })),
+  ...levels(["ultra"]),
+];
+const startupRoster = {
+  id: "main",
+  model: { primary: "openai/gpt-5.6-sol" },
+  agentRuntime: { id: "auto", source: "implicit" as const },
+  thinkingLevels: placeholderLevels(["off", "minimal", "low", "medium", "high"]),
+};
+const recoveredSol = {
+  ...sol,
+  agentRuntime: { id: "openclaw", source: "model" as const },
+  thinkingLevels: levels(["low", "medium", "high", "xhigh", "ultra"]),
+  thinkingDefault: "medium",
+};
+function setupRecovered(
+  preference: { model?: string; thinkingLevel?: string; fastMode?: boolean },
+  models: ModelCatalogEntry[] = [recoveredSol],
+  agent: GatewayAgentRow = startupRoster,
+) {
+  const state = contextWith(models);
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  const changed = vi.fn<ModelSelectionChange>();
+  const control = managed.make(() => undefined, changed);
+  control.load(state.context, "main", true, { agent, preference });
+  const slider = () =>
+    renderControl(control, state.context, "main", agent).querySelector<HTMLElement>(
+      "[data-chat-thinking-slider]",
+    )?.dataset.chatThinkingValues;
+  return { control, changed, slider, context: state.context, agent, state };
+}
+
+it("shows the recovered effort slider over a startup fallback roster", async () => {
+  const { control, changed, slider } = setupRecovered({ thinkingLevel: "high" });
+  await waitForFast(() => expect(slider()).toBe("default,low,medium,high,xhigh,ultra"));
+  expect(control.thinkingLevel).toBe("high");
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it.each([
+  { roster: "a placeholder roster", agent: startupRoster, stops: "low,medium,high,xhigh,ultra" },
+  {
+    roster: "an inherited roster of another runtime",
+    agent: { ...startupRoster, agentRuntime: { id: "codex", source: "implicit" as const } },
+    stops: "default,ultra",
+  },
+  {
+    roster: "a roster sharing only placeholders and Ultra",
+    agent: { ...startupRoster, thinkingLevels: placeholderLevels(["off"]) },
+    stops: "low,medium,high,xhigh,ultra",
+  },
+])("keeps every level offered over $roster through the next load", async ({ agent, stops }) => {
+  const offCatalog = {
+    ...recoveredSol,
+    thinkingLevels: [
+      ...levels(["off"]).map((level) => Object.assign(level, { fallback: true as const })),
+      ...recoveredSol.thinkingLevels,
+    ],
+  };
+  const { control, changed, slider, context } = setupRecovered({}, [offCatalog], agent);
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  await waitForFast(() =>
+    expect(
+      control.renderProps({ context, agent, agentId: "main", sending: false }).modelCatalog,
+    ).toHaveLength(1),
+  );
+  flush();
+  expect(slider()).toBe(stops);
+  for (const level of stops.split(",").filter((stop) => stop !== "default")) {
+    const props = control.renderProps({ context, agent, agentId: "main", sending: false });
+    props.onThinkingSelect?.(level, props.sessionKey);
+    control.load(context, "main", true, { agent, preference: { thinkingLevel: level } });
+    flush();
+    expect(control.thinkingLevel).toBe(level);
+    expect(changed.mock.lastCall?.[0]).toMatchObject({ thinkingLevel: level });
+  }
+});
+
+it("offers the whole catalog ladder for an explicitly selected model", async () => {
+  const { slider } = setupRecovered({ model: "openai/gpt-5.6-sol" });
+  await waitForFast(() => expect(slider()).toBe("low,medium,high,xhigh,ultra"));
+});
+
+it("leaves the slider of a different concrete runtime unchanged", async () => {
+  const { slider } = setupRecovered({}, [recoveredSol], {
+    ...startupRoster,
+    agentRuntime: { id: "codex", source: "implicit" },
+    thinkingLevels: undefined,
+    thinkingDefault: "medium",
+  });
+  await waitForFast(() => expect(slider()).toBe("low,medium,high,xhigh,ultra"));
+});
+
+it("keeps a saved Extra high that the recovered catalog offers", async () => {
+  const { control, changed, slider } = setupRecovered({ thinkingLevel: "xhigh" });
+  await waitForFast(() => expect(slider()).toBe("default,low,medium,high,xhigh,ultra"));
+  expect(control.thinkingLevel).toBe("xhigh");
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it.each([
+  { recoverEffortLevels: false, expected: ["off", "minimal", "low", "medium", "high", "ultra"] },
+  { recoverEffortLevels: true, expected: ["low", "medium", "high", "xhigh", "ultra"] },
+])("recovers effort levels only when the caller asks %j", ({ recoverEffortLevels, expected }) => {
+  const { thinkingDefaults } = modelTarget.resolveDraftModelControls({
+    model: "",
+    selection: { contextWindow: "", thinkingLevel: "" },
+    metadata: {
+      ...modelTarget.createEmptyDraftModelMetadata(),
+      hasSnapshot: true,
+      catalog: [recoveredSol],
+    },
+    agent: startupRoster,
+    recoverEffortLevels,
+  });
+  expect(thinkingDefaults.thinkingLevels?.map(({ id }) => id)).toEqual(expected);
+});
+
+it.each([
+  { picker: "the recovered default model", model: "", recover: true, expected: ",low,ultra" },
+  { picker: "a caller without recovery", model: "", recover: false, expected: ",ultra" },
+  {
+    picker: "another model with its own stops",
+    model: "openai/demo",
+    recover: true,
+    expected: "low,medium,ultra",
+  },
+])("adds Default only when recovery removed it from $picker", ({ model, recover, expected }) => {
+  const rows = [
+    { ...recoveredSol, thinkingLevels: levels(["low", "ultra"]) },
+    { ...recoveredSol, id: "demo", thinkingLevels: levels(["low", "medium", "ultra"]) },
+  ];
+  const { thinkingDefaults, thinkingSession } = modelTarget.resolveDraftModelControls({
+    model,
+    selection: { contextWindow: "", thinkingLevel: "ultra" },
+    metadata: { ...modelTarget.createEmptyDraftModelMetadata(), hasSnapshot: true, catalog: rows },
+    agent: { ...startupRoster, thinkingLevels: placeholderLevels(["off", "low", "ultra"]) },
+    recoverEffortLevels: recover,
+  });
+  const { options } = resolveChatThinkingSelectState({
+    catalog: rows,
+    defaults: thinkingDefaults,
+    session: thinkingSession,
+    sessionKey: "",
+    sessionsResult: null,
+  });
+  expect(options.map(({ value }) => value).join(",")).toBe(expected);
+});
+
+function openCreate(
+  reply: object,
+  preference: { model?: string; thinkingLevel?: string },
+  agent: GatewayAgentRow = startupRoster,
+) {
+  const animate = () => ({ cancel: () => undefined });
+  Object.defineProperty(Element.prototype, "animate", { configurable: true, value: animate });
+  onTestFinished(() => void Reflect.deleteProperty(Element.prototype, "animate"));
+  const { context, request, emitCatalogChanged } = contextWith([]);
+  context.config.current.newSessionModelDefaults = "last-used";
+  request.mockResolvedValueOnce(reply);
+  const { state } = createRepositoryFixture();
+  const control = managed.track(state.modelControl);
+  control.load(context, "main", true, { agent, preference });
+  const render = () => renderControl(control, context, "main", agent);
+  const slider = () => render().querySelector<HTMLInputElement>("[data-chat-thinking-slider]");
+  const stops = () => slider()?.dataset.chatThinkingValues?.split(",") ?? [];
+  const settle = async () => {
+    await control.metadataRead?.catch(() => undefined);
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  };
+  return {
+    stops,
+    settle,
+    onlyStop: () => render().querySelector<HTMLButtonElement>("[data-chat-thinking-option]"),
+    refresh: async (next: Promise<object>) => {
+      const calls = request.mock.calls.length;
+      request.mockImplementationOnce(() => next);
+      emitCatalogChanged();
+      await waitForFast(() => expect(request.mock.calls.length).toBeGreaterThan(calls));
+      await settle();
+    },
+    pick: (stop: string) => {
+      const input = slider()!;
+      input.value = String(stops().indexOf(stop));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      flush();
+    },
+    sent: () =>
+      buildSelectedSessionCreateParams(state, { message: "Effort", visibility: "normal" })
+        .thinkingLevel,
+  };
+}
+
+const confirmedRoster = {
+  ...startupRoster,
+  agentRuntime: recoveredSol.agentRuntime,
+  thinkingLevels: levels(["low", "high"]),
+};
+
+it.each([
+  {
+    name: "a recovered default model with a saved level",
+    saved: "high",
+    stops: ["default", "low", "medium", "high", "xhigh", "ultra"],
+  },
+  {
+    name: "a default model with mandatory reasoning and a saved level",
+    saved: "xhigh",
+    row: { reasoning: false },
+    stops: ["default", "low", "medium", "high", "xhigh", "ultra"],
+  },
+  {
+    name: "a model without reasoning that lists Ultra",
+    model: "openai/gpt-5.6-sol",
+    row: { reasoning: false, thinkingLevels: levels(["off", "ultra"]) },
+    stops: ["off", "ultra"],
+  },
+  {
+    name: "the default model over a roster with more levels",
+    agent: confirmedRoster,
+    row: { thinkingLevels: levels(["low"]) },
+    stops: ["low", "high"],
+  },
+  {
+    name: "the default model picked by name over a roster with more levels",
+    model: "openai/gpt-5.6-sol",
+    agent: confirmedRoster,
+    row: { thinkingLevels: levels(["low"]) },
+    stops: ["low", "high"],
+  },
+])("sends every level the slider offers for $name", async ({ model, saved, agent, row, stops }) => {
+  const draft = openCreate(
+    { models: [{ ...recoveredSol, ...row }] },
+    { model, thinkingLevel: saved },
+    agent,
+  );
+  await draft.settle();
+  expect(draft.stops()).toEqual(stops);
+  expect(draft.sent()).toBe(saved);
+  const sent = stops.map((stop) => {
+    draft.pick(stop);
+    return draft.sent() ?? "default";
+  });
+  expect(sent).toEqual(stops);
+});
+
+it.each([
+  { caller: "a scheduled job", recoverEffortLevels: undefined, reasoning: true, expected: "" },
+  { caller: "New Session", recoverEffortLevels: true, reasoning: true, expected: "xhigh" },
+  {
+    caller: "New Session with mandatory reasoning",
+    recoverEffortLevels: true,
+    reasoning: false,
+    expected: "xhigh",
+  },
+])("checks a level for $caller", ({ recoverEffortLevels, reasoning, expected }) => {
+  const { thinkingLevel } = modelTarget.reconcileDraftModelSelection({
+    model: "",
+    thinkingLevel: "xhigh",
+    agent: startupRoster,
+    catalog: [{ ...recoveredSol, reasoning }],
+    recoverEffortLevels,
+  });
+  expect(thinkingLevel).toBe(expected);
+});
+
+it("sends a picked level through a partial list and a failed refresh", async () => {
+  const draft = openCreate({ models: [recoveredSol] }, {});
+  await draft.settle();
+  draft.pick("xhigh");
+  await draft.refresh(
+    Promise.resolve({ models: [testModel("demo", "low")], pendingProviders: ["openai"] }),
+  );
+  expect(draft.stops()).toEqual(["default", "ultra"]);
+  expect(draft.sent()).toBe("xhigh");
+  await draft.refresh(Promise.reject(new Error("refresh failed")));
+  expect(draft.sent()).toBe("xhigh");
+});
+
+it("sends a saved level while the first list lacks the default model", async () => {
+  const draft = openCreate(
+    { models: [testModel("demo", "low")], pendingProviders: ["openai"] },
+    { thinkingLevel: "xhigh" },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe("xhigh");
+  await draft.refresh(Promise.resolve({ models: [recoveredSol] }));
+  expect(draft.stops()).toContain("xhigh");
+  expect(draft.sent()).toBe("xhigh");
+});
+
+it("sends a saved level while a listed default model still has placeholder levels", async () => {
+  const provisional = {
+    ...recoveredSol,
+    thinkingLevels: placeholderLevels(["off", "low", "medium", "high"]),
+  };
+  const draft = openCreate(
+    { models: [provisional], pendingProviders: ["openai"] },
+    { thinkingLevel: "xhigh" },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe("xhigh");
+  await draft.refresh(Promise.resolve({ models: [recoveredSol] }));
+  expect(draft.sent()).toBe("xhigh");
+});
+
+it.each([
+  { saved: "medium", pending: [], expected: undefined },
+  { saved: "medium", pending: ["other"], expected: undefined },
+  { saved: "medium", pending: ["openai"], expected: undefined },
+  { saved: "high", pending: [], expected: "high" },
+  { saved: "high", pending: ["other"], expected: "high" },
+])(
+  "restores only a confirmed level of a mandatory model: $saved, pending $pending",
+  async (row) => {
+    const mandatory = {
+      ...recoveredSol,
+      reasoning: false,
+      thinkingLevels: [...placeholderLevels(["medium"]), ...levels(["high", "ultra"])],
+    };
+    const draft = openCreate(
+      { models: [mandatory], pendingProviders: row.pending },
+      { model: "openai/gpt-5.6-sol", thinkingLevel: row.saved },
+    );
+    await draft.settle();
+    expect(draft.sent()).toBe(row.expected);
+  },
+);
+
+it.each([
+  { pending: ["openai"], expected: "xhigh" },
+  { pending: ["other"], expected: undefined },
+])("keeps a level over placeholders only while $pending is the model's provider", async (row) => {
+  const provisional = { ...recoveredSol, thinkingLevels: placeholderLevels(["low", "high"]) };
+  const draft = openCreate(
+    { models: [provisional], pendingProviders: row.pending },
+    { model: "openai/gpt-5.6-sol", thinkingLevel: "xhigh" },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe(row.expected);
+});
+
+it.each([
+  { reasoning: false, saved: "high", offered: levels(["off", "ultra"]) },
+  { reasoning: false, saved: "ultra", offered: levels(["off", "ultra"]) },
+  { reasoning: false, saved: "high", offered: [] },
+  { reasoning: false, saved: "high", offered: placeholderLevels(["low"]) },
+  { reasoning: false, saved: "xhigh", offered: levels(["low", "xhigh"]) },
+  {
+    reasoning: false,
+    saved: "high",
+    offered: levels(["high", "ultra"]),
+    sent: "high",
+    named: "high",
+  },
+  { reasoning: true, saved: "xhigh", offered: levels(["low", "xhigh"]), named: "xhigh" },
+  { reasoning: true, saved: "high", offered: levels(["low", "xhigh"]), sent: "high" },
+])("checks a saved $saved over an older roster, reasoning $reasoning, $offered", (row) => {
+  const models = [{ ...recoveredSol, reasoning: row.reasoning, thinkingLevels: row.offered }];
+  for (const pendingProviders of [[], ["other"], ["openai"]]) {
+    for (const model of ["", "openai/gpt-5.6-sol"]) {
+      const { thinkingLevel } = modelTarget.reconcileDraftModelSelection({
+        model,
+        thinkingLevel: row.saved,
+        agent: confirmedRoster,
+        catalog: models,
+        pendingProviders,
+        recoverEffortLevels: true,
+      });
+      const { thinkingDefaults, thinkingSession } = modelTarget.resolveDraftModelControls({
+        model,
+        selection: { contextWindow: "", thinkingLevel },
+        metadata: {
+          ...modelTarget.createEmptyDraftModelMetadata(),
+          hasSnapshot: true,
+          catalog: models,
+          pendingProviders,
+        },
+        agent: confirmedRoster,
+        recoverEffortLevels: true,
+      });
+      const { options } = resolveChatThinkingSelectState({
+        catalog: models,
+        defaults: thinkingDefaults,
+        session: thinkingSession,
+        sessionKey: "",
+        sessionsResult: null,
+      });
+      expect(options.map(({ value }) => value)).toEqual(["low", "high"]);
+      expect(thinkingLevel).toBe((model ? row.named : row.sent) ?? "");
+    }
+  }
+});
+
+it.each([
+  { model: undefined, saved: "high", offered: ["high", "ultra"], expected: "high" },
+  { model: "openai/gpt-5.6-sol", saved: "xhigh", offered: ["low", "xhigh"], expected: undefined },
+])("sends $expected for a saved $saved over an older roster", async (row) => {
+  const draft = openCreate(
+    { models: [{ ...recoveredSol, reasoning: false, thinkingLevels: levels(row.offered) }] },
+    { model: row.model, thinkingLevel: row.saved },
+    confirmedRoster,
+  );
+  await draft.settle();
+  expect(draft.stops()).toEqual(["low", "high"]);
+  expect(draft.sent()).toBe(row.expected);
+});
+
+it.each([
+  { pending: ["openai"], expected: "xhigh" },
+  { pending: ["other"], expected: undefined },
+])("keeps a restricted model's level while $pending is loading", async ({ pending, expected }) => {
+  const provisional = { ...recoveredSol, thinkingLevels: placeholderLevels(["low", "high"]) };
+  const modelSelectionPolicy = { restricted: true, defaultModel: "openai/gpt-5.6-sol" };
+  const draft = openCreate(
+    { models: [provisional], pendingProviders: pending, modelSelectionPolicy },
+    { model: "openai/gpt-5.6-sol", thinkingLevel: "xhigh" },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe(expected);
+});
+
+it("clears a picked Off with Default once the model lists only Off", async () => {
+  const row = { ...recoveredSol, reasoning: false };
+  const draft = openCreate({ models: [{ ...row, thinkingLevels: levels(["off", "low"]) }] }, {});
+  await draft.settle();
+  draft.pick("off");
+  await draft.refresh(Promise.resolve({ models: [{ ...row, thinkingLevels: levels(["off"]) }] }));
+  expect(draft.sent()).toBe("off");
+  expect(draft.onlyStop()?.disabled).toBe(false);
+  draft.onlyStop()?.click();
+  expect(draft.sent()).toBeUndefined();
+});
+
+it.each([
+  { offered: ["off"], expected: undefined },
+  { offered: ["off", "ultra"], expected: "off" },
+])("restores a saved Off of a model without reasoning that lists $offered", async (row) => {
+  const draft = openCreate(
+    { models: [{ ...recoveredSol, reasoning: false, thinkingLevels: levels(row.offered) }] },
+    { thinkingLevel: "off" },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe(row.expected);
+});
+
+it("keeps a saved level that the recovered list omits until Default clears it", async () => {
+  const draft = openCreate(
+    { models: [{ ...recoveredSol, thinkingLevels: levels(["low", "medium"]) }] },
+    { thinkingLevel: "high" },
+  );
+  await draft.settle();
+  expect(draft.stops()).toEqual(["default", "low", "medium"]);
+  expect(draft.sent()).toBe("high");
+  draft.pick("default");
+  expect(draft.sent()).toBeUndefined();
+});
 
 describe("Effort edits and the remembered model", () => {
   const row = (provider: string, id: string, efforts = ["low", "high", "xhigh"]) =>

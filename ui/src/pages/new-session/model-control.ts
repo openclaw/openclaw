@@ -145,12 +145,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
               const selection = reconcileDraftModelSelection({
+                recoverEffortLevels: true,
                 model: this.selected,
                 agentRuntime: this.agentRuntime,
                 thinkingLevel: this.thinkingLevel,
                 fastMode: this.fastMode,
                 modelSelectionPolicy: result.modelSelectionPolicy,
                 catalog: result.models,
+                refreshFailed: this.metadataState.refreshFailed,
+                pendingProviders: this.metadataState.pendingProviders,
               });
               this.applyModelSelection(selection);
             }
@@ -544,6 +547,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         defaults: this.pendingContext?.sessions.state.result?.defaults,
         modelSelectionPolicy: policy,
         catalog: this.catalog,
+        refreshFailed: this.metadataState.refreshFailed,
+        pendingProviders: this.metadataState.pendingProviders,
         linkedModel,
       },
       !linkedModel && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null
@@ -755,6 +760,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       metadata: this.metadataState,
       agent: options.agent,
       defaults: sourceResult?.defaults,
+      recoverEffortLevels: true,
     });
     const client = snapshot?.client;
     const scope = this.metadataScope;

@@ -33,19 +33,51 @@ export type ChatThinkingSelectState = {
   options: Array<{ value: string; label: string }>;
 };
 
+function hasConfirmedThinkingLevels(levels: ChatThinkingTarget["thinkingLevels"]): boolean {
+  return Boolean(
+    levels &&
+    (levels.every((level) => !level.fallback) ||
+      levels.some((level) => !level.fallback && level.id !== "ultra")),
+  );
+}
+
+function concreteRuntimeId(id: string | undefined): string | undefined {
+  return id === "auto" || id === "default" ? undefined : id;
+}
+
+type ThinkingProfile =
+  | (Pick<ChatThinkingTarget, "agentRuntime" | "thinkingLevels" | "thinkingDefault"> & {
+      reasoning?: boolean;
+    })
+  | undefined;
+
 export function resolveThinkingProfileForSession(
   session: ChatThinkingTarget | undefined,
   defaults: ThinkingSessionDefaults,
   catalog: readonly ModelCatalogEntry[],
-):
-  | (Pick<ChatThinkingTarget, "agentRuntime" | "thinkingLevels" | "thinkingDefault"> & {
-      reasoning?: boolean;
-    })
-  | undefined {
+): ThinkingProfile {
+  return resolveThinkingProfile(session, defaults, catalog, false);
+}
+
+export function resolveThinkingDisplayProfile(
+  session: ChatThinkingTarget | undefined,
+  defaults: ThinkingSessionDefaults,
+  catalog: readonly ModelCatalogEntry[],
+): ThinkingProfile {
+  return resolveThinkingProfile(session, defaults, catalog, true);
+}
+
+function resolveThinkingProfile(
+  session: ChatThinkingTarget | undefined,
+  defaults: ThinkingSessionDefaults,
+  catalog: readonly ModelCatalogEntry[],
+  recoverFromCatalog: boolean,
+): ThinkingProfile {
   const target = session?.model || session?.modelProvider ? session : defaults;
   const provider = target?.modelProvider ?? null;
   const model = target?.model ?? null;
-  const runtime = session?.agentRuntime?.id?.trim();
+  const sessionRuntime = session?.agentRuntime?.id?.trim();
+  const runtime = recoverFromCatalog ? concreteRuntimeId(sessionRuntime) : sessionRuntime;
   const entry = catalog.find((candidate) => {
     const entryRuntime = candidate.agentRuntime?.id?.trim();
     return (
@@ -61,7 +93,6 @@ export function resolveThinkingProfileForSession(
     runtime && (entry?.agentRuntime?.id || entry?.runtimeChoices?.length)
       ? resolveModelRuntimeEntry(entry, runtime)
       : entry;
-  const sessionRuntime = session?.agentRuntime?.id?.trim();
   const defaultRuntime = defaults?.agentRuntime?.id?.trim();
   const candidates: Array<
     | Pick<
@@ -78,28 +109,49 @@ export function resolveThinkingProfileForSession(
       : undefined,
     catalogEntry,
   ];
-  const profile = candidates.find(
-    (candidate) =>
-      candidate?.thinkingLevels !== undefined ||
-      candidate?.thinkingOptions !== undefined ||
-      candidate?.thinkingDefault !== undefined,
+  const hasChoices = (candidate: (typeof candidates)[number]) =>
+    candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined;
+  const first = candidates.find(
+    (candidate) => hasChoices(candidate) || candidate?.thinkingDefault !== undefined,
   );
+  const supplier = candidates.find(hasChoices);
+  const recovered =
+    recoverFromCatalog && supplier?.thinkingLevels?.some((level) => level.fallback)
+      ? candidates.find((candidate) => hasConfirmedThinkingLevels(candidate?.thinkingLevels))
+      : undefined;
+  const profile = recovered ?? first;
   if (!profile) {
     return undefined;
   }
-  const choices = candidates.find(
-    (candidate) =>
-      candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined,
-  );
+  const choices = recovered ?? supplier;
+  const confirmedLevels =
+    recovered === supplier
+      ? undefined
+      : recovered?.thinkingLevels?.filter((level) => !level.fallback);
+  const configured =
+    !hasChoices(first) &&
+    recovered?.thinkingLevels?.some(
+      (level) => !level.fallback && level.id === first?.thinkingDefault,
+    )
+      ? first?.thinkingDefault
+      : undefined;
   return {
     agentRuntime: profile.agentRuntime,
     thinkingLevels:
+      confirmedLevels ??
       choices?.thinkingLevels ??
       choices?.thinkingOptions?.map((label) => ({
         id: normalizeThinkingOptionValue(label),
         label,
       })),
-    thinkingDefault: profile.thinkingDefault,
+    thinkingDefault:
+      configured ??
+      profile.thinkingDefault ??
+      (recovered &&
+      hasChoices(first) &&
+      profile.thinkingLevels?.some((level) => level.id !== "ultra")
+        ? first?.thinkingDefault
+        : undefined),
     reasoning: catalogEntry?.reasoning,
   };
 }
@@ -184,7 +236,7 @@ export function resolveCurrentThinkingLevel(
 
 export function resolveChatThinkingSelectState(params: {
   catalog: readonly ModelCatalogEntry[];
-  defaults?: SessionsListResult["defaults"];
+  defaults?: SessionsListResult["defaults"] & { keepThinkingReset?: boolean };
   session?: ChatThinkingTarget;
   sessionKey: string;
   sessionsResult: SessionsListResult | null;
@@ -222,13 +274,17 @@ export function resolveChatThinkingSelectState(params: {
       options.push(option);
     }
   }
-  const nonReasoningOffOnly =
+  const offOnly =
     profile?.reasoning === false && !ultra && options.length === 1 && options[0]?.value === "off";
   const useDefault = options.length === 0 && (hasFallback || ultra !== undefined);
-  if (nonReasoningOffOnly) {
+  const nonReasoningOffOnly = offOnly && !params.defaults?.keepThinkingReset;
+  if (offOnly) {
     options.length = 0;
   } else if (useDefault) {
     options.push({ value: "", label: t("chat.modelControls.default") });
+  }
+  if (params.defaults?.keepThinkingReset && currentOverride && !useDefault) {
+    options.unshift({ value: "", label: t("chat.modelControls.default") });
   }
   if (ultra) {
     options.push(ultra);
