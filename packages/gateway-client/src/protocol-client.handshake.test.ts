@@ -72,6 +72,37 @@ async function expectCountAfter(ms: number, items: readonly unknown[], count: nu
   await vi.advanceTimersByTimeAsync(ms);
   expect(items).toHaveLength(count);
 }
+it("keeps fast bounded polling during a planned restart window and resumes exponential backoff afterward", async () => {
+  const onReconnectScheduled = vi.fn<(delayMs: number, signal: AbortSignal) => void>();
+  const { connections, connection: first } = startProtocolHarness({
+    reconnect: { initialMs: 1_000, multiplier: 2, maxMs: 30_000 },
+    onReconnectScheduled,
+  });
+  receiveConnectChallenge(first);
+  receiveHello(first);
+  await vi.advanceTimersByTimeAsync(0);
+  receive(first, {
+    type: "event",
+    event: "shutdown",
+    payload: { reason: "restart", restartExpectedMs: 1_500 },
+  });
+  first.close(1012, "service restart");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(200, expect.any(AbortSignal));
+
+  await expectCountAfter(200, connections, 2);
+  connections[1]!.close(1006, "ECONNREFUSED");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(200, expect.any(AbortSignal));
+
+  await vi.advanceTimersByTimeAsync(8_000);
+  const afterWindow = connections.at(-1);
+  assert(afterWindow);
+  afterWindow.close(1006, "ECONNREFUSED");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(1_000, expect.any(AbortSignal));
+  await vi.advanceTimersByTimeAsync(1_000);
+  connections.at(-1)!.close(1006, "ECONNREFUSED");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(2_000, expect.any(AbortSignal));
+});
+
 it("keeps admitted retry timing while advancing backoff", async () => {
   vi.mocked(Math.random).mockReturnValue(0.5);
   const { connections, onReconnectScheduled, first } = createHandshakeClient();

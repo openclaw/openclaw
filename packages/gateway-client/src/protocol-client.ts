@@ -62,6 +62,10 @@ const enum Handshake {
 const DEFAULT_CONNECT_FAILURE: Readonly<
   ReturnType<NonNullable<GatewayProtocolClientOptions<unknown>["onConnectPlanError"]>>
 > = Object.freeze({ closeCode: 1008, closeReason: "connect failed" });
+const PLANNED_RESTART_RETRY_MS = 200;
+const PLANNED_RESTART_WINDOW_MIN_MS = 8_000;
+const PLANNED_RESTART_WINDOW_MAX_MS = 15_000;
+const PLANNED_RESTART_DEFAULT_EXPECTED_MS = 1_500;
 
 export class GatewayProtocolClient<TPlan> {
   #socket: GatewayProtocolSocket | null = null;
@@ -76,6 +80,9 @@ export class GatewayProtocolClient<TPlan> {
   #handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly reconnectSupervisor: RetrySupervisor;
   #reconnectSignal: AbortSignal | null = null;
+  #plannedRestartExpectedMs: number | null = null;
+  #plannedRestartWindowUntilMs: number | null = null;
+  #plannedRestartAbort: AbortController | null = null;
   #socketOpened = false;
   #connectFailure: GatewayProtocolCloseContext["connectFailure"];
   #connectTiming: ConnectTimingState | null = null;
@@ -116,6 +123,7 @@ export class GatewayProtocolClient<TPlan> {
       return;
     }
     this.#stopped = false;
+    this.#clearPlannedRestartState();
     this.reconnectSupervisor.cancel();
     this.#connect();
   }
@@ -124,6 +132,7 @@ export class GatewayProtocolClient<TPlan> {
     this.#stopped = true;
     this.#connectionAbort?.abort();
     this.#clearHandshakeTimer();
+    this.#clearPlannedRestartState();
     this.#reconnectSignal = null;
     this.reconnectSupervisor.reset();
     const socket = this.#socket;
@@ -176,6 +185,7 @@ export class GatewayProtocolClient<TPlan> {
   }
 
   resetReconnectBackoff(initialMs: number): void {
+    this.#clearPlannedRestartState();
     this.#reconnectSignal = null;
     this.reconnectSupervisor.reset(initialMs);
   }
@@ -289,6 +299,35 @@ export class GatewayProtocolClient<TPlan> {
           );
           this.#invoke("close", () => this.opts.onClose?.(context, decision));
           closing?.abort();
+          const now = this.#requests.nowMs();
+          if (context.helloReceived) {
+            if (code === 1012 || this.#plannedRestartExpectedMs !== null) {
+              const expectedMs =
+                this.#plannedRestartExpectedMs ?? PLANNED_RESTART_DEFAULT_EXPECTED_MS;
+              const windowMs = Math.min(
+                PLANNED_RESTART_WINDOW_MAX_MS,
+                Math.max(PLANNED_RESTART_WINDOW_MIN_MS, expectedMs * 4),
+              );
+              this.#plannedRestartWindowUntilMs = now + windowMs;
+            } else {
+              this.#plannedRestartWindowUntilMs = null;
+            }
+            this.#plannedRestartExpectedMs = null;
+          } else if (
+            !decision.retry ||
+            (context.connectFailure !== undefined &&
+              context.connectFailure.reconnectDelayMs === undefined &&
+              code !== 1006 &&
+              code !== 1012 &&
+              code !== 1013)
+          ) {
+            this.#plannedRestartWindowUntilMs = null;
+          }
+          const inPlannedRestartWindow =
+            this.#plannedRestartWindowUntilMs !== null && now < this.#plannedRestartWindowUntilMs;
+          if (!inPlannedRestartWindow) {
+            this.#plannedRestartWindowUntilMs = null;
+          }
           // A close callback can reconnect synchronously and already own the next socket or retry.
           if (decision.retry && !this.#stopped && !this.#socket && !this.#reconnectSignal) {
             const error = decision.pendingError ?? context.connectFailure?.error;
@@ -303,6 +342,7 @@ export class GatewayProtocolClient<TPlan> {
             this.#scheduleReconnect(
               decision.reconnectDelayMs ?? context.connectFailure?.reconnectDelayMs,
               retryAfterMs,
+              inPlannedRestartWindow,
             );
           }
         },
@@ -434,6 +474,7 @@ export class GatewayProtocolClient<TPlan> {
         if (!isCurrent()) {
           return;
         }
+        this.#clearPlannedRestartState();
         this.reconnectSupervisor.reset();
         this.#invoke("hello", () => this.opts.onHello?.(hello));
         // Keep reentrant hello/onSent requests behind earlier held work.
@@ -568,6 +609,10 @@ export class GatewayProtocolClient<TPlan> {
       typeof asRecord(event.payload).restartExpectedMs === "number"
     ) {
       this.#requests.setSuspensionPhase("draining");
+      const expectedMs = asRecord(event.payload).restartExpectedMs;
+      if (typeof expectedMs === "number" && Number.isFinite(expectedMs) && expectedMs >= 0) {
+        this.#plannedRestartExpectedMs = expectedMs;
+      }
     }
     this.#invoke("event", () => this.opts.onEvent?.(event));
     for (const [listener, subscription] of listeners) {
@@ -580,7 +625,51 @@ export class GatewayProtocolClient<TPlan> {
     }
   }
 
-  #scheduleReconnect(overrideMs?: number, retryFloorMs = 0): void {
+  #clearPlannedRestartState(): void {
+    this.#plannedRestartExpectedMs = null;
+    this.#plannedRestartWindowUntilMs = null;
+    this.#plannedRestartAbort?.abort();
+    this.#plannedRestartAbort = null;
+  }
+
+  #scheduleReconnect(overrideMs?: number, retryFloorMs = 0, preserveBackoff = false): void {
+    if (preserveBackoff) {
+      this.#plannedRestartAbort?.abort();
+      const controller = new AbortController();
+      this.#plannedRestartAbort = controller;
+      const signal = controller.signal;
+      this.#reconnectSignal = signal;
+      let delayMs = overrideMs;
+      if (delayMs === undefined) {
+        const base = Math.max(
+          Math.min(PLANNED_RESTART_RETRY_MS, this.opts.reconnect.initialMs),
+          retryFloorMs,
+        );
+        const upper = base * 1.2;
+        delayMs = Math.ceil(base + Math.random() * (upper - base));
+      }
+      delayMs = resolveSleepDelayMs(delayMs);
+      void sleepWithAbort(delayMs, signal).then(
+        () => {
+          if (this.#reconnectSignal !== signal) {
+            return;
+          }
+          this.#plannedRestartAbort = null;
+          this.#reconnectSignal = null;
+          this.#invoke("reconnect", () => this.#connect());
+        },
+        () => {
+          if (this.#reconnectSignal === signal) {
+            this.#plannedRestartAbort = null;
+            this.#reconnectSignal = null;
+          }
+        },
+      );
+      this.#invoke("reconnect scheduled", () => this.opts.onReconnectScheduled?.(delayMs, signal));
+      return;
+    }
+    this.#plannedRestartAbort?.abort();
+    this.#plannedRestartAbort = null;
     if (overrideMs !== undefined) {
       this.reconnectSupervisor.nextDelayOverrideMs = overrideMs;
     }
