@@ -1472,7 +1472,9 @@ export async function syncWorkspaceSkills(params: {
             const bundle = prepareSkillBundle(files);
             assertCurrent?.();
             if (bundle.revision !== expected) {
-              throw new Error("The selected sandbox skill changed before delivery.");
+              throw new Error(
+                "Sandbox skill files do not match the selected revision. Sync the skills and retry.",
+              );
             }
             const { signal } = createSkillRuntimeBudget(params.sandboxRuntime.signal);
             const deliver = async (destination: string) => {
