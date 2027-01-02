@@ -21,13 +21,19 @@ import {
 } from "./app-sidebar-session-types.ts";
 import { showsSessionActivity } from "./session-leading-indicator.ts";
 import { SidebarOrderScope, SidebarScrollContext } from "./sidebar-context-controller.ts";
-import type { SidebarOrderHold } from "./sidebar-session-order.ts";
+import { holdSessionOrder, type SidebarOrderHold } from "./sidebar-session-order.ts";
 import { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 
 const SessionPagination = lazy(() => import("./app-sidebar-session-pagination.tsx"));
+const menuOrderHold: SidebarOrderHold = { arrange: holdSessionOrder };
+
+function containsSessionKey(rows: readonly SidebarRecentSession[], key: string): boolean {
+  return rows.some((row) => row.key === key || containsSessionKey(row.children, key));
+}
+
 export { SessionSection as renderSessionSection };
 
 function SessionSection(params: {
@@ -40,16 +46,20 @@ function SessionSection(params: {
     personHeaders = createMemo(() => params.personHeaders);
   const scroll = useContext(SidebarScrollContext);
   const [editing, setEditing] = createSignal<SidebarOrderHold>();
-  const orderHold = () => {
-    const pointer = scroll?.pointerHold();
-    return editing() ?? (pointer?.section === section().id ? pointer : undefined);
-  };
   const projectRows = createMemo(() =>
     section().project && host().sessionsNestProjectGroups
       ? splitSidebarProjectRows(section().rows)
       : undefined,
   );
   const directRows = () => projectRows()?.direct ?? section().rows;
+  const menuHold = createMemo(() => {
+    const key = host().sidebarMenus.sessionMenu?.session.key;
+    return key && containsSessionKey(directRows(), key) ? menuOrderHold : undefined;
+  });
+  const orderHold = () => {
+    const pointer = scroll?.pointerHold();
+    return editing() ?? menuHold() ?? (pointer?.section === section().id ? pointer : undefined);
+  };
   const displayRows: () => readonly SidebarRecentSession[] = createMemo(
     (previous: readonly SidebarRecentSession[] | undefined) =>
       orderHold()?.arrange(directRows(), previous ?? []) ?? directRows(),
