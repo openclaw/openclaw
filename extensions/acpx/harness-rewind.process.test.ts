@@ -242,7 +242,7 @@ async function withAcpxHarnessFixture(
           requestApproval: async () => ({ decision: "deny" }),
           waitForApproval: async () => ({ decision: "deny" }),
         },
-        model: { api: "acp", id: "selected", contextWindow: 128_000 },
+        model: { api: "acp", id: "selected", input: ["text"], contextWindow: 128_000 },
         modelId: "selected",
         prompt,
         provider: "acp-pi",

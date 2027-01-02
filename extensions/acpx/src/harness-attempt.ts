@@ -32,10 +32,12 @@ import {
   buildEmbeddedForegroundPromptContext,
   buildHarnessVisibleReplyGuidance,
   clearActiveEmbeddedRun,
+  detectAndLoadAgentHarnessPromptImages,
   emitAgentEvent,
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
+  resolveAttemptFsWorkspaceOnly,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -67,7 +69,10 @@ import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metad
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  createSessionTurnHistory,
+  hasPromptImageInput,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -824,6 +829,10 @@ export async function runAcpHarnessAttempt(params: {
   };
   const canSteer = () =>
     steerGate === "ready" && started && !settled && !signal.aborted && steerTurn !== undefined;
+  const promptAttachments = (images: AgentHarnessAttemptParamsV2["images"]) =>
+    images?.length
+      ? { attachments: images.map(({ data, mimeType }) => ({ data, mediaType: mimeType })) }
+      : {};
   const steer = async (
     steerText: string,
     options: Parameters<ActiveRunInjection["queueMessage"]>[1],
@@ -839,6 +848,58 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     try {
       await waitForSteerGate(options, deadline);
+      let images: AgentHarnessAttemptParamsV2["images"];
+      if (options && hasPromptImageInput(options)) {
+        if (options.media?.some((fact) => fact.unresolvedThisTurn)) {
+          throw new Error("An inbound image could not be resolved for ACP steering");
+        }
+        const { abortSignal, withdrawalSignal, imageOrder = [] } = options;
+        const stop = AbortSignal.any(
+          [signal, abortSignal, withdrawalSignal, deadline].filter((s) => s !== undefined),
+        );
+        assertActive();
+        assertCurrent();
+        stop.throwIfAborted();
+        if (!canSteer()) {
+          throw new Error(`${params.label} is not accepting input for this turn`);
+        }
+        const loading = detectAndLoadAgentHarnessPromptImages({
+          prompt: "",
+          signal: stop,
+          workspaceDir: input.workspaceDir,
+          model: input.model,
+          config: input.config,
+          agentId,
+          workspaceOnly: resolveAttemptFsWorkspaceOnly({
+            config: input.config,
+            sessionAgentId: agentId,
+            requireWorkspaceOnly: input.requireWorkspaceOnly,
+          }),
+          sandbox:
+            input.sandbox?.enabled && input.sandbox.fsBridge
+              ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
+              : undefined,
+          existingImages: options.images,
+          imageOrder: options.imageOrder,
+          media: options.media,
+          userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
+        });
+        const loaded = await racePromiseWithAbortSignal(loading, stop, (s) => s.reason);
+        assertCurrent();
+        const facts = options.media?.filter((fact) => hasPromptImageInput({ media: [fact] })) ?? [];
+        const offloaded = imageOrder.filter((kind) => kind === "offloaded").length;
+        const indexed = loaded.imageFactIndexes.filter((index) => index !== null).length;
+        if (
+          loaded.failedMediaCount ||
+          !loaded.images.length ||
+          loaded.images.length !== (options.images?.length ?? 0) + loaded.loadedCount ||
+          loaded.loadedCount < offloaded ||
+          indexed < facts.length
+        ) {
+          throw new Error("Could not load all images for ACP steering");
+        }
+        images = loaded.images;
+      }
       const inbound:
         | (NonNullable<typeof options>["currentInboundContext"] & {
             refreshQueuedMessage?: (prompt: string) => Promise<{ prompt: string } | undefined>;
@@ -857,6 +918,7 @@ export async function runAcpHarnessAttempt(params: {
       const submission = runtime.steerTurn({
         handle: steerTurn.handle,
         requestId: steerTurn.requestId,
+        ...promptAttachments(images),
         text: buildCurrentInboundPrompt({
           context: inbound?.consumeForSubmission?.() ?? inbound,
           prompt: edit?.prompt ?? steerText,
@@ -938,6 +1000,7 @@ export async function runAcpHarnessAttempt(params: {
     },
     messageInjectionV2,
     supportsTranscriptCommitWait: true,
+    supportsQueueMessageImages: input.model.input.includes("image"),
     isStreaming: () => started && !settled,
     isAborted: () => signal.aborted,
     ownsLiveness: () =>
@@ -1974,14 +2037,7 @@ export async function runAcpHarnessAttempt(params: {
         replaySafe = false;
         return awaitUser(() => elicit(request, context));
       },
-      ...(images.length
-        ? {
-            attachments: images.map((image) => ({
-              data: image.data,
-              mediaType: image.mimeType,
-            })),
-          }
-        : {}),
+      ...promptAttachments(images),
     };
     if (steerable) {
       steerTurn = turn;

@@ -147,7 +147,7 @@ async function runTurn(runtime: CompleteAcpRuntime) {
       requestApproval: vi.fn(),
       waitForApproval: vi.fn(),
     },
-    model: { api: "acp", id: "test-model", contextWindow: 1_000_000 },
+    model: { api: "acp", id: "test-model", input: ["text"], contextWindow: 1_000_000 },
     modelId: "test-model",
     prompt: "next question",
     provider: "acpx",

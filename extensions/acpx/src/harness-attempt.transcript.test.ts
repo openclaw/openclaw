@@ -100,7 +100,7 @@ const harness = createTurnHistoryHarness<
     ...run.scope,
     config: {},
     hostCapabilities: { assertActive: () => {} },
-    model: { api: "acp", id: "test-model", contextWindow: 128_000 },
+    model: { api: "acp", id: "test-model", input: ["text"], contextWindow: 128_000 },
     modelId: "test-model",
     prompt: run.prompt,
     provider: "acpx",

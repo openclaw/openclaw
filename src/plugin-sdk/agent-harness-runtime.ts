@@ -485,6 +485,7 @@ export { normalizeProviderToolSchemas } from "../agents/embedded-agent-runner/to
 
 export async function detectAndLoadAgentHarnessPromptImages(params: {
   prompt: string;
+  signal?: AbortSignal;
   userTurnTranscriptRecorder?: EmbeddedAgentQueueMessageOptions["userTurnTranscriptRecorder"];
   workspaceDir: string;
   agentWorkspaceDir?: string;
@@ -517,7 +518,7 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
     import("../media/session-media-local-roots.js"),
   ]);
 
-  return detectAndLoadPromptImages({
+  const imageParams = {
     prompt: params.prompt,
     workspaceDir: params.workspaceDir,
     agentWorkspaceDir: params.agentWorkspaceDir,
@@ -540,7 +541,8 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
           })
         : undefined),
     sandbox: params.sandbox,
-  });
+  };
+  return detectAndLoadPromptImages(imageParams, params.signal);
 }
 
 export async function loadAgentHarnessMcpConfig(

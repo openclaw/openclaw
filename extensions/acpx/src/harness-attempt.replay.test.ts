@@ -220,7 +220,7 @@ async function resumeAfterInterruptedRequest(
         },
       }),
     },
-    model: { api: "acp", id: "test-model", contextWindow: 128_000 },
+    model: { api: "acp", id: "test-model", input: ["text"], contextWindow: 128_000 },
     modelId: "test-model",
     prompt: "CURRENT question",
     provider: "acpx",
