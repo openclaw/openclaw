@@ -2444,6 +2444,8 @@ class MainViewModel internal constructor(
 
   internal fun skipSystemAgentQuestion(messageId: String): Unit = ensureRuntime().systemAgentChatController.skipQuestion(messageId)
 
+  internal fun cancelSystemAgentPrivateAnswer(): Unit = ensureRuntime().systemAgentChatController.cancelPrivateAnswer()
+
   internal fun restartSystemAgentChat(): Unit = ensureRuntime().systemAgentChatController.restart()
 
   internal fun openSystemAgentChatHandoff() {
