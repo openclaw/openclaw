@@ -10,6 +10,7 @@ import {
   createChannelMessageReplyPipeline,
   resolveChannelStreamingPreviewToolProgress,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { PLUGIN_COMMAND_DISPATCH } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { isFastModeAutoProgressPayload } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
@@ -62,6 +63,7 @@ export async function runTelegramDispatchTurn(
   topic?: {
     afterRecord: () => Promise<void>;
     onSessionPrepared: NonNullable<DispatchReplyOptions["onSessionPrepared"]>;
+    onMediaTitleSource: (source: string) => void;
   },
 ) {
   const { context } = turn;
@@ -79,6 +81,12 @@ export async function runTelegramDispatchTurn(
         markInboundEventDelivered: turn.deliveryState.markDelivered,
       },
       { inboundEventKind: context.ctxPayload.InboundEventKind },
+    );
+  const titles =
+    topic &&
+    resolveGlobalSingleton(
+      Symbol.for("openclaw.inboundMediaTitles"),
+      () => new WeakMap<object, (source: string) => void>(),
     );
   const endDeliveryCorrelation = beginDeliveryCorrelation();
   const queueWait = { ended: false, release: () => {} };
@@ -114,6 +122,9 @@ export async function runTelegramDispatchTurn(
         },
       },
     });
+    if (topic) {
+      titles?.set(context.ctxPayload, topic.onMediaTitleSource);
+    }
     const turnResult = await runChannelInboundEvent({
       channel: "telegram",
       accountId: context.route.accountId,
@@ -236,6 +247,7 @@ export async function runTelegramDispatchTurn(
     }
     return true;
   } finally {
+    titles?.delete(context.ctxPayload);
     endDeliveryCorrelation();
   }
 }
@@ -381,30 +393,32 @@ function createTelegramDispatchReplyOptions(
             await pushThinkingTokenProgress(turn, payload.progressTokens);
           })
       : undefined,
-    onAssistantMessageStart: turn.answerLane.stream
-      ? () =>
-          queueDraftProgress(async () => {
-            resetReasoningStepState(turn);
-            const previousAnswerDelivered = turn.previewLifecycle.finalDelivered;
-            turn.previewLifecycle.reset();
-            turn.finalDispatchClaimed = false;
-            turn.progressCompositor.beginAssistantMessage();
-            if (turn.answerLane.finalized) {
-              await rotateLaneForNewMessage(turn, turn.answerLane);
-              turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-            } else if (previousAnswerDelivered) {
-              turn.answerLane.stream?.forceNewMessage();
-              resetLaneState(turn, turn.answerLane);
-              turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-            } else if (
-              turn.answerLane.hasStreamedMessage &&
-              !turn.activeAnswerDraftIsToolProgressOnly &&
-              (turn.activeAnswerBlockDelivery || turn.queuedAnswerBlockRotations.length > 0)
-            ) {
-              turn.rotateAnswerLaneWhenQueuedBlocksSettle = true;
-            }
-          })
-      : undefined,
+    onAssistantMessageStart: () =>
+      queueDraftProgress(async () => {
+        turn.pendingQuestionContext = undefined;
+        if (!turn.answerLane.stream) {
+          return;
+        }
+        resetReasoningStepState(turn);
+        const previousAnswerDelivered = turn.previewLifecycle.finalDelivered;
+        turn.previewLifecycle.reset();
+        turn.finalDispatchClaimed = false;
+        turn.progressCompositor.beginAssistantMessage();
+        if (turn.answerLane.finalized) {
+          await rotateLaneForNewMessage(turn, turn.answerLane);
+          turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
+        } else if (previousAnswerDelivered) {
+          turn.answerLane.stream.forceNewMessage();
+          resetLaneState(turn, turn.answerLane);
+          turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
+        } else if (
+          turn.answerLane.hasStreamedMessage &&
+          !turn.activeAnswerDraftIsToolProgressOnly &&
+          (turn.activeAnswerBlockDelivery || turn.queuedAnswerBlockRotations.length > 0)
+        ) {
+          turn.rotateAnswerLaneWhenQueuedBlocksSettle = true;
+        }
+      }),
     onReasoningEnd: turn.reasoningLane.stream
       ? () =>
           queueDraftProgress(async () => {
@@ -414,6 +428,7 @@ function createTelegramDispatchReplyOptions(
       : () => false,
     onQueuedFollowupAdmitted: () => {
       hasRepliedRef.value = false;
+      turn.pendingQuestionContext = undefined;
       beginDraftQueuedFollowup(turn);
       turn.previewLifecycle.reset();
       turn.finalDispatchClaimed = false;
@@ -421,6 +436,10 @@ function createTelegramDispatchReplyOptions(
     },
     adoptQueuedFollowupProgressDraft: (payload, adopt) =>
       adoptProgressDraft(turn, payload, { kind: "final", adoptProgressDraft: adopt }),
+    adoptContinuationProgressDraft: async (adopt) =>
+      (await enqueueDraftEvent(turn, () =>
+        adoptProgressDraft(turn, undefined, { kind: "final", adoptProgressDraft: adopt }),
+      )) === true,
     onQueuedFollowupSettled: async () => {
       turn.progressCompositor.cancel();
       await turn.draftEventQueue;
@@ -437,7 +456,7 @@ function createTelegramDispatchReplyOptions(
     },
     commentaryProgressEnabled:
       turn.streamMode === "progress" ? turn.commentaryProgressEnabled : undefined,
-    progressPreambleEnabled: turn.progressPreambleEnabled,
+    progressPreambleEnabled: true,
     commentaryPayloadsEnabled: turn.progressPreambleEnabled,
     shouldDeliverCommentaryPayloads:
       turn.progressPreambleEnabled === true ? () => false : undefined,

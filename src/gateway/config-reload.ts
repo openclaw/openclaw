@@ -37,6 +37,7 @@ import {
   runOutsidePluginLifecycleLease,
   withPluginLifecycleLeaseAsync,
 } from "../plugins/plugin-lifecycle-lease.js";
+import { createGatewayReloadWaiters } from "../process/gateway-work-admission.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
 import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
@@ -77,6 +78,7 @@ import type {
   PluginInstallRecords,
   VerifiedSshDestinations,
 } from "./config-reload.types.js";
+import { PluginSelfTurnReloadDeferredError } from "./server-plugin-reload-cleanup.js";
 import {
   assertConfigReloadWriteSnapshot,
   assertReloadPublicationCurrent,
@@ -197,6 +199,7 @@ export function startGatewayConfigReloader(
   const activeReloads = new Set<Promise<unknown>>();
   let pluginOperationTail: Promise<unknown> = Promise.resolve();
   let missingConfigRetries = 0;
+  const waiters = createGatewayReloadWaiters();
   let pendingInProcessConfig: GatewayConfigReloadCandidate | null = null;
   let activeConfigCandidate: GatewayConfigReloadCandidate | null = null;
   let retryCandidate: GatewayConfigReloadCandidate | null = null;
@@ -789,12 +792,17 @@ export function startGatewayConfigReloader(
     return completeApplication(runtime);
   };
 
+  const runWithWaitingWriters = <T>(
+    run: () => Promise<T>,
+    candidate?: GatewayConfigReloadCandidate | null,
+  ) => waiters.run(() => runWithCandidateWaitingRoots(run, candidate));
+
   const runAcceptedTransaction = async (
     run: () => Promise<void>,
     candidate?: GatewayConfigReloadCandidate,
   ) => {
     const runTransaction = opts.runTransaction;
-    const transaction = () => runWithCandidateWaitingRoots(run, candidate);
+    const transaction = () => runWithWaitingWriters(run, candidate);
     await runOutsideSetupCredentialAccess(() =>
       runTransaction ? runTransaction(transaction) : transaction(),
     );
@@ -1217,7 +1225,7 @@ export function startGatewayConfigReloader(
         }
         retryCandidate = null;
         activeConfigCandidate = candidate;
-        const applied = await runWithCandidateWaitingRoots(
+        const applied = await runWithWaitingWriters(
           () =>
             applySnapshot(snapshot, candidate, epoch, {
               pluginLifecycle: {
@@ -1250,14 +1258,19 @@ export function startGatewayConfigReloader(
         if (candidate === retriedCandidate && !pendingInProcessConfig && !retryCandidate) {
           retryCandidate = candidate;
         }
+        const interrupted = earlierPending && !committed && !pluginDrainRetry && !reloadOff;
         if (error instanceof PluginRuntimeApplicationError && error.retryAfterDrain) {
+          const selfTurn =
+            error.cause instanceof PluginSelfTurnReloadDeferredError
+              ? error.cause.instances[0]
+              : undefined;
           if (reloadOff) {
             settleCandidateApplications(candidate, "failed");
-            throw new PluginRuntimeApplicationError(
-              `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${params.pluginIds.join(" ")}\` after that work finishes.`,
-              error.details,
-              { cause: error },
-            );
+            const reloadIds = params.pluginIds.join(" ");
+            const message = selfTurn
+              ? `Plugin ${selfTurn.pluginId} cannot replace itself from its own active turn, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that turn finishes.`
+              : `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that work finishes.`;
+            throw new PluginRuntimeApplicationError(message, error.details, { cause: error });
           }
           pluginDrainRetry = reportConfigReloadFailure({
             error,
@@ -1267,9 +1280,13 @@ export function startGatewayConfigReloader(
             onIdle: retryDeferredPlugins,
             log: opts.log,
           });
+          if (interrupted && selfTurn) {
+            pluginDrainRetry?.abort();
+            retryDeferredPlugins();
+          }
         } else {
           settleCandidateApplications(candidate, "failed");
-          if (earlierPending && !committed && !pluginDrainRetry && !reloadOff) {
+          if (interrupted) {
             retryDeferredPlugins();
           }
         }
@@ -1328,7 +1345,11 @@ export function startGatewayConfigReloader(
         schedule(activeConfigCandidate ? 0 : undefined);
         return;
       }
-      const application = getRuntimeConfigWriteApplication(event)?.claim();
+      const receipt = getRuntimeConfigWriteApplication(event);
+      const application = receipt?.claim();
+      if (receipt && application?.runTransaction) {
+        waiters.track(receipt.result);
+      }
       if (application && event.runtimeRefresh?.verifiedSshDestinations) {
         application.verifiedSshDestinations = event.runtimeRefresh.verifiedSshDestinations;
       }

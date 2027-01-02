@@ -29,12 +29,12 @@ import { parseImageDimensionError } from "../../embedded-agent-helpers/image-err
 import { pickFallbackThinkingLevel } from "../../embedded-agent-helpers/thinking.js";
 import {
   FailoverError,
+  isTimeoutError,
   recordModelFallbackStop,
   resolveFailoverStatus,
 } from "../../failover-error.js";
 import { inferSignalStatus, isRefusedProviderRoute } from "../../failover/classification-rules.js";
 import { MODEL_CHAT_REJECTED_CODE, MODEL_CHAT_REJECTED_TEXT } from "../../failover/error.js";
-import { isTimeoutErrorMessage } from "../../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import {
   classifyRateLimitWindow,
@@ -54,7 +54,7 @@ import { markRejectedThinkingRequest } from "../provider-prompt-state.js";
 import type { TraceAttempt } from "../types.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
 import type { SettledToolContinuation } from "./attempt-recovery.js";
-import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
+import { didModelStaySilent, isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import { createFailoverDecisionLogger } from "./failover-observation.js";
 import { mergeRetryFailoverReason, resolveRunFailoverDecision } from "./failover-policy.js";
@@ -563,6 +563,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     (decision.action === "surface_error" &&
       !externalAbort &&
       !timedOut &&
+      !didModelStaySilent(attempt) &&
       (failoverFailure || listedModelRejection || errorCopy?.providerAuthored))
   ) {
     const message =
@@ -593,8 +594,12 @@ export async function handleEmbeddedAssistantFailure(input: {
             : "unknown");
     const status =
       assistantStatus ??
-      resolveFailoverStatus(reason) ??
-      (isTimeoutErrorMessage(message) ? 408 : undefined);
+      resolveFailoverStatus(
+        reason,
+        failedAssistant?.errorCode,
+        terminalOutcome.status === "timeout" ? undefined : transcriptError,
+      ) ??
+      (isTimeoutError(transcriptError) ? 408 : undefined);
     if (continuation) {
       if (
         continuation === "same_model" ||

@@ -139,8 +139,11 @@ it.skipIf(process.platform === "win32").each([
           key,
         );
         expect(interrupted?.sessionId).toBe(pending.entry.sessionId);
-        expect(interrupted?.resumeAfterRestart).toBeUndefined();
         if (recoverable) {
+          expect(interrupted?.resumeAfterRestart).toMatchObject({
+            sourceRunId: runId,
+            admittedSource: { kind: "gateway" },
+          });
           expect(interrupted?.lifecycleRunId).toBe(runId);
           expect(interrupted?.pendingShellCalls).toMatchObject({
             runId,
@@ -156,6 +159,7 @@ it.skipIf(process.platform === "win32").each([
             },
           });
         } else {
+          expect(interrupted?.resumeAfterRestart).toBeUndefined();
           expect(interrupted?.pendingShellCalls).toBeUndefined();
         }
       },
@@ -190,9 +194,7 @@ it.skipIf(process.platform === "win32").each([
       await poll(async () => {
         const history = await gateway.call("chat.history", { sessionKey: key });
         return isRecord(history) &&
-          JSON.stringify(history.messages).includes(
-            "The original requester's sign-in was not saved",
-          )
+          JSON.stringify(history.messages).includes("the permissions it ran with were not saved")
           ? true
           : undefined;
       });

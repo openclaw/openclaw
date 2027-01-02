@@ -1,4 +1,5 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { isMap, isScalar, isSeq, type Document, type Node, type Pair } from "yaml";
 import type { AstBlock, AstItem, MdAst } from "./ast.js";
 import { walkMdFrontmatter } from "./find-md-frontmatter.js";
@@ -291,7 +292,11 @@ const jsoncOps: WalkOps<JsoncValue> = {
       const entries = node.entries;
       const lastIndex = new Map(entries.map((e, idx) => [e.key, idx]));
       for (const [idx, e] of entries.entries()) {
-        if (lastIndex.get(e.key) === idx && (!matches || matches(e.value))) {
+        if (
+          lastIndex.get(e.key) === idx &&
+          !containsAsciiControlCharacter(e.key) &&
+          (!matches || matches(e.value))
+        ) {
           yield { keySub: quoteSeg(e.key), child: e.value };
         }
       }
@@ -325,7 +330,7 @@ const jsoncOps: WalkOps<JsoncValue> = {
   },
   positional(node, seg) {
     const concrete = resolveJsoncPositionalSegment(node, seg);
-    if (concrete === null) {
+    if (concrete === null || containsAsciiControlCharacter(concrete)) {
       return null;
     }
     return jsoncOps.lookup(node, node.kind === "object" ? quoteSeg(concrete) : concrete);
@@ -406,11 +411,16 @@ let yamlDoc: Document | undefined;
 const yamlOps: WalkOps<Node> = {
   *enumerate(node, matches) {
     if (isMap(node)) {
+      const seen = new Set<string>();
       for (const p of (node as { items: readonly Pair[] }).items) {
-        const k = isScalar(p.key) ? p.key.value : p.key;
+        const key = String(isScalar(p.key) ? p.key.value : p.key);
+        if (seen.has(key) || containsAsciiControlCharacter(key)) {
+          continue;
+        }
+        seen.add(key);
         const child = derefYamlNode(yamlDoc, p.value);
         if (child !== null && (!matches || matches(child))) {
-          yield { keySub: quoteSeg(String(k)), child };
+          yield { keySub: quoteSeg(key), child };
         }
       }
     } else if (isSeq(node)) {
@@ -446,7 +456,7 @@ const yamlOps: WalkOps<Node> = {
   },
   positional(node, seg) {
     const concrete = resolveYamlPositionalSegment(node, seg);
-    if (concrete === null) {
+    if (concrete === null || containsAsciiControlCharacter(concrete)) {
       return null;
     }
     return yamlOps.lookup(node, isMap(node) ? quoteSeg(concrete) : concrete);

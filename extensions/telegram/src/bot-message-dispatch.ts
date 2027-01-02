@@ -338,6 +338,8 @@ export const dispatchTelegramMessage = async (
     dispatchContext.threadSpec.scope === "dm" &&
     dispatchContext.threadSpec.id != null;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
+  let labelSource: string | undefined;
+  let preflightLabel: string | undefined;
   const autoTopicConfig =
     isDmTopic &&
     !dispatchContext.ctxPayload.CommandSource &&
@@ -349,7 +351,31 @@ export const dispatchTelegramMessage = async (
     );
   const captureTopicSession = async () => {
     try {
-      const sessionKey = dispatchContext.ctxPayload.SessionKey;
+      const {
+        SessionKey: sessionKey,
+        RawBody,
+        BodyForAgent,
+        Body,
+        media,
+        Sticker,
+        Transcript,
+      } = dispatchContext.ctxPayload;
+      const raw = RawBody?.trim();
+      if (
+        Transcript?.trim() &&
+        media?.some((item) => item.transcribed && item.source !== "quote")
+      ) {
+        preflightLabel = BodyForAgent?.trim() || Transcript.trim();
+      }
+      if (media?.length) {
+        const caption =
+          raw === formatMediaPlaceholderText(media)
+            ? getTelegramTextParts(dispatchContext.msg).text.trim()
+            : raw;
+        labelSource = caption || Sticker?.cachedDescription?.trim();
+      } else {
+        labelSource = raw || BodyForAgent?.trim() || Body?.trim();
+      }
       if (sessionKey) {
         const scope = resolveTelegramTopicNameCacheScope({
           cfg,
@@ -386,6 +412,9 @@ export const dispatchTelegramMessage = async (
       autoTopicConfig
         ? {
             afterRecord: captureTopicSession,
+            onMediaTitleSource: (source) => {
+              labelSource ||= source;
+            },
             onSessionPrepared: ({ sessionKey, sessionId, lifecycleRevision }) => {
               if (topicSession && sessionKey === topicSession.sessionKey) {
                 topicSession.prepared = { sessionId, lifecycleRevision };
@@ -550,15 +579,12 @@ export const dispatchTelegramMessage = async (
     }
     const { entry, initialTopic, topicNameScope, sessionKey, prepared } = topicSession;
     const storePath = context.turn.storePath;
-    const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
-    const labelSource = RawBody?.trim() || BodyForAgent?.trim();
-    const userMessage = truncateUtf16Safe(
-      labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
-      500,
-    );
-    if (!userMessage.trim()) {
+    const source = labelSource || preflightLabel;
+    if (!source) {
       return;
     }
+    const userMessage = truncateUtf16Safe(source, 500);
+    const { media } = dispatchContext.ctxPayload;
     const topicThreadId = dispatchContext.threadSpec.id!;
     const topicNameBeforeLabel =
       initialTopic?.name ?? dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;

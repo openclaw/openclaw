@@ -4,6 +4,7 @@ import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { sameChatItemsStructuralInput } from "./chat-thread-input-match.ts";
 import { transcriptMessageSourceKey } from "./chat-thread-items.ts";
 import {
+  isIdleTranscript,
   personPrompt,
   prependOlderChatItems,
   promptIndex,
@@ -231,6 +232,7 @@ function staysRecent(
     ...(input.guardianNotices ?? []),
     ...(input.questionPrompts ?? []),
     ...(input.pendingInputs ?? []),
+    ...(input.steeringInputs ?? []),
     ...(input.queue ?? []).map(({ sendRunId }) => ({ runId: sendRunId })),
     { runId: input.soleActiveRunId },
   ].flatMap((owner) => (owner?.runId ? [`run:${owner.runId}`] : []));
@@ -322,7 +324,7 @@ export function updateChatItems(
     added > 0 && added < input.messages.length && input.messages[added] === before.messages[0];
   if (older && sameChatItemsStructuralInput(before, { ...input, messages: before.messages })) {
     const page = prependPage(previous, input, matching);
-    if (page) {
+    if (page || isIdleTranscript(input)) {
       return page;
     }
   }

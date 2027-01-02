@@ -6,6 +6,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
+import { readCurrentMcpRequesterProfileId } from "../../agents/agent-bundle-mcp-webchat-requester.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveAgentConfig, resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
@@ -92,6 +93,7 @@ import {
   isDashboardSessionKey,
   isSubagentSessionKey,
 } from "../../sessions/session-key-utils.js";
+import { captureSourcePolicy, restoreSourcePolicy } from "../../sessions/source-policy.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
@@ -110,7 +112,7 @@ import {
 import type { RuntimeMsgContext } from "../templating.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { resolveElevatedPermissions } from "./reply-elevated.js";
-import type { SessionEventTarget } from "./session-event-contract.js";
+import type { SessionEventSourcePolicy, SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 
 type InteractionSender = {
@@ -154,6 +156,8 @@ const targetScopes = resolveGlobalSingleton(
         scheduledOrigin?: true;
         producingRunModel?: ModelRef;
         requesterOrigin?: RequesterOrigin;
+        turnSender?: SessionEventSourcePolicy["sender"];
+        mcpRequesterProfileId?: string;
         requesterSteerEligible?: true;
         runtimePolicySessionKey?: string;
         commandOwner?: {
@@ -261,7 +265,8 @@ export async function captureSessionEventTargetForHost(
     assertCurrent?: () => void;
     assertCaptureCurrent?: () => void;
     requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
-    producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
+    producerPolicy?: SessionEventSourcePolicy;
+    restored?: { policy: unknown };
     operatorAuthority?: AdmittedRunOperatorAuthority;
     operatorSource?: RestartRecoveryOperatorSource;
     /** Mode of the narrower session whose request this event resumes. */
@@ -275,6 +280,9 @@ export async function captureSessionEventTargetForHost(
   } = {},
 ): Promise<SessionEventTarget> {
   const operatorAuthority = options.operatorAuthority;
+  const producerPolicy = options.restored
+    ? restoreSourcePolicy(options.restored.policy, operatorAuthority, requestedSessionKey)
+    : options.producerPolicy;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
@@ -384,17 +392,29 @@ export async function captureSessionEventTargetForHost(
         toolsAllow = intersectSessionEventToolsAllow(caller.sessionEventToolsAllow);
       }
     }
-    toolsAllow = intersectSessionEventToolsAllow(toolsAllow, options.producerPolicy?.toolsAllow);
+    toolsAllow = intersectSessionEventToolsAllow(toolsAllow, producerPolicy?.toolsAllow);
     const destinationSettings = entry
       ? { permissionMode: entry.permissionMode, toolOverrides: entry.toolOverrides }
       : undefined;
+    const savedSettings = producerPolicy?.settings;
+    const savedMode = savedSettings?.permissionMode;
+    const currentMode = destinationSettings?.permissionMode;
+    const producerPolicySettings =
+      options.restored && savedSettings
+        ? {
+            ...savedSettings,
+            permissionMode:
+              savedMode === "read-only" || (savedMode && currentMode) ? savedMode : currentMode,
+          }
+        : savedSettings;
     const callerSettings = callerAgentMatches ? caller?.sessionEventSettings : undefined;
     const producerSettings =
-      options.producerPolicy?.settings && callerSettings
-        ? narrowSessionEventSettings(options.producerPolicy.settings, callerSettings)
-        : (options.producerPolicy?.settings ?? callerSettings);
+      producerPolicySettings && callerSettings
+        ? narrowSessionEventSettings(producerPolicySettings, callerSettings)
+        : (producerPolicySettings ?? callerSettings);
     const requester =
       options.retainRequesterOwner && callerAgentMatches ? caller?.requesterOrigin : undefined;
+    const asker = requester?.asker ?? requester;
     const commandOwner =
       requester?.messageProvider && requester.senderId
         ? await prepareCommandOwnerAuthority(
@@ -510,6 +530,11 @@ export async function captureSessionEventTargetForHost(
       scheduledOrigin,
       producingRunModel,
       requesterOrigin,
+      turnSender: producerPolicy?.sender ?? captureSourcePolicy(target, asker).sender,
+      mcpRequesterProfileId:
+        inheritCallerRequester && resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey
+          ? readCurrentMcpRequesterProfileId(caller.webchatMcpRequester)
+          : undefined,
       requesterSteerEligible,
       runtimePolicySessionKey: options.runtimePolicySessionKey,
       interaction,
@@ -728,7 +753,10 @@ export async function prepareSessionEventTargetForHost(
             throw new GatewayOperatorAccessUnavailableError();
           }
         }
-        if (requester.kind === "profile") {
+        if (
+          requester.kind === "profile" ||
+          (error instanceof OperatorRefusalError && error.refusal === "channel-access-ended")
+        ) {
           throw options.scheduledRun && error instanceof OperatorRefusalError
             ? new Error(error.message, { cause: error })
             : error;
@@ -1030,6 +1058,12 @@ export function readSessionEventTargetRequesterOrigin(
   return targetScopes.get(target)?.requesterOrigin;
 }
 
+export const readSessionEventTargetTurnSender = (target: SessionEventTarget) =>
+  targetScopes.get(target)?.turnSender;
+
+export const readSessionEventTargetMcpRequesterProfileId = (target: SessionEventTarget) =>
+  targetScopes.get(target)?.mcpRequesterProfileId;
+
 export function readSessionEventTargetRequesterSteerEligible(
   target: SessionEventTarget,
 ): true | undefined {
@@ -1148,6 +1182,12 @@ export function combineSessionEventTargetsForHost(
       readSessionEventTargetRuntimePolicySessionKey(target) !==
         readSessionEventTargetRuntimePolicySessionKey(first) ||
       commandOwnerRequesterKey(target) !== commandOwnerRequesterKey(first) ||
+      !isDeepStrictEqual(
+        readSessionEventTargetTurnSender(target),
+        readSessionEventTargetTurnSender(first),
+      ) ||
+      readSessionEventTargetMcpRequesterProfileId(target) !==
+        readSessionEventTargetMcpRequesterProfileId(first) ||
       readSessionEventTargetScheduledRequester(target) !==
         readSessionEventTargetScheduledRequester(first) ||
       channelRouteDedupeKey(target.deliveryContext) !== route

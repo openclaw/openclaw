@@ -34,6 +34,7 @@ extension ChatSessionSidebarModel {
         merge("incognito", \.incognito)
         merge("archivedBy", \.archivedBy)
         merge("archiveReason", \.archiveReason)
+        merge("archivedWithParent", \.archivedWithParent)
         merge("projectId", \.projectId)
         merge("workspaceDir", \.workspaceDir)
         merge("spawnedWorkspaceDir", \.spawnedWorkspaceDir)
@@ -81,6 +82,7 @@ extension ChatSessionSidebarModel {
         merge("createdActor", \.createdActor)
         merge("createdVia", \.createdVia)
         merge("createdSurface", \.createdSurface)
+        merge("sidebarRoot", \.sidebarRoot)
         merge("updatedAt", \.updatedAt)
         merge("lastReadAt", \.lastReadAt)
         merge("markedUnreadAt", \.markedUnreadAt)
@@ -135,10 +137,12 @@ extension ChatSessionSidebarModel {
             merged.thinkingLevels = nil
             merged.thinkingOptions = nil
             merged.thinkingDefault = nil
+            merged.effectiveThinkingLevel = nil
         }
         merge("thinkingLevels", \.thinkingLevels)
         merge("thinkingOptions", \.thinkingOptions)
         merge("thinkingDefault", \.thinkingDefault)
+        merge("effectiveThinkingLevel", \.effectiveThinkingLevel)
         return merged
     }
 }

@@ -36,11 +36,20 @@ export function readCurrentUserInputProvenance(
 }
 
 export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRunAttemptParams>) {
+  const scheduledRun =
+    attempt.bootstrapContextRunKind === "cron" ||
+    attempt.admittedRunContext?.admissionSource !== undefined ||
+    attempt.scheduledRuntimeAuthority !== undefined ||
+    attempt.scheduledToolPolicy !== undefined
+      ? true
+      : undefined;
   return {
     modelFallbacksOverride: attempt.modelFallbacksOverride,
     skipPreparedUserTurnMessage: attempt.skipPreparedUserTurnMessage,
     githubPublicationAvailable: attempt.githubPublicationAvailable,
     sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
+    runTrigger: attempt.trigger,
+    scheduledRun,
     recordedInputProvenance: attempt.inputProvenance
       ? undefined
       : readCurrentUserInputProvenance(attempt, attempt.skipPreparedUserTurnMessage),

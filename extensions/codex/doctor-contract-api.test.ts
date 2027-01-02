@@ -264,6 +264,79 @@ describe("codex doctor contract", () => {
     },
   );
 
+  it("ignores unrelated agent directories while discovering binding sidecars", async () => {
+    const fixture = await bindingFixture("session-current", {
+      session: ["agent:main:session-1", { updatedAt: 1 }],
+      threadId: "thread-1",
+    });
+    await fs.mkdir(path.join(fixture.stateDir, "agents", "ops.backup"), { recursive: true });
+    const config = {
+      agents: { ownership: "explicit" as const, entries: { main: {}, ops: {} } },
+    };
+    const writeLegacy = async (
+      dirName: string,
+      indexKey: string,
+      sessionId: string,
+      threadId: string,
+    ) => {
+      const dir = path.join(fixture.stateDir, "agents", dirName, "sessions");
+      await fs.mkdir(dir, { recursive: true });
+      const transcript = path.join(dir, `${sessionId}.jsonl`);
+      await fs.writeFile(
+        transcript,
+        `${JSON.stringify({ type: "session", id: sessionId })}\n`,
+        "utf8",
+      );
+      await writeJson(path.join(dir, "sessions.json"), {
+        [indexKey]: legacySession(sessionId, { updatedAt: 1 }),
+      });
+      const sidecar = `${transcript}.codex-app-server.json`;
+      await writeJson(sidecar, {
+        schemaVersion: 2,
+        threadId,
+        sessionFile: transcript,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        pluginAppPolicyContext: { fingerprint: "policy-1", apps: {}, pluginAppIds: {} },
+      });
+      return { dir, sidecar };
+    };
+    const ops = await writeLegacy("ops", "agent:ops:session-ops", "session-ops", "thread-ops");
+    const ghost = await writeLegacy("客服", "legacy", "session-ghost", "thread-ghost");
+    const ghostIndex = { legacy: legacySession("session-ghost", { updatedAt: 1 }) };
+    const store = openBindingStore(fixture.env);
+
+    const result = await fixture.migrate({ config });
+    expect(result.changes).toEqual([
+      "Migrated 2 Codex app-server binding sidecar(s) to plugin state and archived the legacy sources",
+    ]);
+    expect(result.warnings).toEqual([]);
+    await expect(
+      store.lookup(sessionBindingKey("session-current", "agent:main:session-1")),
+    ).resolves.toMatchObject({
+      state: "active",
+      sessionId: "session-current",
+      binding: { threadId: "thread-1" },
+    });
+    await expect(
+      store.lookup(sessionBindingKey("session-ops", "agent:ops:session-ops", "ops")),
+    ).resolves.toMatchObject({
+      state: "active",
+      sessionId: "session-ops",
+      binding: { threadId: "thread-ops" },
+    });
+    await expectArchived(fixture.sidecarPath);
+    await expectArchived(ops.sidecar);
+    await expectRetained(ghost.sidecar);
+    const keys = (await store.entries()).map((entry) => entry.key);
+    expect(keys.some((key) => key.includes("session-ghost"))).toBe(false);
+    expect(await readJson(path.join(ghost.dir, "sessions.json"))).toEqual(ghostIndex);
+
+    await expect(fixture.migrate({ config })).resolves.toEqual(unchanged);
+    await expectArchived(ops.sidecar);
+    await expectRetained(ghost.sidecar);
+    expect(await readJson(path.join(ghost.dir, "sessions.json"))).toEqual(ghostIndex);
+  });
+
   it("imports and archives shipped binding sidecars", async () => {
     const fixture = await bindingFixture("session-current", {
       session: ["agent:main:session-1", { updatedAt: 1 }],

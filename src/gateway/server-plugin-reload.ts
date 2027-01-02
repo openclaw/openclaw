@@ -46,6 +46,7 @@ import {
   createPluginReloadCleanup,
   createPluginReloadDiagnostics,
   PluginAdmittedWorkTimeoutError,
+  PluginSelfTurnReloadDeferredError,
 } from "./server-plugin-reload-cleanup.js";
 import { createPluginReloadLifecycle } from "./server-plugin-reload-lifecycle.js";
 import { reverifyReloadedPluginPayloads } from "./server-plugin-reload-quarantine.js";
@@ -625,6 +626,29 @@ export async function reloadGatewayPlugins(
             ),
           );
         });
+        const installedPluginIds = new Set(
+          nextMetadata.manifestRegistry.plugins
+            .map((plugin) => plugin.id)
+            .filter((id) => previousMetadata && !previousMetadata.byPluginId.has(id)),
+        );
+        if (installedPluginIds.size > 0) {
+          await cleanup("Could not check newly installed channel plugins", async () => {
+            const { collectBlockedChannelWarnings } = await import("./server-startup-log.js");
+            const blocked = await collectBlockedChannelWarnings(
+              {
+                cfg: activationConfig,
+                activationSourceConfig: params.sourceConfig,
+                env: params.env,
+                manifestRecords: nextMetadata.manifestRegistry.plugins,
+                ambientEnvTriggers,
+              },
+              installedPluginIds,
+            );
+            for (const warning of blocked) {
+              log.warn(warning);
+            }
+          });
+        }
         if (!activationErrors.length) {
           facts.phase = "dispose";
         }
@@ -869,7 +893,12 @@ export async function reloadGatewayPlugins(
             committed: facts.committed,
             ...(runtimeRestorationFailed ? { runtimeRestorationFailed: true } : {}),
           },
-          { cause: failure, retryAfterDrain: failure instanceof PluginAdmittedWorkTimeoutError },
+          {
+            cause: failure,
+            retryAfterDrain:
+              failure instanceof PluginAdmittedWorkTimeoutError ||
+              failure instanceof PluginSelfTurnReloadDeferredError,
+          },
         );
       }
     },

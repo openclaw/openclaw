@@ -156,19 +156,19 @@ extension OpenClawChatViewModel {
         guard !trimmed.isEmpty,
               let attachment = await self.imageAttachmentForComment(attachment, in: session),
               !self.hasBlockingRunActivity || self.canSendDuringRun else { return false }
-        return await self.sendSeparateAttachment(attachment, text: text, replyingTo: sourceID, in: session)
+        return await self.sendSeparately(attachment, text: text, replyingTo: sourceID, in: session)
     }
 
-    func sendSeparateAttachment(
-        _ attachment: OpenClawPendingAttachment,
+    func sendSeparately(
+        _ attachment: OpenClawPendingAttachment?,
         text: String = "",
         replyingTo sourceID: String? = nil,
         in session: SessionSnapshot) async -> Bool
     {
-        guard self.isCurrentSession(session), self.canSendSeparateAttachment else { return false }
+        guard self.isCurrentSession(session), self.canSendSeparately else { return false }
         var draft = SendDraft(
             input: text,
-            attachments: [attachment],
+            attachments: attachment.map { [$0] } ?? [],
             preparationIDs: [],
             trimmed: text.trimmingCharacters(in: .whitespacesAndNewlines),
             session: session,
@@ -177,11 +177,13 @@ extension OpenClawChatViewModel {
             composerSessionKey: self.visibleComposerKey,
             composerRevision: self.composerRevision(for: session.key),
             optimisticMessageID: nil,
-            isDraftStored: false)
-        draft.isSeparateAttachment = true
+            isDraftStored: false,
+            sessionID: self.composedSessionID,
+            isOffline: !self.healthOK)
+        draft.isSeparate = true
         draft.attachmentSourceMessageID = sourceID
         self.isSubmittingDraft = true
-        self.isSendingAttachmentDraft = true
+        self.isSendingAttachmentDraft = attachment != nil
         switch await self.performSend(draft) {
         case let .finished(accepted):
             return accepted
@@ -191,7 +193,7 @@ extension OpenClawChatViewModel {
         }
     }
 
-    var canSendSeparateAttachment: Bool {
+    var canSendSeparately: Bool {
         !self.usesWebConversation && !self.usesSuggestionComposer && !self.isSubmittingDraft && !self.isSending &&
             !self.isSwitchingSessionBranch && (!self.hasBlockingRunActivity || self.outbox != nil) &&
             self.composerModelAvailabilityMessage == nil
@@ -274,6 +276,7 @@ extension OpenClawChatViewModel {
             return false
         }
 
+        guard hasAttachments else { return true }
         await self.loadSlashCommands(force: false)
         guard await self.waitForSendPreparation(while: { self.isLoadingSlashCommands }) else { return false }
 
@@ -411,9 +414,11 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        let sessionID: String?
+        var isOffline: Bool
         var onLocalAcceptance: (@MainActor () -> Void)?
         var isRecalled = false
-        var isSeparateAttachment = false
+        var isSeparate = false
         var attachmentSourceMessageID: String?
         var mentionPicks: [ChatMentionPick] = []
 
@@ -429,6 +434,9 @@ extension OpenClawChatViewModel {
         /// message is sent linked to it, with its own text only (web `chat-send-submit.ts`).
         var outgoingMessageText: String {
             guard let replyTarget, self.replyToID == nil else { return self.trimmed }
+            if let question = ChatReplyQuote.sideQuestion(in: self.trimmed) {
+                return "/btw\n" + ChatReplyQuote.prepend(message: question, replyTarget: replyTarget)
+            }
             return ChatReplyQuote.prepend(message: self.trimmed, replyTarget: replyTarget)
         }
 
@@ -469,7 +477,7 @@ extension OpenClawChatViewModel {
         }
 
         guard let draft = await self.stagedSendDraft(captured) else { return .finished(false) }
-        if !draft.isSeparateAttachment, await !(self.validateSendDraft(draft)) { return .finished(false) }
+        if !draft.isSeparate, await !(self.validateSendDraft(draft)) { return .finished(false) }
 
         isSending = true
         defer {
@@ -479,10 +487,14 @@ extension OpenClawChatViewModel {
             self.applyDeferredExternalStateIfReady()
         }
 
-        guard await self.prepareNewChatDraftSettings(for: draft.session) else { return .finished(false) }
-        if case let .finished(accepted) = await self.prepareLiveRoute(for: draft) { return .finished(accepted) }
         guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session)
         else { return .finished(false) }
+        if let opener = self.sessionOpener, opener.key == draft.session.key {
+            guard self.isCurrentSession(draft.session), self.isAwaitingSessionOpen else { return .finished(false) }
+            return await self.deliverOpeningSend(self.beginLiveSend(draft, tracksRun: false), open: opener.open)
+        }
+        guard await self.prepareNewChatDraftSettings(for: draft.session) else { return .finished(false) }
+        if case let .finished(accepted) = await self.prepareLiveRoute(for: draft) { return .finished(accepted) }
         guard self.composerModelAvailabilityMessage == nil else { return .finished(false) }
         let attempt = self.beginLiveSend(draft)
         return await self.deliverLiveSend(attempt)
@@ -517,7 +529,8 @@ extension OpenClawChatViewModel {
         let outboxBacklog = mode != "steer" && mode != "interrupt" &&
             self.outboxStatesByMessageID.values.contains { !$0.isFailed }
         self.optimisticSendQueueMode = draft.queueMode
-        self.optimisticSendWaitsForReply = outbox != nil &&
+        // An opening send never queues, and its chat has no health of its own yet.
+        self.optimisticSendWaitsForReply = outbox != nil && !self.isAwaitingSessionOpen &&
             (!healthOK || outboxBacklog || self.sendWaitsForReply(runID: draft.sendID, queueMode: draft.queueMode))
         appendMessage(OpenClawChatMessage(
             id: messageID,
@@ -529,7 +542,10 @@ extension OpenClawChatViewModel {
     }
 
     private func optimisticContent(_ draft: SendDraft) -> [OpenClawChatMessageContent] {
-        Self.userContent(messageText: draft.outgoingMessageText, attachments: draft.attachments)
+        self.userContent(
+            messageText: draft.outgoingMessageText,
+            attachments: draft.attachments,
+            sessionKey: draft.session.key)
     }
 
     /// Waits for the tiles the send took to be staged, then shows their bytes in the message. A tile that
@@ -628,6 +644,10 @@ extension OpenClawChatViewModel {
         self.sessionPresence.mentionPicks = restoredPicks
     }
 
+    var composedSessionID: String? {
+        self.sessionId ?? (self.hasAppliedLiveHistory ? nil : self.currentSessionEntry()?.sessionId)
+    }
+
     private func captureSendDraft(
         queueMode: OpenClawChatQueueMode?,
         onLocalAcceptance: (@MainActor () -> Void)?) -> SendDraft?
@@ -663,14 +683,19 @@ extension OpenClawChatViewModel {
             preparationIDs: preparationIDs,
             trimmed: trimmed,
             session: currentSessionSnapshot(),
-            replyTarget: Self.isSlashCommandDraft(trimmed) ? nil : replyTarget,
+            replyTarget: Self.isSlashCommandDraft(trimmed) && ChatReplyQuote.sideQuestion(in: trimmed) == nil
+                ? nil : replyTarget,
             queueMode: queueMode ?? (
                 self.sendsFollowUp && self.canSendDuringRun && !Self.isSlashCommandDraft(trimmed)
                     ? defaultFollowUpMode : nil),
             composerSessionKey: visibleComposerKey,
             composerRevision: composerRevision(for: sessionKey),
-            optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
-            isDraftStored: composerDraftKey != nil)
+            optimisticMessageID: !self.isAwaitingSessionOpen &&
+                (localSessionCommands.contains(trimmed.lowercased()) || self.newChatMessage(in: trimmed) != nil)
+                ? nil : UUID(),
+            isDraftStored: composerDraftKey != nil,
+            sessionID: self.composedSessionID,
+            isOffline: !self.healthOK)
         let workingDraft = self.inputHistoriesBySession[draft.composerSessionKey]?.stashedDraft
         draft.isRecalled = workingDraft != nil
         draft.onLocalAcceptance = (workingDraft ?? "").isEmpty ? onLocalAcceptance : nil
@@ -678,15 +703,36 @@ extension OpenClawChatViewModel {
         return draft
     }
 
+    private func newChatMessage(in trimmed: String) -> String? {
+        guard self.openNewChat != nil, let command = trimmed.range(
+            of: #"^/new(?=$|[:\s]):?\s*"#,
+            options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return String(trimmed[command.upperBound...])
+    }
+
     private func validateSendDraft(_ draft: SendDraft) async -> Bool {
         let command = draft.trimmed.lowercased()
-        if command == "/new", let openNewChat {
+        // A chat that doesn't exist yet sends its first command with the request that creates it.
+        if self.isAwaitingSessionOpen { return true }
+        if let openNewChat, let message = self.newChatMessage(in: draft.trimmed) {
+            guard message.isEmpty || draft.attachments.isEmpty else {
+                errorText = String(localized: "Commands can’t include attachments.")
+                return false
+            }
+            guard message.isEmpty || !self.isCreatingSession && self.canCreateSessionForImmediateSwitch()
+            else { return false }
+            self.openingNewChatMessage = message
+            if !message.isEmpty, !Self.isSlashCommandDraft(message), let target = self.replyTarget {
+                self.openingNewChatMessage = ChatReplyQuote.prepend(message: message, replyTarget: target)
+                self.consumeReplyTarget(target, sessionKey: draft.composerSessionKey)
+            }
             if input == draft.input { input = "" }
             self.flushComposerDraftText()
             self.recordSuccessfulInput(
                 draft.trimmed,
                 submittedRevision: draft.composerRevision,
                 sessionKey: draft.composerSessionKey)
+            if !message.isEmpty { draft.onLocalAcceptance?() }
             openNewChat()
             return false
         }
@@ -767,6 +813,19 @@ extension OpenClawChatViewModel {
             // original run completed while the menu was open.
             return await .finished(self.enqueueOutboxDraft(draft))
         }
+        if outbox != nil, draft.attachments.isEmpty, draft.mentionPicks.isEmpty,
+           draft.isOffline || !Self.isSlashCommandDraft(draft.trimmed), await transport.supportsLocalOutboxCapture()
+        {
+            guard isCurrentSession(draft.session), self.composerModelAvailabilityMessage == nil else {
+                return .finished(false)
+            }
+            return await .finished(self.enqueueOutboxDraft(draft))
+        }
+        if outbox != nil, await self.transport.hasLiveConnection() == false {
+            var draft = draft
+            draft.isOffline = true
+            return await .finished(self.enqueueOutboxDraft(draft))
+        }
         return .live
     }
 
@@ -774,17 +833,19 @@ extension OpenClawChatViewModel {
         let accepted = await self.enqueueOutboxCommand(
             id: draft.sendID,
             text: draft.outgoingMessageText,
-            draftInput: draft.isSeparateAttachment ? nil : draft.input,
+            draftInput: draft.isSeparate ? nil : draft.input,
             draftRevision: draft.isRecalled ? nil : draft.composerRevision,
             draftComposerKey: draft.composerSessionKey,
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
             replyToId: draft.replyToID,
+            expectedSessionID: draft.isOffline ? draft.sessionID : nil,
+            mentions: draft.outgoingMentions,
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)
             self.notifyComposerOfAcceptance(draft, revision: draft.composerRevision)
-            if !draft.isSeparateAttachment, self.isCurrentSession(draft.session), self.input.isEmpty,
+            if !draft.isSeparate, self.isCurrentSession(draft.session), self.input.isEmpty,
                self.visibleComposerKey == draft.composerSessionKey,
                self.composerRevision(for: self.sessionKey) == draft.composerRevision, self.cancelInputRecall()
             {
@@ -804,6 +865,9 @@ extension OpenClawChatViewModel {
               outbox != nil
         else {
             return draft.attachments.isEmpty ? .liveOnly : .persistIfAvailable
+        }
+        if await transport.supportsLocalOutboxCapture() {
+            return isCurrentSession(draft.session) ? .persistIfAvailable : .stop
         }
         let routeResult = await transport.acquireOutboxRouteLease()
         guard isCurrentSession(draft.session) else { return .stop }
@@ -830,11 +894,12 @@ extension OpenClawChatViewModel {
         return .liveOnly
     }
 
-    private func beginLiveSend(_ draft: SendDraft) -> LiveSendAttempt {
+    /// `tracksRun`: false while the Gateway hasn't named the run yet, so Stop has nothing to offer.
+    private func beginLiveSend(_ draft: SendDraft, tracksRun: Bool = true) -> LiveSendAttempt {
         errorText = nil
         let runId = draft.sendID
         let storedThinkingLevel = preferredThinkingLevel
-        pendingRuns.insert(runId)
+        if tracksRun { pendingRuns.insert(runId) }
         self.clearStreamingActivity()
 
         // Production attachment sends enter the durable outbox above. Fixture,
@@ -850,9 +915,10 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         inlineVideos.remember(draft.attachments, messageKey: Self.outboxUserIdempotencyKey(runId))
         #endif
-        let userContent = Self.userContent(
+        let userContent = self.userContent(
             messageText: draft.outgoingMessageText,
             attachments: draft.attachments,
+            sessionKey: draft.session.key,
             encodedAttachments: encodedAttachments)
         let userMessageTimestamp = Date().timeIntervalSince1970 * 1000
         // The row shown at the tap becomes the sent message in place.
@@ -880,7 +946,7 @@ extension OpenClawChatViewModel {
         // A recalled message borrowed the editor. Bring back its working draft before waiting for the
         // response. Only a regular send turns the empty editor into an edit to save.
         var acceptedComposerRevision: UInt64?
-        if !draft.isSeparateAttachment, input.isEmpty, visibleComposerKey == draft.composerSessionKey,
+        if !draft.isSeparate, input.isEmpty, visibleComposerKey == draft.composerSessionKey,
            composerRevision(for: sessionKey) == draft.composerRevision
         {
             if !self.cancelInputRecall() { self.noteComposerInputChanged() }
@@ -889,7 +955,7 @@ extension OpenClawChatViewModel {
         let sentAttachmentIDs = Set(draft.attachments.map(\.id))
         attachments.removeAll { sentAttachmentIDs.contains($0.id) }
         // A live send has no outbox insert to clear its draft, so save the resulting composer now.
-        if !draft.isSeparateAttachment { self.flushComposerDraftText() }
+        if !draft.isSeparate { self.flushComposerDraftText() }
 
         return LiveSendAttempt(
             draft: draft,
@@ -901,22 +967,34 @@ extension OpenClawChatViewModel {
             acceptedComposerRevision: acceptedComposerRevision)
     }
 
-    private static func userContent(
+    private func userContent(
         messageText: String,
         attachments: [OpenClawPendingAttachment],
+        sessionKey: String,
         encodedAttachments: [OpenClawChatAttachmentPayload]? = nil) -> [OpenClawChatMessageContent]
     {
         var content: [OpenClawChatMessageContent] = [
             OpenClawChatMessageContent(type: "text", text: messageText),
         ]
+        #if os(iOS)
+        let scope = attachments.isEmpty ? nil : (self.transport as? any OpenClawChatImageTransport)?
+            .imageScope(sessionKey: sessionKey)
+        #endif
         content.append(contentsOf: attachments.enumerated().map { index, attachment in
-            .sentAttachment(
+            let item = OpenClawChatMessageContent.sentAttachment(
                 type: attachment.type,
                 mimeType: attachment.mimeType,
                 fileName: attachment.fileName,
                 data: attachment.data,
                 durationSeconds: attachment.durationSeconds,
-                encoded: encodedAttachments?[index].content)
+                encoded: encodedAttachments?[index].content,
+                attachmentID: attachment.id)
+            #if os(iOS)
+            if let preview = attachment.preview, let id = ChatUserImageSource.pageID(item) {
+                scope?.tile(id).store(preview, isPreview: true)
+            }
+            #endif
+            return item
         })
         return content
     }
@@ -967,6 +1045,46 @@ extension OpenClawChatViewModel {
                 error,
                 attempt: attempt,
                 preparedDelivery: preparedDelivery)
+            return .finished(false)
+        }
+    }
+
+    /// Creates the session with this first message instead of sending it to a session that doesn't exist. A
+    /// refused message comes back to the composer of the created chat; a failed create keeps the chat local. The
+    /// host's opener tells the person why, so neither leaves the chat's own error.
+    private func deliverOpeningSend(_ attempt: LiveSendAttempt, open: OpenClawChatSessionOpener) async -> SendOutcome {
+        let turn = OpenClawChatOpeningTurn(
+            message: attempt.draft.outgoingMessageText,
+            mentions: attempt.draft.outgoingMentions,
+            attachments: attempt.encodedAttachments,
+            idempotencyKey: attempt.runId)
+        // Accepted locally: the editor that sent it lets go of the keyboard, as a regular send does.
+        self.notifyComposerOfAcceptance(attempt.draft, revision: attempt.acceptedComposerRevision)
+        do {
+            let response = try await open(turn)
+            haptics.perform(.messageSent)
+            self.finishAcceptedComposerSend(attempt.draft)
+            // Loading the created chat starts from no pending runs; the reply the Gateway just started stays
+            // Stop's target, and the sent message takes its ID so the loaded history doesn't show it twice.
+            let echo = self.pendingLocalUserEchoMessageIDsByRunID[attempt.runId]
+            self.finishSessionOpen()
+            if response.status == "started", response.runId != attempt.runId {
+                self.pendingLocalUserEchoMessageIDsByRunID[attempt.runId] = echo
+                _ = self.adoptRemoteRunID(response.runId, replacing: attempt.runId)
+            }
+            return .finished(true)
+        } catch let rejected as OpenClawChatOpeningTurnRejected {
+            await self.handleLiveSendFailure(rejected, attempt: attempt)
+            self.errorText = nil
+            self.finishSessionOpen()
+            if let runID = rejected.runID {
+                pendingRuns.insert(runID)
+                armPendingRunOwner(runId: runID, sessionSnapshot: attempt.draft.session, userMessageTimestamp: nil)
+            }
+            return .finished(false)
+        } catch {
+            await self.handleLiveSendFailure(error, attempt: attempt)
+            self.errorText = nil
             return .finished(false)
         }
     }
@@ -1053,11 +1171,13 @@ extension OpenClawChatViewModel {
                 runId: attempt.runId,
                 text: attempt.draft.outgoingMessageText,
                 replyToId: attempt.draft.replyToID,
+                mentions: attempt.draft.outgoingMentions,
                 thinking: preparedDelivery.thinking,
                 messageID: attempt.userMessageID,
                 session: attempt.draft.session,
                 expectedSessionSettings: preparedDelivery.settings,
-                deliveryIsAmbiguous: deliveryIsAmbiguous)
+                deliveryIsAmbiguous: deliveryIsAmbiguous,
+                needsExplicitRetry: deliveryIsAmbiguous && !attempt.draft.outgoingMentions.isEmpty)
             if preserved {
                 self.finishAcceptedComposerSend(attempt.draft)
                 guard isCurrentSession(attempt.draft.session) else { return }
@@ -1070,7 +1190,7 @@ extension OpenClawChatViewModel {
             }
             guard isCurrentSession(attempt.draft.session) else { return }
         }
-        if !attempt.draft.isSeparateAttachment { self.restoreDraftAfterLiveSendFailure(attempt) }
+        if !attempt.draft.isSeparate { self.restoreDraftAfterLiveSendFailure(attempt) }
         removePendingLocalUserEcho(for: attempt.runId)
         runMessageScopesByRunID.removeValue(forKey: attempt.runId)
         // The message is back in the composer, so no line under a message says it failed.
@@ -1101,7 +1221,7 @@ extension OpenClawChatViewModel {
 
     private func finishAcceptedComposerSend(_ draft: SendDraft, isQueued: Bool = false) {
         if !isQueued, self.newChatDraft?.key == draft.session.key { self.newChatDraft = nil }
-        guard !draft.isSeparateAttachment else { return }
+        guard !draft.isSeparate else { return }
         self.recordSuccessfulInput(
             draft.trimmed,
             transcriptEcho: draft.outgoingMessageText,

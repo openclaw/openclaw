@@ -158,6 +158,7 @@ export type TelegramDeliveryStateSlice = {
 };
 
 export type TelegramReplyStateSlice = {
+  pendingQuestionContext?: string;
   reasoningStepState: TelegramReasoningStepState;
   bufferedFinalSettlement: TelegramBufferedFinalSettlement | undefined;
   sentBlockMediaUrls: Set<string>;

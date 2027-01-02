@@ -32,7 +32,7 @@ import {
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import {
   getGatewayRestartDrainSignal,
-  runWithGatewayIndependentRootWorkAdmission,
+  runWithGatewayDetachedWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -50,6 +50,8 @@ import {
 } from "../command/runtime-loaders.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import {
+  clearOwedNotes,
+  readOwedNotesSource,
   restoreHeldIdleSummary,
   settleIdleSummaryNotes,
 } from "../prompt-cache-idle-summary-store.js";
@@ -77,6 +79,7 @@ export type SessionMaintenanceRequest = {
   /** The turn yielded: only an early summary starts behind it. */
   earlySummaryOnly?: boolean;
   compactionPending?: true;
+  owedNotes?: true;
   /** Compaction count of a ready early summary: the notes of the history it replaces are due. */
   earlySummaryReady?: number;
 };
@@ -274,7 +277,11 @@ export function scheduleSessionMaintenance(
           );
           return;
         }
-        if (!request.compactionPending && request.earlySummaryReady === undefined) {
+        if (
+          !request.compactionPending &&
+          !request.owedNotes &&
+          request.earlySummaryReady === undefined
+        ) {
           const { startEarlySummary } = await import("../prompt-cache-keep-warm.js");
           void runOutsideAsyncWorkScope(() =>
             startEarlySummary(
@@ -318,7 +325,7 @@ export function scheduleSessionMaintenance(
           () =>
             owner.run({
               admit: (runAdmitted) =>
-                runWithGatewayIndependentRootWorkAdmission(
+                runWithGatewayDetachedWorkAdmission(
                   async () =>
                     await withSessionTurn(
                       {
@@ -328,6 +335,7 @@ export function scheduleSessionMaintenance(
                         agentId: followupRun.run.agentId,
                         abortSignal: owner.signal,
                         projectSessionActive: false,
+                        optionalMaintenance: true,
                       },
                       async (operation, operationSignal) => {
                         if (!operation) {
@@ -409,7 +417,7 @@ export function scheduleSessionMaintenance(
                                   "Session changed before optional maintenance admission",
                                 );
                               }
-                              if (entry.pendingFinalDelivery) {
+                              if (entry.pendingFinalDelivery && !request.owedNotes) {
                                 throw createAbortError(
                                   "Optional maintenance skipped while final delivery is pending",
                                 );
@@ -435,17 +443,23 @@ export function scheduleSessionMaintenance(
                                 agentId,
                                 sessionId: request.sessionId,
                               };
+                              const row = { agentId, sessionKey, storePath: prepared.storePath };
                               const held = restoreHeldIdleSummary({
                                 key,
                                 target: heldTarget,
                                 entry,
-                                row: { agentId, sessionKey, storePath: prepared.storePath },
+                                row,
                                 config: prepared.cfg,
                               });
+                              const notesOwed = readOwedNotesSource(entry) !== undefined;
+                              if (notesOwed !== (request.owedNotes === true)) {
+                                return;
+                              }
                               const compactionPending =
                                 request.compactionPending ??
-                                (held?.notesDue &&
-                                  request.earlySummaryReady === (entry.compactionCount ?? 0));
+                                (notesOwed ||
+                                  (held?.notesDue &&
+                                    request.earlySummaryReady === (entry.compactionCount ?? 0)));
                               if (held && !held.notesDue && !compactionPending) {
                                 return;
                               }
@@ -468,6 +482,9 @@ export function scheduleSessionMaintenance(
                               });
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
+                              if (notesOwed && !notesFailed) {
+                                await clearOwedNotes(key, row);
+                              }
                               if (compactionPending && !notesFailed) {
                                 await settleIdleSummaryNotes(key, heldTarget);
                               }

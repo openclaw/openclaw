@@ -3,7 +3,7 @@ import type * as TreeSitter from "web-tree-sitter";
 
 const require = createRequire(import.meta.url);
 
-export type BashCommandParser = (source: string) => TreeSitter.Tree;
+export type BashCommandParser = (source: string, structure?: string) => TreeSitter.Tree;
 
 export const SHELL_CONTROL_CHARACTERS = /[\r\v\f]/u;
 
@@ -39,16 +39,26 @@ export function getBashParserForCommandExplanation(): Promise<BashCommandParser>
 function parseBashForCommandExplanation(
   parser: TreeSitter.Parser,
   source: string,
+  structure?: string,
 ): TreeSitter.Tree {
   assertExplainableShellSource(source);
+  if (structure !== undefined && structure.length !== source.length) {
+    throw new Error("Shell syntax must preserve source offsets");
+  }
   const deadlineMs = performance.now() + MAX_COMMAND_EXPLANATION_PARSE_MS;
   let timedOut = false;
-  const tree = parser.parse(source, null, {
-    progressCallback: () => {
-      timedOut = performance.now() > deadlineMs;
-      return timedOut;
+  let input = structure ?? source;
+  const tree = parser.parse(
+    structure === undefined ? source : (index) => input.slice(index),
+    null,
+    {
+      progressCallback: () => {
+        timedOut = performance.now() > deadlineMs;
+        return timedOut;
+      },
     },
-  });
+  );
+  input = source;
   if (!tree) {
     parser.reset();
     if (timedOut) {

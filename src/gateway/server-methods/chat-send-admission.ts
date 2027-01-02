@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
   createAgentRunDirectAbortError,
@@ -49,9 +50,14 @@ import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
+import type { ClaimedChatImage } from "../chat-image-upload.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
-import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import {
+  isRestoredInputPaused,
+  readQueuedChatInputAdmission,
+} from "../queued-chat-input-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
   createAdmittedChatSendCleanup,
@@ -207,6 +213,40 @@ export async function admitChatSend(
   }
   let retryComparison = reserved.retryComparison;
   const uploadAdmission = reserved.uploadAdmission;
+  const reference = request.normalizedAttachments[0];
+  let claimedImage: ClaimedChatImage | undefined;
+  if (reference?.imageUploadId !== undefined) {
+    try {
+      const { claimChatImage } = await import("../chat-image-upload.js");
+      claimedImage = await claimChatImage(
+        client,
+        p,
+        reference,
+        cfg,
+        () => {
+          params.assertCurrent?.();
+          uploadAdmission.assertClientUploadAllowed?.();
+        },
+        entry?.sessionId,
+      );
+    } catch (error) {
+      reservation.clear();
+      if (error instanceof SessionMutationAuthorizationChangedError) {
+        respond(false, undefined, error.error);
+        return { ok: false as const };
+      }
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Check the confirmed photo offset and resume the original upload before sending.",
+          { details: { code: "PHOTO_UPLOAD_REQUIRED" } },
+        ),
+      );
+      return { ok: false as const };
+    }
+  }
   const { retrying } = reserved;
   const preparedGoalEntry =
     request.goalStart && !entry && !requestedSessionId
@@ -221,6 +261,7 @@ export async function admitChatSend(
   let replyTargets: ReturnType<typeof captureChatSendReplyTargets> | undefined;
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   let localInputAdmission = false;
+  let pendingInputBarrier: Promise<void> | undefined;
   let remotePlacement = false;
   let commitInitialInput = false;
   let initialSessionEntry: InternalSessionEntry | undefined;
@@ -279,9 +320,17 @@ export async function admitChatSend(
   ) {
     reservedInput.scheduledAtAdmission = true;
   }
+  const interruptInput =
+    admittedRunAbort.entry?.input.policy.mode === "interrupt"
+      ? admittedRunAbort.entry.input
+      : undefined;
+  const interruptRecording =
+    interruptInput &&
+    request.targetPrecondition &&
+    request.normalizedAttachments.some((attachment) => attachment.type === "native-audio");
   const runInterruptCapture =
-    admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
-      ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
+    interruptInput && !request.humanAddressed
+      ? captureSessionControllerInterruptBefore(interruptInput)
       : undefined;
   const placementService = context.workerSessionPlacementService;
   const isPendingReservationCurrent = () => {
@@ -384,7 +433,11 @@ export async function admitChatSend(
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
         if ((request.goalStart || p.queueMode !== "steer") && expectedLeafEntryId !== undefined) {
-          assertExpectedLeafActive(latestSession, expectedLeafEntryId);
+          assertExpectedLeafActive(
+            latestSession,
+            expectedLeafEntryId,
+            request.targetPrecondition !== undefined,
+          );
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
           throw new Error(
@@ -475,6 +528,8 @@ export async function admitChatSend(
           acpMeta,
         );
         const idleForInput =
+          !pendingInputBarrier &&
+          !p.replacesQueued &&
           (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
           !(admittedRunAbort.entry && hasEarlierTurnInput(admittedRunAbort.entry.input)) &&
@@ -483,6 +538,7 @@ export async function admitChatSend(
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined &&
+          !isRestoredInputPaused(clientRunId, latestEntry) &&
           !isChatSendSessionAwaitingResult(session, latestEntry);
         if (p.requireIdle && !idleForInput) {
           throw new Error(CHAT_SESSION_BUSY);
@@ -525,6 +581,7 @@ export async function admitChatSend(
   let capturedOperator: Awaited<ReturnType<typeof prepareChatSendInterruptAdmission>>["operator"];
   let releaseCapturedOperator = () => {};
   let interruptedActiveRun = false;
+  let interruptAfterRecording: (() => boolean) | undefined;
   let retainedRequestConflict: ReturnType<typeof resolveChatSendRequestConflict>;
   try {
     using workPhase = diagnostics?.scope("detail.admission.work");
@@ -545,6 +602,17 @@ export async function admitChatSend(
       beginSessionEffect({
         signal,
         producer: "chat-send",
+        deferInputUntil:
+          backingSessionId &&
+          request.ordinaryChat &&
+          !p.requireIdle &&
+          !request.activeSteer &&
+          !request.systemInputProvenance &&
+          (!p.queueMode || p.queueMode === "followup")
+            ? (ready) => {
+                pendingInputBarrier = ready;
+              }
+            : undefined,
         agentId,
         sourceInput: admittedRunAbort.entry?.input,
         inspectAwaitedOperation: () => {
@@ -673,16 +741,27 @@ export async function admitChatSend(
       isPendingReservationCurrent() &&
       admittedRunAbort.registered
     ) {
-      interruptedActiveRun = preparedInterrupt.interrupt();
+      if (interruptRecording) {
+        interruptAfterRecording = preparedInterrupt.interrupt;
+      } else {
+        interruptedActiveRun = preparedInterrupt.interrupt();
+      }
     }
     if (p.queueMode === "interrupt" || !replyTargets?.target) {
       handler?.takeSessionInterventionDecision?.()?.();
     }
   } catch (err) {
+    const retryAdopted =
+      (await params.adoptConcurrentSession?.(err)) === true &&
+      !admittedRunAbort.controller.signal.aborted &&
+      isPendingReservationCurrent();
     const pendingReservationAtFailure = reservation.clear();
     admittedRunAbort.cleanup();
     gatewayWorkAdmission?.release();
     releaseCapturedOperator();
+    if (retryAdopted) {
+      throw err;
+    }
     respondChatSendWorkAdmissionFailure(
       params,
       err,
@@ -827,6 +906,10 @@ export async function admitChatSend(
     ok: true as const,
     value: {
       activeRunAbort: admittedRunAbort,
+      ...(!interruptInput && request.recordingRunId
+        ? { recordingRunId: request.recordingRunId }
+        : {}),
+      claimedImage,
       remotePlacement,
       operatorAuthority: capturedOperator.authority,
       armOperatorRunCancellation: capturedOperator.armCancellation,
@@ -850,8 +933,13 @@ export async function admitChatSend(
       chatSendTraceAttributes,
       assertInitialSkillSelection,
       cleanupAdmittedRun,
-      finishAbortedChatSend: () =>
+      finishAbortedChatSend: (phase?: "preparing") =>
         publishAbortedChatSend({
+          unsubmittedRecording:
+            phase === "preparing" &&
+            !request.p.requireIdle &&
+            !readQueuedChatInputAdmission(clientRunId) &&
+            request.normalizedAttachments.some((attachment) => attachment.type === "native-audio"),
           context,
           respond,
           runId: clientRunId,
@@ -864,6 +952,7 @@ export async function admitChatSend(
       lifecycleGeneration,
       markInputAccepted: reservation.markInputAccepted,
       interruptedActiveRun,
+      ...(interruptAfterRecording ? { interruptAfterRecording } : {}),
       messageInjectionTarget:
         request.activeSteer || p.queueMode === "steer" || replaceQuestion
           ? replyTargets?.target
@@ -887,6 +976,7 @@ export async function admitChatSend(
           sourceRef,
         }),
       localInputAdmission,
+      pendingInputBarrier,
       commitInitialInput,
       ...(handler?.resolvedWorktreeBase
         ? { resolvedWorktreeBase: handler.resolvedWorktreeBase }

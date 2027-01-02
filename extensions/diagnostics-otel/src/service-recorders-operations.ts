@@ -28,16 +28,24 @@ const CALLER_ONLY_RPC_METHODS = new Set(["node.event", "health", "connect", "sys
 
 function rpcSpanParent(
   runtime: DiagnosticsRecorderRuntime,
+  dispatchSpans: RpcDispatchSpans,
   evt: Extract<DiagnosticEventPayload, { type: "gateway.rpc" }>,
   metadata: DiagnosticEventMetadata,
 ): Context | undefined {
   if (!runtime.tracesEnabled || evt.method === CONTROL_UI_TELEMETRY_EXPORT_METHOD) {
     return undefined;
   }
-  return (
-    runtime.internalOrTrustedExplicitParentContext(evt, metadata) ??
-    (CALLER_ONLY_RPC_METHODS.has(evt.method) ? undefined : ROOT_CONTEXT)
-  );
+  const caller = runtime.internalOrTrustedExplicitParentContext(evt, metadata);
+  if (caller || CALLER_ONLY_RPC_METHODS.has(evt.method)) {
+    return caller;
+  }
+  if (evt.phase === "handler" || evt.phase === "response") {
+    return (
+      dispatchSpans.parentContext(runtime.internalOrTrustedTraceContext(evt, metadata)) ??
+      ROOT_CONTEXT
+    );
+  }
+  return ROOT_CONTEXT;
 }
 
 export function prepareRpcDispatch(
@@ -46,25 +54,20 @@ export function prepareRpcDispatch(
   evt: Extract<DiagnosticEventPayload, { type: "gateway.rpc"; phase: "received" }>,
   metadata: DiagnosticEventMetadata,
 ) {
-  const parentContext = metadata.trusted && rpcSpanParent(runtime, evt, metadata);
+  const parentContext = metadata.trusted && rpcSpanParent(runtime, dispatchSpans, evt, metadata);
   if (!parentContext) {
     return;
   }
   const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
   if (traceContext?.spanId && !dispatchSpans.has(traceContext)) {
-    dispatchSpans.start(
-      traceContext,
-      runtime.spanWithDuration(
-        "openclaw.gateway.rpc.dispatch",
-        { "openclaw.gateway.rpc.method": evt.method },
-        undefined,
-        {
-          startTimeMs: evt.ts,
-          parentContext,
-        },
-      ),
-      evt.ts,
+    const span = runtime.spanWithDuration(
+      "openclaw.gateway.rpc.dispatch",
+      { "openclaw.gateway.rpc.method": evt.method },
+      undefined,
+      { startTimeMs: evt.ts, parentContext },
     );
+    dispatchSpans.start(traceContext, span, evt.ts);
+    runtime.captureTurn(metadata, span, "dispatch");
   }
 }
 
@@ -86,13 +89,17 @@ export function recordDatabaseRequest(
   const engine = workerDatabase?.engine ?? (postgres ? "postgres" : "sqlite");
   const system = engine === "postgres" ? "postgresql" : "sqlite";
   attrs["db.system.name"] = system;
-  const store = postgres?.statements[0]?.store;
-  if (
-    engine === "postgres" &&
-    store &&
-    postgres?.statements.every((item) => item.store === store)
-  ) {
-    attrs["openclaw.postgresql.store"] = store;
+  if (engine === "postgres" && postgres?.statements.length) {
+    const { store, backendPid } = postgres.statements[0]!;
+    if (store && postgres.statements.every((item) => item.store === store)) {
+      attrs["openclaw.postgresql.store"] = store;
+    }
+    if (
+      backendPid !== undefined &&
+      postgres.statements.every((item) => item.backendPid === backendPid)
+    ) {
+      attrs["openclaw.postgresql.backend_pid"] = backendPid;
+    }
   }
   if (postgres?.dropped) {
     attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
@@ -120,6 +127,9 @@ export function recordDatabaseRequest(
         {
           "db.system.name": "postgresql",
           "openclaw.postgresql.store": statement.store,
+          ...(statement.backendPid !== undefined
+            ? { "openclaw.postgresql.backend_pid": statement.backendPid }
+            : {}),
           ...(statement.namespace ? { "db.namespace": statement.namespace } : {}),
           "db.operation.name": statement.operation,
           ...(statement.collection ? { "db.collection.name": statement.collection } : {}),
@@ -272,6 +282,14 @@ export function createOperationsRecorders(
           wal_checkpoint_overlap_ms: timing.walCheckpointOverlapMs,
         });
       }
+      const postgresTiming = workerDatabase?.postgresTiming;
+      if (postgresTiming) {
+        assignOptionalNumberAttrs(attrs, "openclaw.postgresql.", {
+          lock_wait_ms: postgresTiming.lockWaitMs,
+          statement_ms: postgresTiming.statementMs,
+          commit_ms: postgresTiming.commitMs,
+        });
+      }
       if (evt.lockHolderOperation) {
         attrs["openclaw.sqlite.lock_holder_operation"] = normalizeDiagnosticValue(
           evt.lockHolderOperation,
@@ -340,7 +358,7 @@ export function createOperationsRecorders(
           }
           break;
       }
-      const parentContext = rpcSpanParent(runtime, evt, metadata);
+      const parentContext = rpcSpanParent(runtime, dispatchSpans, evt, metadata);
       if (!parentContext) {
         return;
       }
@@ -609,7 +627,7 @@ export function createOperationsRecorders(
           ...(message ? { message } : {}),
         });
       }
-      runtime.completeTrackedLifecycleSpan(trackedSpan ? trustedTrace : undefined, span, evt.ts);
+      runtime.completeTurnSpan(trustedTrace, span, evt.ts, metadata);
     },
   } satisfies DiagnosticHandlers;
 }

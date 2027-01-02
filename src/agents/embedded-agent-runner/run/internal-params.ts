@@ -33,6 +33,8 @@ import type {
   NativeAwareEmbeddedRunAttemptParams,
 } from "./types.js";
 
+export type RejectedPrompt = { tokens: number; contextWindow: number };
+
 export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
     Pick<InternalSessionEntry, "lifecycleRevision" | "activeWriterRunId">
@@ -63,6 +65,8 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  cleanupMemoryOnRunEnd?: boolean;
+  selectedCliBackend?: string;
   clientConversation?: ConversationEntry[];
   modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;
@@ -76,6 +80,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
   requestedThinkLevel?: RunEmbeddedAgentParams["thinkLevel"];
+  thinkingTurnExplicit?: boolean;
   preparedTtsPreferences?: PreparedTtsPreferences;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;
@@ -137,9 +142,11 @@ export type EmbeddedRunAttemptInternalParams<
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
+    toolRepeatRecovery?: RunModelWorkState["toolRepeatRecovery"];
     fullAccessConsentSessionId?: string;
     preserveActiveTurn?: true | CompactedTurnRetry;
     summaryFallback?: SummaryFallback;
+    rejectedPrompt?: RejectedPrompt;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;
@@ -151,6 +158,8 @@ export type EmbeddedRunAttemptInternalParams<
     compactionCountOwner?: "subscription" | "caller";
     completionCheck?: EmbeddedRunCompletionCheck;
     prepareContinuationRetryCount?: (workspace: { cwd: string }) => void;
+    allowThinkLevelClamp?: boolean;
+    exchangedKeyHash?: string;
   };
 
 export type RunEmbeddedAgentParamsWithSessionFile = RunEmbeddedAgentInternalParams & {

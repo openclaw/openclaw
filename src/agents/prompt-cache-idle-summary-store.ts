@@ -8,6 +8,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIdleSummaryDisabled } from "./prompt-cache-idle-compaction.js";
 import {
+  promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
@@ -43,6 +44,7 @@ function storedIdleSummary(
     },
     expiresAt,
     endedAt,
+    notesOwed: idle.notesDue === true,
     result: {
       summary: result.summary,
       firstKeptEntryId: result.firstKeptEntryId,
@@ -54,9 +56,11 @@ function storedIdleSummary(
 
 /** Saves a held summary on its session row, so a Gateway restart keeps it. */
 export function persistIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
-  return idle.row && idle.notesDue !== true
-    ? write(idle.row, { idleSummary: storedIdleSummary(idle) })
-    : Promise.resolve();
+  if (!idle.row) {
+    return Promise.resolve();
+  }
+  idle.stored = true;
+  return write(idle.row, { idleSummary: storedIdleSummary(idle) });
 }
 
 /** Stores a held summary once no notes attempt remains: saved, not needed or given up. */
@@ -73,7 +77,38 @@ export async function settleIdleSummaryNotes(
 
 /** Removes a summary no longer held from its session row. */
 export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
-  return idle.row ? write(idle.row, { idleSummary: undefined }) : Promise.resolve();
+  return idle.row && idle.stored ? write(idle.row, { idleSummary: undefined }) : Promise.resolve();
+}
+
+/** What a compaction commits beside its summary while the notes of that history are not saved. */
+export function appliedIdleSummary(idle: PromptCacheIdleCompaction): SessionIdleSummary {
+  return { ...storedIdleSummary(idle), applied: true };
+}
+
+/** The history an applied summary replaced, while its notes are still due. */
+export function readOwedNotesSource(entry: { idleSummary?: unknown } | undefined) {
+  const stored = entry?.idleSummary;
+  return isStoredIdleSummary(stored) && stored.applied ? stored.source : undefined;
+}
+
+/** Due notes outlast a reset; without an expiry they never fall back to the new chat. */
+export function keepOwedNotes(entry: { idleSummary?: unknown }) {
+  const stored = entry.idleSummary;
+  return isStoredIdleSummary(stored) && stored.applied
+    ? { ...stored, expiresAt: Number.MAX_SAFE_INTEGER }
+    : undefined;
+}
+
+/** Whether a turn of this process applied an idle summary whose notes are still due. */
+export function owesIdleSummaryNotes(agentId: string, sessionKey: string): boolean {
+  return promptCacheKeepWarmState.owedNotes.has(
+    promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+  );
+}
+
+export function clearOwedNotes(key: string, row: SessionRow): Promise<void> {
+  promptCacheKeepWarmState.owedNotes.delete(key);
+  return write(row, { idleSummary: undefined });
 }
 
 // A row written before the key was reserved may hold another value under it; that one stays put.
@@ -102,18 +137,21 @@ export function restoreHeldIdleSummary(params: {
   const { key, target, entry, row } = params;
   const current = held.get(key, target);
   const stored = entry?.idleSummary;
+  if (readOwedNotesSource(entry)) {
+    promptCacheKeepWarmState.owedNotes.add(key);
+  }
   // Settings that turn idle summaries off retire a held or stored one even when no request
   // boundary runs; a summary mid-append settles through its own recovery.
   if (isIdleSummaryDisabled(params.config) && !current?.pendingAppend) {
     if (current) {
       held.discard(key, current);
     }
-    if (!current?.row && isStoredIdleSummary(stored)) {
+    if (!current?.row && isStoredIdleSummary(stored) && !stored.applied) {
       void write(row, { idleSummary: undefined });
     }
     return undefined;
   }
-  if (current || !target || !isStoredIdleSummary(stored)) {
+  if (current || !target || !isStoredIdleSummary(stored) || stored.applied) {
     return current;
   }
   // Older transient checkpoints can name tools the returning agent cannot
@@ -121,7 +159,12 @@ export function restoreHeldIdleSummary(params: {
   if (!("deferredRecovery" in stored) || stored.deferredRecovery !== true) {
     return undefined;
   }
-  const idle: PromptCacheIdleCompaction = { ...stored, row, notesDue: "restored" };
+  const idle: PromptCacheIdleCompaction = {
+    ...stored,
+    row,
+    stored: true,
+    ...(stored.notesOwed === false ? {} : { notesDue: true as const }),
+  };
   {
     using preparation = held.prepare(key, target);
     preparation.hold(idle);

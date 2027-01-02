@@ -3,7 +3,7 @@
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelAuthStatusProvider } from "../../api/types.ts";
-import { i18n, t } from "../../i18n/index.ts";
+import { i18n } from "../../i18n/index.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { resolveDefaultModelPresentation, type ModelProviderCard } from "./data.ts";
@@ -32,19 +32,15 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
-  it("keeps the focused catalog search when a configured provider appears", () => {
+  it("keeps the focused Add provider action when a configured provider appears", () => {
     const initial = props({ cards: [], providerQuery: "openai" });
     const container = mount(initial);
-    const search = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
-    search.focus();
-    search.value = "Anthropic";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-
+    const add = container.querySelector<HTMLButtonElement>("[data-models-add-provider]")!;
+    add.focus();
     mount({ ...initial, cards: [card()] }, container);
-
-    const current = container.querySelector<HTMLInputElement>("[data-models-catalog-search]");
-    expect(current?.value).toBe("Anthropic");
-    expect(document.activeElement).toBe(current);
+    expect(container.querySelector("[data-models-add-provider]")).toBe(add);
+    expect(document.activeElement).toBe(add);
+    expect(container.querySelector("[data-models-catalog]")).toBeNull();
   });
 
   it("keeps the request summary separate from supplied error detail", () => {
@@ -549,6 +545,32 @@ describe("renderModelProviders", () => {
     expect(onAddProviderToggle).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [true, undefined, "Test & use for this agent"],
+    [false, undefined, "Test access"],
+    [true, "anthropic:existing", "Test access"],
+  ] as const)(
+    "names the saved-key retry for modelRequired=%s and profile=%s",
+    (modelRequired, addProviderProfileId, label) => {
+      const onRetryAddedKey = vi.fn();
+      const container = mount(
+        props({
+          addProviderOpen: true,
+          addProviderId: "anthropic",
+          modelRequired,
+          addProviderProfileId,
+          onRetryAddedKey,
+        }),
+      );
+      const retry = container.querySelector<HTMLButtonElement>(
+        "[data-models-key-dialog] button.primary",
+      );
+      expect(retry?.textContent?.trim()).toBe(label);
+      retry!.click();
+      expect(onRetryAddedKey).toHaveBeenCalledOnce();
+    },
+  );
+
   it("shows where an added key goes before a provider has any accounts", () => {
     const view = props({ addProviderOpen: true, addProviderId: "anthropic" });
     const authStatus = { ts: 1, providers: [], sharedApiKeyProviders: ["openai"] };
@@ -656,15 +678,8 @@ describe("renderModelProviders", () => {
     expect(text(provider)).not.toContain("9145");
   });
 
-  it("leads a new user with the provider catalog and holds defaults until a model exists", () => {
-    const onCatalogConnect = vi.fn();
-    const openai = {
-      id: "openai",
-      label: "OpenAI",
-      choices: [],
-      authProviders: ["openai"],
-      apiKeyProviders: ["openai"],
-    };
+  it("offers Add provider to new users and holds defaults until a model exists", () => {
+    const onDiscover = vi.fn();
     const container = mount(
       props({
         cards: [],
@@ -672,41 +687,16 @@ describe("renderModelProviders", () => {
         defaultModels: { primary: "", fallbacks: [], utilityModel: null },
         thinkingOverridden: false,
         fastModeOverridden: false,
-        catalogProviders: [openai],
-        onCatalogConnect,
+        onDiscover,
       }),
     );
-    const catalog = container.querySelector("[data-models-catalog]");
-    expect(text(catalog)).toContain(t("modelProviders.catalog.firstTitle"));
     expect(container.querySelector(".model-providers__defaults")).toBeNull();
-    const connect = button(catalog!, "Connect");
-    connect?.click();
-    expect(onCatalogConnect).toHaveBeenCalledWith("openai", connect);
-    mount(props({ catalogProviders: [openai] }), container);
+    expect(container.querySelector("[data-models-catalog]")).toBeNull();
+    button(container, "+ Add provider")?.click();
+    expect(onDiscover).toHaveBeenCalledOnce();
+    mount(props(), container);
     expect(container.querySelector(".model-providers__defaults")).not.toBeNull();
-    const later = container.querySelector("[data-models-catalog]");
-    expect(text(later)).toContain(t("modelProviders.catalog.title"));
-    const openaiRow = later?.querySelector('[data-models-catalog-provider="openai"] p');
-    expect(text(openaiRow ?? null)).toContain("Connected");
-
-    const other = { profileId: "openai:other", type: "api_key", status: "static" } as const;
-    const showAccounts = (kind: "missing" | "api-key", status: "missing" | "static") => {
-      const provider = card({
-        auth: { kind },
-        profiles: [other, { ...other, profileId: "openai:key", status }],
-        catalogStatus: "auth-rejected",
-      });
-      mount(props({ catalogProviders: [openai], cards: [provider] }), container);
-    };
-    const summary = () =>
-      text(container.querySelector('[data-models-catalog-provider="openai"] p'));
-    showAccounts("missing", "missing");
-    expect(summary()).not.toContain("Connected");
-    expect(text(container.querySelector('[data-provider-id="openai"]'))).toContain("Test access");
-    showAccounts("api-key", "missing");
-    expect(summary()).toContain("Connected");
-    showAccounts("missing", "static");
-    expect(summary()).toContain("Connected");
+    expect(container.querySelector("[data-models-add-provider]")).not.toBeNull();
   });
 
   it.each([true])(

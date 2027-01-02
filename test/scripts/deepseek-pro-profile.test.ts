@@ -62,17 +62,14 @@ const catalogProfiles = [
   {
     modelId: "deepseek-v4-flash-vision-exp",
     profileId: "openclaw/deepseek-v4-flash-vision-exp",
-    profileFile: "model-profiles/v4-flash-vision-exp.yml",
   },
   {
     modelId: "deepseek-v4-pro",
     profileId: "openclaw/deepseek-v4-pro",
-    profileFile: "model-profiles/v4-pro.yml",
   },
   {
     modelId: "deepseek-flash",
     profileId: "openclaw/deepseek-flash",
-    profileFile: "model-profiles/flash.yml",
   },
 ];
 const expectedDefaults = {
@@ -85,11 +82,11 @@ const ids = Object.keys(expectedDefaults);
 
 it.each(catalogProfiles)(
   "publishes $modelId and its siblings without private profile origins",
-  async ({ modelId, profileFile }) => {
+  async ({ modelId }) => {
     await expectPublishedProfileDefaults({
       pluginDir: "deepseek",
       provider: "deepseek",
-      profileFile,
+      profileSource: "compiled",
       modelId,
       installedProfiles: {
         "deepseek-v4-flash": "openclaw/deepseek-v4-flash",
@@ -192,13 +189,10 @@ async function verifySelection(
     const host = createAiTransportHost({
       buildModelFetch: () => async (input, init) => {
         requests.push(new Request(input, init));
-        const event = {
-          id: "reply",
-          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
+        return new Response(
+          'data: {"id":"reply","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { "content-type": "text/event-stream" } },
+        );
       },
     });
     await runWithAiTransportHost(host, async () => {

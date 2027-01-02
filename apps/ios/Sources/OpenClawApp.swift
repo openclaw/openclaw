@@ -98,7 +98,7 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     private var backgroundWakeAttempt: BackgroundWakeRefreshAttempt?
     private var shareAuthUpdateLink: UIUpdateLink?
     private var didScheduleShareAuthCleanup = false
-    private var pendingAPNsDeviceToken: Data?
+    private var pendingRegistration: Result<Data, AppleRegistrationFailure>?
     private var pendingCompletion: AgentFinishedNotification?
     private var pendingExecApprovalPrompts: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalRequestedPushes: [ApprovalNotificationPrompt] = []
@@ -111,11 +111,9 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
                 self.pendingCompletion = nil
                 model.handleAgentFinishedTap(completion)
             }
-            if let token = pendingAPNsDeviceToken {
-                self.pendingAPNsDeviceToken = nil
-                Task { @MainActor in
-                    model.updateAPNsDeviceToken(token)
-                }
+            if let pendingRegistration {
+                self.pendingRegistration = nil
+                model.receiveAppleRegistration(pendingRegistration)
             }
             self.deliverPending(&self.pendingExecApprovalPrompts) { prompt in
                 await model.presentExecApprovalNotificationPrompt(prompt)
@@ -192,18 +190,22 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     }
 
     func application(_: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        if let appModel = resolvedAppModel() {
-            Task { @MainActor in
-                appModel.updateAPNsDeviceToken(deviceToken)
-            }
-            return
-        }
-
-        self.pendingAPNsDeviceToken = deviceToken
+        self.receiveRegistration(.success(deviceToken))
     }
 
     func application(_: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
-        self.logger.error("APNs registration failed: \(error.localizedDescription, privacy: .public)")
+        let failure = AppleRegistrationFailure(error as NSError)
+        self.logger.error("APNs registration failed code=\((error as NSError).code, privacy: .public)")
+        self.receiveRegistration(.failure(failure))
+    }
+
+    private func receiveRegistration(_ result: Result<Data, AppleRegistrationFailure>) {
+        guard let model = self.resolvedAppModel() else {
+            self.pendingRegistration = result
+            return
+        }
+        self.pendingRegistration = nil
+        model.receiveAppleRegistration(result)
     }
 
     func application(
@@ -662,6 +664,7 @@ struct OpenClawApp: App {
 
     init() {
         Self.installUncaughtExceptionLogger()
+        _ = InstanceIdentity.platformString
         GatewaySettingsStore.bootstrapPersistence()
         (UserDefaults(suiteName: OpenClawAppGroup.identifier) ?? .standard)
             .removeObject(forKey: "share.defaultInstruction")
@@ -710,6 +713,7 @@ struct OpenClawApp: App {
         #endif
         let launchRestore = appModel.beginChatLaunchRestore()
         OpenClawPullRequestPillFilter.migrateLegacySwitch()
+        ControlUIAppearance.shared.restore()
         OpenClawType.installUIKitAppearance()
         // Tips stay hidden until the store is configured; closing one is remembered across launches.
         try? Tips.configure()
@@ -741,7 +745,7 @@ struct OpenClawApp: App {
                 .tint(OpenClawBrand.defaultTint)
                 .font(OpenClawType.body)
                 .environment(self.appearanceModel)
-                .preferredColorScheme(self.appearanceModel.preference.colorScheme)
+                .preferredColorScheme(self.colorScheme)
                 .environment(self.appModel)
                 .environment(self.appModel.voiceWake)
                 .environment(self.gatewayController)
@@ -789,6 +793,16 @@ struct OpenClawApp: App {
                     self.appDelegate.scenePhaseChanged(newValue)
                     self.applyWindowTint()
                 }
+        }
+    }
+
+    /// A Control UI theme with only a light or only a dark palette sets that appearance; otherwise the iOS
+    /// Appearance setting decides.
+    private var colorScheme: ColorScheme? {
+        switch OpenClawAppearanceStore.shared.appearance.palette.onlyMode {
+        case .light: .light
+        case .dark: .dark
+        case nil: self.appearanceModel.preference.colorScheme
         }
     }
 

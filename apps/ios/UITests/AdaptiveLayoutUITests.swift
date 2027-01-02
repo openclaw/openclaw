@@ -260,6 +260,74 @@ final class AdaptiveLayoutUITests: XCTestCase {
         }
     }
 
+    func testOpenDuoKeepsSettingsAndSearchInTheSideColumn() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--openclaw-initial-destination", "chat",
+            "--openclaw-screenshot-mode",
+            "--openclaw-ui-test-readiness",
+            "--openclaw-appearance", "light",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let input = app.descendants(matching: .any)["chat-message-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 30))
+        try XCTSkipUnless(Self.isDuoSimulator && self.hasExpandedWindow(app), "Needs an open iPhone Duo")
+        let show = app.buttons["RootTabs.Sidebar.Show"].firstMatch
+        let hide = app.buttons["RootTabs.Sidebar.Hide"].firstMatch
+        if show.exists { show.tap() }
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+
+        let settings = app.buttons["RootTabs.Sidebar.Destination.settings"].firstMatch
+        let search = app.buttons["RootTabs.Sidebar.Search"].firstMatch
+        for control in [settings, search] {
+            XCTAssertTrue(control.waitForExistence(timeout: 5))
+            XCTAssertTrue(control.isHittable)
+            XCTAssertEqual(control.frame.midX, hide.frame.midX, accuracy: 2)
+        }
+        self.capture("open-rail-sidebar", in: app)
+
+        app.buttons["chat-agent-identity"].firstMatch.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["RootTabs.Rail.newChat"].firstMatch.isHittable)
+        self.capture("open-rail-chat-info", in: app)
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(hide.exists)
+        XCTAssertTrue(app.buttons["Chat actions"].firstMatch.isHittable)
+        self.capture("open-rail-typing", in: app)
+    }
+
+    func testOpenDuoPortraitSidebarHeaderSitsBesideTheClock() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--openclaw-initial-destination", "chat",
+            "--openclaw-screenshot-mode",
+            "--openclaw-appearance", "light",
+            "--openclaw-sidebar-visibility", "visible",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let gateway = app.buttons["RootTabs.Sidebar.GatewaySettings"].firstMatch
+        XCTAssertTrue(gateway.waitForExistence(timeout: 30))
+        let window = app.windows.firstMatch.frame
+        try XCTSkipUnless(
+            Self.isDuoSimulator && self.hasExpandedWindow(app) && window.width < window.height,
+            "Needs an open iPhone Duo in portrait")
+        self.capture("open-portrait-sidebar", in: app)
+        XCTAssertLessThan(gateway.frame.maxY, 82, "The header shares the clock's row")
+        XCTAssertGreaterThanOrEqual(gateway.frame.minY, 16, "The header clears the screen edge")
+        XCTAssertTrue(gateway.isHittable)
+    }
+
     func testOfflineChatAdaptsAcrossRotationAndRemembersHiddenSidebar() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

@@ -23,7 +23,10 @@ import {
   type TelegramDebounceEntry,
   type TelegramInboundMediaHydration,
 } from "./bot-handlers.inbound-buffer.js";
-import { createTelegramInboundMedia } from "./bot-handlers.inbound-media.js";
+import {
+  createTelegramInboundMedia,
+  toTelegramInboundMediaRef,
+} from "./bot-handlers.inbound-media.js";
 import { isMediaSizeLimitError, TelegramBotApiFileTooLargeError } from "./bot-handlers.media.js";
 import {
   buildSyntheticContext,
@@ -261,7 +264,6 @@ export function createTelegramInboundPipeline({
         return { kind: "ignored" };
       }
       dispatchDedupeClaims = dispatchDedupe.claims;
-      await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
       const commandContext = {
         agentId: sessionState.agentId,
         skillContext: {
@@ -308,7 +310,10 @@ export function createTelegramInboundPipeline({
           ? isTelegramAbortAuthorized({ chatId, isGroup, senderId, gate })
           : Promise.resolve(false);
 
-      const cancelledQueuedCount = (await abortControlAuthorized)
+      const stopAuthorized = await abortControlAuthorized;
+      const saved = recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      await (stopAuthorized ? saved.catch(() => undefined) : saved);
+      const cancelledQueuedCount = stopAuthorized
         ? cancelPending({
             chatId,
             threadSpec,
@@ -434,14 +439,7 @@ export function createTelegramInboundPipeline({
         const allMedia: TelegramMediaRef[] = nativeMedia
           ? [
               media
-                ? {
-                    path: media.path,
-                    contentType: media.contentType,
-                    ...(media.fileName ? { fileName: media.fileName } : {}),
-                    kind: media.kind,
-                    fileUniqueId: media.fileUniqueId,
-                    stickerMetadata: media.stickerMetadata,
-                  }
+                ? toTelegramInboundMediaRef(normalizedMsg, media)
                 : { kind: nativeMedia.kind, unavailable },
             ]
           : [];

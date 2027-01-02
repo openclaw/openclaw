@@ -45,22 +45,36 @@ export async function loadUsageCacheOperations() {
       { writeTransaction, admit, open },
     ) => {
       readSessionUsageIndexInputs(open().db);
-      return writeTransaction("session-cost-usage.rollup.write", "Usage cache", ({ db }) => {
-        writeSessionCostUsageRollupsInDatabase(db, input);
-        admit("commit");
-        return true;
-      });
+      return writeTransaction(
+        "session-cost-usage.rollup.write",
+        "Usage cache",
+        ({ db }) => {
+          writeSessionCostUsageRollupsInDatabase(db, input);
+          admit("commit");
+          return true;
+        },
+        undefined,
+        false,
+        "resource:usage-cache",
+      );
     },
     "usageCache.writeQuarters": (
       input: Parameters<typeof writeSessionCostUsageQuartersInDatabase>[1],
       { writeTransaction, admit, open },
     ) => {
       readSessionUsageIndexInputs(open().db);
-      return writeTransaction("session-cost-usage.quarters.write", "Usage cache", ({ db }) => {
-        writeSessionCostUsageQuartersInDatabase(db, input);
-        admit("commit");
-        return true;
-      });
+      return writeTransaction(
+        "session-cost-usage.quarters.write",
+        "Usage cache",
+        ({ db }) => {
+          writeSessionCostUsageQuartersInDatabase(db, input);
+          admit("commit");
+          return true;
+        },
+        undefined,
+        false,
+        "resource:usage-cache",
+      );
     },
     "usageCache.prune": (
       input: Parameters<typeof pruneSessionCostUsageRollupsInDatabase>[1],

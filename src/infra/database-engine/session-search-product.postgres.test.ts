@@ -25,7 +25,11 @@ import {
   appendTranscriptEvent,
   appendTranscriptMessage,
 } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
-import { sessionTranscriptIndexNeedsReconcile } from "../../config/sessions/session-transcript-index.js";
+import {
+  markSessionTranscriptIndexDirtyInTransaction,
+  sessionTranscriptIndexNeedsReconcile,
+} from "../../config/sessions/session-transcript-index.js";
+import * as projectionWriter from "../../config/sessions/session-transcript-projection-writer.js";
 import {
   reconcileSessionTranscriptIndexes,
   waitForSessionTranscriptIndexReconcile,
@@ -369,7 +373,10 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       recentWindow: true,
     } satisfies Partial<SessionTranscriptSearchParams>;
 
-    expect(await search("予約", options)).toMatchObject({ hits: [], truncated: true });
+    expect(await search("予約", options)).toMatchObject({
+      hits: [{ messageId: "travel-hit" }],
+      truncated: false,
+    });
     expect(await hitIds("京都駅 予約", options)).toEqual(["travel-hit"]);
     expect(await hitIds(`会议 ${filename}`, options)).toEqual(["meeting-hit"]);
 
@@ -379,9 +386,8 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     const result = withEngineStoreAdmission(() =>
       searchSessionTranscriptsReadOnlySync({ ...travel, ...options, query }),
     );
-    expect(result).toMatchObject({ hits: [], truncated: true });
+    expect(result).toMatchObject({ hits: [], truncated: false });
     const lookups = reads.events.filter(isRecord).map((event) => String(event.sql));
-    expect(lookups.some((sql) => sql.includes("@@"))).toBe(true);
     const perRowExpansion = /EXISTS \(SELECT \? FROM json_array_elements_text/i;
     expect(lookups.some((sql) => perRowExpansion.test(sql))).toBe(false);
   });
@@ -747,6 +753,36 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     await reconcileSessionTranscriptIndexes(options);
     expect(await hitIds("quartz")).toEqual(["retained"]);
     await reconcileSessionTranscriptIndexes(options);
+    expect(await hitIds("quartz")).toEqual(["retained"]);
+    withEngineStoreAdmission(() =>
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, "rewrite"),
+        options,
+      ),
+    );
+    const pendingAtScan: boolean[] = [];
+    const readBacklog = projectionWriter.readTranscriptIndexBacklog;
+    const scan = vi
+      .spyOn(projectionWriter, "readTranscriptIndexBacklog")
+      .mockImplementation(async (...args) => {
+        pendingAtScan.push(
+          withEngineStoreAdmission(() =>
+            runOpenClawAgentWriteTransaction(
+              ({ db }) => sessionTranscriptIndexNeedsReconcile(db, "rewrite"),
+              options,
+            ),
+          ),
+        );
+        return await readBacklog(...args);
+      });
+    try {
+      await expect(
+        reconcileSessionTranscriptIndexes({ ...options, preferredSessionId: "rewrite" }),
+      ).resolves.toEqual({ reconciledSessions: 1 });
+    } finally {
+      scan.mockRestore();
+    }
+    expect(pendingAtScan).toEqual([false]);
     expect(await hitIds("quartz")).toEqual(["retained"]);
     const target = scope("rewrite");
     expect(

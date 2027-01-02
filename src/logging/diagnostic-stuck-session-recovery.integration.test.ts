@@ -122,6 +122,7 @@ describe("controller recovery through actual progress producers", () => {
   it.each(["quiet", "explicit", "overlapping", "mixed"] as const)(
     "protects %s owned tools even when diagnostics are disabled",
     async (kind) => {
+      using _ = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
       const { operation, cancel, owner } = begin();
       markDiagnosticOwnedToolActivity(owner, {
         phase: "start",
@@ -130,19 +131,23 @@ describe("controller recovery through actual progress producers", () => {
         ...(kind === "explicit" || kind === "mixed" ? { deadlineAtMs: 1_200_000 } : {}),
       });
       if (kind === "overlapping" || kind === "mixed") {
-        vi.setSystemTime(14 * 60_000);
+        await vi.advanceTimersByTimeAsync(14 * 60_000);
         markDiagnosticOwnedToolActivity(owner, {
           phase: "start",
           toolName: "exec",
           toolCallId: "new",
         });
       }
-      vi.setSystemTime(kind === "overlapping" || kind === "mixed" ? 16 * 60_000 : abortMs);
+      await vi.advanceTimersByTimeAsync(
+        kind === "overlapping" || kind === "mixed" ? 2 * 60_000 : abortMs,
+      );
       await recoverStuckDiagnosticSession({ ...ref, operation, ageMs: Date.now() });
       expect(cancel).not.toHaveBeenCalled();
       const deadline = Math.max(
         ...operation.watchdog.snapshot().tools.map((tool) => tool.deadlineAtMs),
       );
+      await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+      expect(cancel).not.toHaveBeenCalled();
       vi.setSystemTime(deadline);
       await recoverStuckDiagnosticSession({ ...ref, operation, ageMs: Date.now() });
       expect(cancel).toHaveBeenCalledOnce();

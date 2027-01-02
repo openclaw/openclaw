@@ -16,13 +16,17 @@ import {
   trimAccumulatedStreamPrefix,
 } from "../../lib/chat/chat-types.ts";
 import { stripHeartbeatTokenForDisplay } from "../../lib/chat/heartbeat-display.ts";
-import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
+import {
+  readChatThreadMessageIdentity,
+  userTurnRunId,
+} from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import {
   canvasPreviewsMatch,
   normalizeRoleForGrouping,
 } from "../../lib/chat/message-normalizer.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
+import { sentSessionMessages } from "../../lib/chat/sent-session-messages.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { formatCompactTokenCount } from "../../lib/format.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
@@ -79,6 +83,7 @@ import {
   insertionIndexesForBounds,
   type ChatProjection,
   rawMessageTimestamp,
+  readPendingSendStatus,
   insertChatItemsByTimestamp,
   sanitizeStreamText,
   timestampAfterVisibleItems,
@@ -99,7 +104,11 @@ import {
   createRecordedToolKeyLookup,
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
-import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import {
+  chatItemStartsDisplayTurn,
+  readProjectedContinuation,
+  safeNormalizeMessage,
+} from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 
@@ -112,6 +121,7 @@ export function buildChatItems(
 ): Array<ChatItem | MessageGroup> {
   const items: ChatItem[] = [];
   const inlineInvocations = new Set<string>();
+  const sentMessages = sentSessionMessages(chatItemStartsDisplayTurn);
   const tools =
     mode === "history"
       ? []
@@ -508,7 +518,10 @@ export function buildChatItems(
       hideSearchMiss(msg, itemKey);
       items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
-    for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
+    for (const inline of [
+      ...pluginInlineViewItems(item, inlineInvocations),
+      ...sentMessages(item),
+    ]) {
       facts?.firsts.set(inline.key, msg);
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
@@ -795,7 +808,10 @@ export function buildChatItems(
     toolItems.map((tool) => tool.projection),
   );
   for (const { projection, runId, afterSend } of toolItems) {
-    const views = pluginInlineViewItems(projection.item, inlineInvocations);
+    const views = [
+      ...pluginInlineViewItems(projection.item, inlineInvocations),
+      ...sentMessages(projection.item),
+    ];
     let index =
       props.showToolCalls && views.length
         ? projections.indexOf(projection) + 1
@@ -830,10 +846,12 @@ export function buildChatItems(
   const initialHistoryLoad =
     props.stream === null && props.loading === true && !hasContentBeforeProgress;
   const hasEmptyLiveStream = props.stream !== null && props.stream.trim().length === 0;
+  const hasPendingSteering = Boolean(props.steeringInputs?.length);
   const showWorkingIndicator =
-    !props.runFinalizing &&
+    (!props.runFinalizing || hasPendingSteering) &&
     (!compaction || compaction.phase === "complete") &&
     ((props.runWorking === true && !initialHistoryLoad) ||
+      (props.runActive === true && hasPendingSteering && !initialHistoryLoad) ||
       hasEmptyLiveStream ||
       queuedSends.some(
         (item) =>
@@ -878,6 +896,72 @@ export function buildChatItems(
   for (const { item, bounds } of widgetTails) {
     items.splice(insertionIndexesForBounds(items, bounds).maximum, 0, item);
   }
+  const stampSteerTarget = (message: unknown, targetRunId: string): unknown => {
+    if (steerTargetRunId(message)) {
+      return message;
+    }
+    const record = asRecord(message);
+    if (!record) {
+      return message;
+    }
+    const meta = asRecord(record["__openclaw"]);
+    return {
+      ...record,
+      __openclaw: {
+        ...meta,
+        steerTargetRunId: targetRunId,
+      },
+    };
+  };
+  if (props.steeringInputs?.length) {
+    const itemIndexByKey = new Map(items.map((item, index) => [item.key, index]));
+    const steeringMessages = props.steeringInputs.map((input) =>
+      currentRunId ? stampSteerTarget(input.message, currentRunId) : input.message,
+    );
+    const steeringItems = buildMessageItems(steeringMessages);
+    for (const steeringItem of steeringItems) {
+      const existingIndex = itemIndexByKey.get(steeringItem.key);
+      if (existingIndex !== undefined) {
+        const target = steerTargetRunId(steeringItem.message) ?? currentRunId;
+        const existing = items[existingIndex];
+        if (target && existing?.kind === "message" && !steerTargetRunId(existing.message)) {
+          items[existingIndex] = {
+            ...existing,
+            message: stampSteerTarget(existing.message, target),
+          };
+        }
+        continue;
+      }
+      hideSearchMiss(steeringItem.message, steeringItem.key);
+      itemIndexByKey.set(steeringItem.key, items.length);
+      items.push(steeringItem);
+    }
+  }
+  if (props.runActive === true && currentRunId) {
+    for (const [start, step] of [
+      [1, 1],
+      [items.length - 2, -1],
+    ] as const) {
+      for (let index = start; index >= 0 && index < items.length; index += step) {
+        const neighbor = items[index - step];
+        const current = items[index];
+        if (
+          neighbor?.kind === "message" &&
+          steerTargetRunId(neighbor.message) === currentRunId &&
+          current?.kind === "message" &&
+          !steerTargetRunId(current.message) &&
+          readSessionMessageIdentity(current.message)?.role === "user" &&
+          persistedMessageEntryId(current.message) !== null &&
+          userTurnRunId(current.message) !== currentRunId
+        ) {
+          items[index] = {
+            ...current,
+            message: stampSteerTarget(current.message, currentRunId),
+          };
+        }
+      }
+    }
+  }
   let streamOnset: Extract<ChatItem, { kind: "stream" }> | undefined;
   if (showWorkingIndicator) {
     const workingProgress = resolveProgress();
@@ -896,7 +980,8 @@ export function buildChatItems(
     const isRead = (item: ChatItem) =>
       isInput(item) &&
       item.kind === "message" &&
-      (steerTargetRunId(item.message) === currentRunId ||
+      (readPendingSendStatus(item.message)?.state === "steering" ||
+        steerTargetRunId(item.message) === currentRunId ||
         (answered < 0 && persistedMessageEntryId(item.message) !== null));
     const unread = following.findIndex((item) => !isRead(item));
     const progressIndex = unread < 0 ? items.length : contentEnd + unread;

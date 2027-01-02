@@ -26,12 +26,13 @@ export const scheduledNoticePreparations = new WeakMap<() => void, PrepareNotice
 
 export const scheduledNoticeWrites = new WeakMap<() => void, () => Promise<void> | undefined>();
 
+type PreparePrompt = (source?: "transport", readerSignal?: AbortSignal) => Promise<void>;
+
 export const scheduledNoticeStarts = new WeakMap<
   (runId: string) => void,
-  (runId: string, source?: "transport") => Promise<void>
+  (runId: string, ...args: Parameters<PreparePrompt>) => Promise<void>
 >();
 
-type PreparePrompt = (source?: "transport") => Promise<void>;
 const prompts = new AsyncLocalStorage<ReadonlyMap<string, PreparePrompt>>();
 
 export function withScheduledNoticePrompt<T>(
@@ -42,6 +43,9 @@ export function withScheduledNoticePrompt<T>(
   return prepare ? prompts.run(new Map([[runId, prepare]]), run) : run();
 }
 
-export function scheduledNoticePrompt(runId: string | undefined) {
-  return runId ? prompts.getStore()?.get(runId) : undefined;
+export function scheduledNoticePrompt(runId: string | undefined, readerSignal?: AbortSignal) {
+  const prepare = runId ? prompts.getStore()?.get(runId) : undefined;
+  return prepare && readerSignal
+    ? (source?: "transport") => prepare(source, readerSignal)
+    : prepare;
 }

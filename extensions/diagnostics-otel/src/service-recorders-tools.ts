@@ -67,8 +67,11 @@ export function createToolAndSystemRecorders(
     };
     runtime.addRunAttrs(spanAttrs, evt);
     assignOtelToolIdentityAttributes(spanAttrs, evt);
-    if (evt.type === "tool.execution.error" && evt.errorCode) {
-      spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
+    if (evt.type === "tool.execution.error") {
+      spanAttrs["error.type"] = normalizeDiagnosticValue(evt.errorCategory, "other");
+      if (evt.errorCode) {
+        spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
+      }
     }
     assignOtelToolContentAttributes(spanAttrs, toolContent, runtime.captureContent);
     const tracked = runtime.takeTrackedTrustedSpan(evt, metadata);
@@ -216,7 +219,9 @@ export function createToolAndSystemRecorders(
       if (evt.failureKind) {
         attrs["openclaw.failureKind"] = evt.failureKind;
       }
-      runtime.execProcessDurationHistogram.record(evt.durationMs, attrs);
+      if (!isInternalDiagnosticEventMetadata(metadata)) {
+        runtime.execProcessDurationHistogram.record(evt.durationMs, attrs);
+      }
       if (!runtime.tracesEnabled) {
         return;
       }
@@ -334,18 +339,18 @@ export function createToolAndSystemRecorders(
         evt.durationMs !== undefined
       ) {
         const { durationMs } = evt;
+        const attrs = {
+          "openclaw.sqlite.kind": "read",
+          "openclaw.sqlite.request_class":
+            evt.name === "state.read" ? "state-read" : "history-page",
+        };
+        assignOptionalNumberAttrs(attrs, "openclaw.postgresql.", {
+          statement_ms: postgres.statementMs,
+          bridge_ms: postgres.bridgeMs,
+          round_trips: postgres.roundTrips,
+        });
         dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
-          recordDatabaseRequest(
-            runtime,
-            {
-              "openclaw.sqlite.kind": "read",
-              "openclaw.sqlite.request_class":
-                evt.name === "state.read" ? "state-read" : "history-page",
-            },
-            durationMs,
-            endTimeMs,
-            batch,
-          ),
+          recordDatabaseRequest(runtime, attrs, durationMs, endTimeMs, batch),
         );
       }
       if (traceContext && root === true) {
@@ -378,14 +383,7 @@ export function createToolAndSystemRecorders(
           endTimeMs,
           ...(linkedContext ? { links: [{ context: linkedContext }] } : {}),
           ...(metadata.trusted
-            ? {
-                parentContext:
-                  (postAck
-                    ? undefined
-                    : dispatchSpans.parentContext(
-                        runtime.internalOrTrustedTraceContext(evt, metadata),
-                      )) ?? runtime.resolvedParentContext(evt, metadata),
-              }
+            ? { parentContext: runtime.resolvedParentContext(evt, metadata, !postAck) }
             : {}),
         },
       );

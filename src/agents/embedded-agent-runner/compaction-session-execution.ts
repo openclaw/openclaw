@@ -406,6 +406,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                 {
                   itemId: diagId,
                   requestBudget: accountingRecorder?.requestBudget,
+                  ...(accountingRecorder?.requestBudget?.replacementOnly
+                    ? { transport: { contextWindow: contextTokenBudget } }
+                    : {}),
                   requestFromEntryId: accountingRecorder?.requestFromEntryId,
                   pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
                   ...(accountingRecorder?.minimumTail ? { minimumTail: true } : {}),

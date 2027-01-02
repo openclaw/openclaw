@@ -245,12 +245,22 @@ suite.define(() => {
       await polledAttribute(model, "aria-busy").toBe("false");
       await polledVisible(voice).toBe(true);
 
-      const measureGap = async () => {
-        const [modelBox, voiceBox] = await Promise.all([model.boundingBox(), voice.boundingBox()]);
-        return modelBox && voiceBox ? voiceBox.x - right(modelBox) : null;
-      };
-      await expect.poll(measureGap).toBeGreaterThanOrEqual(0);
-      await expect.poll(measureGap).toBeLessThanOrEqual(16);
+      const effort = composer.locator(".chat-controls__effort-picker--reserved");
+      await polledVisible(effort).toBe(true);
+      for (const [before, after] of [
+        [model, effort],
+        [effort, voice],
+      ] as const) {
+        const measureGap = async () => {
+          const [beforeBox, afterBox] = await Promise.all([
+            before.boundingBox(),
+            after.boundingBox(),
+          ]);
+          return beforeBox && afterBox ? afterBox.x - right(beforeBox) : null;
+        };
+        await expect.poll(measureGap).toBeGreaterThanOrEqual(0);
+        await expect.poll(measureGap).toBeLessThanOrEqual(16);
+      }
     });
   });
 

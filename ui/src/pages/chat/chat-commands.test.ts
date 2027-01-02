@@ -27,8 +27,14 @@ import { beginChatSending } from "./chat-send-state.ts";
 
 it("keeps a newer send busy when a delayed redirect is acknowledged", async () => {
   const ack = createDeferred<{ status: string; runId: string }>();
+  const sent = createDeferred();
   const host = makeChatHost({
-    requestHandlers: { "chat.send": () => ack.promise },
+    requestHandlers: {
+      "chat.send": () => {
+        sent.resolve();
+        return ack.promise;
+      },
+    },
     renderLifecycle: {
       afterCommit: (_effect, onCancel) => {
         onCancel?.();
@@ -41,12 +47,11 @@ it("keeps a newer send busy when a delayed redirect is acknowledged", async () =
     ack.resolve({ status: "started", runId: "redirect-run" });
     await redirect;
   });
-  await vi.waitFor(() =>
-    expect(host.request).toHaveBeenCalledWith(
-      "chat.send",
-      expect.objectContaining({ queueMode: "interrupt" }),
-      expect.anything(),
-    ),
+  await Promise.race([sent.promise, redirect]);
+  expect(host.request).toHaveBeenCalledWith(
+    "chat.send",
+    expect.objectContaining({ queueMode: "interrupt" }),
+    expect.anything(),
   );
   const sendingSessionKey = host.sessionKey;
   const finishSending = beginChatSending(
@@ -114,6 +119,7 @@ describe("refreshSlashCommands", () => {
       agentId: "main",
       sessionKey: "agent:main:sam",
       includeArgs: true,
+      provider: "webchat",
       scope: "text",
     });
     await refresh("agent:main:alex");
@@ -157,7 +163,7 @@ describe("refreshSlashCommands", () => {
     expect(commandByName("alpha_skill")).toBeDefined();
     const projectRequest = (projectId: string) => [
       "commands.list",
-      { agentId: "main", projectId, includeArgs: true, scope: "text" },
+      { agentId: "main", projectId, includeArgs: true, provider: "webchat", scope: "text" },
     ];
     expect(request.mock.calls).toEqual([
       projectRequest("project-alpha"),
@@ -187,6 +193,7 @@ describe("refreshSlashCommands", () => {
       agentId: "main",
       sessionKey,
       includeArgs: true,
+      provider: "webchat",
       scope: "text",
     });
     await refreshScoped('["wt",null]');
@@ -205,6 +212,7 @@ describe("refreshSlashCommands", () => {
     await refreshSlashCommands({ client });
     expect(request).toHaveBeenCalledWith("commands.list", {
       includeArgs: true,
+      provider: "webchat",
       scope: "text",
     });
     expect(commandByName("pair")).toMatchObject({

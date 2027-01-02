@@ -78,7 +78,8 @@ import {
   reduceChatSessionProjection,
   publishChatSessionProjection,
 } from "./history-merge.ts";
-import { applySessionMessagePayload } from "./session-message-apply.ts";
+import { restoreSavedRecordings } from "./saved-recordings.ts";
+import { applyHistoryDeltaMessages } from "./session-message-apply.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
 import {
   isLiveTerminalForRun,
@@ -103,7 +104,7 @@ function loadHeldHistoryGap() {
   return import("./chat-history-held-gap.ts");
 }
 
-function lastHistoryMessage(messages: readonly unknown[] | undefined, delta = false) {
+export function lastHistoryMessage(messages: readonly unknown[] | undefined, delta = false) {
   const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
   return unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
 }
@@ -129,7 +130,7 @@ function hasCompletedReply(messages: unknown[] | undefined, runId: string, delta
   return completedReply(messages, runId, delta) !== undefined;
 }
 
-function confirmsCompletedTurn(
+export function confirmsCompletedTurn(
   result: ChatHistoryResult | ChatHistoryDeltaResult,
   sessionId: string,
   runId: string,
@@ -804,6 +805,9 @@ export async function hydrateChatHistory(
         );
       }
       state.currentSessionId = sessionId;
+      if (startup || !requests.acceptedHistory || sessionId !== previousSessionId) {
+        void restoreSavedRecordings(state, response).catch(() => {});
+      }
     };
     const applyInputs = () => {
       state.chatQueueModeOverride = response.sessionInfo?.queueMode;
@@ -827,10 +831,7 @@ export async function hydrateChatHistory(
         throw new Error("chat history delta omitted uncached session metadata");
       }
       const runActive = isSessionRunStateActive(response.sessionInfo);
-      for (const payload of response.messages) {
-        applySessionMessagePayload(state, payload, runActive, { kind: "history-delta" });
-      }
-      const historyProjection = getChatSessionProjection(state);
+      const historyProjection = applyHistoryDeltaMessages(state, response.messages, runActive);
       if (Object.hasOwn(response.sessionInfo, "activeLeafEntryId")) {
         state.chatDisplayedLeafEntryId = response.sessionInfo.activeLeafEntryId?.trim() || null;
       }
@@ -848,6 +849,7 @@ export async function hydrateChatHistory(
       switchTiming?.finish("ok");
       return {
         messages: state.chatMessages,
+        receivedDelta: response,
         deltaCursor: response.deltaCursor,
         stateRevision: response.stateRevision,
         pendingInputs: response.pendingInputs,
