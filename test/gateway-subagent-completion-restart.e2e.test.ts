@@ -196,7 +196,7 @@ it
               if (restarted && currentInput.includes(RESTART_NOTICE)) {
                 rootRecoveryRequests++;
               }
-              rootReceivedChildError ||= text.includes("Gateway stopped");
+              rootReceivedChildError ||= text.includes("interrupted by Gateway restart");
               const latestUserInput = input.findLast(
                 (item) =>
                   isRecord(item) &&
