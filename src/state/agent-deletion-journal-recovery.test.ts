@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import {
+  backfillMissingAgentDeletionJournalForNodeStartup as backfill,
   reconstructAgentDeletionJournal as reconstruct,
   recordAgentDeletionRecoveryHolds as record,
   resolveAgentDeletionRecoveryHolds as resolve,
@@ -141,3 +142,45 @@ it("rejects malformed or unheld missing-table provenance", () => {
   updateReport({ missingJournal: [other] }, report);
   expect(() => missingHolds(database)).toThrow("unheld agent database");
 });
+
+function seedNodeLocalState() {
+  database.db.exec("DROP TABLE agent_deletion_journal");
+  database.db
+    .prepare("INSERT INTO schema_meta VALUES ('primary', 'global', 1, NULL, NULL, 1, 1)")
+    .run();
+}
+const journalExists = () =>
+  database.db
+    .prepare("SELECT name FROM sqlite_schema WHERE name = 'agent_deletion_journal'")
+    .get() !== undefined;
+
+it("backfills the journal only for node-local state with no agent history", () => {
+  seedNodeLocalState();
+  expect(transaction(() => backfill(database))).toBe(true);
+  expect(journalExists()).toBe(true);
+  expect(readReport(database)).toBeUndefined();
+  database.db.exec("DROP TABLE agent_deletion_journal");
+  expect(transaction(() => backfill(database))).toBe(false);
+  expect(journalExists()).toBe(false);
+});
+
+it.each(["registered", "provenance", "reconstructed"] as const)(
+  "refuses a node startup backfill when history is %s",
+  (history) => {
+    seedNodeLocalState();
+    if (history === "registered") {
+      database.db
+        .prepare("INSERT INTO agent_databases VALUES ('main', ?, 1, 1, NULL)")
+        .run(main.path);
+    } else if (history === "provenance") {
+      database.db
+        .prepare("INSERT INTO agent_provenance VALUES ('main', 'operator', NULL, 1)")
+        .run();
+    } else {
+      transaction(() => reconstruct(database, [main]));
+      database.db.exec("DROP TABLE agent_deletion_journal");
+    }
+    expect(transaction(() => backfill(database))).toBe(false);
+    expect(journalExists()).toBe(false);
+  },
+);
