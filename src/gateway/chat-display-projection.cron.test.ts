@@ -1,6 +1,8 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import {
   appendTranscriptMessage,
@@ -9,7 +11,12 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { resolveCronJobsStorePath, saveCronJobsStore } from "../cron/store.js";
+import {
+  noteCronJobsStoreCommit,
+  resolveCronJobsStorePath,
+  saveCronJobsStore,
+} from "../cron/store.js";
+import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareForwardedMessageCronJobNameResolver } from "./chat-display-projection.cron.js";
 import { projectForwardedMessages } from "./chat-display-projection.history.js";
@@ -214,4 +221,103 @@ it("batches automation names across history reads after rename and deletion with
       const ordinary = [{ role: "user", content: "No automation." }];
       expect(projectForwardedMessages(ordinary)).toBe(ordinary);
     }, /./su);
+  }));
+
+it("returns a history delta when cron names are invalidated during lookup preparation", () =>
+  withOpenClawTestState({ label: "cron-name-invalidated-preparation" }, async (state) => {
+    await captureRuntimeConfigAsyncReader()();
+    const entry = { sessionId: "destination", updatedAt: 1 };
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: entry.sessionId,
+      storePath: path.join(state.sessionsDir("main"), "sessions.json"),
+      sessionEntry: entry,
+    };
+    await replaceSessionEntry(scope, entry);
+    await replaceTranscriptEvents(scope, [{ type: "session", version: 3, id: entry.sessionId }]);
+    await appendTranscriptMessage(scope, {
+      eventId: "before",
+      message: { role: "user", content: "Before the report." },
+      now: 2,
+    });
+    const { deltaCursor } = await readChatHistoryPage({
+      entry,
+      provider: "openai",
+      sessionId: scope.sessionId,
+      storePath: scope.storePath,
+      sessionAgentId: scope.agentId,
+      canonicalKey: scope.sessionKey,
+      max: 10,
+      offset: undefined,
+      messageId: undefined,
+      maxHistoryBytes: 1_000_000,
+      effectiveMaxChars: 100_000,
+    });
+    expect(deltaCursor).toBeTypeOf("string");
+    const storePath = resolveCronJobsStorePath();
+    await saveCronJobsStore(storePath, {
+      version: 1,
+      jobs: [makeCronJob({ id: "daily-report", name: "Daily report" })],
+    });
+    const message = {
+      role: "user",
+      content: "The queue is clear.",
+      provenance: {
+        kind: "internal_system",
+        sourceTool: "cron",
+        jobId: "daily-report",
+        runId: "completed-run",
+        sourceSessionKey: "agent:main:cron:daily-report:run:completed-run",
+      },
+    };
+    await appendTranscriptMessage(scope, { eventId: "forwarded-report", message, now: 3 });
+    const read = stateReads.executeExistingOpenClawStateRead;
+    const observed = createTestCheckpoint();
+    const release = createDeferred();
+    using workerRead = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+    workerRead.mockImplementation(async (...args) => {
+      const reply = await read(...args);
+      if (args[1].type === "cron.jobNames") {
+        expect(reply).toMatchObject({
+          ok: true,
+          type: "cron.jobNames",
+          names: new Map([["daily-report", "Daily report"]]),
+        });
+        observed.resolve();
+        await release.promise;
+      }
+      return reply;
+    });
+    const pending = readChatHistoryDelta({
+      agentId: scope.agentId,
+      cursor: deltaCursor!,
+      scope,
+      sessionKey: scope.sessionKey,
+      sessionSnapshot: {},
+    });
+    try {
+      await observed.waitBefore(pending, "Name read did not reach publication");
+      noteCronJobsStoreCommit(storePath);
+      release.resolve();
+      await expect(pending).resolves.toMatchObject({
+        kind: "delta",
+        messages: [
+          {
+            message: {
+              role: "assistant",
+              content: message.content,
+              senderSession: {
+                sessionKey: message.provenance.sourceSessionKey,
+                agentId: "main",
+                label: "Automation",
+              },
+            },
+          },
+        ],
+      });
+    } finally {
+      release.resolve();
+      await pending.catch(() => undefined);
+    }
   }));
