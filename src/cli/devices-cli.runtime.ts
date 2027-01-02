@@ -1,4 +1,5 @@
 import { coerceErrorMessage as normalizeErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -60,7 +61,7 @@ import {
   stringsMatch,
 } from "./devices-cli-paired-notices.js";
 import { isUnknownRequestIdError } from "./devices-cli.unknown-id.js";
-import { ExpectedCliError } from "./expected-cli-error.js";
+import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { prepareCliGatewayStateAccess } from "./gateway-rpc.runtime.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { formatPairingApproveCommand } from "./pairing-command-format.js";
@@ -372,11 +373,16 @@ async function approvePairingWithFallback(
   }
 }
 
+const INVALID_DEVICE_PAIR_LIST_REPLY =
+  "Gateway device.pair.list reply did not include pending and paired arrays. Try again, or contact the Gateway admin if the problem persists.";
+
 function parseDevicePairingList(value: unknown): DevicePairingList {
-  const obj = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  if (!isRecord(value) || !Array.isArray(value.pending) || !Array.isArray(value.paired)) {
+    throwExpectedCliError(INVALID_DEVICE_PAIR_LIST_REPLY);
+  }
   return {
-    pending: Array.isArray(obj.pending) ? (obj.pending as PendingDevice[]) : [],
-    paired: Array.isArray(obj.paired) ? (obj.paired as PairedDevice[]) : [],
+    pending: value.pending as PendingDevice[],
+    paired: value.paired as PairedDevice[],
   };
 }
 
