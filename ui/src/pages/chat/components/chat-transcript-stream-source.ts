@@ -19,21 +19,21 @@ export function createTranscriptStreamSource(
     () => {
       const currentInput = { ...input };
       const items = buildCachedChatItems(currentInput);
-      const threadMediaMessages = projectThreadMediaMessages(
-        searchFiltering
-          ? buildCachedChatItems(
-              {
-                ...currentInput,
-                searchOpen: false,
-                searchQuery: undefined,
-                messageRecovery: undefined,
-              },
-              "unfiltered",
-            )
-          : items,
-      );
+      const unfilteredItems = searchFiltering
+        ? buildCachedChatItems(
+            {
+              ...currentInput,
+              searchOpen: false,
+              searchQuery: undefined,
+              messageRecovery: undefined,
+            },
+            "unfiltered",
+          )
+        : items;
+      const threadMediaMessages = projectThreadMediaMessages(unfilteredItems);
       return {
         items,
+        unfilteredItems,
         generation: getChatItemsGeneration(items),
         threadMediaMessages,
       };
@@ -42,9 +42,12 @@ export function createTranscriptStreamSource(
   );
   const snapshot = createMemo(source, {
     equals: (previous, next) =>
-      previous.items === next.items && previous.generation === next.generation,
+      previous.items === next.items &&
+      previous.unfilteredItems === next.unfilteredItems &&
+      previous.generation === next.generation,
   })();
   const liveIndex = findLiveStreamIndex(snapshot.items);
+  const liveStreamKey = liveIndex >= 0 ? snapshot.items[liveIndex]?.key : undefined;
   const live = createMemo(() => {
     const candidate = source().items[liveIndex];
     const part = candidate?.kind === "stream" ? candidate : undefined;
@@ -62,5 +65,5 @@ export function createTranscriptStreamSource(
   const liveReplyMissesSearch = () =>
     live().part !== undefined &&
     !input.searchQuery?.matchesStreams?.(source().items, prepareChatStreamRender);
-  return { snapshot, live, resolveLiveStream, liveReplyMissesSearch };
+  return { snapshot, live, liveStreamKey, resolveLiveStream, liveReplyMissesSearch, visible };
 }

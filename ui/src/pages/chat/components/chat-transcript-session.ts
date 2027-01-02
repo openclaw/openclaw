@@ -49,12 +49,13 @@ export type ChatTranscriptSession = {
   readonly contentElement: HTMLDivElement | null;
   readonly expandedAssistantMessages: Map<string, AssistantMessageExpansionState>;
   readonly liveAnnouncement: TranscriptAnnouncementState["current"];
+  needsLiveStreamProse(streamKey: string): boolean;
+  syncAnnouncement(announcement: TranscriptAnnouncement | null, announce: boolean): void;
   readonly canFollowEnd: boolean;
   readonly scrollElementRef: (element?: Element) => void;
   render<T>(
     rows: readonly TranscriptRow<T>[],
     renderRow: (row: TranscriptRow<T>) => TranscriptContent,
-    announcement: TranscriptAnnouncement | null,
     announce: boolean,
     header?: TranscriptHeader | null,
     presented?: PresentationValue,

@@ -183,6 +183,14 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     return this.#announcement.current;
   }
 
+  needsLiveStreamProse(streamKey: string): boolean {
+    return this.#announcement.needsLiveStreamProse(streamKey);
+  }
+
+  syncAnnouncement(announcement: TranscriptAnnouncement | null, announce: boolean): void {
+    this.#announcement.sync(announcement, announce);
+  }
+
   get canFollowEnd(): boolean {
     return this.#target === null && (this.callbacks.canFollowEnd?.() ?? true);
   }
@@ -266,7 +274,6 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
   render<T>(
     rows: readonly TranscriptRow<T>[],
     renderRow: (row: TranscriptRow<T>) => TranscriptContent,
-    announcement: TranscriptAnnouncement | null,
     announce: boolean,
     header: TranscriptHeader | null = null,
     presented: PresentationValue = true,
@@ -282,7 +289,6 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
         () => {
           painted = true;
           this.entryAnimations.sync(entryKeys, announce && !this.saved);
-          this.#announcement.sync(announcement, announce);
           this.#reveal.committed = revealRows;
           this.searchReturn.commit(revealRows.byKey);
           this.#headerHeight = header?.height ?? 0;

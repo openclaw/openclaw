@@ -255,6 +255,8 @@ const catalog = {
     attachments: {
       allowImage: "Allow image",
       attachedFile: "Attached file",
+      moreAttachmentCount: "+{count} attached file",
+      moreAttachmentsCount: "+{count} attached files",
       audio: "Audio",
       download: "Download",
       expand: "Open {filename} in the side panel",

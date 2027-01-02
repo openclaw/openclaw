@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { controlUiSessionPath, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Attachment failure announcements" });
@@ -82,4 +82,243 @@ suite.define(() => {
         },
       ),
   );
+
+  it("announces delivered attachments across same-ID updates without reading raw MEDIA directives", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const existing = {
+          role: "assistant",
+          timestamp: 1,
+          __openclaw: { id: "existing-media", seq: 1 },
+          content: [
+            { type: "text", text: "Existing answer" },
+            {
+              type: "image",
+              alt: "previous.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/prev-1/full",
+            },
+          ],
+        };
+        const gateway = await installMockGateway(page, { historyMessages: [existing] });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await page.locator(".chat-text", { hasText: "Existing answer" }).waitFor();
+
+        const announcement = page.locator(".chat-transcript-announcement");
+        expect(await announcement.getAttribute("aria-live")).toBe("polite");
+        expect(await announcement.textContent()).toBe("");
+
+        await page.evaluate(() => {
+          const el = document.querySelector(".chat-transcript-announcement");
+          const updates: string[] = [];
+          (window as unknown as { recordedAnnouncements?: string[] }).recordedAnnouncements =
+            updates;
+          if (!el) {
+            return;
+          }
+          const observer = new MutationObserver(() => {
+            const text = el.textContent?.trim() ?? "";
+            if (text) {
+              updates.push(text);
+            }
+          });
+          observer.observe(el, { childList: true, characterData: true, subtree: true });
+        });
+
+        const provisionalOnly = {
+          role: "assistant",
+          timestamp: Date.now(),
+          __openclaw: { id: "media-only-reply", seq: 2 },
+          content: [{ type: "text", text: "MEDIA:/managed/outbound/report.png" }],
+        };
+        await gateway.setHistoryMessages([existing, provisionalOnly]);
+        await gateway.emitGatewayEvent("session.message", {
+          message: provisionalOnly,
+          sessionKey: "agent:main:main",
+          messageId: "media-only-reply",
+          messageSeq: 2,
+          activeRunIds: [],
+          hasActiveRun: false,
+        });
+        await expect.poll(() => page.locator(".chat-bubble").count()).toBeGreaterThanOrEqual(2);
+        expect(await announcement.textContent()).toBe("");
+
+        const deliveredOnly = {
+          role: "assistant",
+          timestamp: provisionalOnly.timestamp,
+          __openclaw: { id: "media-only-reply", seq: 2 },
+          content: [
+            {
+              type: "image",
+              alt: "report.png",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/att-1/full",
+            },
+          ],
+        };
+        await gateway.setHistoryMessages([existing, deliveredOnly]);
+        await gateway.emitGatewayEvent("session.message", {
+          message: deliveredOnly,
+          sessionKey: "agent:main:main",
+          messageId: "media-only-reply",
+          messageSeq: 2,
+          activeRunIds: [],
+          hasActiveRun: false,
+        });
+        await expect.poll(() => announcement.textContent()).toBe("report.png");
+
+        const provisionalMixed = {
+          role: "assistant",
+          timestamp: Date.now() + 1,
+          __openclaw: { id: "mixed-reply", seq: 3 },
+          content: [{ type: "text", text: "Your report.\nMEDIA:/managed/outbound/summary.pdf" }],
+        };
+        await gateway.setHistoryMessages([existing, deliveredOnly, provisionalMixed]);
+        await gateway.emitGatewayEvent("session.message", {
+          message: provisionalMixed,
+          sessionKey: "agent:main:main",
+          messageId: "mixed-reply",
+          messageSeq: 3,
+          activeRunIds: [],
+          hasActiveRun: false,
+        });
+        await expect.poll(() => announcement.textContent()).toBe("Your report.");
+
+        const deliveredMixed = {
+          role: "assistant",
+          timestamp: provisionalMixed.timestamp,
+          __openclaw: { id: "mixed-reply", seq: 3 },
+          content: [
+            { type: "text", text: "Your report." },
+            {
+              type: "attachment",
+              attachment: {
+                kind: "document",
+                label: "summary.pdf",
+                url: "/api/chat/media/outgoing/agent%3Amain%3Amain/att-2/full",
+              },
+            },
+          ],
+        };
+        await gateway.setHistoryMessages([existing, deliveredOnly, deliveredMixed]);
+        await gateway.emitGatewayEvent("session.message", {
+          message: deliveredMixed,
+          sessionKey: "agent:main:main",
+          messageId: "mixed-reply",
+          messageSeq: 3,
+          activeRunIds: [],
+          hasActiveRun: false,
+        });
+        await expect.poll(() => announcement.textContent()).toBe("summary.pdf");
+
+        const injectedExternal = {
+          role: "assistant",
+          timestamp: Date.now() + 2,
+          __openclaw: { id: "injected-reply", seq: 4 },
+          content: [{ type: "text", text: "Your chart.\nMEDIA:https://example.com/chart.png" }],
+        };
+        await gateway.setHistoryMessages([
+          existing,
+          deliveredOnly,
+          deliveredMixed,
+          injectedExternal,
+        ]);
+        await gateway.emitGatewayEvent("session.message", {
+          message: injectedExternal,
+          sessionKey: "agent:main:main",
+          messageId: "injected-reply",
+          messageSeq: 4,
+          activeRunIds: [],
+          hasActiveRun: false,
+        });
+        await expect.poll(() => announcement.textContent()).toBe("Your chart. chart.png");
+
+        const updates = await page.evaluate(
+          () =>
+            (window as unknown as { recordedAnnouncements?: string[] }).recordedAnnouncements ?? [],
+        );
+        expect(updates).toEqual([
+          "report.png",
+          "Your report.",
+          "summary.pdf",
+          "Your chart. chart.png",
+        ]);
+        for (const update of updates) {
+          expect(update).not.toContain("MEDIA:");
+          expect(update).not.toContain("/managed/outbound/");
+        }
+      },
+    ));
+
+  it("keeps inherited Side chat attachments quiet when Show context opens", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1120, height: 680 } },
+      async ({ page }) => {
+        const key = "agent:main:dashboard:side-attachment";
+        await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [
+            {
+              key,
+              createdVia: "operator",
+              createdSurface: "side-chat",
+              titlePending: true,
+              kind: "direct",
+              updatedAt: Date.now(),
+            },
+          ],
+          historyMessages: [
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "image",
+                  alt: "report.png",
+                  url: "/api/chat/media/outgoing/agent%3Amain%3Aplan/side-report-1/full",
+                },
+              ],
+              __openclaw: {
+                id: "side-inherited-report",
+                seq: 1,
+                transcriptPosition: {
+                  source: "example",
+                  rawSeq: 1,
+                  inherited: true,
+                },
+              },
+            },
+          ],
+        });
+        await page.goto(new URL(controlUiSessionPath(key), suite.server.baseUrl).href);
+        await expect
+          .poll(() => page.locator(".chat-pane__session-title-text").textContent())
+          .toBe("Side chat");
+        const announcement = page.locator(".chat-transcript-announcement");
+        expect(await announcement.textContent()).toBe("");
+        await page.evaluate(() => {
+          const el = document.querySelector(".chat-transcript-announcement");
+          const mutations: string[] = [];
+          (
+            window as unknown as { recordedSideChatMutations?: string[] }
+          ).recordedSideChatMutations = mutations;
+          if (!el) {
+            return;
+          }
+          new MutationObserver(() => {
+            mutations.push(el.textContent ?? "");
+          }).observe(el, { childList: true, subtree: true, characterData: true });
+        });
+        const show = page.getByRole("button", { name: "Show context", exact: true });
+        await show.click();
+        await page.getByRole("button", { name: "Hide context", exact: true }).waitFor();
+        await expect.poll(() => page.locator(".chat-bubble").count()).toBeGreaterThanOrEqual(1);
+        await page.waitForTimeout(200);
+        const sideChatMutations = await page.evaluate(
+          () =>
+            (window as unknown as { recordedSideChatMutations?: string[] })
+              .recordedSideChatMutations ?? [],
+        );
+        expect(sideChatMutations).toEqual([]);
+        expect(await announcement.textContent()).toBe("");
+      },
+    ));
 });

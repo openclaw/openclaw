@@ -35,7 +35,7 @@ export function transcriptMessageSourceKey(message: unknown): string | null {
 
 const messageProjectionDigests = new WeakMap<object, string>();
 
-function messageProjectionDigest(message: unknown): string {
+export function messageProjectionDigest(message: unknown): string {
   if (message && typeof message === "object") {
     const cached = messageProjectionDigests.get(message);
     if (cached) {
@@ -53,6 +53,13 @@ function messageProjectionDigest(message: unknown): string {
     messageProjectionDigests.set(message, digest);
   }
   return digest;
+}
+
+export function formatTranscriptMessageKey(message: unknown, transcriptKey: string): string {
+  const record = asRecord(message);
+  const callId = typeof record?.toolCallId === "string" ? record.toolCallId : "";
+  const role = typeof record?.role === "string" ? record.role : "unknown";
+  return callId ? `tool:${role}:${callId}:${transcriptKey}` : `msg:${transcriptKey}`;
 }
 
 export function buildMessageItems<Message>(
@@ -75,13 +82,9 @@ export function buildMessageItems<Message>(
       : (sourceKey ?? "legacy");
     const occurrence = projectionOccurrences.get(projectionKey) ?? 0;
     projectionOccurrences.set(projectionKey, occurrence + 1);
-    const record = asRecord(message);
-    const callId = typeof record?.toolCallId === "string" ? record.toolCallId : "";
-    const role = typeof record?.role === "string" ? record.role : "unknown";
-    const transcriptKey = `${projectionKey}:${occurrence}`;
     return {
       kind: "message",
-      key: callId ? `tool:${role}:${callId}:${transcriptKey}` : `msg:${transcriptKey}`,
+      key: formatTranscriptMessageKey(message, `${projectionKey}:${occurrence}`),
       message,
     };
   });

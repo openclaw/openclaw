@@ -43,7 +43,6 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     const element = session.render(
       rows,
       (row) => (row.kind === "content" ? row.content : null),
-      null,
       false,
     );
     if (element.parentElement !== viewport) {

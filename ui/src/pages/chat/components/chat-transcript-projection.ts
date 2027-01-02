@@ -7,6 +7,7 @@ import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { isRealUserInput } from "../../../lib/chat/message-normalizer.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
+import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
@@ -31,6 +32,7 @@ import {
 } from "../chat-thread.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { buildChatArchiveNotice } from "./chat-divider.ts";
+import { readLocalAttachmentAvailabilitySettlement } from "./chat-message-attachment-availability.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
@@ -49,7 +51,10 @@ import {
   createLiveStatusSignature,
   projectTranscriptActivity,
 } from "./chat-transcript-activity.ts";
-import { latestTranscriptAnnouncement } from "./chat-transcript-announcement.ts";
+import {
+  findProjectedMessageByKey,
+  latestTranscriptAnnouncement,
+} from "./chat-transcript-announcement.ts";
 import {
   resolveTranscriptAssistantIdentity,
   resolveTranscriptAvatarPlacement,
@@ -183,10 +188,8 @@ export function projectChatTranscript(
         }
       : undefined,
   } satisfies Parameters<typeof buildCachedChatItems>[0];
-  const { snapshot, live, resolveLiveStream, liveReplyMissesSearch } = createTranscriptStreamSource(
-    chatItemsInput,
-    searchFiltering,
-  );
+  const { snapshot, live, liveStreamKey, resolveLiveStream, liveReplyMissesSearch, visible } =
+    createTranscriptStreamSource(chatItemsInput, searchFiltering);
   const chatItems = snapshot.items;
   state.transcriptRenderContext.artworkFrame = chatItems;
   const {
@@ -210,7 +213,7 @@ export function projectChatTranscript(
     session: props.transcriptMetadata ?? activeSession,
   };
   const transcriptChain = projectTranscriptChain(chatItems, transcriptChainOptions);
-  const { collapsedItems, transcriptItems, continuations } = transcriptChain;
+  const { transcriptItems, continuations } = transcriptChain;
   if (state.observedWorkRun?.sessionKey !== props.sessionKey) {
     state.observedWorkRun = undefined;
   }
@@ -798,6 +801,25 @@ export function projectChatTranscript(
     row.kind === "item"
       ? renderItem(row.key === liveItem?.key ? liveItem : row.item)
       : (contentRows.find((content) => content.key === row.key)?.content ?? row.content);
+  const announcementMediaOptions = {
+    sessionKey: props.sessionKey,
+    agentId: props.currentAgentId ?? props.fullMessageAgentId,
+    policyKey: mediaPolicyKey,
+    connectionEpoch: props.connectionEpoch,
+    resourceBasePath: props.resourceBasePath,
+    authToken: props.assistantAttachmentAuthToken,
+  };
+  const parkedAvailability = createParkedProjection(
+    () => readLocalAttachmentAvailabilitySettlement(announcementMediaOptions),
+    () => {
+      const transcriptVisible = props.transcriptVisible ?? true;
+      const panePresented =
+        typeof transcriptVisible === "object" ? transcriptVisible.isPresented() : transcriptVisible;
+      return panePresented && visible()();
+    },
+  );
+  let syncedSettledStreamAnnounce: boolean | undefined;
+  let syncedSettledStreamAvailabilityVersion: number | undefined;
   return {
     isDirectThread,
     positionIndex: showLoadingSkeleton
@@ -815,25 +837,69 @@ export function projectChatTranscript(
     isLoading,
     showLoadingSkeleton,
     searchOpen: search.open,
-    renderRows: (header: TranscriptHeader | null = null) => {
-      transcript.layout.ready = !props.loading;
-      return transcript.render(
-        transcriptRows,
-        renderRow,
+    syncAnnouncement: () => {
+      const announce =
+        props.announceTranscript !== false && !search.open && !props.loading && !props.restoring;
+      const availabilitySettlement = parkedAvailability();
+      const localAvailabilityVersion = availabilitySettlement.version;
+      if (
+        syncedSettledStreamAnnounce === announce &&
+        syncedSettledStreamAvailabilityVersion === localAvailabilityVersion &&
+        liveStreamKey !== undefined &&
+        !transcript.needsLiveStreamProse(liveStreamKey)
+      ) {
+        return;
+      }
+      const shouldReadLive =
+        liveStreamKey !== undefined && transcript.needsLiveStreamProse(liveStreamKey);
+      const currentLive = shouldReadLive ? live().part : undefined;
+      const announcementChain = searchFiltering
+        ? projectTranscriptChain(snapshot.unfilteredItems, {
+            ...transcriptChainOptions,
+            searchActive: false,
+            session: activeSession,
+          })
+        : transcriptChain;
+      transcript.syncAnnouncement(
         {
           reply: latestTranscriptAnnouncement(
-            collapsedItems,
-            liveItem,
+            announcementChain.collapsedItems,
+            searchFiltering ? undefined : liveItem,
             activeSession?.createdSurface === "side-chat",
+            currentLive
+              ? (streamPart) =>
+                  currentLive.key === streamPart.key ? currentLive.text : streamPart.text
+              : undefined,
+            announcementMediaOptions,
           ),
-          fallback: transcriptChain.fallback,
+          fallback: announcementChain.fallback,
           attempt:
             attempting && fallbackModel && props.runId
               ? { runId: props.runId, model: fallbackModel, text: attempting }
               : undefined,
           saved,
           messages: props.messages,
+          mediaOptions: announcementMediaOptions,
+          availabilitySettlement,
+          sideChat: activeSession?.createdSurface === "side-chat",
+          resolveProjectedMessage: (partKey) =>
+            findProjectedMessageByKey(announcementChain.collapsedItems, partKey),
         },
+        announce,
+      );
+      if (liveStreamKey !== undefined && !transcript.needsLiveStreamProse(liveStreamKey)) {
+        syncedSettledStreamAnnounce = announce;
+        syncedSettledStreamAvailabilityVersion = localAvailabilityVersion;
+      } else {
+        syncedSettledStreamAnnounce = undefined;
+        syncedSettledStreamAvailabilityVersion = undefined;
+      }
+    },
+    renderRows: (header: TranscriptHeader | null = null) => {
+      transcript.layout.ready = !props.loading;
+      return transcript.render(
+        transcriptRows,
+        renderRow,
         props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
         header,
         props.transcriptVisible ?? true,

@@ -174,7 +174,7 @@ export async function mountTestTranscript(
   const renderRows = (rows: readonly TestContentRow[]) => {
     currentRows = rows;
     currentSession = transcript.renderSession(`agent:main:${paneId}`, (session) => session);
-    render(currentSession.render(rows, rowContent, null, false), container);
+    render(currentSession.render(rows, rowContent, false), container);
     transcript.update();
     flush();
   };
@@ -224,5 +224,5 @@ export const contact = (identifier: number, target: EventTarget, x = 0, y = 100)
 
 export function renderReadyRows(session: ChatTranscriptSession, rows: readonly TranscriptRow[]) {
   session.layout.ready = true;
-  return session.render(rows, rowContent, null, false);
+  return session.render(rows, rowContent, false);
 }

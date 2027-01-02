@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -54,6 +55,109 @@ const ASSISTANT_ATTACHMENT_METADATA_FETCH_TIMEOUT_MS = 30_000;
 export const ASSISTANT_ATTACHMENT_MEDIA_TICKET_REFRESH_SKEW_MS = 30_000;
 export const ASSISTANT_ATTACHMENT_MEDIA_TICKET_MAX_REFRESH_RETRIES = 2;
 
+export type LocalAttachmentSettlementSnapshot = {
+  readonly version: number;
+  readonly events: readonly { readonly version: number; readonly messageId?: string }[];
+};
+
+const localAttachmentAvailabilitySignals = new Map<
+  string,
+  readonly [
+    () => LocalAttachmentSettlementSnapshot,
+    (
+      update: (value: LocalAttachmentSettlementSnapshot) => LocalAttachmentSettlementSnapshot,
+    ) => void,
+  ]
+>();
+const resourceSessionScopes = new WeakMap<object, { scopeKey: string; messageId?: string }>();
+const MAX_TRACKED_AVAILABILITY_SCOPES = 64;
+const MAX_TRACKED_SETTLEMENT_EVENTS = 64;
+
+function assistantAttachmentSessionScope(options: ImageRenderOptions): string {
+  return JSON.stringify([
+    options.connectionEpoch ?? 0,
+    options.resourceBasePath ?? "",
+    options.authToken?.trim() ?? "",
+    options.sessionKey,
+    options.agentId,
+  ]);
+}
+
+function getLocalAttachmentAvailabilitySignal(scopeKey: string) {
+  let entry = localAttachmentAvailabilitySignals.get(scopeKey);
+  if (entry) {
+    localAttachmentAvailabilitySignals.delete(scopeKey);
+    localAttachmentAvailabilitySignals.set(scopeKey, entry);
+    return entry;
+  }
+  entry = createSignal<LocalAttachmentSettlementSnapshot>({ version: 0, events: [] });
+  localAttachmentAvailabilitySignals.set(scopeKey, entry);
+  if (localAttachmentAvailabilitySignals.size > MAX_TRACKED_AVAILABILITY_SCOPES) {
+    const oldest = localAttachmentAvailabilitySignals.keys().next().value;
+    if (oldest !== undefined) {
+      localAttachmentAvailabilitySignals.delete(oldest);
+    }
+  }
+  return entry;
+}
+
+export function readLocalAttachmentAvailabilitySettlement(
+  options: ImageRenderOptions = {},
+): LocalAttachmentSettlementSnapshot {
+  return getLocalAttachmentAvailabilitySignal(assistantAttachmentSessionScope(options))[0]();
+}
+
+function isExpiredAvailableAttachmentTicket(
+  availability: AssistantAttachmentAvailability | undefined,
+  now = Date.now(),
+): boolean {
+  return Boolean(
+    availability?.status === "available" &&
+    availability.mediaTicket &&
+    availability.mediaTicketExpiresAt !== undefined &&
+    availability.mediaTicketExpiresAt <= now,
+  );
+}
+
+function isTerminalUnavailableAttachment(
+  availability: AssistantAttachmentAvailability | undefined,
+): boolean {
+  if (availability?.status !== "unavailable") {
+    return false;
+  }
+  return (
+    (!availability.recoverable || Boolean(availability.retryAttempted)) && !availability.canAllow
+  );
+}
+
+export type LocalAttachmentAnnouncementState = "available" | "pending" | "terminal-unavailable";
+
+export function readResolvedLocalAttachmentAnnouncementState(
+  source: string,
+  options: ImageRenderOptions = {},
+): LocalAttachmentAnnouncementState {
+  const cacheScope = assistantAttachmentCacheScope(source, options);
+  const resource = readChatMediaResource<AssistantAttachmentAvailability>(
+    "assistant-attachment",
+    JSON.stringify([cacheScope, options.policyKey]),
+  );
+  const value = resource?.value;
+  if (value?.status === "available" && !isExpiredAvailableAttachmentTicket(value)) {
+    return "available";
+  }
+  if (isTerminalUnavailableAttachment(value)) {
+    return "terminal-unavailable";
+  }
+  return "pending";
+}
+
+export function isResolvedLocalAttachmentAvailable(
+  source: string,
+  options: ImageRenderOptions = {},
+): boolean {
+  return readResolvedLocalAttachmentAnnouncementState(source, options) === "available";
+}
+
 export function resolveAssistantAttachmentAvailability(
   source: string,
   options: ImageRenderOptions = {},
@@ -88,12 +192,7 @@ export function resolveAssistantAttachmentAvailability(
     ) {
       resource.retryAttempted = true;
       resource.value = undefined;
-    } else if (
-      cached.status === "available" &&
-      cached.mediaTicket &&
-      cached.mediaTicketExpiresAt !== undefined &&
-      cached.mediaTicketExpiresAt <= now
-    ) {
+    } else if (isExpiredAvailableAttachmentTicket(cached, now)) {
       const unavailable = createUnavailableAssistantAttachment(
         t("chat.attachments.unavailable"),
         resource.retryAttempted,
@@ -413,6 +512,10 @@ function observeAssistantAttachment(source: string, options: ImageRenderOptions)
     source,
     cacheScope,
   );
+  resourceSessionScopes.set(resource, {
+    scopeKey: assistantAttachmentSessionScope(options),
+    messageId: options.messageId,
+  });
   if (resource.subscribers.size > 0 && !resource.releaseAuthRecovery) {
     resource.releaseAuthRecovery = subscribeBrowserAuthRestored(() => {
       if (
@@ -435,6 +538,12 @@ function setAssistantAttachmentAvailability(
   if (!isChatMediaResourceCurrent(resource)) {
     return;
   }
+  const sessionMeta = resourceSessionScopes.get(resource);
+  const becameAvailable =
+    availability.status === "available" && resource.value?.status !== "available";
+  const becameTerminalUnavailable =
+    isTerminalUnavailableAttachment(availability) &&
+    !isTerminalUnavailableAttachment(resource.value);
   resource.value = availability;
   resource.retainedImage = undefined;
   resource.retainUntil =
@@ -442,6 +551,22 @@ function setAssistantAttachmentAvailability(
       ? (availability.mediaTicketExpiresAt ?? Number.POSITIVE_INFINITY)
       : undefined;
   scheduleAssistantAttachmentRefresh(resource, availability);
+  if (sessionMeta && (becameAvailable || becameTerminalUnavailable)) {
+    const signal = localAttachmentAvailabilitySignals.get(sessionMeta.scopeKey);
+    if (signal) {
+      signal[1]((prev) => {
+        const nextVersion = prev.version + 1;
+        const nextEvents = [
+          ...prev.events,
+          {
+            version: nextVersion,
+            ...(sessionMeta.messageId ? { messageId: sessionMeta.messageId } : {}),
+          },
+        ].slice(-MAX_TRACKED_SETTLEMENT_EVENTS);
+        return { version: nextVersion, events: nextEvents };
+      });
+    }
+  }
 }
 
 function scheduleAssistantAttachmentRefresh(
