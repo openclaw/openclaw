@@ -1077,26 +1077,27 @@ test("clicks the edited inline callback and stores the answer only in the privat
   assert.deepEqual(row.raw, { "@type": "callbackQueryAnswer", text: "private answer" });
 });
 
-test("rechecks the keyboard after an earlier send ran past the button wait", async (t) => {
-  for (const deleted of [false, true]) {
+test("rechecks eligible buttons after an earlier send outlasts the wait", async (t) => {
+  const target = { chat_id: chatId, message_id: 8 };
+  const edit = { _: "updateMessageEdited", ...target, edit_date: 123 };
+  const remove = { _: "updateDeleteMessages", chat_id: chatId, message_ids: [8] };
+  const cases = [
+    [{ ...edit, reply_markup: keyboard("bmV3") }, "bmV3"],
+    [{ ...edit, reply_markup: null }, null],
+    [edit, null],
+    [{ ...remove, is_permanent: true }, null],
+    [{ ...remove, from_cache: true }, "b2xk"],
+    [{ _: "updateMessageContent", ...target, new_content: message(8, "changed").content }, null],
+  ];
+  for (const [update, expected] of cases) {
     const { options, requests, invoke, add } = nativeFixture(t);
     let now = startedAt;
     invoke((request, n) => {
       if (n === 1) {
         add(message(8, "pick", { reply_markup: keyboard("b2xk") }));
-        now += click.timeoutMs + 1;
+        now += click.timeoutMs;
         add(message(9, "pick", { reply_markup: keyboard("bGF0ZQ==") }));
-        options.client.emit(
-          "update",
-          deleted
-            ? { _: "updateDeleteMessages", chat_id: chatId, message_ids: [8], is_permanent: true }
-            : {
-                _: "updateMessageEdited",
-                chat_id: chatId,
-                message_id: 8,
-                reply_markup: keyboard("bmV3"),
-              },
-        );
+        options.client.emit("update", update);
         return message(baseId, "");
       }
       return { _: "callbackQueryAnswer" };
@@ -1106,10 +1107,15 @@ test("rechecks the keyboard after an earlier send ran past the button wait", asy
       clock: () => now,
       actions: [{ type: "send", text: "slow" }, click],
     });
-    assert.equal(result.actions[1].status, deleted ? "failed" : "completed");
-    assert.equal(requests.length, deleted ? 1 : 2);
-    if (!deleted) {
-      assert.equal(requests[1].payload.data, "bmV3");
+    assert.equal(
+      result.actions[1].status,
+      expected ? "completed" : "failed",
+      JSON.stringify(update),
+    );
+    assert.equal(requests.length, expected ? 2 : 1);
+    if (expected) {
+      assert.equal(requests[1].message_id, 8);
+      assert.equal(requests[1].payload.data, expected);
     }
   }
 });

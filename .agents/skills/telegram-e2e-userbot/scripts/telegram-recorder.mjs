@@ -486,7 +486,9 @@ class TelegramRecorder {
         break;
       }
       case "updateMessageEdited":
-        if (target && Object.hasOwn(update, "reply_markup")) {
+        // TDLib omits null objects in JSON. An absent field in this edit
+        // clears the keyboard and must retire the old callback payload.
+        if (target) {
           target.markup = update.reply_markup;
         }
         this.#append(
