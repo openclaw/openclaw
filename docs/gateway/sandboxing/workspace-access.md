@@ -149,7 +149,12 @@ re-enable that same watcher. Review its command, working directory and new sandb
 approving. Cancel to leave the watcher disabled. Recreating the container alone doesn't
 authorize a changed workspace.
 
-If OpenClaw can't check a mount, restore the original engine connection and retry.
+An older shared container can still mount the parent folder even after you switch
+to agent or session scope. Keep the selected Docker or Podman engine available when
+opening a private sandbox with `none` or `ro` access. With `none`, **Files** also needs
+that connection to preview files in the sandbox. If OpenClaw can't check a mount,
+restore the original engine connection and retry.
+
 A private workspace can stay on a separate disk through a symbolic link or junction.
 Keep its target outside sandbox roots and agent workspaces. If the link breaks, restore
 the original target so the chat keeps its files. The shared folder itself must be a

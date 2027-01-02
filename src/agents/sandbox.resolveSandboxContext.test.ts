@@ -123,6 +123,12 @@ function backendFixture(...args: Parameters<typeof registerSandboxBackend>) {
   return { [Symbol.dispose]: registerSandboxBackend(...args) };
 }
 
+async function emptySharedInventory() {
+  return vi
+    .spyOn(await import("./sandbox/shared-workspace-transition.js"), "findSharedParent")
+    .mockResolvedValue(undefined);
+}
+
 let sandboxFixtureRoot = "";
 let sandboxFixtureCount = 0;
 
@@ -148,6 +154,7 @@ describe("resolveSandboxContext", () => {
   it.each(["rw", "none"] as const)(
     "protects initially absent skill roots in a %s workspace",
     async (workspaceAccess) => {
+      using discovery = await emptySharedInventory();
       const workspaceDir = await createSandboxFixtureDir("absent-skills");
       const config = sandboxConfig("docker", {
         workspaceAccess,
@@ -161,6 +168,9 @@ describe("resolveSandboxContext", () => {
       if (!workspace) {
         throw new Error("expected sandbox workspace resolution");
       }
+      expect(discovery.mock.calls.map(([backend]) => backend)).toEqual(
+        workspaceAccess === "none" ? ["docker"] : [],
+      );
       expect(workspace.workspaceAccess).toBe(workspaceAccess);
       const mounts = resolveWorkspaceMounts({
         ...workspace,
@@ -232,6 +242,7 @@ describe("resolveSandboxContext", () => {
     "qualifies %s helpers on the protected mount for read-only /agent",
     async (backend) => {
       syncSkillsToWorkspaceMock.mockClear();
+      using discovery = await emptySharedInventory();
       const workspaceDir = await createSandboxFixtureDir("protected-skills");
       const config = sandboxConfig(backend, {
         workspaceRoot: path.join(workspaceDir, "sandboxes"),
@@ -252,6 +263,7 @@ describe("resolveSandboxContext", () => {
       });
       try {
         expect(context?.backendId).toBe(backend);
+        expect(discovery.mock.calls[0]?.[0]).toBe(backend);
         expect(syncSkillsToWorkspaceMock).toHaveBeenCalled();
         for (const [options] of syncSkillsToWorkspaceMock.mock.calls) {
           expect(options.sandboxRuntime?.guestSkillsDir).toBe("/openclaw/skills");
@@ -619,6 +631,7 @@ describe("resolveSandboxContext", () => {
 
   it("requests skill sync for read-only sandbox workspaces", async () => {
     syncSkillsToWorkspaceMock.mockClear();
+    using discovery = await emptySharedInventory();
     const bundledDir = await createSandboxFixtureDir("bundled");
     const workspaceDir = await createSandboxFixtureDir("workspace");
     const skillUsagePaths = [
@@ -648,6 +661,7 @@ describe("resolveSandboxContext", () => {
       throw new Error("expected sandbox workspace resolution");
     }
     expect(result.backendId).toBe("docker");
+    expect(discovery.mock.calls[0]?.[0]).toBe("docker");
     expect(typeof result.workspaceDir).toBe("string");
     const [syncOptions] = syncSkillsToWorkspaceMock.mock.calls[0] ?? [];
     expect(syncOptions).toMatchObject({

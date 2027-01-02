@@ -261,9 +261,15 @@ export function configuredSandboxRoots(cfg?: OpenClawConfig) {
   return roots;
 }
 
-export function sharedSandboxEngines(cfg?: OpenClawConfig) {
+export function sharedSandboxEngines(
+  cfg?: OpenClawConfig,
+  selectedBackend = cfg?.agents?.defaults?.sandbox?.backend,
+) {
   const defaults = cfg?.agents?.defaults?.sandbox;
   const engines = new Set<"docker" | "podman">();
+  if (selectedBackend === "docker" || selectedBackend === "podman") {
+    engines.add(selectedBackend);
+  }
   for (const agent of [undefined, ...Object.values(cfg?.agents?.entries ?? {})]) {
     const sandbox = agent?.sandbox;
     if (resolveSandboxSelection(defaults, sandbox).scope === "shared") {

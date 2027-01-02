@@ -574,7 +574,11 @@ describe("sandbox workspace preparation", () => {
       await expect(prepare()).rejects.toThrow(/previous-shared.*recreate/i);
       expect(custody).toHaveBeenCalledWith({ containerName: "previous-shared" });
     }
+    using discovery = vi
+      .spyOn(await import("./shared-workspace-transition.js"), "findSharedParent")
+      .mockResolvedValue(undefined);
     await expect(prepare()).resolves.toMatchObject({ workspaceDir: dir });
+    expect(discovery.mock.calls[0]?.[0]).toBe("docker");
   });
 
   it("cancels a stalled shared inspection and bounds requests without a caller signal", async () => {
@@ -640,6 +644,9 @@ describe("sandbox workspace preparation", () => {
 
   it("reopens a private workspace on another disk and refuses a redirect into the team folder", async () => {
     const { sandbox, dir, prepare } = await setup();
+    using discovery = vi
+      .spyOn(await import("./shared-workspace-transition.js"), "findSharedParent")
+      .mockResolvedValue(undefined);
     const disk = path.join(path.dirname(sandbox), "private-disk");
     await fs.mkdir(sandbox);
     await fs.mkdir(disk);
@@ -650,6 +657,7 @@ describe("sandbox workspace preparation", () => {
     );
     await fs.writeFile(path.join(dir, "reply"), "new");
     expect(await fs.realpath((await prepare()).workspaceDir)).toBe(await fs.realpath(disk));
+    expect(discovery.mock.calls.map(([backend]) => backend)).toEqual(["docker", "docker"]);
     expect(await fs.readFile(path.join(disk, "reply"), "utf8")).toBe("new");
     await fs.unlink(dir);
     const team = resolveSandboxWorkspaceDir(sandbox, "shared");

@@ -149,7 +149,11 @@ it("keeps an empty prompt bound while a previously used sandbox starts in the ba
     workspaceDir: root,
     skillsSnapshot: { prompt: "", skills: [], skillFilter: [] },
   };
+  using inventory = vi
+    .spyOn(await import("./shared-workspace-transition.js"), "findSharedParent")
+    .mockResolvedValue(undefined);
   const info = await ensureSandboxWorkspaceForSession(params);
+  expect(inventory.mock.calls[0]?.[0]).toBe("podman");
   if (!info?.skillsWorkspaceDir) {
     throw new Error("Missing sandbox skills directory");
   }

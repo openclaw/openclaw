@@ -23,7 +23,7 @@ import { listAgentWorkspaceDirs } from "../workspace-dirs.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
-import type { SandboxBackendHandle } from "./backend-handle.types.js";
+import type { SandboxBackendHandle, SandboxBackendId } from "./backend-handle.types.js";
 import { configuredSandboxRoots, sharedSandboxEngines } from "./config.js";
 import {
   assertSharedDockerAbsent,
@@ -164,6 +164,7 @@ export async function resolveSandboxWorkspaceRefusal(
   options: {
     config?: OpenClawConfig;
     abortSignal?: AbortSignal;
+    backend?: SandboxBackendId;
     additionalWorkspaceRoots?: readonly string[];
     agentWorkspaceDir?: string;
     direct?: boolean;
@@ -278,7 +279,7 @@ export async function resolveSandboxWorkspaceRefusal(
     }
   }
   if (!options.direct) {
-    for (const backend of sharedSandboxEngines(options.config)) {
+    for (const backend of sharedSandboxEngines(options.config, options.backend)) {
       const signal = inspectionSignal();
       try {
         const { findSharedParent } = await import("./shared-workspace-transition.js");
@@ -348,6 +349,7 @@ export async function ensureSandboxWorkspaceLayout(
   if (cfg.workspaceAccess !== "rw" || (scopeKey === "shared" && lifetime)) {
     const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir, scopeKey, {
       ...params,
+      backend: cfg.backend,
       direct: cfg.workspaceAccess === "rw",
       agentWorkspaceDir,
       turn: lifetime ? { assertCurrent, guard } : undefined,

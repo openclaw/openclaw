@@ -176,6 +176,7 @@ export async function prepareSessionFileWorkspace(
       root &&
       (await resolveSandboxWorkspaceRefusal(root, layout?.scopeKey, {
         config: cfg,
+        backend: selected.sandbox.backend,
         additionalWorkspaceRoots: sandbox?.cfg.additionalWorkspaceRoots,
       }))
     ) {

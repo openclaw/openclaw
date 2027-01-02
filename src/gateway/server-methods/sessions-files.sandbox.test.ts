@@ -44,8 +44,8 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       const cfg: OpenClawConfig = {
         ...rolePolicyConfig(),
         agents: {
-          defaults: { sandbox: { workspaceRoot: state.path("sandboxes") } },
-          entries: { main: { workspace: state.workspaceDir } },
+          defaults: { sandbox: { backend: "podman", workspaceRoot: state.path("sandboxes") } },
+          entries: { main: { workspace: state.workspaceDir, sandbox: { backend: "docker" } } },
         },
       };
       for (const name of ["none", "view"] as const) {
@@ -162,7 +162,19 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       try {
         const hostFile = path.join(state.workspaceDir, "host-only.txt");
         await fs.writeFile(hostFile, "host private bytes");
+        using discovery = vi
+          .spyOn(
+            await import("../../agents/sandbox/shared-workspace-transition.js"),
+            "findSharedParent",
+          )
+          .mockResolvedValue(undefined);
+        discovery.mockResolvedValueOnce("e".repeat(64));
+        await expect(error("list")).resolves.toMatchObject({ code: "FORBIDDEN" });
         const cold = await ok("list");
+        expect(new Set(discovery.mock.calls.map(([backend]) => backend))).toEqual(
+          new Set(["docker"]),
+        );
+        delete cfg.agents!.defaults!.sandbox!.backend;
         expect(cold.root).toBe(layout.workspaceDir);
         expect(cold.browser).toBeUndefined();
         await error("get", { path: "host-only.txt" });
@@ -180,12 +192,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         const sandbox = cfg.agents!.defaults!.sandbox!;
         sandbox.mode = "all";
         sandbox.scope = "shared";
-        using discovery = vi
-          .spyOn(
-            await import("../../agents/sandbox/shared-workspace-transition.js"),
-            "findSharedParent",
-          )
-          .mockResolvedValue(undefined);
         discovery.mockResolvedValueOnce("f".repeat(64));
         await expect(error("get", { path: "guest.txt" })).resolves.toMatchObject({
           code: "FORBIDDEN",

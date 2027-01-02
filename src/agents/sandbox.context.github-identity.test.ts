@@ -58,6 +58,10 @@ async function fixture(
     allowInSandbox: true,
   },
 ) {
+  const discovery = vi
+    .spyOn(await import("./sandbox/shared-workspace-transition.js"), "findSharedParent")
+    .mockResolvedValue(undefined);
+  onTestFinished(() => discovery.mockRestore());
   const stateDir = tempDirs.make("sandbox-github-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   const profileDir = resolveManagedGitHubProfileDir({

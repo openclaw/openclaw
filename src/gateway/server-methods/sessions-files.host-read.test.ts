@@ -214,6 +214,15 @@ it.each<[string, Partial<InternalSessionEntry>?, OpenClawConfig?]>([
   "contains previews under %s without disclosing outside file existence",
   async (_label, entry, cfg) => {
     const outsidePath = outsideFile("outside\n");
+    using inventory =
+      entry?.sandbox === "required" || cfg?.agents?.defaults?.sandbox?.mode === "all"
+        ? vi
+            .spyOn(
+              await import("../../agents/sandbox/shared-workspace-transition.js"),
+              "findSharedParent",
+            )
+            .mockResolvedValue(undefined)
+        : undefined;
     const fixture = prepareHostFileRead(entry, cfg);
     mockVisibleMessages([assistantToolCall("read", { path: outsidePath })]);
 
@@ -230,6 +239,9 @@ it.each<[string, Partial<InternalSessionEntry>?, OpenClawConfig?]>([
     }
     const inRoot = await fixture.files.ok("get", "src/readme.md");
     expect(inRoot.file.content).toBe("# Read me\n");
+    if (inventory) {
+      expect(inventory.mock.calls[0]?.[0]).toBe("docker");
+    }
   },
 );
 

@@ -30,6 +30,7 @@ async function original(
   savedRoot = "sandboxes",
   workspaceAccess: "none" | "ro" = "none",
   registered = true,
+  scope: "agent" | "session" | "shared" | null = "shared",
 ) {
   const root = await fs.realpath(state.root);
   const workspaceRoot = path.join(root, "sandboxes");
@@ -44,7 +45,7 @@ async function original(
         skipBootstrap: true,
         sandbox: {
           mode: "all",
-          scope: "shared",
+          scope: scope ?? undefined,
           backend: kind === "podman" ? "podman" : "docker",
           workspaceAccess,
           workspaceRoot,
@@ -196,6 +197,32 @@ async function original(
     file,
   };
 }
+
+it.each([
+  ["docker", "agent"],
+  ["podman", "session"],
+  ["docker", null],
+] as const)(
+  "checks the selected %s engine after leaving shared scope for %s",
+  async (kind, scope) => {
+    const { prepare, effects, live, team } = await original(
+      kind,
+      "sandboxes",
+      "none",
+      false,
+      scope,
+    );
+    await expect(prepare()).rejects.toThrow(/unregistered/i);
+    expect(await fs.readdir(path.dirname(team))).toEqual(["owner.txt"]);
+    expect(await readSharedSandboxMounts()).toEqual([]);
+    live.State.Running = false;
+    live.State.Pid = 0;
+    const { workspaceDir } = await prepare();
+    expect(workspaceDir).not.toBe(team);
+    expect((await fs.stat(workspaceDir)).isDirectory()).toBe(true);
+    expect(effects).toEqual([]);
+  },
+);
 
 it.each(["docker", "browser", "podman"] as const)(
   "keeps overlapping work out of an unregistered %s parent without taking ownership",
