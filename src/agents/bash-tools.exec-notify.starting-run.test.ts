@@ -204,12 +204,13 @@ vi.mock("../config/sessions/session-pending-input-store.js", async (importOrigin
       idempotencyKey: string;
       messageJson: string;
       disposition: string;
+      endCause?: string;
       absorbedIdempotencyKeys?: string[];
     }) => {
       await chat.storage("write");
       const row = chat.rows.find((entry) => entry.idempotency_key === input.idempotencyKey);
       if (input.kind === "finish") {
-        row!.state = input.disposition;
+        Object.assign(row!, { state: input.disposition, end_cause: input.endCause });
         await chat.storage("written");
         return;
       }
@@ -487,7 +488,7 @@ function startOver(isSaved: boolean) {
   chat.mailbox.splice(0).forEach((followUp) => followUp.drop(true));
   if (isSaved) {
     chat.rows.filter(isWaiting).forEach((row) => {
-      row.state = "cancelled";
+      Object.assign(row, { state: "cancelled", end_cause: "reset" });
     });
   }
 }
@@ -529,6 +530,7 @@ async function playChat(
   );
   const startedBy = new Map<string, Run>();
   const readableBy = new Map<string, Run>();
+  const turnOf = new Map<string, string>();
   const running: ProcessSession[] = [];
   const finished: ProcessSession[] = [];
   const polled = new Set<string>();
@@ -567,12 +569,13 @@ async function playChat(
       !seen.has(name) && !polled.has(name) && !givenUp.includes(name);
     const offered = names([joined])[0]!.split("+");
     const place = (name: string) => chat.saved.indexOf(name);
-    const last = Math.max(...offered.map(place));
     expect(joined, "an MCP job was read").not.toContain("MCP job");
     expect(
       chat.saved.filter(
         (name) =>
-          place(name) < last &&
+          offered.some(
+            (later) => place(name) < place(later) && turnOf.get(name) === turnOf.get(later),
+          ) &&
           unread(name) &&
           !offered.includes(name) &&
           !chat.unsaved.includes(name),
@@ -583,18 +586,26 @@ async function playChat(
     if (wasFull || fails) {
       return;
     }
-    const shown = [...seen].filter((name) => !polled.has(name));
-    expect(shown, "first seen out of order").toEqual(
-      chat.saved.filter((name) => shown.includes(name)),
-    );
-    const newest = chat.saved.findLastIndex((name) => shown.includes(name));
-    expect(
-      chat.saved.slice(0, Math.max(newest, 0)).filter(unread),
-      "an older result was skipped",
-    ).toEqual([]);
+    for (const turn of new Set(turnOf.values())) {
+      const saved = chat.saved.filter((name) => turnOf.get(name) === turn);
+      const shown = [...seen].filter((name) => saved.includes(name) && !polled.has(name));
+      expect(shown, "first seen out of order").toEqual(
+        saved.filter((name) => shown.includes(name)),
+      );
+      const newest = saved.findLastIndex((name) => shown.includes(name));
+      expect(
+        saved.slice(0, Math.max(newest, 0)).filter(unread),
+        "an older result was skipped",
+      ).toEqual([]);
+    }
   };
   const settleCommand = (session: ProcessSession) => {
     finished.push(session);
+    const { startedByRunId, notifyDeliveryContext, mcpTask, resumesYieldedRun } = session;
+    turnOf.set(
+      session.id,
+      JSON.stringify([startedByRunId, notifyDeliveryContext, mcpTask, resumesYieldedRun]),
+    );
     ended++;
     if (startedBy.get(session.id) === chat.active && !session.mcpTask) {
       readableBy.set(session.id, chat.active!);
@@ -1253,16 +1264,20 @@ it("stops reading saved results at the first one of another run", async () => {
 
 it("stops reading saved results once the message is full", async () => {
   startRun();
-  for (const name of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
+  const all = Array.from({ length: 20 }, (_, index) => `c${index}`);
+  for (const name of all) {
     const session = command(name);
     appendOutput(session, "stdout", "x".repeat(2_000));
     await maybeNotifyOnExit(session, "failed", false);
   }
   await settle();
-  expect(await reads()).toEqual(["a+b+c"]);
+  const [first] = await reads();
+  expect(first!.split("+").length).toBeLessThan(16);
+  expect(first!.split("+").length).toBeGreaterThan(10);
   expect(await reads()).toEqual([]);
   await accept();
-  expect(await reads()).toEqual(["d+e+f"]);
+  const [second] = await reads();
+  expect(`${first}+${second}`).toBe(all.join("+"));
 });
 
 it("reads a result once the older one that blocked it was polled", async () => {

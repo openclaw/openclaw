@@ -54,7 +54,11 @@ import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../infra/backoff.js")>()),
-  sleepWithAbort: vi.fn(async () => {}),
+  sleepWithAbort: vi.fn(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
+  }),
 }));
 
 // mock-isolation: the machine running the tests cannot be taken offline.
@@ -1316,8 +1320,20 @@ describe("recoverEmbeddedRunAttempt", () => {
     beforeEach(() => registerAgentRunContext(runId, {}));
     afterEach(() => clearAgentRunContext(runId));
 
-    it("retries once, then hands the settled transcript to the next model", async () => {
-      const fixture = await recoverAfterTransportDrop(silent);
+    const requestTimedOut = {
+      errorMessage: "Request timed out.",
+      content: [],
+      diagnostics: [],
+    } satisfies TransportDropScenario;
+
+    it.each<[string, TransportDropScenario]>([
+      ["the silence limit", silent],
+      [
+        "the configured request time",
+        { ...requestTimedOut, fallbackConfigured: true, isFinalFallbackAttempt: false },
+      ],
+    ])("retries once after %s, then hands over to the next model", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop(scenario);
       expect(fixture.recovery.action).toBe("retry");
       fixture.recovery = await fixture.recover();
       expect(fixture.recovery).toEqual({
@@ -1325,7 +1341,9 @@ describe("recoverEmbeddedRunAttempt", () => {
         settledToolContinuation: "model_fallback",
       });
       expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
-      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: true });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({
+        unsettledTail: scenario === silent,
+      });
       await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
         name: "FailoverError",
         reason: "timeout",
@@ -1365,12 +1383,32 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
     });
 
-    it.each<[string, Partial<TransportDropScenario>, number]>([
-      ["no fallback", { fallbackConfigured: false, isFinalFallbackAttempt: undefined }, 3],
-      ["the last fallback", { isFinalFallbackAttempt: true }, 3],
-      ["an explicit retry count", { providerRetryMaxRetries: 4 }, 5],
-    ])("bounds requests with %s", async (_name, scenario, requests) => {
-      expect((await countRequests({ ...silent, ...scenario })).requests).toBe(requests);
+    it.each<[string, TransportDropScenario]>([
+      ["the silence limit", silent],
+      ["the configured request time", requestTimedOut],
+    ])("bounds requests with an explicit retry count after %s", async (_name, scenario) => {
+      expect((await countRequests({ ...scenario, providerRetryMaxRetries: 4 })).requests).toBe(5);
+    });
+
+    it("waits as long as the provider asks when it reports the timeout itself", async () => {
+      await recoverAfterTransportDrop({
+        ...requestTimedOut,
+        errorMessage: "Request timed out.; Retry-After: 8 seconds",
+      });
+      expect(vi.mocked(sleepWithAbort).mock.calls[0]?.[0]).toBeGreaterThanOrEqual(8_000);
+    });
+
+    it("does not wait for a silent model when the provider reports a rate limit", async () => {
+      const { onAgentEvent } = await recoverAfterTransportDrop({
+        ...requestTimedOut,
+        errorMessage: "Request timed out. Rate limit exceeded.",
+      });
+      expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain('"silent"');
+    });
+
+    it("keeps the ordinary retries after a request timeout when only the retry window is set", async () => {
+      const scenario = { ...requestTimedOut, providerRetryMaxWindowMs: 60_000 };
+      expect((await countRequests(scenario)).requests).toBe(9);
     });
 
     it.each<[string, TransportDropScenario]>([
@@ -1650,6 +1688,35 @@ describe("recoverEmbeddedRunAttempt", () => {
     ],
     ["visible partial response", { content: [{ type: "text", text: "Partial" }] }],
     [
+      "configured request time without any answer",
+      { errorMessage: "Request timed out.", content: [], diagnostics: [] },
+    ],
+    [
+      "configured header time without any answer",
+      {
+        errorMessage: "Model response headers timed out after 2000ms (retry.provider.timeoutMs).",
+        errorCode: "openclaw.provider_headers_timeout",
+        content: [],
+        diagnostics: [],
+      },
+    ],
+    [
+      "configured request time after a started tool call",
+      {
+        errorMessage: "Request timed out.",
+        content: [{ type: "toolCall", id: "call_started", name: "exec", arguments: {} }],
+        diagnostics: [],
+      },
+    ],
+    [
+      "configured request time after partial text",
+      {
+        errorMessage: "Request timed out.",
+        content: [{ type: "text", text: "Partial" }],
+        diagnostics: [],
+      },
+    ],
+    [
       "terminal provider prompt error",
       {
         terminal: {
@@ -1664,23 +1731,27 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
     ],
   ])("continues the existing transcript after %s", async (_label, scenario) => {
+    const silent = scenario.terminal?.kind === "timeout" || scenario.content?.length === 0;
     const fixture = await recoverAfterTransportDrop(scenario);
     expect(fixture.recovery).toMatchObject({
       action: "retry",
-      ...(scenario.terminal?.kind === "timeout" ? { lastRetryFailoverReason: "timeout" } : {}),
+      ...(silent ? { lastRetryFailoverReason: "timeout" } : {}),
     });
-    expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
+    expect(fixture.failoverRetryController.transientRetryCount).toBe(silent ? 0 : 1);
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
       messages: undefined,
-      unsettledTail: true,
+      unsettledTail: scenario.content?.length !== 0,
       transcript: fixture.attempt.messagesSnapshot,
     });
     expectNoProfileFailure(fixture);
     expect(fixture.onAgentEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         stream: "run_status",
-        data: expect.objectContaining({ phase: "retrying", retryAttempt: 1 }),
+        data: expect.objectContaining({
+          phase: "retrying",
+          ...(silent ? { reason: "silent" } : { retryAttempt: 1 }),
+        }),
       }),
     );
   });

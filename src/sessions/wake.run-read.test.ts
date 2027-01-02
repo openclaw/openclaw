@@ -9,6 +9,7 @@ import type {
   SessionEventOutcome,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
+import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import {
@@ -28,9 +29,11 @@ const queued = vi.hoisted(
     [] as {
       id?: string;
       text: string;
+      isCancelled: boolean;
       cancel: () => boolean;
       clear: () => void;
       read: () => void;
+      fail: (outcome?: Partial<SessionEventOutcome>) => void;
       settled: Promise<unknown>;
     }[],
 );
@@ -43,6 +46,7 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", async (importOriginal) =
     const turn = {
       id: options.contextKey ?? undefined,
       text,
+      isCancelled: false,
       settled: settled.promise,
       clear: () =>
         settled.resolve({
@@ -55,7 +59,18 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", async (importOriginal) =
         rows.clear();
         settled.resolve({ status: "completed", executionStarted: true, delivered: true });
       },
+      fail: (outcome: Partial<SessionEventOutcome> = {}) => {
+        rows.delete(options.contextKey!);
+        settled.resolve({
+          status: "failed",
+          executionStarted: true,
+          delivered: false,
+          error: "the model refused",
+          ...outcome,
+        });
+      },
       cancel: () => {
+        turn.isCancelled = true;
         log.push(`cancel ${text.replaceAll("\n", "+")}`);
         settled.resolve({ status: "cancelled", executionStarted: false, delivered: false });
         return true;
@@ -112,6 +127,10 @@ beforeEach(() => {
     rows.set(first.id, first.text);
     others.forEach((other) => rows.delete(other.id));
   });
+  vi.spyOn(owedStore, "owe").mockImplementation(async (item) => {
+    rows.set(item.id, item.text);
+  });
+  vi.spyOn(owedStore, "mayOweAgain").mockResolvedValue(true);
   vi.spyOn(owedStore, "withhold").mockImplementation(async (item, cause, disposition) => {
     if (rows.delete(item.id)) {
       log.push(`end ${item.id} ${disposition ?? cause}`);
@@ -182,7 +201,12 @@ async function read() {
 
 function owed(
   id: string,
-  extra: Partial<Omit<Parameters<typeof wakeForOwed>[0], "owed">> = { startedBy: run },
+  {
+    sourceRunId = "run",
+    ...extra
+  }: Partial<Omit<Parameters<typeof wakeForOwed>[0], "owed">> & { sourceRunId?: string } = {
+    startedBy: run,
+  },
 ) {
   rows.set(id, id);
   return wakeForOwed({
@@ -191,7 +215,7 @@ function owed(
       to: chatRef({ agentId: "main", sessionKey, storePath: "chat" }),
       kind: "exec",
       text: id,
-      originFacts: { sourceRunId: "run" },
+      originFacts: { sourceRunId },
     },
     requester: "owner",
     admit: async () => ({ target }),
@@ -307,11 +331,12 @@ test("a run reads the whole row when a fold failed but was saved", async () => {
   expect(take()).toBe("a\nb");
 });
 
-test.each<[string, (first: ReturnType<typeof owed>) => unknown]>([
-  ["read", () => read()],
-  ["polled", (first) => first.withdraw()],
-])("a result of an earlier run survives a fold when the first one is %s", async (_name, close) => {
-  for (const reportsError of [false, true]) {
+const askedBy = (name: string) =>
+  withExecRequestOwners({}, [createExecRequestOwner({ runId: name, agentId: "main", sessionKey })]);
+
+test.each([false, true])(
+  "a result of an earlier run survives a fold when the first one is polled (reports an error: %s)",
+  async (reportsError) => {
     const saved = createDeferredCore();
     vi.mocked(owedStore.fold).mockImplementationOnce(async (first, others) => {
       if (!reportsError) {
@@ -323,12 +348,12 @@ test.each<[string, (first: ReturnType<typeof owed>) => unknown]>([
         throw new Error("connection lost");
       }
     });
-    const first = owed("a");
+    const first = owed("a", {});
     const second = owed("b", {});
     const isRead = vi.fn();
     void second.settled.then(isRead);
     await vi.advanceTimersByTimeAsync(1_000);
-    await close(first);
+    first.withdraw();
     saved.resolve(undefined);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(isRead).not.toHaveBeenCalled();
@@ -336,7 +361,70 @@ test.each<[string, (first: ReturnType<typeof owed>) => unknown]>([
     queued.shift()!.read();
     await settle();
     expect(isRead).toHaveBeenCalledWith(true);
-  }
+  },
+);
+
+test("a result that its run can still read does not join one of an earlier run", async () => {
+  const options = askedBy("request");
+  owed("a", { startedBy: run, options });
+  owed("b", { options });
+  owed("c", { startedBy: run, options });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(texts()).toEqual(["a"]);
+  expect(await read()).toBe("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(texts()).toEqual(["a", "b\nc"]);
+});
+
+test("a result joins an older one that keeps its run from reading it", async () => {
+  const options = askedBy("request");
+  const first = owed("a", { options });
+  owed("b", { startedBy: run, options });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(texts()).toEqual(["a\nb"]);
+  expect(await read()).toBeUndefined();
+  first.withdraw();
+  expect(await read()).toBe("b");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(texts()).toEqual(["a\nb"]);
+  expect([...rows.keys()]).toEqual([]);
+});
+
+test("a run reads results while they are joined, and none of them comes back", async () => {
+  const saved = createDeferredCore();
+  const store = vi.mocked(owedStore.fold).getMockImplementation()!;
+  vi.mocked(owedStore.fold).mockImplementationOnce(async (...write) => {
+    await saved.promise;
+    await store(...write);
+  });
+  owed("a");
+  owed("x", { requester: "owner", options: { deliveryContext: { channel: "other", to: "peer" } } });
+  owed("b");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(await read()).toBe("a\nb");
+  saved.resolve(undefined);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(texts()).toEqual(["x"]);
+  expect([...rows.keys()]).toEqual(["x"]);
+});
+
+test("a result that was joined although storage reported an error keeps every permission", async () => {
+  vi.mocked(owedStore.fold).mockImplementationOnce(async (first, others) => {
+    rows.set(first.id, first.text);
+    others.forEach((other) => rows.delete(other.id));
+    throw new Error("connection lost");
+  });
+  const options = askedBy("request");
+  const admit = vi.fn(async () => ({ target }));
+  const enqueue = vi.spyOn(handoff, "enqueueSessionEventForHost");
+  owed("a", { options });
+  owed("b", { options, admit, sourceRunId: "another run" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  admit.mockClear();
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(texts()).toEqual(["a\nb"]);
+  expect(admit).toHaveBeenCalledOnce();
+  expect(enqueue.mock.calls.at(-1)?.[1]).toMatchObject({ sharedRuns: true });
 });
 
 test("a drain keeps a result whose fold was saved but reported an error", async () => {
@@ -345,17 +433,129 @@ test("a drain keeps a result whose fold was saved but reported an error", async 
     others.forEach((other) => rows.delete(other.id));
     throw new Error("connection lost");
   });
-  owed("a");
-  owed("b", {});
+  const first = owed("a", {});
+  owed("b");
   await vi.advanceTimersByTimeAsync(1_000);
-  take();
+  first.withdraw();
+  expect(take()).toBe("b");
   send();
   gatewayWork.markGatewayRestartDraining();
   await settle();
+  expect([...rows]).toEqual([["a", "a\nb"]]);
+  await attempt.onTurnAccepted();
+  expect([...rows]).toEqual([]);
+});
+
+const holdNextRead = async (id: string, meanwhile: () => unknown) => {
+  const released = createDeferredCore();
+  const { readPendingOwed } = owedStore;
+  const real = vi.mocked(readPendingOwed).getMockImplementation()!;
+  let isHeld = false;
+  vi.mocked(readPendingOwed).mockImplementation(async (item) => {
+    if (item.id === id && !isHeld) {
+      isHeld = true;
+      await released.promise;
+    }
+    return await real(item);
+  });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(isHeld).toBe(true);
+  await meanwhile();
+  released.resolve(undefined);
+  await settle();
+};
+
+test("a result that its run took meanwhile is not joined by one that the run could not take", async () => {
+  owed("a");
+  owed("b", { sourceRunId: "other" });
+  owed("c");
+  await holdNextRead("c", () => expect(take()).toBe("a"));
+  send();
   await attempt.onTurnAccepted();
   endRun();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(texts()).toEqual(["a", "b"]);
+  expect(log).toContain("cancel a");
+});
+
+test("a result polled while the next one is checked is not told with it", async () => {
+  const receipt = owed("a", {});
+  owed("b", {});
+  await holdNextRead("b", () => receipt.withdraw());
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(texts()).toEqual(["b"]);
+  expect(log).toEqual(["end a user-stop"]);
+});
+
+test("a result whose turn failed is not offered to a run and comes back with its note", async () => {
+  const receipt = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  endRun();
   await settle();
-  expect([...rows]).toEqual([["a", "a\nb"]]);
+  queued.shift()!.fail();
+  await settle();
+  expect([...rows.keys()]).toEqual(["a:retry-1"]);
+  startRun();
+  owed("b");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(await read()).toBeUndefined();
+  expect(texts()).toEqual([
+    expect.stringMatching(/^Your last turn with this result failed.*\na$/u),
+  ]);
+  queued.shift()!.read();
+  await expect(receipt.settled).resolves.toBe(true);
+});
+
+test("a result that its run read while the turn for it failed is not tried again", async () => {
+  const receipt = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  take();
+  send();
+  queued.shift()!.fail();
+  await attempt.onTurnAccepted();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(texts()).toEqual([]);
+  expect([...rows.keys()]).toEqual([]);
+  await expect(receipt.settled).resolves.toBe(true);
+});
+
+test.each(["read", "polled"] as const)(
+  "a result that is %s while its next try is saved gets no further turn",
+  async (how) => {
+    const saved = createDeferredCore();
+    vi.mocked(owedStore.owe).mockImplementationOnce(async (item) => {
+      await saved.promise;
+      rows.set(item.id, item.text);
+    });
+    const receipt = owed("a");
+    await vi.advanceTimersByTimeAsync(1_000);
+    take();
+    send();
+    queued.shift()!.fail();
+    await settle();
+    if (how === "read") {
+      await attempt.onTurnAccepted();
+    } else {
+      receipt.withdraw();
+    }
+    saved.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(texts()).toEqual([]);
+    expect([...rows.keys()]).toEqual([]);
+  },
+);
+
+test.each([
+  { outcome: { answered: true }, left: [], isRead: true },
+  { outcome: {}, left: ["a:retry-1"], isRead: false },
+])("a turn that fails as the Gateway stops: $outcome", async ({ outcome, left, isRead }) => {
+  const receipt = owed("a", {});
+  await vi.advanceTimersByTimeAsync(1_000);
+  gatewayWork.markGatewayRestartDraining();
+  queued.shift()!.fail(outcome);
+  await settle();
+  expect([...rows.keys()]).toEqual(left);
+  await expect(receipt.settled).resolves.toBe(isRead);
 });
 
 type Play = {
@@ -363,21 +563,28 @@ type Play = {
   picks: [event: number, detail: number][];
   failures: ("before" | "after" | undefined)[];
   ending: "turns" | "drain";
+  isOneRequest: boolean;
 };
 
-async function play({ owners, picks, failures, ending }: Play) {
+async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
   const names = ["a", "b", "c"].slice(0, owners.length);
   const held: (() => void)[] = [];
   const seen = new Set<string>();
   const closed = new Set<string>();
   const claimed = new Set<string>();
+  const answered = new Set<string>();
+  const failing = failures.slice();
+  const failedWith = new Set<string>();
+  const stopped = new Set<string>();
+  const options = isOneRequest ? askedBy("request") : undefined;
   const receipts = new Map<string, ReturnType<typeof owed>>();
   let isHolding = true;
   let isDraining = false;
-  let isSent = false;
+  let inRequest: string[] | undefined;
+  let isRequestStopped = false;
   const namesIn = (text: string) => names.filter((name) => text.split("\n").includes(name));
   const step = async <Result>(commit: () => Result): Promise<Result> => {
-    const failure = isHolding ? failures.shift() : undefined;
+    const failure = isHolding ? failing.shift() : undefined;
     const hold = async () => {
       if (isHolding) {
         const released = createDeferredCore();
@@ -411,7 +618,18 @@ async function play({ owners, picks, failures, ending }: Play) {
       others.forEach((other) => rows.delete(other.id));
     }),
   );
-  vi.mocked(owedStore.withhold).mockImplementation((item) => step(() => void rows.delete(item.id)));
+  vi.mocked(owedStore.withhold).mockImplementation((item, cause) =>
+    step(() => {
+      rows.delete(item.id);
+      if (cause === "user-stop") {
+        stopped.add(item.id);
+      }
+    }),
+  );
+  vi.mocked(owedStore.owe).mockImplementation((item) =>
+    step(() => void rows.set(item.id, item.text)),
+  );
+  vi.mocked(owedStore.mayOweAgain).mockImplementation((item) => step(() => !stopped.has(item.id)));
   const check = () => {
     const saved = [...rows.values()].flatMap(namesIn);
     for (const name of receipts.keys()) {
@@ -421,13 +639,23 @@ async function play({ owners, picks, failures, ending }: Play) {
       }
     }
   };
-  const readTurn = () => {
-    const { id, text, read: finish, clear } = queued.shift()!;
-    if (!rows.delete(id!)) {
+  const readTurn = (detail = 0) => {
+    const { id, text, isCancelled, read: finish, fail, clear } = queued.shift()!;
+    if (isCancelled || !rows.delete(id!)) {
       clear();
       return;
     }
-    namesIn(text).forEach((name) => seen.add(name));
+    const told = namesIn(text);
+    told.forEach((name) => seen.add(name));
+    if (held.length === 0) {
+      expect(told.filter((name) => answered.has(name) && !closed.has(name))).toEqual([]);
+    }
+    if (detail % 4 === 1) {
+      told.forEach((name) => failedWith.add(name));
+      fail();
+      return;
+    }
+    told.forEach((name) => answered.add(name));
     const others = new Map(rows);
     finish();
     others.forEach((value, key) => rows.set(key, value));
@@ -440,6 +668,9 @@ async function play({ owners, picks, failures, ending }: Play) {
         const name = names[receipts.size]!;
         const owner = owners[receipts.size]!;
         rows.set(name, name);
+        if (isRequestStopped) {
+          closed.add(name);
+        }
         const receipt = wakeForOwed({
           owed: {
             id: name,
@@ -452,6 +683,7 @@ async function play({ owners, picks, failures, ending }: Play) {
           admit: async () => ({ target }),
           sessionId: "chat",
           startedBy: owner === "this run" ? run : undefined,
+          options,
         });
         receipts.set(name, receipt);
         void receipt.settled.then((isRead) => isRead && claimed.add(name));
@@ -469,19 +701,19 @@ async function play({ owners, picks, failures, ending }: Play) {
       can: () => true,
       run: () => {
         send();
-        isSent = true;
+        inRequest = sent.slice();
       },
     },
     {
       weight: 3,
-      can: () => isSent,
+      can: () => inRequest,
       run: () => {
-        isSent = false;
-        sent.forEach((content) =>
+        inRequest!.forEach((content) =>
           namesIn(JSON.parse(content.split("(JSON string): ")[1]!) as string).forEach((name) =>
-            seen.add(name),
+            [seen, answered].forEach((told) => told.add(name)),
           ),
         );
+        inRequest = undefined;
         void attempt.onTurnAccepted();
       },
     },
@@ -499,7 +731,7 @@ async function play({ owners, picks, failures, ending }: Play) {
     {
       weight: 2,
       can: () => queued.length > 0,
-      run: (detail) => (detail % 3 === 0 ? queued.shift()!.clear() : readTurn()),
+      run: (detail) => (detail % 3 === 0 ? queued.shift()!.clear() : readTurn(detail)),
     },
     {
       weight: 1,
@@ -513,11 +745,12 @@ async function play({ owners, picks, failures, ending }: Play) {
           const stop = captureExecRequestCancellation({ agentId: "main", sessionKey });
           [...receipts.keys()].forEach((name) => closed.add(name));
           stop.cancel();
+          isRequestStopped = isOneRequest;
           void stop.settle().catch(() => {});
         } else if (detail % 6 === 2) {
           endRun();
           startRun();
-          isSent = false;
+          inRequest = undefined;
         }
       },
     },
@@ -548,13 +781,21 @@ async function play({ owners, picks, failures, ending }: Play) {
     queued.splice(0).forEach((turn) => turn.clear());
   }
   endRun();
-  for (let turn = 0; turn < 6; turn++) {
+  for (let turn = 0; turn < 12; turn++) {
     await vi.advanceTimersByTimeAsync(60_000);
     if (queued.length > 0) {
       readTurn();
     }
     await settle();
     check();
+  }
+  const left = new Set([...rows.values()].flatMap(namesIn));
+  const mayLoseTry = isDraining && failures.some((failure) => failure !== undefined);
+  for (const name of receipts.keys()) {
+    if (mayLoseTry && failedWith.has(name)) {
+      continue;
+    }
+    expect(answered.has(name) || closed.has(name) || left.has(name), `${name} got lost`).toBe(true);
   }
   if (!isDraining) {
     expect([...rows.keys()]).toEqual([]);
@@ -575,6 +816,7 @@ test("marks no result delivered that no model saw, however storage is held", asy
           { maxLength: 15, size: "max" },
         ),
         ending: fc.constantFrom("turns", "drain"),
+        isOneRequest: fc.boolean(),
       }),
       play,
     ),

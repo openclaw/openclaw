@@ -1,6 +1,7 @@
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionTranscriptInitializationPublication } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { ResolvedTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
+import { transcriptWriteKeys } from "../config/sessions/session-actor-command.js";
 import type {
   SessionTranscriptExecutionReadInputs,
   SessionTranscriptExecutionReadResult,
@@ -71,6 +72,9 @@ export async function loadAgentTranscriptOperations() {
           context.admit("commit", publication);
           return publication;
         },
+        undefined,
+        false,
+        transcriptWriteKeys(sessionKey, sessionId),
       );
     },
   } satisfies Handlers;

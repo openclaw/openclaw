@@ -301,7 +301,7 @@ struct RootTabs: View {
                         reduceMotion: self.reduceMotion,
                         onOpen: { self.yieldSidebar(to: artifactLayout) },
                         onClose: self.restoreSidebar))
-                    .environment(\.openClawChatPane, self.sidebarPresentation.chatPane)
+                    .environment(\.openClawChatPane, isDrawerLayout ? nil : self.sidebarPresentation.chatPane)
                     .padding(.trailing, -chatTrailingInset)
                     .environment(\.openClawChatStatusBarInset, isDrawerLayout ? proxy.safeAreaInsets.top : 0)
                     .environment(\.openClawChatDrawerTrailingInset, isDrawerLayout ? chatTrailingInset : nil)
@@ -822,6 +822,10 @@ struct RootTabs: View {
             .onChange(of: self.appModel.openChatRequestID) { _, newValue in
                 self.handleOpenChatRequest(newValue)
             }
+            .onChange(of: self.appModel.archivedOpenChatCount) { _, _ in
+                guard self.selectedSidebarDestination == .chat else { return }
+                self.showSidebarDestination(.sessions, hidesSidebar: false)
+            }
             .onChange(of: self.appModel.approvalInboxNavigationRequestID, initial: true) { _, newValue in
                 guard newValue != 0 else { return }
                 self.selectSettingsRoute(.approvals)
@@ -983,8 +987,9 @@ extension RootTabs {
         case .newChat:
             self.appModel.requestNewChat()
             self.selectSidebarDestination(.chat)
-        case let .session(session):
-            self.selectSidebarSession(session)
+        case let .session(session, messageID):
+            self.appModel.openChat(sessionKey: session.key, preview: session, messageID: messageID)
+            self.selectSidebarDestination(.chat)
         }
     }
 
@@ -1001,11 +1006,11 @@ extension RootTabs {
         self.showSidebarDestination(destination)
     }
 
-    private func showSidebarDestination(_ destination: SidebarDestination) {
+    private func showSidebarDestination(_ destination: SidebarDestination, hidesSidebar: Bool = true) {
         self.sidebarNavigationPath.removeAll()
         self.selectedSidebarDestination = destination
         if destination != .chat { self.artifactStage.close() }
-        guard self.isSidebarDrawerLayout else { return }
+        guard hidesSidebar, self.isSidebarDrawerLayout else { return }
         self.hideSidebar()
     }
 
@@ -1110,6 +1115,7 @@ extension RootTabs {
         let initialVisibility = self.didResolveSidebarLayout ? nil : self.initialSidebarVisibilityOverride
         self.didResolveSidebarLayout = true
         self.isSidebarDrawerLayout = layoutMode == .drawer
+        self.sidebarPresentation.updateLayout(isDrawerLayout: layoutMode == .drawer)
         // A drawer never opens just because the window narrowed. The user's split
         // preference survives the compact interval, including an explicitly hidden sidebar.
         let isVisible = initialVisibility ?? Self.sidebarVisibility(

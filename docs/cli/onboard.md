@@ -295,7 +295,7 @@ An existing `llama-server`. The key is optional and falls back to `LLAMA_SERVER_
 `--auth-choice llama-cpp` for the managed local server instead. See [llama.cpp](/plugins/llama-cpp):
 
 ```bash
-openclaw onboard --non-interactive --accept-risk \
+openclaw onboard --non-interactive --accept-risk --skip-health \
   --auth-choice llama-cpp-existing-server \
   --custom-base-url "http://127.0.0.1:8080/v1" \
   --custom-model-id "my-model" \

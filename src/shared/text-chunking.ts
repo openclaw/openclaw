@@ -5,21 +5,16 @@ import {
 } from "@openclaw/normalization-core/grapheme";
 import { normalizeChunkLimit } from "../../packages/markdown-core/src/chunk-text.js";
 
+const WHITESPACE_RE = /\s/;
 const CJK_PUNCTUATION_BREAK_AFTER_RE = /[、。，．！？；：）］｝〉》」』】〕〗〙]/u;
 
-function findWhitespaceBreak(window: string): number {
-  for (let index = window.length - 1; index >= 0; index--) {
-    if (/\s/.test(window.charAt(index))) {
-      return index;
-    }
+function findLastBreak(window: string, pattern: RegExp, side: "before" | "after"): number {
+  if (!pattern.test(window)) {
+    return -1;
   }
-  return -1;
-}
-
-function findCjkPunctuationBreak(window: string): number {
-  for (let end = window.length; end > 1; end--) {
-    if (CJK_PUNCTUATION_BREAK_AFTER_RE.test(window.charAt(end - 1))) {
-      return end;
+  for (let index = window.length - 1; index > 0; index--) {
+    if (pattern.test(window.charAt(index))) {
+      return side === "before" ? index : index + 1;
     }
   }
   return -1;
@@ -40,9 +35,9 @@ export function splitLongTextLine(
     let breakIndex = normalizedLimit;
     if (!options.preserveWhitespace) {
       const window = remaining.slice(0, normalizedLimit);
-      breakIndex = findWhitespaceBreak(window);
-      if (breakIndex <= 0) {
-        breakIndex = findCjkPunctuationBreak(window);
+      breakIndex = findLastBreak(window, WHITESPACE_RE, "before");
+      if (breakIndex < 0) {
+        breakIndex = findLastBreak(window, CJK_PUNCTUATION_BREAK_AFTER_RE, "after");
       }
     }
     breakIndex = findGraphemeChunkEnd(remaining, 0, normalizedLimit, breakIndex);

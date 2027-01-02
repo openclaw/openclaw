@@ -231,6 +231,7 @@ export async function resolveSlackThreadHistory(params: {
   oldest?: string;
   excludedMessageIds?: ReadonlySet<string>;
   onOmission?: (reason: string) => void;
+  onMessageSeen?: (messageId: string) => void;
   assertCurrent?: () => void;
 }): Promise<SlackThreadStarter[]> {
   const maxMessages = params.limit ?? 20;
@@ -259,6 +260,9 @@ export async function resolveSlackThreadHistory(params: {
       params.assertCurrent?.();
 
       for (const msg of response.messages ?? []) {
+        if (msg.ts) {
+          params.onMessageSeen?.(msg.ts);
+        }
         const timestamp = resolveSlackTimestampMs(msg.ts);
         const text = resolveSlackMessageText(msg, readNonBlankString);
         if (!text && !msg.files?.length) {

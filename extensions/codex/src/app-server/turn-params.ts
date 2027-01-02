@@ -149,7 +149,7 @@ export async function buildTurnStartParams(
           .map(({ name }) =>
             options.taskSuggestionTools?.callableTools.some((tool) => tool.name === name)
               ? `${name}: available.`
-              : `${name}: unavailable. Do not call it, even if listed.`,
+              : `${name}: unavailable. Do not call.`,
           ),
       ].join("\n"),
     },

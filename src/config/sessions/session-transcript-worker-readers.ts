@@ -103,8 +103,8 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
   kind: Request["kind"],
   prepare: (input: Input) => Request,
   project: (value: SessionTranscriptWorkerValues[Request["kind"]]) => T,
-): (input: Input, signal?: AbortSignal) => Promise<T> {
-  return async function (this: ReaderContext, input, signal) {
+): (input: Input, signal?: AbortSignal, pointRead?: true) => Promise<T> {
+  return async function (this: ReaderContext, input, signal, pointRead) {
     return this.runRequest<Request, T>(
       () => {
         const request = prepare(input);
@@ -117,7 +117,7 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
       project,
       signal,
       undefined,
-      { diagnosticOperation: kind },
+      { diagnosticOperation: kind, pointRead },
     );
   };
 }

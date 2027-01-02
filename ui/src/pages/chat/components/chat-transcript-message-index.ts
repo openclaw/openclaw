@@ -21,7 +21,11 @@ import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
 import type { TranscriptPart } from "../chat-thread-incremental.ts";
-import { persistedMessageEntryId, rawMessageTimestamp } from "../chat-thread-items.ts";
+import {
+  persistedMessageEntryId,
+  rawMessageTimestamp,
+  readPendingSendStatus,
+} from "../chat-thread-items.ts";
 import {
   type buildCachedChatItems,
   findLiveStreamIndex,
@@ -74,6 +78,7 @@ type TranscriptIndex = Readonly<{
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
+  pendingSends: readonly NonNullable<ReturnType<typeof readPendingSendStatus>>[];
   positionIndex: ChatPositionIndex;
   rows: readonly TranscriptRow<ChatRenderItem>[];
   liveItem?: StreamOwner;
@@ -306,12 +311,17 @@ function projectChainPart(
       recordedBackups.add(saved.phase === "restored" ? saved.fromModel : saved.toModel);
     }
   };
-  let continuationRunId: string | undefined;
+  let sender: AgentRunFrameRenderItem | undefined;
   const transcriptItems = collapsedItems.filter((item, index) => {
     if (item.kind === "agent-run-frame") {
-      item.continuesAfterSend = continuationRunId === item.runId;
+      item.sendContinues = false;
+      const sent = sender?.runId === item.runId ? sender : undefined;
+      if (sent) {
+        sent.sendContinues = true;
+      }
+      item.continuesAfterSend = Boolean(sent && (!sent.peerReplyOnly || sent.continuesAfterSend));
       const tail = item.parts.at(-1);
-      continuationRunId = undefined;
+      sender = undefined;
       if (tail?.kind === "group" && tail.recipientSession) {
         item.peerReplyOnly = item.parts.every(
           (part) =>
@@ -323,15 +333,12 @@ function projectChainPart(
                 showReasoning: false,
               })),
         );
-        if (
-          (!item.peerReplyOnly || item.continuesAfterSend) &&
-          readSentTo(tail.messages[0]?.message)
-        ) {
-          continuationRunId = item.runId;
+        if (readSentTo(tail.messages[0]?.message)) {
+          sender = item;
         }
       }
     } else {
-      continuationRunId = undefined;
+      sender = undefined;
     }
     if (item.kind === "group" && item.role === "user") {
       fallback = undefined;
@@ -500,6 +507,7 @@ export function projectTranscriptIndex(
         messageRowKeysById: joinMaps(parts.map((part) => part.messageRowKeysById)),
         transcriptMessageKeys: joinMaps(parts.map((part) => part.transcriptMessageKeys)),
         loadedReplySources: joinMaps(parts.map((part) => part.loadedReplySources)),
+        pendingSends: parts.flatMap((part) => part.pendingSends),
         positionIndex: {
           markers: parts.flatMap((part) => part.positionIndex.markers),
           markerIdsByMessageId: joinMaps(
@@ -519,6 +527,7 @@ export function projectTranscriptIndex(
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
+    const pendingSends: NonNullable<ReturnType<typeof readPendingSendStatus>>[] = [];
     const rows: TranscriptRow<ChatRenderItem>[] = [];
     const seenLive = liveFrames.get(sharedExpansion) ?? new Set<string>();
     liveFrames.set(sharedExpansion, seenLive);
@@ -595,6 +604,11 @@ export function projectTranscriptIndex(
                 messageId: source.key,
                 senderLabel,
               });
+            } else if (group.role === "user") {
+              const pending = readPendingSendStatus(source.message);
+              if (pending) {
+                pendingSends.push(pending);
+              }
             }
           }
         }
@@ -610,6 +624,7 @@ export function projectTranscriptIndex(
       messageRowKeysById,
       transcriptMessageKeys,
       loadedReplySources,
+      pendingSends,
       positionIndex,
       rows,
       liveItem: chain.live?.item,

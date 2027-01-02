@@ -48,7 +48,7 @@ import { isEmbeddedRunReplaySafe } from "../transcript-conflict.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import type { createUsageAccumulator } from "../usage-accumulator.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
-import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
+import { didModelStaySilent, isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import { buildEmbeddedRunBlockedResult } from "./blocked-run-result.js";
 import { resolveCodexAppServerRecoveryRetry } from "./codex-app-server-recovery.js";
 import { resolveCompactionLiveModelSelection } from "./compaction-live-model-selection.js";
@@ -87,6 +87,7 @@ import {
   MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
 } from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
+import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
 
 export type SettledToolContinuation =
   | "finish"
@@ -109,6 +110,7 @@ type StoppedOutputDeclinedReason =
 
 export async function recoverEmbeddedRunAttempt(input: {
   runInput: PreparedEmbeddedRunInput;
+  unconsumedUserInput?: readonly string[];
   preparedRuntime: PreparedRuntime;
   runtime: ReturnType<PreparedRuntime["snapshot"]>;
   normalizedAttempt: NormalizedEmbeddedRunAttempt;
@@ -331,6 +333,21 @@ export async function recoverEmbeddedRunAttempt(input: {
       lastRunPromptUsage: input.lastRunPromptUsage,
       currentAttemptAssistant,
     });
+  if (
+    input.unconsumedUserInput?.length &&
+    canContinueTranscript &&
+    !terminalInterrupted &&
+    !promptError &&
+    !attempt.yieldDetected &&
+    !attempt.clientToolCalls
+  ) {
+    runInput.laneController.throwIfAborted();
+    sessionPromptState.markOwnedTranscriptRetry();
+    sessionPromptState.activateInternalPrompt(
+      `${TRANSCRIPT_CONTINUATION_PROMPT}\n\nThe following user input arrived after your previous turn completed:\n${input.unconsumedUserInput.join("\n")}`,
+    );
+    return retry();
+  }
 
   const completeBlocked = (
     errorKind: Parameters<typeof buildEmbeddedRunBlockedResult>[0]["errorKind"],
@@ -594,10 +611,11 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
     return false;
   };
-  const emitNetworkWaitStatus = async () => {
+  const emitWaitStatus = async (reason: "offline" | "silent", tellPerson?: boolean) => {
+    const message = reason === "offline" ? "Waiting for network" : "Waiting for the AI service";
     const event = {
       stream: "run_status",
-      data: { phase: "retrying", message: "Waiting for network", reason: "offline" },
+      data: { phase: "retrying", message, reason, ...(tellPerson ? { tellPerson } : {}) },
     };
     emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
     await params.onAgentEvent?.(event);
@@ -749,10 +767,15 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      idleTimedOut,
+      idleTimedOut:
+        idleTimedOut ||
+        (recoveryReason === "timeout" &&
+          attempt.providerRetryMaxWindowMs === undefined &&
+          didModelStaySilent(attempt)),
       providerAnswered,
       failoverEligible:
-        currentAttemptReplaySafe || (interruptedStepHandoff && canContinueSettledTools),
+        !(modelWentSilent && commandStillRunning) &&
+        (currentAttemptReplaySafe || (interruptedStepHandoff && canContinueSettledTools)),
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&
@@ -760,7 +783,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         !providerAnswered &&
         isEmbeddedRunReplaySafe(normalizedAttempt.replayState, attempt),
       onRetry: emitRetryStatus,
-      onNetworkWait: emitNetworkWaitStatus,
+      onWait: emitWaitStatus,
     }))
   ) {
     runInput.laneController.throwIfAborted();

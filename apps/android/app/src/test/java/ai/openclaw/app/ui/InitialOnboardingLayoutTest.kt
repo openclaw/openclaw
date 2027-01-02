@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayNodeCapabilityApproval
+import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -16,7 +17,6 @@ import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayTlsProbeFailure
 import ai.openclaw.app.node.readAndroidPermissionSnapshot
 import ai.openclaw.app.ui.design.ClawDesignTheme
-import ai.openclaw.app.ui.design.MascotMood
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -42,7 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -51,12 +50,10 @@ import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -65,7 +62,6 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
-import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -73,13 +69,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToIndex
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
@@ -95,6 +88,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -150,147 +144,59 @@ class InitialOnboardingLayoutTest {
     withOnboarding { _, _ ->
       composeRule.onNodeWithText("Continue").performClick()
       composeRule.onNodeWithText("Set up manually").performClick()
-      assertInputPresentation("https://gateway.example.test", "http://127.0.0.1:18790", secret = false, scroll = true)
-      assertInputPresentation("Paste token", "synthetic-token", secret = true, scroll = true)
-      assertInputPresentation("Password optional", "synthetic-password", secret = true, scroll = true)
-      composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(0)
+      composeRule.onNodeWithTag("gateway-address").performTextReplacement("http://127.0.0.1:18790")
+      composeRule.onNodeWithTag("gateway-address").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Password))
+      composeRule.onNodeWithTag("gateway-secret").performScrollTo().performTextReplacement("synthetic-token")
+      composeRule.onNodeWithTag("gateway-secret").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
       composeRule.onNodeWithContentDescription("Back").performClick()
-      composeRule.onNodeWithText("Scan QR or setup code").performClick()
-      composeRule.onNodeWithText("Enter setup code").performClick()
-      assertInputPresentation("Paste setup code", "synthetic-setup-code", secret = true)
+      composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
+      composeRule.onNodeWithText("Continue").assertIsNotEnabled()
+      composeRule.onNodeWithTag("setup-code").performTextReplacement("synthetic-setup-code")
+      composeRule.onNodeWithTag("setup-code").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+      composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
+      composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
+      composeRule.onNodeWithText("Continue").assertIsNotEnabled()
+      composeRule.onNodeWithText("Get new code").performClick()
+      composeRule.onNodeWithText("Setup guide").assertIsDisplayed()
     }
   }
 
   @Test
-  @Config(qualifiers = "w480dp-h800dp-420dpi")
-  fun horizontalTransportChoicesExposeSelectionAndKeepForcedTlsDisabled() = verifyTransportChoices(fontScale = 1f)
-
-  @Test
-  @Config(qualifiers = "w480dp-h800dp-420dpi")
-  fun stackedTransportChoicesExposeSelectionAndKeepForcedTlsDisabled() = verifyTransportChoices(fontScale = 2f)
-
-  private fun verifyTransportChoices(fontScale: Float) {
-    withOnboarding(fontScale = fontScale, viewportWidth = 480.dp) { _, _ ->
+  fun remoteAddressNeedsTlsWhileAPrivateOneOnlyWarns() {
+    withOnboarding { _, _ ->
       composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Set up manually").performClick()
-
-      fun changeHost(
-        previous: String,
-        next: String,
-      ) {
-        composeRule.onNode(hasSetTextAction() and hasText(previous)).performScrollTo().performTextReplacement(next)
-      }
-      changeHost("https://gateway.example.test", "127.0.0.1")
-      val cleartext = composeRule.onNodeWithText("Unencrypted")
-      val tls = composeRule.onNodeWithText("Secure (TLS)")
-
-      fun assertTransport(
-        tlsSelected: Boolean,
-        cleartextEnabled: Boolean = true,
-      ) {
-        tls.performScrollTo().assertIsDisplayed().assertIsEnabled()
-        cleartext.assertIsDisplayed()
-        if (tlsSelected) {
-          tls.assertIsSelected()
-          cleartext.assertIsNotSelected()
-        } else {
-          cleartext.assertIsSelected()
-          tls.assertIsNotSelected()
-        }
-        for (choice in listOf(cleartext, tls)) {
-          choice.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
-          val bounds = choice.fetchSemanticsNode().touchBoundsInRoot
-          val minimum = with(composeRule.density) { 48.dp.toPx() }
-          assertTrue("Transport choice keeps its minimum touch width", bounds.width >= minimum)
-          assertTrue("Transport choice keeps its minimum touch height", bounds.height >= minimum)
-        }
-        if (cleartextEnabled) cleartext.assertIsEnabled() else cleartext.assertIsNotEnabled()
-      }
-      assertTransport(tlsSelected = false)
-      val clearBounds = cleartext.getUnclippedBoundsInRoot()
-      val tlsBounds = tls.getUnclippedBoundsInRoot()
-      if (fontScale == 1f) {
-        assertEquals(clearBounds.top, tlsBounds.top)
-        assertTrue("Normal font exercises the horizontal choices", tlsBounds.left >= clearBounds.right)
-      } else {
-        assertEquals(clearBounds.left, tlsBounds.left)
-        assertTrue("Large font exercises the stacked choices", tlsBounds.top >= clearBounds.bottom)
-      }
-      tls.performClick()
-      assertTransport(tlsSelected = true)
-      changeHost("127.0.0.1", "gateway.example.com")
-      assertTransport(tlsSelected = true, cleartextEnabled = false)
-      cleartext.performClick()
-      assertTransport(tlsSelected = true, cleartextEnabled = false)
-      // Returning local exposes an accidental disabled callback that forced TLS would hide.
-      changeHost("gateway.example.com", "127.0.0.1")
-      assertTransport(tlsSelected = true)
-      cleartext.performClick()
-      assertTransport(tlsSelected = false)
-      changeHost("127.0.0.1", "gateway.example.com")
-      assertTransport(tlsSelected = true, cleartextEnabled = false)
-      changeHost("gateway.example.com", "127.0.0.1")
-      assertTransport(tlsSelected = false)
+      composeRule.onNodeWithText("Set up manually").performScrollTo().performClick()
+      val address = composeRule.onNodeWithTag("gateway-address")
+      val tls = composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+      address.performTextReplacement("gateway.example.com")
+      tls.assertIsOn().performClick()
+      composeRule.onNodeWithText("Turn on TLS to test this remote connection.").assertIsDisplayed()
+      composeRule.onNodeWithText("Test connection").assertIsNotEnabled()
+      address.performTextReplacement("192.168.1.20:18789")
+      composeRule.onNodeWithText("Traffic is unencrypted. Use only on a trusted private network.").assertIsDisplayed()
+      composeRule.onNodeWithText("Test connection").assertIsEnabled()
     }
   }
 
   @Test
   @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h720dp-mdpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  fun setupOffersFourOptionalPermissionsAndCanSkipThem() {
+  fun setupOffersOptionalPermissionsAndCanSkipThem() {
     withOnboarding(permissionsStep = true) { model, _ ->
       capturePermissions("setup")
       listOf("Notifications", "Microphone", "Camera", "Location").forEach {
         composeRule.onNodeWithText(it).performScrollTo().assertIsDisplayed()
       }
-      composeRule.onNodeWithText("Contacts").assertDoesNotExist()
-      composeRule.onNodeWithText("Additional features").performScrollTo().performClick()
-      composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Contacts"))
-      composeRule.onNodeWithText("Contacts").assertIsDisplayed()
+      composeRule.onNodeWithText("Contacts").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("Notification access").performScrollTo().performClick()
+      composeRule.onNodeWithText("Read notifications?").assertIsDisplayed()
+      composeRule.onNodeWithText("Not now").performClick()
       composeRule.onNodeWithText("Continue").performClick()
       composeRule.runOnIdle {
         assertTrue(model.onboardingCompleted.value)
         assertFalse(model.cameraEnabled.value)
         assertEquals(ai.openclaw.app.LocationMode.Off, model.locationMode.value)
       }
-    }
-  }
-
-  @Test
-  @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h720dp-mdpi")
-  @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  fun additionalFeaturesAnnounceStateAcrossToggleAndRestoration() {
-    fun assertDisclosure(
-      label: String,
-      state: String,
-    ) {
-      val control = composeRule.onNodeWithText(label)
-      control.performScrollTo()
-      control.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, state))
-      control.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
-      control.assertHasClickAction()
-    }
-
-    withOnboarding(
-      permissionsStep = true,
-      afterRestoration = {
-        assertDisclosure("Hide additional features", "Expanded")
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Contacts"))
-        composeRule.onNodeWithText("Contacts").assertIsDisplayed()
-        composeRule.onNodeWithText("Hide additional features").performScrollTo().performClick()
-        assertDisclosure("Additional features", "Collapsed")
-        composeRule.onNodeWithText("Contacts").assertDoesNotExist()
-      },
-    ) { _, _ ->
-      assertDisclosure("Additional features", "Collapsed")
-      composeRule.onNodeWithText("Contacts").assertDoesNotExist()
-      composeRule.onNodeWithText("Additional features").performClick()
-      assertDisclosure("Hide additional features", "Expanded")
-      composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Contacts"))
-      composeRule.onNodeWithText("Contacts").assertIsDisplayed()
-      composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Special access"))
-      composeRule.onNodeWithText("Special access").assertIsDisplayed()
-      composeRule.onNodeWithText("Continue").assertIsEnabled()
     }
   }
 
@@ -308,13 +214,12 @@ class InitialOnboardingLayoutTest {
       try {
         val requests =
           listOf(
-            Triple("Notifications", listOf(Manifest.permission.POST_NOTIFICATIONS), "Allowed"),
-            Triple("Camera", listOf(Manifest.permission.CAMERA), "Off"),
-            Triple("Location", listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), "Off"),
+            Triple("Notifications", listOf(Manifest.permission.POST_NOTIFICATIONS), isAllowed),
+            Triple("Camera", listOf(Manifest.permission.CAMERA), isOffForAgents),
+            Triple("Location", listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), isOffForAgents),
           )
         for ((title, permissions, status) in requests) {
-          composeRule.onNode(hasScrollAction()).performScrollToNode(hasText(title))
-          composeRule.onNodeWithText(title).performClick()
+          composeRule.onNodeWithText(title).performScrollTo().performClick()
           composeRule.runOnIdle {
             val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
             assertEquals(permissions, request.requestedPermissions.toList())
@@ -342,10 +247,14 @@ class InitialOnboardingLayoutTest {
           composeRule.runOnIdle {
             assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(activity).nextStartedActivity.action)
             (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+          }
+          // One refusal may be a dismissed prompt, so the row stays retryable.
+          composeRule.onNode(hasText(title) and hasText("Blocked in Android settings")).assertDoesNotExist()
+          composeRule.runOnIdle {
             shadowOf(app).grantPermissions(*permissions.toTypedArray())
             (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
           }
-          composeRule.onNode(hasText(title) and hasText(status)).assertIsDisplayed()
+          composeRule.onNode(hasText(title) and status).assertIsDisplayed()
           composeRule.runOnIdle {
             assertFalse(model.cameraEnabled.value)
             assertEquals(ai.openclaw.app.LocationMode.Off, model.locationMode.value)
@@ -364,21 +273,11 @@ class InitialOnboardingLayoutTest {
     shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_TELEPHONY, true)
     shadowOf(app).grantPermissions(Manifest.permission.READ_SMS)
     withOnboarding(permissionsStep = true) { model, activity ->
-      val disclosure =
-        composeRule
-          .onNodeWithText("Includes additional permissions:", substring = true)
-          .performScrollTo()
-          .fetchSemanticsNode()
-          .config[SemanticsProperties.Text]
-          .joinToString { it.text }
-      assertEquals(SensitiveFeatureConfig.smsEnabled, disclosure.contains("SMS"))
-      assertEquals(SensitiveFeatureConfig.callLogEnabled, disclosure.contains("Call Log"))
-      composeRule.onNodeWithText("Additional features").performScrollTo().performClick()
       if (!SensitiveFeatureConfig.smsEnabled) {
         composeRule.onNodeWithText("SMS").assertDoesNotExist()
         return@withOnboarding
       }
-      composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("SMS"))
+      composeRule.onNodeWithText("SMS").performScrollTo()
       val partialStatus =
         composeRule
           .onNodeWithText("SMS")
@@ -419,13 +318,13 @@ class InitialOnboardingLayoutTest {
           (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
           (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         }
-        composeRule.onNode(hasText("SMS") and hasText("Allowed")).assertDoesNotExist()
+        composeRule.onNode(hasText("SMS") and isAllowed).assertDoesNotExist()
         composeRule.runOnIdle {
           (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
           shadowOf(app).grantPermissions(Manifest.permission.SEND_SMS)
           (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         }
-        composeRule.onNode(hasText("SMS") and hasText("Allowed")).assertIsDisplayed()
+        composeRule.onNode(hasText("SMS") and isAllowed).assertIsDisplayed()
         composeRule.runOnIdle { assertFalse(model.onboardingCompleted.value) }
 
         composeRule.runOnIdle {
@@ -433,12 +332,12 @@ class InitialOnboardingLayoutTest {
           shadowOf(app).denyPermissions(Manifest.permission.READ_SMS)
           (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         }
-        composeRule.onNode(hasText("SMS") and hasText("Partial") and hasText("Send allowed; read not granted.", substring = true)).assertIsDisplayed()
+        composeRule.onNode(hasText("SMS") and hasText("Sending allowed, read not allowed")).assertIsDisplayed()
 
         assertTrue("Missing permission must be named: $recoveryMessage", recoveryMessage.contains("Send SMS"))
         assertFalse("Granted permission must not be requested again: $recoveryMessage", recoveryMessage.contains("Read SMS"))
         assertTrue("Recovery must explain installer restrictions: $recoveryMessage", recoveryMessage.contains("installer"))
-        assertTrue("Partial access must be visible: $partialStatus", partialStatus.contains("Partial"))
+        assertTrue("Partial access must be visible: $partialStatus", partialStatus.contains("Read allowed, sending not allowed"))
       } finally {
         requester.detach(activity)
       }
@@ -472,8 +371,8 @@ class InitialOnboardingLayoutTest {
       val requester = ApplicationProvider.getApplicationContext<NodeApp>().permissionRequester
       composeRule.runOnIdle { requester.attach(activity) }
       try {
-        composeRule.onNodeWithText("Request all").performScrollTo().performClick()
-        composeRule.onNodeWithText("Requesting permissions…").assertIsNotEnabled()
+        composeRule.onNodeWithText("Request all").performClick()
+        composeRule.onNodeWithText("Requesting").assertIsNotEnabled()
         composeRule.onNodeWithText("Continue").performClick()
         composeRule.runOnIdle {
           assertTrue(model.onboardingCompleted.value)
@@ -500,8 +399,8 @@ class InitialOnboardingLayoutTest {
         requester.activate(activity)
       }
       try {
-        composeRule.onNodeWithText("Request all").performScrollTo().performClick()
-        composeRule.onNodeWithText("Requesting permissions…").assertIsNotEnabled().performClick()
+        composeRule.onNodeWithText("Request all").performClick()
+        composeRule.onNodeWithText("Requesting").assertIsNotEnabled().performClick()
         composeRule.onNodeWithText("Continue").assertIsEnabled()
         composeRule.runOnIdle {
           val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
@@ -554,7 +453,6 @@ class InitialOnboardingLayoutTest {
           )
           assertTrue(requester.onRequestPermissionsResult(request.requestCode, callbackPermissions, callbackResults))
         }
-        composeRule.onNodeWithText("Request all").performScrollTo().assertIsDisplayed()
         composeRule.runOnIdle {
           assertTrue("Optional batch denial must not force a Settings dialog", ShadowDialog.getLatestDialog()?.isShowing != true)
           assertTrue(shadowOf(activity).nextStartedActivity == null)
@@ -572,21 +470,21 @@ class InitialOnboardingLayoutTest {
           assertFalse(snapshot.locationBackground)
         }
         if (outcome == "allowed") {
-          composeRule.onNodeWithText("Request all").assertIsNotEnabled()
-          composeRule.onNode(hasText("Camera") and hasText("Off")).performScrollTo().performClick()
-          composeRule.onNode(hasText("Camera") and hasText("Enabled")).performClick()
-          composeRule.onNode(hasText("Camera") and hasText("Off")).assertIsDisplayed()
+          composeRule.onNodeWithText("Request all").assertDoesNotExist()
+          composeRule.onNode(hasText("Camera") and isOffForAgents).performScrollTo().performClick()
+          composeRule.onNode(hasText("Camera") and isAllowed).performClick()
+          composeRule.onNode(hasText("Camera") and isOffForAgents).assertIsDisplayed()
         } else {
           composeRule.onNodeWithText("Request all").assertIsEnabled()
         }
         if (outcome == "partial") {
-          composeRule.onNode(hasText("Microphone") and hasText("Allowed")).performScrollTo().assertIsDisplayed()
-          composeRule.onNode(hasText("Location") and hasText("Off")).performScrollTo().assertIsDisplayed()
+          composeRule.onNode(hasText("Microphone") and isAllowed).performScrollTo().assertIsDisplayed()
+          composeRule.onNode(hasText("Location") and isOffForAgents).performScrollTo().assertIsDisplayed()
         }
-        composeRule.onNode(hasScrollAction()).performScrollToIndex(0)
+        composeRule.onNodeWithText("Notifications").performScrollTo()
         capturePermissions(outcome)
         if (outcome == "partial") {
-          composeRule.onNodeWithText("Request all").performScrollTo().performClick()
+          composeRule.onNodeWithText("Request all").performClick()
           composeRule.runOnIdle {
             val request = checkNotNull(shadowOf(activity).lastRequestedPermission)
             assertFalse(request.requestedPermissions.contains(Manifest.permission.RECORD_AUDIO))
@@ -605,10 +503,7 @@ class InitialOnboardingLayoutTest {
           composeRule.onNodeWithText("Request all").assertIsEnabled()
         }
         if (outcome == "allowed") {
-          composeRule.onNodeWithText("Additional features").performScrollTo().performClick()
-          composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Special access"))
-          composeRule.onNodeWithText("Special access").assertIsDisplayed()
-          composeRule.onNodeWithText("Notification listener").performScrollTo().assertIsDisplayed()
+          composeRule.onNodeWithText("Notification access").performScrollTo().assertIsDisplayed()
           capturePermissions("special-access")
         }
         composeRule.onNodeWithText("Continue").performClick()
@@ -639,8 +534,10 @@ class InitialOnboardingLayoutTest {
       composeRule.mainClock.advanceTimeByFrame()
       composeRule.waitForIdle()
       capturePermissions("operator-node-loading")
-      composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
-      composeRule.onNodeWithText("Capture photos and clips from this phone").assertIsDisplayed()
+      composeRule.onNodeWithText("Checking access").assertIsDisplayed()
+      composeRule.mainClock.advanceTimeBy(5_100)
+      composeRule.onNodeWithText("Permissions").performClick()
+      composeRule.onNodeWithText("Take photos and videos").assertIsDisplayed()
       capturePermissions("operator-native-continued")
     }
 
@@ -656,14 +553,29 @@ class InitialOnboardingLayoutTest {
         }
       }
       composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
+      composeRule.onNodeWithText("Phone paired").assertIsDisplayed()
       capturePermissions("optional-node-pending")
+      val connects = gateway.nodeConnects.value
+      composeRule.onNodeWithText("Request node access").performClick()
       composeRule.onAllNodesWithText("openclaw nodes pending").assertCountEquals(1)
+      drainWithMainLooper { withTimeout(10_000) { gateway.nodeConnects.first { it > connects } } }
       composeRule.onNodeWithText("Continue to chat").performClick()
       assertTrue(viewModel.onboardingCompleted.value)
+      assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
       assertFalse(gateway.approvedRequest.isCompleted)
-      assertEquals(GatewayNodeCapabilityApproval.Unapproved, runtime.nodeCapabilityApproval.value)
+      // The new request reconnects the node, so its approval loads again before it settles.
+      drainWithMainLooper { withTimeout(10_000) { runtime.nodeCapabilityApproval.first { it == GatewayNodeCapabilityApproval.Unapproved } } }
     }
+
+  /** The page composes its content while measuring, so new state shows one frame after the page itself updates. */
+  private fun advanceScreen() =
+    repeat(2) {
+      composeRule.mainClock.advanceTimeByFrame()
+      composeRule.waitForIdle()
+    }
+
+  private val isAllowed = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Allowed")
+  private val isOffForAgents = hasText("Allowed on Android, not shared with agents")
 
   private fun capturePermissions(name: String) {
     System.getenv("OPENCLAW_PERMISSION_PROOF_DIR")?.let { directory ->
@@ -678,7 +590,6 @@ class InitialOnboardingLayoutTest {
     fontScale: Float = 1f,
     viewportWidth: Dp = 360.dp,
     permissionsStep: Boolean = false,
-    afterRestoration: (() -> Unit)? = null,
     verify: (MainViewModel, ComponentActivity) -> Unit,
   ) {
     val app = ApplicationProvider.getApplicationContext<NodeApp>()
@@ -719,15 +630,6 @@ class InitialOnboardingLayoutTest {
         }
       }
       verify(viewModel, checkNotNull(activity))
-      if (afterRestoration != null) {
-        val saved = composeRule.runOnIdle { registry.value.performSave() }
-        composeRule.runOnIdle { mounted.value = false }
-        composeRule.runOnIdle {
-          registry.value = SaveableStateRegistry(saved) { true }
-          mounted.value = true
-        }
-        afterRestoration()
-      }
     } finally {
       try {
         composeRule.runOnIdle { mounted.value = false }
@@ -751,24 +653,25 @@ class InitialOnboardingLayoutTest {
         }
       }
       composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
       composeRule.mainClock.autoAdvance = false
       composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onNodeWithText("Camera", substring = true).assertIsDisplayed()
+      composeRule.onNodeWithText("Camera").assertIsDisplayed()
 
       gateway.rejectNextApproval = true
-      composeRule.onNodeWithText("Approve access and continue").performClick()
+      composeRule.onNodeWithText("Allow node access").performClick()
       drainWithMainLooper {
         withTimeout(10_000) {
           viewModel.nodeApprovalAction.first { !it.approving && it.errorText != null && it.pending != null }
           viewModel.nodesDevicesRefreshing.first { !it }
         }
       }
-      composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onNodeWithText("openclaw nodes pending").performScrollTo().assertIsDisplayed()
+      advanceScreen()
+      composeRule.mainClock.autoAdvance = true
+      composeRule.onNodeWithText("Use computer").assertIsDisplayed()
+      composeRule.mainClock.autoAdvance = false
 
       gateway.holdNodeLists(afterApproval = true)
-      composeRule.onNodeWithText("Approve access and continue").assertIsEnabled().performClick()
+      composeRule.onNodeWithText("Allow node access").assertIsEnabled().performClick()
       drainWithMainLooper {
         withTimeout(10_000) {
           assertEquals("self-request", gateway.approvedRequest.await())
@@ -776,8 +679,8 @@ class InitialOnboardingLayoutTest {
           viewModel.nodeApprovalAction.first { it.approving }
         }
       }
-      composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onNodeWithText("Approving access…").assertIsDisplayed().assertIsNotEnabled()
+      advanceScreen()
+      composeRule.onNodeWithText("Requesting").assertIsDisplayed().assertIsNotEnabled()
 
       // An accepted write and an approved/connected node still lack the requested Camera surface.
       gateway.releaseNodeLists()
@@ -789,19 +692,20 @@ class InitialOnboardingLayoutTest {
           viewModel.nodesDevicesRefreshing.first { !it }
         }
       }
-      composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onNodeWithText("I have approved").assertIsDisplayed()
+      advanceScreen()
+      composeRule.onNodeWithText("Connected to", substring = true).assertIsDisplayed()
 
       gateway.cameraEffective = true
       runtime.refreshNodesDevices()
       drainWithMainLooper { withTimeout(10_000) { viewModel.nodeApprovalAction.first { it.verified } } }
-      composeRule.mainClock.advanceTimeByFrame()
-      composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onNodeWithText("Capture photos and clips from this phone").assertIsDisplayed()
+      advanceScreen()
+      composeRule.onNodeWithText("Open chat").performClick()
+      assertTrue(viewModel.onboardingCompleted.value)
+      assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
     }
 
   @Test
-  fun dismissedNodeApprovalDialogStaysClosedAcrossBackgroundRefreshes() =
+  fun checkingNodeApprovalAnswersInPlaceAndSurvivesBackgroundRefreshes() =
     withApprovalGateway { runtime, viewModel, gateway ->
       fun awaitUnapprovedRefreshCompletion() {
         composeRule.waitUntil(timeoutMillis = 10_000) {
@@ -818,7 +722,7 @@ class InitialOnboardingLayoutTest {
 
       connectManually(gateway)
       awaitUnapprovedRefreshCompletion()
-      composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
+      composeRule.onNodeWithText("Request node access").performClick()
       // Socket I/O uses wall time; do not spend the UI observation timeout while waiting for it.
       composeRule.mainClock.autoAdvance = false
       composeRule.mainClock.advanceTimeByFrame()
@@ -834,51 +738,39 @@ class InitialOnboardingLayoutTest {
         // Publish the state consumed by the screen before asserting its loading indicator.
         composeRule.mainClock.advanceTimeByFrame()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Checking approval…").assertIsDisplayed()
+        composeRule.onNodeWithText("Checking").assertIsDisplayed()
       }
 
       fun checkUnapprovedNode() {
         gateway.holdNodeLists()
         composeRule
-          .onNodeWithText("I have approved")
+          .onNodeWithText("Check again")
           .assertIsEnabled()
           .performSemanticsAction(SemanticsActions.OnClick) { click -> assertTrue(click()) }
         awaitHeldRefresh()
         gateway.releaseNodeLists()
         awaitUnapprovedRefreshCompletion()
         composeRule.mainClock.advanceTimeUntil(timeoutMillis = 1_000) {
-          composeRule.onNodeWithText("Still waiting for approval").isDisplayed()
+          composeRule.onNodeWithText("Still waiting for", substring = true).isDisplayed()
         }
-        composeRule.onNodeWithText("Still waiting for approval").assertIsDisplayed()
+        composeRule.onNodeWithText("Still waiting for", substring = true).assertIsDisplayed()
       }
 
       checkUnapprovedNode()
-      composeRule.onNodeWithText("OK").performClick()
-      composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onNodeWithText("Still waiting for approval").assertDoesNotExist()
-
       repeat(2) {
         gateway.holdNodeLists()
         composeRule.runOnIdle { runtime.refreshNodesDevices() }
-        awaitHeldRefresh()
         gateway.releaseNodeLists()
         awaitUnapprovedRefreshCompletion()
-        composeRule.onNodeWithText("Still waiting for approval").assertDoesNotExist()
-        composeRule.onNodeWithText("I have approved").assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithText("Check again").assertIsDisplayed().assertIsEnabled()
       }
-
-      // A new user check can report waiting again; dismissal does not suppress later feedback.
-      checkUnapprovedNode()
-      composeRule.onNodeWithText("OK").performClick()
-      composeRule.mainClock.advanceTimeByFrame()
-      composeRule.onNodeWithText("Still waiting for approval").assertDoesNotExist()
     }
 
   private fun connectManually(gateway: OnboardingApprovalGateway) {
     val url = "http://127.0.0.1:${gateway.port}"
     composeRule.onNodeWithText("Continue").performClick()
     composeRule.onNodeWithText("Set up manually").performClick()
-    composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).performScrollTo().performTextReplacement(url)
+    composeRule.onNodeWithTag("gateway-address").performTextReplacement(url)
     composeRule.onNodeWithText("Test connection").performClick()
     composeRule.onNode(hasText(url) and hasAnyAncestor(isDialog())).assertIsDisplayed()
     composeRule.onNodeWithText("Connect").performClick()
@@ -940,10 +832,10 @@ class InitialOnboardingLayoutTest {
   fun defaultFontKeepsWelcomeContentAndActionVisible() {
     var connectClicked = false
     setContent(fontScale = 1f, viewportHeight = 720.dp) {
-      WelcomeScreen(mascotMood = MascotMood.Idle, onConnect = { connectClicked = true })
+      WelcomeScreen(onContinue = { connectClicked = true })
     }
 
-    composeRule.onNodeWithText("Security notice").assertIsDisplayed()
+    composeRule.onNodeWithText("Device access").assertIsDisplayed()
     composeRule.onNodeWithText("Continue").assertIsDisplayed().performClick()
     assertTrue(connectClicked)
   }
@@ -952,11 +844,11 @@ class InitialOnboardingLayoutTest {
   fun largeFontKeepsWelcomeActionFixedWhileContentScrolls() {
     var connectClicked = false
     setContent(fontScale = 1.3f, viewportHeight = 480.dp) {
-      WelcomeScreen(mascotMood = MascotMood.Idle, onConnect = { connectClicked = true })
+      WelcomeScreen(onContinue = { connectClicked = true })
     }
 
     val viewport = composeRule.onNodeWithTag(OnboardingViewportTag)
-    val content = composeRule.onNodeWithText("Security notice")
+    val content = composeRule.onNodeWithText("Device access")
     val action = composeRule.onNodeWithText("Continue").assertIsDisplayed()
     val scrollable = composeRule.onNode(hasScrollAction()).assertExists()
     val viewportBounds = viewport.getUnclippedBoundsInRoot()
@@ -984,68 +876,26 @@ class InitialOnboardingLayoutTest {
   }
 
   @Test
-  fun defaultFontKeepsGatewayContentAndActionsVisible() {
-    var manualSetupClicked = false
+  fun everySetupMethodIsVisibleAtTheDefaultFontWithoutAskingForTheCamera() {
+    var chosen: String? = null
     setContent(fontScale = 1f, viewportHeight = 720.dp) {
-      GatewaySetupScreen(
+      SetupMethodsScreen(
+        reading = false,
         onBack = {},
-        onSetupCode = {},
-        onManualSetup = { manualSetupClicked = true },
+        onGuide = { chosen = "guide" },
+        onScan = { chosen = "scan" },
+        onChooseImage = { chosen = "image" },
+        onEnterCode = { chosen = "code" },
+        onManual = { chosen = "manual" },
       )
     }
 
-    composeRule.onNodeWithText("Android setup guide").assertIsDisplayed()
-    composeRule.onNodeWithText("Scan QR or setup code").assertIsDisplayed()
-    composeRule.onNodeWithText("Set up manually").assertIsDisplayed().performClick()
-    assertTrue(manualSetupClicked)
-  }
-
-  @Test
-  fun largeFontKeepsGatewayActionsFixedWhileContentScrolls() {
-    var setupCodeClicked = false
-    setContent(fontScale = 1.3f, viewportHeight = 480.dp) {
-      GatewaySetupScreen(
-        onBack = {},
-        onSetupCode = { setupCodeClicked = true },
-        onManualSetup = {},
-      )
+    for ((label, method) in listOf("Scan QR code" to "scan", "Choose an image" to "image", "Enter setup code" to "code", "Set up manually" to "manual")) {
+      composeRule.onNodeWithText(label).assertIsDisplayed().performClick()
+      assertEquals(method, chosen)
     }
-
-    val viewport = composeRule.onNodeWithTag(OnboardingViewportTag)
-    val content = composeRule.onNodeWithText("Android setup guide")
-    val primaryAction = composeRule.onNodeWithText("Scan QR or setup code").assertIsDisplayed()
-    val secondaryAction = composeRule.onNodeWithText("Set up manually").assertIsDisplayed()
-    val scrollable = composeRule.onNode(hasScrollAction()).assertExists()
-    val viewportBounds = viewport.getUnclippedBoundsInRoot()
-    val contentBeforeScroll = content.getUnclippedBoundsInRoot()
-    val primaryActionBeforeScroll = primaryAction.getUnclippedBoundsInRoot()
-    val secondaryActionBeforeScroll = secondaryAction.getUnclippedBoundsInRoot()
-    assertFullyInside(primaryActionBeforeScroll, viewportBounds, "Gateway primary action")
-    assertFullyInside(secondaryActionBeforeScroll, viewportBounds, "Gateway secondary action")
-
-    scrollable.performTouchInput { swipeUp() }
-    composeRule.waitForIdle()
-
-    val contentAfterScroll = content.getUnclippedBoundsInRoot()
-    val primaryActionAfterScroll = primaryAction.getUnclippedBoundsInRoot()
-    val secondaryActionAfterScroll = secondaryAction.getUnclippedBoundsInRoot()
-    assertTrue("Gateway content should move upward after a swipe", contentAfterScroll.top < contentBeforeScroll.top)
-    assertEquals("Gateway primary action should remain fixed while content scrolls", primaryActionBeforeScroll, primaryActionAfterScroll)
-    assertEquals("Gateway secondary action should remain fixed while content scrolls", secondaryActionBeforeScroll, secondaryActionAfterScroll)
-    assertFullyInside(primaryActionAfterScroll, viewportBounds, "Gateway primary action")
-    assertFullyInside(secondaryActionAfterScroll, viewportBounds, "Gateway secondary action")
-
-    content.performScrollTo().assertIsDisplayed()
-    composeRule.waitForIdle()
-
-    val primaryActionAfterContentReached = primaryAction.getUnclippedBoundsInRoot()
-    val secondaryActionAfterContentReached = secondaryAction.getUnclippedBoundsInRoot()
-    assertEquals("Gateway primary action should remain fixed when content is reached", primaryActionBeforeScroll, primaryActionAfterContentReached)
-    assertEquals("Gateway secondary action should remain fixed when content is reached", secondaryActionBeforeScroll, secondaryActionAfterContentReached)
-    assertFullyInside(primaryActionAfterContentReached, viewportBounds, "Gateway primary action")
-    assertFullyInside(secondaryActionAfterContentReached, viewportBounds, "Gateway secondary action")
-    primaryAction.assertIsDisplayed().performClick()
-    assertTrue(setupCodeClicked)
+    composeRule.onNodeWithContentDescription("Setup guide").performClick()
+    assertEquals("guide", chosen)
   }
 
   @Test
@@ -1062,8 +912,6 @@ class InitialOnboardingLayoutTest {
               previousFingerprintSha256 = "cd".repeat(32),
               systemTrustAvailable = true,
             ),
-          confirmLabel = stringResource(R.string.trust_and_continue),
-          cancelLabel = stringResource(R.string.cancel),
           onAccept = { accepted.add(it) },
           onUseSystemTrust = { systemTrustCount++ },
           onDecline = { declineCount++ },
@@ -1072,9 +920,12 @@ class InitialOnboardingLayoutTest {
     }
 
     composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
-    composeRule.onNodeWithText("Old SHA-256:", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Trust and continue").assertIsEnabled().performClick()
-    composeRule.onNodeWithText("Use system trust").performClick()
+    composeRule.onNodeWithText("Certificate changed").assertIsDisplayed()
+    composeRule.onNodeWithText("Connect").assertIsNotEnabled()
+    composeRule.onNodeWithText("Use Android system trust").performClick()
+    composeRule.onNodeWithText("Connect").performClick()
+    composeRule.onNodeWithText("Trust only this certificate").performClick()
+    composeRule.onNodeWithText("Connect").performClick()
     composeRule.onNodeWithText("Cancel").performClick()
     assertEquals(listOf<String?>(null), accepted)
     assertEquals(1, systemTrustCount)
@@ -1089,9 +940,7 @@ class InitialOnboardingLayoutTest {
     composeRule.setContent {
       ClawDesignTheme {
         GatewayTrustDialog(
-          prompt = gatewayTrustPrompt.copy(systemTrustAvailable = true),
-          confirmLabel = "Trust and continue",
-          cancelLabel = "Cancel",
+          prompt = gatewayTrustPrompt,
           onAccept = { accepted.add(it) },
           onUseSystemTrust = { systemTrustCount++ },
           onDecline = { declineCount++ },
@@ -1099,17 +948,16 @@ class InitialOnboardingLayoutTest {
       }
     }
     val input = composeRule.onNode(hasSetTextAction())
-    val trust = composeRule.onNodeWithText("Trust and continue")
-    trust.performScrollTo().assertIsNotEnabled().performClick()
+    val trust = composeRule.onNodeWithText("Trust and connect")
+    trust.assertIsNotEnabled().performClick()
     input.performScrollTo().performTextReplacement("not-a-fingerprint")
-    trust.performScrollTo().assertIsNotEnabled()
+    trust.assertIsNotEnabled()
     assertTrue(accepted.isEmpty())
     input.performScrollTo().performTextReplacement(List(32) { "AB" }.joinToString(":"))
-    trust.performScrollTo().assertIsEnabled().performClick()
-    composeRule.onNodeWithText("Use system trust").performScrollTo().performClick()
-    composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
+    trust.assertIsEnabled().performClick()
+    composeRule.onNodeWithText("Cancel").performClick()
     assertEquals(listOf("ab".repeat(32)), accepted)
-    assertEquals(1, systemTrustCount)
+    assertEquals(0, systemTrustCount)
     assertEquals(1, declineCount)
   }
 
@@ -1154,30 +1002,6 @@ class InitialOnboardingLayoutTest {
     assertTrue("$label should stay inside the viewport's right edge", child.right <= parent.right)
     assertTrue("$label should stay inside the viewport's bottom edge", child.bottom <= parent.bottom)
   }
-
-  private fun assertInputPresentation(
-    initialText: String,
-    value: String,
-    secret: Boolean,
-    scroll: Boolean = false,
-  ) {
-    val input = composeRule.onNode(hasSetTextAction() and hasText(initialText))
-    if (scroll) input.performScrollTo()
-    input.performClick().performTextReplacement(value)
-    val focusedInput = composeRule.onNode(hasSetTextAction() and isFocused())
-    val layouts = mutableListOf<TextLayoutResult>()
-    focusedInput.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-    assertEquals(
-      "$initialText must use the expected visible input presentation",
-      if (secret) "\u2022".repeat(value.length) else value,
-      layouts
-        .single()
-        .layoutInput.text.text,
-    )
-    focusedInput.assert(
-      if (secret) SemanticsMatcher.keyIsDefined(SemanticsProperties.Password) else SemanticsMatcher.keyNotDefined(SemanticsProperties.Password),
-    )
-  }
 }
 
 private class OnboardingApprovalGateway(
@@ -1186,6 +1010,7 @@ private class OnboardingApprovalGateway(
 ) : AutoCloseable {
   private val server = MockWebServer()
   val nodeConnectReceived = CompletableDeferred<Unit>()
+  val nodeConnects = MutableStateFlow(0)
   val approvedRequest = CompletableDeferred<String>()
   val heldNodeListReceived = CompletableDeferred<Unit>()
 
@@ -1311,6 +1136,7 @@ private class OnboardingApprovalGateway(
                     for (key in listOf("caps", "commands", "permissions")) params[key]?.let { put(key, it) }
                   }
                 nodeConnectReceived.complete(Unit)
+                nodeConnects.update { it + 1 }
                 reply(
                   webSocket,
                   id,

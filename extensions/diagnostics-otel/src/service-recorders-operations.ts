@@ -280,6 +280,14 @@ export function createOperationsRecorders(
           wal_checkpoint_overlap_ms: timing.walCheckpointOverlapMs,
         });
       }
+      const postgresTiming = workerDatabase?.postgresTiming;
+      if (postgresTiming) {
+        assignOptionalNumberAttrs(attrs, "openclaw.postgresql.", {
+          lock_wait_ms: postgresTiming.lockWaitMs,
+          statement_ms: postgresTiming.statementMs,
+          commit_ms: postgresTiming.commitMs,
+        });
+      }
       if (evt.lockHolderOperation) {
         attrs["openclaw.sqlite.lock_holder_operation"] = normalizeDiagnosticValue(
           evt.lockHolderOperation,
