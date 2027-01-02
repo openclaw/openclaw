@@ -9,6 +9,7 @@ import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { owesIdleSummaryNotes, readOwedNotesSource } from "../prompt-cache-idle-summary-store.js";
+import { readAgentRunAbortCause } from "../run-termination.js";
 import {
   createSessionMaintenanceFollowup,
   prepareSessionMaintenanceRequest,
@@ -41,6 +42,9 @@ export function scheduleOwedNotes(
   const lifecycleGeneration = getAgentRunLifecycleGeneration();
   const schedule = async () => {
     await turn?.ownerSettlement;
+    if (readAgentRunAbortCause(turn?.abortSignal.reason) === "authority-revoked") {
+      return;
+    }
     const sessionEntry = await readSessionEntryReadOnlyInWorker({
       agentId,
       storePath,

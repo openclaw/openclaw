@@ -529,6 +529,42 @@ describe("provider-owned memory flush", () => {
     expect(loadSessionEntry(overrides)?.memoryFlush).toMatchObject({ kind: "failed" });
   });
 
+  it.each([
+    { chatType: "direct", senderIsOwner: false, outcome: "failed" },
+    { chatType: "direct", senderIsOwner: true, outcome: "skipped" },
+    { chatType: "group", senderIsOwner: false, outcome: "skipped" },
+  ] as const)(
+    "offers notes from before a reset to a $chatType chat with owner $senderIsOwner: $outcome",
+    async ({ chatType, senderIsOwner, outcome }) => {
+      const { entry, overrides } = await createToolsFlushFixture({
+        chatType,
+        idleSummary: {
+          route: { provider: "anthropic", model: "claude-opus-4-6" },
+          source: {
+            agentId: "main",
+            sessionId: "10000000-0000-4000-8000-000000000001",
+            sessionKey: "agent:main:main",
+            storePath: path.join(rootDir, "sessions.json"),
+            generation: "before-the-reset",
+            entryId: "deleted-reply",
+            rawSeq: 1,
+            effectiveParentId: null,
+            activeMessagePosition: 1,
+          },
+          endedAt: 1,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          applied: true,
+          notesOwed: true,
+          result: { summary: "Old chat", firstKeptEntryId: "deleted-reply", tokensBefore: 1 },
+        },
+      });
+      overrides.followupRun.run.senderIsOwner = senderIsOwner;
+      const result = await runDefaultMemoryFlush(entry, overrides);
+      expect(result.outcome).toBe(outcome);
+      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("skips tools flush without a source memory audience", async () => {
     const { entry, overrides } = await createToolsFlushFixture({ chatType: undefined });
 

@@ -177,13 +177,20 @@ export async function prepareMemoryFlushAttempt(params: {
   };
   try {
     params.assertCurrent();
+    const owed = sessionEntry.idleSummary;
+    const chatWasReset = owed?.expiresAt === Number.MAX_SAFE_INTEGER;
+    if (
+      chatWasReset &&
+      sessionEntry.chatType === "direct" &&
+      sourceAudience?.audience.kind === "conversation"
+    ) {
+      throw new Error("Notes from before the reset can only be saved for the owner of this chat.");
+    }
     const summarized = await openSummarizedHistory(
       sessionEntry,
       followupRun.run.workspaceDir,
       params.abortSignal,
     );
-    const owed = sessionEntry.idleSummary;
-    const chatWasReset = owed?.expiresAt === Number.MAX_SAFE_INTEGER;
     if (chatWasReset && summarized === null) {
       release();
       return null;

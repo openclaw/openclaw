@@ -8,6 +8,7 @@ import {
   cacheRunnerConfig,
   providerResponse,
 } from "../../agents/embedded-agent-runner.wire.test-support.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { waitForSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
 import * as owedNotes from "../../agents/session-maintenance/owed-notes.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../agents/sessions/compaction/checkpoint.js";
@@ -438,6 +439,31 @@ it(
       expect(sent.find(({ kind }) => kind === "summary")?.records.size).toBeGreaterThan(0);
       expect(recordsNeverOfferedToNotes(sent)).toEqual([[]]);
     }),
+);
+
+it("leaves notes due when the writer of a turn lost access", { timeout: 180_000 }, () =>
+  withLedgerChat("flush-access-lost", async (chat) => {
+    const { sent, compactions, entry, maintained, respondWith, send } = chat;
+    const stop = new AbortController();
+    let stopped = false;
+    respondWith(async (request, signal) => {
+      if (request.kind !== "ordinary" || stopped || compactions() === 0) {
+        return undefined;
+      }
+      stopped = true;
+      queueMicrotask(() => stop.abort(createAgentRunDirectAbortError("authority-revoked")));
+      return await untilAborted(signal);
+    });
+    await send(stop.signal).catch(() => undefined);
+    await maintained();
+    expect(stopped).toBe(true);
+    expect(sent.some(({ kind }) => kind === "flush")).toBe(false);
+    expect(entry().idleSummary).toMatchObject({ applied: true, notesOwed: true });
+    await send();
+    await maintained();
+    expect(recordsNeverOfferedToNotes(sent)).toEqual([[]]);
+    expect(entry().idleSummary).toBeUndefined();
+  }),
 );
 
 it("keeps a flush out of the chat that /new starts during it", { timeout: 180_000 }, () =>
