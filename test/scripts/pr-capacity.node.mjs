@@ -539,6 +539,20 @@ describe("read-only maintainer queue", () => {
     );
     h.rows.get(2).reviews = [];
     assert.equal((await scan(h))[0].rows[1]?.days, 2);
+    h.rows.get(2).workflows[0].created_at = "2026-12-21T00:00:00Z";
+    assert.equal((await scan(h))[0].rows[1]?.days, 2);
+    const item = h.rows.get(1);
+    item.timeline.push(...h.rows.get(2).timeline);
+    const marker = item.comments[0];
+    marker.updated_at = "2026-12-17T12:00:00Z";
+    marker.body = marker.body
+      .replaceAll(marker.created_at, marker.updated_at)
+      .replace("verdict:pass", "verdict:needs-changes")
+      .replace("state:ready", "state:needs-changes");
+    assert.deepEqual(
+      (await scan(h))[0].rows.map((row) => row.number),
+      [2],
+    );
   });
 
   it("only defers for a verified writer on this head and resurfaces at midnight UTC without resetting age", async () => {
