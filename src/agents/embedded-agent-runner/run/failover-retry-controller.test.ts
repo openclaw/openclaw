@@ -270,6 +270,21 @@ it("keeps the configured retry window for a silent model", async () => {
   await checkRetry(idleRetry, false);
 });
 
+it("keeps a closing request on its account while the model is silent", async () => {
+  const advance = clock();
+  sleep.mockImplementation(async (ms) => advance(ms));
+  const advanceAttemptAuthProfile = vi.fn(async () => true);
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runParams: { isFinalFallbackAttempt: false, timeoutMs: 3_600_000 },
+    runtime: { advanceAttemptAuthProfile },
+  });
+  for (let count = 0; count < 6; count += 1) {
+    await checkRetry({ ...idleRetry, closing: true });
+  }
+  expect(advanceAttemptAuthProfile).not.toHaveBeenCalled();
+});
+
 it("stops asking once the model has been silent for the run's time limit", async () => {
   const advance = clock();
   sleep.mockImplementation(async (ms) => advance(ms));
@@ -965,6 +980,18 @@ it("waits out an outage longer than the retry window without a retry or its capa
   expect(close).toHaveBeenCalledOnce();
   expect(onRetry).not.toHaveBeenCalled();
   expect(controller.transientRetryCount).toBe(0);
+});
+
+it("waits for the network in a closing request although a backup is configured", async () => {
+  mocks.isNetworkOffline.mockReset().mockResolvedValueOnce(true).mockResolvedValue(false);
+  const onWait = vi.fn();
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runtime: remoteRuntime,
+    runParams: { isFinalFallbackAttempt: false },
+  });
+  await checkRetry({ ...idleRetry, closing: true, onWait });
+  expect(onWait).toHaveBeenCalledExactlyOnceWith("offline");
 });
 
 it("stops waiting for the network when the run is stopped", async () => {
