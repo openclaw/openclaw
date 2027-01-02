@@ -1,6 +1,13 @@
+import {
+  matchTranscriptRun,
+  readMessageIdempotencyKey,
+  readTranscriptRunMetadata,
+} from "../../../config/sessions/transcript-message-identity.js";
 import { beginTranscriptWait } from "../../../infra/agent-cleanup-metrics.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
+import { readCommittedSteeredInputs } from "../../../sessions/reply-operation-steered-input.js";
 import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -10,6 +17,7 @@ import type { guardSessionManager } from "../../session-tool-result-guard-wrappe
 import type { AgentSession } from "../../sessions/index.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { clearToolSearchCatalog, type ToolSearchCatalogRef } from "../../tool-search.js";
+import type { UserExcerptSource } from "../../tools/user-message-excerpt.js";
 import { log } from "../logger.js";
 import type { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
@@ -63,6 +71,7 @@ export type EmbeddedAttemptSessionResources = {
   promptStateLease?: ReturnType<typeof retainEmbeddedSessionPromptState>;
   session?: AgentSession;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
+  replayedSteers?: Map<string, PersistedUserTurnMessage>;
   sessionManager?: ReturnType<typeof guardSessionManager>;
   ownsSessionManager?: boolean;
   removeToolResultContextGuard?: () => void;
@@ -70,11 +79,22 @@ export type EmbeddedAttemptSessionResources = {
   buildAbortSettlePromise: () => Promise<void> | null;
 };
 
-export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
+export function createEmbeddedAttemptSessionResources(
+  signal: AbortSignal,
+  attempt: Pick<EmbeddedRunAttemptParams, "runId" | "replyOperation">,
+) {
   let resources: EmbeddedAttemptSessionResources = {
     trajectoryRecorder: null,
     buildAbortSettlePromise: () => null,
   };
+  if (attempt.replyOperation) {
+    for (const message of readCommittedSteeredInputs(attempt.replyOperation)) {
+      const key = readMessageIdempotencyKey(message);
+      if (key && matchTranscriptRun(message, attempt.runId) === "steer") {
+        (resources.replayedSteers ??= new Map()).set(key, message);
+      }
+    }
+  }
   return {
     get resources() {
       return resources;
@@ -87,11 +107,25 @@ export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
       const committed = resources
         .getUserTranscriptContexts?.()
         ?.filter(({ recorder }) => recorder?.getPersistedMessage?.());
-      return Array.from(
-        resolveUserTranscriptContexts(messages, committed, undefined)?.values() ?? [],
-        ({ transcriptMessage, timestampedExcerpt }) =>
-          timestampedExcerpt ? { transcriptMessage, timestampedExcerpt } : transcriptMessage,
-      );
+      const contexts = resolveUserTranscriptContexts(messages, committed, undefined);
+      return messages.flatMap<UserExcerptSource>((message, index) => {
+        const context = contexts?.get(index);
+        if (context) {
+          const { transcriptMessage, timestampedExcerpt } = context;
+          return timestampedExcerpt ? { transcriptMessage, timestampedExcerpt } : transcriptMessage;
+        }
+        if (resources.replayedSteers && message.role === "user" && !message.operatorMessage) {
+          const key = readMessageIdempotencyKey(message);
+          const original = key && resources.replayedSteers.get(key);
+          if (original) {
+            const target = readTranscriptRunMetadata(message)?.steerTargetRunId;
+            if (target === undefined || target === original["__openclaw"]?.steerTargetRunId) {
+              return original;
+            }
+          }
+        }
+        return [];
+      });
     },
     takeForCleanup: () => {
       const released = resources;
