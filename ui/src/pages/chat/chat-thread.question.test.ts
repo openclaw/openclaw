@@ -88,33 +88,42 @@ const replacedText =
   'The user sent a new message instead. Follow the new message.\n\n{"status":"no_answer"}';
 const run = { __openclaw: { runId: "run-question" } };
 
-function savedQuestion(result: string, between: unknown[] = []) {
+const formatQuestion = {
+  id: "choice",
+  header: "Choice",
+  question: "Which format?",
+  options: [{ label: "Yes" }, { label: "No" }],
+};
+const budgetQuestion = {
+  id: "budget",
+  header: "Budget",
+  question: "What budget?",
+  options: [{ label: "500" }, { label: "900" }],
+};
+
+function askedAndFinished(
+  result: string,
+  between: unknown[] = [],
+  asked = [formatQuestion],
+  callId = "call-1",
+  finishedAt = 1_200,
+) {
   return [
-    message("user", "First prompt", 900),
     message(
       "assistant",
-      [
-        {
-          type: "toolCall",
-          id: "call-1",
-          name: "ask_user",
-          arguments: {
-            questions: [
-              {
-                id: "choice",
-                header: "Choice",
-                question: "Which format?",
-                options: [{ label: "Yes" }, { label: "No" }],
-              },
-            ],
-          },
-        },
-      ],
+      [{ type: "toolCall", id: callId, name: "ask_user", arguments: { questions: asked } }],
       950,
       run,
     ),
     ...between,
-    toolResult("call-1", "ask_user", [{ type: "text", text: result }], 1_200, run),
+    toolResult(callId, "ask_user", [{ type: "text", text: result }], finishedAt, run),
+  ];
+}
+
+function savedQuestion(...asked: Parameters<typeof askedAndFinished>) {
+  return [
+    message("user", "First prompt", 900),
+    ...askedAndFinished(...asked),
     message("assistant", "First reply", 1_300, run),
     message("user", "Next prompt", 2_000),
   ];
@@ -157,6 +166,62 @@ it.each([
 ])("adds no saved question card for %s", (_case, messages) => {
   expect(savedItems(messages).some((item) => item.kind === "question")).toBe(false);
 });
+
+it.each([
+  ["expires", expiredText, [formatQuestion]],
+  [
+    "is answered in the panel",
+    'Choice: Yes\nBudget: 900\n\n{"status":"answered","answers":{"answers":{"choice":["Yes"],"budget":["900"]}}}',
+    [formatQuestion, budgetQuestion],
+  ],
+])("keeps the card when a question %s after a refused reply", (_case, result, asked) => {
+  const saved = savedItems(savedQuestion(result, [message("user", "Yes", 1_100)], asked));
+
+  expect(saved.some((item) => item.kind === "question")).toBe(true);
+});
+
+it("keeps the header the live card showed", () => {
+  const saved = savedItems(
+    savedQuestion(answeredText, [], [{ ...formatQuestion, header: "  Backup plan" }]),
+  );
+
+  expect(saved.find((item) => item.kind === "question")).toMatchObject({
+    recorded: { questions: [{ header: "Backup plan" }] },
+  });
+});
+
+it.each([
+  ["Which format?", 1],
+  ["Choice: Yes", 1],
+  ["Next month", 0],
+])("finds a saved question by searching for %s", (searchQuery, count) => {
+  const found = buildItems({
+    sessionKey: "agent:main:main",
+    messages: savedQuestion(answeredText),
+    searchOpen: true,
+    searchQuery,
+  });
+
+  expect(found.filter((item) => item.kind === "question")).toHaveLength(count);
+});
+
+it.each(["pending", "answered"] as const)(
+  "keeps the first of two identical questions while the second is %s",
+  (status) => {
+    const live = { ...prompt(status), createdAtMs: 1_300 };
+    const shown = savedItems(
+      [
+        ...askedAndFinished(answeredText),
+        ...(status === "pending"
+          ? []
+          : askedAndFinished(answeredText, [], [formatQuestion], "call-2", 1_400)),
+      ],
+      [live],
+    ).flatMap((item) => (item.kind === "question" ? [item.questionId] : []));
+
+    expect(shown).toEqual(["run-question:call-1", ...(status === "pending" ? [] : [live.id])]);
+  },
+);
 
 it("shows a question once while the page still holds the live card", () => {
   const live = prompt("answered");
