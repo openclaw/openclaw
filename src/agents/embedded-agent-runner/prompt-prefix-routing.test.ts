@@ -6,6 +6,7 @@ import {
   assertStableProviderPrefix,
   snapshotProviderPrefix,
 } from "../../../scripts/e2e/lib/anthropic-cache/prefix-stability.mts";
+import { createTestAdmittedRunContext } from "../admitted-run-context.test-support.js";
 import { prepareModelProfilePrompt } from "../model-profile-prompt.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import {
@@ -14,10 +15,14 @@ import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
+import { AuthStorage } from "../sessions/auth-storage.js";
+import { ModelRegistry } from "../sessions/model-registry.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { installAttemptPermissionPrompt } from "./run/attempt-permission-prompt.js";
-import { resolveSessionBoundaryPromptCacheKey } from "./run/session-boundary-prompt-cache-key.js";
+import { prepareEmbeddedAttemptSessionManager } from "./run/attempt-session-prepare.js";
+import { resolveAttemptTranscriptPolicy } from "./run/attempt-transcript-policy.js";
+import type { EmbeddedRunAttemptParams } from "./run/types.js";
 import {
   buildSystemPromptRouteKey,
   clearEmbeddedSessionPromptStates,
@@ -54,6 +59,61 @@ const resolveProfile = prepareOpenClawModelProfiles(
 registerAgentSessionLoopTestLifecycle();
 afterEach(() => clearEmbeddedSessionPromptStates([sessionId]));
 
+async function prepareTurn(
+  manager: SessionManager,
+  model: EmbeddedRunAttemptParams["model"],
+  prompt: string,
+  thinkLevel: EmbeddedRunAttemptParams["thinkLevel"],
+) {
+  const workspaceDir = "/workspace";
+  const sessionTarget = {
+    agentId: "main",
+    sessionId,
+    sessionKey: "agent:main:prefix-routing",
+    storePath: "",
+  };
+  const runId = `prefix-turn-${manager.getBranch().length}`;
+  const authStorage = AuthStorage.inMemory();
+  const attempt: EmbeddedRunAttemptParams = {
+    admittedRunContext: createTestAdmittedRunContext(runId),
+    runId,
+    sessionId,
+    sessionKey: sessionTarget.sessionKey,
+    sessionFile: "",
+    sessionTarget,
+    sessionManager: manager,
+    workspaceDir,
+    prompt,
+    thinkLevel,
+    timeoutMs: 60_000,
+    model,
+    modelId: alias,
+    provider: model.provider,
+    authStorage,
+    authProfileStore: { version: 1, profiles: {} },
+    modelRegistry: ModelRegistry.inMemory(authStorage),
+  };
+  const { sessionManager } = await prepareEmbeddedAttemptSessionManager({
+    attempt,
+    transcriptPolicy: resolveAttemptTranscriptPolicy({
+      provider: model.provider,
+      modelId: alias,
+      runtimePlanModelContext: { workspaceDir, modelApi: model.api, model },
+    }),
+    agentDir: workspaceDir,
+    effectiveCwd: workspaceDir,
+    effectiveWorkspace: workspaceDir,
+    sessionAgentId: sessionTarget.agentId,
+    sessionTarget,
+    runAbortSignal: new AbortController().signal,
+    assertCurrent: () => {},
+    onSessionManagerCreated: () => {},
+    resolveActiveContextEnginePluginId: () => undefined,
+    withOwnedTranscriptWrite: async (operation) => await operation(),
+  });
+  return { sessionManager, promptCacheKey: attempt.promptCacheKey };
+}
+
 function conversation() {
   const manager = SessionManager.inMemory();
   return async function turn(text: string, wireModel: string, review = false) {
@@ -65,15 +125,13 @@ function conversation() {
       reasoning: true,
     });
     const { provider, api, baseUrl } = model;
-    const promptCacheKey = resolveSessionBoundaryPromptCacheKey({
-      api,
-      provider,
-      baseUrl,
-      agentId: "main",
-      sessionId,
-      modelId: alias,
-      wireModelId: model.id,
-    });
+    const thinkingLevel = review ? "high" : "low";
+    const { sessionManager, promptCacheKey } = await prepareTurn(
+      manager,
+      model,
+      text,
+      thinkingLevel,
+    );
     const guidance =
       review &&
       prepareModelProfilePrompt(
@@ -87,10 +145,10 @@ function conversation() {
       ).contribution?.stablePrefix;
     const systemPrompt = guidance ? `Answer concisely.\n\n${guidance}` : "Answer concisely.";
     const { session } = await createTestSession({
-      sessionManager: manager,
+      sessionManager,
       model,
       systemPrompt,
-      thinkingLevel: review ? "high" : "low",
+      thinkingLevel,
     });
     using lease = retainEmbeddedSessionPromptState(sessionId);
     installAttemptPermissionPrompt({
@@ -170,6 +228,9 @@ it("admits a profile update and its withdrawal after the corresponding user inpu
   const review = await turn("Inspect the changes", model, true);
   expect([warm.effort, review.effort]).toEqual(["low", "high"]);
   assertStableProviderPrefix(warm.prefix, review.prefix, { label: "override" });
+  expect(review.prefix.history.at(-2)).toContain('"role":"user"');
+  expect(review.prefix.history.at(-2)).toContain("Inspect the changes");
+  expect(review.prefix.history.at(-1)).toContain('"role":"developer"');
   expect(review.prefix.history.at(-1)).toContain("Check the diff.");
   const cleared = await turn("Finish", model);
   assertStableProviderPrefix(review.prefix, cleared.prefix, { label: "withdrawal" });
