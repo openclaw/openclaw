@@ -73,6 +73,8 @@ async function customEntry() {
   root.querySelector<HTMLButtonElement>(".trigger")!.click();
   await waitForSolid(() => expect(root.querySelector(".palette")).not.toBeNull());
   root.querySelector<HTMLButtonElement>(".more")!.click();
+  flush();
+  await vi.dynamicImportSettled();
   await waitForSolid(() =>
     expect(root.querySelector<HTMLInputElement>(".emoji-search-panel__search")).not.toBeNull(),
   );
