@@ -1,21 +1,56 @@
 import path from "node:path";
+import { isCodexAppServerStartupError } from "./attempt-timeouts.js";
 import { resolveCodexAppServerVerifiedLocalHomeDir } from "./auth-start-options.js";
+import { isCodexAppServerBrokenPipeError } from "./client-diagnostics.js";
 import { isCodexAppServerLiveThreadProtected, withCodexClientWorkspace } from "./client-runtime.js";
 import { readCodexWorkspaceSessionMeta } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
+import type { ManagedComputerDeclaration } from "./computer-tool-catalog.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
 import {
   buildCodexAppServerConnectionFingerprint,
   buildCodexAppServerRuntimeFingerprint,
 } from "./plugin-app-cache-key.js";
 import {
+  flattenCodexDynamicToolFunctions,
   isJsonObject,
   type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
 } from "./protocol.js";
+import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client-lifecycle.js";
+import type { CodexAppServerClientFactory } from "./shared-client.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
+
+export function createCodexCatalogClientHandoff(
+  start: CodexAppServerClientFactory,
+  registerCleanup: (cleanup: () => Promise<void>) => void,
+) {
+  let pending: CodexAppServerClient | undefined;
+  const acquire: CodexAppServerClientFactory = async (options) => {
+    if (pending?.getCloseError()) {
+      await pending.closeForCatalogRecovery();
+      pending = undefined;
+    }
+    options?.abandonSignal?.throwIfAborted();
+    options?.assertCurrent?.();
+    if (!pending) {
+      return start(options);
+    }
+    const client = pending;
+    options?.onStartedClient?.(client);
+    pending = undefined;
+    return client;
+  };
+  const retain = (client: CodexAppServerClient) => {
+    pending = client;
+    registerCleanup(async () => {
+      await pending?.closeForCatalogRecovery();
+    });
+  };
+  return { acquire, retain };
+}
 
 export function hasCodexNativeToolCatalog(
   binding: CodexAppServerThreadBinding | undefined,
@@ -39,6 +74,7 @@ export async function loadCodexAttemptNativeToolCatalog(
   params: Omit<Parameters<typeof loadCodexNativeToolCatalog>[0], "binding" | "client"> & {
     binding: CodexAppServerThreadBinding | undefined;
     ephemeral?: boolean;
+    onManagedComputer?: (computer: ManagedComputerDeclaration) => void;
     signal: AbortSignal;
     acquireClient: () => Promise<CodexAppServerClient>;
     releaseClient: (client: CodexAppServerClient) => void | Promise<void>;
@@ -73,10 +109,57 @@ export async function loadCodexAttemptNativeToolCatalog(
   try {
     params.signal.throwIfAborted();
     params.assertCurrent();
-    if (!retained || !hasProtectedManagedCatalog(binding, retained.client)) {
-      return undefined;
+    if (retained && hasProtectedManagedCatalog(binding, retained.client)) {
+      return await loadCodexNativeToolCatalog({ ...params, binding, client: retained.client });
     }
-    return await loadCodexNativeToolCatalog({ ...params, binding, client: retained.client });
+    if (
+      params.onManagedComputer &&
+      !binding.pendingSupervisionBranch &&
+      binding.connectionScope !== "supervision" &&
+      binding.rolloutPath &&
+      binding.dynamicToolsFingerprint
+    ) {
+      const client =
+        retained?.client ??
+        (await params.acquireClient().catch((error: unknown) => {
+          params.signal.throwIfAborted();
+          params.assertCurrent();
+          if (
+            !(error instanceof CodexAppServerScopedRequestRejectedError) &&
+            (isCodexAppServerStartupError(error, "timed_out") ||
+              isCodexAppServerBrokenPipeError(error))
+          ) {
+            return undefined;
+          }
+          throw error;
+        }));
+      if (!client) {
+        return undefined;
+      }
+      try {
+        const catalog = await readBoundCatalog({ ...params, binding, client }).catch(() => {
+          params.signal.throwIfAborted();
+          params.assertCurrent();
+          return undefined;
+        });
+        const declaration = flattenCodexDynamicToolFunctions(catalog).find(
+          (tool) => tool.name === "computer",
+        );
+        if (catalog && declaration) {
+          params.onManagedComputer({
+            declaration,
+            fingerprint: binding.dynamicToolsFingerprint,
+            fingerprintCatalog: codexDynamicToolsFingerprint,
+            catalog,
+          });
+        }
+      } finally {
+        if (!retained) {
+          await params.releaseClient(client);
+        }
+      }
+    }
+    return undefined;
   } finally {
     await retained?.release();
   }
@@ -165,6 +248,18 @@ export async function loadCodexNativeToolCatalog(params: {
   assertCurrent: () => void;
   authority?: CodexBindingAuthority;
 }): Promise<CodexDynamicToolSpec[]> {
+  if (
+    !hasCodexNativeToolCatalog(params.binding) &&
+    !hasProtectedManagedCatalog(params.binding, params.client)
+  ) {
+    throw new Error(
+      "Saved Codex declarations require the original verified local binding and selected native connection; the thread is preserved.",
+    );
+  }
+  return readBoundCatalog(params);
+}
+
+async function readBoundCatalog(params: Parameters<typeof loadCodexNativeToolCatalog>[0]) {
   const { binding, client, appServer, agentDir, assertCurrent } = params;
   assertCurrent();
   const runtimeIdentity = client.getRuntimeIdentity();
@@ -182,7 +277,6 @@ export async function loadCodexNativeToolCatalog(params: {
           runtimeIdentity,
         });
   if (
-    (!hasCodexNativeToolCatalog(binding) && !hasProtectedManagedCatalog(binding, client)) ||
     !binding.dynamicToolsFingerprint ||
     !home ||
     binding.appServerRuntimeFingerprint !== runtimeFingerprint

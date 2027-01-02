@@ -1,21 +1,29 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
+import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionPendingInputReceiptsInWorker } from "../config/sessions/session-pending-input-receipts.js";
 import {
   matchesProviderReviewWriter,
   resolveLifecyclePhase,
+  resolveSessionLifecycleTerminal,
   type LifecycleEventLike,
   type LifecyclePhase,
   type SessionLifecyclePatchEffects,
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { runSessionReadWithCapacityWait } from "../config/sessions/session-transcript-worker-resources.js";
+import { offerLaterSave } from "../config/sessions/storage-wait.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import {
+  assertAgentRunLifecycleGenerationCurrent,
+  getAgentEventLifecycleGeneration,
+} from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
@@ -38,10 +46,12 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 
 type GatewaySessionLifecycleEventParams = {
   sessionKey: string;
+  stopRequested?: boolean;
   agentId?: string;
   clientRunId?: string;
   event: LifecycleEventLike & { preserveSessionActivity?: true };
   assertCommitAllowed?: () => void;
+  expectedStart?: { at: number | undefined };
   recordFailureNotice?: false;
   onFailureNoticeRecorded?: () => void;
   expectedWriter?: {
@@ -84,9 +94,38 @@ export function captureSessionLifecycleContext(
   return { config, resumeOnShutdown, restartSource } as const;
 }
 
+type LifecycleReadPriority = "stop" | AbortSignal | undefined;
+type LifecycleReadOptions = { pointRead?: true; signal?: AbortSignal };
+
+async function readForLifecycle<T>(
+  priority: LifecycleReadPriority,
+  phase: LifecyclePhase,
+  read: (options: LifecycleReadOptions) => Promise<T>,
+): Promise<T> {
+  const attempt = (options: LifecycleReadOptions) =>
+    phase === "start"
+      ? read(options)
+      : runSessionReadWithCapacityWait(
+          () => read(options),
+          TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS,
+          options.signal,
+        );
+  if (priority !== "stop" && !priority?.aborted) {
+    try {
+      return await attempt({ signal: priority });
+    } catch (error) {
+      if (!priority?.aborted || error !== priority.reason) {
+        throw error;
+      }
+    }
+  }
+  return attempt({ pointRead: true });
+}
+
 export function prepareGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams,
   context = captureSessionLifecycleContext(params),
+  promote?: AbortSignal,
 ) {
   const phase = resolveLifecyclePhase(params.event);
   if (!phase) {
@@ -94,34 +133,48 @@ export function prepareGatewaySessionLifecycleEvent(
   }
   const { config, resumeOnShutdown, restartSource } = context;
   const runId = params.event.runId;
-  const load = () =>
+  const priority = params.stopRequested ? "stop" : promote;
+  const load = ({ pointRead, signal }: LifecycleReadOptions) =>
     loadGatewaySessionEntryReadOnlyInWorker({
       cfg: config,
       key: params.sessionKey,
+      signal,
+      pointRead,
+      reuseAdmittedStore: pointRead,
       excludeInternalEffects: true,
       ...(params.agentId ? { agentId: params.agentId } : {}),
     });
   const prepared = measureDiagnosticsTimelineSpan(
     "gateway.session_lifecycle.read",
-    () =>
-      phase === "start"
-        ? load()
-        : runSessionReadWithCapacityWait(load, TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS),
+    () => readForLifecycle(priority, phase, load),
     { config, attributes: { runId: runId ?? null, phase }, omitErrorMessage: true },
   );
   void prepared.catch(() => undefined);
   return async () => {
     const sessionEntry = await prepared;
-    try {
-      await persistPreparedGatewaySessionLifecycleEvent(
-        params,
+    const persist = (
+      assertCommitAllowed = params.assertCommitAllowed,
+      expectedStart?: { at: number | undefined },
+    ) =>
+      persistPreparedGatewaySessionLifecycleEvent(
+        { ...params, assertCommitAllowed, expectedStart },
         phase,
         sessionEntry,
         config,
         resumeOnShutdown,
         restartSource,
+        priority,
       );
+    try {
+      await persist();
     } catch (error) {
+      if (isDefinitiveRunLifecycle({ phase: params.event.data?.phase, data: params.event.data })) {
+        const generation = params.event.lifecycleGeneration ?? getAgentEventLifecycleGeneration();
+        const startedAt = sessionEntry.entry?.startedAt;
+        offerLaterSave(error, JSON.stringify([sessionEntry.canonicalKey, runId, startedAt]), () =>
+          persist(() => assertAgentRunLifecycleGenerationCurrent(generation), { at: startedAt }),
+        );
+      }
       if (
         phase === "start" ||
         !(error instanceof AgentDeletionPendingError) ||
@@ -132,15 +185,7 @@ export function prepareGatewaySessionLifecycleEvent(
               agentId: sessionEntry.agentId,
               path: sessionEntry.storePath,
             },
-            persist: (assertCommitAllowed) =>
-              persistPreparedGatewaySessionLifecycleEvent(
-                { ...params, assertCommitAllowed },
-                phase,
-                sessionEntry,
-                config,
-                resumeOnShutdown,
-                restartSource,
-              ),
+            persist,
           },
         )
       ) {
@@ -157,6 +202,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   config: OpenClawConfig,
   resumeOnShutdown?: true,
   restartSource?: ReturnType<typeof captureSessionRestartSource>,
+  priority?: LifecycleReadPriority,
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -197,12 +243,17 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     matchesProviderReviewWriter(previousEntry, terminalReview)
       ? terminalReview
       : undefined;
-  const visibleActivityAt =
+  const stop =
+    params.event.data?.stopReason === "rpc" &&
+    resolveSessionLifecycleTerminal(params.event).status === "killed" &&
+    !isIncognitoSessionKey(sessionEntry.canonicalKey) &&
+    Boolean(getDatabaseEngineInput("agent"));
+  const readActivity = () =>
     phase === "start" ||
     params.event.preserveSessionActivity ||
     isIncognitoSessionKey(sessionEntry.canonicalKey)
       ? undefined
-      : await measureDiagnosticsTimelineSpan(
+      : measureDiagnosticsTimelineSpan(
           "gateway.session_lifecycle.activity_backfill",
           () =>
             readVisibleSessionActivityAt({
@@ -214,6 +265,31 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             }),
           trace,
         );
+  const visibleActivityAt = stop ? undefined : await readActivity();
+  const orderedRunIds = phase === "start" ? undefined : previousEntry.queueOrder?.slice(0, 50);
+  const settledQueueRunIds =
+    orderedRunIds &&
+    (await readForLifecycle(priority, phase, (options) =>
+      readSessionPendingInputReceiptsInWorker(
+        {
+          agentId: sessionEntry.agentId,
+          storePath: sessionEntry.storePath,
+          sessionKey: sessionEntry.canonicalKey,
+          sessionId: previousEntry.sessionId,
+        },
+        { runIds: orderedRunIds, ...options },
+      ),
+    ).then(
+      (receipts) => {
+        const waiting = new Set(
+          receipts.flatMap((receipt) =>
+            receipt.state === "pending" && !receipt.cancelled ? [receipt.runId] : [],
+          ),
+        );
+        return orderedRunIds.filter((runId) => !waiting.has(runId));
+      },
+      () => undefined,
+    ));
   let effects: SessionLifecyclePatchEffects | undefined;
   const failureSummary = resolveLifecycleFailureSummary(
     params.event,
@@ -250,7 +326,9 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           gatewayShutdown: resumeOnShutdown,
           restartSource,
           visibleActivityAt,
+          settledQueueRunIds,
           expectedWriter: params.expectedWriter,
+          expectedStart: params.expectedStart,
           providerReview: providerReview
             ? {
                 target: providerReview.target,
@@ -265,6 +343,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         skipMaintenance: true,
         takeCacheOwnership: true,
         requireWriteSuccess: true,
+        readStopActivity: stop ? readActivity : undefined,
         workerGuard: {
           source: composeSessionSourceAssertion([
             params.assertCommitAllowed,

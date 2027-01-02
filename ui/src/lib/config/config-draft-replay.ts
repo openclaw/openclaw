@@ -51,6 +51,15 @@ export function replayConfigDraftEdits(
   return draft;
 }
 
+export function configIncludesDraftEdits(
+  original: Record<string, unknown> | null,
+  submitted: Record<string, unknown> | null,
+  canonical: Record<string, unknown>,
+): boolean {
+  const replayed = replayConfigDraftEdits(original, submitted, canonical);
+  return replayed !== null && stableStringify(replayed) === stableStringify(canonical);
+}
+
 function projectConfigContent(
   config: Record<string, unknown>,
   canonical: Record<string, unknown>,

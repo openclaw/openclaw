@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -98,7 +99,7 @@ beforeEach(() => {
 it("points missing session key users at the sessions command", async () => {
   await expectTrajectoryFailure(
     { sessionKey: undefined },
-    "--session-key is required. Run openclaw sessions to choose a session.",
+    "--session-key is required. Run openclaw sessions list --all-agents --limit all --status-only --json to choose a session.",
   );
   expectNoSessionLookup();
 });
@@ -119,13 +120,33 @@ it.each([
 it.each([
   ["agent", "--agent must not be blank"],
   ["store", "--store must not be blank"],
-])("rejects blank encoded %s before session lookup", async (field, message) => {
+  ["workspace", "--workspace must not be blank"],
+  ["output", "--output must not be blank"],
+])("rejects blank %s before session lookup", async (field, message) => {
+  await expectTrajectoryFailure({ [field]: "" }, message);
   await expectTrajectoryFailure(
-    { requestJsonBase64: encode({ sessionKey, [field]: "   " }) },
+    { [field]: undefined, requestJsonBase64: encode({ sessionKey, [field]: "   " }) },
     message,
   );
   expectNoSessionLookup();
 });
+
+it.each(["direct", "encoded"] as const)(
+  "keeps the %s destination when the other request supplies blank paths",
+  async (source) => {
+    const destination = { workspace, output: " named " };
+    const blanks = { workspace: " ", output: " " };
+    await run({
+      ...(source === "direct" ? destination : blanks),
+      requestJsonBase64: encode(source === "encoded" ? destination : blanks),
+    });
+    expect(mocks.exportTrajectoryBundle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outputDir: path.join(workspace, ".openclaw", "trajectory-exports", " named "),
+      }),
+    );
+  },
+);
 
 it.each(["encoded", "configured"] as const)(
   "uses the %s session store and agent",
@@ -190,7 +211,7 @@ it.each([
     name: "missing session",
     options: {},
     setup: () => mocks.loadSessionEntryReadOnly.mockReturnValueOnce(undefined),
-    message: `Session not found: ${sessionKey}. Run openclaw sessions to see available sessions.`,
+    message: `Session not found: ${sessionKey}. Run openclaw sessions list --all-agents --limit all --status-only --json to see available sessions.`,
     blocked: [mocks.resolveSessionTranscriptReadTarget, mocks.exportTrajectoryBundle],
   },
   {

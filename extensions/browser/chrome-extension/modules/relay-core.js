@@ -61,7 +61,7 @@ export function directLoopbackRelayPort(raw) {
     : null;
 }
 
-function parseGatewayHint(raw) {
+export function parseGatewayHint(raw) {
   if (typeof raw !== "string") {
     return null;
   }

@@ -26,6 +26,54 @@ it("refreshes Snoozed membership when an off-page session wakes", () => {
   ).toBe(false);
 });
 
+it("refreshes an archived list for a side chat archived on its own", () => {
+  const applies = (archived: boolean, excludeSideChats = true) => {
+    const mainChat = row("held", { updatedAt: 20 });
+    const sideChat = row("side", {
+      createdSurface: "side-chat",
+      parentSessionKey: mainChat.key,
+      updatedAt: 30,
+      archived,
+    });
+    return canApplySessionListSnapshot(
+      sessionsResult([mainChat]),
+      { session: sideChat, ancestorSessions: [mainChat] },
+      { archivedFilter: "all", excludeSideChats },
+    );
+  };
+  expect(applies(false)).toBe(true);
+  expect(applies(false, false)).toBe(false);
+  expect(applies(true)).toBe(false);
+});
+
+it("reuses held keys, parent links and ranking for off-window receipts", () => {
+  let reads = 0;
+  const held = Array.from({ length: 200 }, (_, index) => ({
+    ...row(`held-${index}`),
+    get updatedAt() {
+      reads++;
+      return 300 - index;
+    },
+    get childSessions() {
+      reads++;
+      return index === 12 ? ["agent:main:linked"] : undefined;
+    },
+  }));
+  const result = { ...sessionsResult(held), hasMore: true, nextOffset: 200 };
+  const accepts = (key: string, updatedAt: number) =>
+    canApplySessionListSnapshot(
+      result,
+      { session: row(key, { updatedAt }), ancestorSessions: [] },
+      {},
+    );
+  expect(accepts("older", 5)).toBe(true);
+  reads = 0;
+  expect(accepts("another", 10)).toBe(true);
+  expect(accepts("linked", 10)).toBe(false);
+  expect(accepts("newer", 110)).toBe(false);
+  expect(reads).toBeLessThan(10);
+});
+
 it("stops ranking a session once it is inside the shared window", () => {
   let pinReads = 0;
   const pinned = {

@@ -201,7 +201,7 @@ suite.define(() => {
           expect(await gateway.getRequests("users.prefs.set")).toEqual([]);
           await page.goto(new URL("settings/appearance", suite.server.baseUrl).toString());
           await waitForControlUiRoute(page, { routeId: "appearance" });
-          const hint = page.getByText(/This app follows Device → Appearance instead/);
+          const hint = page.getByText(/Light or dark follows Appearance in the app's Settings/);
           await hint.waitFor();
           const appearanceFrame = await takeControlUiScreenshotFrame(
             page,

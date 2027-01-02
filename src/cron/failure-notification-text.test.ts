@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FAILOVER_REASONS } from "../agents/failover/signal.js";
-import { cronFailureDetailLines } from "./failure-notification-text.js";
+import { makeCronJob } from "./delivery.test-helpers.js";
+import { cronFailureDetailLines, cronRefusalDetail } from "./failure-notification-text.js";
 
 const GENERIC_DETAIL = "Check automation history for details.";
 
@@ -105,5 +106,16 @@ describe("cronFailureDetailLines", () => {
         code: "timeout",
       }),
     ).toEqual(["Cause: trigger script timed out"]);
+  });
+});
+
+describe("cronRefusalDetail", () => {
+  it.each([
+    ["gateway", "An administrator can take it over on the Automations page."],
+    ["sandbox", "Create this automation again from your own chat."],
+  ] as const)("names the step that works for a %s stream", (streamExecutionHost, step) => {
+    expect(
+      cronRefusalDetail("automation-owner-removed", makeCronJob({ streamExecutionHost })),
+    ).toContain(step);
   });
 });

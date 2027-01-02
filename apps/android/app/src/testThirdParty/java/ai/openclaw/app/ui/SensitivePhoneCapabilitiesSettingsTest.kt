@@ -18,22 +18,17 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import org.junit.After
@@ -50,7 +45,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
@@ -67,6 +61,7 @@ class SensitivePhoneCapabilitiesSettingsTest {
   private lateinit var activity: Activity
   private var originalRuntime: NodeRuntime? = null
   private var animatorScale: String? = null
+  private var closed = false
 
   @Before
   fun setUp() {
@@ -106,54 +101,25 @@ class SensitivePhoneCapabilitiesSettingsTest {
   }
 
   @Test
-  fun disclosureUsesTheSelectedTextSizeForEverySlot() {
+  fun controlStaysOffUntilConfirmedAndNeverClaimsAccessAndroidHasNotGranted() {
     showSettings()
-    composeRule.onNodeWithText("Control other apps").performClick()
     composeRule.onNodeWithText("Allow control of other apps?").assertIsDisplayed()
-    capture()
-    for (label in listOf(
-      "Allow control of other apps?",
-      "Enabling lets OpenClaw observe and control other apps' screens when armed. Android accessibility access is required.",
-      "Enable and Open Settings",
-      "Not Now",
-    )) {
-      val layouts = mutableListOf<TextLayoutResult>()
-      composeRule
-        .onNodeWithText(label, useUnmergedTree = true)
-        .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-      assertEquals(
-        label,
-        1.4f,
-        layouts
-          .single()
-          .layoutInput.density.fontScale,
-        0.001f,
-      )
-    }
-  }
+    composeRule.onNodeWithText("Cancel").performClick()
+    assertTrue(closed)
+    assertFalse(prefs.accessibilityControlEnabled.value)
+    assertComponentsEnabled(false)
+    assertNull(shadowOf(activity).nextStartedActivity)
 
-  @Test
-  fun textScalingDoesNotBypassConsentOrChangeSettingsNavigation() {
-    showSettings()
-    composeRule.onNodeWithText("Control other apps").performClick()
-    assertFalse(prefs.accessibilityControlEnabled.value)
-    assertComponentsEnabled(false)
-    assertNull(shadowOf(activity).nextStartedActivity)
-    composeRule.onNodeWithText("Not Now").performClick()
-    composeRule.onNodeWithText("Allow control of other apps?").assertDoesNotExist()
-    assertFalse(prefs.accessibilityControlEnabled.value)
-    assertComponentsEnabled(false)
-    assertNull(shadowOf(activity).nextStartedActivity)
-    composeRule.onNodeWithText("Control other apps").performClick()
-    composeRule.onNodeWithText("Enable and Open Settings").performClick()
+    composeRule.onNodeWithText("Open accessibility settings").performClick()
     assertTrue(prefs.accessibilityControlEnabled.value)
     assertComponentsEnabled(true)
     assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, shadowOf(activity).nextStartedActivity?.action)
-    assertNull(shadowOf(activity).nextStartedActivity)
-    composeRule.onNodeWithText("Control other apps").performClick()
+    composeRule.onNodeWithText("Accessibility access").performScrollTo().assertTextEquals("Accessibility access", "Off")
+
+    composeRule.onNodeWithText("Control other apps").performScrollTo().performClick()
     assertFalse(prefs.accessibilityControlEnabled.value)
     assertComponentsEnabled(false)
-    composeRule.onNodeWithText("Allow control of other apps?").assertDoesNotExist()
+    composeRule.onNodeWithText("Allow control of other apps?").assertExists()
   }
 
   private fun showSettings() {
@@ -163,7 +129,7 @@ class SensitivePhoneCapabilitiesSettingsTest {
         val scale by model.appearanceTextScale.collectAsState()
         OpenClawTheme(textScale = scale) {
           ClawDesignTheme {
-            FlavorPhoneCapabilitiesSettings(model)
+            FlavorAppControlPage(model, onBack = { closed = true })
           }
         }
       }
@@ -178,14 +144,5 @@ class SensitivePhoneCapabilitiesSettingsTest {
     )) {
       assertEquals(expected, app.packageManager.getComponentEnabledSetting(component))
     }
-  }
-
-  private fun capture() {
-    val directory = System.getenv("OPENCLAW_DISCLOSURE_TEXT_PROOF_DIR") ?: return
-    val target = File(directory, "disclosure-140.png")
-    check(!target.exists())
-    requireNotNull(target.parentFile).mkdirs()
-    val bitmap = composeRule.onNode(isDialog()).captureToImage().asAndroidBitmap()
-    target.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
   }
 }

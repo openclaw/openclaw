@@ -30,7 +30,7 @@ import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { stripMalformedXmlArgValueSuffixFromKeys } from "./agent-tools.params.js";
-import { DEFAULT_PATH, applyPathPrepend, applyShellPath } from "./bash-tools.exec-runtime.js";
+import { applyPathPrepend, applyShellPath } from "./bash-tools.exec-runtime.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { type ExecWorkdirResolution, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { buildSandboxEnv, coerceEnv } from "./bash-tools.shared.js";
@@ -242,6 +242,9 @@ export function createExecRequestPreparation(params: {
     }
     if (host === "sandbox" && params.defaults?.sandbox?.workdirValidation === "backend") {
       return execParams;
+    }
+    if (host === "gateway") {
+      await params.defaults?.sandbox?.settleWorkspace?.();
     }
     const resolution = await resolveExecWorkdir({
       host,
@@ -540,16 +543,20 @@ export function resolvePreparedExecEnvironment(params: {
     throw new Error(`Security Violation: ${suffix}.`);
   }
 
-  const env =
-    params.sandbox && params.host === "sandbox"
-      ? buildSandboxEnv({
-          // A placed node keeps its own PATH; it receives only the configured prefixes.
-          defaultPath: params.sandbox.placementNodeId ? "" : DEFAULT_PATH,
-          paramsEnv: untrustedExecutionEnv,
-          sandboxEnv: params.sandbox.env,
-          containerWorkdir: params.sandbox.containerWorkdir,
-        })
-      : (hostEnvResult?.env ?? inheritedBaseEnv);
+  const sandbox = params.host === "sandbox" ? params.sandbox : undefined;
+  const pathPrepend =
+    params.host === "node" || params.sandbox?.placementNodeId
+      ? omitGatewayAgentCliPath(params.defaultPathPrepend)
+      : params.defaultPathPrepend;
+  const env = sandbox
+    ? buildSandboxEnv({
+        defaultPath: sandbox.placementNodeId ? "" : undefined,
+        paramsEnv: untrustedExecutionEnv,
+        sandboxEnv: sandbox.env,
+        containerWorkdir: sandbox.containerWorkdir,
+        pathPrepend,
+      })
+    : (hostEnvResult?.env ?? inheritedBaseEnv);
 
   let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
@@ -562,17 +569,11 @@ export function resolvePreparedExecEnvironment(params: {
   }
 
   if (params.host === "node") {
-    if (omitGatewayAgentCliPath(params.defaultPathPrepend).length > 0) {
+    if (pathPrepend.length > 0) {
       params.warnings.push(EXEC_NODE_PATH_PREPEND_WARNING);
     }
-  } else {
-    // A placed node never receives the Gateway's own agent-cli/agent-git directories.
-    applyPathPrepend(
-      env,
-      params.sandbox?.placementNodeId
-        ? omitGatewayAgentCliPath(params.defaultPathPrepend)
-        : params.defaultPathPrepend,
-    );
+  } else if (!sandbox) {
+    applyPathPrepend(env, pathPrepend);
   }
 
   if (params.host === "gateway" && params.managedLocalIdentity === false) {

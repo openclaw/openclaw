@@ -133,6 +133,29 @@ class MainActivityLifecycleTest {
   }
 
   @Test
+  fun refusedReplyReachesItsDraftWhenANewerNotificationWinsColdStart() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val store = app.conversationNotificationLaunchStore
+    val refused = ConversationNotificationTarget("gateway", "main", "agent:main:launch", "run-1")
+    val newer = refused.copy(sessionKey = "agent:main:photos", runId = "run-2")
+    val editReply = conversationNotificationMainIntent(app, store.put(ConversationNotificationLaunch(refused, "Put the checklist first.")))
+    val openNewer = conversationNotificationMainIntent(app, store.put(ConversationNotificationLaunch(newer)))
+    val viewModel = MainViewModel(app, createPrefs(app), SavedStateHandle())
+    val drafts = viewModel.chatComposerState.textDrafts
+
+    val controller = Robolectric.buildActivity(MainActivity::class.java, editReply).create().newIntent(openNewer)
+    activate(controller.get(), viewModel)
+
+    assertEquals("Put the checklist first.", drafts[refused.toComposerOwner()])
+    assertEquals("", drafts[newer.toComposerOwner()])
+    assertNull(parseConversationNotificationLaunchIntent(openNewer, store::take))
+
+    controller.newIntent(editReply)
+    assertEquals("Put the checklist first.", drafts[refused.toComposerOwner()])
+    controller.destroy()
+  }
+
+  @Test
   fun blockedShareMimeResolutionSurvivesActivityRecreation() {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     app.chatShareDraftQueue.clear()
@@ -148,24 +171,12 @@ class MainActivityLifecycleTest {
         .setType("*/*")
         .putExtra(Intent.EXTRA_STREAM, sharedUri)
         .putExtra(Intent.EXTRA_TEXT, "Meeting notes")
-    val prefs =
-      SecurePrefs(
-        app,
-        securePrefsOverride =
-          app.getSharedPreferences(
-            "share-recreation-test-${UUID.randomUUID()}",
-            Context.MODE_PRIVATE,
-          ),
-      )
+    val prefs = createPrefs(app)
     val state = SavedStateHandle()
     val viewModel = MainViewModel(app, prefs, state)
     val expectedOwner = viewModel.captureChatShareOwner()
-    val activate =
-      MainActivity::class.java
-        .getDeclaredMethod("activateViewModel", MainViewModel::class.java)
-        .apply { isAccessible = true }
 
-    fun launch(model: MainViewModel) = Robolectric.buildActivity(MainActivity::class.java, shareIntent).create().also { activate.invoke(it.get(), model) }
+    fun launch(model: MainViewModel) = Robolectric.buildActivity(MainActivity::class.java, shareIntent).create().also { activate(it.get(), model) }
 
     val controller = launch(viewModel).start().resume()
     assertTrue(resolverEntered.await(5, TimeUnit.SECONDS))
@@ -306,6 +317,22 @@ class MainActivityLifecycleTest {
     } finally {
       NodeForegroundService.resume(app, startNow = false)
     }
+  }
+
+  private fun createPrefs(app: NodeApp) =
+    SecurePrefs(
+      app,
+      securePrefsOverride = app.getSharedPreferences("main-activity-test-${UUID.randomUUID()}", Context.MODE_PRIVATE),
+    )
+
+  private fun activate(
+    activity: MainActivity,
+    viewModel: MainViewModel,
+  ) {
+    MainActivity::class.java
+      .getDeclaredMethod("activateViewModel", MainViewModel::class.java)
+      .apply { isAccessible = true }
+      .invoke(activity, viewModel)
   }
 
   private fun waitUntil(

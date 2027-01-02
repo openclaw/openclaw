@@ -324,6 +324,9 @@ export class ShellNavigationOwner {
         }
       }
       if (!pendingDiffers) {
+        if (!isSessionRouteId(committedRouteId)) {
+          routeContext.sessions?.reconcileOpeningLayout?.(() => false);
+        }
         const committedSessionDeleted =
           committedSessionKey !== undefined &&
           routeContext.sessions.deletionState(committedSessionKey);

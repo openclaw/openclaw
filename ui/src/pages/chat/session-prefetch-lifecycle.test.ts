@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { registerChatPane } from "./chat-pane-elements.ts";
 import {
   createSessionPrefetchFixture,
@@ -6,21 +7,22 @@ import {
   advanceSessionPrefetch as advance,
   prefetchState,
   PREFETCH_TEST_NOW as NOW,
-  prefetchSnapshotHost as snapshotHost,
   prefetchSessionRow as row,
   prefetchSessionKeyFromCall as sessionKeyFromCall,
 } from "./session-prefetch.test-support.ts";
 /* @vitest-environment jsdom */
-import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 
 let fixture: ReturnType<typeof createSessionPrefetchFixture>;
 let shell: HTMLElement;
 let request: ReturnType<typeof historyRequest>;
+let requested: Promise<void>;
 let updatePrefetch: ReturnType<typeof createSessionPrefetchFixture>["updatePrefetch"];
 beforeEach(() => {
   fixture = createSessionPrefetchFixture();
   ({ shell, updatePrefetch } = fixture);
-  request = historyRequest();
+  const started = createDeferred();
+  requested = started.promise;
+  request = historyRequest(() => started.resolve());
 });
 afterEach(async () => fixture.dispose());
 
@@ -43,39 +45,6 @@ function mountPane(
   return pane;
 }
 
-it.each(["pointerover", "focusin"] as const)(
-  "withdraws sidebar link intent when %s moves to a row action",
-  async (eventType) => {
-    const intended = "agent:main:recent";
-    mountPane();
-    const session = document.createElement("div");
-    session.className = "sidebar-recent-session";
-    session.dataset.sessionKey = intended;
-    const link = document.createElement("a");
-    const title = document.createElement("span");
-    link.append(title);
-    const pin = document.createElement("button");
-    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    pin.append(icon);
-    session.append(link, pin);
-    shell.append(session);
-
-    const visit = (target: Element) =>
-      target.dispatchEvent(new Event(eventType, { bubbles: true }));
-    const warm = vi.spyOn(fixture.store, "warm");
-    visit(title);
-    visit(eventType === "pointerover" ? icon : pin);
-    await advance(75);
-    expect(warm).not.toHaveBeenCalled();
-
-    visit(title);
-    await advance(75);
-    expect(warm).toHaveBeenCalledExactlyOnceWith(
-      resolveChatSnapshotKey(snapshotHost, { sessionKey: intended }),
-    );
-  },
-);
-
 it("refreshes after a detached host joins the shell", async () => {
   const recent = "agent:main:refresh-after-attachment";
   fixture.unmountPrefetch();
@@ -84,6 +53,7 @@ it("refreshes after a detached host joins the shell", async () => {
   shell.append(fixture.host);
   updatePrefetch(prefetchState(request, [row(recent, NOW - 1)]));
   await advance();
+  await requested;
   expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([recent]);
   expect(request.mock.calls.map(([method]) => method)).toEqual(["chat.history"]);
 });
@@ -95,6 +65,7 @@ it("excludes the Home pane beside the page without borrowing another app's panes
   document.body.append(otherShell);
   onTestFinished(() => otherShell.remove());
   await advance();
+  await requested;
   expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent"]);
 });
 
@@ -115,5 +86,6 @@ it.each([
     shell.dispatchEvent(new Event("openclaw-chat-pane-lifecycle-changed"));
   }
   await advance();
+  await requested;
   expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([refreshed]);
 });

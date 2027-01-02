@@ -4002,10 +4002,11 @@ describe("ci workflow guards", () => {
   });
 
   it.each([
-    "src/agents/filesystem-tools-output-contract.test.ts",
-    "test/scripts/pr-orphan-refs.test.ts",
-    "test/scripts/shrink-ratchet.test.ts",
-  ])("provisions ripgrep for %s without provisioning unrelated rows", (contract) => {
+    ["requires_ripgrep", "src/agents/filesystem-tools-output-contract.test.ts"],
+    ["requires_ripgrep", "test/scripts/pr-orphan-refs.test.ts"],
+    ["requires_ripgrep", "test/scripts/shrink-ratchet.test.ts"],
+    ["requires_7zip", "test/scripts/mantis-request-proof.test.ts"],
+  ])("sets %s for %s without provisioning unrelated rows", (field, contract) => {
     const unrelated = "src/agents/run-wait.test.ts";
     const selections = [{ targets: [contract] }, { includePatterns: [unrelated] }];
     const result = runBundledManifest({
@@ -4023,9 +4024,9 @@ describe("ci workflow guards", () => {
       ),
     });
     const matrix = readJsonOutput(result.outputs, "checks_node_core_nondist_matrix") as {
-      include: { requires_ripgrep?: boolean }[];
+      include: Record<string, unknown>[];
     };
-    expect(matrix.include.map((row) => Boolean(row.requires_ripgrep))).toEqual([true, false]);
+    expect(matrix.include.map((row) => Boolean(row[field]))).toEqual([true, false]);
   });
 
   it("prepares the sandbox image for targeted workspace recovery tests", () => {

@@ -1,4 +1,38 @@
 import Foundation
+import OpenClawKit
+
+struct ChatReplyAuthor: Codable, Hashable, Sendable {
+    let id: String?
+    let senderIdentity: AnyCodable
+    let senderName: String?
+    let senderUsername: String?
+    let senderProfileAvatarUrl: String?
+
+    var profileID: String? {
+        let identity = self.senderIdentity.dictionaryValue
+        guard identity?["type"]?.stringValue == "profile" else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(identity?["id"]?.stringValue)
+    }
+
+    var profileName: String? {
+        guard self.profileID != nil else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.senderName)
+            ?? ChatPayloadDecoding.trimmedNonEmptyString(self.senderUsername)
+    }
+}
+
+extension OpenClawChatMessage {
+    var replyAuthor: ChatReplyAuthor? {
+        guard self.role.lowercased() == "user", let source = self.sourceMetadata,
+              let identity = source.senderIdentity else { return nil }
+        return .init(
+            id: source.id,
+            senderIdentity: identity,
+            senderName: source.senderName,
+            senderUsername: source.senderUsername,
+            senderProfileAvatarUrl: source.senderProfileAvatarUrl)
+    }
+}
 
 enum ChatReplyAvatarSource: Equatable, Sendable {
     case assistant
@@ -16,11 +50,12 @@ enum ChatReplyAvatarSource: Equatable, Sendable {
             self = .assistant
             return
         }
-        guard message.role.lowercased() == "user",
-              let identity = message.sourceMetadata?.senderIdentity?.dictionaryValue,
-              identity["type"]?.stringValue == "profile",
-              let id = ChatPayloadDecoding.trimmedNonEmptyString(identity["id"]?.stringValue),
-              let source = message.sourceMetadata?.senderProfileAvatarUrl,
+        guard let author = message.replyAuthor else { return nil }
+        self.init(author)
+    }
+
+    init?(_ author: ChatReplyAuthor) {
+        guard let id = author.profileID, let source = author.senderProfileAvatarUrl,
               let url = URLComponents(string: source), url.scheme == nil, url.host == nil,
               url.path.hasSuffix("/api/users/\(id)/avatar"),
               let revision = url.queryItems?.first(where: { $0.name == "v" })?.value, !revision.isEmpty
@@ -77,6 +112,15 @@ enum ChatReplyQuote {
     static func previewText(_ text: String) -> (text: String, isTruncated: Bool) {
         let truncated = self.truncateUTF16Safe(text, limit: self.previewUTF16Limit)
         return (truncated, text.utf16.count > self.previewUTF16Limit)
+    }
+
+    /// The question after `/btw` or `/side`, when a selected quote can go with it.
+    static func sideQuestion(in text: String) -> String? {
+        guard let command = text.range(
+            of: #"^/(btw|side)(\s*:|\s)\s*"#,
+            options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let question = text[command.upperBound...]
+        return question.isEmpty || question.hasPrefix("/") ? nil : String(question)
     }
 
     static func prepend(message: String, replyTarget: OpenClawChatReplyTarget) -> String {

@@ -103,6 +103,29 @@ class SystemAgentChatControllerTest {
     }
 
   @Test
+  fun cancellingAPrivateQuestionStopsTheSetupInsteadOfAnsweringIt() =
+    runTest {
+      val harness = readyHarness(this)
+      harness.responses += reply("Enter the token\nSay `cancel` to stop this setup.", sensitive = true)
+      harness.controller.refresh()
+      advanceUntilIdle()
+      assertEquals(
+        "Enter the token",
+        harness.controller.state.value.messages
+          .last()
+          .text,
+      )
+
+      harness.responses += reply("Setup cancelled.")
+      harness.controller.cancelPrivateAnswer()
+      advanceUntilIdle()
+
+      val params = json.parseToJsonElement(harness.requests.last().paramsJson).jsonObject
+      assertEquals("cancel", params.getValue("message").jsonPrimitive.content)
+      assertFalse(harness.controller.state.value.expectsSensitiveReply)
+    }
+
+  @Test
   fun typedOptionSendsCanonicalReplyAndRetiresQuestion() =
     runTest {
       val harness = readyHarness(this)

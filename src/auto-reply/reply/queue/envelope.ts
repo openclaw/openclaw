@@ -19,6 +19,7 @@ type OriginRoutingMetadata = Pick<
   | "originatingChannel"
   | "originatingTo"
   | "originatingDeliveryTo"
+  | "recoveryRoute"
   | "originatingAccountId"
   | "originatingThreadId"
   | "originatingChatId"

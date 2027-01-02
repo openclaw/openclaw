@@ -33,6 +33,7 @@ import {
   type WorkspaceCatalogFile,
   type WorkspaceCatalogRow,
 } from "./chat-session-workspace-catalog.ts";
+import { createWorkspaceReveal } from "./chat-session-workspace-read.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 import { FileDisclosure } from "./file-disclosure.tsx";
 
@@ -356,7 +357,10 @@ export function WorkspaceRows(props: {
   active: boolean;
 }) {
   let list: HTMLDivElement;
-  const mountedRows = new Set<HTMLDivElement>();
+  const reveal = createWorkspaceReveal<HTMLDivElement>(
+    () => props.workspace,
+    () => props.viewport,
+  );
   const [focusedKey, setFocusedKey] = createSignal<string>();
   const [downloads, setDownloads] = createSignal<ReadonlySet<string>>(new Set());
   const retainDownload = (key: string) => {
@@ -469,7 +473,7 @@ export function WorkspaceRows(props: {
       const { _willUpdate: updateVirtualizer } = virtualizer;
       updateVirtualizer();
       if (next.windowed) {
-        for (const row of mountedRows) {
+        for (const row of reveal.rows.values()) {
           virtualizer.measureElement(row);
         }
       }
@@ -504,12 +508,12 @@ export function WorkspaceRows(props: {
   function Row(rowProps: { row: WorkspaceCatalogRow }) {
     let element: HTMLDivElement;
     onSettled(() => {
-      mountedRows.add(element);
+      const unregister = reveal.register(rowProps.row.workspacePath ?? rowProps.row.path, element);
       if (windowed()) {
         virtualizer.measureElement(element);
       }
       return () => {
-        mountedRows.delete(element);
+        unregister();
         virtualizer.measureElement(null);
       };
     });

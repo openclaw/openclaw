@@ -211,7 +211,7 @@ describe("voice-call doctor state migration", () => {
   });
 
   it.each(["voice-calls", "custom-store", "home$&d/dollar-store"])(
-    "refuses the retired %s call log without changing its bytes or creating SQLite state",
+    "keeps the retired %s call log aside without changing its bytes or creating SQLite state",
     async (location) => {
       const store = path.join(stateDir, location);
       await fs.mkdir(store, { recursive: true });
@@ -232,11 +232,13 @@ describe("voice-call doctor state migration", () => {
         preview: [expect.stringContaining(source)],
       });
       await expect(migration.migrateLegacyState(params)).resolves.toMatchObject({
-        changes: [],
-        warnings: [expect.stringContaining("2026.9.7")],
+        changes: [expect.stringContaining("2026.9.7")],
+        warnings: [],
       });
-      expect(await fs.readFile(source)).toEqual(bytes);
-      expect(await fs.readdir(store)).toEqual(["calls.jsonl"]);
+      const kept = path.join(store, "retired-before-july-2026");
+      expect(await fs.readFile(path.join(kept, "calls.jsonl"))).toEqual(bytes);
+      expect(await fs.readdir(kept)).toEqual(["calls.jsonl"]);
+      expect(await fs.readdir(store)).toEqual(["retired-before-july-2026"]);
     },
   );
 
