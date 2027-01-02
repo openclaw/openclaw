@@ -1527,6 +1527,34 @@ describe("check-workflows", () => {
     expect(readFileSync(path.join(temp, "count"), "utf8")).toBe("run\n");
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "leaves unreadable paths to configured hook filters and detects replacement",
+    () => {
+      const { temp, workflowDir, configPath, config } = workflowFixture();
+      writeFileSync(configPath, config.replace("^(vendor/|apps/swabble/)", "ignored.yml$"));
+      const ignored = path.join(workflowDir, "ignored.yml");
+      writeFileSync(ignored, "ignored", { mode: 0 });
+      writeCommand(temp, "node", ["exit 0"]);
+      writeCommand(temp, "pre-commit", [
+        'if [ "$1" = --version ]; then echo "pre-commit 4.7.0"; exit 0; fi',
+        'test "$4" = zizmor && test "$7" = .github/workflows/ignored.yml || exit 9',
+        'if [ "$REPLACE" = yes ]; then /bin/mv replacement "$7"; fi',
+      ]);
+      const run = (replace: string) =>
+        spawnSync(testNodeExecPath, [scriptPath], {
+          cwd: temp,
+          encoding: "utf8",
+          env: { HOME: temp, PATH: temp, SKIP: "actionlint", REPLACE: replace },
+        });
+      const unchanged = run("no");
+      expect(unchanged.status, unchanged.stderr).toBe(0);
+      writeFileSync(path.join(temp, "replacement"), "changed", { mode: 0 });
+      const changed = run("yes");
+      expect(changed.status, changed.stderr).toBe(1);
+      expect(changed.stderr).toContain("zizmor changed workflow files");
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["pre-commit", "prek"])(
     "detects untracked workflow changes even when %s reports success",
     (runner) => {

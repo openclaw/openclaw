@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { isAlias, isScalar, parseDocument, Scalar, Schema, type SchemaOptions, visit } from "yaml";
@@ -283,10 +283,19 @@ function workflowPlan(
   };
 }
 
-function workflowDigest(file: string) {
-  return statSync(file, { throwIfNoEntry: false })?.isFile()
-    ? hash("sha256", readFileSync(file))
-    : null;
+function workflowFingerprint(file: string) {
+  let info;
+  try {
+    info = statSync(file, { bigint: true, throwIfNoEntry: false });
+    return info?.isFile() ? hash("sha256", readFileSync(file)) : null;
+  } catch (error) {
+    const code = error instanceof Error && "code" in error && error.code;
+    if (code !== "EACCES" && code !== "EPERM") {
+      throw error;
+    }
+    const { dev, ino, size, mtimeNs, ctimeNs } = info ?? lstatSync(file, { bigint: true });
+    return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+  }
 }
 
 type WorkflowPlan = ReturnType<typeof workflowPlan>;
@@ -298,11 +307,11 @@ async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInp
     return;
   }
   if (plan.kind === "configured") {
-    const before = files.map(workflowDigest);
+    const before = files.map(workflowFingerprint);
     runConfiguredHook(plan, files);
     if (
       !isDeepStrictEqual(workflowInputs(), inputs) ||
-      files.some((file, i) => workflowDigest(file) !== before[i])
+      files.some((file, i) => workflowFingerprint(file) !== before[i])
     ) {
       throw new WorkflowFailure({
         message: `[check-workflows] ${tool} changed workflow files. Inspect the changes and rerun.`,

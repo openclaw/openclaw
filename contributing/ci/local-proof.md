@@ -374,7 +374,10 @@ It resolves aliases, stages, language versions and dependencies in configuration
 order. This includes local and third-party hooks selected by the same name.
 The checker passes the candidate workflow paths and the original `SKIP` value.
 It stops if the runner fails or if a hook adds, removes or edits a workflow.
-That includes untracked files and the targets of links.
+That includes untracked files and the targets of links. If a candidate is
+unreadable, the checker compares file identity, size and timestamps so the
+runner can still apply its path filters. An error from the runner still fails
+the check.
 
 For customized hooks the checker tries `pre-commit`, an installed
 `python3 -m pre_commit` module, then prek 0.6.2. If none is installed and
