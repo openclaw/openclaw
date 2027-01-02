@@ -50,6 +50,7 @@ export type AgentRunContext = {
   lifecycleStartedAt?: number;
   eventState?: AgentRunEventState;
   modelCallSequence?: { value: number };
+  steeringInputs?: { ids?: readonly string[]; answered: boolean };
   projectMemoryBudget?: ProjectMemoryBudget;
   transcriptContinuation?: { unsettledTail: boolean; includeToolFailureInstruction?: boolean };
   reactivelyRefreshedAccounts?: Set<string>;

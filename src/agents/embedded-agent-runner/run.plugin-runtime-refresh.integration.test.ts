@@ -1,15 +1,29 @@
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { QueuedFollowupReplyBatch } from "../../auto-reply/get-reply-options.types.js";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
+import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
+import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
+import {
+  adoptSteeredReplyCompletion,
+  bindSteeredReplyCompletion,
+  captureSteeredReplyPayloads,
+  finishSteeredReplyCompletion,
+} from "../../auto-reply/reply/steered-reply-completion.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { estimateAggregateUsageCost } from "../../utils/usage-format.js";
 import type { BlockReplyPayload } from "../embedded-agent-payloads.js";
+import { createSubscribedSessionHarness } from "../embedded-agent-subscribe.e2e-harness.js";
 import type { AgentHarness } from "../harness/types.js";
 import { captureAgentPluginRuntimeRefresh } from "../plugin-runtime-refresh.js";
 import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-runtime.types.js";
+import { setSteeringMessageIdentity } from "../sessions/steering-message-identity.js";
 import { completionConfig, completionModelDefinition } from "../simple-completion.test-support.js";
 import { buildEmbeddedRunnerAssistant } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { releaseRunEntryTurnState } from "./run-entry-turn-state.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
   mockedAcquireAgentRunPreparedModelRuntime as acquire,
@@ -154,6 +168,130 @@ afterEach(async () => {
   acquire.mockReset();
   await state?.cleanup();
 });
+
+it.each(["separate", "silent", "shared"] as const)(
+  "keeps task answers scoped across a runtime refresh (%s)",
+  async (boundary) => {
+    const { runId } = fixtureRunParams();
+    registerAgentRunContext(runId, {});
+    onTestFinished(() => clearAgentRunContext(runId));
+    const produce = async (before: string[], text: string, after: string[] = []) => {
+      const { emit, subscription } = createSubscribedSessionHarness({ runId });
+      const steer = (id: string) => {
+        const message = userMessage(id);
+        setSteeringMessageIdentity(message, id);
+        emit({ type: "message_end", message });
+      };
+      const message = assistant(text);
+      try {
+        before.forEach(steer);
+        emit({ type: "message_start", message });
+        emit({ type: "message_end", message });
+        after.forEach(steer);
+        await subscription.waitForPendingEvents();
+        return makeAttemptResult({
+          assistantTexts: subscription.assistantTexts,
+          answerSegments: subscription.answerSegments,
+          lastAssistant: message,
+          currentAttemptAssistant: message,
+          lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),
+        });
+      } finally {
+        subscription.unsubscribe();
+      }
+    };
+    attempt.mockImplementationOnce(async (params) => {
+      const result = await produce(
+        ["first"],
+        boundary === "silent" ? "NO_REPLY" : boundary === "shared" ? "" : "First answer",
+        ["second"],
+      );
+      requestRefresh(params);
+      return result;
+    });
+    attempt.mockImplementationOnce(() =>
+      produce(boundary === "shared" ? ["third"] : [], "Second answer"),
+    );
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const result = await run();
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const sessionKey = "agent:main:refresh-answers";
+    const operation = createTestReplyOperation({ sessionKey });
+    onTestFinished(() => operation.complete());
+    const queued = createQueueTestRun(
+      { prompt: "Input", originatingChannel: "a2a", originatingTo: "peer" },
+      {
+        agentId: "main",
+        sessionKey,
+        agentDir: state.agentDir(),
+        workspaceDir: state.workspaceDir,
+      },
+    );
+    bindSteeredReplyCompletion(
+      operation,
+      runId,
+      {
+        ...queued,
+        run: {
+          ...queued.run,
+          internalEventExecution: { onStarted: () => {}, onTerminal: async () => {} },
+        },
+      },
+      () => {},
+    );
+    const taskWrites: Array<{ id: string; texts: string[] }> = [];
+    for (const id of boundary === "shared" ? ["first", "second", "third"] : ["first", "second"]) {
+      adoptSteeredReplyCompletion(
+        operation,
+        {
+          ...queued,
+          queuedFollowupReplyDisposition: {
+            kind: "deliver",
+            sendPolicy: "allow",
+            deliver: Object.assign(
+              async (batch: QueuedFollowupReplyBatch) => {
+                taskWrites.push({ id, texts: batch.payloads.map((payload) => payload.text ?? "") });
+              },
+              { ownsCompletion: () => true },
+            ),
+          },
+        },
+        { Provider: "a2a", From: "peer" },
+        id,
+      );
+    }
+    const captured = await captureSteeredReplyPayloads(operation)(
+      result.payloads ?? [],
+      "reply-hooked",
+    );
+    await finishSteeredReplyCompletion(operation, { kind: "completed" });
+    if ("finalization" in captured) {
+      await captured.finalization;
+    }
+    expect(taskWrites).toEqual([
+      {
+        id: "first",
+        texts:
+          boundary === "silent" ? [] : boundary === "shared" ? ["Second answer"] : ["First answer"],
+      },
+      { id: "second", texts: ["Second answer"] },
+      ...(boundary === "shared" ? [{ id: "third", texts: ["Second answer"] }] : []),
+    ]);
+    releaseRunEntryTurnState(runId);
+    const fresh = await produce([], "New turn");
+    const payloads = buildEmbeddedRunPayloads({
+      sessionKey,
+      assistantTexts: fresh.assistantTexts,
+      lastAssistant: fresh.lastAssistant,
+      currentAssistant: fresh.currentAttemptAssistant,
+    });
+    expect(
+      getReplyPayloadMetadata(payloads[0]!)?.assistantTranscriptSource?.consumedSteeringInputIds,
+    ).toBeUndefined();
+  },
+);
 
 it.each([false, true])(
   "rethrows a runtime admission refusal unchanged (committed: %s)",

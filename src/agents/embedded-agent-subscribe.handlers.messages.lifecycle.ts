@@ -79,8 +79,8 @@ export function handleMessageStart(
   }
 
   const source = readAgentAssistantSource(msg);
-  if (source && ctx.state.consumedSteeringInputIds !== undefined) {
-    source.consumedSteeringInputIds = ctx.state.consumedSteeringInputIds;
+  if (source && ctx.state.steeringInputs.ids !== undefined) {
+    source.consumedSteeringInputIds = ctx.state.steeringInputs.ids;
   }
   ctx.state.lastReasoningSent = undefined;
   ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
@@ -97,10 +97,9 @@ export function handleMessageEnd(
   const msg = evt.message;
   const steeringIdentity = msg.role === "user" ? getSteeringMessageIdentity(msg) : undefined;
   if (steeringIdentity) {
-    ctx.state.consumedSteeringInputIds = ctx.state.steeringInputsAnswered
-      ? [steeringIdentity]
-      : [...(ctx.state.consumedSteeringInputIds ?? []), steeringIdentity];
-    ctx.state.steeringInputsAnswered = false;
+    const inputs = ctx.state.steeringInputs;
+    inputs.ids = inputs.answered ? [steeringIdentity] : [...(inputs.ids ?? []), steeringIdentity];
+    inputs.answered = false;
   }
   // A queued input can arrive before a retry emits its first assistant message.
   // Even an empty initial segment owns the sends inherited from the last attempt.
@@ -190,7 +189,7 @@ export function handleMessageEnd(
   const getRawText = () => (rawText ??= extractEmbeddedAssistantText(assistantMessage));
   const snapshot = extractAssistantStreamSnapshot(ctx, assistantMessage);
   const preparedReply = prepareAgentRunTerminalReply({ rawText: snapshot.rawText });
-  ctx.state.steeringInputsAnswered ||= preparedReply.terminalReply.disposition !== "empty";
+  ctx.state.steeringInputs.answered ||= preparedReply.terminalReply.disposition !== "empty";
   const rawVisibleText = snapshot.text;
   appendRawMessage(getRawText);
   {

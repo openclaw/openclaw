@@ -5,6 +5,8 @@ import type { ReplyMediaAttachment } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import type { AgentRunContext } from "../infra/agent-run-registry.types.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgressState } from "./embedded-agent-live-edit-diff.js";
@@ -90,8 +92,7 @@ export type CompletedAssistantAnswer = { assistant: AssistantHistoryMessage; mes
 
 export class EmbeddedAgentSubscribeState {
   assistantTexts: string[] = [];
-  declare consumedSteeringInputIds: readonly string[] | undefined;
-  steeringInputsAnswered = false;
+  readonly steeringInputs: NonNullable<AgentRunContext["steeringInputs"]>;
   answerSegments: Array<{
     textEnd: number;
     messageEnd: number;
@@ -282,8 +283,10 @@ export class EmbeddedAgentSubscribeState {
       | "onBeforeTerminalDelivery"
       | "deferTerminalDelivery"
       | "initialReplayState"
-    >,
+    > & { runId?: string },
   ) {
+    const run = params.runId ? getAgentRunContext(params.runId) : undefined;
+    this.steeringInputs = run ? (run.steeringInputs ??= { answered: false }) : { answered: false };
     const reasoningMode = params.reasoningMode ?? "off";
     const canShowReasoning = params.thinkingLevel !== "off";
     const initialPendingToolMedia = collectAgentInternalEventMedia(params.internalEvents);
