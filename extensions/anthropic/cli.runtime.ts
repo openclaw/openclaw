@@ -163,7 +163,7 @@ async function handleRequest(
   session: ClaudeCliSession,
   request: Record<string, unknown>,
   signal: AbortSignal,
-): Promise<unknown> {
+): Promise<Record<string, unknown> | (() => Record<string, unknown>)> {
   if (request.subtype === "can_use_tool") {
     return { ...(await authorizeTool(session, request, signal)), toolUseID: request.tool_use_id };
   }
@@ -173,16 +173,17 @@ async function handleRequest(
   const input = request.input;
   const turn = activeTurn(session);
   if (request.callback_id === "PostToolUse" && input.hook_event_name === "PostToolUse") {
-    if (
-      turn &&
-      !signal.aborted &&
-      input.tool_name === "mcp__openclaw__sessions_yield" &&
-      turn.context.completeYieldTurn?.()
-    ) {
-      turn.yieldStopped = true;
-      return { continue: false, suppressOutput: true };
-    }
-    return {};
+    return () => {
+      if (
+        turn &&
+        input.tool_name === "mcp__openclaw__sessions_yield" &&
+        turn.context.completeYieldTurn?.()
+      ) {
+        turn.yieldStopped = true;
+        return { continue: false, suppressOutput: true };
+      }
+      return {};
+    };
   }
   if (request.callback_id === "WorktreeCreate" && input.hook_event_name === "WorktreeCreate") {
     if (
@@ -663,7 +664,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       answersSubmittedInput ||
       (notifiedTaskId !== undefined && session.taskOwners.get(notifiedTaskId) === turn.inputUuid);
     if (taskNotification) {
-      projectedMessage = { ...message, openclaw_current_input_task: currentInputTask };
+      projectedMessage = { ...projectedMessage, openclaw_current_input_task: currentInputTask };
     }
     priorInputResult = taskNotification && !currentInputTask;
     if (taskNotification && message.subtype === "success" && !failed && notifiedTaskId) {
@@ -759,7 +760,7 @@ function sessionTransportHandlers(
       const response = await handleRequest(session, request, signal);
       return () => {
         if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
-          return response;
+          return typeof response === "function" ? response() : response;
         }
         const message = "The OpenClaw run is no longer active.";
         if (request.callback_id === "WorktreeCreate" || request.callback_id === "WorktreeRemove") {
