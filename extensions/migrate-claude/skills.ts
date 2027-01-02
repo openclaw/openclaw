@@ -20,11 +20,60 @@ import type { ClaudeSource } from "./source.js";
 
 type PlannedSkill = {
   name: string;
+  unicodeName?: string;
   source: string;
   target: string;
   action: "copy" | "create";
   sourceLabel: string;
 };
+
+function sanitizeSkillName(name: string): string {
+  return (
+    sanitizeName(name) ||
+    name
+      .normalize("NFC")
+      .trim()
+      .toLowerCase()
+      .replaceAll(/[^\p{L}\p{M}\p{N}._-]+/gu, "-")
+      .replaceAll(/^-+|-+$/g, "")
+  );
+}
+
+function importMarker(sourceLabel: string): string {
+  return `<!-- Imported from Claude: ${sourceLabel} -->`;
+}
+
+async function commandIdentity(
+  skill: PlannedSkill,
+  target: string,
+): Promise<"absent" | "match" | "alternate" | "other" | "ambiguous"> {
+  const file = await readRegularFile({ filePath: path.join(target, "SKILL.md") }).catch(
+    () => undefined,
+  );
+  if (!file) {
+    return (await exists(target)) ? "ambiguous" : "absent";
+  }
+  if (file.buffer.includes(importMarker(skill.sourceLabel))) {
+    return "match";
+  }
+  const alternate = skill.sourceLabel.replaceAll(path.sep, path.sep === "/" ? "\\" : "/");
+  if (alternate !== skill.sourceLabel && file.buffer.includes(importMarker(alternate))) {
+    return "alternate";
+  }
+  return /^<!-- Imported from Claude: (?:user|project) Claude command .+\.md -->$/mu.test(
+    file.buffer.toString("utf8"),
+  )
+    ? "other"
+    : "ambiguous";
+}
+
+function countNames(skills: readonly PlannedSkill[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const skill of skills) {
+    counts.set(skill.name, (counts.get(skill.name) ?? 0) + 1);
+  }
+  return counts;
+}
 
 async function collectSkillDirs(
   planned: PlannedSkill[],
@@ -51,7 +100,7 @@ async function collectSkillDirs(
     if (!(await exists(path.join(source, "SKILL.md")))) {
       continue;
     }
-    const name = sanitizeName(entry.name);
+    const name = sanitizeSkillName(entry.name);
     if (!name) {
       continue;
     }
@@ -81,14 +130,17 @@ async function collectCommandFiles(
   for (const { path: file } of entries) {
     const relative = path.relative(dir, file);
     const parsed = path.parse(relative);
-    const namespace = sanitizeName(parsed.dir.replaceAll(path.sep, "-"));
-    const commandName = sanitizeName(parsed.name);
-    const name = sanitizeName(["claude-command", namespace, commandName].filter(Boolean).join("-"));
+    const parts = [parsed.dir.replaceAll(path.sep, "-"), parsed.name];
+    const name = ["claude-command", ...parts.map(sanitizeName)].filter(Boolean).join("-");
+    const unicodeName = ["claude-command", ...parts.map(sanitizeSkillName)]
+      .filter(Boolean)
+      .join("-");
     if (!name) {
       continue;
     }
     planned.push({
       name,
+      unicodeName,
       source: file,
       target: path.join(targets.workspaceDir, "skills", name),
       action: "create",
@@ -116,10 +168,31 @@ export async function buildSkillItems(params: {
   await collectCommandFiles(planned, params.source.userCommandsDir, params.targets, "user");
   await collectCommandFiles(planned, params.source.projectCommandsDir, params.targets, "project");
 
-  const counts = new Map<string, number>();
+  const releasedCounts = countNames(planned);
   for (const skill of planned) {
-    counts.set(skill.name, (counts.get(skill.name) ?? 0) + 1);
+    if (!skill.unicodeName || skill.unicodeName === skill.name) {
+      continue;
+    }
+    const released = await commandIdentity(skill, skill.target);
+    if (released === "match") {
+      continue;
+    }
+    const unicodeTarget = path.join(params.targets.workspaceDir, "skills", skill.unicodeName);
+    const unicode = await commandIdentity(skill, unicodeTarget);
+    if (released === "alternate" && unicode !== "match") {
+      continue;
+    }
+    if (
+      unicode === "match" ||
+      unicode === "alternate" ||
+      (released !== "ambiguous" &&
+        (unicode === "ambiguous" || (releasedCounts.get(skill.name) ?? 0) > 1))
+    ) {
+      skill.name = skill.unicodeName;
+      skill.target = unicodeTarget;
+    }
   }
+  const counts = countNames(planned);
 
   const items: MigrationItem[] = [];
   for (const skill of planned) {
@@ -183,7 +256,7 @@ export async function applyGeneratedSkillItem(
       "disable-model-invocation: true",
       "---",
       "",
-      `<!-- Imported from Claude: ${sourceLabel} -->`,
+      importMarker(sourceLabel),
       "",
       commandContent.trimEnd(),
       "",
