@@ -578,8 +578,13 @@ describe("older-page prepend reuse", () => {
       message(`long-${index}`, index % 100 ? "assistant" : "user", index + 1, `Step ${index}`),
     );
     build("long-turns", history.slice(75), {});
-    const sizes = seamBuilds(() => build("long-turns", history, {}));
+    let items: ReturnType<typeof build> = [];
+    const sizes = seamBuilds(() => {
+      items = build("long-turns", history, {});
+    });
     expect(sizes.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(600);
+    build("long-turns-full", history.slice(75), {});
+    expect(items).toEqual(build("long-turns-full", history, {}, fresh()));
     resetChatThreadState();
   });
 

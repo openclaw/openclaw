@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.i18n.NativeText
@@ -62,12 +63,30 @@ data class GatewayPluginFeature(
 
 data class GatewayPluginListing(
   val id: String,
+  val name: String?,
   val publisher: String?,
+  val publisherHandle: String?,
+  val official: Boolean,
+  val installed: Boolean,
+  val pluginId: String?,
+  val version: String?,
+  val install: GatewayPluginInstallSource?,
   val summary: String?,
   val websiteUrl: String?,
   val features: List<GatewayPluginFeature>,
   val category: String?,
+  val partial: Boolean = false,
 )
+
+sealed interface GatewayPluginInstallSource {
+  data class ClawHub(
+    val packageName: String,
+  ) : GatewayPluginInstallSource
+
+  data class Official(
+    val pluginId: String,
+  ) : GatewayPluginInstallSource
+}
 
 sealed interface GatewayPluginListingState {
   data object Loading : GatewayPluginListingState
@@ -76,6 +95,7 @@ sealed interface GatewayPluginListingState {
 
   data class Loaded(
     val listing: GatewayPluginListing,
+    val stale: Boolean = false,
   ) : GatewayPluginListingState
 }
 
@@ -98,13 +118,50 @@ data class GatewayPluginChange(
   }
 }
 
+data class GatewayPluginInstall(
+  val catalogId: String,
+  val name: String,
+  val publisherHandle: String?,
+  val pluginId: String?,
+  val stage: Stage,
+) {
+  sealed interface Stage {
+    data object Installing : Stage
+
+    data class Installed(
+      val restartRequired: Boolean,
+      val warnings: List<String> = emptyList(),
+    ) : Stage
+
+    /** The Gateway wants a review that only its own screens can collect. */
+    data object ReviewRequired : Stage
+
+    data class Blocked(
+      val details: String?,
+    ) : Stage
+
+    data class Failed(
+      val message: String?,
+    ) : Stage
+
+    /** The request may have been applied. The inventory decides before another try is offered. */
+    data object Unknown : Stage
+  }
+}
+
 data class GatewayPluginsState(
   val inventory: GatewayPluginInventory? = null,
   val refreshing: Boolean = false,
   val refreshFailed: Boolean = false,
   val listings: Map<String, GatewayPluginListingState> = emptyMap(),
   val changes: Map<String, GatewayPluginChange> = emptyMap(),
-)
+  val installs: Map<String, GatewayPluginInstall> = emptyMap(),
+) {
+  fun restartPending(plugin: GatewayPlugin): GatewayPluginInstall? =
+    installs.values.firstOrNull { install ->
+      (install.stage as? GatewayPluginInstall.Stage.Installed)?.restartRequired == true && (install.pluginId == plugin.id || install.catalogId == plugin.catalogId)
+    }
+}
 
 internal interface GatewayConnectionLease {
   suspend fun request(
@@ -126,9 +183,57 @@ internal class GatewayPlugins(
 
   @Volatile private var newestRefresh: Any? = null
 
-  fun reset() {
+  @Volatile private var bootId: String? = null
+
+  /** A dropped socket keeps what was requested here. Leaving the Gateway retires all of it. */
+  fun reset(leavingGateway: Boolean) {
     newestRefresh = null
-    mutableState.value = GatewayPluginsState()
+    if (leavingGateway) bootId = null
+    mutableState.update { if (leavingGateway) GatewayPluginsState() else GatewayPluginsState(changes = it.changes, installs = it.installs) }
+  }
+
+  /** A new boot has applied everything that was waiting for a restart. */
+  fun onConnected(gatewayBootId: String?) {
+    val restarted = bootId != null && gatewayBootId != null && bootId != gatewayBootId
+    bootId = gatewayBootId ?: bootId
+    if (!restarted) return
+    mutableState.update { current ->
+      current.copy(
+        changes = current.changes.filterValues { it.stage != GatewayPluginChange.Stage.RestartRequired },
+        installs = current.installs.filterValues { (it.stage as? GatewayPluginInstall.Stage.Installed)?.restartRequired != true },
+      )
+    }
+  }
+
+  fun install(catalogId: String) {
+    val connection = lease() ?: return
+    var claimed: Pair<GatewayPluginInstall, String>? = null
+    connection.publish {
+      mutableState.update { current ->
+        claimed = null
+        val listing = (current.listings[catalogId] as? GatewayPluginListingState.Loaded)?.listing ?: return@update current
+        val source = listing.install ?: return@update current
+        val retryable =
+          when (current.installs[catalogId]?.stage) {
+            null, GatewayPluginInstall.Stage.ReviewRequired, is GatewayPluginInstall.Stage.Blocked, is GatewayPluginInstall.Stage.Failed -> true
+            else -> false
+          }
+        if (!retryable) return@update current
+        val install = GatewayPluginInstall(catalogId, listing.name ?: catalogId, listing.publisherHandle, listing.pluginId, GatewayPluginInstall.Stage.Installing)
+        claimed = install to pluginInstallParams(source, listing.version)
+        current.copy(installs = current.installs + (catalogId to install))
+      }
+    }
+    claimed?.let { (install, params) -> scope().launch { writeInstall(connection, install, params) } }
+  }
+
+  fun dismissInstall(catalogId: String) {
+    mutableState.update { current ->
+      when (current.installs[catalogId]?.stage) {
+        GatewayPluginInstall.Stage.ReviewRequired, is GatewayPluginInstall.Stage.Blocked, is GatewayPluginInstall.Stage.Failed -> current.copy(installs = current.installs - catalogId)
+        else -> current
+      }
+    }
   }
 
   fun refresh() {
@@ -172,9 +277,14 @@ internal class GatewayPlugins(
 
   private suspend fun readInventory(connection: GatewayConnectionLease): GatewayPluginInventory? {
     val ticket = Any()
+    var unconfirmed = emptySet<String>()
     connection.publish {
       newestRefresh = ticket
       mutableState.update { it.copy(refreshing = true) }
+      unconfirmed =
+        mutableState.value.installs
+          .filterValues { it.stage == GatewayPluginInstall.Stage.Unknown }
+          .keys
     }
     val inventory =
       try {
@@ -192,6 +302,7 @@ internal class GatewayPlugins(
             refreshing = false,
             refreshFailed = inventory == null,
             changes = if (inventory == null) current.changes else current.changes.settle(inventory),
+            installs = if (inventory == null) current.installs else current.installs.settle(unconfirmed, inventory),
           )
         }
       }
@@ -209,6 +320,58 @@ internal class GatewayPlugins(
       }
     }.toMap()
 
+  /** An inventory read after the answer was lost either proves the install or allows another try. */
+  private fun Map<String, GatewayPluginInstall>.settle(
+    catalogIds: Set<String>,
+    inventory: GatewayPluginInventory,
+  ): Map<String, GatewayPluginInstall> =
+    if (catalogIds.isEmpty()) {
+      this
+    } else {
+      mapNotNull { (id, install) ->
+        when {
+          id !in catalogIds || install.stage != GatewayPluginInstall.Stage.Unknown -> id to install
+          inventory.contains(install) -> id to install.copy(stage = GatewayPluginInstall.Stage.Installed(restartRequired = false))
+          else -> null
+        }
+      }.toMap()
+    }
+
+  private fun GatewayPluginInventory.contains(install: GatewayPluginInstall): Boolean = plugins.any { it.catalogId == install.catalogId || (install.pluginId != null && it.id == install.pluginId) }
+
+  private suspend fun writeInstall(
+    connection: GatewayConnectionLease,
+    install: GatewayPluginInstall,
+    params: String,
+  ) {
+    val settled =
+      try {
+        val receipt = json.parseToJsonElement(connection.request("plugins.install", params, PLUGIN_CHANGE_TIMEOUT_MS)).asObjectOrNull()
+        // The receipt settles the install. Reading the list again only refreshes what is shown.
+        readInventory(connection)
+        install.copy(
+          pluginId = receipt?.get("plugin").asObjectOrNull().nonBlankString("id") ?: install.pluginId,
+          stage = GatewayPluginInstall.Stage.Installed(restartRequired = receipt.boolean("restartRequired"), warnings = receipt?.get("warnings").names()),
+        )
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: GatewayRequestOutcomeUnknown) {
+        val proven = readInventory(connection)?.contains(install) == true
+        install.copy(stage = if (proven) GatewayPluginInstall.Stage.Installed(restartRequired = false) else GatewayPluginInstall.Stage.Unknown)
+      } catch (err: GatewayRequestRejected) {
+        val savedId = err.gatewayError.details?.savedPluginId
+        if (savedId == null) {
+          install.copy(stage = pluginInstallRefusal(err.gatewayError))
+        } else {
+          readInventory(connection)
+          install.copy(pluginId = savedId, stage = GatewayPluginInstall.Stage.Installed(restartRequired = false, warnings = listOf(err.gatewayError.message.trim())))
+        }
+      } catch (_: Throwable) {
+        install.copy(stage = GatewayPluginInstall.Stage.Failed(message = null))
+      }
+    connection.publish { mutableState.update { it.copy(installs = it.installs + (install.catalogId to settled)) } }
+  }
+
   private suspend fun readListing(
     connection: GatewayConnectionLease,
     catalogId: String,
@@ -223,7 +386,9 @@ internal class GatewayPlugins(
       }
     connection.publish {
       mutableState.update { current ->
-        val next = listing?.let(GatewayPluginListingState::Loaded) ?: current.listings[catalogId] as? GatewayPluginListingState.Loaded ?: GatewayPluginListingState.Failed
+        val known = current.listings[catalogId] as? GatewayPluginListingState.Loaded
+        val fresh = listing?.takeUnless { it.partial && known != null }?.let { GatewayPluginListingState.Loaded(it, stale = it.partial) }
+        val next = fresh ?: known?.copy(stale = true) ?: GatewayPluginListingState.Failed
         current.copy(listings = current.listings + (catalogId to next))
       }
     }
@@ -275,6 +440,34 @@ internal class GatewayPlugins(
     } catch (_: Throwable) {
       publish(GatewayPluginChange.Stage.Failed(message = null))
     }
+  }
+}
+
+private fun pluginInstallParams(
+  source: GatewayPluginInstallSource,
+  version: String?,
+): String =
+  buildJsonObject {
+    when (source) {
+      is GatewayPluginInstallSource.ClawHub -> {
+        put("source", JsonPrimitive("clawhub"))
+        put("packageName", JsonPrimitive(source.packageName))
+        version?.let { put("version", JsonPrimitive(it)) }
+      }
+
+      is GatewayPluginInstallSource.Official -> {
+        put("source", JsonPrimitive("official"))
+        put("pluginId", JsonPrimitive(source.pluginId))
+      }
+    }
+  }.toString()
+
+private fun pluginInstallRefusal(error: ErrorShape): GatewayPluginInstall.Stage {
+  val details = error.details
+  return when {
+    details?.pluginReviewRequired == true -> GatewayPluginInstall.Stage.ReviewRequired
+    details?.clawhubTrustCode == CLAWHUB_DOWNLOAD_BLOCKED -> GatewayPluginInstall.Stage.Blocked(details.clawhubWarning?.trim()?.takeIf(String::isNotEmpty))
+    else -> GatewayPluginInstall.Stage.Failed(error.message.trim().takeIf(String::isNotEmpty))
   }
 }
 
@@ -334,14 +527,40 @@ internal fun parsePluginListing(
   val catalog = entry?.get("catalog").asObjectOrNull()
   val detail = root?.get("detail").asObjectOrNull()
   val author = detail?.get("author").asObjectOrNull()
+  val local = entry?.get("local").asObjectOrNull()
+  val official = catalog.boolean("official")
+  val installed = local.boolean("installed")
+  val handle = author.nonBlankString("handle") ?: catalog.nonBlankString("author")
   return GatewayPluginListing(
     id = catalogId,
-    publisher = author.nonBlankString("displayName") ?: author.nonBlankString("handle") ?: catalog.nonBlankString("author"),
+    name = catalog.nonBlankString("name"),
+    publisher = author.nonBlankString("displayName") ?: handle,
+    publisherHandle = handle?.let { "@" + it.removePrefix("@") },
+    official = official,
+    installed = installed,
+    pluginId = local.nonBlankString("pluginId"),
+    version = detail?.get("selectedRelease").asObjectOrNull().nonBlankString("version"),
+    // Only what the Gateway calls official and installable is offered; text in a reply never is.
+    install = if (official && !installed && local.nonBlankString("action") == "install") pluginInstallSource(local, detail) else null,
     summary = catalog.nonBlankString("summary"),
     websiteUrl = listOf("documentationUrl", "repositoryUrl").firstNotNullOfOrNull { key -> detail.nonBlankString(key)?.takeIf { it.startsWith("https://") } },
-    features = pluginFeatures(detail, pluginId = entry?.get("local").asObjectOrNull().nonBlankString("pluginId")),
+    features = pluginFeatures(detail, pluginId = local.nonBlankString("pluginId")),
     category = catalog?.get("categories").names().firstOrNull(),
+    partial = detail.nonBlankString("remoteError") != null,
   )
+}
+
+private fun pluginInstallSource(
+  local: JsonObject?,
+  detail: JsonObject?,
+): GatewayPluginInstallSource? {
+  val install = local?.get("install").asObjectOrNull()
+  val packageName = if (install == null) detail.nonBlankString("packageName") else install.nonBlankString("packageName")
+  return when (install.nonBlankString("source")) {
+    "official" -> install.nonBlankString("pluginId")?.let(GatewayPluginInstallSource::Official)
+    "clawhub", null -> packageName?.let(GatewayPluginInstallSource::ClawHub)
+    else -> null
+  }
 }
 
 private val pluginFamilies =

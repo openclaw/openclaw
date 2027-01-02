@@ -634,6 +634,10 @@ final class NodeAppModel {
     private(set) var pendingExecApprovalPrompt: ExecApprovalPrompt?
     private(set) var pendingExecApprovalPromptResolving: Bool = false
     private(set) var pendingExecApprovalPromptErrorText: String?
+    var pendingExecApprovalFailureText: String? {
+        self.pendingExecApprovalPromptResolving ? nil : self.pendingExecApprovalPromptErrorText
+    }
+
     // A canonical applied:false winner keeps the prompt visible but freezes its actions.
     private(set) var pendingExecApprovalPromptOutcome: ExecApprovalOutcome?
     var pendingExecApprovalPromptResolvedText: String? {
