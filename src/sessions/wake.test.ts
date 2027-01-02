@@ -751,6 +751,18 @@ test.each(["refused", "stopped"])(
   },
 );
 
+test.each([
+  { runs: ["first", "first"], shared: undefined },
+  { runs: ["first", "second"], shared: true },
+])("a turn with results of several runs is marked: $runs", async (testCase) => {
+  const request = createExecRequestOwner({ runId: "asked" });
+  testCase.runs.forEach((sourceRunId, index) => owed(`${index}`, { request, sourceRunId }));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["0\n1"]);
+  const options = mocks.enqueue.mock.calls[0]?.[1] as SessionEventOptions;
+  expect([options.sourceRunId, options.sharedRuns]).toEqual(["first", testCase.shared]);
+});
+
 test("a result handed over twice is read once", async () => {
   const [first, again] = [owed("a"), owed("a")];
   await vi.advanceTimersByTimeAsync(2_000);

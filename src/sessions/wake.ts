@@ -452,7 +452,16 @@ async function gather(
     others.push(item);
   }
   if (others.length > 0) {
-    const combined = { ...head.owed, text, restartTraceparent };
+    const facts = [head, ...others].map((item) => item.owed.originFacts);
+    const sharedRuns =
+      facts.some((fact) => fact?.sharedRuns) ||
+      new Set(facts.map((fact) => fact?.sourceRunId)).size > 1;
+    const combined = {
+      ...head.owed,
+      ...(sharedRuns ? { originFacts: { ...head.owed.originFacts, sharedRuns } } : {}),
+      text,
+      restartTraceparent,
+    };
     await fold(
       combined,
       others.map((item) => item.owed),
@@ -509,6 +518,7 @@ export function enqueueOwedTurn(
             sessionKey: owed.to.sessionKey,
             source: owed.kind,
             sourceRunId: owed.originFacts?.sourceRunId,
+            sharedRuns: owed.originFacts?.sharedRuns,
             restartTraceparent: owed.restartTraceparent,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: stored,

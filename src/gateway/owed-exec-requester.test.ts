@@ -171,7 +171,11 @@ async function wakesDuring(
   using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
   await run();
   await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
-  return turns.mock.calls.map(([text, options]) => ({ text, target: options.expectedTarget }));
+  return turns.mock.calls.map(([text, options]) => ({
+    text,
+    options,
+    target: options.expectedTarget,
+  }));
 }
 
 async function exitAfterRestart(
@@ -606,6 +610,46 @@ describe("configured channel owner's saved work after a restart", () => {
         ["exec:first", "exec:retry", "exec:last"].map(text),
       );
     }));
+
+  it.each([
+    { name: "one run", sharedRuns: undefined, run: { runId: "launch-A" } },
+    { name: "several runs", sharedRuns: true, run: {} },
+  ])("tells plugins the run of a saved turn only when it is certain: $name", (testCase) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      const { sharedRuns, run } = testCase;
+      const shared = {
+        id: "exec:first",
+        to: chatRef(exec.target),
+        kind: "exec" as const,
+        text: [text("exec:first"), text("exec:second")].join("\n"),
+        originFacts: { sourceRunId: "launch-A", sharedRuns },
+      };
+      const second = { ...shared, id: "exec:second" };
+      await oweExec(shared.id, source, { sourceRunId: "launch-A" });
+      await oweExec(second.id, source, { sourceRunId: sharedRuns ? "launch-B" : "launch-A" });
+      await owedResults.fold(shared, [second]);
+      const [wake, ...more] = await wakesDuring(() => scan(exec));
+      expect(more).toEqual([]);
+      const { options, target } = wake!;
+      expect([wake!.text, options.sourceRunId]).toEqual([shared.text, "launch-A"]);
+      const context = buildSessionEventContext({
+        cfg: {},
+        agentId: "main",
+        sessionKey: exec.target.sessionKey,
+        text: wake!.text,
+        options,
+        occurrenceId: shared.id,
+        target: target!,
+        assertCurrent() {},
+      });
+      expect(context.InputProvenance).toEqual({
+        kind: "internal_system",
+        sourceTool: "exec",
+        ...run,
+      });
+    }),
+  );
 
   const anna = { senderId: owner.senderId, senderName: "Anna" };
   const bob = { senderId: owner.senderId, senderName: "Bob" };
@@ -1720,7 +1764,9 @@ describe("a running command's result", () => {
       (await pendingInputs.listSessionPendingInputs(exec.target)).items.map(
         ({ state, endCause }) => ({ state, endCause }),
       );
-    const authorityOf = (wake?: Awaited<ReturnType<typeof wakesDuring>>[number]) => {
+    const authorityOf = (
+      wake?: Pick<Awaited<ReturnType<typeof wakesDuring>>[number], "text" | "target">,
+    ) => {
       assert.isDefined(wake?.target);
       return readSessionEventTargetOperatorAuthority(wake.target);
     };
