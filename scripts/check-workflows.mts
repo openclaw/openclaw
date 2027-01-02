@@ -711,6 +711,7 @@ function runPrek(
       }
       return hooks;
     }
+    return undefined;
   });
 }
 
