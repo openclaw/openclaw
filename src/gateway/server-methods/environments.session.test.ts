@@ -323,6 +323,28 @@ it("discovers and observes an existing sandbox browser through the session opera
         true,
         { sandboxBrowser: { environment: { id: `sandbox:${identity.sessionKey}` } } },
       ]);
+    for (const [configured, expected] of [
+      [undefined, 5_000],
+      [0, 5_000],
+      [1_500, 1_500],
+      [45_000, 45_000],
+    ]) {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.browser-lookup": configured }));
+      const deadline = new AbortController().signal;
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline);
+      execute.mockClear();
+      await expectOffered();
+      expect(timeout.mock.calls[0]).toEqual([expected]);
+      for (const operation of ["context", "inspect"]) {
+        expect(execute).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.arrayContaining([operation]),
+          expect.objectContaining({ signal: deadline }),
+        );
+      }
+      timeout.mockRestore();
+    }
+    vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
     const expectReason = async (reason: string) => {
       await expectOffered();
       expect(context.logGateway.warn).not.toHaveBeenCalled();

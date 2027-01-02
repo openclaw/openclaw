@@ -1,5 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
 import { shellEscape } from "../../shared/shell-quote.js";
@@ -103,7 +104,7 @@ export async function readSandboxBrowserObserverTarget(params: {
   }
   let offersBrowser = true;
   try {
-    const signal = AbortSignal.timeout(5_000);
+    const signal = AbortSignal.timeout(resolveTimeoutMs("sandbox.browser-lookup", 5_000));
     const endpoint = await resolveLocalDockerEndpoint(signal);
     offersBrowser = endpoint !== undefined;
     const engine = endpoint ? bindDockerEndpoint(endpoint) : DOCKER_SANDBOX_ENGINE;

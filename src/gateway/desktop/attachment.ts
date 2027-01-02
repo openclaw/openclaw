@@ -3,6 +3,7 @@ import {
   createWebSocketStream,
   WebSocket,
 } from "../../../packages/gateway-client/src/websocket.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 
 export type RfbAttachment =
   | { kind: "unix-socket"; socketPath: string }
@@ -22,7 +23,7 @@ export function connectRfbAttachment(
     const host = attachment.host === "::1" ? "[::1]" : attachment.host;
     return createWebSocketStream(
       new WebSocket(`ws://${host}:${attachment.port}/websockify`, {
-        handshakeTimeout: 10_000,
+        handshakeTimeout: resolveTimeoutMs("gateway.desktop-connect", 10_000),
         maxPayload: 16 * 1024 * 1024,
       }),
     );

@@ -16,6 +16,7 @@ import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.
 import { isToolAllowed } from "../../agents/sandbox/tool-policy.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { probeTcpListener } from "../../infra/ports-probe.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
@@ -186,7 +187,7 @@ export async function observeSandboxDesktop(params: {
       target.noVncPort,
       target.noVncHost,
       requester.signal,
-      Date.now() + 1_000,
+      Date.now() + resolveTimeoutMs("gateway.sandbox-desktop-probe", 1_000),
     )) !== "busy"
   ) {
     throw new Error(
@@ -203,6 +204,7 @@ export async function observeSandboxDesktop(params: {
     }),
   });
   session.assertCurrent();
+  const pendingView = registry.retainActivity(sourceKey, 1);
   const controller = new AbortController();
   const signal = requester.signal
     ? AbortSignal.any([controller.signal, requester.signal])
@@ -217,6 +219,7 @@ export async function observeSandboxDesktop(params: {
     }
   });
   const release = () => {
+    pendingView?.release();
     unsubscribe();
     signal.removeEventListener("abort", release);
   };
@@ -232,6 +235,9 @@ export async function observeSandboxDesktop(params: {
     release,
     preauth: { auth: "vnc-password", credentials: { password: target.password } },
   });
+  if (!isCurrent()) {
+    release();
+  }
   return {
     transport: "rfb",
     wsPath: `/desktop/observe?token=${minted.token}`,
