@@ -6,8 +6,11 @@ import {
   type ThemeCatalogEntry,
 } from "../../../packages/gateway-protocol/src/theme.ts";
 import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.ts";
+import { makeBoard, makeCard } from "../pages/workboard/workboard.e2e.test-support.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
+import { workboardUi } from "../test-helpers/control-ui-workboard-fixture.ts";
 import { configResponse, requireRecord } from "./appearance-prefs.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { themeConfigResponse } from "./theme-typography.test-support.ts";
@@ -57,6 +60,54 @@ const personal: ThemeCatalogEntry = {
     }),
   },
 };
+
+const neutralPersonal: ThemeCatalogEntry = {
+  id: "user/neutral",
+  name: "Neutral",
+  description: "A neutral light and dark palette.",
+  source: "user",
+  modes: ["light", "dark"],
+  definition: {
+    name: "Neutral",
+    description: "A neutral light and dark palette.",
+    light: createThemePaletteFixture({
+      background: "#f4f4f4",
+      foreground: "#373737",
+      card: "#ffffff",
+      "card-foreground": "#373737",
+      popover: "#ffffff",
+      "popover-foreground": "#373737",
+      primary: "#2563eb",
+      "primary-foreground": "#ffffff",
+      secondary: "#ebebeb",
+      "secondary-foreground": "#373737",
+      muted: "#ebebeb",
+      "muted-foreground": "#5f5f5f",
+      accent: "#2563eb",
+      "accent-foreground": "#ffffff",
+      border: "#d4d4d4",
+      input: "#d4d4d4",
+      ring: "#2563eb",
+    }),
+    dark: createThemePaletteFixture(),
+  },
+};
+
+function parseCssColor(value: string): [number, number, number] {
+  const srgb = value.match(/^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/);
+  if (srgb) {
+    return [
+      Math.round(Number(srgb[1]) * 255),
+      Math.round(Number(srgb[2]) * 255),
+      Math.round(Number(srgb[3]) * 255),
+    ];
+  }
+  const rgb = value.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+  if (rgb) {
+    return [Math.round(Number(rgb[1])), Math.round(Number(rgb[2])), Math.round(Number(rgb[3]))];
+  }
+  throw new Error(`Unexpected CSS color format: ${value}`);
+}
 
 suite.define(() => {
   it("previews each catalog palette independently of selection, accent overrides and color mode", async (testContext) => {
@@ -206,5 +257,130 @@ suite.define(() => {
         }),
       )
       .toBe(true);
+  });
+
+  it("uses a light text tint for personal theme --bg-hover in light mode and preserves dark mode and muted text", async () => {
+    const context = await suite.newBrowserContext({
+      viewport: { width: 1280, height: 800 },
+      colorScheme: "light",
+    });
+    const page = await context.newPage();
+    const board = makeBoard("ops", {
+      name: "Operations",
+      total: 2,
+      active: 2,
+      byStatus: { todo: 1, running: 1 },
+    });
+    const cards = [
+      makeCard({
+        id: "audit",
+        title: "Review release checklist",
+        status: "todo",
+        agentId: "main",
+        metadata: { automation: { boardId: "ops" } },
+      }),
+      makeCard({
+        id: "verify",
+        title: "Verify light-mode column surface",
+        status: "running",
+        agentId: "main",
+        metadata: { automation: { boardId: "ops" } },
+      }),
+    ];
+    let current = { id: neutralPersonal.id, mode: "light", scope: "gateway", overrides: {} };
+    const gateway = await installNativePluginMockGateway(
+      page,
+      {
+        ...workboardUi,
+        methodResponses: {
+          "config.get": themeConfigResponse(neutralPersonal.id, "light"),
+          "config.patch": { ok: true },
+          "themes.list": {
+            current,
+            theme: neutralPersonal,
+            themes: [...BUILTIN_THEMES, neutralPersonal],
+          },
+          "workboard.boards.list": { boards: [board] },
+          "workboard.cards.list": { boards: [board], cards, statuses: ["todo", "running", "done"] },
+        },
+      },
+      {
+        requestHandlers: {
+          "themes.get": async () => ({
+            current,
+            theme: neutralPersonal,
+            definition: neutralPersonal.definition,
+          }),
+        },
+      },
+    );
+    await page.goto(`${suite.server.baseUrl}workboard/ops`);
+    await expect.poll(() => page.locator("html").getAttribute("data-theme")).toBe("custom-light");
+    await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("light");
+    const firstColumn = page.locator(".workboard-column").first();
+    await firstColumn.waitFor();
+    await page.locator(".workboard-card").first().waitFor();
+
+    const lightSample = await page.evaluate(() => {
+      const column = document.querySelector(".workboard-column")!;
+      const probe = document.createElement("div");
+      probe.style.color = "var(--muted)";
+      document.body.appendChild(probe);
+      const mutedColor = getComputedStyle(probe).color;
+      probe.style.color = "var(--muted-foreground)";
+      const mutedForegroundColor = getComputedStyle(probe).color;
+      probe.remove();
+      return {
+        columnBg: getComputedStyle(column).backgroundColor,
+        mutedColor,
+        mutedForegroundColor,
+      };
+    });
+
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      const frame = await takeControlUiScreenshotFrame(
+        page,
+        page.locator(".workboard-main"),
+        [page.locator(".workboard-page-title"), firstColumn],
+        { animations: "disabled" },
+      );
+      await writeFile(path.join(suite.artifactDir, "workboard-light.png"), frame.png);
+    }
+
+    current = { id: neutralPersonal.id, mode: "dark", scope: "gateway", overrides: {} };
+    await gateway.setMethodResponse("config.get", themeConfigResponse(neutralPersonal.id, "dark"));
+    await gateway.setMethodResponse("themes.list", {
+      current,
+      theme: neutralPersonal,
+      themes: [...BUILTIN_THEMES, neutralPersonal],
+    });
+    await page.goto(`${suite.server.baseUrl}workboard/ops`);
+    await expect.poll(() => page.locator("html").getAttribute("data-theme")).toBe("custom");
+    await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("dark");
+    await firstColumn.waitFor();
+
+    const darkSample = await page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.style.backgroundColor = "var(--bg-hover)";
+      document.body.appendChild(probe);
+      const bgHoverColor = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { bgHoverColor };
+    });
+
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      const frame = await takeControlUiScreenshotFrame(
+        page,
+        page.locator(".workboard-main"),
+        [page.locator(".workboard-page-title"), firstColumn],
+        { animations: "disabled" },
+      );
+      await writeFile(path.join(suite.artifactDir, "workboard-dark.png"), frame.png);
+    }
+
+    expect(parseCssColor(lightSample.columnBg)).toEqual([235, 235, 235]);
+    expect(parseCssColor(lightSample.mutedColor)).toEqual([95, 95, 95]);
+    expect(parseCssColor(lightSample.mutedForegroundColor)).toEqual([95, 95, 95]);
+    expect(parseCssColor(darkSample.bgHoverColor)).toEqual([121, 121, 137]);
   });
 });
