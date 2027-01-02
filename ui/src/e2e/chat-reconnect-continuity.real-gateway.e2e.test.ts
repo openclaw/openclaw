@@ -38,10 +38,14 @@ type Frame = {
   type?: string;
   id?: string;
   method?: string;
+  event?: string;
   ok?: boolean;
   params?: Record<string, unknown>;
   payload?: HistoryPayload & {
     initialHistory?: { ok?: boolean; payload?: HistoryPayload };
+    sessionKey?: string;
+    phase?: string;
+    reason?: string;
   };
 };
 
@@ -142,6 +146,7 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
       : undefined;
   return {
     sent,
+    received,
     response,
     modelChangeAcknowledged: () => response(modelPatchId)?.ok,
     get connections() {
@@ -334,6 +339,36 @@ suite.define(() => {
         canonical().map(({ connection }) => connection),
         "canonical reads on boot and authenticated reconnect with the drawer closed",
       ).toEqual([]);
+      await expect
+        .poll(
+          async () => {
+            const { session } = await client.request<{ session?: { unread?: boolean } }>(
+              "sessions.describe",
+              { key: sessionKey },
+            );
+            const changes = link.received.filter(
+              ({ connection, event, payload }) =>
+                connection === 2 &&
+                event === "sessions.changed" &&
+                payload?.sessionKey === sessionKey,
+            );
+            const readReceipts = sent.filter(
+              ({ connection, method, params }) =>
+                connection === 2 && method === "sessions.patch" && params?.key === sessionKey,
+            );
+            return {
+              lifecycle: changes.findLast(({ payload }) =>
+                ["start", "end"].includes(payload?.phase ?? ""),
+              )?.payload?.phase,
+              unread: session?.unread,
+              receiptsInFlight:
+                readReceipts.length -
+                changes.filter(({ payload }) => payload?.reason === "patch").length,
+            };
+          },
+          { timeout: 15_000, message: "follow-up turn read and broadcast before the drawer opens" },
+        )
+        .toEqual({ lifecycle: "end", unread: false, receiptsInFlight: 0 });
       const openDrawer = exactButton(page, "Expand sidebar");
       await openDrawer.click();
       const drawer = page.getByRole("dialog", { name: "Navigation", exact: true });
