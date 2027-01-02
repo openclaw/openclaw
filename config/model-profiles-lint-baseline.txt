@@ -93,15 +93,6 @@ no-self-blob-url extensions/elevenlabs/model-profiles/speech.yml	2
 no-self-blob-url extensions/fish-audio-speech/model-profiles/speech.yml	2
 no-self-blob-url extensions/gradium/model-profiles/speech.yml	6
 no-self-blob-url extensions/inworld/model-profiles/speech.yml	2
-no-self-blob-url extensions/kimi-coding/model-profiles/coding.yml	4
-no-self-blob-url extensions/kimi-coding/model-profiles/k3-1-pro.yml	2
-no-self-blob-url extensions/kimi-coding/model-profiles/k3-256k.yml	2
-no-self-blob-url extensions/kimi-coding/model-profiles/k3.yml	2
-no-self-blob-url extensions/meta/model-profiles/embedded-max-capable.yml	2
-no-self-blob-url extensions/meta/model-profiles/embedded-spark-standard.yml	2
-no-self-blob-url extensions/meta/model-profiles/muse-spark-1.3.yml	2
-no-self-blob-url extensions/meta/model-profiles/muse-spark-standard.yml	2
-no-self-blob-url extensions/meta/model-profiles/muse-wonder-1.0.yml	2
 no-self-blob-url extensions/microsoft/model-profiles/speech.yml	2
 no-self-blob-url extensions/minimax/model-profiles/m3.yml	2
 no-self-blob-url extensions/minimax/model-profiles/m31-flash.yml	2
