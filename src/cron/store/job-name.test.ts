@@ -108,14 +108,20 @@ it("omits names invalidated during preparation without hiding unprepared ids", a
     const read = stateReads.executeExistingOpenClawStateRead;
     const observed = createTestCheckpoint();
     const release = createDeferred();
-    vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementationOnce(
-      async (...args) => {
-        const reply = await read(...args);
+    vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(async (...args) => {
+      const reply = await read(...args);
+      if (args[1].type === "cron.jobNames") {
+        expect(args[1].jobIds).toEqual(["report"]);
+        expect(reply).toMatchObject({
+          ok: true,
+          type: "cron.jobNames",
+          names: new Map([["report", "Original"]]),
+        });
         observed.resolve();
         await release.promise;
-        return reply;
-      },
-    );
+      }
+      return reply;
+    });
     const pending = prepareNames(["report"], storePath, { onInvalidation: "omit" });
     try {
       await observed.waitBefore(pending, "Name read did not reach publication");
