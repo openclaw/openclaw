@@ -292,21 +292,18 @@ it("restores visible unread, activity and glyph facts without retaining attentio
 });
 
 it("does not persist the live running indicator of a collapsed section", () => {
-  const captured = snapshotSections(
-    [
-      {
-        id: "ungrouped",
-        rows: [displayRow("agent:main:visible", "Visible")],
-        renderHeader: true,
-        totalRowCount: 1,
-        visibleRowCount: 0,
-        visibleLimit: 1,
-        collapsedVisibleRowCount: 1,
-        collapsedRunning: true,
-      },
-    ],
-    new Set(["ungrouped"]),
-  );
+  const captured = snapshotSections([
+    {
+      id: "ungrouped",
+      rows: [displayRow("agent:main:visible", "Visible")],
+      renderHeader: true,
+      totalRowCount: 1,
+      visibleRowCount: 0,
+      visibleLimit: 1,
+      collapsedVisibleRowCount: 1,
+      collapsedRunning: true,
+    },
+  ]);
   const serialized = JSON.stringify(captured);
   expect(serialized).not.toContain("collapsedRunning");
   const saved = parse(captured)?.sections[0];
@@ -341,10 +338,7 @@ it("omits incognito-only section metadata and counts while preserving existing e
     section("category:shared", [visible, hidden], { category: "Shared" }),
     section("category:empty", [], { category: "Empty" }),
   ];
-  const captured = snapshotSections(
-    sections,
-    new Set([...sections.map(({ id }) => id), "online", "pinned", "category:gone"]),
-  );
+  const captured = snapshotSections(sections);
   const serialized = JSON.stringify(captured);
   const admitted = parse(JSON.parse(serialized));
   expect(admitted?.sections.map(({ id }) => id)).toEqual(["category:shared", "category:empty"]);
@@ -354,11 +348,5 @@ it("omits incognito-only section metadata and counts while preserving existing e
     collapsedVisibleRowCount: 1,
   });
   expect(admitted?.sections[1]?.totalRowCount).toBe(0);
-  expect(admitted?.collapsedSections).toEqual([
-    "category:shared",
-    "category:empty",
-    "online",
-    "pinned",
-  ]);
   expect(JSON.stringify(admitted)).not.toContain("private");
 });

@@ -166,7 +166,7 @@ export function captureSidebarSnapshotModel(
         seen,
       ),
     }),
-    ...snapshotSections(sections, host.collapsedSessionSections, presentation),
+    ...snapshotSections(sections, presentation),
     cards: roster?.cards ?? [],
     collapsedAgentIds:
       loadSettings(context.gateway.connection.gatewayUrl).sidebarCollapsedAgentIds ?? [],

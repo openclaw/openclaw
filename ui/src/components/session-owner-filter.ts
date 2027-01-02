@@ -157,7 +157,7 @@ export function createSessionOwnerFilterQuery(
     isConnected: boolean;
     sidebarSessionOwnerFilter(): SidebarSessionOwnerFilter;
     sessionData: {
-      resetSessionList(): void;
+      resetSessionList(keepLimits?: boolean): void;
       refreshSidebarSessions(): Promise<void>;
       scheduleSidebarSessions(): Promise<void>;
       synchronizeSessionScope(): void;
@@ -170,12 +170,11 @@ export function createSessionOwnerFilterQuery(
     () => {
       const host = getHost();
       const query = host.sidebarSessionOwnerFilter();
-      return {
-        host,
-        current: JSON.stringify([query.ownerId, query.involvingMe, filter.read().scope]),
-      };
+      const forScope = (scope: string | null) =>
+        JSON.stringify([query.ownerId, query.involvingMe, scope]);
+      return { host, current: forScope(filter.read().scope), unscoped: forScope(null) };
     },
-    ({ host, current }) => {
+    ({ host, current, unscoped }) => {
       const userIntent = filter.takeUserIntent();
       if (!host.isConnected) {
         previous = undefined;
@@ -185,7 +184,8 @@ export function createSessionOwnerFilterQuery(
       previous = current;
       if (prior !== current) {
         if (prior) {
-          host.sessionData.resetSessionList();
+          // The profile loading with the same filter leaves the view, and its pages, as they were.
+          host.sessionData.resetSessionList(prior === unscoped);
           host.sessionData.synchronizeSessionScope();
           void host.sessionData.refreshSessionCatalogs();
         }

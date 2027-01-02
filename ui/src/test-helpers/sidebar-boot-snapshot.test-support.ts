@@ -13,7 +13,6 @@ export function sidebarBootSnapshot(roster: BootRoster | null): SidebarSnapshotM
     sections: [],
     cards: [],
     collapsedAgentIds: [],
-    collapsedSections: [],
     plugins: [],
     onlineUsers: [],
     onlineCounts: [],

@@ -151,7 +151,6 @@ const sidebarSnapshotSchema = json.object({
     }),
   ),
   collapsedAgentIds: json.array(text),
-  collapsedSections: json.array(text),
   plugins: json.array(
     json.object({
       key: text,

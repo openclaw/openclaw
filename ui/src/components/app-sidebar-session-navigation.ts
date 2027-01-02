@@ -71,6 +71,7 @@ import {
   findSidebarSessionInTree,
   projectSidebarVisibleMainSession,
   resolveSidebarMainSessionKey,
+  regroupCachedSection,
   restoreSnapshotNavigation,
   type SidebarSessionNavigationState,
 } from "./app-sidebar-session-navigation-logic.ts";
@@ -85,6 +86,7 @@ import {
 } from "./app-sidebar-session-snooze-visibility.ts";
 import { SidebarSessionTree } from "./app-sidebar-session-tree.ts";
 import {
+  isSidebarSectionCollapsed,
   loadStoredHiddenSessionCatalogIds,
   loadStoredSidebarProjectGroups,
   loadStoredSidebarSessionSortMode,
@@ -94,8 +96,10 @@ import {
   loadStoredSidebarSessionsShowPreview,
   loadStoredSidebarSessionsShowSystem,
   resolveSidebarSessionSortMode,
+  sidebarSessionPagination,
   storeSidebarProjectGroups,
   storeSidebarSessionSortMode,
+  visibleSectionRows,
   type SidebarEmptyGroupsMode,
   type SidebarRecentSession,
   type SidebarSessionSortMode,
@@ -121,6 +125,7 @@ import {
   sidebarRowsInputs,
   sidebarStructureInputs,
   sidebarTreeInputs,
+  sidebarWindowScope,
   type SidebarNavigationRoute,
   type SidebarProjectionHost,
 } from "./sidebar-projection-memo.ts";
@@ -565,11 +570,77 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readonly snapshotNavigation = new SidebarProjectionMemo<
     ReturnType<typeof restoreSnapshotNavigation>
   >();
+  private readonly snapshotPage = new SidebarProjectionMemo<
+    ReturnType<typeof restoreSnapshotNavigation> & { routeHidRow: boolean }
+  >();
+  /** Redraws the cached page for a chat not on screen, or once after one that hid a row. */
+  private snapshotRoute: SidebarRouteSelection | null = null;
+  /** The chat last open beside the cached list. */
+  protected lastSnapshotRoute: SidebarRouteSelection | null = null;
 
-  private readSnapshotNavigation(model: SidebarSnapshotModel) {
+  private restoredSnapshot(model: SidebarSnapshotModel) {
     return this.snapshotNavigation.read(
       () => [model],
       () => restoreSnapshotNavigation(model),
+    );
+  }
+
+  private readSnapshotNavigation(model: SidebarSnapshotModel) {
+    const saved = this.restoredSnapshot(model);
+    const scope = sidebarWindowScope(this);
+    const { grouping, collapsedSections } = scope;
+    const limits =
+      model.mode === "roster"
+        ? this.rosterVisibleSessionLimits
+        : this.sessionData.visibleSessionLimits;
+    const nested = this.sessionsNestProjectGroups;
+    // The route is empty while a chat switch loads; until it settles, the rows stay as they are.
+    const current = this.sidebarRouteSelection();
+    const route = current.activeKey === null ? (this.lastSnapshotRoute ?? current) : current;
+    this.lastSnapshotRoute = route;
+    const isRouted = (row: SidebarRecentSession) =>
+      row.key === route.activeKey || sidebarRouteBelow(row, route);
+    if (
+      !this.snapshotRoute?.activeKey ||
+      this.snapshotPage.current?.routeHidRow ||
+      !this.snapshotPage.current?.sections.some(({ rows }) => rows.some(isRouted))
+    ) {
+      this.snapshotRoute = route;
+    }
+    return this.snapshotPage.read(
+      () => [
+        saved,
+        limits,
+        nested,
+        this.snapshotRoute,
+        ...Object.values(scope),
+        this.sessionProjection.revision,
+      ],
+      () => {
+        const regrouped = model.mode === "chip" && model.grouping !== grouping;
+        const { sections, routeHidRow } = this.sessionProjection.pageCachedSections(
+          regrouped
+            ? saved.sections.map((it) => regroupCachedSection(it, grouping))
+            : saved.sections,
+          scope,
+          route,
+          (section) => {
+            const limit = limits.get(sidebarSessionPagination(grouping, section.id).key);
+            // Older snapshots can hold a Coding section, which has no paging controls.
+            const asSaved =
+              section.id === "work" ||
+              isSidebarSectionCollapsed(section, collapsedSections) ||
+              (section.visibleRowCount > 0 && limit === undefined && !regrouped);
+            return asSaved ? null : (limit ?? section.visibleLimit);
+          },
+        );
+        const visibleRows = sections.flatMap((section) =>
+          isSidebarSectionCollapsed(section, collapsedSections)
+            ? []
+            : visibleSectionRows(section, collapsedSections, nested),
+        );
+        return { ...saved, sections, visibleRows, routeHidRow };
+      },
     );
   }
 
@@ -745,7 +816,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   selectedAgentSessionRows(navigationState: SidebarSessionNavigationState): SidebarRecentSession[] {
     if (this.sidebarSnapshot) {
-      return this.readSnapshotNavigation(this.sidebarSnapshot).visibleRows;
+      // Every saved row, also in closed groups; zonedVisibleSections has the ones on screen.
+      return this.restoredSnapshot(this.sidebarSnapshot).visibleRows;
     }
     // Rows hold for a route whose current row is a member, one loading its destination (from
     // a listed session), or one with no current session at all.

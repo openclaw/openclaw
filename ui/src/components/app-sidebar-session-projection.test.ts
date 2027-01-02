@@ -261,7 +261,7 @@ it("continues native Other on scroll only with grouping set to none", () => {
 it("retains off-page public chats when an Incognito checkout is on page one", () => {
   const publicRows = Array.from({ length: 30 }, (_, i) => sessionRow(`agent:main:public-${i}`));
   const privateRow = sessionRow("agent:main:private", { incognito: true, workSession: true });
-  const saved = snapshotSections(project([privateRow, ...publicRows]).sections, new Set());
+  const saved = snapshotSections(project([privateRow, ...publicRows]).sections);
   expect(saved.sections[0]?.rows).toHaveLength(14);
   expect(saved.sections[0]?.totalRowCount).toBe(30);
   expect(JSON.stringify(saved)).not.toContain("private");
@@ -272,7 +272,7 @@ it("counts only public chats in a saved page with an off-page Incognito checkout
   const hidden = sessionRow("agent:main:private", { incognito: true, workSession: true });
   const { sections } = project([...rows, hidden]);
   expect(sections[0]?.totalRowCount).toBe(16);
-  const saved = snapshotSections(sections, new Set());
+  const saved = snapshotSections(sections);
   expect(saved.sections[0]?.totalRowCount).toBe(15);
   expect(JSON.stringify(saved)).not.toContain("private");
   expect(JSON.stringify(saved)).not.toContain("hiddenIncognitoCount");
@@ -393,6 +393,99 @@ it("keeps explicit disclosure through the live handoff without restoring ambiguo
   expect(projection.children.isExpanded("expanded")).toBe(false);
   expect(projection.children.isFullyShown("fully-shown")).toBe(false);
   expect(projection.children.capture("collapsed")).toBeUndefined();
+});
+
+describe("pages of cached rows", () => {
+  const rows = Array.from({ length: 60 }, (_, index) => sessionRow(`row-${index}`));
+  const keys = rows.map(({ key }) => key);
+  const visited = [...keys.slice(0, 15), keys[30]];
+  const cached = (activeKey: string, overrides: Partial<ProjectionInput> = {}) =>
+    projection
+      .pageCachedSections(
+        [{ id: "ungrouped", rows }],
+        projectionInput([], overrides),
+        { ...NO_SIDEBAR_ROUTE_SELECTION, activeKey },
+        () => 15,
+      )
+      .sections[0]!.rows.map(({ key }) => key);
+  const live = (overrides: Partial<ProjectionInput> = {}) =>
+    project(rows, overrides).visibleRows.map(({ key }) => key);
+  const visit = () => {
+    project([], { connectionIdentity: null });
+    for (const index of [0, 30]) {
+      cached(keys[index]!);
+    }
+    expect(cached(keys[0]!)).toEqual(visited);
+  };
+
+  it("go on when the live list and its connection arrive, but not after a later reconnect", () => {
+    visit();
+    expect(live()).toEqual(visited);
+    expect(live()).toEqual(visited);
+    expect(live({ connectionIdentity: {} })).toEqual(keys.slice(0, 15));
+  });
+
+  it.each([
+    { loadedOn: 0, opened: 0, expected: ["new", ...keys.slice(0, 14)] },
+    { loadedOn: 30, opened: 30, expected: ["new", ...keys.slice(0, 13), keys[30]] },
+    { loadedOn: 30, opened: 0, expected: ["new", ...keys.slice(0, 15), keys[30]] },
+  ])(
+    "take a newer live chat in without growing unless a chat was visited ($loadedOn, then $opened)",
+    ({ loadedOn, opened, expected }) => {
+      project([], { connectionIdentity: null });
+      cached(keys[loadedOn]!);
+      cached(keys[opened]!);
+      const route = { ...NO_SIDEBAR_ROUTE_SELECTION, activeKey: keys[opened]! };
+      expect(
+        project([sessionRow("new"), ...rows], { route }).visibleRows.map(({ key }) => key),
+      ).toEqual(expected);
+    },
+  );
+
+  it.each([
+    { opened: [30], expected: ["new", ...keys.slice(0, 14)] },
+    { opened: [0, 30], expected: ["new", ...keys.slice(0, 15), keys[30]] },
+    { opened: [30, 0], expected: ["new", ...keys.slice(0, 15), keys[30]] },
+  ])(
+    "go on only for a visited chat when live rows arrive during a chat switch (opened: $opened)",
+    ({ opened, expected }) => {
+      project([], { connectionIdentity: null });
+      for (const index of opened) {
+        cached(keys[index]!);
+      }
+      const newer = [sessionRow("new"), ...rows];
+      const shown = (route = NO_SIDEBAR_ROUTE_SELECTION) =>
+        project(newer, { route }).visibleRows.map(({ key }) => key);
+      expect(shown()).toEqual(expected);
+      expect(shown({ ...NO_SIDEBAR_ROUTE_SELECTION, activeKey: keys[1]! })).toEqual(expected);
+    },
+  );
+
+  it("go on in a headerless Other that ignores a saved collapse", () => {
+    const collapsedSections = new Set(["ungrouped"]);
+    for (const index of [0, 30, 0]) {
+      cached(keys[index]!, { collapsedSections });
+    }
+    expect(live({ collapsedSections })).toEqual(visited);
+  });
+
+  it("start again after Collapse", () => {
+    visit();
+    projection.resetMembership("ungrouped");
+    expect(live()).toEqual(keys.slice(0, 15));
+  });
+
+  it.each([
+    { grouping: "none" },
+    { sortMode: "updated" },
+    { statusFilter: "all" },
+    { ownerFilter: "involvingMe" },
+  ] as const)("start again when the view changes to %o", (view) => {
+    visit();
+    expect(live(view)).toEqual(keys.slice(0, "grouping" in view ? 30 : 15));
+    visit();
+    expect(cached(keys[0]!, view)).toEqual(keys.slice(0, 15));
+  });
 });
 
 it("forgets expansion when a session disappears before returning", () => {

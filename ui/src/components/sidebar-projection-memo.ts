@@ -33,6 +33,7 @@ import {
 import type {
   SidebarSessionProjection,
   SidebarVisibleSections,
+  SidebarWindowScope,
 } from "./app-sidebar-session-projection.ts";
 import { projectSidebarSnoozeCatalogs } from "./app-sidebar-session-snooze-visibility.ts";
 import {
@@ -288,6 +289,33 @@ export function sidebarNavigationInputs(
   ];
 }
 
+/** What a section's page depends on besides its limit; a change starts every page again. */
+export function sidebarWindowScope(
+  host: Pick<
+    SidebarProjectionHost,
+    | "effectiveSessionsGrouping"
+    | "effectiveSessionSortMode"
+    | "sessionsStatusFilter"
+    | "sessionOwnerFilterActive"
+    | "sessionInvolvingMeFilterActive"
+    | "sessionOwnerFilterId"
+    | "collapsedSessionSections"
+  >,
+): SidebarWindowScope {
+  return {
+    grouping: host.effectiveSessionsGrouping(),
+    sortMode: host.effectiveSessionSortMode(),
+    statusFilter: host.sessionsStatusFilter,
+    ownerFilter: host.sessionOwnerFilterActive
+      ? "owner"
+      : host.sessionInvolvingMeFilterActive
+        ? "involvingMe"
+        : null,
+    ownerFilterId: host.sessionOwnerFilterId,
+    collapsedSections: host.collapsedSessionSections,
+  };
+}
+
 export function memoizedSidebarSections(
   memo: SidebarProjectionMemo<SidebarVisibleSections>,
   host: SidebarProjectionHost,
@@ -392,26 +420,17 @@ export function memoizedSidebarSections(
         sections,
         pinnedKeys,
         pinTime,
-        grouping,
+        ...sidebarWindowScope(host),
         knownGroups: grouping === "category" ? host.knownSessionGroups() : [],
         selfOwnerId: context?.gateway.snapshot.selfUser?.id ?? null,
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
-        collapsedSections: host.collapsedSessionSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
         nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,
         showEmptyOther,
         draggingPinToOther,
-        ownerFilter: host.sessionOwnerFilterActive
-          ? "owner"
-          : host.sessionInvolvingMeFilterActive
-            ? "involvingMe"
-            : null,
         roster: roster ? roster.result : host.sessionData.sessionsResult,
-        ownerFilterId: host.sessionOwnerFilterId,
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
-        sortMode: host.effectiveSessionSortMode(),
-        statusFilter: host.sessionsStatusFilter,
         agentId: scopeAgentId,
         connectionIdentity:
           context?.gateway.snapshot.phase === "connected"

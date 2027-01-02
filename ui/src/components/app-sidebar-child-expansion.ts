@@ -105,6 +105,8 @@ export class SidebarChildExpansion {
   ): void {
     this.#revealedPaths.clear();
     this.#modes.clear();
+    // Cached rows get no pass, so a root selected before them would stay and reopen its group.
+    this.selectedRootKey = null;
     for (const { key, childrenDisplayMode: mode } of rows) {
       if (mode !== undefined && mode !== "expanded") {
         this.#modes.set(key, mode);

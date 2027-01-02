@@ -15,6 +15,7 @@ import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-rend
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
 import {
   canWriteSidebarGroups,
+  isSidebarSectionCollapsed,
   rowDemandsVisibility,
   RowVisibilityReason,
   type SidebarRecentSession,
@@ -54,10 +55,8 @@ function SessionSection(params: {
     (previous: readonly SidebarRecentSession[] | undefined) =>
       orderHold()?.arrange(directRows(), previous ?? []) ?? directRows(),
   );
-  const collapsed = createMemo(
-    () =>
-      (section().renderHeader || section().id.startsWith("agent:")) &&
-      host().collapsedSessionSections.has(section().id),
+  const collapsed = createMemo(() =>
+    isSidebarSectionCollapsed(section(), host().collapsedSessionSections),
   );
   const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
   const toggle = () => host().toggleSection(section().id);
@@ -466,7 +465,10 @@ function SessionSection(params: {
                 section().visibleRowCount > section().collapsedVisibleRowCount)
             }
           >
-            <SidebarViewBoundary fallback={false}>
+            <SidebarViewBoundary
+              // Holds the button's height, so the groups below do not move when it loads.
+              fallback={<div class="sidebar-session-pagination" aria-hidden="true" />}
+            >
               <SessionPagination host={host()} section={section()} />
             </SidebarViewBoundary>
           </Show>
