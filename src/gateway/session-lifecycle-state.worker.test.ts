@@ -90,6 +90,7 @@ it("commits lifecycle in one request while preserving a queued goal update", () 
 
 it.each([
   "same run",
+  "same run, orderly restart",
   "next run",
   "reused run ID",
   "reused run ID, start never saved",
@@ -168,6 +169,10 @@ it.each([
         rotateAgentEventLifecycleGeneration();
       }
       full = false;
+      if (change === "same run, orderly restart") {
+        controller.abort();
+        expect(attempts).toBe(4);
+      }
       if (change === "new Gateway lifecycle") {
         await expect(saved).rejects.toMatchObject({ code: "ERR_STALE_GATEWAY_LIFECYCLE" });
       } else {
@@ -176,7 +181,7 @@ it.each([
       const settledAttempts = attempts;
       await acceptLaterSave(first, signal);
       expect(attempts).toBe(settledAttempts);
-      if (change === "same run") {
+      if (change === "same run" || change === "same run, orderly restart") {
         expect(f.read()).toMatchObject({
           status: "killed",
           abortedLastRun: true,

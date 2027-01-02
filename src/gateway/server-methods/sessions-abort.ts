@@ -19,11 +19,13 @@ import {
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
 } from "../../config/sessions/session-source-authority.js";
+import { isDiskFull } from "../../config/sessions/storage-wait.js";
 import { resolveExistingAgentSessionStoreTargetsAsync } from "../../config/sessions/targets-runtime.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
 } from "../../infra/agent-events.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
@@ -517,7 +519,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         }
       }
     };
-    let pausePersistence: Promise<unknown> | undefined;
+    let pausePersistence: Promise<boolean> | undefined;
     const pauseQueued =
       p.pauseQueued && loadedSession
         ? (queued: readonly SessionControllerInput[], senders?: readonly string[]) => {
@@ -542,13 +544,20 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
                     }
                   : { queuePausedAt },
               { preserveActivity: true, ...sessionEntryCommitGuardOptions(assertAbortCurrent) },
+            ).then(
+              () => true,
+              (error: unknown) => {
+                for (const input of held) {
+                  input.paused = undefined;
+                  input.mailbox.wake();
+                }
+                if (!isDiskFull(error) || hasSqliteWorkerOutcomeUnknown(error)) {
+                  throw error;
+                }
+                return false;
+              },
             );
-            void pausePersistence.catch(() => {
-              for (const input of held) {
-                input.paused = undefined;
-                input.mailbox.wake();
-              }
-            });
+            void pausePersistence.catch(() => {});
           }
         : undefined;
     const dormant = captureDormantSubagentStop({
@@ -580,7 +589,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         dormant,
       );
       await settleAbortPersistence(result.ok ? result.value.runIds : [], result.ok);
-      await pausePersistence;
+      const queuePaused = (await pausePersistence) ?? false;
       if (!result.ok) {
         respond(false, undefined, result.error);
       } else {
@@ -589,7 +598,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           sessionAbortResult(
             result.value.runIds[0] ?? null,
             result.value.aborted,
-            p.pauseQueued ? pausePersistence !== undefined : undefined,
+            p.pauseQueued ? queuePaused : undefined,
           ),
           undefined,
           undefined,
@@ -681,7 +690,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       },
     );
     await settleAbortPersistence(abortedRunIds, chatAbortSucceeded);
-    await pausePersistence;
+    const queuePaused = (await pausePersistence) ?? false;
     if (!chatAbortSucceeded) {
       if (failedResponse) {
         respond(...failedResponse);
@@ -694,7 +703,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       sessionAbortResult(
         abortedRunIds[0] ?? null,
         aborted,
-        p.pauseQueued ? pausePersistence !== undefined : undefined,
+        p.pauseQueued ? queuePaused : undefined,
       ),
       undefined,
       responseMeta,
