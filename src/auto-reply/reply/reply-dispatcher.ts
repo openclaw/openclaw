@@ -18,6 +18,7 @@ import { getGroupThreadParticipant } from "../group-thread-context.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isReplyPayloadStatusNotice,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
@@ -115,6 +116,7 @@ function replaceDispatchPayload(
 export type { ReplyDispatchBeforeDeliver };
 export { composeReplyDispatchBeforeDeliver, markReplyDispatchBeforeDeliverDeadlineOwned };
 
+export const turnRuns = new WeakMap<ReplyDispatcher, () => { runId?: string }>();
 const { deliveryOutcomeTrackers, undeliveredFallbacks, conversationContextsByDispatcher } =
   resolveGlobalSingleton(Symbol.for("openclaw.replyDispatcherState"), () => ({
     deliveryOutcomeTrackers: new WeakMap<ReplyPayload, ReplyDispatchDeliveryOutcomeTracker>(),
@@ -166,11 +168,15 @@ export function attachReplyDispatchUndeliveredFallback(
 function buildReplyDispatchRuntimeInfo(
   payload: ReplyPayload,
   kind: ReplyDispatchKind,
+  runId?: string,
 ): ReplyDispatchRuntimeInfo {
-  const assistantMessageIndex = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+  const { assistantMessageIndex, commandReply, hostNotice, queueAdmissionNotice } =
+    getReplyPayloadMetadata(payload) ?? {};
+  const notice = commandReply || hostNotice || queueAdmissionNotice;
   const participant = getGroupThreadParticipant();
   return {
     kind,
+    ...(runId && !notice && !isReplyPayloadStatusNotice(payload) ? { runId } : {}),
     ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
     ...(participant ? { participant } : {}),
   };
@@ -518,6 +524,7 @@ export function createReplyDispatcher(
     const dispatchInfo = buildReplyDispatchRuntimeInfo(
       normalizedInput.kind === "prepared" ? normalizedInput.plan.payload : normalizedInput.payload,
       kind,
+      completeCalled ? undefined : turnRuns.get(dispatcher)?.().runId,
     );
     const delivery = scheduleDelivery(async () => {
       if (shouldDelay) {

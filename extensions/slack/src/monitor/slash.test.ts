@@ -117,7 +117,8 @@ async function dispatchPublicAnswer(params: unknown) {
       deliver: (payload: { text: string }, info: { kind: "final" }) => Promise<void>;
     };
   };
-  await dispatcherOptions.deliver({ text: "public answer" }, { kind: "final" });
+  const info = { kind: "final", runId: "slash-run" } as const;
+  await dispatcherOptions.deliver({ text: "public answer" }, info);
   return { counts: { final: 1, tool: 0, block: 0 } };
 }
 
@@ -469,6 +470,7 @@ describe("slack slash command session metadata", () => {
     expect(deliverSlackSlashRepliesMock).toHaveBeenCalledWith(
       expect.objectContaining({
         messageSentHookTarget: "team:TGRID1:channel:CGRID1",
+        runIds: ["slash-run"],
         isGroup: true,
         groupId: harness.channelId,
       }),

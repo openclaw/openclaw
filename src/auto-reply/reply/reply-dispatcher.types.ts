@@ -48,6 +48,7 @@ export type ReplyFollowupAdmissionBarrierTimeoutPolicy = {
 
 export type ReplyDispatchRuntimeInfo = {
   kind: ReplyDispatchKind;
+  runId?: string;
   assistantMessageIndex?: number;
   participant?: { agentId: string; name: string };
   /** @internal Claim direct-send custody immediately before recipient-visible platform I/O. */

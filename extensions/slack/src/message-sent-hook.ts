@@ -11,7 +11,7 @@ import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 
 type EmitSlackMessageSentHookParams = Pick<
   Parameters<typeof buildCanonicalSentMessageHookContext>[0],
-  "to" | "content" | "success" | "error" | "messageId" | "isGroup" | "groupId"
+  "to" | "content" | "success" | "error" | "messageId" | "isGroup" | "groupId" | "runId"
 > & {
   sessionKeyForInternalHooks?: string;
   accountId?: string | null;
@@ -32,6 +32,7 @@ export function emitSlackMessageSentHooks(params: EmitSlackMessageSentHookParams
     accountId: params.accountId ?? undefined,
     conversationId: params.to,
     sessionKey: params.sessionKeyForInternalHooks,
+    runId: params.runId,
     messageId: params.messageId,
     isGroup: params.isGroup,
     groupId: params.groupId,

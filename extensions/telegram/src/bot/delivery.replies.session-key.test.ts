@@ -50,6 +50,39 @@ describe("telegram message hook session key", () => {
     return seen;
   }
 
+  it("isolates concurrent split replies and omits the run on a command", async () => {
+    const sent = vi.fn();
+    const registry = createEmptyPluginRegistry();
+    addTestHook({ registry, pluginId: "runs", hookName: "message_sent", handler: sent });
+    initializeGlobalHookRunner(registry);
+    await Promise.all(
+      ["first", "second reply", undefined].map((runId) =>
+        deliverReplies({
+          bot: fixture.bot,
+          runtime: fixture.runtime,
+          chatId: "123",
+          replyToMode: "off",
+          textLimit: 8,
+          token: fixture.cfg.channels.telegram.botToken,
+          sessionKeyForInternalHooks: "telegram:room",
+          runId,
+          replies: [{ text: runId ?? "command" }],
+        }),
+      ),
+    );
+    expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(4);
+    expect(sent).toHaveBeenCalledTimes(3);
+    for (const [event, ctx] of sent.mock.calls) {
+      for (const value of [event, ctx]) {
+        if (event.content === "command") {
+          expect(value).not.toHaveProperty("runId");
+        } else {
+          expect(value.runId).toBe(event.content);
+        }
+      }
+    }
+  });
+
   it("forwards the runtime session key to message_sending and message_sent", async () => {
     expect(
       await observeSessionKeys({ sessionKeyForInternalHooks: "agent:main:telegram:direct:123" }),

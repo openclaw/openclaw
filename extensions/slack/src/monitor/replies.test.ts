@@ -372,6 +372,28 @@ describe("deliverReplies identity passthrough", () => {
 });
 
 describe("deliverSlackSlashReplies chunking", () => {
+  it("keeps slash run IDs aligned through splits and skipped replies", async () => {
+    enableSentHook();
+    await deliverSlash(
+      [{ text: "first" }, { text: "skip", isReasoning: true }, { text: "longer reply" }],
+      {
+        runIds: [undefined, "skip", "later"],
+        messageSentHookTarget: "user:U1",
+        textLimit: 8,
+      },
+    );
+    expect(respond).toHaveBeenCalledTimes(3);
+    expect(
+      messageHookRunner.runMessageSent.mock.calls.map(([event, ctx]) => [
+        event.content,
+        event.runId,
+        ctx.runId,
+      ]),
+    ).toEqual([
+      ["first", undefined, undefined],
+      ["longer reply", "later", "later"],
+    ]);
+  });
   it("keeps a 4205-character reply in a single slash response by default", async () => {
     const text = "a".repeat(4205);
     await deliverSlash([{ text }]);
@@ -582,6 +604,7 @@ describe("deliverReplies message_sent hook", () => {
     enableSentHook();
     const failure = new Error("later block projection failed");
     const params = baseParams({
+      runId: "media-run",
       replies: [
         {
           text: "Caption",
@@ -625,8 +648,9 @@ describe("deliverReplies message_sent hook", () => {
         content: "Caption\n\nShared a Block Kit message",
         success: false,
         error: failure.message,
+        runId: "media-run",
       }),
-      expect.anything(),
+      expect.objectContaining({ runId: "media-run" }),
     );
   });
   it("does not carry accepted receipts into the next logical reply", async () => {

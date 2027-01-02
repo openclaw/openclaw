@@ -118,6 +118,7 @@ function resolveSlackMediaHookSpokenText(payload: ReplyPayload): string | undefi
 }
 
 export async function deliverReplies(params: {
+  runId?: string;
   cfg: OpenClawConfig;
   replies: PreparedSlackReply[];
   target: string;
@@ -226,6 +227,7 @@ export async function deliverReplies(params: {
       }
       emitSlackMessageSentHooks({
         sessionKeyForInternalHooks,
+        runId: params.runId,
         to: params.messageSentHookTarget ?? params.target,
         accountId: params.accountId,
         content,
@@ -346,6 +348,7 @@ export function createSlackReplyDeliveryPlan(params: {
 }
 
 export async function deliverSlackSlashReplies(params: {
+  runIds?: readonly (string | undefined)[];
   replies: ReplyPayload[];
   respond: SlackRespondFn;
   ephemeral: boolean;
@@ -507,6 +510,7 @@ export async function deliverSlackSlashReplies(params: {
     }
     emitSlackMessageSentHooks({
       sessionKeyForInternalHooks: params.sessionKeyForInternalHooks,
+      runId: params.runIds?.[delivery.replyIndex],
       to: params.messageSentHookTarget,
       accountId: params.accountId,
       content: delivery.hookContent,

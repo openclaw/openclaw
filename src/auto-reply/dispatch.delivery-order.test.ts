@@ -132,6 +132,47 @@ describe("foreground reply delivery order", () => {
 
   afterEach(resetGlobalHookRunner);
 
+  it("captures the producing run before queued replies wait for delivery", async () => {
+    const seen: unknown[] = [];
+    hoisted.dispatchReplyFromConfigMock.mockImplementation(async ({ dispatcher, replyOptions }) => {
+      dispatcher.sendFinalReply({ text: "before" });
+      for (const runId of ["first", "later"]) {
+        replyOptions?.onPreparedAgentRunStart?.({ runId, transcriptStart: null });
+        dispatcher.sendFinalReply({ text: runId });
+      }
+      dispatcher.sendBlockReply({ text: "compaction", isCompactionNotice: true });
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata({ text: "command" }, { commandReply: true }),
+      );
+      return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+    });
+    await dispatch("queued", [], {
+      deliver: async ({ text }, info) => {
+        seen.push([text, info.runId]);
+      },
+    });
+    expect(seen).toEqual([
+      ["before", undefined],
+      ["first", "first"],
+      ["later", "later"],
+      ["compaction", undefined],
+      ["command", undefined],
+    ]);
+  });
+
+  it("keeps the run only for replies queued before dispatcher completion", async () => {
+    const runs: Array<string | undefined> = [];
+    hoisted.dispatchReplyFromConfigMock.mockImplementation(async ({ dispatcher, replyOptions }) => {
+      replyOptions?.onPreparedAgentRunStart?.({ runId: "a1", transcriptStart: null });
+      dispatcher.sendFinalReply({ text: "answer" });
+      dispatcher.markComplete();
+      dispatcher.sendBlockReply({ text: "late fallback" });
+      return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+    });
+    await dispatch("late", [], { deliver: async (_, info) => runs.push(info.runId) });
+    expect(runs).toEqual(["a1", undefined]);
+  });
+
   it("retains a waiting successor so a third foreground final cannot overtake", async () => {
     const deliveries: Delivery[] = [];
     const older = pause<ReplyPayload | null>();

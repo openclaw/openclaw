@@ -53,6 +53,7 @@ export type LaneDeliveryResult = (
 ) & { deliveryResult: LivePreviewDeliveryResult };
 
 export type TelegramSendPayloadOptions = {
+  runId?: string;
   afterAcceptedDraft?: boolean;
   durable?: boolean;
   silent?: boolean;
@@ -123,6 +124,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
     text: initialText,
     payload: initialPayload,
     infoKind,
+    runId,
     buttons,
     finalizePreview: requestedFinalizePreview,
     durable: requestedDurable,
@@ -144,6 +146,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
     const finalizePreview = requestedFinalizePreview ?? isDurableFinal;
     const durable = requestedDurable ?? isDurableFinal;
     const sendOptions = {
+      runId,
       durable,
       promptContextSequence,
       onPlatformSendDispatch,

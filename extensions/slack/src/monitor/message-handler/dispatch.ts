@@ -346,6 +346,7 @@ async function dispatchSlackMessageWithSetup(
             });
             emitSlackMessageSentHooks({
               ...messageSentHookContext,
+              runId: info.runId,
               to: messageSentHookTarget,
               accountId: account.accountId,
               content: trimmedFinalText,
@@ -417,7 +418,7 @@ async function dispatchSlackMessageWithSetup(
         humanDelay: resolveHumanDelayConfig(cfg, route.agentId),
       },
       delivery: {
-        deliver: deliverSlackPayload,
+        deliver: (p, info) => setup.replyRun.run(info.runId, deliverSlackPayload, p, info),
         onError: (err, info) => {
           dispatchError ??= err;
           runtime.error?.(danger(`slack ${info.kind} reply failed: ${formatSlackError(err)}`));

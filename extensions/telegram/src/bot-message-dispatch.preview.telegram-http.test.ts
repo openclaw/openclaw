@@ -213,6 +213,55 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     },
   );
 
+  it.each(["partial", "progress"] as const)(
+    "keeps the producing run on %s finals",
+    async (mode) => {
+      const sent = vi.fn();
+      installHook({ hookName: "message_sent", handler: sent });
+      const text = "The first answer has enough text for a streamed preview.";
+      await produce(
+        async ({ dispatcher, replyOptions }) => {
+          replyOptions?.onPreparedAgentRunStart?.({ runId: "first", transcriptStart: null });
+          await replyOptions?.onPartialReply?.({ text });
+          if (mode === "partial") {
+            await http.waitForMethod("sendMessage");
+          }
+          dispatcher.sendFinalReply({ text });
+          replyOptions?.onPreparedAgentRunStart?.({ runId: "later", transcriptStart: null });
+          dispatcher.sendFinalReply({ text: "Next answer" });
+          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+        },
+        { mode },
+      );
+      expect(
+        sent.mock.calls.map(([event, ctx]) => [event.content, event.runId, ctx.runId]),
+      ).toEqual([
+        [text, "first", "first"],
+        ["Next answer", "later", "later"],
+      ]);
+    },
+  );
+
+  it("omits the run on a compaction notice but keeps it on the answer", async () => {
+    const sent = vi.fn();
+    installHook({ hookName: "message_sent", handler: sent });
+    await produce(
+      async ({ dispatcher, replyOptions }) => {
+        replyOptions?.onPreparedAgentRunStart?.({ runId: "active", transcriptStart: null });
+        dispatcher.sendBlockReply({ text: "Compacted", isCompactionNotice: true });
+        dispatcher.sendFinalReply({ text: "Answer" });
+        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+      },
+      { mode: "off" },
+    );
+    expect(sentTexts()).toEqual(["Compacted", "Answer"]);
+    expect(sent.mock.calls.map(([event]) => event.content)).toEqual(["Compacted", "Answer"]);
+    for (const value of sent.mock.calls[0]!) {
+      expect(value).not.toHaveProperty("runId");
+    }
+    expect(sent.mock.calls[1]!.map((value) => value.runId)).toEqual(["active", "active"]);
+  });
+
   it("preserves accumulated ACP answer chunks when a final status notice follows", async () => {
     const first = "First ACP answer chunk with enough text for a preview. ";
     const second = "Second ACP answer chunk completes the answer.";

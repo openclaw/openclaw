@@ -70,6 +70,7 @@ export type FreshTelegramSessionEntryLoader = ((
 };
 
 type TelegramAnswerBlockDelivery = {
+  runId?: string;
   payload: ReplyPayload;
   text: string;
   buttons: import("./button-types.js").TelegramInlineButtons | undefined;
@@ -104,6 +105,7 @@ export type TelegramQueuedAnswerBlockRotation = {
   shouldRotateBeforeDelivery: boolean;
 };
 type TelegramBufferedFinalSettlement = {
+  runId?: string;
   visibleReplySent: boolean;
   onPlatformSendDispatch?: () => Promise<void>;
   onPlatformSendRejected?: () => Promise<void>;

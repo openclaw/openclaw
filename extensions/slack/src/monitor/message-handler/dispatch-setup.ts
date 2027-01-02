@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   createStatusReactionController,
   logAckFailure,
@@ -261,6 +262,7 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     sourceReplyDeliveryMode,
     suppressRoomEventTyping,
     messageSentHookTarget,
+    replyRun: new AsyncLocalStorage<string | undefined>(),
     messageSentHookContext,
     statusReactionsEnabled,
     statusReactions,

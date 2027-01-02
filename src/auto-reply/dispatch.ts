@@ -19,6 +19,7 @@ import { resolveCommandTurnContext } from "./command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "./command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "./commands-registry.js";
 import { withReplyDispatcher } from "./dispatch-dispatcher.js";
+import { getGroupThreadDispatchContext } from "./group-thread-context.js";
 import { dispatchGroupThread } from "./group-thread-dispatch.js";
 import { getReplyPayloadMetadata } from "./reply-payload.js";
 import type { CommandSessionMetadataChange } from "./reply/command-session-metadata.js";
@@ -39,6 +40,7 @@ import {
   markReplyDispatchBeforeDeliverDeadlineOwned,
   type ReplyDispatchBeforeDeliver,
   type ReplyDispatcherOptions,
+  turnRuns,
 } from "./reply/reply-dispatcher.js";
 import type {
   ReplyDispatcher,
@@ -318,6 +320,7 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
       onSettled: settleDeliveries,
       onFreshSettledDelivery: undefined,
     });
+  turnRuns.set(dispatcher, () => getGroupThreadDispatchContext()?.runState ?? replyPayloadRunState);
   const onTypingController = params.replyOptions?.onTypingController
     ? (typing: Parameters<NonNullable<typeof params.replyOptions.onTypingController>>[0]) => {
         replyOptions.onTypingController?.(typing);
