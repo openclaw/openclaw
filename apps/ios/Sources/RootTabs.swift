@@ -3,7 +3,6 @@ import OpenClawKit
 import SwiftUI
 import UIKit
 
-/// Defers building the drawer sidebar on iPhone until the drawer opens or a pan begins revealing it.
 private struct RootSidebarDeferredLayer: View {
     let presentation: RootSidebarPresentation
     let isDrawerLayout: Bool
@@ -224,6 +223,9 @@ struct RootTabs: View {
             #endif
             .task(id: self.appModel.agentAvatarRequest) {
                 await self.appModel.refreshAgentAvatars(self.appModel.agentAvatarRequest)
+            }
+            .task(id: self.appModel.chatViewModelIdentityID) {
+                await self.appModel.sessionGroups.refresh(appModel: self.appModel)
             }
             .task(id: self.chatOwnerTaskIdentity) {
                 await self.appModel.restoreChatSessionRoutingIdentityIfNeeded()
