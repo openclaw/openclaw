@@ -511,8 +511,8 @@ class QuickChatFixture(GatewayFixture):
             try:
                 warning = wait("Draft kept.", prefix=True)
                 notice = Atspi.Text.get_text(warning.get_text_iface(), 0, -1)
-                if f"127.0.0.1:{other.server_port}/fixture/" not in notice or "Send again" not in notice:
-                    raise RuntimeError("The confirmation does not identify the new connection and action")
+                if "connection" not in notice or "send again to Claw" not in notice or "://" in notice:
+                    raise RuntimeError("The confirmation must name the recipient and next action without a transport address")
             finally:
                 print(f"Gateway-switch send counts: original={len(self.sends)}, replacement={len(other.sends)}", flush=True)
             if other.sends or len(self.sends) != 8 or value() != "This draft belongs to the first connection.":

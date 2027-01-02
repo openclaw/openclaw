@@ -91,21 +91,6 @@ pub(crate) struct GatewayIdentity {
     ownership: GatewayOwnership,
 }
 
-impl GatewayIdentity {
-    pub(crate) fn display_address(&self) -> Option<String> {
-        if self.ownership == GatewayOwnership::Local {
-            return Some("this computer".into());
-        }
-        let mut url = Url::parse(&self.endpoint).ok()?;
-        url.host_str()?;
-        url.set_username("").ok()?;
-        url.set_password(None).ok()?;
-        url.set_query(None);
-        url.set_fragment(None);
-        Some(url.into())
-    }
-}
-
 #[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
@@ -2373,26 +2358,6 @@ fn dispatch_gateway_event<R: tauri::Runtime>(
 pub(crate) mod tests {
     use super::*;
     use std::convert::Infallible;
-
-    #[test]
-    fn gateway_display_address_omits_authentication_details() {
-        for (endpoint, expected) in [
-            (
-                "ssh://operator@gateway.example.test:2222/",
-                "ssh://gateway.example.test:2222/",
-            ),
-            (
-                "wss://name:password@gateway.example.test/route/?token=secret#fragment",
-                "wss://gateway.example.test/route/",
-            ),
-        ] {
-            let identity = GatewayIdentity {
-                endpoint: endpoint.into(),
-                ownership: GatewayOwnership::Remote,
-            };
-            assert_eq!(identity.display_address().as_deref(), Some(expected));
-        }
-    }
 
     async fn accept_test_session(
         stream: tokio::net::TcpStream,

@@ -274,12 +274,10 @@ impl QuickChatState {
                 );
             }
             if displayed_recipient != Some(&identity.recipient) {
-                return Err(match identity.recipient.gateway.display_address() {
-                    Some(address) => {
-                        format!("Draft kept. Send again to {} on {address}.", agent.name)
-                    }
-                    None => "Draft kept. Check Connection Settings, then send again.".into(),
-                });
+                return Err(format!(
+                    "Draft kept. Check the connection, then send again to {}.",
+                    agent.name
+                ));
             }
             let (mut identity, replay) = gateway.with_generation(generation, || {
                 self.begin_send(
