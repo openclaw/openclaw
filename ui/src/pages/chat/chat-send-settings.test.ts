@@ -22,15 +22,15 @@ import { waitForFast } from "../../test-helpers/wait-for.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { findAdvancingChatInput } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import "./chat-outbox-readiness.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { clearChatQueue, resumeChatQueue } from "./chat-queue-controls.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
 import {
-  clearChatQueue,
   flushChatQueueForEvent,
-  resumeChatQueue,
   retryQueuedChatMessage,
   steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
@@ -110,7 +110,7 @@ it.each(["unchanged", "stopped", "replaced"] as const)(
       sendAttempts: 1,
       sendRunId: "rejected-initial",
     });
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
     prepareInitialTurnHandoff(host.sessionKey, item, Promise.resolve(true));
     expect(admitInitialTurnHandoff(host, host.sessionKey)).toBe(true);
     try {
@@ -264,11 +264,13 @@ it("sends after the last of two model changes is confirmed while both roster ref
   });
   await host.sessions.refresh({ agentId: "main", force: true });
   const first = switchChatModel(host, `openai/${model}`);
+  await waitForFast(() => expect(patch).toHaveBeenCalledTimes(1));
   const second = switchChatModel(host, `openai/${lastModel}`);
   const send = handleSendChat(host, undefined, undefined, new Event("submit"));
   try {
     await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
     expect(patch).toHaveBeenCalledTimes(1);
+    expect(findAdvancingChatInput(host)?.sendState).toBe("waiting-model");
     patches[0]!.resolve(createResolvedModelPatch(model, "openai"));
     await waitForFast(() => expect(patch).toHaveBeenCalledTimes(2));
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
@@ -390,7 +392,7 @@ it.each(["before", "after"] as const)(
       },
     });
     onTestFinished(chatOutboxOwner(host).subscribe(host));
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
     await host.sessions.refresh({ agentId: "main", force: true });
     const admission = captureChatOutboxAdmission(host, host.sessionKey);
     for (const [index, text] of ["Meeting notes", "Visible follow-up"].entries()) {

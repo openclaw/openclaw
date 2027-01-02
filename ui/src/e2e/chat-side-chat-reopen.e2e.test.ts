@@ -101,6 +101,78 @@ suite.define(() => {
     });
   });
 
+  it("keeps side chats off the sidebar and opens a linked one beside its main chat", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const mainChat = {
+        ...sessions[0]!,
+        key: "agent:main:dashboard:garden",
+        sessionId: "garden",
+        label: "Garden plan",
+      };
+      const sideChat = {
+        ...side("herbs", "Which herbs like shade?", 1),
+        sessionId: "herbs",
+        parentSessionKey: mainChat.key,
+        unread: true,
+      };
+      const gateway = await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: [sessions[0]!, mainChat, sideChat],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const row = (key: string) =>
+        page.locator(`openclaw-app-sidebar .sidebar-recent-session[data-session-key="${key}"]`);
+      await row(mainChat.key).waitFor();
+      expect(await row(sideChat.key).count()).toBe(0);
+      await row(mainChat.key).locator(".session-unread-dot").waitFor();
+
+      await page.evaluate((path) => {
+        history.pushState(null, "", path);
+        dispatchEvent(new PopStateEvent("popstate"));
+      }, controlUiSessionPath(sideChat.key));
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      await visibleChats(page).first().getByText("Garden plan").first().waitFor();
+      await shown(page, "Which herbs like shade?");
+
+      await visibleChats(page)
+        .last()
+        .getByRole("button", { name: "Actions for Which herbs like shade?" })
+        .click();
+      await page.getByText("Move to top level", { exact: true }).click();
+      await gateway.waitForRequest("sessions.patch", {
+        match: { key: sideChat.key, sidebarRoot: true },
+      });
+    });
+  });
+
+  it("opens a side chat link beside its main chat and lets you close the main chat", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const sideChat = sessions[2]!;
+      await installMockGateway(page, { sessionKey: parentKey, sessions });
+      await page.goto(new URL(controlUiSessionPath(sideChat.key), suite.server.baseUrl).href);
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      await shown(page, "Latest question");
+
+      const mainChat = visibleChats(page).first();
+      await mainChat.getByRole("textbox", { name: "Chat composer", exact: true }).click();
+      await expect.poll(() => new URL(page.url()).pathname).not.toContain("latest");
+      await mainChat.getByRole("button", { name: "Close pane", exact: true }).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await expect.poll(() => new URL(page.url()).pathname).toContain("latest");
+      await page.waitForTimeout(500);
+      expect(await visibleChats(page).count()).toBe(1);
+      await shown(page, "Latest question");
+
+      await page.evaluate(() => {
+        history.pushState(null, "", "/sessions");
+        dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await page.locator("openclaw-sessions-page").waitFor();
+      await page.goBack();
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+    });
+  });
+
   it("switches away from a new side chat every time", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, { sessionKey: parentKey, sessions });

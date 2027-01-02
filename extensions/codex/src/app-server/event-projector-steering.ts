@@ -1,15 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { prepareAgentRunTerminalReply } from "openclaw/plugin-sdk/agent-harness-runtime";
 
-type SteeringAssistantPrefix = {
-  itemId: string;
-  text: string;
-  completed: boolean;
-  split: boolean;
-  segment: number;
-  occurrenceCount: number;
-};
-
 type AssistantOccurrences = {
   current?: string;
   ids: string[];
@@ -23,14 +14,10 @@ export class CodexSteeringAssistantSegments {
   private readonly completed = new Map<string, number>();
   private readonly handoffItems = new Set<string>();
   private handoffGeneration = 0;
-  private readonly persisted = new Map<string, { text: string; nextSegment: number }>();
-  private readonly pending = new Map<string, SteeringAssistantPrefix>();
+  private readonly saved = new Map<string, { text: string; nextSegment: number; split: boolean }>();
+  private proposed = new Map<string, { text: string; split: boolean; completed: boolean }>();
+  private readonly steeredText = new Map<string, string>();
   private readonly occurrences = new Map<string, AssistantOccurrences>();
-  private readonly receiptIds = new Map<string, readonly string[]>();
-
-  beginSnapshot(): void {
-    this.pending.clear();
-  }
 
   recordStream(itemId: string, knownStableAnswer: boolean) {
     const replace =
@@ -110,91 +97,100 @@ export class CodexSteeringAssistantSegments {
   survivesHandoff(itemId: string): boolean {
     const completedAt = this.completed.get(itemId);
     return (
-      this.persisted.has(itemId) &&
+      this.steeredText.has(itemId) &&
       (completedAt === undefined || completedAt >= this.handoffGeneration)
     );
   }
 
   remainingText(itemId: string, text: string): string {
-    const prefix = this.persisted.get(itemId);
-    return prefix && text.startsWith(prefix.text) ? text.slice(prefix.text.length) : text;
+    const prefix = this.steeredText.get(itemId);
+    return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
   }
 
-  capture(
-    itemId: string,
-    text: string | undefined,
-    completed: boolean,
-  ):
-    | { itemId: string; text: string; split: boolean; occurrenceIds: readonly string[] }
-    | undefined {
-    if (text === undefined) {
-      return undefined;
-    }
-    const remainder = this.remainingText(itemId, text);
+  unsavedText(itemId: string, text: string): string {
+    const prefix = this.saved.get(itemId)?.text;
+    return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
+  }
+
+  proposeSteer(): void {
+    this.proposed = new Map(
+      [...this.saved].flatMap(([itemId, { text, split }]) =>
+        text ? [[itemId, { text, split, completed: this.isCompleted(itemId) }]] : [],
+      ),
+    );
+  }
+
+  acceptSteer() {
+    const accepted = [...this.proposed].map(([itemId, { text, split, completed }]) => {
+      if (split) {
+        this.steeredText.set(itemId, text);
+      }
+      return { itemId, completed };
+    });
+    this.proposed.clear();
+    return accepted;
+  }
+
+  take(itemId: string, text: string) {
+    const remainder = this.unsavedText(itemId, text);
     if (
       prepareAgentRunTerminalReply({ rawText: remainder }).terminalReply.disposition !== "visible"
     ) {
       return undefined;
     }
-    const prefix = this.persisted.get(itemId);
-    const split = prefix !== undefined || !completed;
-    const segment = prefix?.nextSegment ?? 0;
-    const mirrorItemId = split ? `${itemId}:segment:${segment}` : itemId;
+    const previous = this.saved.get(itemId);
+    const segment = previous?.nextSegment ?? 0;
+    const split = segment > 0 || !this.isCompleted(itemId);
+    const next = { text, nextSegment: segment + 1, split };
+    this.saved.set(itemId, next);
     const occurrence = this.occurrences.get(itemId);
-    const unownedIds = occurrence?.ids.slice(occurrence.ownedCount) ?? [];
-    const occurrenceIds = unownedIds.length
-      ? unownedIds
-      : (this.receiptIds.get(mirrorItemId) ?? []);
-    this.receiptIds.set(mirrorItemId, occurrenceIds);
-    this.pending.set(mirrorItemId, {
-      itemId,
-      text,
-      completed,
-      split,
-      segment,
-      occurrenceCount: occurrence?.ids.length ?? 0,
-    });
+    const ownedCount = occurrence?.ownedCount ?? 0;
+    const occurrenceIds = occurrence?.ids.slice(ownedCount) ?? [];
     if (occurrence) {
+      occurrence.ownedCount = occurrence.ids.length;
       delete occurrence.current;
     }
-    return { itemId: mirrorItemId, text: remainder, split, occurrenceIds };
-  }
-
-  consume(mirrorItemId: string): { itemId: string; completed: boolean } | undefined {
-    const prefix = this.pending.get(mirrorItemId);
-    if (!prefix) {
-      return undefined;
-    }
-    this.pending.delete(mirrorItemId);
-    const occurrence = this.occurrences.get(prefix.itemId);
-    if (occurrence) {
-      occurrence.ownedCount = Math.max(occurrence.ownedCount, prefix.occurrenceCount);
-    }
-    if (prefix.split) {
-      this.persisted.set(prefix.itemId, {
-        text: prefix.text,
-        nextSegment: prefix.segment + 1,
-      });
-    }
-    return { itemId: prefix.itemId, completed: prefix.completed };
+    return {
+      itemId: split ? `${itemId}:segment:${segment}` : itemId,
+      text: remainder,
+      split,
+      occurrenceIds,
+      release: () => {
+        const owner = [...this.saved].find(([, current]) => current === next)?.[0];
+        if (owner === undefined) {
+          return false;
+        }
+        this.saved.set(owner, { ...next, text: previous?.text ?? "" });
+        this.proposed.delete(owner);
+        if (occurrence) {
+          occurrence.ownedCount = ownedCount;
+        }
+        return true;
+      },
+    };
   }
 
   adoptCompletion(sourceId: string, itemId: string, text: string, sourceText?: string): boolean {
-    const pending = [...this.pending.values()].find((prefix) => prefix.itemId === sourceId);
-    const persisted = this.persisted.get(sourceId);
-    const prefix = pending?.text ?? persisted?.text ?? sourceText;
+    const saved = this.saved.get(sourceId);
+    const prefix = saved?.text || sourceText;
     if (!prefix || !text.startsWith(prefix)) {
       return false;
     }
-    if (persisted) {
-      this.persisted.set(itemId, persisted);
+    if (saved) {
+      this.saved.set(itemId, saved);
+      this.saved.delete(sourceId);
+    }
+    const proposed = this.proposed.get(sourceId);
+    if (proposed) {
+      this.proposed.set(itemId, proposed);
+    }
+    const steered = this.steeredText.get(sourceId);
+    if (steered !== undefined) {
+      this.steeredText.set(itemId, steered);
     }
     const occurrence = this.occurrences.get(sourceId);
     if (occurrence) {
       this.occurrences.set(itemId, occurrence);
-    }
-    if (pending) {
-      pending.itemId = itemId;
     }
     this.visible.delete(sourceId);
     return true;

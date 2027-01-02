@@ -6,6 +6,7 @@ import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { getGuildMember, Message, MessageType } from "../internal/discord.js";
+import { resolveDiscordRoleAllowList } from "./allow-list.js";
 import type { DiscordHistoryEditWindow } from "./history-edits.js";
 import {
   createDiscordHistorySenderProvenance,
@@ -58,7 +59,7 @@ export async function recoverDiscordChannelHistory(params: {
       .map((recording) => [recording.entry.messageId, { entry: recording.entry, recording }]),
   );
   const members = new Map<string, Pick<APIGuildMember, "roles" | "nick">>();
-  const roleAllowList = ctx.channelConfig?.roles ?? ctx.guildInfo?.roles ?? [];
+  const roleAllowList = resolveDiscordRoleAllowList(ctx);
   const entries: DiscordHistoryEntry[] = [];
   try {
     while (remaining > 0 && isCurrent()) {

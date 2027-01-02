@@ -118,7 +118,6 @@ div.chat-thread:where(.chat-thread--annotations) {
 
 .chat-main__conversation {
   --chat-composer-min-height: 88px;
-  --chat-composer-top-margin: 0px;
   --chat-composer-overlap: calc(28px * var(--openclaw-corner-radius-scale));
   --chat-footer-max-height: calc(100cqh - clamp(60px, 20cqh, 160px));
 

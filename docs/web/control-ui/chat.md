@@ -41,7 +41,7 @@ and continue**, then retry each held message. See
 
 ### Send shortcuts
 
-Choose **Settings → Appearance → Chat → Send shortcut** to control desktop submission (Windows, macOS, Linux):
+Desktop: **Settings → Appearance → Chat → Send shortcut**.
 
 | Send shortcut      | Submit a message                                | Add a line break     |
 | ------------------ | ----------------------------------------------- | -------------------- |
@@ -49,9 +49,9 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
 
 - While the agent works, **Cmd/Ctrl+Enter** with **Enter** selected does the opposite follow-up action for that message. See [Follow-ups while the agent is working](#follow-ups-while-the-agent-is-working).
-- With a Chinese, Japanese, or Korean input method, the Enter that confirms your text does not send.
-- On phones and tablets, Return adds a line break. Use the **Send** button.
-- With the caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft.
+- Enter confirms Chinese, Japanese, or Korean composition without sending.
+- On phones and tablets, Return inserts a newline. Tap **Send**.
+- At the start, ArrowUp recalls prompts; ArrowDown restores your draft.
 
 ### Slash commands
 
@@ -71,11 +71,12 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 
 ### Attachments and media
 
-Select **+** beside the composer to attach images, videos, and other files.
+Select **+** to attach images, videos, or files.
 
-- **Camera** takes a photo, directly on Android or with a preview on desktop.
+- **Camera** captures directly on Android and previews on desktop.
 - Pastes over 1,000 characters stay inline over selections or before trailing text. Otherwise, non-empty drafts get cards. **Send** appends their text; **Show in text field** expands it; **X** discards it.
-- Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
+- Paste a URL or type one followed by a space. Select the globe to edit. Copy and send preserve the full URL.
+- Drag a sidebar [session link](#session-links-in-messages) into your draft. Existing session tool permissions still apply.
 
 #### Compress to fit
 
@@ -395,11 +396,13 @@ Omit `channel` and `target` to reply to the current conversation.
 
 Open with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. `/btw` and `/side` send questions, quotes, and files. Recordings require main chat.
 
-Skill warning? Choose **Cancel reply** and resend. Failed file sends keep your draft in main chat. Edit rejected text in Side chat if it opened.
+After a skill warning, choose **Cancel reply** and resend. Failed file sends keep your main chat draft. Edit rejected text in Side chat.
 
 **Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
 
-Sent chats stay in the sidebar. The latest reopens; switch in its header. Empty ones from wide, non-incognito chats start on first send.
+The latest reopens; switch or archive in its header. Empty ones in wide, non-incognito chats start on first send.
+
+Side chats, including other people's, are archived, restored, and deleted with their main chat, whose sidebar row shows their activity. **Move to top level** makes one an ordinary session.
 
 ### Session headline
 
@@ -414,11 +417,11 @@ While a session runs, a short status line appears as its headline and in session
 
 ### Titles
 
-The utility model names chats from your first message. For a voice recording alone, it uses the first visible reply. Click to rename. Titles can name [worktree](/concepts/managed-worktrees) branches.
+The utility model names chats from your first message, or the first visible reply to a voice recording. Click to rename. Titles can name [worktree](/concepts/managed-worktrees) branches.
 
 ### Sidebar
 
-The sidebar lists active sessions by agent and group. Drag a session onto **Pinned** or a custom group. Right-click it to rename, fork, group, archive, or delete it. Alt/Option-click or Shift-click selects several. Archiving stops active work first. You cannot archive an agent's main session. See [Sessions and sidebar](/web/control-ui/sessions-and-sidebar).
+The sidebar groups active sessions by agent. Drag a session onto **Pinned** or a custom group. Right-click it for more actions. Archiving stops active work first. See [Sessions and sidebar](/web/control-ui/sessions-and-sidebar).
 
 ### Search
 

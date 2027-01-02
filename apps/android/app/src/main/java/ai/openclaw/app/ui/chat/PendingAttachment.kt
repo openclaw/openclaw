@@ -132,11 +132,11 @@ internal class ChatComposerAttachmentStore(
   /** Resolves every parked alias and in-flight import, not only the visible composer. */
   fun migrateMatching(
     to: ChatComposerOwner,
-    mainSessionKey: String,
+    matches: (ChatComposerOwner) -> Boolean,
   ): ChatComposerAttachmentMigration {
     val sources =
       (_attachments.value.keys + importOwners.values)
-        .filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
+        .filterTo(linkedSetOf(), matches)
     val omitted = sources.sumOf { source -> migrateLocked(from = source, to = to) }
     return ChatComposerAttachmentMigration(sources = sources, omittedCount = omitted)
   }

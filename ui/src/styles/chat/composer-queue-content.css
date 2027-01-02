@@ -52,7 +52,7 @@
   grid-template-columns: var(--chat-stack-icon-size) [copy] minmax(0, 1fr) [actions] auto;
   align-items: center;
   column-gap: 8px;
-  min-height: 36px;
+  min-height: 37px;
   padding-block: 4px;
   padding-inline: var(--chat-stack-leading-inset) var(--chat-stack-trailing-inset);
   border-bottom: 1px solid var(--chat-queue-divider);

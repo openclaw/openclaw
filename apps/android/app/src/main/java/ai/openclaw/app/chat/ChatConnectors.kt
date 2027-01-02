@@ -42,6 +42,7 @@ sealed interface ChatConnectorCatalog {
   data class Ready(
     val connectors: List<ChatConnector>,
     val toolsLoaded: Boolean,
+    val webSearchOffered: Boolean = true,
   ) : ChatConnectorCatalog
 }
 
@@ -57,6 +58,14 @@ internal fun JsonObject?.withConnector(
   connector: ChatConnector,
   allowed: Boolean,
 ): JsonObject? = withSection("mcpServers", section("mcpServers").toMutableMap().apply { if (allowed == connector.allowedByDefault) remove(connector.name) else put(connector.name, JsonPrimitive(allowed)) })
+
+internal fun JsonObject?.webSearchAllowed(): Boolean = (this?.get("webSearch") as? JsonPrimitive)?.booleanOrNull != false
+
+internal fun JsonObject?.withWebSearch(allowed: Boolean): JsonObject? {
+  val next = this.orEmpty().toMutableMap()
+  if (allowed) next.remove("webSearch") else next["webSearch"] = JsonPrimitive(false)
+  return JsonObject(next).takeIf { it.isNotEmpty() }
+}
 
 internal fun JsonObject?.withTool(
   server: String,
@@ -94,10 +103,9 @@ internal suspend fun readChatConnectors(
     params: JsonObject = JsonObject(emptyMap()),
   ): JsonObject = Json.parseToJsonElement(request(method, params.toString())) as JsonObject
 
-  val servers =
+  val config =
     try {
-      val config = read("config.get")
-      ((config["runtimeConfig"] ?: config["config"]).child("mcp").child("servers") as? JsonObject).orEmpty()
+      read("config.get").let { it["runtimeConfig"] ?: it["config"] }
     } catch (err: CancellationException) {
       throw err
     } catch (err: GatewayRequestRejected) {
@@ -105,7 +113,16 @@ internal suspend fun readChatConnectors(
     } catch (_: Exception) {
       return ChatConnectorCatalog.Failed
     }
-  if (servers.isEmpty()) return ChatConnectorCatalog.Ready(emptyList(), toolsLoaded = true)
+  val servers = (config.child("mcp").child("servers") as? JsonObject).orEmpty()
+  val webSearchOffered =
+    (
+      config
+        .child("tools")
+        .child("web")
+        .child("search")
+        .child("enabled") as? JsonPrimitive
+    )?.booleanOrNull != false
+  if (servers.isEmpty()) return ChatConnectorCatalog.Ready(emptyList(), toolsLoaded = true, webSearchOffered = webSearchOffered)
   val tools =
     attempt {
       read(
@@ -145,6 +162,7 @@ internal suspend fun readChatConnectors(
         )
       },
     toolsLoaded = tools != null,
+    webSearchOffered = webSearchOffered,
   )
 }
 

@@ -109,6 +109,7 @@ import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
 import { adoptExecProgressDraft, joinExecWakeProgress } from "./exec-progress-draft.js";
+import { FailoverError } from "./failover-error.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
   preparePluginToolExecutionCapabilities,
@@ -763,9 +764,9 @@ test.for([
   },
   {
     label: "stay within the size bound",
-    runIds: Array(5).fill("run-0"),
+    runIds: Array(17).fill("run-0"),
     pad: 1_990,
-    sizes: [1, 3, 1],
+    sizes: [1, 15, 1],
   },
 ])("completions pending behind a completion turn $label", async (testCase, { signal }) => {
   const { runIds } = testCase;
@@ -785,16 +786,20 @@ test.for([
   });
   const directory = await fs.realpath(await fs.mkdtemp(path.join(state.workspaceDir, "batch-")));
   const release = (job: number) => path.join(directory, job === 1 ? "first" : "later");
-  for (const [index, runId] of runIds.entries()) {
-    const job = index + 1;
+  const start = async (runId: string, job: number) => {
     const script = `const t = setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(release(job))})) { clearInterval(t); process.stdout.write("BATCH_${job}" + "x".repeat(${testCase.pad ?? 0})); } }, 20);`;
     runningSession(
       (await backgroundExec(sessionKey, { agentId: "main", runId })(`batch-${job}`, script))
         .details,
     );
-  }
+  };
+  const commands = runIds.map((runId, index) => ({ runId, job: index + 1 }));
+  await start(runIds[0]!, 1);
   await fs.writeFile(release(1), "");
   await withinTest(firstTurn.promise, signal);
+  for (const { runId, job } of commands.slice(1)) {
+    await start(runId, job);
+  }
   await fs.writeFile(release(2), "");
   await withinTest(waitForExecScope(sessionKey), signal);
   // The finished commands wait in their stored rows while the first turn runs.
@@ -804,7 +809,7 @@ test.for([
   await vi.waitFor(() => expect(receipts).toHaveLength(turnCount), { timeout: 30_000 });
   await completion(signal);
   const observed = calls.map((params) => ({
-    jobs: (params.prompt.match(/BATCH_\d/g) ?? [])
+    jobs: (params.prompt.match(/BATCH_\d+/g) ?? [])
       .map((job) => Number(job.slice(6)))
       .toSorted((a, b) => a - b),
     runId: params.inputProvenance?.runId,
@@ -812,9 +817,9 @@ test.for([
   expect(observed[0]?.jobs).toEqual([1]);
   if (testCase.sizes) {
     expect(observed.map((turn) => turn.jobs.length)).toEqual(testCase.sizes);
-    expect(observed.flatMap((turn) => turn.jobs).toSorted((a, b) => a - b)).toEqual([
-      1, 2, 3, 4, 5,
-    ]);
+    expect(observed.flatMap((turn) => turn.jobs).toSorted((a, b) => a - b)).toEqual(
+      runIds.map((_, index) => index + 1),
+    );
     return;
   }
   expect(observed.toSorted((a, b) => (a.jobs[0] ?? 0) - (b.jobs[0] ?? 0))).toEqual(
@@ -2034,6 +2039,34 @@ test.for([
   },
 );
 
+test.for([
+  { error: "billing", text: "Couldn’t answer with this result." },
+  { error: "delivery", text: "Couldn’t answer with this result. Send a message to try again." },
+])("a final $error error suggests a new message only if that helps", async (end, { signal }) => {
+  const wait = await startYieldedWait(`final-${end.error}`, ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    if (end.error === "billing") {
+      throw new FailoverError("no credits left", { reason: "billing", status: 402 });
+    }
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  wait.finalRoute.mockResolvedValue({
+    ok: false,
+    delivered: false,
+    error: "Forbidden: bot was blocked by the user",
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.draft.fail).toHaveBeenCalledWith(end.text);
+  expect(model).toHaveBeenCalledOnce();
+});
+
 test("a failure the chat app showed once does not stop the next tries", async ({ signal }) => {
   const wait = await startYieldedWait("shown-failure", ["only"], signal);
   let tries = 0;
@@ -2272,6 +2305,7 @@ test("a yielded wait in an archived chat ends its card with the finished command
   await wait.exit("only");
   await wait.settled();
   await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.draft.fail).toHaveBeenCalledWith("Couldn’t answer with this result.");
   expect(wait.rows().map((row) => row.split(": ").at(-1))).toEqual(["running", "completed"]);
   expect(model).not.toHaveBeenCalled();
 });

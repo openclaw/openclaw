@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
+import ai.openclaw.app.chat.ChatModelFailure
 import ai.openclaw.app.chat.parseChatModelFailure
 import ai.openclaw.app.parseGatewayModels
 import ai.openclaw.app.providerQualifiedRef
@@ -231,7 +232,10 @@ class ChatModelPickerTest {
     assertFalse(limit.appliesTo("main", "anthropic/claude"))
     assertFalse(limit.appliesTo("other", "openai/gpt-5.5"))
     assertTrue(failure("""{"failoverReason":"rate_limit","rateLimitResetAt":3600000}""") != null)
-    for (temporary in listOf("""{"failoverReason":"rate_limit","rateLimitResetAt":31000}""", """{"failoverReason":"rate_limit"}""", """{"failoverReason":"overloaded"}""", "{}")) {
+    assertTrue(failure("""{"provider":"claude-cli","failoverReason":"rate_limit","providerErrorCode":"claude_five_hour_limit"}""") != null)
+    val signIn = requireNotNull(failure("""{"provider":"anthropic","failoverReason":"auth"}"""))
+    assertEquals(ChatModelFailure.Kind.SignIn to "anthropic", signIn.kind to signIn.provider)
+    for (temporary in listOf("""{"provider":"anthropic","failoverReason":"timeout"}""", """{"failoverReason":"auth"}""", """{"failoverReason":"rate_limit","rateLimitResetAt":31000}""", """{"failoverReason":"rate_limit"}""", """{"failoverReason":"overloaded"}""", "{}")) {
       assertEquals(null, failure(temporary))
     }
   }

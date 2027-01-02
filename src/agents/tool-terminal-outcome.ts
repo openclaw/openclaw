@@ -10,6 +10,7 @@ import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-deliv
 import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
+import { buildProcessTerminalDiagnostic } from "./process-terminal-diagnostic.js";
 import {
   isToolCallDispatcherName,
   stripOpenClawMcpToolPrefix,
@@ -135,7 +136,13 @@ export function createToolTerminalObserver(
       const mutatingAction = executionStarted && mutation.mutatingAction;
       const terminalDiagnostic =
         observation.failure?.terminalDiagnostic ??
-        (executionStarted ? readTimeoutDiagnostic(observation.result) : undefined);
+        (executionStarted
+          ? (buildProcessTerminalDiagnostic(
+              observation.toolName,
+              executedArguments ?? {},
+              observation.result,
+            ) ?? readTimeoutDiagnostic(observation.result))
+          : undefined);
       const dispatchedToolName = isDispatch
         ? unwrapToolCallForDisplay({ name: observation.toolName, args: executedArguments }).name
         : undefined;

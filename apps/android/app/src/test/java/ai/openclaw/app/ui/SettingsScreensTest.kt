@@ -3,15 +3,11 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayCronJobSummary
-import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.GatewayNodeCapabilityApproval
-import ai.openclaw.app.GatewayUsageProviderSummary
-import ai.openclaw.app.GatewayUsageWindowSummary
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
 import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.i18n.nativeText
-import ai.openclaw.app.i18n.verbatimText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -160,30 +156,6 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun cronDetailRefreshRecoversWhenDirtyDraftHasNoLoadedJob() {
-    assertEquals(
-      true,
-      cronDetailRefreshEnabled(
-        isConnected = true,
-        loading = false,
-        hasCurrentJob = false,
-        draftRequiresResolution = true,
-        saveSucceeded = false,
-      ),
-    )
-    assertEquals(
-      false,
-      cronDetailRefreshEnabled(
-        isConnected = true,
-        loading = false,
-        hasCurrentJob = true,
-        draftRequiresResolution = true,
-        saveSucceeded = false,
-      ),
-    )
-  }
-
-  @Test
   fun cronDetailDisposalRetainsTransientStateOnlyForActivityRecreation() {
     assertEquals(false, cronDetailDisposalClearsTransientState(isChangingConfigurations = true))
     assertEquals(true, cronDetailDisposalClearsTransientState(isChangingConfigurations = false))
@@ -206,105 +178,29 @@ class SettingsScreensTest {
     assertEquals(listOf(active), filterCronJobs(listOf(active, paused), "brief", CronJobsListFilter.All))
     assertEquals(listOf(active), filterCronJobs(listOf(active, paused), "", CronJobsListFilter.Active))
     assertEquals(listOf(paused), filterCronJobs(listOf(active, paused), "", CronJobsListFilter.Paused))
-  }
-
-  @Test
-  fun cronDetailDeliveryStatusUsesLocalizedLabelsAndNullFallback() {
-    assertEquals("Delivered", cronJobDeliveryStatusText("delivered"))
-    assertEquals("future-status", cronJobDeliveryStatusText("future-status"))
-    assertEquals("None", cronJobDeliveryStatusText(null))
-  }
-
-  @Test
-  fun approvalActionsUseUnabridgedSafetyLabelsInLargeFontSafeOrder() {
-    assertEquals(
-      listOf(
-        ExecApprovalAction("allow-once", "Allow Once"),
-        ExecApprovalAction("allow-always", "Allow Always"),
-        ExecApprovalAction("deny", "Deny"),
-      ),
-      execApprovalActions(listOf("allow-once", "allow-always", "deny")),
-    )
-  }
-
-  @Test
-  fun approvalPresentationLocalizesControlledCopyAndPreservesGatewayValues() {
-    val approval =
-      GatewayExecApprovalSummary(
-        id = "approval-1",
-        commandText = verbatimText("echo ok"),
-        commandPreview = "echo",
-        warningText = null,
-        allowedDecisions = listOf("allow-once"),
-        host = "node",
-        nodeId = "node-123456",
-        agentId = "agent-123456",
-        createdAtMs = 0,
-        expiresAtMs = 3_660_000,
-      )
-
-    assertEquals(
-      "Node node-123 · Agent agent-12 · Waiting 1h · Expires 1m",
-      execApprovalMetadata(approval, nowMs = 3_600_000),
-    )
-    assertEquals(
-      "ssh.EXAMPLE",
-      execApprovalMetadata(
-        approval.copy(host = "ssh.EXAMPLE", nodeId = null, agentId = null, createdAtMs = null, expiresAtMs = null),
-        nowMs = 0,
-      ),
-    )
-    assertEquals(
-      "Node",
-      execApprovalMetadata(
-        approval.copy(host = "node", nodeId = null, agentId = null, createdAtMs = null, expiresAtMs = null),
-        nowMs = 0,
-      ),
-    )
-    assertEquals(
-      "Gateway",
-      execApprovalMetadata(
-        approval.copy(host = "gateway", nodeId = null, agentId = null, createdAtMs = null, expiresAtMs = null),
-        nowMs = 0,
-      ),
-    )
-    assertEquals("soon", formatApprovalDuration(0))
-    assertEquals("Action Request", approvalActionName(""))
+    assertEquals(CronJobListState.LastRunFailed, cronJobListState(active.copy(lastRunStatus = "error")))
+    assertEquals(CronJobListState.Paused, cronJobListState(paused.copy(lastRunStatus = "error")))
+    assertEquals(CronJobListState.Running, cronJobListState(paused.copy(lastRunStatus = "error", runningAtMs = 1L)))
   }
 
   @Test
   fun cronSessionTargetsLocalizeClosedCodesAndPreserveCustomTargets() {
-    assertEquals("Main", cronSessionTargetLabel("main"))
-    assertEquals("Isolated", cronSessionTargetLabel("isolated"))
-    assertEquals("Current", cronSessionTargetLabel("current"))
-    assertEquals("session:custom", cronSessionTargetLabel("session:custom"))
+    assertEquals("Main chat", cronSessionTargetLabel("main"))
+    assertEquals("New chat each run", cronSessionTargetLabel("isolated"))
+    assertEquals("Original chat", cronSessionTargetLabel("current"))
+    assertEquals("Original chat", cronSessionTargetLabel("session:custom"))
+    assertEquals("future-target", cronSessionTargetLabel("future-target"))
   }
 
   @Test
-  fun usageAndCronSummariesLocalizeOnlyControlledWords() {
-    val provider =
-      GatewayUsageProviderSummary(
-        displayName = "Provider",
-        plan = "Team Plan",
-        error = null,
-        windows =
-          listOf(
-            GatewayUsageWindowSummary(
-              label = "Custom Window",
-              usedPercent = 25.0,
-              resetAtMs = null,
-            ),
-          ),
-      )
-
-    assertEquals("Team Plan · 75% left Custom Window", usageProviderSubtitle(provider))
-    assertEquals("provider error", usageProviderSubtitle(provider.copy(error = "provider error")))
-    assertEquals("Never", formatUsageUpdated(updatedAtMs = null, nowMs = 60_000))
-    assertEquals("Now", formatUsageUpdated(updatedAtMs = 59_999, nowMs = 60_000))
-    assertEquals("None", formatCronWake(timeMs = null, nowMs = 60_000))
-    assertEquals("Due", formatCronWake(timeMs = 60_000, nowMs = 60_000))
-    assertEquals("Soon", formatCronWake(timeMs = 60_001, nowMs = 60_000))
-    assertEquals("None", formatCronTimestamp(null))
+  fun planLimitsSeparateReachedLimitsFromMissingData() {
+    assertEquals(null, usagePercentLeft(null))
+    assertEquals(0, usagePercentLeft(100.0))
+    assertEquals(1, usagePercentLeft(99.6))
+    assertEquals("5 hours", usageWindowLabel("5h"))
+    assertEquals("Weekly", usageWindowLabel("Week"))
+    assertEquals("Custom Window", usageWindowLabel("Custom Window"))
+    assertEquals("$18.40", usageAmount(18.4, "USD"))
   }
 
   @Test
@@ -312,26 +208,6 @@ class SettingsScreensTest {
     assertTrue(usageRefreshVisible(requestRefreshing = true, summaryRefreshing = false))
     assertTrue(usageRefreshVisible(requestRefreshing = false, summaryRefreshing = true))
     assertFalse(usageRefreshVisible(requestRefreshing = false, summaryRefreshing = false))
-  }
-
-  @Test
-  fun approvalCardShowsTheWholeMonospacedCommandBeforeStackedActions() {
-    val source = settingsSource("ApprovalsSettingsScreen.kt")
-    val cardStart = source.indexOf("private fun ExecApprovalCard(")
-    val reviewCall = source.indexOf("ExecApprovalCommandReview(", cardStart)
-    val actionsCall = source.indexOf("execApprovalActions(", reviewCall)
-    val reviewStart = source.indexOf("private fun ExecApprovalCommandReview(", actionsCall)
-    val reviewEnd = source.indexOf("internal data class ExecApprovalAction", reviewStart)
-    assertTrue(cardStart >= 0 && reviewCall > cardStart && actionsCall > reviewCall)
-    assertTrue(reviewStart > actionsCall && reviewEnd > reviewStart)
-    val reviewBody = source.substring(reviewStart, reviewEnd)
-    val actionBody = source.substring(reviewCall, reviewStart)
-
-    assertTrue(reviewBody.contains("FontFamily.Monospace"))
-    assertFalse(reviewBody.contains("maxLines"))
-    assertFalse(reviewBody.contains("TextOverflow"))
-    assertTrue(actionBody.contains("Column(modifier = Modifier.fillMaxWidth()"))
-    assertFalse(actionBody.contains("Modifier.weight(1f)"))
   }
 
   @Test

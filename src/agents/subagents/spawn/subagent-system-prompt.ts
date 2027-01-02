@@ -23,7 +23,7 @@ const COMPLETION_NOTES = {
 } satisfies Record<SubagentCompletionMode, string>;
 
 const COLLECTOR_RECEIPT_NOTE =
-  "Collector run: no completion notification is sent. Collect its result with agents_wait, passing this receipt's runId in ids; groupId is not a run id.";
+  "Collector run: no completion notification is sent. Collect its result with agents_wait, passing this receipt's runId in ids; groupId is not a run id. If this receipt is JSON text, parse it first and use JSON.parse(receipt).runId.";
 
 const PERSISTENT_SESSION_NOTE =
   "This subagent session is persistent and remains available for thread follow-up messages.";
