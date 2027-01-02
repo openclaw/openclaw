@@ -279,6 +279,20 @@ describe("agent exec command composition", () => {
   });
 
   it.each([
+    [
+      { cwd: "", stateDir: "", config: "" },
+      "Warning: --cwd is empty; using the current directory. --state-dir is empty; using temporary state that is removed after the run. --config is empty; using the usual OpenClaw config.",
+    ],
+    [{ config: "", isolated: true }, "Warning: --config is empty; using exec defaults."],
+  ] as const)("warns once without changing JSON success for %j", async (options, warning) => {
+    const runtime = createTestRuntime();
+    const result = await runExec({ ...options, json: true }, undefined, runtime);
+    expect(result.exitCode).toBe(0);
+    expect(runtime.error.mock.calls).toEqual([[warning]]);
+    expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({ ok: true });
+  });
+
+  it.each([
     [{ timeout: "nope", json: true }, undefined],
     [{ codeMode: "invalid" as never }, "--code-mode must be one of direct, auto, code."],
   ] as const)("rejects invalid programmatic options %j", async (options, message) => {

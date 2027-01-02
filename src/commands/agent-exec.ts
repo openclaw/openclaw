@@ -50,6 +50,24 @@ function normalizeCodeMode(
   throw new Error("--code-mode must be one of direct, auto, code.");
 }
 
+function warnOnEmptyExecPaths(opts: AgentExecCliOptions, runtime: RuntimeEnv) {
+  const warnings: string[] = [];
+  if (opts.cwd === "") {
+    warnings.push("--cwd is empty; using the current directory.");
+  }
+  if (opts.stateDir === "") {
+    warnings.push("--state-dir is empty; using temporary state that is removed after the run.");
+  }
+  if (opts.config === "") {
+    const fallback =
+      opts.isolated || opts.authEnvOnly ? "exec defaults" : "the usual OpenClaw config";
+    warnings.push(`--config is empty; using ${fallback}.`);
+  }
+  if (warnings.length > 0) {
+    runtime.error(`Warning: ${warnings.join(" ")}`);
+  }
+}
+
 async function requireDirectory(value: string, label: string): Promise<string> {
   const resolved = path.resolve(value);
   let stat;
@@ -125,6 +143,7 @@ export async function prepareAgentExecCommand(
     signal.throwIfAborted();
     const codeModeOverride = normalizeCodeMode(opts.codeMode);
     const prompt = await resolveAgentExecPrompt(positionalMessage, opts.messageFile);
+    warnOnEmptyExecPaths(opts, runtime);
     const cwd = await requireDirectory(opts.cwd ?? process.cwd(), "Working directory");
     const { createProcessSignalBridge } = await import("../infra/process-signal-bridge.js");
     signalBridge = createProcessSignalBridge();
