@@ -1556,15 +1556,30 @@ resolve_candidate_version() {
     return 1
   fi
   candidate_contract=""
+  candidate_metadata=""
   case "$CANDIDATE_KIND" in
     tarball)
+      if [[ "$OSTYPE" == linux* && -n "${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" &&
+        "$CANDIDATE_SPEC" == "${OPENCLAW_CURRENT_PACKAGE_TGZ:-}" &&
+        "$(od -An -N2 -tx1 "$CANDIDATE_SPEC")" == " 1f 8b" ]]; then
+        candidate_metadata="$(mktemp -d "$RUNTIME_ROOT/candidate-metadata.XXXXXX")" || return "$?"
+        tar -I "node scripts/e2e/lib/update-fixture-gzip.mjs" -kxf "$CANDIDATE_SPEC" -C "$candidate_metadata" \
+          package/package.json package/dist/build-info.json || return "$?"
+        local member
+        for member in "$candidate_metadata/package/package.json" "$candidate_metadata/package/dist/build-info.json"; do
+          [ -f "$member" ] && [ ! -L "$member" ] || return 1
+        done
+      fi
       candidate_contract="$(
         node -e '
           const assert = require("node:assert/strict");
           const { execFileSync } = require("node:child_process");
-          const packageJson = execFileSync("tar", ["-xOf", process.argv[1], "package/package.json"], {
-            encoding: "utf8",
-          });
+          const fs = require("node:fs");
+          const extracted = process.argv[3] && `${process.argv[3]}/package/package.json`;
+          if (extracted) assert(fs.statSync(extracted).size <= 1024 * 1024, "candidate manifest too large");
+          const packageJson = extracted
+            ? fs.readFileSync(extracted, "utf8")
+            : execFileSync("tar", ["-xOf", process.argv[1], "package/package.json"], { encoding: "utf8" });
           const manifest = JSON.parse(packageJson);
           assert(typeof manifest.version === "string" && manifest.version.length > 0, "candidate package version is missing");
           const contract = { version: manifest.version };
@@ -1574,7 +1589,7 @@ resolve_candidate_version() {
             contract.stateSchemaVersion = stateVersion;
           }
           process.stdout.write(JSON.stringify(contract));
-        ' "$CANDIDATE_SPEC" "$baseline_version"
+        ' "$CANDIDATE_SPEC" "$baseline_version" "$candidate_metadata"
       )" || return "$?"
       candidate_version="$(node -p 'JSON.parse(process.argv[1]).version' "$candidate_contract")" || return "$?"
       ;;
@@ -1742,7 +1757,13 @@ update_candidate() {
     selected_tarball="$candidate_tarball"
   fi
   local candidate_identity="$observation_root/candidate-build.json"
-  tar -xOf "$selected_tarball" package/dist/build-info.json >"$candidate_identity" || return "$?"
+  if [[ -n "${candidate_metadata:-}" && "$after_repair" == 0 && -z "${2:-}" &&
+    "$selected_tarball" == "$OPENCLAW_CURRENT_PACKAGE_TGZ" ]]; then
+    cat "$candidate_metadata/package/dist/build-info.json" >"$candidate_identity" || return "$?"
+    candidate_metadata=""
+  else
+    tar -xOf "$selected_tarball" package/dist/build-info.json >"$candidate_identity" || return "$?"
+  fi
   local selector_update=0
   if [ "$after_repair" != "1" ] && [ -z "${2:-}" ] && extended_stable_selector_update "$expected_version"; then
     selector_update=1
