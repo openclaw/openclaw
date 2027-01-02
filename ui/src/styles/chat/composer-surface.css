@@ -1178,7 +1178,6 @@
 
     .agent-chat__composer-actions {
       flex: 0 0 auto;
-      gap: var(--chat-composer-group-gap);
       order: 4;
     }
   }
@@ -1202,7 +1201,6 @@
   .agent-chat__input--mobile-toolbar {
     --chat-composer-context-offset: 0px;
     --chat-composer-control-gap: 2px;
-    --chat-composer-group-gap: 4px;
     --chat-composer-chip-gap: 2px;
     --chat-composer-chip-padding-inline: 6px;
 
@@ -1252,27 +1250,16 @@
       --chat-composer-context-stroke: 2.25px;
       --chat-composer-microphone-icon-size: 20px;
       --chat-composer-chevron-size: 14px;
-      --chat-mobile-row-target-size: 32px;
-      --chat-mobile-row-icon-size: 20px;
-      --chat-mobile-row-permission-stroke: var(--chat-composer-icon-stroke);
-      --chat-mobile-row-icon-padding: 0px;
-      --chat-mobile-row-muted-opacity: 1;
-      --chat-mobile-row-chevron-size: var(--chat-composer-chevron-size);
-      --chat-mobile-row-action-padding: var(--chat-mobile-row-icon-padding);
-      --chat-mobile-row-action-gap: 4px;
-      --chat-mobile-row-stop-icon-size: 18px;
-      --chat-composer-control-size: var(--chat-mobile-row-target-size);
-      --chat-composer-chip-height: var(--chat-mobile-row-target-size);
-      --chat-composer-chip-gap: 2px;
-      --chat-composer-chip-padding-inline: 6px;
-      --chat-composer-footer-icon-size: var(--chat-mobile-row-icon-size);
-      --chat-composer-menu-icon: var(--chat-mobile-row-icon-size);
+      --chat-composer-control-size: 32px;
+      --chat-composer-chip-height: var(--chat-composer-control-size);
+      --chat-composer-footer-icon-size: 20px;
+      --chat-composer-menu-icon: var(--chat-composer-footer-icon-size);
       --chat-composer-send-size: 36px;
 
       & .agent-chat__composer-footer {
         justify-content: space-between;
         gap: var(--chat-composer-control-gap);
-        min-height: var(--chat-mobile-row-target-size);
+        min-height: var(--chat-composer-control-size);
         margin-bottom: 0;
         padding: 4px 8px 0;
       }
@@ -1285,28 +1272,19 @@
     }
 
     .agent-chat__input.agent-chat__input--mobile-toolbar .chat-controls__permission-trigger,
+    .agent-chat__input.agent-chat__input--mobile-toolbar .context-ring,
     .agent-chat__input--mobile-toolbar .chat-send-btn--voice {
       width: var(--chat-composer-control-size);
       min-width: var(--chat-composer-control-size);
-      height: var(--chat-mobile-row-target-size);
-      border-radius: var(--radius-full);
-    }
-
-    .agent-chat__input.agent-chat__input--mobile-toolbar .context-ring {
-      width: var(--chat-composer-control-size);
-      min-width: var(--chat-composer-control-size);
-      height: var(--chat-mobile-row-target-size);
+      height: var(--chat-composer-control-size);
     }
 
     .agent-chat__input--mobile-toolbar .context-ring__track {
       --chat-composer-context-stroke: 1.5px;
     }
 
-    .agent-chat__input--mobile-toolbar .agent-chat__composer-actions {
-      gap: var(--chat-mobile-row-action-gap);
-    }
-
     .agent-chat__input--mobile-toolbar .chat-send-btn--voice {
+      border-radius: var(--radius-full);
       padding: calc(
         (var(--chat-composer-control-size) - var(--chat-composer-primary-surface-size)) / 2
       );
