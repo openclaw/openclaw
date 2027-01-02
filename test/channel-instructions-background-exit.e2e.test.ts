@@ -465,6 +465,10 @@ it.skipIf(process.platform === "win32").each([
       });
     }
     const repliesBefore = "replies" in chat ? chat.replies.length : 0;
+    if (update === "interrupted") {
+      const otherTurn = model.requests.at(-1)!;
+      expect(otherTurn.lastIndexOf(OTHER_CHAT)).toBeGreaterThan(otherTurn.lastIndexOf(INSTRUCTION));
+    }
     if (restart) {
       await instance.stopGateway();
       await instance.startGateway();
@@ -500,6 +504,7 @@ it.skipIf(process.platform === "win32").each([
       const latest = [INSTRUCTION, OTHER_CHAT, "(removed)"].toSorted(
         (left, right) => wakes()[0]!.lastIndexOf(right) - wakes()[0]!.lastIndexOf(left),
       )[0];
+      expect(wakes()[0]).toContain(latest);
       expect({ rule: latest, repliedTo: chat.replies.slice(repliesBefore) }).toEqual({
         rule: INSTRUCTION,
         repliedTo: [chat.user],

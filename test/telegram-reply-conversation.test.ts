@@ -22,6 +22,9 @@ import {
 } from "../src/auto-reply/reply/prompt-session-context.js";
 import { deriveSessionMetaPatch } from "../src/config/sessions/metadata.js";
 import type { SessionEntry } from "../src/config/sessions/types.js";
+import { makeCronJob } from "../src/cron/delivery.test-helpers.js";
+import { resolveCronSourceDeliveryPlan } from "../src/cron/isolated-agent/source-delivery-plan.js";
+import { TEST_SCHEDULED_TURN } from "../src/cron/scheduled-occurrence.test-support.js";
 import { telegramMessagingForTest } from "../src/infra/outbound/targets.test-helpers.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../src/plugins/runtime.js";
 import { createTestRegistry } from "../src/test-utils/channel-plugins.js";
@@ -666,9 +669,13 @@ describe("system prompt conversation for an event", () => {
       opts: turn.scheduled
         ? {
             scheduledAutomation: {
-              job: { id: "job", state: {}, payload: { kind: "agentTurn", message: "Check." } },
-              assertCurrent: () => undefined,
-            } as never,
+              ...TEST_SCHEDULED_TURN,
+              job: makeCronJob({}),
+              sourceDelivery: resolveCronSourceDeliveryPlan({
+                deliveryPlan: { mode: "none", source: "delivery", requested: false },
+                resolvedDelivery: { ok: false, mode: "implicit", error: new Error("No delivery") },
+              }),
+            },
           }
         : {},
     });
