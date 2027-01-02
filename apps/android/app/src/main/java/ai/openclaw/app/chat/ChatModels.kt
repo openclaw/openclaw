@@ -551,6 +551,8 @@ data class ChatSessionEntry(
   val contextTokens: Long? = null,
   val estimatedCostUsd: Double? = null,
   val hasContextUsageMetadata: Boolean = totalTokens != null || totalTokensFresh != null || contextTokens != null,
+  /** How the Gateway treats a message sent while a reply is running, unless the message says otherwise. */
+  val effectiveQueueMode: String? = null,
   val hasActiveRun: Boolean? = null,
   val activeRunIds: List<String>? = null,
   val hasActiveRunMetadata: Boolean = hasActiveRun != null || activeRunIds != null,
