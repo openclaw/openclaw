@@ -5,6 +5,7 @@ import {
   openRootFileSync,
   readFileWindowFullySync,
 } from "@openclaw/fs-safe/advanced";
+import type { HttpContentEncoding } from "../infra/http-content-encoding.js";
 
 const CONTROL_UI_COMPRESSIBLE_EXTENSIONS = new Set([
   ".css",
@@ -27,21 +28,22 @@ export type ControlUiFileRead = {
   filePath: string;
   rejectHardlinks: boolean;
   readBody: boolean;
-  gzip?: boolean;
+  compress?: HttpContentEncoding;
 };
 
 export type ControlUiFileSnapshot = {
   path: string;
   size: number;
   mtimeMs: number;
+  sourceSize?: number;
   body?: Uint8Array;
 };
 
 export type ControlUiPreparedFile = Omit<ControlUiFileSnapshot, "body"> & { body?: Buffer };
 export type ControlUiRootAsset = {
   file: ControlUiPreparedFile;
-  br?: ControlUiPreparedFile | Error | null;
-  gzip?: ControlUiPreparedFile | Error | null;
+  br?: ControlUiPreparedFile | "pending" | Error | null;
+  gzip?: ControlUiPreparedFile | "pending" | Error | null;
 };
 
 export function readControlUiFile(input: ControlUiFileRead): ControlUiFileSnapshot | null {

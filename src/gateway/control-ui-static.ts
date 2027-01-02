@@ -68,7 +68,7 @@ export function resolveControlUiHtmlEncoding(req: IncomingMessage): ControlUiEnc
 }
 
 type ControlUiRepresentation = {
-  file: ControlUiRootAsset["file"];
+  file?: ControlUiRootAsset["file"];
   encoding?: ControlUiContentEncoding;
 };
 
@@ -98,7 +98,7 @@ function resolveControlUiRepresentation(
       throw file;
     }
     if (file) {
-      return { file, encoding: selected };
+      return { file: file === "pending" ? undefined : file, encoding: selected };
     }
   }
   return null;
@@ -243,6 +243,9 @@ export function respondControlUiStaticAsset(
   if (isControlUiFileUnmodified(req, lastModifiedMs, originatedAtMs)) {
     respondControlUiNotModified(res, headers);
     return true;
+  }
+  if (!representation.file) {
+    return false;
   }
   if (req.method === "HEAD") {
     respondHeadForControlUiFile(res, options.fileRel, {

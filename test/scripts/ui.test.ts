@@ -708,6 +708,7 @@ require("node:module").syncBuiltinESMExports();
       "index.html": '<script src="./assets/index.js"></script><link href="./assets/index.css">',
       "assets/index.js": "/* synthetic asset */",
       "assets/index.css": "/* synthetic asset */",
+      "assets/brotli.list": "assets/index.css\nassets/index.js",
       "assets/gzip.list": "assets/index.css\nassets/index.js",
     });
     for (const name of ["index.js", "index.css"]) {
@@ -722,6 +723,15 @@ require("node:module").syncBuiltinESMExports();
     ] as const) {
       expectExit(runNode(root, [path.resolve("scripts", script), ...args]));
     }
+
+    writeFiles(staging, { "assets/deferred.js": "x".repeat(1024) });
+    const omitted = runNode(root, [
+      path.resolve("scripts/check-control-ui-precompressed-assets.mts"),
+      staging,
+    ]);
+    expect(omitted.status).not.toBe(0);
+    expect(omitted.stderr).toContain("assets/brotli.list does not match");
+    expect(omitted.stderr).not.toContain("assets/gzip.list does not match");
   });
 
   it.runIf(process.platform !== "win32").for([

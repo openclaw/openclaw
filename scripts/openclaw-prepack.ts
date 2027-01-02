@@ -19,6 +19,7 @@ import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
 const requiredPreparedPathGroups = [
   ["dist/index.js", "dist/index.mjs"],
   ["dist/control-ui/index.html"],
+  ["dist/control-ui/assets/brotli.list"],
   ["dist/control-ui/assets/gzip.list"],
 ];
 const requiredControlUiAssetPrefix = "dist/control-ui/assets/";

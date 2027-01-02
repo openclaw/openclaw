@@ -440,7 +440,7 @@ it("keeps small CSS and measured startup assets compressed, excluding deferred r
   await expectEncodings("assets/entry.js", "x", [], startupAssets);
 });
 
-it("precompresses small chat boot chunks without adding sidecars for optional chunks", async () => {
+it("lists optional chunks from 1 KiB for Brotli only and adds no sidecars for them", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "control-ui-boot-compression-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const outDir = path.join(root, "dist");
@@ -448,10 +448,11 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
   const sources = new Map([
     [
       "/entry.js",
-      `globalThis.loadChat = () => import(${JSON.stringify(chatEntry)}); globalThis.loadOptional = () => import("/optional.js");`,
+      `globalThis.loadChat = () => import(${JSON.stringify(chatEntry)}); globalThis.loadOptional = () => import("/optional.js"); globalThis.loadTiny = () => import("/tiny.js");`,
     ],
     [chatEntry, `export const label = ${JSON.stringify("chat ".repeat(100))};`],
-    ["/optional.js", `export const label = ${JSON.stringify("optional ".repeat(100))};`],
+    ["/optional.js", `export const label = ${JSON.stringify("optional ".repeat(120))};`],
+    ["/tiny.js", `export const label = ${JSON.stringify("tiny ".repeat(100))};`],
   ]);
   await writeFile(path.join(root, "index.html"), '<script type="module" src="/entry.js"></script>');
   const owner = controlUiViteConfig({ buildInfo }).plugins?.find(
@@ -484,10 +485,14 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
     throw new Error("Expected one fixture build");
   }
   const files = readdirSync(path.join(outDir, "assets"));
-  const lazy = readFileSync(path.join(outDir, "assets/gzip.list"), "utf8").split("\n");
-  for (const [moduleId, compressed] of [
-    [chatEntry, true],
-    ["/optional.js", false],
+  const readList = (name: string) =>
+    readFileSync(path.join(outDir, "assets", name), "utf8").split("\n");
+  const brotli = readList("brotli.list");
+  const gzip = readList("gzip.list");
+  for (const [moduleId, listed, sidecars] of [
+    [chatEntry, true, true],
+    ["/optional.js", true, false],
+    ["/tiny.js", false, false],
   ] as const) {
     const chunk = result.output.find(
       (output) => output.type === "chunk" && output.facadeModuleId === moduleId,
@@ -496,9 +501,10 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
       throw new Error(`Expected fixture chunk for ${moduleId}`);
     }
     expect(Buffer.byteLength(chunk.code)).toBeLessThan(4096);
-    expect(lazy.includes(chunk.fileName)).toBe(compressed);
+    expect(brotli.includes(chunk.fileName)).toBe(listed);
+    expect(gzip.includes(chunk.fileName)).toBe(sidecars);
     for (const suffix of ["br", "gz"]) {
-      expect(files.includes(`${path.basename(chunk.fileName)}.${suffix}`)).toBe(compressed);
+      expect(files.includes(`${path.basename(chunk.fileName)}.${suffix}`)).toBe(sidecars);
     }
   }
 });

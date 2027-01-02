@@ -15,6 +15,7 @@ import {
   formatControlUiPerformanceReport as formatReport,
 } from "../../scripts/check-control-ui-performance.mts";
 import { prepareControlUiSettings } from "../../scripts/lib/prepare-control-ui-settings.mts";
+import { compressControlUiAssetOnRequest } from "../../ui/config/control-ui-gzip.ts";
 import { extractControlUiStartupAssetPaths as extractStartupAssets } from "../../ui/config/control-ui-startup-assets.ts";
 import { createCommandTest, type CommandFixture } from "../helpers/command-fixture.js";
 import { listenLoopback, respondJson } from "../helpers/gateway-integration-fixtures.js";
@@ -284,6 +285,73 @@ describe("Control UI performance budgets", () => {
     expect(collectMetrics(distDir).startup.js).toEqual(indexed);
     expect(indexed.servedGzipBytes).toBeLessThan(source.length);
     expect(indexed.gzipBytes).toBeLessThan(source.length);
+  });
+
+  it("reports Brotli sidecars when present and request compression for listed assets without one", () => {
+    const { distDir } = createStartupFixture();
+    const assets = path.join(distDir, "assets");
+    const source = Buffer.from(
+      Array.from(
+        { length: 400 },
+        (_, index) => `export const value${index} = "${(index * 7919) % 1009}";`,
+      ).join("\n"),
+    );
+    const sidecar = path.join(assets, "index-a.js.br");
+    fs.writeFileSync(path.join(assets, "index-a.js"), source);
+    fs.writeFileSync(sidecar, brotliCompressSync(source));
+    for (const list of ["brotli.list", "gzip.list"]) {
+      fs.writeFileSync(path.join(assets, list), "assets/index-a.js");
+    }
+    const requested = compressControlUiAssetOnRequest(source, "br").byteLength;
+    const staged = collectMetrics(distDir).startup.js;
+    expect(staged.servedBrotliBytes).toBe(fs.statSync(sidecar).size);
+    expect(staged.servedBrotliBytes).not.toBe(requested);
+    fs.unlinkSync(sidecar);
+    fs.unlinkSync(path.join(assets, "index-a.js.gz"));
+    expect(collectMetrics(distDir).startup.js).toMatchObject({
+      servedGzipBytes: staged.servedGzipBytes,
+      servedBrotliBytes: requested,
+    });
+    fs.writeFileSync(path.join(assets, "brotli.list"), "assets/index-c.css");
+    expect(collectMetrics(distDir).startup.js).toMatchObject({
+      servedGzipBytes: staged.servedGzipBytes,
+      servedBrotliBytes: source.byteLength,
+    });
+  });
+
+  it("compares Brotli by package when both Gateways list the same assets for gzip", () => {
+    const startup = Buffer.from(
+      Array.from(
+        { length: 400 },
+        (_, index) => `export const value${index} = "${(index * 7919) % 1009}";`,
+      ).join("\n"),
+    );
+    const createPackage = (lists: string[]) => {
+      const fixture = createCliFixture();
+      const assets = path.join(fixture.distDir, "assets");
+      fs.writeFileSync(path.join(assets, "index-a.js"), startup);
+      for (const list of lists) {
+        fs.writeFileSync(path.join(assets, list), "assets/index-a.js");
+      }
+      for (const file of fs.readdirSync(assets)) {
+        if (/\.(?:br|gz)$/u.test(file)) {
+          fs.unlinkSync(path.join(assets, file));
+        }
+      }
+      return fixture;
+    };
+    const base = createPackage(["gzip.list"]);
+    const candidate = createPackage(["brotli.list", "gzip.list"]);
+    const { metrics, baseMetrics } = jsonCli(candidate, [
+      "--report-only",
+      "--base-dist",
+      base.distDir,
+    ]);
+    expect(baseMetrics.startup.js.servedBrotliBytes).toBe(startup.byteLength);
+    expect(metrics.startup.js.servedBrotliBytes).toBe(
+      compressControlUiAssetOnRequest(startup, "br").byteLength,
+    );
+    expect(baseMetrics.startup.js.servedGzipBytes).toBe(metrics.startup.js.servedGzipBytes);
   });
 
   it("ignores generated asset renames but budgets real code growth and reports served bytes", () => {
@@ -879,15 +947,17 @@ export default {
       packageVersion: JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8")).version,
       entryCode: Object.values(bundle).find((output) => output.type === "chunk" && output.isEntry).code,
     }) + "\\n");
-    const gzipAssets = [];
+    const assets = [];
     for (const output of Object.values(bundle)) {
       if (!/\\.(css|js)$/.test(output.fileName)) continue;
       for (const variant of createControlUiPrecompressedAssetVariants(output.fileName, fs.readFileSync(path.join(outDir, output.fileName)))) {
         fs.writeFileSync(path.join(outDir, variant.fileName), variant.source);
-        if (variant.fileName.endsWith(".gz")) gzipAssets.push(output.fileName);
+        if (variant.fileName.endsWith(".gz")) assets.push(output.fileName);
       }
     }
-    fs.writeFileSync(path.join(outDir, "assets/gzip.list"), gzipAssets.sort().join("\\n"));
+    for (const list of ["brotli.list", "gzip.list"]) {
+      fs.writeFileSync(path.join(outDir, "assets", list), assets.sort().join("\\n"));
+    }
   } }],
 };
 `;

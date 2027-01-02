@@ -21,7 +21,10 @@ import {
 } from "../src/gateway/control-ui-root-assets.ts";
 import { selectControlUiRoutePreloads } from "../src/gateway/control-ui-route-preloads.ts";
 import { CONTROL_UI_THEME_BOOT } from "../src/shared/control-ui-theme-boot.ts";
-import { shouldPrecompressControlUiAsset } from "./config/control-ui-asset-compression.ts";
+import {
+  shouldListControlUiBrotliAsset,
+  shouldPrecompressControlUiAsset,
+} from "./config/control-ui-asset-compression.ts";
 import {
   collectControlUiBootAssets,
   controlUiBootPreloadsPlugin,
@@ -585,6 +588,7 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
       const logger = this.environment.logger;
       let completed = 0;
       let sidecars = 0;
+      const brotliAssets: string[] = [];
       const gzipAssets: string[] = [];
       let lastProgressAt = performance.now();
       logger.info("Control UI precompression: starting");
@@ -595,6 +599,12 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
           source,
           bootAssets,
         );
+        if (
+          shouldListControlUiBrotliAsset(output.fileName, source.byteLength) ||
+          variants.some((variant) => variant.fileName.endsWith(".br"))
+        ) {
+          brotliAssets.push(output.fileName);
+        }
         if (variants.length === 0) {
           return;
         }
@@ -631,10 +641,12 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
           throw result.reason;
         }
       }
-      fs.writeFileSync(
-        path.join(buildOutDir, "assets/gzip.list"),
-        gzipAssets.toSorted().join("\n"),
-      );
+      for (const [list, files] of [
+        ["brotli.list", brotliAssets],
+        ["gzip.list", gzipAssets],
+      ] as const) {
+        fs.writeFileSync(path.join(buildOutDir, "assets", list), files.toSorted().join("\n"));
+      }
       logger.info(`Control UI precompression complete: ${completed} assets (${sidecars} sidecars)`);
     },
   };
