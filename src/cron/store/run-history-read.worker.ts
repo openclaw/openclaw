@@ -10,6 +10,7 @@ import {
 } from "kysely";
 import {
   jsonExtractText,
+  jsonLastStringValue,
   jsonNativeFieldsValid,
   jsonPathValue,
   jsonPickObject,
@@ -128,6 +129,25 @@ function jsonTextType(db: EngineConnection): string {
   return isPostgresSqlConnection(db) ? "string" : "text";
 }
 
+function jsonLastTextFast(
+  db: EngineConnection,
+  detail: Expression<string | null>,
+  key: string,
+): RawBuilder<string | null> {
+  const detailText = taskRunsEb.fn.coalesce(detail, taskRunsEb.val(""));
+  if (isPostgresSqlConnection(db)) {
+    return jsonLastStringValue(db, detailText, [key]);
+  }
+  const needle = JSON.stringify(key);
+  const firstPos = engineStringPosition(db, detail, sql.val(needle));
+  const hasSecond = /* kysely-allow-raw: Fast duplicate-key guard preserves JSON.parse last-key semantics without json_each on normal rows. */ sql<number>`CASE WHEN ${firstPos} > 0 AND instr(substr(${detail}, ${firstPos} + ${sql.val(needle.length)}), ${sql.val(needle)}) > 0 THEN 1 ELSE 0 END`;
+  return /* kysely-allow-raw: Use json_extract when key is unique; fall back to jsonLastStringValue on duplicate keys. */ sql<
+    string | null
+  >`CASE WHEN ${hasSecond} = 1 THEN ${jsonLastStringValue(db, detailText, [key])}
+    WHEN ${jsonType(db, detail, [key])} = 'text' THEN ${jsonExtractText(db, detail, key)}
+    ELSE NULL END`;
+}
+
 const taskRunsEb = expressionBuilder<Pick<DB, "task_runs">, "task_runs">();
 
 function normalizedCreatedAtExpr(db: EngineConnection): RawBuilder<number> {
@@ -168,13 +188,10 @@ function validCronRunDetailPredicate(
   detail: Expression<string | null>,
   storeKey: string,
 ): RawBuilder<number> {
-  const textType = jsonTextType(db);
   return /* kysely-allow-raw: Guarded JSON1/JSONB predicate avoids json_each on non-matching rows. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
     CASE WHEN ${jsonType(db, detail)} = 'object'
-      AND ${jsonType(db, detail, ["kind"])} = ${sql.val(textType)}
-      AND ${jsonExtractText(db, detail, "kind")} = 'cron-run'
-      AND ${jsonType(db, detail, ["storeKey"])} = ${sql.val(textType)}
-      AND ${jsonExtractText(db, detail, "storeKey")} = ${sql.val(storeKey)}
+      AND ${jsonLastTextFast(db, detail, "kind")} = 'cron-run'
+      AND ${jsonLastTextFast(db, detail, "storeKey")} = ${sql.val(storeKey)}
     THEN 1 ELSE 0 END
   ELSE 0 END`;
 }
@@ -240,10 +257,8 @@ function statusesPredicate(
   detail: Expression<string | null>,
   statuses: readonly string[],
 ): RawBuilder<number> {
-  const textType = jsonTextType(db);
   return /* kysely-allow-raw: Guarded status predicate matches selectCronRunHistoryPage. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
-    CASE WHEN ${jsonType(db, detail, ["status"])} = ${sql.val(textType)}
-      AND ${jsonExtractText(db, detail, "status")} IN (${sql.join(statuses.map((value) => sql.val(value)))})
+    CASE WHEN ${jsonLastTextFast(db, detail, "status")} IN (${sql.join(statuses.map((value) => sql.val(value)))})
     THEN 1 ELSE 0 END
   ELSE 0 END`;
 }
@@ -253,16 +268,14 @@ function deliveryStatusesPredicate(
   detail: Expression<string | null>,
   deliveryStatuses: readonly string[],
 ): RawBuilder<number> {
-  const textType = jsonTextType(db);
-  const deliveryStatusText = jsonExtractText(db, detail, "deliveryStatus");
+  const deliveryStatusText = jsonLastTextFast(db, detail, "deliveryStatus");
   const deliveredTrue = isPostgresSqlConnection(db)
     ? sql`(${jsonType(db, detail, ["delivered"])} = 'boolean' AND ${jsonExtractText(db, detail, "delivered")} = 'true')`
     : sql`${jsonType(db, detail, ["delivered"])} = 'true'`;
   return /* kysely-allow-raw: Guarded effective deliveryStatus matches legacy delivered fallback. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
     CASE WHEN (
       CASE
-        WHEN ${jsonType(db, detail, ["deliveryStatus"])} = ${sql.val(textType)}
-          AND ${deliveryStatusText} IN ('delivered', 'not-delivered', 'unknown', 'not-requested')
+        WHEN ${deliveryStatusText} IN ('delivered', 'not-delivered', 'unknown', 'not-requested')
           THEN ${deliveryStatusText}
         WHEN ${deliveredTrue} THEN 'delivered'
         ELSE 'not-requested'
@@ -334,12 +347,13 @@ function asciiQueryPrefilterPredicates(
 function* readHistoryCandidateRows(
   db: EngineConnection,
   select: ReturnType<typeof historyQuery>,
+  batchSize = CANDIDATE_BATCH_SIZE,
 ): IterableIterator<HistoryRow> {
   if (!isPostgresSqlConnection(db)) {
     yield* iterateSqliteQuerySync(db, select);
     return;
   }
-  const bounded = select.limit(CANDIDATE_BATCH_SIZE);
+  const bounded = select.limit(batchSize);
   const snapshot = db.isTransaction ? undefined : beginOwnedReadSnapshot(db);
   let success = false;
   try {
@@ -355,7 +369,7 @@ function* readHistoryCandidateRows(
           : bounded,
       ).rows;
       yield* rows;
-      if (rows.length < CANDIDATE_BATCH_SIZE) {
+      if (rows.length < batchSize) {
         success = true;
         return;
       }
@@ -601,9 +615,11 @@ export function readCronRunHistoryPageInDatabase(
           record: CronRunRecord,
           entry: NonNullable<ReturnType<typeof cronRunRecordToRunLogEntry>>,
         ) => boolean,
+        maxMatches?: number,
+        batchSize?: number,
       ): CronRunRecord[] => {
         const matched: CronRunRecord[] = [];
-        for (const row of readHistoryCandidateRows(db, select)) {
+        for (const row of readHistoryCandidateRows(db, select, batchSize)) {
           const record = decodeCronRunHistoryRow(row);
           const entry = cronRunRecordToRunLogEntry(record);
           if (!entry || !predicate(record, entry)) {
@@ -626,6 +642,9 @@ export function readCronRunHistoryPageInDatabase(
             delete record.summary;
           }
           matched.push(record);
+          if (maxMatches !== undefined && matched.length >= maxMatches) {
+            break;
+          }
         }
         return matched;
       };
@@ -645,8 +664,11 @@ export function readCronRunHistoryPageInDatabase(
         const aliasRows = collectRunIdCandidates(
           applyBaseScope(historyQuery(db, keys, Boolean(normalizedQuery)))
             .where((eb) => eb(aliasRunIdPredicate(db, eb.ref("detail_json"), runId), "=", 1))
-            .limit(2),
+            .orderBy("created_at", "asc")
+            .orderBy("task_id", "asc"),
           (_record, entry) => cronRunEntryMatchesLink(runId, entry),
+          2,
+          8,
         );
         candidateRecords = aliasRows.length === 1 ? aliasRows : [];
       }
