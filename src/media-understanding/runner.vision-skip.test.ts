@@ -217,17 +217,36 @@ describe("automatic media selection", () => {
     catalog = [];
   });
 
-  it.each(["PNG", "PNG with an inferred provider", "PDF", "oversized PDF", "denied PNG"])(
-    "classifies an extensionless %s before calling the default image model",
-    async (kind) => {
-      await withTestDir({ prefix: "openclaw-extensionless-image-" }, async (root) => {
+  it.each(
+    ["PNG", "PNG with an inferred provider", "PDF", "oversized PDF", "denied PNG"]
+      .flatMap((kind) => ["receipt", "receipt.tmp"].map((fileName) => ({ kind, fileName })))
+      .concat([
+        { kind: "BMP", fileName: "receipt.tmp" },
+        { kind: "GIF", fileName: "receipt.tmp" },
+        { kind: "BMP text", fileName: "receipt.tmp" },
+        { kind: "GIF text", fileName: "receipt.tmp" },
+      ]),
+  )(
+    "classifies $kind in $fileName before calling the default image model",
+    async ({ kind, fileName }) => {
+      await withTestDir({ prefix: "openclaw-untyped-image-" }, async (root) => {
         const inferred = kind === "PNG with an inferred provider";
-        const accepted = kind === "PNG" || inferred;
+        const accepted = ["PNG", "BMP", "GIF"].includes(kind) || inferred;
+        const buffers: Record<string, Buffer> = {
+          BMP: Buffer.from(
+            "424d3a0000000000000036000000280000000100000001000000010018000000000004000000000000000000000000000000000000001860d000",
+            "hex",
+          ),
+          GIF: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+          "BMP text": Buffer.from("BMI report: an ordinary health summary, not a bitmap image."),
+          "GIF text": Buffer.from("GIFs to send later, not an image."),
+        };
         const buffer =
-          accepted || kind === "denied PNG"
+          buffers[kind] ??
+          (accepted || kind === "denied PNG"
             ? createSolidPngBuffer(2, 2, { r: 24, g: 96, b: 208 })
-            : Buffer.from("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n");
-        const filePath = path.join(root, "receipt");
+            : Buffer.from("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"));
+        const filePath = path.join(root, fileName);
         await fs.writeFile(filePath, buffer);
         const cfg: OpenClawConfig = {
           agents: { defaults: { imageModel: { primary: "file-vision/vision" } } },
@@ -272,7 +291,11 @@ describe("automatic media selection", () => {
             model: "vision",
           });
           expect(describeImage).toHaveBeenCalledWith(
-            expect.objectContaining({ buffer, fileName: "receipt", mime: "image/png" }),
+            expect.objectContaining({
+              buffer,
+              fileName,
+              mime: kind === "BMP" ? "image/bmp" : kind === "GIF" ? "image/gif" : "image/png",
+            }),
           );
           expect(discover).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({ key: "mediaUnderstandingProviders" }),

@@ -3,7 +3,7 @@ import {
   hasCompletionMessageSessionSpawn,
 } from "../../accepted-session-spawn.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
-import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { resolveAssistantFailoverFacts } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   findMediaGenerationOperation,
   isTerminalMediaGenerationStatus,
@@ -39,11 +39,13 @@ export function didModelStaySilent(
   attempt: Pick<EmbeddedRunAttemptResult, "terminal" | "currentAttemptAssistant">,
 ): boolean {
   const answer = attempt.currentAttemptAssistant;
+  const failure = resolveAssistantFailoverFacts(answer);
   return (
     projectAgentRunAttemptTerminal(attempt.terminal).idleTimedOut ||
     (answer?.stopReason === "error" &&
       answer.content.length === 0 &&
-      buildAssistantFailoverSignal(answer).retryAfterMs === undefined &&
+      failure?.reason === "timeout" &&
+      failure.retryAfterMs === undefined &&
       (answer.errorCode === "openclaw.provider_headers_timeout" ||
         /^request timed out\b/i.test(answer.errorMessage ?? "")))
   );

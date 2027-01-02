@@ -4,7 +4,7 @@ import OpenClawKit
 
 extension GatewayResponseError {
     public var deniesChatHistory: Bool {
-        guard self.method == "chat.history" else { return false }
+        guard self.method == "chat.history" || self.method == "artifacts.list" else { return false }
         if self.code == "FORBIDDEN" || self.code == "NOT_FOUND" { return true }
         return self.code == "INVALID_REQUEST" && self.message.hasPrefix("Session \"") &&
             self.message.hasSuffix("\" was not found.")

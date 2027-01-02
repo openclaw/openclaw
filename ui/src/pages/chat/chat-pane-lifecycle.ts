@@ -510,6 +510,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         }
         if (state && event.event === "sessions.changed") {
           this.refreshInheritedModel(event.payload);
+          handleQuestionPromptEvent(this.questionPromptState, event);
           const reason = asNonArrayRecord(event.payload).reason;
           if (reason === "sharing") {
             state.mediaPolicyEpoch = (state.mediaPolicyEpoch ?? 0) + 1;

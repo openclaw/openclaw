@@ -15,6 +15,16 @@ vi.mock("./provider-hook-runtime.js", () => ({
 
 const row = { provider: "healthy", id: "healthy-model", name: "Healthy Model" };
 
+it("publishes discovery-only membership only with an expiry and preserves ordinary provider listings", () => {
+  const ready = { provider: "healthy", status: "ready" as const };
+  const listing = { ...ready, listedModelIds: [row.id] };
+  const gated = { ...listing, listingScope: "discovery-only" as const };
+  const listingValidUntil = Date.now() + 60_000;
+  expect(
+    copyProviderCatalogOutcomes({ outcomes: [listing, gated, { ...gated, listingValidUntil }] }),
+  ).toEqual([listing, ready, { ...listing, listingValidUntil }]);
+});
+
 it("keeps other catalog augment rows when one provider's hook throws", async () => {
   fixture.providers = [
     {

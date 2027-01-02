@@ -640,6 +640,13 @@ class ChatController internal constructor(
     val runId: String,
   )
 
+  internal data class ToolActivitySnapshot(
+    val owner: ChatComposerOwner? = null,
+    val calls: List<ChatPendingToolCall> = emptyList(),
+  ) {
+    fun forOwner(selectedOwner: ChatComposerOwner): List<ChatPendingToolCall> = if (owner == selectedOwner) calls else emptyList()
+  }
+
   internal data class StreamingAssistant(
     val owner: ChatRunOwner?,
     val text: String,
@@ -763,8 +770,8 @@ class ChatController internal constructor(
   private val turnToolCallsById = ConcurrentHashMap<Pair<ChatRunOwner?, String>, ChatPendingToolCall>()
   private val _pendingToolCalls = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
   val pendingToolCalls: StateFlow<List<ChatPendingToolCall>> = _pendingToolCalls.asStateFlow()
-  private val _toolActivities = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
-  val toolActivities: StateFlow<List<ChatPendingToolCall>> = _toolActivities.asStateFlow()
+  private val toolActivitiesMutable = MutableStateFlow(ToolActivitySnapshot())
+  internal val toolActivities: StateFlow<ToolActivitySnapshot> = toolActivitiesMutable.asStateFlow()
 
   private val _questions = MutableStateFlow<List<ChatQuestionPrompt>>(emptyList())
   val questions: StateFlow<List<ChatQuestionPrompt>> = _questions.asStateFlow()
@@ -3883,6 +3890,7 @@ class ChatController internal constructor(
     val (generation, selectionChanged) =
       synchronized(gatewayScopeApplyLock) {
         val generation = historyLoadGeneration.incrementAndGet()
+        clearLiveRunUi()
         clearHistoryWindow()
         clearSideAnswers()
         val changed = _sessionKey.value != key || _sessionOwnerAgentId.value != owner
@@ -3933,7 +3941,6 @@ class ChatController internal constructor(
         _healthOk.value = false
         liveHistoryMarker = null
         clearPendingRuns()
-        clearLiveRunUi()
         _sessionId.value = null
         if (rememberSelection) rememberSelectedChatSession(key, owner)
         _historyLoading.value = markLoading
@@ -5858,16 +5865,17 @@ class ChatController internal constructor(
                     pendingRuns.filterNotTo(mutableSetOf()) { it in runIdsOwnedAtRequest }
                   }
                 latestAppliedHistoryRequest = requestSequence
+                val reconciledHistory = history.copy(messages = reconcileMessageIds(_messages.value, history.messages).distinctBy { it.id })
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
-                    history,
+                    reconciledHistory,
                     window?.mutex ?: Mutex(),
                     paging = paging,
                   )
-                historyPagingMutable.value = history.paging(loading = paging, part = historyPagingMutable.value.part)
-                _defaultModelRef.value = history.defaultModelRef
+                historyPagingMutable.value = reconciledHistory.paging(loading = paging, part = historyPagingMutable.value.part)
+                _defaultModelRef.value = reconciledHistory.defaultModelRef
                 if (mutationReconciliationState == null && branchSnapshot != null && historyBranchState != previousState) {
                   historyBranchState?.let { publishedHistoryBranch = PublishedHistoryBranch(branchSnapshot, generation, it) }
                 }
@@ -5900,30 +5908,30 @@ class ChatController internal constructor(
                     }
                   }
                 }
-                resolvePersistedReplies(history.messages)
-                prunePersistedOptimisticMessages(history.messages)
-                for (id in history.stoppedInputIds) {
+                resolvePersistedReplies(reconciledHistory.messages)
+                prunePersistedOptimisticMessages(reconciledHistory.messages)
+                for (id in reconciledHistory.stoppedInputIds) {
                   if (locallyOwnedRun(id)) settleOutboxRun(id, currentChatComposerRoutingOwner())
                 }
                 if (reconcileRunState && snapshotRunId != null) {
                   reconciliationRunIds
                     .filterTo(mutableSetOf()) {
                       it != snapshotRunId &&
-                        it !in history.pendingInputIds &&
+                        it !in reconciledHistory.pendingInputIds &&
                         !optimisticMessagesByRunId.containsKey(it) &&
                         !unresolvedRepliesByRunId.containsKey(it)
                     }.forEach { clearPendingRun(it, publishRunState = false) }
                 }
-                val confirmedIds = history.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
+                val confirmedIds = reconciledHistory.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
                 val pendingLive =
                   window
                     ?.liveMessages
                     .orEmpty()
                     .filter { it.entryId !in confirmedIds }
-                    .takeIf { history.isDelta }
+                    .takeIf { reconciledHistory.isDelta }
                     .orEmpty()
                 historyWindow = historyWindow?.copy(liveMessages = pendingLive)
-                val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(history.messages, pendingLive), optimistic = localDisplayMessages())
+                val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(reconciledHistory.messages, pendingLive), optimistic = localDisplayMessages())
                 _messagesFromCache.value = false
                 _messages.value = nextMessages
                 _sessionId.value = history.sessionId
@@ -8506,8 +8514,9 @@ class ChatController internal constructor(
             if (window != null) {
               val live = runCatching { reduceSessionMessage(window.liveMessages, payload, eventKey) }.getOrNull()
               if (live != null) {
-                historyWindow = window.copy(liveMessages = live)
-                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, live), localDisplayMessages())
+                val reconciledLive = reconcileMessageIds(_messages.value, live)
+                historyWindow = window.copy(liveMessages = reconciledLive)
+                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, reconciledLive), localDisplayMessages())
               }
             }
           }
@@ -8622,11 +8631,18 @@ class ChatController internal constructor(
 
   private fun handleAgentEvent(payloadJson: String) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
+    synchronized(gatewayScopeApplyLock) {
+      applyAgentEvent(payload)
+    }
+  }
+
+  private fun applyAgentEvent(payload: JsonObject) {
     val sessionKey = payload["sessionKey"].asStringOrNull()?.trim()
     if (!sessionKey.isNullOrEmpty() && sessionKey != _sessionKey.value) return
     val runId = payload.nonBlankString("runId")
     val projection = runId?.let(pendingRunProjectionsByRunId::get)
-    if (projection != null && projection.owner != currentChatComposerRoutingOwner()) return
+    val routingOwner = currentChatComposerRoutingOwner()
+    if (projection != null && projection.owner != routingOwner) return
 
     val stream = payload["stream"].asStringOrNull()
     val data = payload["data"].asObjectOrNull()
@@ -8681,7 +8697,7 @@ class ChatController internal constructor(
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
         if (text != null) {
-          updateStreamingAssistantText(runId, text)
+          updateStreamingAssistantText(runId, text) { routingOwner }
         }
       }
 
@@ -8691,7 +8707,7 @@ class ChatController internal constructor(
         val toolCallId = activity.toolCallId ?: activity.itemId
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveRunOwner(runId)
+          val owner = liveRunOwner(runId) { routingOwner }
           val existing = turnToolCallsById[owner to toolCallId]
           turnToolCallsById[owner to toolCallId] =
             (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end")
@@ -8707,7 +8723,7 @@ class ChatController internal constructor(
 
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveRunOwner(runId)
+          val owner = liveRunOwner(runId) { routingOwner }
           val key = owner to toolCallId
           val existing = turnToolCallsById[key]
           val updated =
@@ -8864,25 +8880,47 @@ class ChatController internal constructor(
 
   private fun publishPendingToolCalls() {
     synchronized(gatewayScopeApplyLock) {
-      val activities = turnToolCallsById.map { (key, call) -> call.copy(runId = key.first?.runId) }.sortedBy { it.startedAtMs }
-      _toolActivities.value = activities
+      val activities =
+        turnToolCallsById
+          .map { (key, call) -> call.copy(runId = key.first?.runId) }
+          .sortedBy { it.startedAtMs }
+
+      val owner =
+        if (activities.isEmpty()) {
+          null
+        } else {
+          toolActivitiesMutable.value.owner
+            ?: turnToolCallsById.keys.firstNotNullOfOrNull { it.first?.owner }
+            ?: resolveChatComposerOwner(
+              gatewayStableId = currentCacheScope()?.gatewayId,
+              gatewayDefaultAgentId = _sessionOwnerAgentId.value ?: effectiveDefaultAgentId(),
+              sessionKey = _sessionKey.value,
+              mainSessionKey = appliedMainSessionKey,
+            )
+        }
+
+      toolActivitiesMutable.value = ToolActivitySnapshot(owner, activities)
       _pendingToolCalls.value = activities.filterNot { it.isComplete }
     }
   }
 
-  private fun liveRunOwner(runId: String?): ChatRunOwner? {
+  private fun liveRunOwner(
+    runId: String?,
+    resolveRoutingOwner: () -> ChatComposerOwner? = ::currentChatComposerRoutingOwner,
+  ): ChatRunOwner? {
     // Older events may omit a run id. A sole pending run is attributable; a
     // multi-run event remains unowned until the existing whole-scope/idle reset.
     val id = runId ?: synchronized(pendingRuns) { pendingRuns.singleOrNull() } ?: return null
-    return currentChatComposerRoutingOwner()?.let { ChatRunOwner(it, id) }
+    return resolveRoutingOwner()?.let { ChatRunOwner(it, id) }
   }
 
   private fun updateStreamingAssistantText(
     runId: String?,
     text: String,
+    resolveRoutingOwner: () -> ChatComposerOwner? = ::currentChatComposerRoutingOwner,
   ) {
     synchronized(gatewayScopeApplyLock) {
-      val owner = liveRunOwner(runId)
+      val owner = liveRunOwner(runId, resolveRoutingOwner)
       val previous = streamingAssistantState.value
       val key = if (previous != null && previous.owner == owner) previous.readerKey else owner?.let { localRunKey(it.runId) }
       streamingAssistantState.value = StreamingAssistant(owner, text, key)
@@ -10195,6 +10233,7 @@ class ChatController internal constructor(
       provider = obj["provider"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       model = obj["model"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       deliveryMirror = parseChatDeliveryMirror(obj["openclawDeliveryMirror"]),
+      asksQuestion = role == "assistant" && obj["openclawAsyncDelivery"].asObjectOrNull()?.get("questions") is JsonArray,
       usage = parseChatMessageUsage(obj),
       cost = parseChatMessageCost(obj),
     )
@@ -11599,12 +11638,12 @@ private fun adoptCanonicalChatMessage(
       )
   return incoming.copy(
     id = previous.id,
-    content = if (retainPrivate) previous.content else preserveOptimisticAudioDuration(previous, incoming),
+    content = if (retainPrivate) previous.content else preserveOptimisticMediaMetadata(previous, incoming),
     privateCommandRedactedContent = if (retainPrivate) incoming.content else incoming.privateCommandRedactedContent,
   )
 }
 
-private fun preserveOptimisticAudioDuration(
+private fun preserveOptimisticMediaMetadata(
   previous: ChatMessage,
   incoming: ChatMessage,
 ): List<ChatMessageContent> {
@@ -11615,17 +11654,38 @@ private fun preserveOptimisticAudioDuration(
     previous.content
       .filter { it.mimeType?.startsWith("audio/") == true && it.durationMs != null }
       .toMutableList()
-  if (remainingAudio.isEmpty()) return incoming.content
-
-  return incoming.content.map { part ->
-    if (part.durationMs != null || part.mimeType?.startsWith("audio/") != true) return@map part
-    if (remainingAudio.isEmpty()) return@map part
-    val exactIndex =
-      remainingAudio.indexOfFirst {
-        it.mimeType == part.mimeType && it.fileName == part.fileName
+  val previousImages = previous.content.filter { it.type == "image" && !it.base64.isNullOrBlank() }
+  val incomingImages = incoming.content.filter { it.type == "image" }
+  val canPreservePhotoNames =
+    previousImages.isNotEmpty() &&
+      previousImages.size == incomingImages.size &&
+      previousImages.zip(incomingImages).all { (prev, next) ->
+        (next.fileName.isNullOrBlank() || prev.fileName.isNullOrBlank() || next.fileName == prev.fileName) &&
+          (next.mimeType.isNullOrBlank() || prev.mimeType.isNullOrBlank() || next.mimeType.equals(prev.mimeType, ignoreCase = true))
       }
-    val match = remainingAudio.removeAt(if (exactIndex >= 0) exactIndex else 0)
-    part.copy(durationMs = match.durationMs)
+  if (remainingAudio.isEmpty() && !canPreservePhotoNames) return incoming.content
+
+  var imageIndex = 0
+  return incoming.content.map { part ->
+    if (part.type == "image") {
+      val preserved =
+        if (canPreservePhotoNames && part.fileName.isNullOrBlank()) {
+          previousImages.getOrNull(imageIndex)?.fileName?.let { part.copy(fileName = it) } ?: part
+        } else {
+          part
+        }
+      imageIndex += 1
+      preserved
+    } else if (part.durationMs == null && part.mimeType?.startsWith("audio/") == true && remainingAudio.isNotEmpty()) {
+      val exactIndex =
+        remainingAudio.indexOfFirst {
+          it.mimeType == part.mimeType && it.fileName == part.fileName
+        }
+      val match = remainingAudio.removeAt(if (exactIndex >= 0) exactIndex else 0)
+      part.copy(durationMs = match.durationMs)
+    } else {
+      part
+    }
   }
 }
 

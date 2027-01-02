@@ -482,16 +482,14 @@ extension OpenClawChatViewModel {
             self.applyDeferredExternalStateIfReady()
         }
 
+        guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session)
+        else { return .finished(false) }
         if let opener = self.sessionOpener, opener.key == draft.session.key {
-            guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session),
-                  self.isCurrentSession(draft.session), self.isAwaitingSessionOpen
-            else { return .finished(false) }
+            guard self.isCurrentSession(draft.session), self.isAwaitingSessionOpen else { return .finished(false) }
             return await self.deliverOpeningSend(self.beginLiveSend(draft, tracksRun: false), open: opener.open)
         }
         guard await self.prepareNewChatDraftSettings(for: draft.session) else { return .finished(false) }
         if case let .finished(accepted) = await self.prepareLiveRoute(for: draft) { return .finished(accepted) }
-        guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session)
-        else { return .finished(false) }
         guard self.composerModelAvailabilityMessage == nil else { return .finished(false) }
         let attempt = self.beginLiveSend(draft)
         return await self.deliverLiveSend(attempt)

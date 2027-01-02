@@ -273,9 +273,11 @@ type SessionEntryCore = SessionEntryProvenance &
     archivedAt?: number;
     archivedBy?: SessionActor;
     archiveReason?: SessionEntryArchiveReason;
+    $archivedWithParentAt?: number;
     pinnedAt?: number;
     sidebarRoot?: boolean;
     $sidebarParentKey?: string;
+    $reportsToParent?: string;
     snoozedUntil?: number;
     snoozedAt?: number;
     lastReadAt?: number;
@@ -578,7 +580,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     };
     operatorSource?: QueuedOperatorRecoverySource;
     sourcePolicy?: unknown;
-    route?: DeliveryContext;
+    route?: DeliveryContext & { replyToId?: string };
     scope?: string;
   };
   operatorSources?: Record<

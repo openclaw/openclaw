@@ -7,7 +7,13 @@ import {
   type GroupToolPolicyConfig,
   type ScopeTree,
 } from "openclaw/plugin-sdk/channel-policy";
-import { resolveTelegramAccountConfig } from "./account-config.js";
+import { mergeTelegramAccountConfig, resolveTelegramAccountConfig } from "./account-config.js";
+import { resolveDefaultTelegramAccountId } from "./account-selection.js";
+import {
+  resolveTelegramGroupPromptSettings,
+  resolveTelegramScopedGroupConfig,
+} from "./group-config-helpers.js";
+import { resolveTelegramConversationRef } from "./topic-conversation.js";
 
 function parseTelegramGroupId(value?: string | null) {
   const raw = value?.trim() ?? "";
@@ -81,4 +87,21 @@ export function resolveTelegramGroupToolPolicy(
     senderE164: params.senderE164,
     messageProvider: "telegram",
   });
+}
+
+export function resolveTelegramGroupSystemPrompt(params: ChannelGroupContext): string | undefined {
+  const conversationId = params.groupId ?? undefined;
+  const ref = resolveTelegramConversationRef({ to: conversationId, conversationId });
+  return ref
+    ? resolveTelegramGroupPromptSettings(
+        resolveTelegramScopedGroupConfig(
+          mergeTelegramAccountConfig(
+            params.cfg,
+            params.accountId ?? resolveDefaultTelegramAccountId(params.cfg),
+          ),
+          ref.chatId,
+          ref.thread.id,
+        ),
+      ).groupSystemPrompt
+    : undefined;
 }

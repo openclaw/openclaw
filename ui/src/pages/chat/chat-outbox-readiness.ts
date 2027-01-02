@@ -34,7 +34,11 @@ import {
 import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
+import {
+  getAcceptedChatRevision,
+  isChatSessionProvenAbsent,
+  setChatError,
+} from "./chat-history-state.ts";
 import {
   scheduleStoredChatOutboxDrain,
   type QueuedChatSendOptions,
@@ -107,12 +111,19 @@ function isFailedChatInput(entry: ChatQueueItem): boolean {
   return entry.sendState === "failed" && !entry.attachmentStorageError && !entry.intent;
 }
 
+function reviewedLeafEntryId(host: ChatHost): string | null | undefined {
+  if (host.currentSessionId) {
+    return resolveDisplayedLeafEntryId(host);
+  }
+  return isChatSessionProvenAbsent(host) && !host.chatMessages.length ? null : undefined;
+}
+
 const resetRetryState = (
   host: ChatHost,
   entry: ChatQueueItem,
   sendState: ChatQueueItem["sendState"],
   reviewedSessionId?: string,
-  reviewed?: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
+  reviewed = false,
 ): ChatQueueItem => {
   const recording = recordingTarget(entry.attachments);
   const renewAdmission =
@@ -135,17 +146,14 @@ const resetRetryState = (
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
     sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
-    ...reviewed,
     paused: undefined,
     ...(recording ? { sessionId: recording.sessionId, savedRecording: undefined } : {}),
     sendState,
   };
-  if (renewAdmission && entry.offlineTarget) {
+  if (reviewed || (renewAdmission && entry.offlineTarget)) {
     retry.sessionId = host.currentSessionId ?? entry.sessionId;
-    if (host.currentSessionId) {
-      retry.offlineTarget = "captured";
-      retry.expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
-    }
+    retry.expectedLeafEntryId = reviewedLeafEntryId(host);
+    retry.routingSessionKey = entry.routingSessionKey ?? host.sessionKey;
   }
   return retry;
 };
@@ -158,8 +166,8 @@ export async function retryChatDelivery(
   host: ChatHost,
   item: ChatQueueItem,
   review: {
-    target: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision"> | undefined;
     sessionId: ChatHost["currentSessionId"];
+    lifecycleRevision: string | null | undefined;
     required: boolean;
     loading: boolean;
   },
@@ -186,30 +194,16 @@ export async function retryChatDelivery(
   const reviewedSessionId = needsReviewedBinding ? review.sessionId?.trim() : undefined;
   const confirmingHeldRetry =
     item.sendState === "held" &&
-    (item.retryLifecycleRevision !== undefined ||
-      Boolean(reviewedSessionId) ||
-      (retriesAttempted &&
-        !item.intent &&
-        !item.offlineTarget &&
-        !item.attachmentStorageError &&
-        review.target?.retryLifecycleRevision != null));
+    (Boolean(reviewedSessionId) ||
+      (retriesAttempted && !item.intent && !item.attachmentStorageError));
   const manualRetry =
     userInitiated && !item.localCommandName && (isFailedChatInput(item) || confirmingHeldRetry);
-  const needsReview =
-    manualRetry &&
-    (review.target !== undefined ||
-      review.required ||
-      review.loading ||
-      host.chatLoading ||
-      item.retryLifecycleRevision !== undefined);
-  const reviewed = needsReview
-    ? (review.target ??
-      (!review.required && (item.offlineTarget || !item.sendRunId) && review.sessionId
-        ? { sessionId: review.sessionId, retryLifecycleRevision: null }
-        : undefined))
-    : undefined;
+  const arrived =
+    item.sendRunId !== undefined &&
+    chatOutboxOwner(host).savedInputs.get(item.id)?.item.sendRunId === item.sendRunId;
+  const reviewed = manualRetry && !recording && !arrived && item.queueMode !== "steer";
   if (host.chatLoading && (manualRetry || (retriesFailedDelivery && item.offlineTarget))) {
-    const ready = await waitForQueuedChatHistory(host, item, host.sessionKey, { userInitiated });
+    const ready = await waitForQueuedChatHistory(host, item, host.sessionKey);
     if (!ready || ready === "storage-failed") {
       return;
     }
@@ -230,11 +224,19 @@ export async function retryChatDelivery(
   ) {
     return;
   }
+  const resetSinceClick =
+    manualRetry &&
+    review.required &&
+    review.sessionId &&
+    (review.lifecycleRevision === undefined ||
+      getAcceptedChatRevision(host) !== review.lifecycleRevision);
   if (
-    (needsReview &&
-      (!reviewed ||
-        (item.sessionId && !reviewed.sessionId) ||
-        !reviewedChatRetryMatches(host, reviewed))) ||
+    resetSinceClick ||
+    (reviewed &&
+      (host.currentSessionId !== review.sessionId ||
+        (!host.currentSessionId &&
+          (item.sessionId ||
+            ((review.required || confirmingHeldRetry) && reviewedLeafEntryId(host) !== null))))) ||
     ((confirmingHeldRetry || item.queueMode === "steer") &&
       item.sessionId &&
       item.sessionId !== review.sessionId) ||
@@ -243,6 +245,17 @@ export async function retryChatDelivery(
     setChatError(host, t("chat.sendErrors.activeLeafChanged"));
     return;
   }
+  const { sessionKey } = host;
+  const reviewIsCurrent =
+    manualRetry &&
+    review.sessionId &&
+    review.lifecycleRevision !== undefined &&
+    (item.queueMode === "steer" || reviewedLeafEntryId(host) === null)
+      ? () =>
+          host.sessionKey !== sessionKey ||
+          (host.currentSessionId === review.sessionId &&
+            getAcceptedChatRevision(host) === review.lifecycleRevision)
+      : undefined;
   const owner = chatOutboxOwner(host);
   const located = owner.locate(host, item.id);
   if (!located) {
@@ -315,6 +328,7 @@ export async function retryChatDelivery(
           storageMode: "memory",
           userInitiated,
           canDispatch,
+          reviewIsCurrent,
         });
         return;
       }
@@ -351,7 +365,8 @@ export async function retryChatDelivery(
         routingSessionKey: host.sessionKey,
         userInitiated,
         canDispatch,
-        ...(retriesFailedDelivery && !retry.offlineTarget ? { allowActiveRunSend: true } : {}),
+        reviewIsCurrent,
+        ...(retriesFailedDelivery && !item.offlineTarget ? { allowActiveRunSend: true } : {}),
       }
     : undefined;
   const drain = scheduleStoredChatOutboxDrain(
@@ -376,7 +391,6 @@ export async function reconcileStoredChatOutboxHead(
   ownerIsCurrent: () => boolean,
   scheduleRetry: (delayMs: number) => void,
   ownsDelivery?: () => boolean,
-  verifyRetry = false,
 ): Promise<StoredChatOutboxReadiness> {
   const storageFailed = (): "stop" => {
     if (ownerIsCurrent()) {
@@ -405,10 +419,10 @@ export async function reconcileStoredChatOutboxHead(
     });
     return "blocked";
   }
-  if (!chatOutboxRequiresIdle(item) && !verifyRetry && !recordingTarget(item.attachments)) {
+  if (!chatOutboxRequiresIdle(item) && !recordingTarget(item.attachments)) {
     return { status: "send", item };
   }
-  const { route, reviewedRetry, matches, keysMatch } = chatOutboxDeliveryTarget(outbox, item);
+  const { route, matches, keysMatch } = chatOutboxDeliveryTarget(outbox, item);
   const holdReason =
     item.routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
   const rejectionState = queuedChatRejectionState(item);
@@ -475,7 +489,6 @@ export async function reconcileStoredChatOutboxHead(
       row?.sessionId ??
       history.sessionId ??
       (item.offlineTarget && ownsRecovery() && keysMatch(row?.key, route) ? sessionId : undefined);
-    const emptyRetry = reviewedRetry && !item.sessionId;
     const recording = recordingTarget(current.attachments);
     if (
       recording &&
@@ -486,14 +499,12 @@ export async function reconcileStoredChatOutboxHead(
         ? "continue"
         : storageFailed();
     }
+    const confirmedEmpty = !item.sessionId && item.expectedLeafEntryId === null;
     if (
-      (emptyRetry && (targetSessionId || row || history.messages?.length !== 0)) ||
-      (item.sessionId &&
-        (item.sessionId !== targetSessionId ||
-          (reviewedRetry &&
-            (!row || (row.lifecycleRevision ?? null) !== item.retryLifecycleRevision))))
+      (confirmedEmpty && (targetSessionId || row || history.messages?.length !== 0)) ||
+      (item.sessionId && item.sessionId !== targetSessionId)
     ) {
-      const error = "The conversation changed. Review this message before retrying.";
+      const error = t("chat.sendErrors.conversationChanged");
       const retained = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,
         sendState: rejectionState,
@@ -510,11 +521,7 @@ export async function reconcileStoredChatOutboxHead(
       });
       return "blocked";
     }
-    const backgroundRetryLeaf = reviewedRetry ? (row?.activeLeafEntryId ?? null) : undefined;
-    if (backgroundRetryLeaf !== undefined && (emptyRetry || !chatOutboxRequiresIdle(item))) {
-      return { status: "send", item: current, backgroundRetryLeaf };
-    }
-    if (row && !chatOutboxRequiresIdle(item)) {
+    if (confirmedEmpty || (row && !chatOutboxRequiresIdle(item))) {
       return { status: "send", item: current };
     }
     if (!row || row.hasActiveRun === true || isSessionTurnOpen(row)) {
@@ -522,10 +529,17 @@ export async function reconcileStoredChatOutboxHead(
     }
     // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
     let accepted = current;
-    if (!item.sessionId && targetSessionId) {
+    const captures =
+      !visible &&
+      !item.offlineTarget &&
+      !item.localCommandName &&
+      !item.admissionPending &&
+      item.expectedLeafEntryId === undefined;
+    if (targetSessionId && (!item.sessionId || captures)) {
       const bound = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,
         sessionId: targetSessionId,
+        ...(captures ? { expectedLeafEntryId: row.activeLeafEntryId ?? null } : {}),
       }));
       if (!bound) {
         return storageFailed();
@@ -580,8 +594,6 @@ export async function reconcileStoredChatOutboxHead(
       : {
           status: "send",
           item: accepted,
-          backgroundRevision: !visible && targetSessionId ? row.lifecycleRevision : undefined,
-          ...(backgroundRetryLeaf !== undefined ? { backgroundRetryLeaf } : {}),
         };
   } catch (error) {
     if (!ownerIsCurrent()) {

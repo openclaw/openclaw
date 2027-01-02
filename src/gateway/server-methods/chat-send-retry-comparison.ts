@@ -5,7 +5,7 @@ import { compareSessionActiveSteerInput } from "../../config/sessions/session-ac
 import type { SessionPendingInputEndCause } from "../../config/sessions/session-pending-input-end-cause.types.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
-import type { NormalizedChatSendRequest } from "./chat-send-request.js";
+import { isSameChatSendRequest, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { LoadedChatSendSession } from "./chat-send-session.js";
 import type { RespondFn } from "./types.js";
 
@@ -113,6 +113,7 @@ export function compareChatSendSubmittedInput(
   request: Pick<
     NormalizedChatSendRequest,
     | "requestIdentity"
+    | "unnamedRequestIdentity"
     | "rawMessage"
     | "mentions"
     | "workContext"
@@ -154,7 +155,7 @@ export function compareChatSendSubmittedInput(
   }
   const storedIdentity = submitted["__openclaw"]?.chatRequestIdentity;
   if (typeof storedIdentity === "string") {
-    return storedIdentity !== request.requestIdentity;
+    return !isSameChatSendRequest(request, storedIdentity);
   }
   const storedMentions = submitted["__openclaw"]?.humanMentions;
   const storedContext = submitted["__openclaw"]?.workContext;

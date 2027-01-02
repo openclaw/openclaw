@@ -26,6 +26,17 @@ enum ChatSideChat {
         !scopes.isDisjoint(with: ["operator.admin", "operator.write", "operator.sessions.write"])
     }
 
+    static func route(
+        on gateway: GatewayNodeSession,
+        gatewayID: String?,
+        of owner: ChatSideChatOwner) async -> GatewayNodeSessionRoute?
+    {
+        guard let gatewayID, let route = await gateway.currentRoute(ifGatewayID: gatewayID),
+              let access = await gateway.currentReactionAccess(ifCurrentRoute: route),
+              owner.profileID == nil || access.userID == owner.profileID else { return nil }
+        return route
+    }
+
     static func supportedRoute(on gateway: GatewayNodeSession, gatewayID: String) async -> GatewayNodeSessionRoute? {
         guard let route = await gateway.currentRoute(ifGatewayID: gatewayID),
               await gateway.supportsServerMethod("sessions.create", ifCurrentRoute: route) == true,
@@ -109,6 +120,12 @@ enum ChatSideChat {
         return OpenClawChatGatewayRequest(method: fork.method, params: params, timeoutMs: timeoutMs)
     }
 
+    static func moveToTopLevelRequest(_ session: OpenClawChatSessionEntry) -> OpenClawChatGatewayRequest {
+        var params = ["key": AnyCodable(session.key), "sidebarRoot": AnyCodable(true)]
+        if let sessionID = session.sessionId { params["expectedSessionId"] = AnyCodable(sessionID) }
+        return OpenClawChatGatewayRequest(method: "sessions.patch", params: params, timeoutMs: 15000)
+    }
+
     /// Whether `key` names a session the person can read (`sessions.describe` answers null for a missing one).
     static func sessionExists(
         _ key: String,
@@ -171,6 +188,26 @@ enum ChatSideChat {
 struct ChatSideChatOwner: Equatable {
     let gateway: String
     let profileID: String?
+    var login: GatewayConnectConfig.ControlUIInputs?
+}
+
+extension ChatSideChatOwner {
+    @MainActor
+    init?(_ appModel: NodeAppModel) {
+        guard let gateway = appModel.chatTranscriptCacheGatewayID else { return nil }
+        self.init(
+            gateway: appModel.chatViewModelOwnerID(for: gateway),
+            profileID: appModel.sidebarProfileID,
+            login: appModel.sidebarProfileID == nil ? appModel.activeGatewayConnectConfig?.controlUIInputs : nil)
+    }
+
+    @MainActor
+    static func current(_ appModel: NodeAppModel, continuing visits: [ChatSideChatVisit]) -> ChatSideChatOwner? {
+        guard let current = ChatSideChatOwner(appModel), current.profileID == nil else {
+            return ChatSideChatOwner(appModel)
+        }
+        return visits.first { $0.login == current.login && $0.owner?.gateway == current.gateway }?.owner ?? current
+    }
 }
 
 struct ChatSideChatLookup {
@@ -209,8 +246,7 @@ struct ChatSideChatLookup {
     }
 }
 
-/// An unsent side chat. A reconnect to the same Gateway and person closes its sheet but keeps it, so reopening
-/// Side chat on the same chat brings back the text, attachments and any create that may have reached the Gateway.
+/// An unsent side chat, with its text, attachments and any create that may have reached the Gateway.
 @MainActor
 struct ChatSideChatDraft {
     let visit: ChatSideChatVisit
@@ -243,11 +279,8 @@ extension ChatSideChat {
     }
 }
 
-/// Sends the request that creates one side chat. When a create may have landed without a reply, the side chat's
-/// key is looked up before anything else is sent. An existing side chat is never created again: it opens with the
-/// message back in the composer. While the key names no session, the exact request is repeated, so an original
-/// still in flight is joined by its idempotency key and one that never arrived is created now. Closing the side
-/// chat abandons the request with its reserved key.
+/// Sends the request that creates one side chat, and repeats it exactly while it may have landed without a reply.
+/// Closing the side chat abandons the request with its reserved key.
 @MainActor
 final class ChatSideChatOpening {
     /// The turn a create request carried, and whether it repeated an earlier unconfirmed one.
@@ -257,12 +290,15 @@ final class ChatSideChatOpening {
     }
 
     let key: String
-    private var unconfirmed: (request: OpenClawChatGatewayRequest, turn: OpenClawChatOpeningTurn)?
+    private let replayWindow: Duration
+    private var unconfirmed: (
+        request: OpenClawChatGatewayRequest, turn: OpenClawChatOpeningTurn, since: ContinuousClock.Instant)?
     /// The last request sent, for explaining its failure.
     private(set) var lastAttempt: Attempt?
 
-    init(key: String) {
+    init(key: String, replayWindow: Duration = .seconds(240)) {
         self.key = key
+        self.replayWindow = replayWindow
     }
 
     /// `exists` reads whether the side chat's key names a session (`sessions.describe`).
@@ -270,16 +306,15 @@ final class ChatSideChatOpening {
         _ turn: OpenClawChatOpeningTurn,
         request makeRequest: () -> OpenClawChatGatewayRequest,
         exists: (String) async throws -> Bool,
+        reconnected: (ContinuousClock.Instant) async -> Bool = { _ in false },
         send: (OpenClawChatGatewayRequest) async throws -> Data) async throws -> OpenClawChatSendResponse
     {
         self.lastAttempt = nil
-        // A failed lookup sends nothing and keeps the request and the draft.
-        if self.unconfirmed != nil, try await exists(self.key) {
-            self.unconfirmed = nil
-            throw OpenClawChatOpeningTurnRejected(message: String(
-                localized: "Side chat is ready. Check whether your message arrived before sending it again."))
+        if let since = self.unconfirmed?.since, ContinuousClock.now - since >= self.replayWindow {
+            try await self.openIfCreated(exists)
         }
         let replay = self.unconfirmed
+        let since = replay?.since ?? .now
         let request = replay?.request ?? makeRequest()
         let sent = replay?.turn ?? turn
         self.lastAttempt = Attempt(turn: sent, isReplay: replay != nil)
@@ -294,9 +329,18 @@ final class ChatSideChatOpening {
             // Once a create may have reached the Gateway, only its answer settles it. A replay that never arrived is
             // repeated again; the Gateway refusing it (the key named no session) settles it, so the current draft
             // goes out as a new create next.
-            let settled = replay != nil ? error is GatewayResponseError : !Self.reachedGateway(error)
-            self.unconfirmed = settled ? nil : (request, sent)
-            throw error
+            self.unconfirmed = replay != nil || Self.reachedGateway(error) ? (request, sent, since) : nil
+            let isRefused = Self.refusedForGood(error)
+            if replay != nil, isRefused || Self.isNotDispatched(error) {
+                do { try await self.openIfCreated(exists) } catch let created as OpenClawChatOpeningTurnRejected {
+                    throw created
+                } catch _ { throw error }
+                if isRefused { self.unconfirmed = nil }
+            }
+            let deadline = since.advanced(by: self.replayWindow)
+            guard error is GatewayRequestSocketLost, await reconnected(deadline), deadline > .now else { throw error }
+            return try await self.open(
+                turn, request: makeRequest, exists: exists, reconnected: reconnected, send: send)
         }
         self.unconfirmed = nil
         if let replay, !Self.sameContent(replay.turn, turn) {
@@ -307,11 +351,25 @@ final class ChatSideChatOpening {
         return response
     }
 
+    private func openIfCreated(_ exists: (String) async throws -> Bool) async throws {
+        guard try await exists(self.key) else { return }
+        self.unconfirmed = nil
+        throw OpenClawChatOpeningTurnRejected(message: String(
+            localized: "Side chat is ready. Check whether your message arrived before sending it again."))
+    }
+
+    private static func refusedForGood(_ error: Error) -> Bool {
+        (error as? GatewayResponseError).map { $0.code != "UNAVAILABLE" && $0.retryable != true } ?? false
+    }
+
     /// The request may have created the side chat: anything but a Gateway refusal or a send that never left.
     private static func reachedGateway(_ error: Error) -> Bool {
-        if error is GatewayResponseError || error is GatewayNodeSessionRequestError { return false }
-        if case .notDispatched? = error as? OpenClawChatTransportSendError { return false }
-        return true
+        !(error is GatewayResponseError || error is GatewayNodeSessionRequestError || self.isNotDispatched(error))
+    }
+
+    private static func isNotDispatched(_ error: Error) -> Bool {
+        if case .notDispatched? = error as? OpenClawChatTransportSendError { return true }
+        return false
     }
 
     private static func sameContent(_ lhs: OpenClawChatOpeningTurn, _ rhs: OpenClawChatOpeningTurn) -> Bool {
@@ -325,8 +383,12 @@ final class ChatSideChatOpening {
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
+    let owner: ChatSideChatOwner?
+    let login: GatewayConnectConfig.ControlUIInputs?
 
-    init(key: String, appModel: NodeAppModel, incognito: Bool) {
+    init(key: String, appModel: NodeAppModel, incognito: Bool, owner: ChatSideChatOwner? = nil) {
+        self.owner = owner ?? ChatSideChatOwner(appModel)
+        self.login = appModel.activeGatewayConnectConfig?.controlUIInputs
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
@@ -354,6 +416,7 @@ struct ChatSideChatSwitcher {
     let holdsVoiceNote: Bool
     let select: (String) -> Void
     let startNew: () -> Void
+    let moveToTopLevel: (OpenClawChatSessionEntry) -> Void
     let archive: (OpenClawChatSessionEntry) -> Void
 }
 
@@ -396,7 +459,7 @@ struct ChatSideChatSheet: View {
     /// The app's dictation and voice-note capture; each composer receives what it starts.
     let dictationControl: OpenClawChatDictationControl?
     let voiceNoteControl: OpenClawChatVoiceNoteControl?
-    /// The presenter decides whether a closed sheet's chat ends or is kept for a reconnect.
+    /// The presenter decides whether a closed sheet's chat ends or is set aside.
     let onClose: () -> Void
     var switcher: ChatSideChatSwitcher?
     @Environment(\.dismiss) private var dismiss
@@ -472,6 +535,9 @@ struct ChatSideChatSheet: View {
                             isReplying: ChatSideChat.parentIsReplying(self.visit.model),
                             holdsVoiceNote: switcher.holdsVoiceNote))
                         .accessibilityIdentifier("chat-side-chat-archive")
+                    Button("Move to top level", systemImage: "arrow.up.right") { switcher.moveToTopLevel(chat) }
+                        .disabled(switcher.holdsVoiceNote)
+                        .accessibilityIdentifier("chat-side-chat-move")
                 }
             }
         } label: {

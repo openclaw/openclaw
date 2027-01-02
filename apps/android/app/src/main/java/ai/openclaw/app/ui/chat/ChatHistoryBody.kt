@@ -236,7 +236,7 @@ internal fun ChatMessageList(
   val gatewayReady = !gatewayOffline && healthOk
   val subagentRunning = gatewayReady && session?.hasActiveSubagentRun == true
   val commandWaiting = gatewayReady && session?.isWaitingForBackgroundCommand() == true
-  val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
+  val toolBridge = remember(fullMessageOwner, selectionGeneration) { LiveToolActivityBridge() }
   val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
   var openActivity by rememberSaveable(fullMessageOwner, selectionGeneration) { mutableStateOf<String?>(null) }
   val connectorSignIns = remember(messages) { pendingConnectorSignIns(messages) }

@@ -155,6 +155,7 @@ export type SessionEventOptions = {
   groupSpace?: string;
   groupParentId?: string;
   groupChannel?: string;
+  groupPolicyChannel?: string;
   restartReplyToId?: string;
   restartTraceparent?: string;
   restartProgress?: {
@@ -240,6 +241,7 @@ export type ScheduledSessionAutomation = {
   beforeDeliver?: () => Promise<void>;
   assertDeliveryCurrent?: () => void;
   sourceDelivery?: SourceDeliveryPlan;
+  readReplyRoute?: () => DeliveryContext | undefined;
   /** Creating conversation that receives the result when it is not the run session. */
   resultConversation?: { sessionKey: string };
   finalizePromptForResolvedTools?: ResolvedToolPromptFinalizer;
@@ -259,6 +261,7 @@ export type SessionEventExecution = {
   producingRunModel?: ModelRef;
   requesterOrigin?: RequesterOrigin;
   turnSender?: SessionEventSourcePolicy["sender"];
+  mcpRequesterProfileId?: string;
   requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   onDelivered?: () => Promise<void>;

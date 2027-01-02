@@ -7,6 +7,7 @@ import { pathForRoute } from "../../app-route-paths.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { hasNativeBrowserBridge } from "../../app/native-browser-host.ts";
 import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { localizedHintForPath } from "../../components/config-form.shared.ts";
 import {
   SettingsPageHeader,
@@ -326,10 +327,14 @@ function ConfigPage(props: ConfigPageProps) {
   return (
     <openclaw-config-page>
       <Show when={props.pageId !== "memory"}>
-        <SettingsPageHeader
-          title={titleForRoute(props.pageId, t)}
-          subtitle={renderConfigPageSubtitle(props.pageId)}
-        />
+        <ShellLayoutBoundary
+          traits={{ settingsPage: true, settingsWide: props.pageId === "updates" }}
+        >
+          <SettingsPageHeader
+            title={titleForRoute(props.pageId, t)}
+            subtitle={renderConfigPageSubtitle(props.pageId)}
+          />
+        </ShellLayoutBoundary>
       </Show>
       <SettingsWorkspace>
         <Errored

@@ -447,7 +447,7 @@ describe("subagents info", () => {
         cfg: infoConfig,
         controllerSessionKey: "agent:main:main",
       });
-      expect(prompt).toContain(`run=${run.runId}; status=${status};`);
+      expect(prompt?.lists).toContain(`run=${run.runId}; status=${status};`);
     }
   });
 

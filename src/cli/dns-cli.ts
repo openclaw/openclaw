@@ -118,7 +118,7 @@ export function registerDnsCli(program: Command) {
     .option("--domain <domain>", "Wide-area discovery domain (e.g. openclaw.internal)")
     .option(
       "--apply",
-      "Install/update CoreDNS config and (re)start the service (requires sudo)",
+      "Install/update CoreDNS config and (re)start the service (macOS only, requires sudo)",
       false,
     )
     .action(async (opts) => {
@@ -185,7 +185,13 @@ export function registerDnsCli(program: Command) {
 
       if (!opts.apply) {
         defaultRuntime.log("");
-        defaultRuntime.log(theme.muted("Run with --apply to install CoreDNS and configure it."));
+        defaultRuntime.log(
+          theme.muted(
+            process.platform === "darwin"
+              ? "Run with --apply to install CoreDNS and configure it."
+              : "Plan only. --apply is only supported on macOS.",
+          ),
+        );
         return;
       }
 

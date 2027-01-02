@@ -1,3 +1,4 @@
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="openclaw_canvas">#F7F7F9</color>
 </resources>

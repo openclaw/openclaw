@@ -23,7 +23,8 @@ let summaryWorks = false;
 let toolSteps = 0;
 let signInFails = false;
 const rejectedKey = { code: "invalid_api_key", message: "Incorrect API key provided" };
-let signInError = rejectedKey;
+let signInError: string | typeof rejectedKey = rejectedKey;
+let replyFails = false;
 let fallback = false;
 let unavailableAfterAnswers = -1;
 let compactionEnabled = true;
@@ -87,7 +88,7 @@ const chat = createChatFixture("rejected-prompt-summary-failure", {
       response.end(JSON.stringify({ error: { message: "Service temporarily unavailable" } }));
       return undefined;
     }
-    if (signInFails && (summary || model === FALLBACK_MODEL)) {
+    if (signInFails && (summary || replyFails || model === FALLBACK_MODEL)) {
       log.push(summary ? "summary sign-in failed" : "reply sign-in failed");
       response.writeHead(401, { "content-type": "application/json" });
       response.end(
@@ -178,6 +179,7 @@ const chat = createChatFixture("rejected-prompt-summary-failure", {
     toolSteps = 0;
     signInFails = false;
     signInError = rejectedKey;
+    replyFails = false;
     unavailableAfterAnswers = -1;
     rejection = "Your input exceeds the context window of this model.";
     limit = fallback ? 1_000_000 : 400_000;
@@ -309,16 +311,55 @@ it("says that the key has expired when it fails the summary", async () => {
   const sessionKey = "agent:main:rejected-prompt-expired-key";
   await buildLongChat(sessionKey);
   signInFails = true;
-  signInError = { code: "api_key_expired", message: "API key expired" };
+  signInError = { code: "api_key_expired", message: "Request denied" };
   rejection =
     "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.";
 
   const error = await sendAndFail(sessionKey, "What changed since the first report?");
 
   expect(log).toContain("summary sign-in failed");
-  expect(error).toContain("Your API key has expired. Create a new key");
+  expect(log.filter((entry) => entry !== "summary sign-in failed")).toEqual(["rejected"]);
+  expect(error).toContain(
+    "Your API key has expired. Create a new key with mock-openai and replace",
+  );
   expect(error).not.toMatch(/sign in again|context/iu);
 }, 240_000);
+
+it("names the provider whose key expired in a reply", async () => {
+  await chat.start();
+  signInFails = true;
+  replyFails = true;
+  signInError = { code: "api_key_expired", message: "Request denied" };
+
+  const error = await sendAndFail("agent:main:expired-key-reply", "Hello");
+
+  expect(log).toContain("reply sign-in failed");
+  expect(error).toContain("Create a new key with mock-openai and replace");
+}, 240_000);
+
+it.each(["summary", "reply"])(
+  "points to the credential gateway when it has no key for the %s",
+  async (failing) => {
+    const sessionKey = `agent:main:gateway-key-missing-${failing}`;
+    if (failing === "summary") {
+      await buildLongChat(sessionKey);
+      rejection =
+        "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.";
+    } else {
+      await chat.start();
+    }
+    signInFails = true;
+    replyFails = failing === "reply";
+    signInError = "credential_not_found";
+
+    const error = await sendAndFail(sessionKey, "What changed since the first report?");
+
+    expect(log).toContain(`${failing} sign-in failed`);
+    expect(error).toContain("The credential gateway couldn't find credentials");
+    expect(error).not.toMatch(/sign in again|context/iu);
+  },
+  240_000,
+);
 
 it("names the login of the fallback provider whose summary failed", async () => {
   const sessionKey = "agent:main:rejected-prompt-fallback-sign-in";

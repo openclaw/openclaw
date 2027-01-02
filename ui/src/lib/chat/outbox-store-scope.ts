@@ -8,11 +8,7 @@ import type { ChatQueueItem } from "./chat-types.ts";
 
 export type ComposerStorageTarget = {
   key: string;
-  legacyKey: string;
-  previousKey: string;
-  blobKey: string;
   gatewayOwner: string;
-  legacyOwnerIsUnambiguous: boolean;
   recoveryScope?: string;
   unscopedKey: string;
   unavailable?: boolean;

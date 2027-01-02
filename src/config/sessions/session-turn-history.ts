@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { persistSessionTranscriptTurn } from "./session-accessor.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
 import type {
+  SessionTranscriptTurnPersistOptions,
   SessionTranscriptWriteScope,
   TranscriptMessageAppendResult,
 } from "./session-accessor.types.js";
@@ -19,17 +20,23 @@ type SessionTurnHistoryMessage = AgentMessage & { idempotencyKey: string; __open
 export type SessionTurnHistory = {
   /**
    * Saves one message, or a tool call with its results, after everything queued before it.
-   * `itemIds` are the live assistant stream items the saved text replaces on screen.
+   * `itemIds` are the live assistant stream items the saved text replaces on screen, for the
+   * whole call or chosen for each message. Chosen ones are replaced even if already saved.
    * With `onlyUnsaved`, a message whose key is already saved is skipped and left out of the result.
    * `prepare` runs once for each message that is not saved yet. If it drops one, nothing is saved
    * and the result is empty. Saved messages are returned as they were saved.
+   * With `independent`, a dropped message is left out and the others are still saved.
    * A failed save rejects every later append of this turn, unless `source` refused it.
    */
   append: <T extends SessionTurnHistoryMessage>(
     messages: readonly T[],
-    options?: { itemIds?: readonly string[] } & (
-      | { onlyUnsaved?: boolean; prepare?: undefined }
-      | { onlyUnsaved?: undefined; prepare: (message: T) => T | undefined }
+    options?: { itemIds?: SessionTranscriptTurnPersistOptions["assistantItemIds"] } & (
+      | { onlyUnsaved?: boolean; prepare?: undefined; independent?: undefined }
+      | {
+          onlyUnsaved?: undefined;
+          prepare: (message: T) => T | undefined;
+          independent?: boolean;
+        }
     ),
   ) => Promise<TranscriptMessageAppendResult<AgentMessage>[]>;
   /**
@@ -48,11 +55,12 @@ export function createSessionTurnHistory(
     sessionId: string;
     runId?: string;
     config?: OpenClawConfig;
+    cwd?: string;
     source?: SessionSourceAssertion;
     signal?: AbortSignal;
   },
 ): SessionTurnHistory {
-  const { runId, config, source, signal, ...scope } = params;
+  const { runId, config, cwd, source, signal, ...scope } = params;
   let queue: Promise<unknown> = Promise.resolve();
   let failure: { error: unknown } | undefined;
   const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
@@ -68,20 +76,19 @@ export function createSessionTurnHistory(
         }
         const prepare = options?.prepare;
         const dropped = new Error("The message was dropped before it was saved");
-        const prepared = new Map<number, SessionTurnHistoryMessage>();
+        const separate = Boolean(options?.onlyUnsaved || options?.independent);
+        const prepared = new Map<number, SessionTurnHistoryMessage | undefined>();
         const prepareOnce = (index: number) => {
-          const known = prepared.get(index);
-          if (known) {
-            return known;
+          if (prepared.has(index)) {
+            return prepared.get(index);
           }
           const message = prepare?.(messages[index]!);
-          if (!message) {
+          if (!message && !separate) {
             throw dropped;
           }
-          const ready = attachSessionTranscriptRunId(
-            sanitizeTranscriptMessageForStorage(message),
-            runId,
-          );
+          const ready =
+            message &&
+            attachSessionTranscriptRunId(sanitizeTranscriptMessageForStorage(message), runId);
           prepared.set(index, ready);
           return ready;
         };
@@ -90,24 +97,31 @@ export function createSessionTurnHistory(
             () =>
               persistSessionTranscriptTurn(scope, {
                 config,
+                cwd,
                 runId,
                 expectedSessionId: scope.sessionId,
                 expectedLifecycleRevision: scope.expectedLifecycleRevision,
                 expectedWriterRunId: scope.expectedWriterRunId,
-                atomicGroup: !options?.onlyUnsaved,
+                atomicGroup: !separate,
+                groupCommit: options?.onlyUnsaved || undefined,
+                assertCurrent: separate ? source : undefined,
                 updateMode: "inline",
                 assistantItemIds: options?.itemIds,
                 messages: messages.map((message, index) => ({
                   eventId: randomUUID(),
                   message: sanitizeTranscriptMessageForStorage(message),
                   now: Date.now(),
-                  ...(source || prepare
+                  ...(prepare || (source && !separate)
                     ? {
                         workerPreparation: {
                           ...(prepare
                             ? { prepareMessageAfterIdempotencyCheck: () => prepareOnce(index) }
                             : {}),
-                          beforeFreshMessageCommit: captureExternalSessionCommitGuard(source),
+                          ...(separate
+                            ? {}
+                            : {
+                                beforeFreshMessageCommit: captureExternalSessionCommitGuard(source),
+                              }),
                         },
                       }
                     : {}),
@@ -123,10 +137,7 @@ export function createSessionTurnHistory(
               }),
             signal,
           );
-          if (
-            turn.rejectedReason ||
-            (!options?.onlyUnsaved && turn.messages.length !== messages.length)
-          ) {
+          if (turn.rejectedReason || (!separate && turn.messages.length !== messages.length)) {
             throw new Error("Session changed before the turn was saved", {
               cause: turn.rejectedReason,
             });

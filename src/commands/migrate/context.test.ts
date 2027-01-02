@@ -29,10 +29,11 @@ describe("migration context helpers", () => {
   it("normalizes and validates an explicit migration target agent", () => {
     const config = {
       agents: {
-        entries: { main: {}, research: {} },
+        entries: { main: {}, research: {}, _helper: {} },
       },
     };
 
+    expect(migrationTarget(config, "_helper")).toBe("_helper");
     expect(migrationTarget(config, "Research")).toBe("research");
     expect(() => migrationTarget(config, "research/../main")).toThrow(
       'Invalid agent id "research/../main"',
