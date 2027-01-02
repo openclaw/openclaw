@@ -41,7 +41,10 @@ import {
   resolveWorkingProgress,
   shouldRenderQueuedSendInThread,
 } from "./chat-progress.ts";
-import { projectResolvedQuestionPrompts } from "./chat-question-placement.ts";
+import {
+  buildRecordedQuestionItems,
+  projectResolvedQuestionPrompts,
+} from "./chat-question-placement.ts";
 import { activeChatReasoning } from "./chat-reasoning.ts";
 import {
   hasHandoffToolCall,
@@ -521,6 +524,9 @@ export function buildChatItems(
       facts?.firsts.set(inline.key, msg);
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
+    }
+    if (!searchFiltering) {
+      items.push(...buildRecordedQuestionItems(history, i, props.questionPrompts));
     }
   }
   if (facts) {

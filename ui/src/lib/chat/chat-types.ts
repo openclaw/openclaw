@@ -19,6 +19,7 @@ import type {
 import type { SkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
 import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type { CyberAccessProgram } from "../../api/types.ts";
+import type { QuestionPrompt } from "../../app/question-prompt.ts";
 import type { BrowserTabTarget } from "../../components/browser/browser-target.ts";
 import type { IconName } from "../../components/icon-data.ts";
 import type { SenderIdentity } from "./sender-label.ts";
@@ -349,7 +350,18 @@ export type ChatItem =
       request?: { askedAt: number; runIds: readonly string[] };
       runId?: string;
     }
-  | { kind: "question"; key: string; questionId: string; startedAt: number };
+  | {
+      kind: "question";
+      key: string;
+      questionId: string;
+      startedAt: number;
+      recorded?: RecordedQuestion;
+    };
+
+export type RecordedQuestion = Pick<
+  QuestionPrompt,
+  "status" | "questions" | "answers" | "message" | "answeredElsewhere"
+>;
 
 export type SystemEventItem = Extract<ChatItem, { kind: "notice" | "divider" }>;
 export type SystemEventGroup = {

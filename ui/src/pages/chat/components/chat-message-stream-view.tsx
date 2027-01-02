@@ -102,7 +102,7 @@ export function StreamPartView(props: {
     const indicator = () => (props.part.kind === "reading-indicator" ? props.part : undefined);
     const question = () =>
       props.part.kind === "question"
-        ? props.options.questionPrompts?.get(props.part.questionId)
+        ? (props.part.recorded ?? props.options.questionPrompts?.get(props.part.questionId))
         : undefined;
     return (
       <Show

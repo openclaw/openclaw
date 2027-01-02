@@ -9,10 +9,11 @@ import {
 import type { QuestionPrompt } from "../../app/question-prompt.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { createComposerQuestionPrompt } from "./chat-composer.test-support.ts";
-import { message } from "./chat-thread-fixtures.test-support.ts";
+import { message, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
 import { coalesceStreamRuns } from "./chat-turn-presentation.ts";
+import { StreamGroupParts } from "./components/chat-message-stream-view.tsx";
 import { ChatQuestionSummary } from "./components/chat-question-summary.tsx";
 
 function prompt(status: QuestionPrompt["status"]): QuestionPrompt {
@@ -76,6 +77,94 @@ it("keeps a terminal question between the surrounding transcript turns", () => {
     "assistant",
     "user",
   ]);
+});
+
+const answeredText =
+  'Choice: Yes\n\n{"status":"answered","answers":{"answers":{"choice":["Yes"]}}}';
+const skippedText =
+  'The question was cancelled; proceed with best judgment.\n\n{"status":"no_answer"}';
+const expiredText = 'No answer arrived; proceed with best judgment.\n\n{"status":"no_answer"}';
+const replacedText =
+  'The user sent a new message instead. Follow the new message.\n\n{"status":"no_answer"}';
+const run = { __openclaw: { runId: "run-question" } };
+
+function savedQuestion(result: string, between: unknown[] = []) {
+  return [
+    message("user", "First prompt", 900),
+    message(
+      "assistant",
+      [
+        {
+          type: "toolCall",
+          id: "call-1",
+          name: "ask_user",
+          arguments: {
+            questions: [
+              {
+                id: "choice",
+                header: "Choice",
+                question: "Which format?",
+                options: [{ label: "Yes" }, { label: "No" }],
+              },
+            ],
+          },
+        },
+      ],
+      950,
+      run,
+    ),
+    ...between,
+    toolResult("call-1", "ask_user", [{ type: "text", text: result }], 1_200, run),
+    message("assistant", "First reply", 1_300, run),
+    message("user", "Next prompt", 2_000),
+  ];
+}
+
+function savedItems(messages: unknown[], questionPrompts: QuestionPrompt[] = []) {
+  return buildItems({ sessionKey: "agent:main:main", messages, questionPrompts });
+}
+
+it.each([
+  ["answered", answeredText, "Yes"],
+  ["skipped", skippedText, "Skipped"],
+  ["expired", expiredText, "Expired"],
+])("shows a question that was %s from saved history in its place", (_outcome, result, shown) => {
+  const saved = savedItems(savedQuestion(result));
+
+  expect(saved.map((item) => (item.kind === "group" ? item.role : item.kind))).toEqual([
+    "user",
+    "tool",
+    "question",
+    "assistant",
+    "user",
+  ]);
+  const question = saved.find((item) => item.kind === "question");
+  const container = document.createElement("div");
+  mountSolid(
+    StreamGroupParts,
+    { parts: [question!], options: {}, presentation: "standalone" },
+    container,
+  );
+  return expect
+    .poll(() => container.textContent?.replace(/\s+/g, " "))
+    .toContain(`Which format? Choice: ${shown}`);
+});
+
+it.each([
+  ["a typed reply", savedQuestion(answeredText, [message("user", "Yes", 1_100)])],
+  ["a replacement message", savedQuestion(replacedText)],
+  ["a shortened result", savedQuestion(answeredText.slice(0, -5))],
+])("adds no saved question card for %s", (_case, messages) => {
+  expect(savedItems(messages).some((item) => item.kind === "question")).toBe(false);
+});
+
+it("shows a question once while the page still holds the live card", () => {
+  const live = prompt("answered");
+  const shown = savedItems(savedQuestion(answeredText), [live]).filter(
+    (item) => item.kind === "question",
+  );
+
+  expect(shown).toMatchObject([{ questionId: live.id }]);
 });
 
 it.each([
