@@ -66,9 +66,21 @@ internal fun ChatHeader(
   moreItems: List<FoldAwareMenuItem>,
   audience: @Composable () -> Unit = {},
 ) {
-  var actionsMenuShowsJump by remember(sessionOwner) { mutableStateOf<Boolean?>(null) }
-  var moreOpen by remember(sessionOwner) { mutableStateOf(false) }
+  var openedActions by remember(sessionOwner) { mutableStateOf<List<FoldAwareMenuItem>?>(null) }
+  var openedMore by remember(sessionOwner) { mutableStateOf<List<FoldAwareMenuItem>?>(null) }
   val moreIcon = ImageVector.vectorResource(R.drawable.ic_symbol_more_horiz)
+  val jumpLabel = nativeString("Jump to latest")
+  val moreLabel = nativeString("More")
+  val currentActions =
+    buildList {
+      if (jumpMenuAction != null) {
+        add(FoldAwareMenuItem("jump", jumpLabel, { jumpMenuAction.invoke() }))
+      }
+      addAll(menuItems)
+      if (moreItems.isNotEmpty()) {
+        add(FoldAwareMenuItem("more", moreLabel, { openedMore = moreItems }, moreIcon, startsGroup = menuItems.isNotEmpty()))
+      }
+    }
   Row(
     modifier = Modifier.fillMaxWidth().heightIn(min = chatHeaderHeight).padding(horizontal = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -80,21 +92,34 @@ internal fun ChatHeader(
     }
     audience()
     Box {
-      FloatingIconButton(R.drawable.ic_symbol_more_vert, nativeString("Chat actions"), { actionsMenuShowsJump = jumpMenuAction != null })
+      FloatingIconButton(R.drawable.ic_symbol_more_vert, nativeString("Chat actions"), { openedActions = currentActions })
       FoldAwareDropdownMenu(
-        expanded = actionsMenuShowsJump != null,
-        onDismissRequest = { actionsMenuShowsJump = null },
-        items =
-          buildList {
-            if (actionsMenuShowsJump == true) {
-              add(FoldAwareMenuItem("jump", nativeString("Jump to latest"), { jumpMenuAction?.invoke() }, enabled = jumpMenuAction != null))
-            }
-            addAll(menuItems)
-            if (moreItems.isNotEmpty()) add(FoldAwareMenuItem("more", nativeString("More"), { moreOpen = true }, moreIcon, startsGroup = menuItems.isNotEmpty()))
-          },
+        expanded = openedActions != null,
+        onDismissRequest = { openedActions = null },
+        items = openedActions?.let { stabilizeChatHeaderMenuItems(it, currentActions) }.orEmpty(),
         minWidth = 258.dp,
       )
-      FoldAwareDropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }, items = moreItems, minWidth = 258.dp)
+      FoldAwareDropdownMenu(
+        expanded = openedMore != null,
+        onDismissRequest = { openedMore = null },
+        items = openedMore?.let { stabilizeChatHeaderMenuItems(it, moreItems) }.orEmpty(),
+        minWidth = 258.dp,
+      )
+    }
+  }
+}
+
+internal fun stabilizeChatHeaderMenuItems(
+  opened: List<FoldAwareMenuItem>,
+  latest: List<FoldAwareMenuItem>,
+): List<FoldAwareMenuItem> {
+  val byId = latest.associateBy { it.id }
+  return opened.map { item ->
+    val current = byId[item.id]
+    if (current != null) {
+      item.copy(onClick = current.onClick, enabled = current.enabled)
+    } else {
+      item.copy(onClick = {}, enabled = false)
     }
   }
 }

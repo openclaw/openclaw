@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.ui.FoldAwareMenuItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -193,6 +194,19 @@ class ChatScreenTest {
         "New chat"
       },
     )
+  }
+
+  @Test
+  fun openHeaderMenuKeepsRowLayoutSteadyWhileUpdatingLiveActions() {
+    var ran = ""
+    val opened = listOf(FoldAwareMenuItem("new-chat", "New chat", { ran = "stale" }, enabled = false), FoldAwareMenuItem("jump", "Jump to latest", { ran = "jump" }))
+    val latest = listOf(FoldAwareMenuItem("new-chat", "New chat", { ran = "live" }, enabled = true), FoldAwareMenuItem("archive", "Archive", {}))
+    val stabilized = stabilizeChatHeaderMenuItems(opened, latest)
+    assertEquals(listOf("new-chat", "jump"), stabilized.map { it.id })
+    assertEquals(listOf("New chat", "Jump to latest"), stabilized.map { it.label })
+    assertEquals(listOf(true, false), stabilized.map { it.enabled })
+    stabilized.first().onClick()
+    assertEquals("live", ran)
   }
 }
 
