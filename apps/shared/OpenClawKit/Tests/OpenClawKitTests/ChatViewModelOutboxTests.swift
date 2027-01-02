@@ -122,6 +122,7 @@ actor OutboxTransportState {
     var activePathEntryIDs: Set<String>?
     var clearedEntryIDs: Set<String> = []
     var sentExpectedSessionIDs: [String?] = []
+    var sentMentions: [[OpenClawChatHumanMention]] = []
     var reconnectsAfterCheck = false
     var socketLossesRemaining = 0
     var socketLossKeys: [String] = []
@@ -673,6 +674,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                     $0.sentAttachmentFileNames.append(attachments.map(\.fileName))
                     $0.sentRoutingContracts[idempotencyKey] = target.expectedSessionRoutingContract
                     $0.sentExpectedSessionIDs.append(target.expectedSessionID)
+                    $0.sentMentions.append(target.mentions)
                 }
                 if await transport.state.refusesPosition(of: target) {
                     await transport.state.sendGate?.wait()
@@ -1852,6 +1854,52 @@ struct ChatViewModelOutboxTests {
         await model.send()?.value
         await transport.state.waitForState { $0.sentMessages == [text, "Written online"] }
         #expect(await transport.state.sentExpectedSessionIDs.last == .some(nil))
+    }
+
+    enum QueuedPick: CaseIterable { case offline, renamed, attachment, duringReply }
+
+    @Test(.timeLimit(.minutes(1)), arguments: QueuedPick.allCases)
+    @MainActor
+    func `a queued message still names the person picked in it`(pick: QueuedPick) async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            if pick == .duringReply {
+                $0.activeRun = OpenClawChatInFlightRun(runId: "run-active", text: "Working", events: [])
+            }
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        try await waitForOutboxState { model.healthOK && model.hasRestoredOutboxMessages }
+        #expect(model.sendsFollowUp == (pick == .duringReply))
+        let isOffline = [.offline, .renamed].contains(pick)
+        if isOffline {
+            await transport.state.update { $0.healthy = false }
+            model.applyTransportHealth(false)
+        }
+        let text = pick == .renamed ? "Hi @Samson, please look" : "Hi @Sam, please look"
+        model.input = text
+        model.sessionPresence.mentionPicks = [ChatMentionPick(profileID: "sam", name: "Sam", start: 3)]
+        if pick == .attachment {
+            model.attachments = [OpenClawPendingAttachment(
+                url: nil, data: Data([1]), fileName: "plan.pdf", mimeType: "application/pdf", preview: nil)]
+        }
+        await model.send()?.value
+        if isOffline {
+            #expect(await transport.state.sentMessages.isEmpty)
+            await transport.goOnline()
+        }
+        await transport.state.waitForState { $0.sentMessages == [text] }
+        #expect(await transport.state.sentMentions == [
+            pick == .renamed ? [] : [OpenClawChatHumanMention(profileId: "sam", start: 3, end: 7)],
+        ])
     }
 
     @Test @MainActor func `Try Again after a refusal waits until the chat can be read`() async throws {
@@ -3900,6 +3948,22 @@ extension ChatViewModelOutboxTests {
         #expect(await MainActor.run { vm.outboxStatesByMessageID.count } == 1)
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `a command is queued without waiting for the command list`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: false, supportsSlashCommands: true)
+        let commandListGate = DeleteGate()
+        await transport.state.update { $0.commandListGate = commandListGate }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+
+        vm.input = "/remote-command"
+        vm.send()
+        try await waitForOutboxState { !vm.isSubmittingDraft }
+        #expect(await store.loadCommands().map(\.text) == ["/remote-command"])
+        await commandListGate.open()
+    }
+
     @Test func `double submit during slash validation enqueues once`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -3910,6 +3974,8 @@ extension ChatViewModelOutboxTests {
 
         await MainActor.run {
             vm.input = "/remote-command"
+            vm.attachments = [OpenClawPendingAttachment(
+                url: nil, data: Data([1]), fileName: "notes.txt", mimeType: "text/plain", preview: nil)]
             vm.send()
         }
         await transport.state.commandListStarted.wait()

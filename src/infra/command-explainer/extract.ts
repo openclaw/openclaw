@@ -20,9 +20,11 @@ import {
 } from "../host-env-security.js";
 import {
   advancePosixInlineOptionScan,
+  isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
   resolvePosixShellOptions,
+  trimShellBoundaryWhitespace,
 } from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
@@ -32,10 +34,15 @@ import {
   resolveShellWrapperTransportArgv,
 } from "../shell-wrapper-resolution.js";
 import { commandSpanHasSeparator, type CommandSpanSourceRange } from "./command-span-scan.js";
-import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
+import {
+  decodeShellText,
+  hasEscapedLineContinuation,
+  hasUnescapedDynamicPattern,
+  shellWordValue,
+} from "./shell-text.js";
 import {
   resolveCommandOperators,
-  type CommandOperatorSource,
+  type LocatedCommand,
   type RecordedCommandStep,
 } from "./topology.js";
 import {
@@ -55,21 +62,25 @@ import type {
 
 type MutableExplanation = {
   shapes: Set<CommandShape>;
-  commands: RecordedCommandStep[];
-  operatorSources: CommandOperatorSource[];
+  commands: LocatedCommand[];
   risks: CommandRisk[];
   spanSeparatorDetected: boolean;
+  recoveredSyntax?: boolean;
+  unclaimedRedirect?: boolean;
   hasParseError: boolean;
   remainingNodes: number;
   assignmentScopes: Set<string | undefined>;
 };
 
+type ArgumentNode = TreeSitterNode | (SourceSpan & { type: "word"; text: "-" });
+
 type CommandArgument = {
   text: string;
   value: string;
   span: SourceSpan;
-  node: TreeSitterNode;
-  fragments?: TreeSitterNode[];
+  node: ArgumentNode;
+  fragments?: ArgumentNode[];
+  nativeOffsets?: number[];
 };
 
 type CommandArgv = {
@@ -135,8 +146,21 @@ type FunctionAction =
       subshell?: boolean;
     };
 
+type RedirectedCommand = {
+  command: number;
+  gapBefore?: number;
+  headerEnd: TreeSitterNode;
+  owners: Set<number>;
+  arguments: ArgumentNode[];
+  expandingBody?: number;
+  separatorSource?: string;
+};
+
 type WalkState = {
-  allowLiteralControlArguments: boolean;
+  gitBash?: boolean;
+  inspectRedirects?: boolean;
+  redirected?: RedirectedCommand;
+  posixSource: boolean;
   parse: BashCommandParser;
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
@@ -192,7 +216,7 @@ function translateSpan(span: SourceSpan, base: SpanBase): SourceSpan {
   };
 }
 
-function spanFromNode(node: TreeSitterNode, base: SpanBase = ROOT_SPAN_BASE): SourceSpan {
+function spanFromNode(node: SourceSpan, base: SpanBase = ROOT_SPAN_BASE): SourceSpan {
   const { startIndex, endIndex, startPosition, endPosition } = node;
   return translateSpan({ startIndex, endIndex, startPosition, endPosition }, base);
 }
@@ -221,6 +245,9 @@ function advancePosition(
 function decodedSourceOffsets(argument: CommandArgument) {
   const offsets: number[] = [];
   const fragmentEnds = new Map<number, number>();
+  if (argument.nativeOffsets) {
+    return { offsets: argument.nativeOffsets, fragmentEnds };
+  }
   const parts = (argument.fragments ?? [argument.node]).flatMap((node) =>
     node.type === "concatenation" ? node.children : [node],
   );
@@ -270,12 +297,12 @@ const COMMAND_ARGUMENT_NODE_TYPES = new Set([
 ]);
 
 function appendCommandArgument(
-  node: TreeSitterNode,
+  node: ArgumentNode,
   parsed: CommandArgv,
   state: WalkState,
   adjacent?: CommandArgument,
 ): void {
-  const value = shellWordValue(node);
+  const value = "id" in node ? shellWordValue(node) : { kind: "literal", value: node.text };
   if (adjacent) {
     const span = spanFromNode(node, state.spanBase);
     const fragments = (adjacent.fragments ??= [adjacent.node]);
@@ -306,8 +333,73 @@ function appendCommandArgument(
   parsed.argv.push(value.value);
 }
 
+function isZeroDescriptor(word: ArgumentNode, source: string, redirected: boolean): boolean {
+  if (word.type !== "number" || word.text !== "0") {
+    return false;
+  }
+  const next = word.nextSibling;
+  if (next ? next.type !== "herestring_redirect" : !redirected) {
+    return false;
+  }
+  let offset = word.endIndex;
+  while (source.startsWith("\\\n", offset)) {
+    offset += 2;
+  }
+  return source[offset] === "<" || source[offset] === ">";
+}
+
+export function windowsShellInspectionSource(command: string): string {
+  return trimShellBoundaryWhitespace(command.replaceAll("\r\n", "\n"));
+}
+
+export function windowsBashPatternOffset(source: string, direct: boolean): number | undefined {
+  const start = direct ? 0 : /^bash(?:\.exe)?[ \t]+-c[ \t]+(?=')/iu.exec(source)?.[0].length;
+  return start !== undefined && hasUnescapedDynamicPattern(source.slice(start), false)
+    ? start
+    : undefined;
+}
+
+function decodePowerShellBashLiteral(source: string, payload: CommandArgument, shell: string) {
+  const owner = normalizeExecutableToken(shell);
+  const { node, text } = payload;
+  if (
+    node.type !== "concatenation" ||
+    node.endIndex !== source.length ||
+    windowsBashPatternOffset(source, false) !== node.startIndex ||
+    /[‘’‚‛]/u.test(text) ||
+    node.children.some(
+      (part) =>
+        part.type !== "raw_string" ||
+        (part.text.includes('"') && !isDirectShellPositionalCarrierCommand(part.text.slice(1, -1))),
+    )
+  ) {
+    return undefined;
+  }
+  const offsets: number[] = [];
+  let value = "";
+  for (let index = 1; index < text.length - 1; index++) {
+    const ch = text[index];
+    if (owner !== "pwsh" && ch === '"') {
+      continue;
+    }
+    offsets.push(index);
+    value += ch;
+    if (ch === "'") {
+      index++;
+    } else if (text.startsWith("\\\\", index)) {
+      if (text[index - 1] !== "\n" || text[index + 2] !== "\n") {
+        return undefined;
+      }
+      index++;
+    }
+  }
+  offsets.push(text.length - 1);
+  return { value, offsets };
+}
+
 function argvFromCommand(
   node: TreeSitterNode,
+  source: string,
   nameNode: TreeSitterNode | null,
   state: WalkState,
   output: MutableExplanation,
@@ -336,13 +428,28 @@ function argvFromCommand(
     return null;
   }
   const parsed: CommandArgv = { argv: [executable], arguments: [], dynamicArguments: [] };
-  const children =
-    node.type === "command" ? node.childrenForFieldName("argument") : node.namedChildren;
-  let previous = nameNode;
-  for (const child of children) {
-    if (node.type === "command") {
-      const touching = previous?.endIndex === child.startIndex && !/^[ \t\r\n]/u.test(child.text);
+  if (node.type === "command") {
+    const children: ArgumentNode[] = node.childrenForFieldName("argument");
+    const redirected = state.redirected?.command === node.id ? state.redirected : undefined;
+    if (redirected) {
+      children.push(...redirected.arguments);
+    }
+    let previous: ArgumentNode | null = nameNode;
+    for (const child of children) {
+      const gap = redirected && previous ? source.slice(previous.endIndex, child.startIndex) : "";
+      const continued = gap.length > 0 && /^(?:\\\n)+$/u.test(gap);
+      if (state.posixSource && !continued && isZeroDescriptor(child, source, Boolean(redirected))) {
+        if (redirected || state.inspectRedirects) {
+          continue;
+        }
+        output.unclaimedRedirect = true;
+      }
+      const touching =
+        (continued || previous?.endIndex === child.startIndex) && !/^[ \t\r\n]/u.test(child.text);
       const adjacent = touching ? parsed.arguments.at(-1) : undefined;
+      if (adjacent && continued) {
+        adjacent.text += gap;
+      }
       const simplePattern = child.type === "regex" && /^[\w.-]+$/u.test(child.text);
       if (
         (!COMMAND_ARGUMENT_NODE_TYPES.has(child.type) && !simplePattern) ||
@@ -352,7 +459,26 @@ function argvFromCommand(
       }
       appendCommandArgument(child, parsed, state, adjacent);
       previous = child;
-    } else if (node.type === "test_command") {
+    }
+    const [flag, payload] = parsed.arguments;
+    if (
+      !state.posixSource &&
+      !state.wrapperPayloadDepth &&
+      flag?.text === "-c" &&
+      payload &&
+      !node.hasError
+    ) {
+      const native = decodePowerShellBashLiteral(source, payload, state.shellArgv[0] ?? "");
+      if (native) {
+        parsed.argv[2] = native.value;
+        payload.value = native.value;
+        payload.nativeOffsets = native.offsets;
+      }
+    }
+    return parsed;
+  }
+  for (const child of node.namedChildren) {
+    if (node.type === "test_command") {
       appendTestCommandArguments(child, parsed, state);
     } else if (
       COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
@@ -428,7 +554,268 @@ function parserOwnedCommandSpanRanges(node: TreeSitterNode): CommandSpanSourceRa
   return ranges;
 }
 
-function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
+function restoreHeredocBoundary(
+  source: string,
+  start: TreeSitterNode,
+  output: MutableExplanation,
+): string {
+  const newline = source.indexOf("\n", start.endIndex);
+  if (newline < 0 || !source.startsWith("\\", newline + 1)) {
+    return source;
+  }
+  let index = newline;
+  while (source[index - 1] === "\\") {
+    index--;
+  }
+  if ((newline - index) % 2 !== 0) {
+    return source;
+  }
+  const word = start.parent?.descendantForIndex(newline);
+  const end = start.parent?.lastNamedChild;
+  const body = end?.previousNamedSibling;
+  if (
+    end?.type !== "heredoc_end" ||
+    end.text.startsWith("\\") ||
+    body?.type !== "heredoc_body" ||
+    body.startIndex <= newline + 1
+  ) {
+    return source;
+  }
+  const escape = source.startsWith("\\\n", newline + 1)
+    ? "\\"
+    : word?.type === "word" && word.startIndex === newline
+      ? /^\n(\\[^\n])/u.exec(word.text)?.[1]
+      : undefined;
+  if (!escape) {
+    return source;
+  }
+  output.recoveredSyntax = true;
+  const prefix = (end.text.startsWith("x") ? "o" : "x").repeat(escape.length);
+  return source.slice(0, newline + 1) + prefix + source.slice(newline + 1 + escape.length);
+}
+
+function parseShellInput(
+  source: string,
+  state: WalkState,
+  output: MutableExplanation,
+  structure?: string,
+) {
+  const tree = state.parse(source, structure);
+  const original = { tree, structure: structure ?? source };
+  if (
+    !state.posixSource ||
+    structure !== undefined ||
+    !source.includes("<<") ||
+    tree.rootNode.descendantCount > MAX_COMMAND_EXPLANATION_NODES
+  ) {
+    return original;
+  }
+  const start = tree.rootNode.descendantsOfType("heredoc_start")[0];
+  const opener = start?.previousSibling;
+  if (
+    !start ||
+    !opener ||
+    source.indexOf("<<") !== opener.startIndex + Number(opener.text.startsWith("-"))
+  ) {
+    return original;
+  }
+  const restored = start.parent?.hasError ? source : restoreHeredocBoundary(source, start, output);
+  if (restored !== source) {
+    tree.delete();
+    return { tree: state.parse(source, restored), structure: restored };
+  }
+  if (
+    source.indexOf("\n") !== start.endIndex ||
+    !/[ \t]-[ \t]+<<[ \t]*$/u.test(source.slice(0, start.startIndex))
+  ) {
+    return original;
+  }
+  const quoted = /^(['"])([^'"\\\n]+)\1$/u.exec(start.text);
+  const marker = quoted?.[2] ?? start.text;
+  if (!quoted && !/^[\p{L}\p{N}_.-]+$/u.test(marker)) {
+    return original;
+  }
+  const end = source.endsWith("\n") ? source.length - 1 : source.length;
+  const close = end - marker.length;
+  if (
+    close <= start.endIndex ||
+    source[close - 1] !== "\n" ||
+    source.slice(close, end) !== marker
+  ) {
+    return original;
+  }
+  const body = source.slice(start.endIndex + 1, close);
+  if (
+    !tree.rootNode.hasError &&
+    start.parent?.lastNamedChild?.startIndex === close &&
+    !body.startsWith("\\")
+  ) {
+    return original;
+  }
+  if (body.split("\n").includes(marker) || (!quoted && /`|\$[({[]/u.test(body))) {
+    return original;
+  }
+  const token = "H".repeat(marker.length);
+  const adjusted =
+    source.slice(0, start.startIndex) +
+    (quoted ? `'${token}'` : token) +
+    "\n" +
+    body.replace(/[^\n]/g, "x") +
+    token +
+    source.slice(end);
+  tree.delete();
+  return { tree: state.parse(source, adjusted), structure: adjusted };
+}
+
+function redirectOperands(node: TreeSitterNode): TreeSitterNode[] {
+  if (node.type === "heredoc_redirect") {
+    return node.childrenForFieldName("argument");
+  }
+  const close = node.children.some((part) => part.type === "<&-" || part.type === ">&-");
+  return node.childrenForFieldName("destination").slice(close ? 0 : 1);
+}
+
+function ambiguousHeredocContinuation(body: string, marker: string, plain: boolean): boolean {
+  if (!hasEscapedLineContinuation(body)) {
+    return false;
+  }
+  const joined = body.replace(/\\(?:\\|\n)/gu, (pair) => (pair === "\\\n" ? "" : pair));
+  if (joined === body) {
+    return false;
+  }
+  if (
+    body.endsWith("\\\n") ||
+    joined
+      .split("\n")
+      .some((line) => line === marker || (!plain && line.replaceAll("\t", "") === marker))
+  ) {
+    return true;
+  }
+  const expansion = body.search(/[$`]/u);
+  return (
+    expansion >= 0 &&
+    joined !== body.replace(/^(?:\\\n)+/u, "") &&
+    (!body.startsWith("$(", expansion) || !joined.endsWith(body.slice(expansion)))
+  );
+}
+
+function heredocBody(redirect: TreeSitterNode, source: string) {
+  const start = redirect.firstNamedChild;
+  const end = redirect.lastNamedChild;
+  const body = end?.previousNamedSibling;
+  if (
+    start?.type !== "heredoc_start" ||
+    end?.type !== "heredoc_end" ||
+    !end.text ||
+    body?.type !== "heredoc_body"
+  ) {
+    return undefined;
+  }
+  const lineStart = source.lastIndexOf("\n", end.startIndex - 1) + 1;
+  const indent = source.slice(lineStart, end.startIndex);
+  const expanding = start.text === end.text;
+  if (
+    (!expanding && ![`'${end.text}'`, `"${end.text}"`, `\\${end.text}`].includes(start.text)) ||
+    (indent && (redirect.firstChild?.type !== "<<-" || /[^\t]/u.test(indent))) ||
+    (end.endIndex !== source.length && source[end.endIndex] !== "\n") ||
+    (expanding &&
+      ambiguousHeredocContinuation(body.text, end.text, redirect.firstChild?.type === "<<"))
+  ) {
+    return undefined;
+  }
+  return { expandingBody: expanding ? body.id : undefined };
+}
+
+function recoverRedirectArguments(
+  statement: TreeSitterNode,
+  source: string,
+  output: MutableExplanation,
+  state: WalkState,
+): WalkState["redirected"] {
+  const redirects = statement.childrenForFieldName("redirect");
+  const last = redirects.at(-1);
+  const heredoc = last?.type === "heredoc_redirect" ? last : undefined;
+  if (statement.hasError) {
+    return undefined;
+  }
+  let command = statement.childForFieldName("body");
+  while (
+    command?.type === "list" ||
+    command?.type === "pipeline" ||
+    command?.type === "negated_command"
+  ) {
+    command = command.lastChild;
+  }
+  if (command?.type !== "command") {
+    return undefined;
+  }
+  if (!heredoc && !state.inspectRedirects) {
+    output.unclaimedRedirect ||= last?.type === "file_redirect";
+    return undefined;
+  }
+  const args: ArgumentNode[] = [];
+  const owners = new Set<number>();
+  let gapBefore: number | undefined;
+  let previous = command;
+  for (const part of redirects) {
+    const attached = part.id === heredoc?.id && part.firstChild?.text.startsWith("-<<");
+    const gap = source.slice(previous.endIndex, part.startIndex + (attached ? 1 : 0));
+    if (heredoc && (attached ? /^[ \t]+-$/u : /^[ \t]+-[ \t]+$/u).test(gap)) {
+      gapBefore = part.id;
+      const offset = gap.indexOf("-");
+      const startIndex = previous.endIndex + offset;
+      const startPosition = advancePosition(previous.endPosition, gap.slice(0, offset));
+      args.push({
+        type: "word",
+        text: "-",
+        startIndex,
+        endIndex: startIndex + 1,
+        startPosition,
+        endPosition: advancePosition(startPosition, "-"),
+      });
+    }
+    previous = part;
+  }
+  if (
+    gapBefore === undefined &&
+    !state.inspectRedirects &&
+    !command.childrenForFieldName("argument").some((arg) => arg.text === "-")
+  ) {
+    return undefined;
+  }
+  const body = heredoc && heredocBody(heredoc, source);
+  if (heredoc && !body) {
+    return undefined;
+  }
+  const files = heredoc ? [...redirects, ...heredoc.childrenForFieldName("redirect")] : redirects;
+  let headerEnd = heredoc?.firstNamedChild ?? command;
+  for (const file of files) {
+    if (file.id !== heredoc?.id && file.type !== "file_redirect") {
+      return undefined;
+    }
+    const operands = redirectOperands(file);
+    if (
+      operands.some(
+        (word) => !/[ \t]/u.test(source.charAt(word.startIndex - 1)) || word.text.startsWith("\n"),
+      )
+    ) {
+      return undefined;
+    }
+    if (file.type === "file_redirect" && file.endIndex > headerEnd.endIndex) {
+      headerEnd = file;
+    }
+    owners.add(file.id);
+    args.push(...operands);
+  }
+  args.sort((a, b) => a.startIndex - b.startIndex);
+  return { command: command.id, gapBefore, owners, headerEnd, arguments: args, ...body };
+}
+
+function hasAmbiguousTokenSeparator(
+  node: TreeSitterNode,
+  source: string,
+  redirected?: WalkState["redirected"],
+): boolean {
   // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
   if (node.type === "string") {
     return false;
@@ -442,7 +829,10 @@ function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boole
     if (node.type === "concatenation" && child.startIndex !== gapStart) {
       return true;
     }
-    if (!separator.test(source.slice(gapStart, child.startIndex))) {
+    if (
+      !(node.type === "redirected_statement" && child.id === redirected?.gapBefore) &&
+      !separator.test(source.slice(gapStart, child.startIndex))
+    ) {
       return true;
     }
     gapStart = child.endIndex;
@@ -1221,15 +1611,25 @@ function visitNode(
 
   const span = spanFromNode(node, state.spanBase);
   let childContext = context;
-  if (node.type === "program" && hasEscapedLineContinuation(node.text)) {
+  if (node.type === "program" && hasEscapedLineContinuation(source)) {
     output.risks.push({ kind: "line-continuation", span });
   } else if (node.type === "word" && /(?:\r\n|[\r\n])\\/.test(node.text)) {
     output.risks.push({ kind: "line-continuation", span });
   }
-  if (hasAmbiguousTokenSeparator(node, source)) {
+  if (
+    hasAmbiguousTokenSeparator(node, state.redirected?.separatorSource ?? source, state.redirected)
+  ) {
     output.risks.push({ kind: "ambiguous-token-separator", span });
   }
 
+  if (
+    state.posixSource &&
+    !state.redirected?.owners.has(node.id) &&
+    (node.type === "heredoc_redirect" ||
+      (node.type === "file_redirect" && redirectOperands(node).length))
+  ) {
+    output.unclaimedRedirect = true;
+  }
   if (node.type === "function_definition") {
     const nameNode = node.childForFieldName("name");
     output.risks.push({
@@ -1245,6 +1645,18 @@ function visitNode(
     output.risks.push({ kind: "process-substitution", span });
     childContext = "process-substitution";
   } else if (node.type === "heredoc_redirect") {
+    if (node.id === state.redirected?.gapBefore && node.firstChild?.text.startsWith("-<<")) {
+      const start = translateSpan(
+        {
+          ...spanFromNode(node),
+          startIndex: node.startIndex + 1,
+          startPosition: advancePosition(node.startPosition, "-"),
+        },
+        state.spanBase,
+      );
+      span.startIndex = start.startIndex;
+      span.startPosition = start.startPosition;
+    }
     output.risks.push({ kind: "heredoc", span });
   } else if (node.type === "herestring_redirect") {
     output.risks.push({ kind: "here-string", span });
@@ -1282,8 +1694,23 @@ function visitNode(
 
   if (isCommandLikeNode(node)) {
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
-    const parsed = argvFromCommand(node, nameNode, state, output);
-    if (state.spanBase.joined && (!parsed || parsed.dynamicArguments.length)) {
+    const parsed = argvFromCommand(node, source, nameNode, state, output);
+    const redirected = state.redirected?.command === node.id ? state.redirected : undefined;
+    const header = redirected?.headerEnd;
+    const last =
+      header?.type === "file_redirect" && header.parent?.type === "redirected_statement"
+        ? header
+        : redirected?.arguments.at(-1);
+    const endIndex = last?.endIndex ?? node.endIndex;
+    if (last) {
+      const end = spanFromNode(last, state.spanBase);
+      span.endIndex = end.endIndex;
+      span.endPosition = end.endPosition;
+    }
+    if (
+      (!parsed && last) ||
+      (state.spanBase.joined && (!parsed || parsed.dynamicArguments.length))
+    ) {
       output.spanSeparatorDetected = true;
     }
     if (node.type === "command" && nameNode && !parsed) {
@@ -1316,7 +1743,7 @@ function visitNode(
         context,
         executable: parsed.argv[0] ?? "",
         argv: parsed.argv,
-        text: node.text,
+        text: source.slice(node.startIndex, endIndex),
         span,
         executableSpan: executableNode
           ? spanFromNode(executableNode, state.spanBase)
@@ -1461,54 +1888,45 @@ function visitNode(
         ) {
           output.spanSeparatorDetected = true;
         }
-        output.commands.push(step);
+        output.commands.push({
+          step,
+          source,
+          startIndex: node.startIndex,
+          endIndex: Math.max(header?.endIndex ?? 0, endIndex),
+        });
         if (wrapperPayload && state.wrapperPayloadDepth >= MAX_WRAPPER_PAYLOAD_DEPTH) {
           throw new CommandExplanationWorkLimitError(
             "Shell wrapper nesting exceeds the command explanation work limit",
           );
         }
         if (wrapperPayload) {
-          const wrapperTree = state.parse(wrapperPayload.command);
-          const wrapperSpanBase = wrapperPayload.spanBase;
-          try {
-            output.operatorSources.push({
-              context: "wrapper-payload",
-              parentCommandId: commandId,
-              source: wrapperPayload.command,
+          const actions: FunctionAction[] = trapBody ?? [];
+          if (!trapBody) {
+            const child = normalizeExecutableToken(wrapperPayload.shellArgv[0] ?? "");
+            calls.push({
+              body: actions,
+              options: {
+                ...resolvePosixShellOptions(wrapperPayload.shellArgv),
+                importsFunctions:
+                  !wrapperPayload.clearsEnvironment && (child === "bash" || child === "sh"),
+              },
             });
-            if (wrapperTree.rootNode.hasError) {
-              output.hasParseError = true;
-              output.risks.push({
-                kind: "syntax-error",
-                span: spanFromNode(wrapperTree.rootNode, wrapperSpanBase),
-              });
-            }
-            const actions: FunctionAction[] = trapBody ?? [];
-            if (!trapBody) {
-              const child = normalizeExecutableToken(wrapperPayload.shellArgv[0] ?? "");
-              calls.push({
-                body: actions,
-                options: {
-                  ...resolvePosixShellOptions(wrapperPayload.shellArgv),
-                  importsFunctions:
-                    !wrapperPayload.clearsEnvironment && (child === "bash" || child === "sh"),
-                },
-              });
-            }
-            walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
-              ...state,
-              actions,
-              inFunction: Boolean(trapBody) || state.inFunction,
-              handlerOwner: trapBody ? step : state.handlerOwner,
-              wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
-              spanBase: wrapperSpanBase,
-              parentCommandId: commandId,
-              shellArgv: wrapperPayload.shellArgv,
-              outerWrapper: state.outerWrapper ?? step,
-            });
-          } finally {
-            wrapperTree.delete();
           }
+          const gitBash = Boolean(parsed.arguments[1]?.nativeOffsets);
+          walkShellSource(wrapperPayload.command, output, "wrapper-payload", {
+            ...state,
+            gitBash,
+            posixSource: state.posixSource || gitBash,
+            redirected: undefined,
+            actions,
+            inFunction: Boolean(trapBody) || state.inFunction,
+            handlerOwner: trapBody ? step : state.handlerOwner,
+            wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
+            spanBase: wrapperPayload.spanBase,
+            parentCommandId: commandId,
+            shellArgv: wrapperPayload.shellArgv,
+            outerWrapper: state.outerWrapper ?? step,
+          });
         }
       }
     }
@@ -1789,7 +2207,7 @@ function applyShellActions(
     if (output.assignmentScopes.has(undefined)) {
       output.shapes.add("top-level-special-assignment");
     }
-    for (const step of output.commands) {
+    for (const { step } of output.commands) {
       if (
         step.context === "top-level" &&
         (output.assignmentScopes.has(step.id) || isShellWrapperExecutable(step.executable))
@@ -1803,12 +2221,251 @@ function applyShellActions(
   }
 }
 
+function pipelineStatementBreaks(source: string, root: TreeSitterNode): Set<number> {
+  const breaks = new Set<number>();
+  if (!source.includes("\n") || !source.includes("|")) {
+    return breaks;
+  }
+  for (const command of root.descendantsOfType("command")) {
+    if (command.parent?.type !== "pipeline") {
+      continue;
+    }
+    let end = command.startIndex;
+    for (const child of command.children) {
+      const gap = source.slice(end, child.startIndex);
+      const boundary = /^(?:[ \t]|\\\n)*\n/u.exec(gap);
+      if (boundary) {
+        breaks.add(end + boundary[0].length - 1);
+        break;
+      }
+      if (child.type === "comment") {
+        const space = gap.search(/[ \t]/u);
+        if (space >= 0 && COMMAND_TOKEN_SEPARATOR.test(gap)) {
+          breaks.add(end + space);
+        }
+        break;
+      }
+      end = child.endIndex;
+    }
+  }
+  return breaks;
+}
+
+function originalLinePositions(source: string): SpanBase {
+  const starts = [0, ...Array.from(source.matchAll(/\n/gu), (match) => match.index + 1)];
+  return {
+    mapOffset(index) {
+      let row = 0;
+      let high = starts.length;
+      while (row + 1 < high) {
+        const mid = Math.floor((row + high) / 2);
+        if (starts[mid]! <= index) {
+          row = mid;
+        } else {
+          high = mid;
+        }
+      }
+      return { index, position: { row, column: index - starts[row]! } };
+    },
+  };
+}
+
+function parseShellSource(
+  source: string,
+  output: MutableExplanation,
+  state: WalkState,
+  initialStructure?: string,
+) {
+  const { tree, structure } = parseShellInput(source, state, output, initialStructure);
+  if (!state.posixSource || tree.rootNode.descendantCount > output.remainingNodes) {
+    return { tree, state };
+  }
+  const breaks = pipelineStatementBreaks(source, tree.rootNode);
+  if (!breaks.size) {
+    return { tree, state };
+  }
+  const separated = structure.replace(/[ \t\n]/gu, (ch, index) => (breaks.has(index) ? ";" : ch));
+  try {
+    const recovered = state.parse(source, separated);
+    if (recovered.rootNode.hasError) {
+      recovered.delete();
+      return { tree, state };
+    }
+    output.recoveredSyntax = true;
+    const spanBase = state.spanBase.mapOffset ? state.spanBase : originalLinePositions(source);
+    tree.delete();
+    return { tree: recovered, state: { ...state, spanBase, inspectRedirects: true } };
+  } catch (error) {
+    tree.delete();
+    throw error;
+  }
+}
+
+function walkShellSource(
+  source: string,
+  output: MutableExplanation,
+  context: CommandContext,
+  state: WalkState,
+): void {
+  const structure =
+    state.gitBash && /^\[[ \t]/u.test(source) && /&&|\|\|/u.test(source)
+      ? "x" + source.slice(1)
+      : undefined;
+  const parsed = parseShellSource(source, output, state, structure);
+  try {
+    walk(source, parsed.tree.rootNode, output, context, parsed.state);
+  } finally {
+    parsed.tree.delete();
+  }
+}
+
+function walkHeredocExpansions(
+  body: TreeSitterNode,
+  output: MutableExplanation,
+  context: CommandContext,
+  state: WalkState,
+): boolean {
+  const text = body.text;
+  if (!/\$\(|`/u.test(text)) {
+    return false;
+  }
+  const substitutions = new Set(
+    body
+      .descendantsOfType("command_substitution")
+      .map((child) => child.startIndex - body.startIndex),
+  );
+  if (
+    !text.includes("$((") &&
+    !text.includes("`") &&
+    Array.from(text.matchAll(/\$\(/gu)).every((match) => substitutions.has(match.index))
+  ) {
+    return false;
+  }
+  const source = `"${text}"`;
+  const { tree } = parseShellInput(source, state, output);
+  try {
+    const quoted = tree.rootNode.firstNamedChild?.childForFieldName("name")?.firstNamedChild;
+    if (tree.rootNode.hasError || quoted?.type !== "string" || quoted.text !== source) {
+      output.spanSeparatorDetected = true;
+      return false;
+    }
+    walk(source, quoted, output, context, {
+      ...state,
+      redirected: undefined,
+      spanBase: {
+        joined: state.spanBase.joined,
+        mapOffset(offset, edge) {
+          const index = body.startIndex + offset - 1;
+          return (
+            state.spanBase.mapOffset?.(index, edge) ?? {
+              index,
+              position: advancePosition(body.startPosition, text.slice(0, offset - 1)),
+            }
+          );
+        },
+      },
+    });
+    return true;
+  } finally {
+    tree.delete();
+  }
+}
+
+function walkHeredocConditional(
+  source: string,
+  root: TreeSitterNode,
+  output: MutableExplanation,
+  context: CommandContext,
+  state: WalkState,
+): boolean {
+  const marker = root.descendantsOfType("heredoc_start")[0];
+  const redirect = marker?.parent;
+  const error =
+    redirect?.type === "ERROR"
+      ? redirect
+      : redirect?.namedChildren.find((child) => child.type === "ERROR");
+  if (!marker || !redirect || !error) {
+    return false;
+  }
+  const operator =
+    error === redirect ? error.nextSibling : (redirect.childForFieldName("operator") ?? error);
+  if (!operator || (operator.text !== "&&" && operator.text !== "||")) {
+    return false;
+  }
+  const words = (
+    operator === error ? redirect.childrenForFieldName("argument") : error.children
+  ).filter((word) => word.startIndex >= marker.endIndex && word.endIndex <= operator.startIndex);
+  let cursor = marker.endIndex;
+  for (const word of words) {
+    const parts = word.type === "concatenation" ? word.children : [word];
+    if (
+      !/^[ \t]+$/u.test(source.slice(cursor, word.startIndex)) ||
+      parts.some((part) => !["word", "number", "raw_string", "string"].includes(part.type)) ||
+      word.hasError ||
+      word.text.includes("\n") ||
+      hasAmbiguousTokenSeparator(word, source) ||
+      shellWordValue(word).kind !== "literal"
+    ) {
+      return false;
+    }
+    cursor = word.endIndex;
+  }
+  if (!words.length || !/^[ \t]*$/u.test(source.slice(cursor, operator.startIndex))) {
+    return false;
+  }
+  const adjusted =
+    source.slice(0, marker.endIndex) + " ".repeat(cursor - marker.endIndex) + source.slice(cursor);
+  const { tree, state: adjustedState } = parseShellSource(
+    source,
+    output,
+    state,
+    restoreHeredocBoundary(adjusted, marker, output),
+  );
+  try {
+    if (tree.rootNode.descendantCount > output.remainingNodes) {
+      throw new CommandExplanationWorkLimitError(
+        "Shell command syntax is too complex to explain safely",
+      );
+    }
+    const header = tree.rootNode.descendantsOfType("heredoc_start")[0]?.parent;
+    if (
+      tree.rootNode.hasError ||
+      header?.startIndex !== redirect.startIndex ||
+      header.firstNamedChild?.endIndex !== marker.endIndex ||
+      header.childForFieldName("operator")?.startIndex !== operator.startIndex
+    ) {
+      return false;
+    }
+    const statement = header.parent;
+    const recovered =
+      statement && recoverRedirectArguments(statement, source, output, adjustedState);
+    if (
+      !statement ||
+      !recovered ||
+      (recovered.gapBefore === undefined && !adjustedState.inspectRedirects) ||
+      !recovered.owners.has(header.id)
+    ) {
+      return false;
+    }
+    recovered.arguments.push(...words);
+    recovered.separatorSource = adjusted;
+    walk(source, tree.rootNode, output, context, adjustedState, {
+      statement: statement.id,
+      recovered,
+    });
+    return true;
+  } finally {
+    tree.delete();
+  }
+}
+
 function walk(
   source: string,
   root: TreeSitterNode,
   output: MutableExplanation,
   rootContext: CommandContext,
   rootState: WalkState,
+  header?: { statement: number; recovered: RedirectedCommand },
 ): void {
   if (root.descendantCount > output.remainingNodes) {
     throw new CommandExplanationWorkLimitError(
@@ -1816,6 +2473,19 @@ function walk(
     );
   }
   output.remainingNodes -= root.descendantCount;
+  if (root.hasError) {
+    if (
+      rootState.posixSource &&
+      source.includes("<<") &&
+      walkHeredocConditional(source, root, output, rootContext, rootState)
+    ) {
+      return;
+    }
+    output.hasParseError = true;
+    if (rootContext === "wrapper-payload") {
+      output.risks.push({ kind: "syntax-error", span: spanFromNode(root, rootState.spanBase) });
+    }
+  }
 
   const initialRiskCount = output.risks.length;
   const pending: (WalkFrame | { deferred: FunctionAction[]; target: FunctionAction[] })[] = [
@@ -1828,6 +2498,22 @@ function walk(
     }
     const { node, context } = frame;
     let state = frame.state;
+    if (
+      node.id === state.redirected?.expandingBody &&
+      walkHeredocExpansions(node, output, context, state)
+    ) {
+      continue;
+    }
+    if (state.posixSource && node.type === "redirected_statement") {
+      const redirected =
+        header?.statement === node.id
+          ? header.recovered
+          : recoverRedirectArguments(node, source, output, state);
+      if (redirected) {
+        output.recoveredSyntax ||= redirected.gapBefore !== undefined;
+        state = { ...state, redirected };
+      }
+    }
     let loop = frame.loop;
     if (node.nextSibling?.type === "&") {
       const actions: FunctionAction[] = [];
@@ -1902,7 +2588,7 @@ function walk(
   }
   if (
     SHELL_CONTROL_CHARACTERS.test(source) &&
-    (!rootState.allowLiteralControlArguments ||
+    (!rootState.posixSource ||
       output.risks.length !== initialRiskCount ||
       !hasOnlyLiteralControlArguments(source, root))
   ) {
@@ -1913,12 +2599,12 @@ function walk(
 export async function explainShellCommand(
   source: string,
   {
-    allowLiteralControlArguments = true,
+    posixSource = true,
     shellArgv = [],
     env,
     unknownInheritedEnv,
   }: {
-    allowLiteralControlArguments?: boolean;
+    posixSource?: boolean;
     shellArgv?: readonly string[];
     env?: NodeJS.ProcessEnv;
     unknownInheritedEnv?: boolean;
@@ -1926,58 +2612,68 @@ export async function explainShellCommand(
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
   const parse = await getBashParserForCommandExplanation();
-  const tree = parse(source);
-  try {
+  const inspect = (inspectRedirects: boolean) => {
     const output: MutableExplanation = {
       shapes: new Set(),
       commands: [],
-      operatorSources: [],
       risks: [],
       spanSeparatorDetected: false,
-      hasParseError: tree.rootNode.hasError,
+      hasParseError: false,
       remainingNodes: MAX_COMMAND_EXPLANATION_NODES,
       assignmentScopes: new Set(),
     };
     const actions: FunctionAction[] = [];
-    walk(source, tree.rootNode, output, "top-level", {
+    walkShellSource(source, output, "top-level", {
       actions,
-      allowLiteralControlArguments,
+      posixSource,
       parse,
       shellArgv,
       env,
       unknownInheritedEnv,
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
+      inspectRedirects,
     });
-    if (output.spanSeparatorDetected) {
-      output.risks.push({
-        kind: "ambiguous-token-separator",
-        span: spanFromNode(tree.rootNode),
-      });
-    }
-    applyShellActions(actions, output, resolvePosixShellOptions(shellArgv));
-    const topLevelCommands: RecordedCommandStep[] = [];
-    const nestedCommands: RecordedCommandStep[] = [];
-    for (const step of output.commands) {
-      if (
-        output.assignmentScopes.has(step.parentCommandId) &&
-        (step.context === "top-level" || step.context === "wrapper-payload")
-      ) {
-        step.assignmentContext ??= { kind: "inert" };
-        output.assignmentScopes.add(step.id);
-      }
-      (step.context === "top-level" ? topLevelCommands : nestedCommands).push(step);
-    }
-    const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
-    return {
-      ok: !output.hasParseError,
-      shapes: [...output.shapes],
-      topLevelCommands,
-      nestedCommands,
-      operators,
-      risks: output.risks,
-    };
-  } finally {
-    tree.delete();
+    return { output, actions };
+  };
+  let { output, actions } = inspect(false);
+  if (output.recoveredSyntax && output.unclaimedRedirect) {
+    ({ output, actions } = inspect(true));
   }
+  if (
+    output.spanSeparatorDetected ||
+    (output.recoveredSyntax && (output.unclaimedRedirect || output.hasParseError))
+  ) {
+    output.risks.push({
+      kind: "ambiguous-token-separator",
+      span: {
+        startIndex: 0,
+        endIndex: source.length,
+        startPosition: { row: 0, column: 0 },
+        endPosition: advancePosition({ row: 0, column: 0 }, source),
+      },
+    });
+  }
+  applyShellActions(actions, output, resolvePosixShellOptions(shellArgv));
+  const topLevelCommands: RecordedCommandStep[] = [];
+  const nestedCommands: RecordedCommandStep[] = [];
+  for (const { step } of output.commands) {
+    if (
+      output.assignmentScopes.has(step.parentCommandId) &&
+      (step.context === "top-level" || step.context === "wrapper-payload")
+    ) {
+      step.assignmentContext ??= { kind: "inert" };
+      output.assignmentScopes.add(step.id);
+    }
+    (step.context === "top-level" ? topLevelCommands : nestedCommands).push(step);
+  }
+  const operators = resolveCommandOperators(output.commands);
+  return {
+    ok: !output.hasParseError,
+    shapes: [...output.shapes],
+    topLevelCommands,
+    nestedCommands,
+    operators,
+    risks: output.risks,
+  };
 }

@@ -191,7 +191,7 @@ struct BackgroundWakeChatOutboxTests {
 extension BackgroundWakeChatOutboxTests {
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
     func `a queued send names its session only to a Gateway that knows the field`(isKnown: Bool) async throws {
-        let (sent, continuation) = AsyncStream<String?>.makeStream()
+        let (sent, continuation) = AsyncStream<(session: String?, mentions: [OpenClawChatHumanMention])>.makeStream()
         let socketSession = GatewayTestWebSocketSession(taskFactory: {
             GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
                 guard sendIndex > 0 else { return }
@@ -202,7 +202,11 @@ extension BackgroundWakeChatOutboxTests {
                 }
                 let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 if request["method"] as? String == "chat.send" {
-                    continuation.yield((request["params"] as? [String: Any])?["expectedSessionId"] as? String)
+                    let params = request["params"] as? [String: Any]
+                    let mentions = try JSONSerialization.data(withJSONObject: params?["mentions"] ?? [])
+                    try continuation.yield((
+                        params?["expectedSessionId"] as? String,
+                        JSONDecoder().decode([OpenClawChatHumanMention].self, from: mentions)))
                 }
                 try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
                     "type": "res", "id": #require(request["id"] as? String), "ok": true,
@@ -242,20 +246,22 @@ extension BackgroundWakeChatOutboxTests {
         var target = OpenClawChatSendTarget(
             agentID: "main", expectedSessionRoutingContract: nil, expectedSessionSettings: nil)
         target.expectedSessionID = "session"
+        target.mentions = [.init(profileId: "sam", start: 0, end: 4)]
         _ = try await lease.sendMessage(
             sessionKey: "agent:main:main",
             target: target,
-            message: "Written offline",
+            message: "@Sam written offline",
             thinking: "off",
             idempotencyKey: "queued",
             attachments: [])
         await gateway.disconnect()
         continuation.finish()
-        var received: [String?] = []
-        for await sessionID in sent {
-            received.append(sessionID)
+        var received: [(session: String?, mentions: [OpenClawChatHumanMention])] = []
+        for await request in sent {
+            received.append(request)
         }
-        #expect(received == [isKnown ? "session" : nil])
+        #expect(received.map(\.session) == [isKnown ? "session" : nil])
+        #expect(received.map(\.mentions) == [target.mentions])
     }
 
     @Test(.timeLimit(.minutes(1)))

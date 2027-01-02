@@ -1552,7 +1552,7 @@ private func pendingHandoffDiagnostic(
         var nodeOptions = Self.makeNodeOptions(
             allowStoredDeviceAuth: false,
             deviceAuthGatewayID: stableID)
-        let config = try GatewayConnectConfig(
+        var config = try GatewayConnectConfig(
             url: #require(URL(string: "wss://127.0.0.1:1")),
             stableID: stableID,
             tls: nil,
@@ -1560,6 +1560,7 @@ private func pendingHandoffDiagnostic(
             bootstrapToken: "one-time-bootstrap",
             password: nil,
             nodeOptions: nodeOptions)
+        config.controlUiLinkURL = URL(string: "https://public.example/ui")
         GatewaySettingsStore.saveGatewayCredentials(
             token: nil,
             bootstrapToken: "one-time-bootstrap",
@@ -1610,6 +1611,7 @@ private func pendingHandoffDiagnostic(
         #expect(nodeOptions.allowStoredDeviceAuth)
         #expect(appModel.activeGatewayConnectConfig?.nodeOptions.allowStoredDeviceAuth == true)
         #expect(appModel.activeGatewayConnectConfig?.bootstrapToken == nil)
+        #expect(appModel.activeGatewayConnectConfig?.controlUiLinkURL == config.controlUiLinkURL)
         #expect(GatewaySettingsStore.loadGatewayCredentialMetadata(
             instanceId: instanceID,
             gatewayStableID: stableID) == nil)

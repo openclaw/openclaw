@@ -118,7 +118,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     private(set) var globalAgentId: String?
     let outboxGatewayID: String?
     typealias ImageCacheContext = (cache: OpenClawChatMediaCache, gatewayID: String, binding: String)
-    typealias ImageCacheProvider = @MainActor @Sendable () async -> ImageCacheContext?
+    typealias ImageCacheProvider = @MainActor @Sendable (_ fresh: Bool) async -> ImageCacheContext?
     let imageCacheProvider: ImageCacheProvider?
     typealias ImageScopeProvider = @MainActor @Sendable (SessionTarget) -> OpenClawChatImageScope?
     let imageScopeProvider: ImageScopeProvider?
@@ -271,6 +271,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     replyToId: target.replyToId,
                     expectedLeafEntryID: target.expectedLeafEntryID,
                     expectedSessionID: acceptsExpectedSession ? target.expectedSessionID : nil,
+                    mentions: target.mentions,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
@@ -1015,7 +1016,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         let response = try JSONDecoder().decode(ArtifactsDownloadResult.self, from: data)
         guard response.artifact.id == artifactId,
               await self.gateway.currentRoute() == route else { throw CancellationError() }
-        if kind != .image, let context = await self.imageCacheProvider?(), context.gatewayID == gatewayID {
+        if kind != .image, let context = await self.imageCacheProvider?(true), context.gatewayID == gatewayID {
             let key = OpenClawChatMediaCacheKey(
                 gatewayID: gatewayID,
                 credentialBinding: context.binding,
@@ -1040,7 +1041,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                 loaded = .data(cached)
             }
             guard !Task.isCancelled, await self.gateway.currentRoute() == route,
-                  let current = await self.imageCacheProvider?(), current.gatewayID == context.gatewayID,
+                  let current = await self.imageCacheProvider?(true), current.gatewayID == context.gatewayID,
                   current.binding == context.binding, current.cache === context.cache else { throw CancellationError() }
             if case let .data(media) = loaded, media.etag != cached?.etag || media.data != cached?.data {
                 try? await context.cache.storeMedia(media, for: key)

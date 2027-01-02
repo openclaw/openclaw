@@ -75,25 +75,35 @@ export function prepareChatSendAckTiming({
   };
 }
 
+const CONTROL_UI_RECORDING_RUN_PARAM = "__controlUiRecordingRunId";
 const CONTROL_UI_RECONNECT_RESUME_PARAM = "__controlUiReconnectResume";
 
-export function resolveControlUiReconnectResumeParams(
+export function resolveControlUiSendParams(
   params: unknown,
   clientInfo?: { id?: string | null; mode?: string | null },
-): { params: unknown; resumeRequested: boolean } {
+): { params: unknown; resumeRequested: boolean; recordingRunId?: string } {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     return { params, resumeRequested: false };
   }
   const record = params as Record<string, unknown>;
-  const resumeRequested =
-    record[CONTROL_UI_RECONNECT_RESUME_PARAM] === true &&
-    (isOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo));
-  if (!resumeRequested) {
+  if (!isOperatorUiClient(clientInfo) && !isNativeAppUiClient(clientInfo)) {
+    return { params, resumeRequested: false };
+  }
+  const resumeRequested = record[CONTROL_UI_RECONNECT_RESUME_PARAM] === true;
+  const runId = record[CONTROL_UI_RECORDING_RUN_PARAM];
+  const recordingRunId =
+    typeof runId === "string" && runId.trim() && runId.length <= 256 ? runId : undefined;
+  if (!resumeRequested && !recordingRunId) {
     return { params, resumeRequested: false };
   }
   const validatedParams = { ...record };
-  delete validatedParams[CONTROL_UI_RECONNECT_RESUME_PARAM];
-  return { params: validatedParams, resumeRequested: true };
+  if (resumeRequested) {
+    delete validatedParams[CONTROL_UI_RECONNECT_RESUME_PARAM];
+  }
+  if (recordingRunId) {
+    delete validatedParams[CONTROL_UI_RECORDING_RUN_PARAM];
+  }
+  return { params: validatedParams, resumeRequested, recordingRunId };
 }
 
 export function createOperatorChatSendServerTiming({

@@ -632,7 +632,8 @@ export function applyJobResult(
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
         job.state.forcePreservedNextRunAtMs =
           nextRunAtMs ??
-          (runFailed && permanentFailure?.recovery === "enable"
+          ((runFailed && permanentFailure?.recovery === "enable") ||
+          (result.status === "ok" && completionStatus === "failed")
             ? opts.releasedRetryAtMs
             : undefined);
       }

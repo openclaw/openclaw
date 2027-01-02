@@ -76,11 +76,11 @@ export type StoredChatOutboxReadiness =
     };
 
 export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-failed";
-export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
   idleConfirmed?: boolean;
   userInitiated?: boolean;
+  recordingRunId?: string;
   refreshTarget?: ChatRefreshSendTarget;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
@@ -91,7 +91,6 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   pendingSettings?: Promise<boolean>;
   restoreOnTerminalFailure?: boolean;
   routingSessionKey?: string;
-  storageMode?: QueuedChatStorageMode;
   target?: ChatCommandTarget;
 };
 
@@ -668,7 +667,6 @@ async function drainStoredChatOutbox(
         retryGuard,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
         ...(!visible ? { routingSessionKey: undefined } : {}),
-        ...(chatOutboxOwner(host).hasVolatile(host, item.id) ? { storageMode: "memory" } : {}),
       },
       outbox.sessionKey,
     );

@@ -307,6 +307,30 @@ private struct RootSidebarDrawerGestures: ViewModifier {
     }
 }
 
+/// Keeps the drawer's header below the status bar. An open iPhone Duo in portrait reserves the full width for a
+/// clock in one corner, so a header that nothing covers moves up beside it.
+struct RootSidebarTopInset: ViewModifier {
+    let safeAreaTop: CGFloat
+    let extraInset: CGFloat
+
+    @State private var isTopCovered = true
+
+    func body(content: Content) -> some View {
+        let topInset = self.isTopCovered ? self.safeAreaTop : min(self.safeAreaTop, RootSideRail.sidebarHeaderInset)
+        content
+            .padding(.top, topInset + self.extraInset)
+            .onGeometryChange(for: Bool.self) { [safeAreaTop] proxy in
+                Self.isTopCovered(in: proxy, height: safeAreaTop)
+            } action: { self.isTopCovered = $0 }
+    }
+
+    private nonisolated static func isTopCovered(in proxy: GeometryProxy, height: CGFloat) -> Bool {
+        guard #available(iOS 27.1, *) else { return true }
+        let top = CGRect(x: 0, y: 0, width: proxy.size.width, height: height)
+        return proxy.reservedRegions(kind: .occlusion).contains { $0.frame.intersects(top) }
+    }
+}
+
 private struct RootSidebarLayerPresentation: ViewModifier {
     let presentation: RootSidebarPresentation
     let isDrawerLayout: Bool

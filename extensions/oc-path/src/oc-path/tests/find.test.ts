@@ -52,15 +52,30 @@ function limitPropertyReads<T extends object>(nodes: Iterable<T>, key: keyof T, 
   }
 }
 
-it.each([
+describe.each([
   ["a.json", parseJsonc],
   ["a.yaml", parseYaml],
   ["a.jsonl/L1", parseJsonl],
-] as const)("keeps only addressable wildcard matches in %s", (file, parse) => {
+] as const)("addressable mapping keys in %s", (file, parse) => {
   const prefix = "oc://" + file + "/";
-  const key = "漢" + "a".repeat(4096 - Buffer.byteLength(prefix + "漢"));
-  const ast = parse(JSON.stringify({ [key + "x"]: 1, name: "Ada", [key]: 2 }));
-  expect(formattedPaths(find(ast, prefix + "*"))).toEqual([prefix + "name", prefix + key]);
+  it("keeps addressable siblings of oversized and control keys", () => {
+    const key = "漢" + "a".repeat(4096 - Buffer.byteLength(prefix + "漢"));
+    const ast = parse(JSON.stringify({ [key + "x"]: 1, "bad\u0001key": 3, name: "Ada", [key]: 2 }));
+    expect(formattedPaths(find(ast, prefix + "*"))).toEqual([prefix + "name", prefix + key]);
+  });
+
+  it("does not confuse a tab with a literal backslash", () => {
+    const keys = parse(
+      JSON.stringify({
+        "a\tb": { enabled: true, name: "skip" },
+        "a\\tb": { enabled: false, name: "literal" },
+        ok: { enabled: true, name: "keep" },
+      }),
+    );
+    expect(leafValues(find(keys, prefix + "*/name"))).toEqual(["literal", "keep"]);
+    expect(leafValues(find(keys, prefix + "[enabled=true]/name"))).toEqual(["keep"]);
+    expect(find(keys, prefix + "$first/name")).toEqual([]);
+  });
 });
 
 describe("empty string keys", () => {

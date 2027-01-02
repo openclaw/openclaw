@@ -174,7 +174,6 @@ describe("googlechat inbound access policy", () => {
           "spaces/AAA": {
             users: ["users/alice"],
             requireMention: true,
-            systemPrompt: " group prompt ",
           },
         },
       }),
@@ -190,7 +189,6 @@ describe("googlechat inbound access policy", () => {
       },
       commandAuthorized: true,
       effectiveWasMentioned: true,
-      groupSystemPrompt: "group prompt",
     });
   });
 
