@@ -33,7 +33,13 @@ internal fun formatUsageCost(
 internal fun formatUsageMetric(
   value: Double,
   metric: UsageMetric,
-): String = if (metric == UsageMetric.Cost) formatUsageCost(value) else formatUsageTokens(value.toLong())
+  precise: Boolean = false,
+): String =
+  when {
+    metric == UsageMetric.Cost -> formatUsageCost(value, precise)
+    precise -> exactUsageNumber(value.toLong())
+    else -> formatUsageTokens(value.toLong())
+  }
 
 private fun scaled(
   value: Double,
@@ -61,11 +67,12 @@ internal fun usageShareText(
   marksPartialCost: Boolean,
 ): String {
   val totals = report.totals ?: return ""
+  val precise = report.query.agentId != null
   val cost = row.totals.knownCost
   val share = usageShare(row, report, metric)
   val percent = share?.let { Math.round(it * 100f) }
   if (metric == UsageMetric.Cost) {
-    val tokens = formatUsageTokens(row.totals.totalTokens)
+    val tokens = formatUsageMetric(row.totals.totalTokens.toDouble(), UsageMetric.Tokens, precise)
     return when {
       percent == null -> nativeString("Unknown pricing · \${tokens} tokens", tokens)
       totals.pricing == UsagePricing.Partial -> nativeString("\${percent}% of known cost · \${tokens} tokens", percent, tokens)
@@ -76,8 +83,8 @@ internal fun usageShareText(
   return when {
     totals.pricing == UsagePricing.Unknown -> ofTokens
     cost == null -> nativeString("\${share} · Unknown pricing", ofTokens)
-    marksPartialCost && row.totals.pricing == UsagePricing.Partial -> nativeString("\${share} · \${cost} partial", ofTokens, formatUsageCost(cost))
-    else -> listOf(ofTokens, formatUsageCost(cost)).joinToString(" · ")
+    marksPartialCost && row.totals.pricing == UsagePricing.Partial -> nativeString("\${share} · \${cost} partial", ofTokens, formatUsageCost(cost, precise))
+    else -> listOf(ofTokens, formatUsageCost(cost, precise)).joinToString(" · ")
   }
 }
 

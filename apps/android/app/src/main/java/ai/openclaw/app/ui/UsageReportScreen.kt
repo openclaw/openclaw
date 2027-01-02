@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -46,6 +47,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -72,6 +75,9 @@ internal fun LazyListScope.usageReportItems(
   names: UsageNames,
   onSelectMetric: (UsageMetric) -> Unit,
   onRetry: () -> Unit,
+  onOpenDailyValues: () -> Unit,
+  onChangePeriod: (() -> Unit)? = null,
+  onOpenAgent: ((String) -> Unit)? = null,
 ) {
   val report = state.report
   if (state.failed && report != null) {
@@ -104,18 +110,25 @@ internal fun LazyListScope.usageReportItems(
     }
 
     totals.totalTokens == 0L && (report.activity?.userMessages ?: 0L) == 0L -> {
-      item { ClawEmptyState(nativeString("No usage in this period")) }
+      item {
+        ClawEmptyState(
+          title = nativeString("No usage in this period"),
+          action = onChangePeriod?.let { change -> { ClawSecondaryButton(nativeString("Change period"), change) } },
+        )
+      }
     }
 
     else -> {
       val shown = if (totals.pricing == UsagePricing.Unknown) UsageMetric.Tokens else metric
       if (report.incomplete) item { WorkNote(nativeString("Some totals are still being calculated.")) }
-      item { UsageTotalsCard(report, totals, shown, onSelectMetric) }
+      item { UsageTotalsCard(report, totals, shown, onSelectMetric, onOpenDailyValues) }
       item {
         WorkPair(
           first = {
-            UsageRanking(nativeString("Agents"), report.agents, shown) { row ->
-              UsageRankRow(row, report, shown, names.agentName(row.id), marksPartialCost = true) { UsageAgentIcon(names, row.id) }
+            if (report.query.agentId == null) {
+              UsageRanking(nativeString("Agents"), report.agents, shown) { row ->
+                UsageRankRow(row, report, shown, names.agentName(row.id), marksPartialCost = true, onClick = onOpenAgent?.let { open -> { open(row.id) } }) { UsageAgentIcon(names, row.id) }
+              }
             }
             UsageRanking(nativeString("Models"), report.models, shown) { row ->
               UsageRankRow(row, report, shown, names.modelName(row), marksPartialCost = false) {
@@ -124,7 +137,7 @@ internal fun LazyListScope.usageReportItems(
             }
           },
           second = {
-            UsageTypes(totals, shown)
+            UsageTypes(totals, shown, precise = report.query.agentId != null)
             report.activity?.let { UsageActivityRows(it, report.query.days) }
           },
         )
@@ -139,17 +152,19 @@ private fun UsageTotalsCard(
   totals: UsageTotals,
   metric: UsageMetric,
   onSelectMetric: (UsageMetric) -> Unit,
+  onOpenDailyValues: () -> Unit,
 ) {
-  ClawPanel(Modifier.padding(start = 6.dp, top = 6.dp, end = 6.dp, bottom = 12.dp), contentPadding = PaddingValues(start = 10.dp, top = 10.dp, end = 10.dp, bottom = 10.dp)) {
+  val precise = report.query.agentId != null
+  ClawPanel(Modifier.padding(start = 6.dp, top = 6.dp, end = 6.dp, bottom = 12.dp), contentPadding = PaddingValues(start = 10.dp, top = 10.dp, end = 10.dp, bottom = 4.dp)) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       val selectable = totals.pricing != UsagePricing.Unknown
-      UsageStat(nativeString("Tokens"), formatUsageTokens(totals.totalTokens), selected = selectable && metric == UsageMetric.Tokens, onSelect = { onSelectMetric(UsageMetric.Tokens) }.takeIf { selectable })
+      UsageStat(nativeString("Tokens"), formatUsageMetric(totals.totalTokens.toDouble(), UsageMetric.Tokens, precise), selected = selectable && metric == UsageMetric.Tokens, onSelect = { onSelectMetric(UsageMetric.Tokens) }.takeIf { selectable })
       val cost = totals.knownCost
       if (cost == null) {
         UsageStat(nativeString("Cost"), null, selected = false, onSelect = null)
       } else {
         val label = if (totals.pricing == UsagePricing.Partial) nativeString("Known cost") else nativeString("Recorded cost")
-        UsageStat(label, formatUsageCost(cost), selected = metric == UsageMetric.Cost, onSelect = { onSelectMetric(UsageMetric.Cost) })
+        UsageStat(label, formatUsageCost(cost, precise), selected = metric == UsageMetric.Cost, onSelect = { onSelectMetric(UsageMetric.Cost) })
       }
     }
     if (totals.pricing == UsagePricing.Partial) {
@@ -163,6 +178,38 @@ private fun UsageTotalsCard(
         Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
       )
     }
+    report.change(metric)?.takeIf { totals.pricing == UsagePricing.Known }?.let { UsageChange(it, metric, report.query.days) }
+    if (report.daily.isNotEmpty()) UsageDailyChart(UsageSeries(report, metric), onOpenDailyValues)
+  }
+}
+
+@Composable
+private fun UsageChange(
+  change: Int,
+  metric: UsageMetric,
+  days: Long,
+) {
+  val percent = kotlin.math.abs(change)
+  val summary =
+    when {
+      metric == UsageMetric.Cost && change > 0 -> nativeString("\${percent}% higher cost", percent)
+      metric == UsageMetric.Cost -> nativeString("\${percent}% lower cost", percent)
+      change > 0 -> nativeString("\${percent}% more tokens", percent)
+      else -> nativeString("\${percent}% fewer tokens", percent)
+    }
+  val sentence = nativeString("\${change} than the previous \${days} days", summary, days)
+  val textColor = ClawTheme.colors.text
+  Row(Modifier.padding(start = 6.dp, top = 12.dp, end = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Icon(ImageVector.vectorResource(if (change > 0) R.drawable.ic_symbol_arrow_upward else R.drawable.ic_symbol_arrow_downward), contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted)
+    Text(
+      buildAnnotatedString {
+        append(sentence)
+        val start = sentence.indexOf(summary)
+        if (start >= 0) addStyle(SpanStyle(color = textColor, fontWeight = FontWeight.Bold), start, start + summary.length)
+      },
+      style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp),
+      color = ClawTheme.colors.textMuted,
+    )
   }
 }
 
@@ -221,6 +268,7 @@ private fun UsageRankRow(
   metric: UsageMetric,
   title: String,
   marksPartialCost: Boolean,
+  onClick: (() -> Unit)? = null,
   leading: @Composable () -> Unit,
 ) {
   val value = row.totals.value(metric)
@@ -230,7 +278,8 @@ private fun UsageRankRow(
       detail = usageShareText(row, report, metric, marksPartialCost),
       horizontalPadding = 10.dp,
       leading = leading,
-      trailing = { Text(value?.let { formatUsageMetric(it, metric) } ?: "—", style = ClawTheme.type.body.copy(fontWeight = FontWeight.Bold), color = ClawTheme.colors.text) },
+      trailing = { Text(value?.let { formatUsageMetric(it, metric, precise = report.query.agentId != null) } ?: "—", style = ClawTheme.type.body.copy(fontWeight = FontWeight.Bold), color = ClawTheme.colors.text) },
+      onClick = onClick,
     )
     usageShare(row, report, metric)?.let { share ->
       Box(
@@ -264,6 +313,7 @@ internal fun UsageAgentIcon(
 private fun UsageTypes(
   totals: UsageTotals,
   metric: UsageMetric,
+  precise: Boolean,
 ) {
   WorkSectionLabel(
     when {
@@ -273,10 +323,14 @@ private fun UsageTypes(
     },
   )
   val cost = metric == UsageMetric.Cost
-  WorkRow(nativeString("Input"), value = if (cost) formatUsageCost(totals.inputCost) else formatUsageTokens(totals.input))
-  WorkRow(nativeString("Cache read"), value = if (cost) formatUsageCost(totals.cacheReadCost) else formatUsageTokens(totals.cacheRead))
-  WorkRow(nativeString("Output"), value = if (cost) formatUsageCost(totals.outputCost) else formatUsageTokens(totals.output))
-  WorkRow(nativeString("Cache write"), value = if (cost) formatUsageCost(totals.cacheWriteCost) else formatUsageTokens(totals.cacheWrite))
+  listOf(
+    Triple(nativeString("Input"), totals.input, totals.inputCost),
+    Triple(nativeString("Cache read"), totals.cacheRead, totals.cacheReadCost),
+    Triple(nativeString("Output"), totals.output, totals.outputCost),
+    Triple(nativeString("Cache write"), totals.cacheWrite, totals.cacheWriteCost),
+  ).forEach { (label, tokens, price) ->
+    WorkRow(label, value = formatUsageMetric(if (cost) price else tokens.toDouble(), metric, precise))
+  }
   if (!cost) totals.cachedInputShare?.let { WorkNote(nativeString("\${percent}% of input was read from cache.", Math.round(it * 100))) }
 }
 

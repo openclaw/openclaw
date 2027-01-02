@@ -1318,6 +1318,8 @@ class NodeRuntime internal constructor(
   private var usageIncompleteRetryJob: Job? = null
   private val usageReportLoader = UsageReportLoader(scope, ::requestUsageReport)
   val usageReportState: StateFlow<UsageReportState> = usageReportLoader.state
+  private val agentUsageReportLoader = UsageReportLoader(scope, ::requestUsageReport)
+  val agentUsageReportState: StateFlow<UsageReportState> = agentUsageReportLoader.state
   private val skillsSummary = GatewaySummaryOwner<List<GatewaySkillSummary>>()
   val skillsState: StateFlow<GatewaySummaryState<List<GatewaySkillSummary>>> = skillsSummary.state
   private val _skillsAgentId = MutableStateFlow<String?>(null)
@@ -1932,6 +1934,7 @@ class NodeRuntime internal constructor(
       usageIncompleteRetryJob = null
       usageSummary.reset()
       usageReportLoader.reset()
+      agentUsageReportLoader.reset()
     }
     skillsSummary.reset()
     _skillsAgentId.value = null
@@ -2891,7 +2894,9 @@ class NodeRuntime internal constructor(
 
   fun refreshUsage() = launchGatewayRefresh { refreshUsageFromGateway() }
 
-  fun loadUsageReport(query: UsageQuery) = usageReportLoader.load(query)
+  fun loadUsageReport(query: UsageQuery) = (if (query.agentId == null) usageReportLoader else agentUsageReportLoader).load(query)
+
+  fun clearAgentUsageReport() = agentUsageReportLoader.reset()
 
   private suspend fun requestUsageReport(paramsJson: String): JsonObject? {
     val gatewayScope = requireNotNull(captureGatewayDataScope())

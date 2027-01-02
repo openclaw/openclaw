@@ -36,5 +36,35 @@ class GatewayUsageReportTest {
     assertEquals("165K", formatUsageTokens(165_000))
   }
 
+  @Test
+  fun dailySeriesFillsQuietDaysAndDropsAnUnreliableProviderSplit() {
+    fun day(
+      date: String,
+      tokens: Int,
+    ) = """{"date":"$date","totalTokens":$tokens,"totalCost":0.1,"missingCostEntries":0}"""
+    val report =
+      requireNotNull(
+        parseGatewayUsageReport(
+          Json
+            .parseToJsonElement(
+              """{"totals":${day("", 30)},"aggregates":{"costDaily":[${day("2026-12-28", 10)},${day("2026-12-30", 20)}],"modelDaily":[
+                {"date":"2026-12-28","provider":"openai","tokens":6,"cost":0.1,"count":1},{"date":"2026-12-28","provider":"openai","tokens":4,"cost":0,"count":1},
+                {"date":"2026-12-30","provider":"openai","tokens":5,"cost":0.1,"count":1}]}}""",
+            ).jsonObject,
+          UsageQuery(LocalDate.of(2026, 12, 28), LocalDate.of(2026, 12, 30)),
+        ),
+      )
+
+    assertEquals(listOf(10L, 0L, 20L), report.daily.map { it.totals.totalTokens })
+    assertEquals(listOf(UsageProviderDay("openai", 10L, 0.1)), report.daily.first().providers)
+    assertEquals(emptyList<UsageProviderDay>(), report.daily.last().providers)
+    val before = requireNotNull(report.totals).copy(totalTokens = 40L)
+    assertEquals(-25, report.copy(previousTotals = before).change(UsageMetric.Tokens))
+    assertNull(report.copy(previousTotals = before.copy(missingCostEntries = 1L)).change(UsageMetric.Cost))
+    val large = report.copy(totals = before.copy(totalTokens = 250_000_000L), previousTotals = before.copy(totalTokens = 10L))
+    assertEquals(Int.MAX_VALUE, large.change(UsageMetric.Tokens))
+    assertEquals(UsageQuery(LocalDate.of(2026, 12, 25), LocalDate.of(2026, 12, 27)), report.query.previous())
+  }
+
   private fun parse(raw: String): GatewayUsageReport? = parseGatewayUsageReport(Json.parseToJsonElement(raw).jsonObject, query)
 }

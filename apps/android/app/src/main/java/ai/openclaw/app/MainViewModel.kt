@@ -105,6 +105,9 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.SavedStateHandle
@@ -654,6 +657,8 @@ class MainViewModel internal constructor(
   val cronRunHistoryState: StateFlow<GatewayCronRunHistoryState> = runtimeState(initial = GatewayCronRunHistoryState.Idle) { it.cronRunHistoryState }
   val cronActionState: StateFlow<GatewayCronActionState> = runtimeState(initial = GatewayCronActionState.Idle) { it.cronActionState }
   val pendingCronRunJobIds: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.pendingCronRunJobIds }
+  internal var usageSelection by mutableStateOf(UsageSelection())
+  val agentUsageReportState: StateFlow<UsageReportState> = runtimeState(initial = UsageReportState()) { it.agentUsageReportState }
   val usageReportState: StateFlow<UsageReportState> = runtimeState(initial = UsageReportState()) { it.usageReportState }
   internal val usageState = runtimeState(initial = GatewaySummaryState<GatewayUsageSummary>()) { it.usageState }
   internal val skillsState = runtimeState(initial = GatewaySummaryState<List<GatewaySkillSummary>>()) { it.skillsState }
@@ -1892,6 +1897,8 @@ class MainViewModel internal constructor(
   ): Unit = ensureRuntime().deleteCronJob(id, configRevision)
 
   fun refreshUsage(): Unit = ensureRuntime().refreshUsage()
+
+  fun clearAgentUsageReport(): Unit = ensureRuntime().clearAgentUsageReport()
 
   fun loadUsageReport(query: UsageQuery): Unit = ensureRuntime().loadUsageReport(query)
 
