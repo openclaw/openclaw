@@ -628,7 +628,8 @@ export class TranscriptScrollOwner {
     if (!moving) {
       this.#previousStart = undefined;
     }
-    if (this.#resizeBox() || interacting || (moving && !this.touching)) {
+    const resizing = this.#resizeBox() || (!moving && this.#previousStart);
+    if (resizing || interacting || (moving && !this.touching)) {
       this.schedule();
     } else if (!this.#frame && !this.gliding && this.#written === null && !this.#restPublished) {
       this.#restPublished = true;

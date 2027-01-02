@@ -848,18 +848,24 @@ it.each([
   },
 );
 
-it("moves only as far as asked when a later scroll ends where the top used to be", async () => {
-  const { host, thread, wheel } = await mount();
-  const range = thread.scrollHeight - thread.clientHeight;
-  await wheel(-300);
-  await frames(30);
-  height(host, "row-55", 500);
-  await expect.poll(() => thread.scrollHeight - thread.clientHeight).toBe(range + 400);
-  await frames(30);
-  await wheel(400 - thread.scrollTop);
-  await frames(30);
-  expect(thread.scrollTop).toBe(400);
-});
+it.each([
+  ["after scrolling stopped", 30, "row-55"],
+  ["while still scrolling", 0, "row-51"],
+])(
+  "moves only as far as asked when a message grew %s and a later scroll ends where the top used to be",
+  async (_, rest, key) => {
+    const { host, thread, wheel } = await mount();
+    const range = thread.scrollHeight - thread.clientHeight;
+    await wheel(-300);
+    await frames(rest);
+    height(host, key, 500);
+    await expect.poll(() => thread.scrollHeight - thread.clientHeight).toBe(range + 400);
+    await frames(30);
+    await wheel(400 - thread.scrollTop);
+    await frames(30);
+    expect(thread.scrollTop).toBe(400);
+  },
+);
 
 it("reaches the first message left when the old one is gone after a jump to the top", async () => {
   const { host, thread, top, visible } = await mount();
