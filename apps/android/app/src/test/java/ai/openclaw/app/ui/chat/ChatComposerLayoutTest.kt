@@ -2595,7 +2595,8 @@ class ChatComposerLayoutTest {
     ) {
       val gate = CompletableDeferred<Unit>()
       withChatSendRequests(onSendJob = sendJob::set, responseGate = gate, sendFailure = failure) { sent ->
-        editor.performClick().performTextReplacement(text)
+        editor.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+        editor.performTextReplacement(text)
         composeRule.onNodeWithContentDescription(nativeString("Send message")).assertIsEnabled().performClick()
         composeRule.waitUntil { composeRule.runOnIdle { sent.isNotEmpty() } }
         beforeSettlement()
