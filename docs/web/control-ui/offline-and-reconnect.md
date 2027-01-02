@@ -48,11 +48,15 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
 | Request with no reply or acceptance                          | Usually 60 seconds, unless a reply is progressing     |
 
-A reply in one chat does not extend the wait for another request. If the
-connection is still receiving data when that wait ends, only the unanswered
-request times out. Other replies and history downloads keep going. By default,
-a send on a completely silent connection can trigger a reconnect in about
-33 seconds. A longer opening-history timeout still applies.
+A reply in one chat does not extend the wait for another request. If data is
+still arriving, the browser can time out just the unanswered request. It also
+checks whether the Gateway still answers requests. If only events arrive and
+the check goes unanswered for 15 seconds, the browser reconnects.
+
+On a completely silent connection, a send that Chat can retry normally triggers
+a reconnect in about 33 seconds. Chat does not replay a confirmed queued
+`/reset` command, so it waits up to 60 seconds for its acknowledgment. A longer
+opening-history timeout still applies.
 
 When assistant text arrives for a send with a finite timeout, Chat keeps waiting
 for the acknowledgment within that original timeout. Without a client timeout,
