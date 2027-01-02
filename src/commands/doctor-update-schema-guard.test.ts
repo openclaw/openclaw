@@ -392,13 +392,20 @@ it.each<AdmissionCase>([
 it("retains a verified canonical backup before permitting the normal schema migration", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const f = await legacyAgentFixture(true);
+    const unrelated = path.join(resolveStateDir(), "Planning\\Q4.md");
+    const configPath =
+      path.sep === "/" ? path.join(resolveStateDir(), "site\\prod.json") : state.configPath;
+    if (path.sep === "/") {
+      fs.writeFileSync(unrelated, "notes");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    }
     const config = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
     config.agents = {
       ...config.agents,
       defaults: { ...config.agents?.defaults, heartbeat: { every: "30m" } },
     };
-    writeFixtureJsonSync(state.configPath, config);
-    const configBytes = fs.readFileSync(state.configPath);
+    writeFixtureJsonSync(configPath, config);
+    const configBytes = fs.readFileSync(configPath);
     const logs = runtime();
     const create = vi.spyOn(backupCreate, "createBackupArchive");
     const verify = vi.spyOn(backupVerify, "verifyBackupArchive");
@@ -416,7 +423,7 @@ it("retains a verified canonical backup before permitting the normal schema migr
             onVerifiedBackup,
           });
           expect(fs.readFileSync(f.pathname)).toEqual(f.bytes);
-          expect(fs.readFileSync(state.configPath)).toEqual(configBytes);
+          expect(fs.readFileSync(configPath)).toEqual(configBytes);
           expect(verify).toHaveBeenCalledTimes(1);
           const identity = fs.statSync(f.pathname, { bigint: true });
           expect(onVerifiedBackup).toHaveBeenCalledExactlyOnceWith([
@@ -450,12 +457,23 @@ it("retains a verified canonical backup before permitting the normal schema migr
     expect(fs.existsSync(backup.archivePath)).toBe(true);
     const restoredRoot = state.path("restored");
     await backupRestoreCommand(runtime(), { archive: backup.archivePath, target: restoredRoot });
+    if (path.sep === "/") {
+      expect(fs.readFileSync(unrelated, "utf8")).toBe("notes");
+      expect(backup.skipped).toContainEqual(
+        expect.objectContaining({ reason: "nonportable", sourcePath: fs.realpathSync(unrelated) }),
+      );
+      expect(
+        fs.existsSync(
+          path.join(restoredRoot, buildBackupArchivePath(backup.archiveRoot, unrelated)),
+        ),
+      ).toBe(false);
+    }
     expect(
       fs.readFileSync(
-        path.join(restoredRoot, buildBackupArchivePath(backup.archiveRoot, state.configPath)),
+        path.join(restoredRoot, buildBackupArchivePath(backup.archiveRoot, configPath)),
       ),
     ).toEqual(configBytes);
-    expect(fs.readFileSync(state.configPath)).toEqual(configBytes);
+    expect(fs.readFileSync(configPath)).toEqual(configBytes);
     const facts = expectDefined(verify.mock.calls[0]?.[1], "verified archive coverage");
     const expectUnchanged = captureBytes([f.pathname]);
     await expect(

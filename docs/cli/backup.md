@@ -70,6 +70,12 @@ Preview again after cleanup. If a batch stops, keep the report. Retry only `not-
 - Each database is consistent on its own, but the archive is not one snapshot across all databases and config.
 - If a file changes during the backup, the command can fail. Retry when the workspace is idle.
 
+### Fix a backslash in a name
+
+On macOS and Linux, backups and fresh migration captures reject backslashes within captured directories or relative `$include` paths. Captured roots are exempt. With `--only-config`, `site\prod.json` may restore as `site/prod.json`.
+
+Rename affected entries, update references (`$include`, `OPENCLAW_CONFIG_PATH`), run `openclaw config validate`, retry and verify. Check for missed uploads.
+
 ### Verify an archive
 
 `openclaw backup verify <archive>` checks the file list, paths, and every database in the archive. A database listed as `opaque` was copied but not checked. Archives from older releases report `sqliteInventoryVerified: false`.

@@ -154,6 +154,24 @@ it.each([
     }),
 );
 
+it.skipIf(process.platform === "win32")(
+  "refuses to publish an external config whose relative include would change on restore",
+  () =>
+    withState({ layout: "split" }, async (state) => {
+      const name = "site\\prod.json";
+      await state.writeConfig({
+        $include: name,
+        agents: { ownership: "explicit", entries: { main: {} } },
+      });
+      await fs.writeFile(path.join(path.dirname(state.configPath), name), "{}");
+      const output = state.path("backup.tar.gz");
+      await expect(backup({ output, includeWorkspace: false })).rejects.toThrow(
+        /backslash.*site\\prod\.json.*[Rr]ename.*update.*\$include.*retry/u,
+      );
+      await expectMissing(output);
+    }),
+);
+
 it("keeps workspace includes while only-config excludes them", () =>
   withState({ layout: "state-only" }, async (state) => {
     const workspace = state.statePath("workspace");
