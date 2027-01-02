@@ -1,7 +1,7 @@
-import { isAnthropicOAuthApiKey } from "@openclaw/ai/internal/anthropic";
+import { isAnthropicOAuthApiKey, usesFoundryBearerAuth } from "@openclaw/ai/internal/anthropic";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
-import type { AuthProfileStore } from "./auth-profiles/types.js";
+import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import { resolveAuthProfileFailureReason } from "./embedded-agent-runner/run/auth-profile-failure-policy.js";
 import { isFailoverError } from "./failover/error.js";
@@ -21,11 +21,27 @@ export function isUsageLimitError(error: unknown): boolean {
   return isFailoverError(error) && (error.reason === "rate_limit" || error.reason === "billing");
 }
 
-function usesApiKey({ auth, model }: HostAccount): boolean {
-  return (
-    auth.mode === "api-key" &&
-    !(model.api === "anthropic-messages" && isAnthropicOAuthApiKey(auth.apiKey))
-  );
+function billingRoute(
+  model: HostAccount["model"],
+  credential: AuthProfileCredential | HostAccount["auth"],
+) {
+  const mode = "type" in credential ? credential.type : credential.mode;
+  if (mode === "oauth" || mode === "token") {
+    return "subscription";
+  }
+  if (
+    model.api !== "anthropic-messages" ||
+    model.provider === "github-copilot" ||
+    usesFoundryBearerAuth(model)
+  ) {
+    return "paid";
+  }
+  if ("keyRef" in credential && credential.keyRef && !credential.key) {
+    return "unresolved";
+  }
+  const key =
+    "mode" in credential ? credential.apiKey : "key" in credential ? credential.key : undefined;
+  return isAnthropicOAuthApiKey(key) ? "subscription" : "paid";
 }
 
 function skipUnavailable(error: unknown) {
@@ -64,7 +80,7 @@ export async function completeWithOtherAccounts(params: {
   };
   const retry = async () => {
     const tried = new Set([failed.auth.profileId]);
-    let allowKeys = usesApiKey(failed);
+    let allowKeys = billingRoute(failed.model, failed.auth) === "paid";
     for (;;) {
       const store = await ensureAuthProfileStoreAsync(context.agentDir, {
         readOnly: true,
@@ -85,7 +101,7 @@ export async function completeWithOtherAccounts(params: {
           profileId &&
           !tried.has(profileId) &&
           store.profiles[profileId] &&
-          (allowKeys || store.profiles[profileId].type !== "api_key"),
+          (allowKeys || billingRoute(failed.model, store.profiles[profileId]) !== "paid"),
       );
       if (!attempt?.profileId) {
         return undefined;
@@ -94,14 +110,14 @@ export async function completeWithOtherAccounts(params: {
       tried.add(profileId);
       const next = await params.prepareAccount(profileId, store, signal).catch(skipUnavailable);
       assertCurrent();
-      if (
-        !next ||
-        next.auth.profileId !== profileId ||
-        (!allowKeys && next.auth.mode === "api-key")
-      ) {
+      if (!next || next.auth.profileId !== profileId) {
         continue;
       }
-      allowKeys &&= usesApiKey(next);
+      const route = billingRoute(next.model, next.auth);
+      if (!allowKeys && route !== "subscription") {
+        continue;
+      }
+      allowKeys &&= route === "paid";
       try {
         const result = await params.complete(next, signal);
         assertCurrent();

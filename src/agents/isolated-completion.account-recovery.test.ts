@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { createOAuthRefreshCredential } from "./auth-profiles/credential-fixtures.test-support.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { FailoverError } from "./failover/error.js";
@@ -25,6 +26,9 @@ const provider = "test";
 const [first, backup, third] = ["test:a", "test:b", "test:c"] as const;
 const rateLimit = "429 Too many requests. Retry after 90 seconds.";
 const limited = isolatedErrorReply(rateLimit);
+const setupToken = (id: string) => `sk-ant-oat01-example-${id}`;
+const signIns = ["oauth", "shared-oauth", "token", "setup", "setup-ref"];
+const paidKeys = ["api_key", "paid-ref"];
 let store: AuthProfileStore;
 
 function saveAccounts(...types: string[]) {
@@ -33,12 +37,25 @@ function saveAccounts(...types: string[]) {
   ids.forEach((id, i) => {
     const type = types[i];
     const authFlow = type === "shared-oauth" ? "chatgpt-token-sharing" : undefined;
-    store.profiles[id] =
-      type === "token"
-        ? { type, provider, token: id }
-        : type === "api_key" || type === "setup"
-          ? { type: "api_key", provider, key: type === "setup" ? "sk-ant-oat01-example" : id }
+    if (type === "setup-ref" || type === "paid-ref") {
+      const ref = type === "setup-ref" ? "TEST_SETUP" : "TEST_PAID";
+      store.profiles[id] = {
+        type: "api_key",
+        provider,
+        keyRef: { source: "env", provider: "default", id: ref },
+      };
+    } else if (type === "setup" || type === "api_key") {
+      store.profiles[id] = {
+        type: "api_key",
+        provider,
+        key: type === "setup" ? setupToken(id) : id,
+      };
+    } else {
+      store.profiles[id] =
+        type === "token"
+          ? { type, provider, token: id }
           : createOAuthRefreshCredential({ provider, access: id, authFlow });
+    }
   });
 }
 
@@ -50,10 +67,18 @@ beforeEach(() => {
   mocks.prepareSimpleCompletionModel.mockImplementation(
     async ({ profileId = first, authStore = store }) => {
       const profile = authStore.profiles[profileId];
+      const apiKey = profile.keyRef
+        ? mintSecretSentinel(
+            profile.keyRef.id === "TEST_SETUP" ? setupToken(profileId) : profileId,
+            {
+              label: "isolated-auth",
+            },
+          )
+        : (profile.key ?? profileId);
       const mode = profile.type === "api_key" ? "api-key" : profile.type;
       return {
         model: { provider, id: "haiku", api: "anthropic-messages" },
-        auth: { apiKey: profile.key ?? profileId, mode, profileId, source: `profile:${profileId}` },
+        auth: { apiKey, mode, profileId, source: `profile:${profileId}` },
       };
     },
   );
@@ -109,46 +134,53 @@ it.each(["disconnected", "on hold"])("skips an account %s after dispatch", async
   expect(used()).toEqual([first, third]);
 });
 
-const signIns = ["oauth", "shared-oauth", "token"];
-it.each([
-  ...[...signIns, "api_key"].flatMap((from) => signIns.map((to) => [from, to])),
-  ["api_key", "api_key"],
-])("allows %s to %s", async (from, to) => {
-  saveAccounts(from, to);
-  dispatch.mockResolvedValueOnce(limited);
-  await expect(run()).resolves.toMatchObject({ text: backup });
-  expect(used()).toEqual([first, backup]);
+const credentials = [...signIns, ...paidKeys];
+const pairs = credentials.flatMap((from) => credentials.map((to) => [from, to]));
+for (const prefix of [[], ["api_key"]]) {
+  const limitedIds = prefix.length ? [first, backup] : [first];
+  const answer = prefix.length ? third : backup;
+  it.each(pairs)(`after ${limitedIds.length} limits: %s → %s`, async (from, to) => {
+    saveAccounts(...prefix, from, to);
+    limitedIds.forEach(() => dispatch.mockResolvedValueOnce(limited));
+    if (signIns.includes(from) && paidKeys.includes(to)) {
+      await expect(run()).rejects.toThrow(rateLimit);
+      expect(used()).toEqual(limitedIds);
+    } else {
+      await expect(run()).resolves.toMatchObject({ text: answer });
+      expect(used()).toEqual([...limitedIds, answer]);
+    }
+  });
+}
+
+it.each(["stale order", "replacement"])("blocks payment after %s", async (from) => {
+  saveAccounts("token", "api_key");
+  if (from === "stale order") {
+    store.order = { test: ["test:gone"] };
+  }
+  dispatch.mockImplementationOnce(async () => {
+    if (from === "replacement") {
+      saveAccounts("api_key", "api_key");
+    }
+    return limited;
+  });
+  await expect(run()).rejects.toThrow(rateLimit);
+  expect(used()).toEqual([first]);
 });
 
-it.each([...signIns, "setup", "stale order", "replacement"])(
-  "blocks payment after %s",
-  async (from) => {
-    saveAccounts(from === "stale order" || from === "replacement" ? "token" : from, "api_key");
-    if (from === "stale order") {
-      store.order = { test: ["test:gone"] };
-    }
-    dispatch.mockImplementationOnce(async () => {
-      if (from === "replacement") {
-        saveAccounts("api_key", "api_key");
-      }
-      return limited;
-    });
-    await expect(run()).rejects.toThrow(rateLimit);
-    expect(used()).toEqual([first]);
+it.each(paidKeys.flatMap((paid) => signIns.map((last) => [paid, last])))(
+  "skips %s but tries %s after a billing limit",
+  async (paid, last) => {
+    saveAccounts("token", paid, last);
+    dispatch.mockResolvedValueOnce(
+      isolatedErrorReply("Your credit balance is too low to access the API."),
+    );
+    await expect(run()).resolves.toMatchObject({ text: third });
+    expect(used()).toEqual([first, third]);
   },
 );
 
-it("skips a paid key but tries the next sign-in after a billing limit", async () => {
-  saveAccounts("token", "api_key", "token");
-  dispatch.mockResolvedValueOnce(
-    isolatedErrorReply("Your credit balance is too low to access the API."),
-  );
-  await expect(run()).resolves.toMatchObject({ text: third });
-  expect(used()).toEqual([first, third]);
-});
-
-it.each(["token", "setup"])("never returns to a key after %s", async (middle) => {
-  saveAccounts("api_key", middle, "api_key");
+it.each(signIns)("stays off paid keys when a second sign-in (%s) fails", async (middle) => {
+  saveAccounts("token", middle, "api_key");
   dispatch.mockResolvedValueOnce(limited).mockResolvedValueOnce(limited);
   await expect(run()).rejects.toThrow(rateLimit);
   expect(used()).toEqual([first, backup]);
