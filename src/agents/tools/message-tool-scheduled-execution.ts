@@ -41,6 +41,7 @@ export async function prepareMessageActionAccount(input: {
     const selection = await resolveMessageChannelSelection({
       cfg,
       channel: requestedChannel,
+      action: action === "broadcast" ? undefined : action,
       fallbackChannel:
         action === "read" && requestedChannel ? undefined : toolContext?.currentChannelProvider,
       agentId,

@@ -8,6 +8,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { projectEmbeddedMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import { createMessageTool } from "../../agents/tools/message-tool-execution.js";
+import { prepareMessageActionAccount } from "../../agents/tools/message-tool-scheduled-execution.js";
 import { chunkText } from "../../auto-reply/chunk.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { formatMessageCliText } from "../../commands/message-format.js";
@@ -585,6 +586,123 @@ describe("broadcast send outcomes through native actions", () => {
     ]);
     expect(JSON.stringify(result.toolResult?.content)).not.toContain(text);
   }
+  describe("action-only message routing", () => {
+    const room = "group:42";
+    const provider = "group-chat";
+    const toolContext = {
+      currentChannelProvider: provider,
+      currentChannelId: "42",
+      currentMessagingTarget: room,
+    };
+    const cfg: OpenClawConfig = {
+      channels: { [provider]: { enabled: true }, archive: { enabled: true } },
+    };
+
+    function installChannels() {
+      const receive = vi.fn(async () => jsonResult({ ok: true, messageId: "delivered" }));
+      const archive = vi.fn(async () => jsonResult({ ok: true, messageId: "other" }));
+      function plugin(id: string, handleAction: Actions["handleAction"]): ChannelPlugin {
+        return {
+          ...createChannelTestPluginBase({ id, capabilities: { chatTypes: ["group"] } }),
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          actions: {
+            describeMessageTool: () => ({ actions: id === provider ? ["send"] : ["read"] }),
+            supportsAction: ({ action }) => action === (id === provider ? "send" : "read"),
+            handleAction,
+          },
+        };
+      }
+      setActivePluginRegistry(
+        createTestRegistry([
+          { pluginId: provider, plugin: plugin(provider, receive), source: "test" },
+          { pluginId: "archive", plugin: plugin("archive", archive), source: "test" },
+        ]),
+      );
+      return { receive, archive };
+    }
+
+    it("delivers an implicit group reply once through the current action handler", async () => {
+      const { receive, archive } = installChannels();
+      const result = await runMessageAction({
+        ...sourceInput,
+        cfg,
+        sessionKey: "agent:main:group-chat:group:42",
+        toolContext,
+        params: { message: "hello" },
+      });
+      expect(result).toMatchObject({
+        kind: "send",
+        handledBy: "plugin",
+        channel: provider,
+        to: room,
+      });
+      expect(receive).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ action: "send", params: expect.objectContaining({ to: room }) }),
+      );
+      expect(archive).not.toHaveBeenCalled();
+    });
+
+    it("keeps the current group fallback for an unavailable channel", async () => {
+      const { receive } = installChannels();
+      const result = await runMessageAction({
+        cfg,
+        action: "send",
+        toolContext,
+        params: { channel: "missing-provider", target: room, message: "hello" },
+      });
+      expect(result).toMatchObject({
+        kind: "send",
+        handledBy: "plugin",
+        channel: provider,
+        to: room,
+      });
+      expect(receive).toHaveBeenCalledOnce();
+    });
+
+    it("does not redirect a declined send to the current group", async () => {
+      const { receive, archive } = installChannels();
+      const outcome = await runMessageAction({
+        cfg,
+        action: "send",
+        toolContext,
+        params: { channel: "archive", target: room, message: "hello" },
+      }).catch((error: unknown) => error);
+      expect(archive).not.toHaveBeenCalled();
+      expect(receive.mock.calls.length, "unexpected delivery to current group").toBe(0);
+      expect(outcome).toEqual(new Error("Message action send not supported for channel archive."));
+    });
+
+    it("rejects an implicit send declined by the current group instead of reporting private success", async () => {
+      const { receive, archive } = installChannels();
+      await expect(
+        runMessageAction({
+          ...sourceInput,
+          cfg,
+          sessionKey: "agent:main:archive:group:42",
+          toolContext: { ...toolContext, currentChannelProvider: "archive" },
+          params: { message: "hello" },
+        }),
+      ).rejects.toThrow("Message action send not supported for channel archive.");
+      expect(archive).not.toHaveBeenCalled();
+      expect(receive).not.toHaveBeenCalled();
+    });
+
+    it("keeps the selected action-only provider during explicit account preflight", async () => {
+      installChannels();
+      const params = { channel: provider, target: room, accountId: "default", message: "hello" };
+      await prepareMessageActionAccount({
+        cfg,
+        params,
+        action: "send",
+        requestedChannel: params.channel,
+        requestedAccountId: params.accountId,
+        hasChannelTurnContext: true,
+        toolContext: { ...toolContext, currentChannelProvider: "archive" },
+      });
+      expect(params).toMatchObject({ channel: provider });
+    });
+  });
+
   describe("runMessageAction send validation", () => {
     beforeEach(() => {
       setPlugin(workspaceTestPlugin);

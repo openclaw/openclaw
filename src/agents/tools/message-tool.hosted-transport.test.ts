@@ -305,7 +305,9 @@ it("retains scheduled invocation config through bound Gateway dispatch after pre
         details: { ok: true, config: cfg.tools?.allow?.includes("message") ? "A" : "B", accountId },
       }),
     );
+    const looksLikeId = vi.fn((raw: string) => raw === "alice");
     const plugin = gatewayPlugin("read", providerRead);
+    plugin.messaging = { targetResolver: { looksLikeId } };
     const owner = createTestPluginRegistry();
     const record = createPluginRecord({ id: plugin.id, origin: "bundled" });
     owner.registry.plugins.push(record);
@@ -410,6 +412,7 @@ it("retains scheduled invocation config through bound Gateway dispatch after pre
     release.resolve();
     expect((await pending).details).toMatchObject({ ok: true, config: "A", accountId: "default" });
     expect(dispatched).toHaveBeenCalledOnce();
+    expect(looksLikeId).toHaveBeenCalledWith("alice", "alice");
     expect(providerRead.mock.calls[0]?.[0].cfg).toMatchObject(configA);
     expect(turns.readMessageActionInvocationConfig(capability)).toBeUndefined();
 

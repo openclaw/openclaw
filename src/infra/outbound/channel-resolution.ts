@@ -2,7 +2,7 @@ import { hasChannelMessageSender } from "../../channels/message/adapter.js";
 import type { ChannelMessageAdapterShape } from "../../channels/message/types.js";
 import { getChannelPlugin, getLoadedChannelPlugin } from "../../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -11,6 +11,10 @@ import {
   isDeliverableMessageChannel,
   normalizeMessageChannel,
 } from "../../utils/message-channel.js";
+import {
+  hasMessageActionPollSender,
+  hasChannelMessageActionHandler,
+} from "./channel-action-support.js";
 import {
   bootstrapOutboundChannelPlugin,
   bootstrapOutboundChannelPluginAsync,
@@ -26,14 +30,9 @@ function getOutboundRuntimeRegistry(): PluginRegistry | null {
   return getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
 }
 
-type OutboundChannelResolutionParams = {
-  channel: string;
-  cfg?: OpenClawConfig;
-  agentId?: string;
-  allowBootstrap?: boolean;
-};
-
 type BootstrapRequest = Parameters<typeof bootstrapOutboundChannelPlugin>[0];
+
+type OutboundChannelResolutionParams = BootstrapRequest & { allowBootstrap?: boolean };
 
 function resolveSendCapableMessageAdapter(
   plugin: ChannelPlugin | undefined,
@@ -45,10 +44,14 @@ function resolveSendCapableMessageAdapter(
 function hasOutboundSurface(
   plugin: ChannelPlugin | undefined,
   requireActivatedRuntime = false,
+  action?: ChannelMessageActionName,
 ): boolean {
-  return requireActivatedRuntime
-    ? hasChannelMessageSender(plugin)
-    : Boolean(plugin?.outbound ?? resolveSendCapableMessageAdapter(plugin));
+  return (
+    hasChannelMessageActionHandler(plugin, action) ||
+    (requireActivatedRuntime
+      ? hasChannelMessageSender(plugin) || hasMessageActionPollSender(plugin, action)
+      : Boolean(plugin?.outbound ?? resolveSendCapableMessageAdapter(plugin)))
+  );
 }
 
 function resolveRuntimeOutboundPluginCandidate(params: {
@@ -57,10 +60,11 @@ function resolveRuntimeOutboundPluginCandidate(params: {
   setupFallback?: ChannelPlugin;
   bundled?: ChannelPlugin;
   requireActivatedRuntime?: boolean;
+  action?: ChannelMessageActionName;
 }): ChannelPlugin | undefined {
   return (
     [params.loaded, params.runtime, params.bundled].find((plugin) =>
-      hasOutboundSurface(plugin, params.requireActivatedRuntime),
+      hasOutboundSurface(plugin, params.requireActivatedRuntime, params.action),
     ) ??
     (params.requireActivatedRuntime
       ? undefined
@@ -72,9 +76,10 @@ function resolveOutboundPluginFromRuntimeRegistry(
   channel: string,
   registry: PluginRegistry | null | undefined = getOutboundRuntimeRegistry(),
   requireActivatedRuntime = false,
+  action?: ChannelMessageActionName,
 ): ChannelPlugin | undefined {
   const plugin = findChannelPluginInRegistry(registry, channel);
-  return hasOutboundSurface(plugin, requireActivatedRuntime) ? plugin : undefined;
+  return hasOutboundSurface(plugin, requireActivatedRuntime, action) ? plugin : undefined;
 }
 
 function* resolveOutboundChannelPluginSteps(
@@ -89,17 +94,15 @@ function* resolveOutboundChannelPluginSteps(
       channel,
       getOutboundRuntimeRegistry() ?? undefined,
       true,
+      params.action,
     );
     if (active) {
       normalized = active.id;
     } else if (params.allowBootstrap === true) {
-      bootstrapRegistry = yield {
-        channel,
-        cfg: params.cfg,
-        agentId: params.agentId,
-      };
+      bootstrapRegistry = yield { ...params, channel };
       normalized =
-        resolveOutboundPluginFromRuntimeRegistry(channel, bootstrapRegistry, true)?.id ?? channel;
+        resolveOutboundPluginFromRuntimeRegistry(channel, bootstrapRegistry, true, params.action)
+          ?.id ?? channel;
       didBootstrap = true;
     }
   }
@@ -112,7 +115,7 @@ function* resolveOutboundChannelPluginSteps(
     normalized,
   );
   if (scopedPlugin) {
-    if (params.allowBootstrap !== true || hasOutboundSurface(scopedPlugin, true)) {
+    if (params.allowBootstrap !== true || hasOutboundSurface(scopedPlugin, true, params.action)) {
       return scopedPlugin;
     }
     if (didBootstrap) {
@@ -122,6 +125,7 @@ function* resolveOutboundChannelPluginSteps(
       normalized,
       yield { ...params, channel: normalized },
       true,
+      params.action,
     );
   }
 
@@ -131,6 +135,7 @@ function* resolveOutboundChannelPluginSteps(
     normalized,
     bootstrapRegistry,
     requireActivatedRuntime,
+    params.action,
   );
   const setupFallback = findChannelPluginInRegistry(
     bootstrapRegistry ?? getOutboundRuntimeRegistry(),
@@ -143,6 +148,7 @@ function* resolveOutboundChannelPluginSteps(
     setupFallback,
     bundled: bundledCurrent,
     requireActivatedRuntime,
+    action: params.action,
   });
   if (candidate) {
     return candidate;
@@ -152,16 +158,13 @@ function* resolveOutboundChannelPluginSteps(
     return undefined;
   }
 
-  const registry = yield {
-    channel: normalized,
-    cfg: params.cfg,
-    agentId: params.agentId,
-  };
+  const registry = yield { ...params, channel: normalized };
   return resolveRuntimeOutboundPluginCandidate({
     loaded: getLoadedChannelPlugin(normalized),
-    runtime: resolveOutboundPluginFromRuntimeRegistry(normalized, registry, true),
+    runtime: resolveOutboundPluginFromRuntimeRegistry(normalized, registry, true, params.action),
     bundled: getChannelPlugin(normalized),
     requireActivatedRuntime: true,
+    action: params.action,
   });
 }
 

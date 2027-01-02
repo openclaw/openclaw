@@ -487,11 +487,14 @@ describe("runMessageAction plugin dispatch", () => {
 
     it("leaves omitted outbound Gateway account selection remote in dry runs", async () => {
       setGatewayAccountPlugin({ outbound: { deliveryMode: "gateway" } });
-      const { prepareMessageRoute } = await import("./message-action-routing.js");
-      const route = await prepareMessageRoute({
-        input: { cfg: {}, action: "send", params: {}, dryRun: true },
-        actionParams: { channel: "accountchat", target: "channel:123", message: "hi" },
-      });
+      const { withMessageRoute } = await import("./message-action-routing.js");
+      const route = await withMessageRoute(
+        {
+          input: { cfg: {}, action: "send", params: {}, dryRun: true },
+          actionParams: { channel: "accountchat", target: "channel:123", message: "hi" },
+        },
+        (prepared) => prepared,
+      );
       expect(route.accountId).toBeUndefined();
       expect(route.params).not.toHaveProperty("accountId");
     });

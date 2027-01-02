@@ -331,7 +331,7 @@ it("keeps scheduled writes on the recorded account across warm cache changes", a
         action: "delete",
         channel: "telegram",
         accountId,
-        params: { target: `telegram:${target}`, messageId },
+        params: { target, messageId },
       });
 
       for (const callerOrigin of [
