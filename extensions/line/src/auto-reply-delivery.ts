@@ -1,9 +1,5 @@
 import type { messagingApi } from "@line/bot-sdk";
-import {
-  createChannelPartialDeliveryError,
-  isChannelPartialDeliveryError,
-} from "openclaw/plugin-sdk/channel-inbound";
-import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
@@ -13,18 +9,18 @@ import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking"
 import type { FlexContainer } from "./flex-templates/types.js";
 import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
-import { deliverLinePushBatches, getLineRecoveryText } from "./push-recovery.js";
+import { deliverLinePushBatches } from "./push-recovery.js";
 import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
 import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
 import { createLineQuickReply } from "./rich-messages.js";
-import { explainLineRefusal, lineReplyFailureAction } from "./send-retry.js";
+import { explainLineRefusal } from "./send-retry.js";
 import { pushMessagesLine, replyMessageLine } from "./send.js";
 import {
   buildTemplateMessageFromPayload,
   createFlexMessage,
   createLocationMessage,
 } from "./template-messages.js";
-import { boundLineTextMessages, resolveLineTextLimit } from "./text-limit.js";
+import { resolveLineTextLimit } from "./text-limit.js";
 import type { LineChannelData, LineQuickReplyItem } from "./types.js";
 
 type LineAutoReplyDeliveryResult =
@@ -49,7 +45,6 @@ export async function deliverLineAutoReply(params: {
   accountId?: string;
   cfg: OpenClawConfig;
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
-  onReplyError?: (err: unknown) => void;
 }): Promise<LineAutoReplyDeliveryResult> {
   const { payload, lineData, accountId, to } = params;
   const textLimit = resolveLineTextLimit(params);
@@ -109,12 +104,12 @@ export async function deliverLineAutoReply(params: {
     trackingId: lineData.trackingId,
   };
   const mediaMessages: messagingApi.Message[] = [];
-  let deliveryError: unknown;
+  let deliveryError: Error | undefined;
   for (const url of mediaUrls) {
     try {
       mediaMessages.push(await buildLineMediaMessage(url, mediaOpts, to));
     } catch (err) {
-      deliveryError ??= err;
+      deliveryError ??= toLineDeliveryError(err);
     }
   }
 
@@ -144,60 +139,30 @@ export async function deliverLineAutoReply(params: {
     chatId: to,
     messageId: payload.replyToId,
   });
-  let pending = applyLineQuoteToken(ordered, replyQuoteToken, {
+  const messages = applyLineQuoteToken(ordered, replyQuoteToken, {
     chatId: to,
     media: mediaMessages,
     location,
   });
   const options = { cfg: params.cfg, accountId };
-  try {
-    const replyToken = pending.length > 0 ? params.claimReplyToken?.() : undefined;
-    if (replyToken) {
-      pending = boundLineTextMessages(pending, textLimit);
-      const replyBatch = pending.slice(0, 5);
-      pending = pending.slice(replyBatch.length);
-      try {
-        await replyMessageLine(replyToken, replyBatch, options);
-        visibleReplySent = true;
-      } catch (error) {
-        const action = lineReplyFailureAction(error);
-        if (action === "stop") {
-          throw error;
-        }
-        if (action === "push") {
-          params.onReplyError?.(error);
-          pending = [...replyBatch, ...pending];
-        } else {
-          deliveryError ??= toLineDeliveryError(error);
-          pending = getLineRecoveryText(pending, textLimit);
-        }
-      }
-    }
-    if (pending.length > 0) {
-      const pushed = await deliverLinePushBatches({
-        messages: pending,
+  if (messages.length > 0) {
+    try {
+      await deliverLinePushBatches({
+        messages,
         textLimit,
+        preparationError: deliveryError,
+        claimReplyToken: params.claimReplyToken,
+        reply: async (token, batch) => ({
+          ...(await replyMessageLine(token, batch, options)),
+          chatId: to,
+        }),
         push: (batch) => pushMessagesLine(to, batch, options),
       });
       visibleReplySent = true;
-      if (deliveryError !== undefined) {
-        const receipt =
-          pushed.receipt ?? createMessageReceiptFromOutboundResults({ results: [pushed] });
-        deliveryError = createChannelPartialDeliveryError(deliveryError, {
-          messageIds: receipt.platformMessageIds,
-          receipt,
-          visibleReplySent: true,
-        });
-      }
+    } catch (error) {
+      visibleReplySent = isChannelPartialDeliveryError(error);
+      deliveryError = (!visibleReplySent && deliveryError) || toLineDeliveryError(error);
     }
-  } catch (error) {
-    if (isChannelPartialDeliveryError(error)) {
-      visibleReplySent = true;
-      if (deliveryError !== undefined) {
-        deliveryError = createChannelPartialDeliveryError(deliveryError, error.deliveryResult);
-      }
-    }
-    deliveryError ??= toLineDeliveryError(error);
   }
 
   if (deliveryError !== undefined) {

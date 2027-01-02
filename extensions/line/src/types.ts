@@ -96,7 +96,6 @@ export type LineTemplateMessagePayload =
     };
 
 export type LineChannelData = Static<typeof lineChannelDataSchema>["line"] & {
-  answersMessageId?: string;
   quickReplies?: string[];
   quickReplyItems?: LineQuickReplyItem[];
   flexMessage?: {

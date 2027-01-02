@@ -121,28 +121,36 @@ afterAll(() => {
   vi.resetModules();
 });
 
-async function messageToolSend(turn: Turn | undefined, text: string, to = `line:${USER}`) {
+type SendOptions = { to?: string; accountId?: string; cfg?: OpenClawConfig };
+
+async function prepareToolSend(turn: Turn | undefined, text: string, options: SendOptions = {}) {
   const payload = await lineMessageActions.prepareSendPayload!({
     ctx: {
       channel: "line",
       action: "send",
-      cfg,
+      cfg: options.cfg ?? cfg,
       params: {},
+      accountId: options.accountId,
       ...(turn ? { toolContext: { currentMessageId: turn.ctxPayload.MessageSid } } : {}),
     },
-    to,
+    to: options.to ?? USER,
     payload: { text },
   });
+  return payload!;
+}
+
+async function messageToolSend(turn: Turn | undefined, text: string, options: SendOptions = {}) {
   return await lineOutboundAdapter.sendPayload!({
-    cfg,
-    to,
+    cfg: options.cfg ?? cfg,
+    to: options.to ?? USER,
     text,
-    payload: payload!,
-    accountId: "default",
+    payload: await prepareToolSend(turn, text, options),
+    accountId: options.accountId,
   });
 }
 
-type Play = (turn: Turn) => Promise<void>;
+type Lifecycle = { onDeferred: () => void; onSettled: () => void };
+type Play = (turn: Turn, lifecycle: Lifecycle) => Promise<void>;
 
 async function startMonitor() {
   const plays = new Map<string, Play>();
@@ -150,9 +158,12 @@ async function startMonitor() {
     channel: {
       text: { chunkText, resolveTextChunkLimit: () => 5000 },
       inbound: {
-        run: async (runParams: { adapter: { resolveTurn: () => Turn } }) => {
+        run: async (runParams: {
+          adapter: { resolveTurn: () => Turn };
+          turnAdoptionLifecycle: Lifecycle;
+        }) => {
           const turn = runParams.adapter.resolveTurn();
-          await plays.get(turn.ctxPayload.MessageSid)?.(turn);
+          await plays.get(turn.ctxPayload.MessageSid)?.(turn, runParams.turnAdoptionLifecycle);
           return { dispatched: false };
         },
       },
@@ -168,15 +179,20 @@ async function startMonitor() {
   if (!onMessage) {
     throw new Error("expected the LINE bot to receive an inbound message handler");
   }
-  const deliver = (messageSid: string, replyToken: string | undefined, play: Play) => {
+  const deliver = (
+    messageSid: string,
+    replyToken: string | undefined,
+    play: Play,
+    accountId = "default",
+  ) => {
     plays.set(messageSid, play);
     return onMessage(
       {
         ctxPayload: { From: `line:${USER}`, MessageSid: messageSid, RawBody: "hi" },
         replyToken,
-        route: { accountId: "default", agentId: "main", sessionKey: SESSION },
+        route: { accountId, agentId: "main", sessionKey: SESSION },
         isGroup: false,
-        accountId: "default",
+        accountId,
         turn: { record: {} },
       } as unknown as Parameters<typeof onMessage>[0],
       { cfg } as Parameters<typeof onMessage>[1],
@@ -268,7 +284,7 @@ describe("a message-tool answer to a LINE event", () => {
 
   it("pushes to another chat and without an inbound event, keeping the token for the answer", async () => {
     await runEvent("rt-kept", async (turn) => {
-      await messageToolSend(turn, "elsewhere", "line:Uotherchat00000000000000000000001");
+      await messageToolSend(turn, "elsewhere", { to: "Uotherchat00000000000000000000001" });
       await messageToolSend(undefined, "no event");
       await turn.delivery.deliver({ text: "the answer" }, { kind: "final" });
     });
@@ -277,6 +293,167 @@ describe("a message-tool answer to a LINE event", () => {
       ["push", "Uotherchat00000000000000000000001", "elsewhere"],
       ["push", USER, "no event"],
       ["reply", "rt-kept", "the answer"],
+    ]);
+  });
+
+  it("suppresses the send when a hook clears its text", async () => {
+    await runEvent("rt-cleared", async (turn) => {
+      const payload = await prepareToolSend(turn, "withheld");
+      const normalize = (text: string) =>
+        lineOutboundAdapter.normalizePayload!({ cfg, payload: { ...payload, text } });
+      expect(normalize("still here")).toMatchObject({ text: "still here" });
+      expect(normalize("")).toBeNull();
+      await messageToolSend(turn, "the answer");
+    });
+
+    expect(sent()).toEqual([["reply", "rt-cleared", "the answer"]]);
+  });
+
+  it("keeps an active turn's token through 600 newer events that go unanswered", async () => {
+    const monitor = await startMonitor();
+    try {
+      await monitor.deliver("m-active", "rt-active", async (turn) => {
+        for (let index = 0; index < 600; index++) {
+          await monitor.deliver(`m-${index}`, `rt-${index}`, async () => {});
+        }
+        await messageToolSend(turn, "the answer");
+      });
+    } finally {
+      await monitor.stop();
+    }
+
+    expect(sent()).toEqual([["reply", "rt-active", "the answer"]]);
+  });
+
+  it("forgets an unused token when its turn settles, including a queued turn", async () => {
+    const monitor = await startMonitor();
+    const lifecycles: Lifecycle[] = [];
+    let plain: Turn | undefined;
+    let queued: Turn | undefined;
+    try {
+      await monitor.deliver("m-plain", "rt-plain", async (turn) => {
+        plain = turn;
+      });
+      await monitor.deliver("m-dropped", "rt-dropped", async (turn, lifecycle) => {
+        lifecycle.onDeferred();
+        lifecycle.onSettled();
+        queued = turn;
+      });
+      await messageToolSend(plain, "after the turn");
+      await messageToolSend(queued, "after the drop");
+      await monitor.deliver("m-queued", "rt-queued", async (turn, lifecycle) => {
+        lifecycle.onDeferred();
+        lifecycles.push(lifecycle);
+        queued = turn;
+      });
+      await messageToolSend(queued, "from the queued turn");
+      lifecycles[0]?.onSettled();
+    } finally {
+      await monitor.stop();
+    }
+
+    expect(sent()).toEqual([
+      ["push", USER, "after the turn"],
+      ["push", USER, "after the drop"],
+      ["reply", "rt-queued", "from the queued turn"],
+    ]);
+  });
+
+  it("pushes a stored send that is replayed after its turn ended", async () => {
+    let payload: ReplyPayload | undefined;
+    await runEvent("rt-replay", async (turn) => {
+      payload = await prepareToolSend(turn, "the answer");
+    });
+    await lineOutboundAdapter.sendPayload!({
+      cfg,
+      to: USER,
+      text: "the answer",
+      payload: structuredClone(payload!),
+    });
+
+    expect(sent()).toEqual([["push", USER, "the answer"]]);
+  });
+
+  it("retries a turn that failed before adoption unless its token was claimed", async () => {
+    const attempt = (send: boolean) =>
+      runEvent("rt-retry", async (turn) => {
+        if (send) {
+          await messageToolSend(turn, "the answer");
+        }
+        throw new Error("dispatch failed");
+      }).catch((error: unknown) => error);
+
+    expect(await attempt(false)).toMatchObject({ message: "dispatch failed" });
+    expect(await attempt(true)).toMatchObject({ reason: "delivery-side-effects-committed" });
+  });
+
+  it.each([
+    ["server error", { status: 500, body: "{}" }, true],
+    ["refusal", { status: 400, body: '{"message":"Invalid reply token"}' }, false],
+  ])("sends the rest after a %s on the first five messages", async (_name, answer, uncertain) => {
+    replyAnswer = answer;
+    const shortCfg: OpenClawConfig = lineConfig({ textChunkLimit: 2 });
+    const payload = { text: "p1p2p3p4p5p6", channelData: { line: { quickReplies: ["Yes"] } } };
+    const failures: unknown[] = [];
+    await runEvent("rt-six", async (turn) => {
+      const prepared = await prepareToolSend(turn, payload.text, { cfg: shortCfg });
+      const failure = await lineOutboundAdapter.sendPayload!({
+        cfg: shortCfg,
+        to: USER,
+        text: payload.text,
+        payload: { ...prepared, channelData: { ...prepared.channelData, ...payload.channelData } },
+      }).catch((error: unknown) => error);
+      failures.push(failure);
+    });
+
+    const rest = ["push", USER, "p6"];
+    expect(sent()).toEqual([
+      ["reply", "rt-six", "p1 p2 p3 p4 p5"],
+      ...(uncertain ? [rest] : [["push", USER, "p1 p2 p3 p4 p5"], rest]),
+    ]);
+    expect(requests.at(-1)?.body.messages.at(-1)).toHaveProperty("quickReply");
+    expect(isChannelPartialDeliveryError(failures[0])).toBe(uncertain);
+  });
+
+  it("keeps a postback's reply token out of the payload core stores", async () => {
+    const monitor = await startMonitor();
+    try {
+      await monitor.deliver("postback:rt-postback", "rt-postback", async (turn) => {
+        const payload = await prepareToolSend(turn, "the answer");
+        expect(JSON.stringify(payload)).not.toContain("rt-postback");
+        await messageToolSend(turn, "the answer");
+      });
+    } finally {
+      await monitor.stop();
+    }
+
+    expect(sent()).toEqual([["reply", "rt-postback", "the answer"]]);
+  });
+
+  it("answers with the token of the account that received the event", async () => {
+    const monitor = await startMonitor();
+    const accounts: OpenClawConfig = {
+      channels: { line: { accounts: { default: {}, second: {} } } },
+    };
+    try {
+      await monitor.deliver("m-shared", "rt-default", async (first) => {
+        await monitor.deliver(
+          "m-shared",
+          "rt-second",
+          async (second) => {
+            await messageToolSend(second, "two", { cfg: accounts, accountId: "second" });
+            await messageToolSend(first, "one", { cfg: accounts });
+          },
+          "second",
+        );
+      });
+    } finally {
+      await monitor.stop();
+    }
+
+    expect(sent()).toEqual([
+      ["reply", "rt-second", "two"],
+      ["reply", "rt-default", "one"],
     ]);
   });
 });

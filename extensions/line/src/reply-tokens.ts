@@ -1,43 +1,48 @@
+import { randomUUID } from "node:crypto";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
-import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { hasOutboundReplyContent, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { normalizeLineMessagingTarget } from "./messaging-target.js";
 
-export type LineInboundEventRef = {
+export type LineReplyEvent = {
   accountId: string;
   chatId: string;
-  messageId: string | undefined;
+  messageId?: string;
+  replyToken?: string;
 };
 
-const REPLY_TOKEN_LIMIT = 500;
+const openEvents = new Map<string, LineReplyEvent>();
 
-const replyTokensByEvent = new Map<string, string>();
-
-function eventKey({ accountId, chatId, messageId }: LineInboundEventRef): string | undefined {
-  const chat = normalizeLineMessagingTarget(chatId);
-  return chat && messageId
-    ? JSON.stringify([normalizeAccountId(accountId), chat, messageId])
-    : undefined;
+export function openLineReplyEvent(event: LineReplyEvent): () => void {
+  const ref = randomUUID();
+  openEvents.set(ref, event);
+  return () => void openEvents.delete(ref);
 }
 
-export function recordLineReplyToken(event: LineInboundEventRef, replyToken: string): void {
-  const key = eventKey(event);
-  if (key) {
-    replyTokensByEvent.delete(key);
-    replyTokensByEvent.set(key, replyToken);
-    pruneMapToMaxSize(replyTokensByEvent, REPLY_TOKEN_LIMIT);
-  }
-}
-
-export function hasLineReplyToken(event: LineInboundEventRef): boolean {
-  const key = eventKey(event);
-  return key !== undefined && replyTokensByEvent.has(key);
-}
-
-export function claimLineReplyToken(event: LineInboundEventRef): string | undefined {
-  const key = eventKey(event);
-  const replyToken = key && replyTokensByEvent.get(key);
-  if (key) {
-    replyTokensByEvent.delete(key);
-  }
+export function claimLineReplyToken(event: LineReplyEvent | undefined): string | undefined {
+  const replyToken = event?.replyToken;
+  delete event?.replyToken;
   return replyToken;
+}
+
+export function attachLineReplyEvent(payload: ReplyPayload, answers: LineReplyEvent): ReplyPayload {
+  const keyOf = ({ accountId, chatId, messageId }: LineReplyEvent) =>
+    JSON.stringify([
+      normalizeAccountId(accountId),
+      normalizeLineMessagingTarget(chatId),
+      messageId,
+    ]);
+  const key = keyOf(answers);
+  const open = [...openEvents].find(([, event]) => event.replyToken && keyOf(event) === key);
+  return open
+    ? { ...payload, channelData: { ...payload.channelData, lineReplyEvent: open[0] } }
+    : payload;
+}
+
+export function readLineReplyEvent(payload: ReplyPayload): LineReplyEvent | undefined {
+  return openEvents.get(String(payload.channelData?.lineReplyEvent));
+}
+
+export function dropEmptyLineReply(payload: ReplyPayload): ReplyPayload | null {
+  const { lineReplyEvent, ...channelData } = payload.channelData ?? {};
+  return !lineReplyEvent || hasOutboundReplyContent({ ...payload, channelData }) ? payload : null;
 }

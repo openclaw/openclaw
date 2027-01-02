@@ -118,17 +118,13 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       error: new Error("reply failed", { cause: new TypeError("fetch failed") }),
     },
   ])("does not replay a possibly accepted reply after $label", async ({ error }) => {
-    const onReplyError = vi.fn();
     const replyMessageLine = vi.fn().mockRejectedValue(error);
     const { pushMessagesLine } = createDeps({
       replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
     });
 
-    await expect(
-      deliver({ text: "do not duplicate this reply" }, {}, { onReplyError }),
-    ).rejects.toBe(error);
+    await expect(deliver({ text: "do not duplicate this reply" })).rejects.toBe(error);
     expect(replyMessageLine).toHaveBeenCalledOnce();
-    expect(onReplyError).not.toHaveBeenCalled();
     expect(pushMessagesLine).not.toHaveBeenCalled();
   });
 
@@ -136,20 +132,16 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     const error = new TypeError("fetch failed", {
       cause: Object.assign(new Error("getaddrinfo failed"), { code: "ENOTFOUND" }),
     });
-    const onReplyError = vi.fn();
     const replyMessageLine = vi.fn().mockRejectedValue(error);
     const { pushMessagesLine } = createDeps({
       replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
     });
 
-    await expect(
-      deliver({ text: "preserve the reply" }, {}, { onReplyError }),
-    ).resolves.toMatchObject({
+    await expect(deliver({ text: "preserve the reply" })).resolves.toMatchObject({
       status: "delivered",
       visibleReplySent: true,
     });
     expect(replyMessageLine).toHaveBeenCalledOnce();
-    expect(onReplyError).toHaveBeenCalledExactlyOnceWith(error);
     expect(pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
       "line:user:1",
       [{ type: "text", text: "preserve the reply" }],
@@ -175,19 +167,17 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       messageIds,
       visibleReplySent: true,
     });
-    const onReplyError = vi.fn();
     const replyMessageLine = vi.fn().mockRejectedValue(acceptedError);
     const { pushMessagesLine } = createDeps({
       replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
     });
 
-    await expect(deliver({ text }, {}, { onReplyError })).resolves.toMatchObject({
+    await expect(deliver({ text })).resolves.toMatchObject({
       status: "partial",
       visibleReplySent: true,
       error: acceptedError,
     });
     expect(replyMessageLine).toHaveBeenCalledOnce();
-    expect(onReplyError).not.toHaveBeenCalled();
     expect(pushMessagesLine).not.toHaveBeenCalled();
   });
 
@@ -483,7 +473,9 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       }
       expect(result.error.cause).toBe(preparation);
       if (withReceipt) {
-        expect(result.error.deliveryResult.receipt).toBe(pushed.receipt);
+        expect(result.error.deliveryResult.receipt?.parts).toMatchObject([
+          { platformMessageId: "caption-id", kind: "text" },
+        ]);
       }
       expect(result.error.deliveryResult).toMatchObject({
         visibleReplySent: true,
