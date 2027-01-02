@@ -2242,6 +2242,9 @@ const enSettings = {
       chooseTheme: "Choosing a different theme resets its fonts and accent colors.",
       nativeIOSThemeHint:
         "This app and the web Dashboard use the theme, accent, and fonts you choose. Light or dark follows Appearance in the app's Settings. Choosing a different theme resets its fonts and accent colors.",
+      dashboardTextSize: "Dashboard text size",
+      nativeIOSTextSizeHint:
+        "Native chat follows iOS Text Size. To change it for OpenClaw only, open iOS Settings → Accessibility → Per-App Settings.",
       themeUnavailable: "{id} is unavailable. Using Claw for now.",
       background: {
         title: "Background",

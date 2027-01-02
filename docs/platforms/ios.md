@@ -184,6 +184,7 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 In **Settings**, **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without the Dashboard.
 
 - **Appearance**: **System** (default), **Light**, or **Dark** per device. **Theme** and **Accent** sync with [Control UI](/web/control-ui/settings#accent-and-typography) (write access required).
+- **Dashboard text size** (Dashboard **Settings → Appearance**) scales web content only. For native chat, add OpenClaw under iOS **Settings → Accessibility → Per-App Settings** and adjust **Larger Text**.
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
 - **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
@@ -191,7 +192,7 @@ In **Settings**, **Appearance**, **Voice & Talk**, **Permissions**, **Accessorie
 
 Tap the model in chat to adjust effort and speed. For accounts, choose **More** > **Provider sign in**.
 
-With a connected `operator.admin` session, the sidebar opens these embedded Dashboard pages:
+Embedded Dashboard pages requiring `operator.admin`:
 
 | Sidebar destination | Dashboard path      |
 | ------------------- | ------------------- |
@@ -201,7 +202,7 @@ With a connected `operator.admin` session, the sidebar opens these embedded Dash
 | Skill Workshop      | `/skills/workshop`  |
 | Instances           | `/settings/devices` |
 
-If Desktop, Terminal, or a Dashboard page stalls, wait or tap **Reload**. Plain-text and JSON errors show the HTTP status and a retry button. An upgrade banner means the Gateway doesn't support the iOS app.
+Desktop, Terminal, or Dashboard stalled? Wait or tap **Reload**. Plain-text and JSON errors show HTTP status and a retry button. An upgrade banner means the Gateway lacks iOS support.
 
 ## Share extension
 

@@ -1,4 +1,5 @@
 import { createMemo, For } from "solid-js";
+import { nativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { normalizeTextScale, TEXT_SCALE_STOPS, type TextScaleStop } from "../../app/settings.ts";
 import { normalizeTerminalFontFamily } from "../../app/terminal-font.ts";
 import type { ThemeName } from "../../app/theme.ts";
@@ -35,6 +36,9 @@ export function TextSection(
   },
 ) {
   const branding = themeBrandingProjection;
+  const isIOSEmbed = nativeEmbedHost()?.platform === "ios";
+  const textSizeTitle = () =>
+    t(isIOSEmbed ? "configView.appearance.dashboardTextSize" : "configView.appearance.textSize");
   const options = createMemo(() =>
     Object.entries(TYPEFACES).map(([face, metadata]) => ({
       value: face,
@@ -52,13 +56,17 @@ export function TextSection(
         <div id={APPEARANCE_SETTINGS_TARGET_IDS.textSize}>
           <SettingsRow
             setting="local.textScale"
-            title={t("configView.appearance.textSize")}
-            description={t("quickSettings.personal.browserOnly")}
+            title={textSizeTitle()}
+            description={
+              isIOSEmbed
+                ? t("configView.appearance.nativeIOSTextSizeHint")
+                : t("quickSettings.personal.browserOnly")
+            }
             stackedOnNarrow={true}
             control={
               <SettingsSegmented
                 value={String(props.textScale)}
-                ariaLabel={t("configView.appearance.textSize")}
+                ariaLabel={textSizeTitle()}
                 options={TEXT_SCALE_STOPS.map((stop) => ({
                   value: String(stop),
                   label: `${stop}%`,
