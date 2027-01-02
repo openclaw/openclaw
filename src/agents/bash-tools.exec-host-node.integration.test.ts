@@ -2348,13 +2348,14 @@ it.each([
   ["node://node-1/skills/demo", "full", "always", false],
   ["src/agents", "full", "always", false],
   ["src/agents/../agents", "full", "always", false],
+  [`${process.cwd()}/src/absent/../agents`, "full", "always", false, "src/agents"],
   ["src/agents", "allowlist", "on-miss", false],
   ["src/agents", "allowlist", "on-miss", true],
 ] as const)(
   "reviews and runs the physical directory for %s under %s/%s without a resolution receipt (saved rule: %s)",
-  async (workdir, security, ask, saved) => {
+  async (workdir, security, ask, saved, expected?: string) => {
     saveRules(saved ? [{ pattern: await fs.realpath("/bin/pwd") }] : [], { security, ask });
-    let dir: string = workdir;
+    let dir: string = expected ?? workdir;
     if (workdir.startsWith("node://")) {
       dir = state.statePath("skills", "demo");
       await fs.mkdir(dir, { recursive: true });
@@ -2376,7 +2377,7 @@ it.each([
     expect(approvals).toHaveLength(1);
     const approval = approvals[0]?.[2];
     expect(approval).toMatchObject({ nodeId: "node-1", cwd, systemRunPlan: { argv, cwd } });
-    if (saved) {
+    if (saved || expected) {
       expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
     }
     resolveDecision({ decision: "allow-once" });

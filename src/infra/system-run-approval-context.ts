@@ -217,23 +217,22 @@ function matchesLegacyWorkdir(
   prepared: string,
   platform?: string | null,
 ): boolean {
+  if (requested.includes("\0")) {
+    return false;
+  }
   if (isWindowsNodePlatform(platform)) {
     const parts = requested.split(/[\\/]/u);
     const unc =
       parts[0] === "" &&
       parts[1] === "" &&
-      [parts[2], parts[3]].every((part) => part && part !== "." && !/[<>:"|?*]/u.test(part));
+      [parts[2], parts[3]].every(
+        (part) => part && part !== "." && part !== ".." && !/[<>:"|?*]/u.test(part),
+      );
     return (
-      (unc || /^[A-Za-z]:[\\/]/u.test(requested)) &&
-      !parts.includes("..") &&
-      path.win32.resolve(requested) === prepared
+      (unc || /^[A-Za-z]:[\\/]/u.test(requested)) && path.win32.resolve(requested) === prepared
     );
   }
-  if (
-    !requested.startsWith("/") ||
-    requested.startsWith("//") ||
-    requested.split("/").includes("..")
-  ) {
+  if (!requested.startsWith("/") || requested.startsWith("//")) {
     return false;
   }
   const resolved = path.posix.resolve(requested);
@@ -303,12 +302,14 @@ export function parsePreparedSystemRunPayload(
       return null;
     }
     const resolution = raw.cwdResolution;
-    if (
+    const target = isWindowsNodePlatform(platform) ? path.win32 : path.posix;
+    const absoluteParent =
       resolution === undefined &&
-      !skill &&
-      (request.ask !== "off" || (execPolicy && execPolicy.ask !== "off"))
-    ) {
-      const target = isWindowsNodePlatform(platform) ? path.win32 : path.posix;
+      target.isAbsolute(workdir) &&
+      workdir.split(target === path.win32 ? /[\\/]/u : "/").includes("..");
+    const canReview =
+      request.ask !== "off" || (execPolicy !== undefined && execPolicy.ask !== "off");
+    if (resolution === undefined && !skill && canReview) {
       if (target === path.win32 && /^[\\/](?![\\/])/u.test(workdir)) {
         const drive = plan.cwd?.match(/^[A-Za-z]:/u)?.[0];
         if (
@@ -331,11 +332,11 @@ export function parsePreparedSystemRunPayload(
     }
     const canonical =
       unconfirmedCwd ||
-      (resolution === undefined && workdir === plan.cwd) ||
+      (resolution === undefined && !absoluteParent && workdir === plan.cwd) ||
       (plan.cwd &&
         (resolution === undefined
           ? skill ||
-            matchesLegacyWorkdir(workdir, plan.cwd, platform) ||
+            ((!absoluteParent || canReview) && matchesLegacyWorkdir(workdir, plan.cwd, platform)) ||
             (request.security === "full" &&
               request.ask === "off" &&
               !request.strictInlineEval &&
@@ -349,6 +350,7 @@ export function parsePreparedSystemRunPayload(
     if (!canonical) {
       return null;
     }
+    unconfirmedCwd ||= absoluteParent && canReview;
   }
   if (
     requestedArgv &&
