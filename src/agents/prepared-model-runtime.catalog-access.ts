@@ -77,6 +77,7 @@ import type {
 
 export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
+const limitNativeCatalogDiscovery = pLimit(1);
 
 export function createPersistentModelCatalogAccess(
   { seedInventory, initialConfiguredCatalog, ...params }: PreparedModelRuntimeCatalogAccessParams,
@@ -443,12 +444,7 @@ export function createPersistentModelCatalogAccess(
     }
     const previousNative = nativePending;
     let failedProviders: readonly string[] | undefined;
-    const promise = runWithPreparedPluginGeneration(params, async () => {
-      await previousNative?.catch(() => undefined);
-      const settledCatalog = readReadyCatalog();
-      if (settledCatalog) {
-        return settledCatalog;
-      }
+    const discoverNativeCatalog = async () => {
       attempt.setPending([], "native");
       let discoveredProviders: string[] = [];
       let completed = false;
@@ -566,6 +562,14 @@ export function createPersistentModelCatalogAccess(
         throw failures[0]!.error;
       }
       return published.catalog ?? staticCatalog;
+    };
+    const promise = runWithPreparedPluginGeneration(params, async () => {
+      await previousNative?.catch(() => undefined);
+      const settledCatalog = readReadyCatalog();
+      if (settledCatalog) {
+        return settledCatalog;
+      }
+      return await limitNativeCatalogDiscovery(() => readReadyCatalog() ?? discoverNativeCatalog());
     })
       .catch((error: unknown) => {
         attempt.failed(error, failedProviders ?? providerIds, "native", published.catalog);
