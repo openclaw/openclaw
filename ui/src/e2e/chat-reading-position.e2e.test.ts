@@ -84,7 +84,6 @@ async function requestOlder(
     element.scrollTop = 0;
   });
   if (engine === "webkit") {
-    // At the top the WebKit frame loop has no distance to scroll. Signal reader intent.
     await waitForTranscriptScrollIdle(thread);
     await thread.press("Home");
   } else {
