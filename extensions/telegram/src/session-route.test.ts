@@ -462,7 +462,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
       async (_name, resolve) => {
         const targetSessionKey = "agent:free-harness:acp:bound";
         bindTo(targetSessionKey);
-        const release = registerRunningTelegramAccountOwner("default", "main");
+        const release = registerRunningTelegramAccountOwner({}, "default");
         try {
           const { route } = await resolve(direct);
 
@@ -477,7 +477,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
     );
 
     it("does not give an unbound conversation to the running account owner", async () => {
-      const release = registerRunningTelegramAccountOwner("default", "main");
+      const release = registerRunningTelegramAccountOwner({}, "default");
       try {
         await expect(resolveTelegramConversationRoute(direct)).rejects.toMatchObject({
           code: "AGENT_SELECTION_REQUIRED",

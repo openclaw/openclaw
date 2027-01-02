@@ -73,7 +73,7 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
     );
   }
 
-  const releaseOwner = registerRunningTelegramAccountOwner(account.accountId, ownerAgentId);
+  const releaseOwner = registerRunningTelegramAccountOwner(cfg, account.accountId);
   try {
     if (isTelegramExecApprovalHandlerConfigured({ cfg, accountId: account.accountId })) {
       registerChannelRuntimeContext({

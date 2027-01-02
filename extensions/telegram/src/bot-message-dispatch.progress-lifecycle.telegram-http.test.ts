@@ -146,7 +146,7 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
   });
 
   it("delivers under the running account's owner after a hot-added agent makes it ambiguous", async () => {
-    onTestFinished(registerRunningTelegramAccountOwner("default", "main"));
+    onTestFinished(registerRunningTelegramAccountOwner({}, "default"));
     let cfg: OpenClawConfig = {};
     await dispatch(async () => {}, {
       mode: "off",
@@ -168,7 +168,7 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
   });
 
   it("recovers a flood-refused final under the running account's owner", async () => {
-    onTestFinished(registerRunningTelegramAccountOwner("default", "main"));
+    onTestFinished(registerRunningTelegramAccountOwner({}, "default"));
     const agents = { ownership: "explicit" as const, entries: { main: {}, other: {} } };
     const answer = "The requested answer.";
     http.respondToCall = (call) =>
@@ -205,17 +205,35 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toEqual([]);
   });
 
-  it("does not restore an account owner that was removed from the roster", async () => {
-    onTestFinished(registerRunningTelegramAccountOwner("default", "main"));
-    await dispatch(async () => {}, {
-      mode: "off",
-      toolProgress: false,
-      cfg: { agents: { ownership: "explicit", entries: { other: {}, third: {} } } },
-      finalReply: { text: "The requested answer." },
-      allowErrors: true,
-    });
-    expect(texts()).toEqual([DELIVERY_WARNING]);
-  });
+  it.each([
+    ["the owner is removed from the roster", {}, ["other", "third"]],
+    [
+      "its explicit binding is removed",
+      {
+        agents: { ownership: "explicit", entries: { main: {}, other: {} } },
+        bindings: [{ agentId: "main", match: { channel: "telegram", accountId: "default" } }],
+      },
+      ["main", "other"],
+    ],
+  ] satisfies [string, OpenClawConfig, string[]][])(
+    "does not restore the account owner after %s",
+    async (_name, started, agentIds) => {
+      onTestFinished(registerRunningTelegramAccountOwner(started, "default"));
+      await dispatch(async () => {}, {
+        mode: "off",
+        toolProgress: false,
+        cfg: {
+          agents: {
+            ownership: "explicit",
+            entries: Object.fromEntries(agentIds.map((id) => [id, {}])),
+          },
+        },
+        finalReply: { text: "The requested answer." },
+        allowErrors: true,
+      });
+      expect(texts()).toEqual([DELIVERY_WARNING]);
+    },
+  );
 
   it.each(["rejected", "no-message-id", "stopped", "media", "buttons"] as const)(
     "delivers the continuation instead of adopting a %s progress card",
