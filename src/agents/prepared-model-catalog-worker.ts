@@ -39,7 +39,6 @@ import { captureTemplateInstallSchemaVersionFacts } from "../templates/provenanc
 import { cloneAuthProfileStore } from "./auth-profiles/clone.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
-import { withCatalogScansUnpaused } from "./model-catalog-visibility.js";
 import { preparePluginModelCatalogSave } from "./plugin-model-catalog-save.js";
 import { prepareModelCatalogWorkerContext } from "./prepared-model-catalog-fingerprints.js";
 import {
@@ -498,7 +497,7 @@ export function createPreparedModelCatalogWorker(
       captures.set(controller, capture);
       let syntheticAuth: PreparedSyntheticAuthFacts;
       try {
-        syntheticAuth = await withCatalogScansUnpaused(capture);
+        syntheticAuth = await capture;
       } finally {
         captures.delete(controller);
       }

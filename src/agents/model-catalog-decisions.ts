@@ -47,10 +47,7 @@ import {
   prepareModelCatalogView,
   selectModelCatalogRuntimeEntry,
 } from "./model-catalog-view.js";
-import {
-  createCatalogScanPause,
-  resolveLogicalModelCatalogEntryState,
-} from "./model-catalog-visibility.js";
+import { resolveLogicalModelCatalogEntryState } from "./model-catalog-visibility.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
@@ -586,7 +583,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
           return projectedCatalog;
         }
         const view = createModelCatalogSnapshotView(params.cfg, snapshot);
-        const project = (entry: ModelCatalogEntry) => {
+        const projection = view.logicalEntries.map((entry) => {
           const routeVariants = view.variantsOf(entry) ?? [entry];
           const host = evaluateEntry(entry, routeVariants);
           const evaluation = evaluateNative(entry, host);
@@ -601,27 +598,11 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
             })?.id ?? "openclaw";
           const selected = selectModelCatalogRuntimeEntry({ entry, routeVariants, runtimeId });
           return view.project(selected.entry, evaluation, selected.variants).runtimeEntry;
-        };
-        const scan = async (): Promise<ModelCatalogEntry[]> => {
-          const accountUpdates = accountObservations.length;
-          const pauseIfDue = createCatalogScanPause(isCurrent, authority);
-          const projection: ModelCatalogEntry[] = [];
-          for (const entry of view.logicalEntries) {
-            const pause = pauseIfDue();
-            if (pause) {
-              await pause;
-              if (accountObservations.length !== accountUpdates) {
-                return scan();
-              }
-            }
-            projection.push(project(entry));
-          }
-          if (!authority) {
-            projectedCatalog = projection;
-          }
-          return projection;
-        };
-        return scan();
+        });
+        if (!authority) {
+          projectedCatalog = projection;
+        }
+        return projection;
       }),
     accountCatalog: params.accountCatalog,
     prepareSelectedAccountCatalog,

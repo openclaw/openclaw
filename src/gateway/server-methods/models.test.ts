@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { CLAUDE_FABLE_5_THINKING_PROFILE } from "@openclaw/llm-core/model-contracts/anthropic";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,8 @@ import {
 } from "../../agents/auth-profiles.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { configForProviders } from "../../agents/model-auth.fixtures.test-support.js";
+import * as catalogDecisions from "../../agents/model-catalog-decisions.js";
+import * as visibilityPolicy from "../../agents/model-visibility-policy.js";
 import type { PreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
 import { materializePreparedModelCatalog } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -626,6 +629,45 @@ describe("models.list", () => {
     expect(loadGatewayModelCatalog).toHaveBeenCalledWith(
       expect.objectContaining({ refreshFullCatalog: testCase.expected }),
     );
+  });
+
+  it("lets other work run between list steps only for an explicit refresh", async () => {
+    const order: string[] = [];
+    const reach = (step: string) => {
+      order.push(step);
+      setImmediate(() => order.push("other work"));
+    };
+    const { prepareModelCatalogDecisions } = catalogDecisions;
+    using catalog = vi
+      .spyOn(catalogDecisions, "prepareModelCatalogDecisions")
+      .mockImplementation(async (...args) => {
+        const decisions = await prepareModelCatalogDecisions(...args);
+        reach("catalog");
+        return decisions;
+      });
+    const { createModelVisibilityPolicy } = visibilityPolicy;
+    using policy = vi
+      .spyOn(visibilityPolicy, "createModelVisibilityPolicy")
+      .mockImplementation((params) => {
+        reach("policy");
+        return createModelVisibilityPolicy(params);
+      });
+    const list = async (refresh: boolean) => {
+      await listModels({
+        view: "configured",
+        refresh,
+        loadGatewayModelCatalog: catalogLoader([EXPECTED_DEMO_IDENTITY]),
+      });
+      const seen = [...order, "reply"];
+      await nextTurn();
+      order.length = 0;
+      return seen;
+    };
+    await list(false);
+    expect(await list(false)).toEqual(["catalog", "policy", "reply"]);
+    expect(await list(true)).toEqual(["catalog", "other work", "policy", "other work", "reply"]);
+    expect(catalog).toHaveBeenCalledTimes(3);
+    expect(policy).toHaveBeenCalledTimes(3);
   });
 
   it("does not advertise a subscription route after deferred auth observes logout", async () => {

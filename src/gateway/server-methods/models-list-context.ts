@@ -44,6 +44,7 @@ export type BuildModelsListResultParams = {
   bindAccountLinks?: PreparedModelsListRequest["bindAccountLinks"];
   params: ModelsListParams;
   waitForCatalogRefresh?: true;
+  yieldBetweenSteps?: boolean;
   includeManualSelection?: boolean;
   preloadedCatalog?: {
     agentId: string;

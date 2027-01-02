@@ -1,16 +1,13 @@
 import { Value } from "typebox/value";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ModelChoiceSchema } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { AgentHarnessV2 } from "../../agents/harness/types.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
-import { model as configuredModel } from "../../agents/model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import * as modelSelection from "../../agents/model-selection-shared.js";
-import * as visibilityPolicy from "../../agents/model-visibility-policy.js";
-import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { applyModelDefaults } from "../../config/defaults.js";
 import * as providerModelConfig from "../../config/model-provider-config.js";
 import {
@@ -810,122 +807,23 @@ it.each([
   },
 );
 
-function slicedPicker(workspace: string, observe: (rows: number) => void, isCurrent = () => true) {
-  const provider = "openai";
-  const entries = Array.from({ length: 20 }, (_, i) => modelEntry(provider, { id: `row-${i}` }));
-  const allow = [`${provider}/*`];
-  const cfg = pickerConfig(workspace, `${provider}/row-0`, "openclaw", [], { allow });
-  const models = entries.map(({ id, name }) => configuredModel(id, name));
-  cfg.models = { providers: { [provider]: { baseUrl: "http://127.0.0.1:9/v1", models } } };
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  const seen = new Set<string>();
-  const routeResolverFactory =
-    () =>
-    ({ modelId }: { modelId?: string }) => {
-      if (modelId?.startsWith("row-") && !seen.has(modelId)) {
-        seen.add(modelId);
-        observe(seen.size);
-        Atomics.wait(pause, 0, 0, 2);
-      }
-      return null;
-    };
-  const snapshot = { entries, routeVariants: entries };
-  const { params } = preparePicker(cfg, snapshot, { routeResolverFactory, isCurrent });
-  const request = { ...params.params, view: "configured" as const, includeDefaultModels: false };
-  return { ...params, routeResolverFactory, params: request };
-}
-
-describe("cooperative models list preparation regressions", () => {
-  it.each(["provider-config", "configured"] as const)("yields and retires %s", async (view) =>
-    withModelsListState(
-      async ({ workspaceDir }) => {
-        let ticks = 0;
-        const observe = vi.fn((count: number) => {
-          if (count === 1) {
-            setImmediate(() => {
-              ticks++;
-              setImmediate(() => ticks++);
-            });
-          }
-        });
-        const input = slicedPicker(workspaceDir, observe, () => ticks < 2);
-        const pending = buildModelsListResult({ ...input, params: { ...input.params, view } });
-        await expect(pending).rejects.toBeInstanceOf(
-          PreparedModelRuntimePublicationSupersededError,
-        );
-        await expect(pending).rejects.toThrow(
-          "Model catalog changed while preparing this result. Retry the request.",
-        );
-        expect(ticks).toBe(2);
-        expect(observe.mock.calls.length).toBeLessThan(20);
-      },
-      { agentEnv: "main" },
-    ),
-  );
-  it("lets other work run before the policy and before the reply", async () =>
-    withModelsListState(
-      async ({ workspaceDir }) => {
-        let turns = 0;
-        let timer = setImmediate(function tick() {
-          turns++;
-          timer = setImmediate(tick);
-        });
-        onTestFinished(() => clearImmediate(timer));
-        const at: number[] = [];
-        const createPolicy = visibilityPolicy.createModelVisibilityPolicy;
-        using policy = vi
-          .spyOn(visibilityPolicy, "createModelVisibilityPolicy")
-          .mockImplementation((params) => {
-            at.push(turns);
-            return createPolicy(params);
-          });
-        const input = slicedPicker(workspaceDir, (count) => {
-          if (count === 20) {
-            at.push(turns);
-          }
-        });
-        await import("../../plugins/manifest-model-suppression.js");
-        turns = 0;
-        await buildModelsListResult(input);
-        at.push(turns);
-        expect(policy).toHaveBeenCalledOnce();
-        const [beforePolicy, lastRow, reply] = at;
-        expect(beforePolicy).toBeGreaterThan(0);
-        expect(reply).toBeGreaterThan(lastRow!);
-      },
-      { agentEnv: "main" },
-    ));
-});
-describe("cooperative models list preparation compatibility invariants", () => {
-  it.each(["withCurrent", "assertCurrent", "draft"])("preserves admission (%s)", async (kind) =>
-    withModelsListState(
-      async ({ workspaceDir }) => {
-        const assertCurrent = vi.fn();
-        const observe = vi.fn(() => assertCurrent.mock.calls.length);
-        const input = slicedPicker(workspaceDir, observe);
-        let rowsInStep = 0;
-        const withCurrent = async <T>(read: () => T): Promise<Awaited<T>> => {
-          const before = observe.mock.calls.length;
-          const result = read();
-          rowsInStep += observe.mock.calls.length - before;
-          return await result;
-        };
-        const draftAccountSelection = {
-          owner: "fixture",
-          authProfileId: "openai:draft",
-          assertCurrent,
-        };
-        const authority = {
-          withCurrent: { preparationAuthority: { withCurrent } },
-          assertCurrent: { preparationAuthority: { assertCurrent } },
-          draft: { readScope: { agentId: "main", withCurrent, draftAccountSelection } },
-        }[kind];
-        await buildModelsListResult({ ...input, ...authority });
-        expect(new Set(observe.mock.results.map(({ value }) => value)).size).toBe(1);
-        expect(observe.mock.results[0]?.value > 0).toBe(kind !== "withCurrent");
-        expect(rowsInStep).toBe(kind === "assertCurrent" ? 0 : 20);
-      },
-      { agentEnv: "main" },
-    ),
-  );
-});
+it("asks the caller to retry when the catalog is replaced between list steps", async () =>
+  withModelsListState(
+    async ({ workspaceDir }) => {
+      let current = true;
+      const entries = [modelEntry("custom")];
+      const { params } = preparePicker(
+        pickerConfig(workspaceDir, "custom/model", "openclaw", []),
+        { entries, routeVariants: entries },
+        { isCurrent: () => current },
+      );
+      await buildModelsListResult(params);
+      setImmediate(() => {
+        current = false;
+      });
+      await expect(buildModelsListResult({ ...params, yieldBetweenSteps: true })).rejects.toThrow(
+        "Model catalog changed while preparing this result. Retry the request.",
+      );
+    },
+    { agentEnv: "main" },
+  ));

@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
@@ -21,7 +22,6 @@ import { createModelPickerRecommendationRank } from "../../agents/model-catalog-
 import { prepareModelCatalogView } from "../../agents/model-catalog-view.js";
 import {
   resolveLogicalModelCatalogEntryState,
-  createCatalogScanPause,
   prepareLogicalVisibleModelCatalog,
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
@@ -107,6 +107,9 @@ export async function buildModelsListResult(
   params: BuildModelsListResultParams,
 ): Promise<ModelsListResult> {
   const prepared = await prepareModelsListResult(params);
+  if (params.yieldBetweenSteps) {
+    await nextTurn();
+  }
   if (!prepared.isCurrent()) {
     throw new PreparedModelRuntimePublicationSupersededError(
       "Model catalog changed while preparing this result. Retry the request.",
@@ -118,6 +121,7 @@ export async function buildModelsListResult(
 
 export async function prepareModelsListResult({
   preparationAuthority,
+  yieldBetweenSteps,
   ...params
 }: BuildModelsListResultParams): Promise<PreparedModelsListResult> {
   const { source } = params;
@@ -303,11 +307,9 @@ export async function prepareModelsListResult({
         },
       );
     }
-    const pauseIfDue = createCatalogScanPause(
-      () => isCurrent() && projector.isCurrent(),
-      preparationAuthority ?? publicationScope,
-    );
-    await pauseIfDue();
+    if (yieldBetweenSteps) {
+      await nextTurn();
+    }
     await withCurrentReadAuthority(authority, () => {});
     const { routeVariants, providerOutcomes, entries: snapshotEntries } = projector.snapshot;
     const allRows = dedupeModelCatalogEntries([...preparedCatalog.catalog, ...snapshotEntries]);
@@ -720,7 +722,6 @@ export async function prepareModelsListResult({
     const readCatalog = await withCurrentReadAuthority(authority, () =>
       prepareLogicalVisibleModelCatalog({
         cfg,
-        pauseIfDue,
         projection: "runtimeEntry",
         isCurrent: () => isCurrent() && projector.isCurrent(),
         metadataSnapshot,

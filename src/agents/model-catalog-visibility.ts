@@ -1,7 +1,5 @@
-import { setImmediate } from "node:timers/promises";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { canPauseRead, type CurrentReadAuthority } from "../shared/current-read-authority.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import type {
   ModelAuthAvailabilityEvaluation,
@@ -27,32 +25,6 @@ import {
   openAIModelCatalogRoutePolicy,
   resolveModelCatalogIdentityKey,
 } from "./openai-model-routes.js";
-import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
-
-const CATALOG_SCAN_SLICE_MS = 8;
-const unpaused = new Set<Promise<unknown>>();
-
-/** Scans do not pause during this work, because it would then run ahead of their replies. */
-export function withCatalogScansUnpaused<T>(work: Promise<T>): Promise<T> {
-  unpaused.add(work);
-  return work.finally(() => unpaused.delete(work));
-}
-
-export function createCatalogScanPause(isCurrent: () => boolean, authority?: CurrentReadAuthority) {
-  const canPause = canPauseRead(authority) && isCurrent();
-  let deadline = 0;
-  const pause = async () => {
-    await setImmediate();
-    if (!isCurrent()) {
-      throw new PreparedModelRuntimePublicationSupersededError(
-        "Model catalog changed while preparing this result. Retry the request.",
-      );
-    }
-    deadline = performance.now() + CATALOG_SCAN_SLICE_MS;
-  };
-  return (force = false) =>
-    canPause && !unpaused.size && (force || performance.now() >= deadline) ? pause() : undefined;
-}
 
 type ModelCatalogVisibilityView = "default" | "configured" | "all";
 export type ModelCatalogAuthChecker = (
@@ -119,7 +91,6 @@ export async function resolveLogicalVisibleModelCatalog(
 export async function prepareLogicalVisibleModelCatalog(
   params: LogicalModelCatalogParams & {
     projection?: "entry" | "runtimeEntry";
-    pauseIfDue?: ReturnType<typeof createCatalogScanPause>;
     prepareEntry(
       entry: ModelCatalogEntry,
       routeVariants: readonly ModelCatalogEntry[],
@@ -166,16 +137,11 @@ export async function prepareLogicalVisibleModelCatalog(
   for (const entry of candidates) {
     const key = resolveModelCatalogIdentityKey(entry);
     if (!readers.has(key)) {
-      const pause = params.pauseIfDue?.();
-      if (pause) {
-        await pause;
-      }
       const variants = catalogView.variantsOf(entry, key) ?? [entry];
       const prepared = params.prepareEntry(variants[0] ?? entry, variants);
       readers.set(key, typeof prepared === "function" ? prepared : await prepared);
     }
   }
-  await params.pauseIfDue?.(true);
   const { buildManifestBuiltInModelSuppressionResolver } =
     await import("../plugins/manifest-model-suppression.js");
   const suppression = buildManifestBuiltInModelSuppressionResolver({

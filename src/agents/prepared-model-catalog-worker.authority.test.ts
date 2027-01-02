@@ -11,7 +11,6 @@ import {
   prepareProviderManifestModelDefaults,
   restoreProfileDefaultBindings,
 } from "../plugins/provider-manifest-defaults.js";
-import * as providerRuntime from "../plugins/provider-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -26,7 +25,6 @@ import {
 import { forceFullGc } from "../test-utils/retention.js";
 import { writeAuthProfileJsonCell } from "./auth-profiles/sqlite-json-write.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import { createCatalogScanPause } from "./model-catalog-visibility.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
 import { catalogAgentFacts } from "./prepared-model-catalog-worker.shared.test-support.js";
 import type {
@@ -209,30 +207,6 @@ function fixture(
     identity: `${context.admission.identity.key}:${context.admission.identity.birthtime ?? ""}`,
   };
 }
-
-it("keeps catalog scans from pausing only until discovery inputs are ready", async () => {
-  const { worker, dispatched, outcome } = fixture();
-  const ready = createDeferredCore();
-  const captureInputs = providerRuntime.captureProviderSyntheticAuthFacts;
-  using capture = vi
-    .spyOn(providerRuntime, "captureProviderSyntheticAuthFacts")
-    .mockImplementation(async (params) => {
-      await ready.promise;
-      return captureInputs(params);
-    });
-  const pauseIfDue = createCatalogScanPause(() => true);
-  const pauses: boolean[] = [];
-  const observe = () => void pauses.push(pauseIfDue() !== undefined);
-  transport.enqueued.mockImplementation(observe);
-  const rejected = expect(worker.loadCatalog()).rejects.toThrow("discovery stopped");
-  await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
-  observe();
-  ready.resolve();
-  await dispatched.promise;
-  outcome.reject(new Error("discovery stopped"));
-  await rejected;
-  expect(pauses).toEqual([false, true]);
-});
 
 it("publishes a failed task's committed credential before releasing denial", async () => {
   const { credential, capture, authority, worker, database, profileId, env } = fixture();

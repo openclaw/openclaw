@@ -42,6 +42,7 @@ export async function prepareSessionModelsList({
       source: { kind: "gateway", context },
       ...request,
       publicationScope,
+      yieldBetweenSteps: params.refresh === true,
     }));
   const discovered =
     audioInput === "legacy" &&
