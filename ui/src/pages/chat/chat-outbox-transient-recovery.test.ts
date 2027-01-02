@@ -264,9 +264,14 @@ describe("transient outbox delivery recovery", () => {
       requests.subscriptionReady = undefined;
       subscription.resolve(true);
       await waitForFast(() => expect(send).toHaveBeenCalledTimes(2));
-      expect(send.mock.calls[1]?.[0]).toMatchObject({
-        sessionKey: "agent:main:fresh",
-        idempotencyKey: requireRecord(send.mock.calls[0]?.[0], "first send").idempotencyKey,
+      const [first, second] = send.mock.calls.map(([params]) => requireRecord(params, "send"));
+      expect(first).toMatchObject({ sessionKey: "agent:main:fresh", expectedLeafEntryId: null });
+      expect(first).not.toHaveProperty("expectedSessionId");
+      expect(second).toEqual({
+        ...first,
+        ...(change === "learns the session"
+          ? { sessionId: "fresh-session", expectedSessionId: "fresh-session" }
+          : {}),
       });
       await waitForFast(() => expect(chatOutboxOwner(host).allItems(host)).toEqual([]));
     },
