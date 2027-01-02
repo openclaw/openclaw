@@ -95,4 +95,74 @@ suite.define(() => {
       },
     );
   });
+
+  it("keeps the Icon previews label readable in a narrow card", async () => {
+    await suite.withPage(
+      { colorScheme: "dark", locale: "en-US", viewport: { height: 1000, width: 1440 } },
+      async ({ page }) => {
+        const config = { ui: { prefs: { accent: "#c3cfdb", theme: "claw" } } };
+        await installMockGateway(page, {
+          methodResponses: {
+            "config.get": configSnapshot(config, "icon-previews-layout", true),
+          },
+        });
+        await page.route("**/control-ui-config.json", (route) =>
+          route.fulfill({
+            json: { ...createControlUiMockBootstrapConfig(), seamColor: "#123456" },
+          }),
+        );
+        await page.goto(`${suite.server.baseUrl}settings/appearance`);
+        await waitForControlUiSettingsTakeover(page);
+
+        const row = page.locator(".settings-tab-icon__previews");
+        const readLayout = () =>
+          row.evaluate((element) => {
+            const title = element.querySelector(".settings-row__title") as HTMLElement;
+            const range = document.createRange();
+            range.selectNodeContents(title);
+            const lineTops = new Set(
+              Array.from(range.getClientRects(), (rect) => Math.round(rect.top)),
+            );
+            const rowBox = element.getBoundingClientRect();
+            const controlBox = element
+              .querySelector(".settings-row__control")!
+              .getBoundingClientRect();
+            return {
+              titleLines: lineTops.size,
+              titleWidthAtLeast64: title.getBoundingClientRect().width >= 64,
+              controlInsideRow:
+                controlBox.left >= rowBox.left - 0.5 && controlBox.right <= rowBox.right + 0.5,
+            };
+          });
+
+        const squeeze = await page.addStyleTag({
+          content:
+            "html body .settings-tab-icon__previews { width: 310px !important; max-width: 310px !important; }",
+        });
+        for (const width of [1440, 900, 769, 641]) {
+          await page.setViewportSize({ height: 1000, width });
+          await expect
+            .poll(() => readLayout(), { message: `310px card, ${width}px window` })
+            .toEqual({ titleLines: 1, titleWidthAtLeast64: true, controlInsideRow: true });
+        }
+
+        await squeeze.evaluate((element) => element.remove());
+        await page.setViewportSize({ height: 1000, width: 1440 });
+        await expect
+          .poll(() => readLayout())
+          .toEqual({ titleLines: 1, titleWidthAtLeast64: true, controlInsideRow: true });
+        await expect
+          .poll(() =>
+            row.evaluate((element) => {
+              const title = element.querySelector(".settings-row__title")!.getBoundingClientRect();
+              const control = element
+                .querySelector(".settings-row__control")!
+                .getBoundingClientRect();
+              return control.left >= title.right;
+            }),
+          )
+          .toBe(true);
+      },
+    );
+  });
 });
