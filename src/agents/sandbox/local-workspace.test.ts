@@ -98,21 +98,16 @@ it("guards managed sandbox survivor checks with the projection lease", async () 
   expect(probe).toHaveBeenCalledOnce();
 });
 
-it.each([
-  { exit: "natural", retry: "probe" },
-  { exit: "natural", retry: "Stop" },
-  { exit: "forced", retry: "probe" },
-  { exit: "forced", retry: "Stop" },
-])(
-  "keeps a $exit exit unsettled until $retry retries its workspace checkpoint",
-  async ({ exit, retry }) => {
+it.each(["natural", "forced"])(
+  "closes a worker session after a %s exit when its files cannot be saved",
+  async (exit) => {
     const probe = vi.fn(async () => false).mockResolvedValueOnce(true);
     const terminate = vi.fn(async () => true);
-    const release = vi.fn();
-    const checkpoint = vi
-      .fn(async () => {})
-      .mockRejectedValueOnce(new Error("checkpoint failed"))
-      .mockRejectedValueOnce(new Error("still pending"));
+    const conflict = new Error("checkpoint conflict");
+    const checkpoint = vi.fn(async () => {
+      throw conflict;
+    });
+    const reportSyncFailure = vi.fn(async () => {});
     const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
       prepareProcessCleanup: (env) => ({
         env,
@@ -122,38 +117,50 @@ it.each([
       }),
     });
     bind({
-      retainCleanup: () => release,
+      reportSyncFailure,
+      retainCleanup: () => () => {},
       probeCleanup: async (run) => await run(),
-      provision: async () => {
-        throw new Error("execution projection released");
-      },
       terminate: async (run) => {
         await run();
         await checkpoint();
       },
     });
-    const cleanup = backend.prepareProcessCleanup!({});
-    const survivors = getSandboxSurvivors(cleanup)!;
-    const releaseCleanup = survivors.retain!();
+    const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+    survivors.retain!();
     await expect(survivors.probe()).resolves.toBe(true);
-    expect(checkpoint).not.toHaveBeenCalled();
-    const finish = exit === "natural" ? survivors.probe() : survivors.terminate();
-    await expect(finish).rejects.toThrow("checkpoint failed");
-    probe.mockRejectedValue(new Error("container offline"));
-    await expect(survivors.probe()).rejects.toThrow("still pending");
-    expect(probe).toHaveBeenCalledTimes(exit === "natural" ? 2 : 1);
-    expect(release).not.toHaveBeenCalled();
-    if (retry === "Stop") {
-      await survivors.terminate();
+    if (exit === "natural") {
+      await expect(survivors.probe()).resolves.toBe(false);
+    } else {
+      terminate.mockRejectedValueOnce(new Error("container offline"));
+      await expect(survivors.terminate()).rejects.toThrow("container offline");
+      expect(reportSyncFailure).not.toHaveBeenCalled();
+      await expect(survivors.terminate()).resolves.toBe(true);
     }
     await expect(survivors.probe()).resolves.toBe(false);
-    await expect(survivors.probe()).resolves.toBe(false);
-    expect(checkpoint).toHaveBeenCalledTimes(3);
-    expect(terminate).toHaveBeenCalledTimes(exit === "natural" ? 0 : 1);
-    releaseCleanup();
-    expect(release).toHaveBeenCalledOnce();
+    await expect(survivors.terminate()).resolves.toBe(true);
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(reportSyncFailure).toHaveBeenCalledExactlyOnceWith(conflict);
   },
 );
+
+it("reports a failed save from the launcher's own Stop", async () => {
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      [sandboxSurvivors]: { probe: async () => false, terminate: async () => true },
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  bind({
+    terminate: async (run) => {
+      await run();
+      throw new Error("checkpoint conflict");
+    },
+  });
+  const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+  await expect(survivors.terminate()).rejects.toThrow("checkpoint conflict");
+});
 
 const finalization = (status: "completed" | "failed", token: unknown) => ({
   status,

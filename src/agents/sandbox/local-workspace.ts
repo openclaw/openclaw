@@ -553,6 +553,12 @@ export function bindLocalSandboxWorkspace(
               groupFinished = await stopGroup();
             }
           })
+          .catch(async (error: unknown) => {
+            if (!adopted || !groupFinished) {
+              throw error;
+            }
+            await projection.reportSyncFailure?.(error);
+          })
           .then(() => {
             if (!groupFinished) {
               settlement = undefined;
