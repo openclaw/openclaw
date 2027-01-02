@@ -33,32 +33,86 @@ import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-
 
 const { makeTempDir, readCatalogWorkers, retireAfterTest } = usePreparedCatalogWorkerFixtures();
 
-it("rediscovers an inline-key provider outside the default model on restart", async () => {
-  const fixture = await createCatalogFixture(makeTempDir, 0, { [EXTERNAL_AUTH_PATH_ENV]: "" });
-  const input = catalogInput(fixture, {
-    config: {
-      ...fixture.config,
-      agents: { defaults: { model: "other/selected" } },
-      models: {
-        providers: {
-          [PROVIDER_ID]: {
-            api: "openai-completions",
-            baseUrl: "https://worker-catalog.invalid/v1",
-            apiKey: "fixture-key-not-real",
-            models: [model("authored")],
+it.each([
+  ["merge", "allowed", true],
+  ["replace", "allowed", false],
+  ["merge", "proxy", false],
+  ["merge", "disabled", false],
+  ["merge", "memory-core", false],
+] as const)(
+  "tracks inline-key discovery outside the default model on restart in %s mode (%s)",
+  async (mode, source, pendingExpected) => {
+    const fixture = await createCatalogFixture(makeTempDir, 0, { [EXTERNAL_AUTH_PATH_ENV]: "" });
+    const provider = source === "memory-core" ? source : PROVIDER_ID;
+    if (source === "disabled") {
+      fixture.config.plugins.entries[PLUGIN_ID] = { enabled: false };
+    }
+    if (source === "memory-core") {
+      const root = path.join(fixture.root, "memory-core");
+      fs.mkdirSync(root);
+      const entry = path.join(root, "index.cjs");
+      fs.writeFileSync(entry, 'module.exports = { id: "memory-core", register() {} };');
+      fs.writeFileSync(
+        path.join(root, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: source,
+          kind: "memory",
+          configSchema: { type: "object", properties: {} },
+        }),
+      );
+      fixture.config.plugins.allow.push(source);
+      fixture.config.plugins.load.paths.push(entry);
+      fixture.config.plugins.entries[source] = { enabled: true };
+    }
+    if (source === "proxy") {
+      const manifestPath = path.join(fixture.root, "plugin", "openclaw.plugin.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      manifest.providerEndpoints = [
+        { endpointClass: "fixture", hosts: ["worker-catalog.invalid"] },
+      ];
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    }
+    const input = catalogInput(fixture, {
+      config: {
+        ...fixture.config,
+        agents: { defaults: { model: "other/selected" } },
+        models: {
+          mode,
+          providers: {
+            [provider]: {
+              api: "openai-completions",
+              baseUrl:
+                source === "proxy"
+                  ? "https://proxy.example.test/v1"
+                  : "https://worker-catalog.invalid/v1",
+              apiKey: "fixture-key-not-real",
+              models: [model("authored")],
+            },
           },
         },
       },
-    },
-  });
-  const retirement = new AbortController();
-  retireAfterTest(() => retirement.abort());
-  const { pending } = startCatalogBuild(input, retirement, { provenance: "standalone" });
-  const build = (await pending)[0]!;
-  retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
-  const catalog = await build.snapshot.loadFullModelCatalog!({ changedOnly: true, wait: true });
-  expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
-});
+    });
+    const retirement = new AbortController();
+    retireAfterTest(() => retirement.abort());
+    const { pending } = startCatalogBuild(input, retirement, { provenance: "standalone" });
+    const build = (await pending)[0]!;
+    retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
+    for (const demand of [{ changedOnly: true }, { refresh: true }]) {
+      const discovery = build.snapshot.loadFullModelCatalog!({ ...demand, wait: true });
+      const pendingProviders = build.snapshot.modelCatalog.pendingProviders;
+      const catalog = await discovery;
+      expect(pendingProviders).toEqual(pendingExpected ? [provider] : undefined);
+      if (pendingExpected) {
+        expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
+      } else {
+        expect(catalog.entries).toContainEqual(
+          expect.objectContaining({ provider, id: "authored" }),
+        );
+      }
+      expect(catalog.pendingProviders).toBeUndefined();
+    }
+  },
+);
 
 it("keeps a discovered model after a restart whose sign-in has ended", async () => {
   const fixture = await createCatalogFixture(

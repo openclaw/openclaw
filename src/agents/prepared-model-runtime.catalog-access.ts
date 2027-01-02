@@ -1,5 +1,10 @@
 import pLimit from "p-limit";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
+import {
+  isProviderCatalogSourceAllowed,
+  resolveConfiguredProviderCatalogBaseUrl,
+} from "../plugins/provider-config-owner.js";
+import { resolveDiscoveredProviderPluginIds } from "../plugins/providers.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
   augmentPreparedModelCatalogWithAgentHarness,
@@ -7,6 +12,10 @@ import {
 } from "./harness/model-catalog.js";
 import type { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import {
+  resolvePreparedProviderDiscoveryScope,
+  type CustomCatalogTarget,
+} from "./models-config.providers.discovery-scope.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
 import {
   createPreparedModelCatalogUsageReader,
@@ -677,10 +686,55 @@ export function createPersistentModelCatalogAccess(
       await pending.promise.catch(() => undefined);
       return acquireCatalog(options, trigger);
     }
-    if (trigger === "request") {
+    if (trigger === "request" && requireNativeProviderOwnership) {
+      attempt.setPending(providers, "replay");
+    } else if (trigger === "request" && params.agentFacts.input.config.models?.mode !== "replace") {
+      const { input } = params.agentFacts;
+      const candidates = demand.providers ?? eligibleProviders;
+      const customTargets =
+        refreshResponses && !options.changedOnly
+          ? new Map<string, CustomCatalogTarget>()
+          : undefined;
+      const { pluginMetadataSnapshot } = params.pluginGeneration;
+      const { discoveryScope, discoveryPluginIds } = resolvePreparedProviderDiscoveryScope({
+        config: input.config,
+        workspaceDir: input.workspaceDir,
+        env: input.env,
+        pluginMetadataSnapshot,
+        providerDiscoveryProviderIds: candidates,
+        customTargets,
+      });
+      const pendingIds = new Set(customTargets?.keys());
+      const eligiblePluginIds = new Set(
+        resolveDiscoveredProviderPluginIds({
+          config: input.config,
+          env: input.env,
+          workspaceDir: input.workspaceDir,
+          registry: pluginMetadataSnapshot.index,
+          manifestRegistry: pluginMetadataSnapshot.manifestRegistry,
+          onlyPluginIds: discoveryPluginIds,
+        }),
+      );
+      for (const plugin of pluginMetadataSnapshot.manifestRegistry.plugins) {
+        if (!eligiblePluginIds.has(plugin.id)) {
+          continue;
+        }
+        for (const provider of discoveryScope?.get(plugin.id) ?? []) {
+          if (
+            isProviderCatalogSourceAllowed({
+              provider,
+              config: input.config,
+              plugin,
+              sourceBaseUrl: resolveConfiguredProviderCatalogBaseUrl(input.config, provider),
+            })
+          ) {
+            pendingIds.add(provider);
+          }
+        }
+      }
       attempt.setPending(
-        fullRefresh || providers.length ? providers : undefined,
-        requireNativeProviderOwnership ? "replay" : "provider",
+        candidates.filter((id) => pendingIds.has(id)),
+        "provider",
       );
     }
     let providerFailureRecorded = false;

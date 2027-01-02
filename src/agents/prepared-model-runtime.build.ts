@@ -34,6 +34,7 @@ import type {
   PreparedModelRuntimeCatalogSource,
 } from "./prepared-model-runtime.catalog-contract.js";
 import { prepareConfiguredModelFacts } from "./prepared-model-runtime.configured-facts.js";
+import { collectPreparedModelRuntimeProviderIds } from "./prepared-model-runtime.configured.js";
 import {
   assertPreparedModelRuntimeInputCurrent,
   assertPreparedModelRuntimeCandidatesCurrent,
@@ -83,9 +84,15 @@ async function createFullModelCatalogAccess(
   );
   const eligibleProviders = [
     ...new Set(
-      [...params.agentFacts.providerIds, ...Object.keys(params.agentFacts.credentials)].map(
-        normalizeProvider,
-      ),
+      [
+        ...params.agentFacts.providerIds,
+        ...collectPreparedModelRuntimeProviderIds(
+          params.agentFacts.input.config,
+          params.agentFacts.credentials,
+          true,
+          [],
+        ),
+      ].map(normalizeProvider),
     ),
   ].toSorted();
   const currentAuth = await prepareInitialModelCatalogAuth(

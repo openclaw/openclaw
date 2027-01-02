@@ -73,7 +73,7 @@ import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import { parseModelCatalogJson } from "./model-catalog-json.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog-context.js";
-import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
+import { resolvePreparedProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.implicit.js";
 import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
 import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-owners.js";
@@ -261,25 +261,20 @@ async function runCatalogRequest(
       providerIds: [...selectedIds].toSorted((left, right) => left.localeCompare(right)),
     };
     const { pluginMetadataSnapshot } = prepared.pluginGeneration;
-    const discoveryScope = resolveImplicitProviderDiscoveryScope({
-      config: value.input.config,
-      env: value.input.env,
-      workspaceDir: value.input.workspaceDir,
-      pluginMetadataSnapshot,
-      providerDiscoveryProviderIds: discoveryIds,
-    });
-    const discoveryPluginIds = [...(discoveryScope?.keys() ?? [])].filter((id) =>
-      pluginMetadataSnapshot.byPluginId.has(id),
-    );
+    const { discoveryScope, discoveryPluginIds, ownedProviderIds } =
+      resolvePreparedProviderDiscoveryScope({
+        config: value.input.config,
+        env: value.input.env,
+        workspaceDir: value.input.workspaceDir,
+        pluginMetadataSnapshot,
+        providerDiscoveryProviderIds: discoveryIds,
+      });
     const mayNeedOAuthOwner =
       value.sourceConfigForSecrets.models?.mode !== "replace" &&
       Object.values(authStore.profiles).some(
         (profile) =>
           profile.type === "oauth" && !profile.oauthRef && !hasUsableOAuthCredential(profile),
       );
-    const ownedProviderIds = new Set(
-      discoveryPluginIds.flatMap((id) => discoveryScope?.get(id) ?? []),
-    );
     const { plannedPluginIds, pluginIds: registeredPluginIds } = prepared;
     const retainedProviders = prepared.pluginGeneration.preparedStaticProviderCatalog?.providers;
     const requestedRefs = exactAgentFacts.providerIds.map(normalizeProviderId);
