@@ -342,15 +342,41 @@ function shouldRetryCdpHandshakeError(err: unknown): boolean {
   );
 }
 
+function isCdpHttp500HandshakeError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  return /(?:unexpected server response|response):\s*500\b/i.test(err.message);
+}
+
+function stripNativePageCdpWsQuery(wsUrl: string): string | undefined {
+  const parsed = URL.parse(wsUrl);
+  if (
+    !parsed ||
+    (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") ||
+    !parsed.search ||
+    !/^\/devtools\/page\/[^/]+$/i.test(parsed.pathname)
+  ) {
+    return undefined;
+  }
+  parsed.search = "";
+  return parsed.toString();
+}
+
 export async function withCdpSocket<T>(
   wsUrl: string,
   fn: (send: CdpSendFn) => Promise<T>,
   opts?: CdpSocketOptions,
 ): Promise<T> {
   const maxHandshakeRetries = opts?.handshakeRetries ?? 2;
+  const querylessFallbackUrl = stripNativePageCdpWsQuery(wsUrl);
+  let activeWsUrl = wsUrl;
+  let triedQuerylessFallback = false;
+  let fallbackOriginErr: unknown;
   for (let attempt = 0; ; attempt += 1) {
     opts?.signal?.throwIfAborted();
-    const ws = openCdpWebSocket(wsUrl, opts);
+    const usingFallback = activeWsUrl !== wsUrl;
+    const ws = openCdpWebSocket(activeWsUrl, opts);
     const { send, closeWithError } = createCdpSender(ws, opts);
 
     const openPromise = new Promise<void>((resolve, reject) => {
@@ -373,8 +399,26 @@ export async function withCdpSocket<T>(
       } catch (err) {
         closeWithError(toStringifiedError(err));
         opts?.signal?.throwIfAborted();
-        if (attempt >= maxHandshakeRetries || !shouldRetryCdpHandshakeError(err)) {
-          throw err;
+        if (
+          !usingFallback &&
+          !triedQuerylessFallback &&
+          querylessFallbackUrl &&
+          isCdpHttp500HandshakeError(err)
+        ) {
+          triedQuerylessFallback = true;
+          fallbackOriginErr = err;
+          activeWsUrl = querylessFallbackUrl;
+          attempt -= 1;
+          continue;
+        }
+        let retryErr = err;
+        if (usingFallback) {
+          activeWsUrl = wsUrl;
+          retryErr = fallbackOriginErr;
+          fallbackOriginErr = undefined;
+        }
+        if (attempt >= maxHandshakeRetries || !shouldRetryCdpHandshakeError(retryErr)) {
+          throw retryErr;
         }
         await sleepWithAbort(200 * 2 ** attempt, opts?.signal).catch((error: unknown) => {
           opts?.signal?.throwIfAborted();

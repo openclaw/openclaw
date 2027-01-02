@@ -662,3 +662,125 @@ it("keeps WebSocket credentials out of the URL and managed-proxy bypass", async 
   expect(mocks.bypass).toHaveBeenCalledWith(wsUrl(server));
   expect(release).toHaveBeenCalledOnce();
 });
+
+it.each([undefined, 0] as const)(
+  "retries native /devtools/page WebSocket without query string after HTTP 500 (handshakeRetries=%s)",
+  async (handshakeRetries) => {
+    const requestedUrls: string[] = [];
+    const server = await startWsServer({
+      verifyClient: (info, callback) => {
+        const reqUrl = info.req.url ?? "";
+        requestedUrls.push(reqUrl);
+        if (reqUrl.includes("?")) {
+          callback(false, 500, "Internal Server Error");
+        } else {
+          callback(true);
+        }
+      },
+    });
+    onCommand(server, (message, socket) => {
+      socket.send(JSON.stringify({ id: message.id, result: { echoed: message.method } }));
+    });
+    const base = new URL("/devtools/page/PAGE1?lane=1", wsUrl(server)).toString();
+    await expect(
+      withCdpSocket(base, (send) => send("Page.getNavigationHistory"), { handshakeRetries }),
+    ).resolves.toEqual({ echoed: "Page.getNavigationHistory" });
+    expect(requestedUrls).toEqual(["/devtools/page/PAGE1?lane=1", "/devtools/page/PAGE1"]);
+  },
+);
+
+it("preserves query auth tokens on /devtools/page when the server accepts the first handshake", async () => {
+  const requestedUrls: string[] = [];
+  const server = await startWsServer({
+    verifyClient: (info, callback) => {
+      const reqUrl = info.req.url ?? "";
+      requestedUrls.push(reqUrl);
+      if (reqUrl === "/devtools/page/PAGE1?token=secret") {
+        callback(true);
+      } else {
+        callback(false, 401, "Unauthorized");
+      }
+    },
+  });
+  onCommand(server, (message, socket) => {
+    socket.send(JSON.stringify({ id: message.id, result: { ok: true } }));
+  });
+  await expect(
+    withCdpSocket(new URL("/devtools/page/PAGE1?token=secret", wsUrl(server)).toString(), (send) =>
+      send("Test.ping"),
+    ),
+  ).resolves.toEqual({ ok: true });
+  expect(requestedUrls).toEqual(["/devtools/page/PAGE1?token=secret"]);
+});
+
+it("retains the original query-authenticated URL after a failed queryless fallback on transient HTTP 500", async () => {
+  const trace: Array<{ url: string; status: number }> = [];
+  let sawFirstTokenRequest = false;
+  const server = await startWsServer({
+    verifyClient: (info, callback) => {
+      const reqUrl = info.req.url ?? "";
+      if (reqUrl === "/devtools/page/PAGE1?token=valid") {
+        if (!sawFirstTokenRequest) {
+          sawFirstTokenRequest = true;
+          trace.push({ url: reqUrl, status: 500 });
+          callback(false, 500, "Internal Server Error");
+          return;
+        }
+        trace.push({ url: reqUrl, status: 101 });
+        callback(true);
+        return;
+      }
+      trace.push({ url: reqUrl, status: 401 });
+      callback(false, 401, "Unauthorized");
+    },
+  });
+  onCommand(server, (message, socket) => {
+    socket.send(JSON.stringify({ id: message.id, result: { recovered: true } }));
+  });
+  await expect(
+    withCdpSocket(new URL("/devtools/page/PAGE1?token=valid", wsUrl(server)).toString(), (send) =>
+      send("Test.ping"),
+    ),
+  ).resolves.toEqual({ recovered: true });
+  expect(trace).toEqual([
+    { url: "/devtools/page/PAGE1?token=valid", status: 500 },
+    { url: "/devtools/page/PAGE1", status: 401 },
+    { url: "/devtools/page/PAGE1?token=valid", status: 101 },
+  ]);
+});
+
+it("does not strip query strings from /devtools/page on HTTP 401 auth rejection", async () => {
+  const requestedUrls: string[] = [];
+  const server = await startWsServer({
+    verifyClient: (info, callback) => {
+      requestedUrls.push(info.req.url ?? "");
+      callback(false, 401, "Unauthorized");
+    },
+  });
+  await expect(
+    withCdpSocket(new URL("/devtools/page/PAGE1?token=bad", wsUrl(server)).toString(), (send) =>
+      send("Test.ping"),
+    ),
+  ).rejects.toThrow(/401/);
+  expect(requestedUrls).toEqual(["/devtools/page/PAGE1?token=bad"]);
+});
+
+it("does not strip query strings from /devtools/browser endpoints on HTTP 500", async () => {
+  const requestedUrls: string[] = [];
+  const server = await startWsServer({
+    verifyClient: (info, callback) => {
+      requestedUrls.push(info.req.url ?? "");
+      callback(false, 500, "Internal Server Error");
+    },
+  });
+  await expect(
+    withCdpSocket(
+      new URL("/devtools/browser/BROWSER1?lane=1", wsUrl(server)).toString(),
+      (send) => send("Test.ping"),
+      {
+        handshakeRetries: 0,
+      },
+    ),
+  ).rejects.toThrow(/500/);
+  expect(requestedUrls).toEqual(["/devtools/browser/BROWSER1?lane=1"]);
+});
