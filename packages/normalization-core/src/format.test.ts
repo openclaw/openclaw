@@ -40,17 +40,12 @@ describe("formatCompactTokenCount", () => {
   it.each([
     [999_500, { thousandsPrecision: 1 }, "999.5k"],
     [999_950, { thousandsPrecision: 1 }, "1.0m"],
-  ] as const)("preserves precision-dependent rollover for %s", (tokens, options, expected) => {
+    [999_949_999, { maxUnit: "billion", millionsSuffix: "M" }, "999.9M"],
+    [999_950_000, { maxUnit: "billion" }, "1.0B"],
+    [999_999_999, { maxUnit: "billion", trimTrailingZero: true }, "1B"],
+    [1_000_000_000, { maxUnit: "billion", millionsSuffix: "M", trimTrailingZero: true }, "1B"],
+    [999_999_999, { maxUnit: "million", millionsSuffix: "M" }, "1000.0M"],
+  ] as const)("rounds %s within the selected units (%j)", (tokens, options, expected) => {
     expect(formatCompactTokenCount(tokens, options)).toBe(expected);
-  });
-
-  it("selects the billion unit from the unrounded count 1000000000", () => {
-    expect(
-      formatCompactTokenCount(1_000_000_000, {
-        maxUnit: "billion",
-        millionsSuffix: "M",
-        trimTrailingZero: true,
-      }),
-    ).toBe("1B");
   });
 });
