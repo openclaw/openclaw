@@ -43,7 +43,7 @@ export type {
 export type ReplyBackendQueueMessageOptions = {
   currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
-  steeringTiming?: "after-tool";
+  steeringTiming?: "after-tool" | "after-step";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
   allowPendingUserInputAnswer?: false;
@@ -58,8 +58,12 @@ export type ReplyBackendQueueMessageOptions = {
   waitForTranscriptCommit?: boolean;
   queueIdentity?: string;
   abortSignal?: AbortSignal;
+  /** Withdraws the input until the run reads it, even after acceptance. */
+  withdrawalSignal?: AbortSignal;
+  /** The runtime queued the input in order but has not read it yet. */
+  onInputSubmitted?: () => void;
   onQueueAccepted?: (accepted: boolean) => void;
-  onQueueSettled?: () => void;
+  onQueueSettled?: (error?: unknown, closeReason?: unknown) => void;
   onNativeInputCommitted?: (identity: NativeSteerInputIdentity) => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
@@ -78,8 +82,8 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
     prepareMessage?: () => Promise<string>;
     authorityKind?: "run" | "source-bound";
   };
-  orchestratorProfileId?: string;
   inboundAudio?: boolean;
+  fromChatWindow?: true;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;
   personalToolParticipant?: ReplyTurnParticipantInput;
@@ -149,9 +153,9 @@ export type ReplyToolAuthoritySnapshot = Readonly<{
   close?(): void;
   personalToolOwner?: ReplyTurnParticipantInput;
   requestedRoute?: ReplyToolAuthorityRoute;
-  /** @deprecated Use fingerprintAsync for worker-backed preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use fingerprintAsync for worker-backed preparation. Removal is pending until published plugins have migrated. */
   fingerprint(route?: ReplyToolAuthorityRoute): string;
-  /** @deprecated Use projectAsync for worker-backed preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use projectAsync for worker-backed preparation. Removal is pending until published plugins have migrated. */
   project: (overlay: ReplyToolAuthorityOverlay, route: ReplyToolAuthorityRoute) => string;
   fingerprintAsync?(route?: ReplyToolAuthorityRoute): Promise<string>;
   projectAsync?(
@@ -188,6 +192,7 @@ export type ReplyTurnParticipants = {
 export type ReplyBackendQueueMessageResult = {
   transcriptCommit: "unconfirmed";
   errorMessage: string;
+  cause?: unknown;
 };
 
 export type ReplyBackendMessageInjection = {
@@ -212,7 +217,7 @@ export type ReplyBackendMessageInjectionV2 = {
     read(queueIdentity: string, queuedFollowup?: boolean): ReplySteerNowState | undefined;
     send(queueIdentity: string): ReplySteerNowResult;
   };
-  /** @deprecated Use queueMessageAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use queueMessageAsync with fresh policy preparation. Removal is pending until published plugins have migrated. */
   queueMessage(
     text: string,
     options: GuardedQueueMessageOptions | undefined,
@@ -225,7 +230,7 @@ export type ReplyBackendMessageInjectionV2 = {
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<void | ReplyBackendQueueMessageResult>;
-  /** @deprecated Use claimPendingUserInputAnswerAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use claimPendingUserInputAnswerAsync with fresh policy preparation. Removal is pending until published plugins have migrated. */
   claimPendingUserInputAnswer?(
     text: string,
     options: GuardedQueueMessageOptions | undefined,
@@ -238,7 +243,7 @@ export type ReplyBackendMessageInjectionV2 = {
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<boolean>;
-  /** @deprecated Use cancelPendingUserInputAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use cancelPendingUserInputAsync with fresh policy preparation. Removal is pending until published plugins have migrated. */
   cancelPendingUserInput?(
     resolvedBy: string,
     assertCurrent: () => void,

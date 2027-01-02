@@ -84,8 +84,9 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
   const gauges = createSeries<ScalarSample>();
   const histograms = createSeries<HistogramSample>();
   let droppedSeries = 0;
-  let retainedSeries = 0;
+  let sharedSeries = 0;
   const familyCounts = new Map<string, number>();
+  const utilityCallCounts = new Map<string, number>();
   const familyDrops = new Map<string, { count: number; prefix: Buffer }>();
   let droppedPrefix: Buffer | undefined;
   let replacedGauges: typeof gauges.shapes | undefined;
@@ -147,8 +148,12 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     if (!admit) {
       return undefined;
     }
-    const count = familyCounts.get(name) ?? 0;
-    if (count >= limitFor(name) || retainedSeries >= MAX_PROMETHEUS_SERIES) {
+    const utilityCall =
+      (name === "openclaw_model_call_total" || name === "openclaw_model_call_duration_seconds") &&
+      Object.hasOwn(labels, "purpose");
+    const counts = utilityCall ? utilityCallCounts : familyCounts;
+    const count = counts.get(name) ?? 0;
+    if (count >= limitFor(name) || (!utilityCall && sharedSeries >= MAX_PROMETHEUS_SERIES)) {
       droppedSeries++;
       const drop = familyDrops.get(name);
       if (drop) {
@@ -165,8 +170,10 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       }
       return undefined;
     }
-    familyCounts.set(name, count + 1);
-    retainedSeries++;
+    counts.set(name, count + 1);
+    if (!utilityCall) {
+      sharedSeries++;
+    }
     if (!shape) {
       shape = {
         keys: Object.keys(labels).toSorted((left, right) => left.localeCompare(right)),
@@ -272,7 +279,7 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     gauges.shapes.delete(name);
     gauges.samples = gauges.samples.filter((sample) => sample.name !== name);
     const removed = previousLength - gauges.samples.length;
-    retainedSeries -= removed;
+    sharedSeries -= removed;
     familyCounts.set(name, (familyCounts.get(name) ?? 0) - removed);
   };
 
@@ -388,8 +395,9 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     drop(histograms);
     for (const name of retired) {
       headers.delete(name);
-      retainedSeries -= familyCounts.get(name) ?? 0;
+      sharedSeries -= familyCounts.get(name) ?? 0;
       familyCounts.delete(name);
+      utilityCallCounts.delete(name);
     }
   };
 
@@ -531,8 +539,9 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       map.shapes.clear();
     }
     droppedSeries = 0;
-    retainedSeries = 0;
+    sharedSeries = 0;
     familyCounts.clear();
+    utilityCallCounts.clear();
     familyDrops.clear();
     droppedPrefix = undefined;
     headers.clear();

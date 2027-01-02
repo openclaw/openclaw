@@ -146,6 +146,15 @@ describe("models set + fallbacks", () => {
     expect(getWrittenConfig().agents?.defaults?.models).toHaveProperty("ollama/site-local-model");
   });
 
+  it("says what a keyless Ollama server still needs", async () => {
+    vi.stubEnv("OLLAMA_API_KEY", "");
+    await modelsSetCommand("ollama/site-local-model", runtime);
+    vi.unstubAllEnvs();
+    expect(runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining("set the OLLAMA_API_KEY environment variable to ollama-local"),
+    );
+  });
+
   it.each([
     { args: ["set"], defaults: { model: { primary: "ollama/qwen3:8b" } } },
     { args: ["set-image"], defaults: { imageModel: { primary: "ollama/qwen3:8b" } } },

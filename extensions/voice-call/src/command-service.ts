@@ -96,6 +96,7 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
         brief: parsedBrief.data,
         dtmfSequence: params.dtmfSequence,
         ...(params.requesterSessionKey ? { requesterSessionKey: params.requesterSessionKey } : {}),
+        ...(params.senderIsOwner === false ? { senderIsOwner: false } : {}),
         ...(params.placingCallId ? { placingCallId: params.placingCallId } : {}),
         ...(params.agentId ? { agentId: params.agentId } : {}),
         ...(params.sessionCreation ? { sessionCreation: params.sessionCreation } : {}),
@@ -189,7 +190,11 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
       const resolvedCallId = requireInput(callId, "callId and digits required");
       const resolvedDigits = requireInput(digits, "callId and digits required");
       const rt = await ensureRuntime();
-      const result = await rt.manager.sendDtmf(resolvedCallId, resolvedDigits);
+      const live = rt.manager.getCall(resolvedCallId) && rt.webhookServer.getRealtimeHandler();
+      const result =
+        (rt.config.realtime.enabled && rt.config.provider === "twilio"
+          ? await live?.sendDtmf(resolvedCallId, resolvedDigits)?.then(() => ({ success: true }))
+          : undefined) ?? (await rt.manager.sendDtmf(resolvedCallId, resolvedDigits));
       requireSuccess(result, "dtmf failed");
       return { success: true };
     },

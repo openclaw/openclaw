@@ -14,7 +14,7 @@ client read and send messages through OpenClaw.
 | To                                                              | Use                                                                                                                    |
 | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | Add an MCP server for your agents                               | [`openclaw mcp add`](/cli/mcp/registry), or [Connect MCP servers](/tools/mcp) for a walkthrough                        |
-| Check a saved server                                            | `openclaw mcp status --verbose` (does not connect) or `openclaw mcp probe` (connects)                                  |
+| Check a saved server                                            | `openclaw mcp status --verbose` (does not connect) or `openclaw mcp probe` (connects; needs the Gateway stopped)       |
 | Sign in to a server                                             | [`openclaw mcp login`](/cli/mcp/transports#oauth-workflow)                                                             |
 | Manage servers in the browser                                   | [Control UI](/cli/mcp/control-ui) at `/settings/mcp`                                                                   |
 | Let Codex, Claude Code, or another client use OpenClaw channels | [`openclaw mcp serve`](/cli/mcp/serve)                                                                                 |

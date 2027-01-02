@@ -2,6 +2,7 @@ package ai.openclaw.app.gateway
 
 import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.i18n.nativeString
@@ -43,6 +44,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -124,6 +126,11 @@ enum class GatewayMediaKind(
   fun acceptsMimeType(mimeType: String): Boolean =
     // Files are exported, not rendered; the Gateway owns document admission.
     if (this == File) mimeType.isNotBlank() else mimeType.startsWith("$wireValue/")
+
+  companion object {
+    /** Streamed to disk rather than buffered, so the Gateway document limit is the only ceiling. */
+    const val MAXIMUM_DOWNLOAD_BYTES: Long = 100L * 1024L * 1024L
+  }
 }
 
 sealed interface GatewayLoadedMedia {
@@ -240,6 +247,11 @@ data class GatewayHelloSummary(
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
   val profileActivityViewerId: String? = null,
+  val bootId: String? = null,
+  val recoveryScope: String? = null,
+  val appliedConfigHash: String? = null,
+  /** More than one person signs in to this Gateway, so its chats can have an audience. */
+  val hasMultiplePeople: Boolean = false,
 )
 
 internal data class GatewaySessionRouting(
@@ -251,6 +263,7 @@ data class GatewayUpdateAvailableSummary(
   val currentVersion: String?,
   val latestVersion: String?,
   val channel: String?,
+  val commitsBehind: Long?,
 )
 
 internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpdateAvailableSummary? {
@@ -259,6 +272,7 @@ internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpda
     currentVersion = value["currentVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     latestVersion = value["latestVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     channel = value["channel"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
+    commitsBehind = value["commitsBehind"].asLongOrNull(),
   )
 }
 
@@ -291,6 +305,7 @@ internal class GatewayRequestRejected(
 internal class GatewayRequestTooLarge : GatewayRequestDefinitiveFailure("request too large to send")
 
 private const val GATEWAY_MAX_OUTGOING_FRAME_BYTES = 16L * 1024L * 1024L
+private const val FOREGROUND_PROBE_MAX_QUEUED_BYTES = 64L * 1024L
 internal const val GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES = ((GATEWAY_MAX_OUTGOING_FRAME_BYTES - 256L * 1024L) * 3L) / 4L
 
 /** Request frame was sent, but no response proved whether the gateway applied it. */
@@ -320,11 +335,17 @@ internal data class GatewayCanvasHostRoute(
 
 private const val STABLE_GATEWAY_CONNECTION_MS = 10_000L
 
-/** Preserve the first six retry slots; prolonged outages converge to a finite 30–60s timer band. */
-internal fun gatewayReconnectDelayMs(attempt: Int): Long {
-  val ceilingMs = if (attempt <= 6) 8_000L else 60_000L
+internal fun gatewayReconnectDelayMs(
+  attempt: Int,
+  foreground: Boolean = false,
+): Long {
+  val ceilingMs = if (foreground || attempt <= 6) 8_000L else 60_000L
   val delayMs = minOf(ceilingMs, (350.0 * Math.pow(1.7, attempt.toDouble())).toLong())
-  return if (delayMs == 60_000L) Random.nextLong(30_000L, 60_001L) else delayMs
+  return when {
+    foreground && delayMs == 8_000L -> Random.nextLong(5_000L, 8_001L)
+    delayMs == 60_000L -> Random.nextLong(30_000L, 60_001L)
+    else -> delayMs
+  }
 }
 
 /** Select atomically: a timeout must not cancel a receive that already consumed the wake. */
@@ -356,6 +377,7 @@ class GatewaySession(
   private val connectTimeoutMs: Long = GATEWAY_CONNECT_TIMEOUT_MS,
   private val webSocketFactory: ((OkHttpClient, Request, WebSocketListener) -> WebSocket)? = null,
   private val lifecycleDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val isForeground: () -> Boolean = { false },
   private val ingressAuthorizationProvider: ((GatewayEndpoint) -> GatewayIngressAuthorization?)? = null,
 ) {
   private companion object {
@@ -616,6 +638,21 @@ class GatewaySession(
     signalReconnect(resumeAuthPaused = false)
   }
 
+  internal fun onNetworkAvailabilityChanged(available: Boolean) {
+    if (available) {
+      retryAfterNetworkRestore()
+      return
+    }
+    val connection = readyConnection() ?: return
+    if (!isLoopbackGatewayHost(connection.target.endpoint.host, allowEmulatorBridgeAlias = false)) {
+      connection.cancelTransport()
+    }
+  }
+
+  internal fun checkConnectionOnForeground() {
+    currentConnection?.probeReadyConnection(onForeground = true)
+  }
+
   private fun signalReconnect(resumeAuthPaused: Boolean) {
     val connectionToClose: Connection?
     synchronized(lifecycleLock) {
@@ -625,7 +662,7 @@ class GatewaySession(
       } else {
         if (target.reconnectPausedForAuthFailure) return
         if (currentConnection?.hasOpenTransport() == true) {
-          currentConnection?.probeAfterNetworkRestore()
+          currentConnection?.probeReadyConnection(onForeground = false)
           return
         }
       }
@@ -835,18 +872,6 @@ class GatewaySession(
     return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
   }
 
-  internal suspend fun loadSourceFavicon(
-    expectedEndpointStableId: String,
-    config: GatewaySourcePreviewConfig,
-    hostname: String,
-    withEnqueue: (() -> Unit) -> Unit,
-  ): GatewayLoadedImage? {
-    if (!config.automaticallyFetchFavicons) return null
-    val conn = readyConnection(expectedEndpointStableId) ?: return null
-    val image = conn.loadSourceFavicon(config, hostname, guardRequestEnqueue(conn, withEnqueue))
-    return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
-  }
-
   suspend fun loadMediaArtifact(
     expectedEndpointStableId: String?,
     sessionKey: String,
@@ -854,6 +879,7 @@ class GatewaySession(
     artifactId: String,
     kind: GatewayMediaKind,
     playbackRendition: Boolean = false,
+    download: Boolean = false,
   ): GatewayLoadedMedia? {
     val conn = readyConnection(expectedEndpointStableId) ?: return null
     val params =
@@ -881,15 +907,18 @@ class GatewaySession(
     if (mimeType != null && !kind.acceptsMimeType(mimeType)) return null
     val loaded =
       payload["data"].asStringOrNull()?.let { encoded ->
-        if (kind == GatewayMediaKind.Video) return@let null
-        val maximumEncodedLength = ((kind.maximumBufferedBytes + 2L) / 3L) * 4L
+        if (kind == GatewayMediaKind.Video && !download) return@let null
+        val maximumBytes = if (download) GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES else kind.maximumBufferedBytes
+        val maximumEncodedLength = ((maximumBytes + 2L) / 3L) * 4L
         if (encoded.length.toLong() > maximumEncodedLength) return@let null
         val bytes = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull() ?: return@let null
-        if (bytes.size.toLong() > kind.maximumBufferedBytes) return@let null
+        if (bytes.size.toLong() > maximumBytes) return@let null
         val resolvedMimeType = mimeType ?: return@let null
         conn.bufferedMedia(bytes = bytes, mimeType = resolvedMimeType)
       } ?: payload["url"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty)?.let { ticketedPath ->
-        if (kind == GatewayMediaKind.Video) {
+        if (download) {
+          conn.resolveTicketedDownload(ticketedPath, kind, mimeType)
+        } else if (kind == GatewayMediaKind.Video) {
           conn.resolveTicketedMediaStream(ticketedPath, mimeType, playbackRendition)
         } else {
           conn.loadTicketedMedia(ticketedPath, kind, playbackRendition)
@@ -1068,6 +1097,9 @@ class GatewaySession(
   private inner class Connection(
     val target: DesiredConnection,
   ) {
+    private val standaloneSessionFields =
+      "session-event-field-refs" in target.options.caps && "session-row-deltas" !in target.options.caps
+
     var advertisedMethods: Set<String> = emptySet()
       private set
 
@@ -1124,6 +1156,7 @@ class GatewaySession(
     private var connectHandshakeJob: Job? = null
 
     private var networkRestoreProbe: Job? = null
+    private var networkRestoreProbeOnForeground = false
 
     @Volatile
     private var connectRequestId: String? = null
@@ -1310,21 +1343,27 @@ class GatewaySession(
       )
     }
 
-    suspend fun loadSourceFavicon(
-      config: GatewaySourcePreviewConfig,
-      hostname: String,
-      withEnqueue: (() -> Unit) -> Unit,
-    ): GatewayLoadedImage? =
-      imageLoader.loadFavicon(
-        gatewayUrl = "${if (tlsConfig != null) "https" else "http"}://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}",
-        basePath = config.basePath,
-        hostname = hostname,
-        headers = mediaTransportHeaders(),
-        credentials = controlUiReadCredentials,
-        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
-        preserveProxyAuthorization = hasBasicProxyAuthorization,
-        withEnqueue = withEnqueue,
+    /** Exports stream through the same ticketed route as playback, but never follow a redirect off the Gateway. */
+    fun resolveTicketedDownload(
+      ticketedPath: String,
+      kind: GatewayMediaKind,
+      mimeType: String?,
+    ): GatewayLoadedMedia.Streaming? {
+      val request = resolveTicketedMediaRequest(ticketedPath) ?: return null
+      return GatewayLoadedMedia.Streaming(
+        url = request.url,
+        headers = request.headers + ("Accept" to kind.acceptHeader),
+        client =
+          client
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build(),
+        mimeType = mimeType,
+        retryPreparingPlayback = false,
       )
+    }
 
     suspend fun loadInboundImage(
       basePath: String?,
@@ -1591,13 +1630,20 @@ class GatewaySession(
 
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
-    fun probeAfterNetworkRestore() {
+    fun probeReadyConnection(onForeground: Boolean) {
       synchronized(lifecycleLock) {
-        if (!isReady() || networkRestoreProbe?.isActive == true) return
+        if (!isReady()) return
+        if (networkRestoreProbe?.isActive == true) {
+          if (onForeground || !networkRestoreProbeOnForeground) return
+          networkRestoreProbe?.cancel()
+        }
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
-              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000)
+              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000) { enqueue ->
+                if (onForeground && (socket?.queueSize() ?: 0L) > FOREGROUND_PROBE_MAX_QUEUED_BYTES) throw CancellationException()
+                enqueue()
+              }
             } catch (err: CancellationException) {
               throw err
             } catch (_: Exception) {
@@ -1606,6 +1652,7 @@ class GatewaySession(
             }
           }
         networkRestoreProbe = probe
+        networkRestoreProbeOnForeground = onForeground
         probe.start()
       }
     }
@@ -1635,6 +1682,10 @@ class GatewaySession(
         if (socket == null && !socketCreationPending) closedDeferred.complete(Unit)
         socket
       }
+
+    fun cancelTransport() {
+      cancelSocket(synchronized(lifecycleLock) { socket })
+    }
 
     fun closeQuietly() {
       cancelSocket(retire())
@@ -2155,6 +2206,10 @@ class GatewaySession(
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
             profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
+            bootId = server?.get("bootId").asJsonStringOrNull(),
+            recoveryScope = authObj?.get("recoveryScope").asJsonStringOrNull(),
+            appliedConfigHash = snapshot?.get("appliedConfigHash").asJsonStringOrNull(),
+            hasMultiplePeople = obj["policy"].asObjectOrNull()?.get("hasMultipleSessionSharingIdentities").asBooleanOrNull() == true,
           ),
       )
     }
@@ -2299,6 +2354,11 @@ class GatewaySession(
                 expectedProtocol = it["expectedProtocol"].asIntOrNull(),
                 minimumProbeProtocol = it["minimumProbeProtocol"].asIntOrNull(),
                 clawhubWarning = it["warning"].asStringOrNull(),
+                clawhubTrustCode = it["clawhubTrustCode"].asStringOrNull(),
+                pluginReviewRequired =
+                  it["installPolicyCode"].asStringOrNull() == "install_policy_warning_acknowledgement_required" ||
+                    it["capabilityConsentCode"].asStringOrNull() == "PLUGIN_CAPABILITY_CONSENT_REQUIRED",
+                savedPluginId = it["persistence"].asObjectOrNull()?.get("pluginId").asStringOrNull(),
                 missingScope = it["missingScope"].asStringOrNull(),
                 requiredScopes = it["requiredScopes"].asStringList(),
               )
@@ -2314,7 +2374,21 @@ class GatewaySession(
           json.decodeFromJsonElement(GatewayEventFrame.serializer(), frame)
         }.getOrNull() ?: return
       val event = gatewayEvent.event
-      val payloadJson = frame["payload"]?.toString()
+      val rawPayload = frame["payload"]
+      val payloadJson =
+        if (
+          standaloneSessionFields && (event == "sessions.changed" || event == "session.message") &&
+          rawPayload is JsonObject && "sessionFieldRefs" in rawPayload
+        ) {
+          val restored = restoreSessionFields(rawPayload)
+          if (restored == null) {
+            if (currentConnection === this) recoverLiveEvents()
+            return
+          }
+          restored.toString()
+        } else {
+          rawPayload?.toString()
+        }
       if (event == GatewayEvent.ConnectChallenge.rawValue) {
         if (!connectChallengeDeferred.isCompleted) {
           val challenge = extractConnectChallenge(payloadJson)
@@ -2367,6 +2441,21 @@ class GatewaySession(
           payloadJson
         }
       onEvent(event, projectedPayload)
+    }
+
+    private fun restoreSessionFields(payload: JsonObject): JsonObject? {
+      val row = payload["session"] as? JsonObject ?: return null
+      val refs = payload["sessionFieldRefs"] as? JsonArray ?: return null
+      val fields = row.keys.sorted()
+      val restored = payload.toMutableMap()
+      for (ref in refs) {
+        val index = (ref as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: return null
+        val field = fields.getOrNull(index) ?: return null
+        if (field in restored) return null
+        restored[field] = row.getValue(field)
+      }
+      restored.remove("sessionFieldRefs")
+      return JsonObject(restored)
     }
 
     private fun recoverLiveEvents() {
@@ -2513,7 +2602,7 @@ class GatewaySession(
       // Short-lived sockets and failed handshakes share one interruptible retry ladder.
       if (desired !== target || target.reconnectPausedForAuthFailure) continue
       target.attempt = (target.attempt + 1).coerceAtMost(10)
-      if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt))) {
+      if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt, isForeground()))) {
         target.attempt = 0
       }
     }

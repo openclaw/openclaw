@@ -11,6 +11,7 @@ import {
 import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
+import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-match.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { deliverLateExecCompletion } from "./subagent-late-exec-completion.js";
@@ -619,17 +620,24 @@ export function findRestartRetainedSubagentRun(childSessionKey: string) {
 export async function adoptRestartRetainedSubagentRun(params: {
   childSessionKey: string;
   runId: string;
+  interruptedRunId?: string;
   sessionEntry?: SubagentRunRecord["childSessionIdentity"];
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent?: () => void;
 }): Promise<boolean> {
   const retained = findRestartRetainedSubagentRun(params.childSessionKey);
-  if (!retained) {
+  if (
+    !retained ||
+    (params.interruptedRunId !== undefined &&
+      !isSameSubagentRunOwner(subagentRuns.get(params.interruptedRunId), retained)) ||
+    (params.sessionEntry && !matchesSubagentChildSessionIdentity(retained, params.sessionEntry))
+  ) {
     return false;
   }
   return subagentRunManager.replaceSubagentRunAfterSteer({
     previousRunId: retained.runId,
     nextRunId: params.runId,
+    toolsAllow: retained.toolsAllow,
     expected: retained,
     allowEndedSource: isYieldedSubagentRun(retained),
     refreshCompletionAuthority: true,
@@ -669,6 +677,11 @@ export async function activateSubagentRegistry(
   activeGatewayContextResolver = resolveGatewayContext()?.resolveGatewayContext;
   bindGatewayContextResolver(subagentRuns, activeGatewayContextResolver);
   await subagentRestorer.activate();
+  for (const entry of subagentRuns.values()) {
+    if (entry.requesterSettleWake) {
+      subagentLifecycleController.markRequesterSettleWakeRestored(entry);
+    }
+  }
   if (subagentRuns.size > 0) {
     subagentSweeper.start();
     scheduleSubagentRegistrySweep({ delayMs: 0 });

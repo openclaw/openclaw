@@ -1189,6 +1189,7 @@ extension GatewayIngressControllerTests {
         fixture.browser.cancel?()
         gate.release()
         try await waitForIngress { !controller._test_pendingAutoConnectState().pending }
+        #expect(!model.isManualGatewayConnectPending)
         #expect(model.activeGatewayConnectConfig == nil)
         #expect(model.lastGatewayProblem == nil)
         #expect(GatewayStatusBuilder.build(appModel: model) == .disconnected)
@@ -1390,6 +1391,8 @@ extension GatewayIngressControllerTests {
             #expect(model.activeGatewayConnectConfig == nil)
             #expect(!model._test_hasGatewayLoopTasks().node)
             #expect(fixture.requests.count == 1)
+            #expect(!controller.hasPendingHandoff(awayFrom: fixture.stableID))
+            #expect(controller.hasPendingHandoff(awayFrom: "manual|other.example.test|443"))
             controller._test_triggerAutoConnect()
             #expect(model.gatewayConnectGeneration == generation)
             #expect(delays == [.seconds(1)])
@@ -1462,6 +1465,7 @@ extension GatewayIngressControllerTests {
         let controller = GatewayConnectionController(
             appModel: model, startDiscovery: false,
             autoConnectRetryDelay: { duration in
+                #expect(!model.isManualGatewayConnectPending)
                 delays.append(duration)
                 fixture.now.addTimeInterval(Double(duration.components.seconds))
                 if delays.count == 7 { model.disconnectGateway() }

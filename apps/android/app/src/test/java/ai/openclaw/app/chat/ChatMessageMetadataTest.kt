@@ -2,7 +2,7 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.ui.chat.ChatTimelineItem
 import ai.openclaw.app.ui.chat.buildTimeline
-import ai.openclaw.app.ui.chat.chatMessageMetadata
+import ai.openclaw.app.ui.chat.chatMessageDetails
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
@@ -21,9 +21,8 @@ import java.util.UUID
 @RunWith(RobolectricTestRunner::class)
 class ChatMessageMetadataTest {
   @Test
-  fun historyFactsStayWithTheirCallAcrossTurnsReloadAndDiskRecreation() =
-    runTest {
-      val history = """{
+  fun historyFactsStayWithTheirCallAcrossTurnsReloadAndDiskRecreation() {
+    val history = """{
       "sessionId":"metadata-proof",
       "sessionInfo":{"key":"main","model":"different-current-model","contextTokens":999999,"outputTokens":88888},
       "messages":[
@@ -39,50 +38,74 @@ class ChatMessageMetadataTest {
         {"role":"assistant","content":"No metadata","timestamp":8000}
       ]
     }"""
-      val controller =
-        backgroundScope.createChatController(requestGateway = { method, _ ->
-          if (method == "chat.history") history else emptyChatGatewayResponse(method)
-        })
-      controller.load("main")
-      runCurrent()
-      val original = controller.messages.value
-      assertEquals(10, original.size)
-
-      fun verify(messages: List<ChatMessage>) {
-        val timeline = prepareChatHistory(messages, "main", "main").buildTimeline(0, emptyList(), null)
-        val displayed = timeline.items.filterIsInstance<ChatTimelineItem.Message>().associate { chatText(it.message) to chatMessageMetadata(it.message).toMap() }
-        assertEquals(mapOf("Input tokens" to "120", "Output tokens" to "30", "Cache read" to "40", "Cache write" to "17", "Est. cost" to "$0.012", "Model" to "first-model"), displayed["First answer"])
-        assertEquals(mapOf("Input tokens" to "200", "Output tokens" to "50", "Cache write" to "19", "Model" to "second-model"), displayed["Second answer"])
-        assertTrue(displayed.getValue("No metadata").isEmpty())
-        assertTrue(messages.filter { it.model == "delivery-mirror" }.all { chatMessageMetadata(it).isEmpty() })
-        assertFalse(displayed.values.any { facts -> facts.values.any { it == "999" || it == "88.9k" || it == "different-current-model" } })
-        assertEquals(23L, messages.first { it.model == "first-model" }.usage?.cacheWrite)
-      }
-      verify(original)
-      controller.refresh()
-      runCurrent()
-      verify(controller.messages.value)
-      val context = RuntimeEnvironment.getApplication()
-      val name = "message-metadata-${UUID.randomUUID()}.db"
-      try {
-        GatewayCacheDatabase.open(context, name).let { database ->
-          try {
-            RoomChatTranscriptCache(database).saveTranscript("fixture", "main", "main", controller.messages.value)
-          } finally {
-            database.close()
-          }
-        }
-        GatewayCacheDatabase.open(context, name).let { database ->
-          try {
-            verify(RoomChatTranscriptCache(database).loadTranscript("fixture", "main", "main"))
-          } finally {
-            database.close()
-          }
-        }
-      } finally {
-        context.deleteDatabase(name)
-      }
+    verifyHistoryAndCache(history, expectedSize = 10) { messages ->
+      val timeline = prepareChatHistory(messages, "main", "main").buildTimeline(0, emptyList(), null)
+      val displayed = timeline.items.filterIsInstance<ChatTimelineItem.Message>().associate { chatText(it.message) to recorded(it.message).toMap() }
+      assertEquals(mapOf("Input" to "120", "Output" to "30", "Cache read" to "40", "Cache write" to "17", "Cost" to "0.012", "Model" to "first-model"), displayed["First answer"])
+      assertEquals(mapOf("Input" to "200", "Output" to "50", "Cache write" to "19", "Model" to "second-model"), displayed["Second answer"])
+      assertTrue(displayed.getValue("No metadata").isEmpty())
+      assertTrue(messages.filter { it.model == "delivery-mirror" }.all { recorded(it).isEmpty() })
+      assertFalse(displayed.values.any { facts -> facts.values.any { it == "999" || it == "88.9k" || it == "different-current-model" } })
+      assertEquals(23L, messages.first { it.model == "first-model" }.usage?.cacheWrite)
     }
+  }
+
+  @Test
+  fun confirmedStopSurvivesRefreshAndDiskRecreation() {
+    val history = """{
+      "sessionId":"stopped-reply",
+      "messages":[
+        {"role":"user","content":"Write a script","timestamp":1000,"openclawAbort":{"aborted":true}},
+        {"role":"assistant","content":"Stopped by the person","timestamp":2000,"stopReason":"stop","openclawAbort":{"aborted":true,"origin":"rpc","runId":"r1"}},
+        {"role":"assistant","content":"Timed out","timestamp":3000,"stopReason":"aborted"},
+        {"role":"assistant","content":"Not stopped","timestamp":4000,"stopReason":"stop","openclawAbort":{"aborted":false}},
+        {"role":"assistant","content":"Finished","timestamp":5000,"stopReason":"stop"},
+        {"role":"assistant","content":"Invalid marker","timestamp":6000,"openclawAbort":{"aborted":"true"}}
+      ]
+    }"""
+    verifyHistoryAndCache(history, expectedSize = 6) { messages ->
+      assertEquals(6, messages.size)
+      assertEquals(listOf("Stopped by the person"), messages.filter { it.interrupted }.map(::chatText))
+    }
+  }
+
+  private fun verifyHistoryAndCache(
+    history: String,
+    expectedSize: Int,
+    verify: (List<ChatMessage>) -> Unit,
+  ) = runTest {
+    val controller =
+      backgroundScope.createChatController(requestGateway = { method, _ ->
+        if (method == "chat.history") history else emptyChatGatewayResponse(method)
+      })
+    controller.load("main")
+    runCurrent()
+    assertEquals(expectedSize, controller.messages.value.size)
+    verify(controller.messages.value)
+    controller.refresh()
+    runCurrent()
+    verify(controller.messages.value)
+    val context = RuntimeEnvironment.getApplication()
+    val name = "message-metadata-${UUID.randomUUID()}.db"
+    try {
+      GatewayCacheDatabase.open(context, name).let { database ->
+        try {
+          RoomChatTranscriptCache(database).saveTranscript("fixture", "main", "main", controller.messages.value)
+        } finally {
+          database.close()
+        }
+      }
+      GatewayCacheDatabase.open(context, name).let { database ->
+        try {
+          verify(RoomChatTranscriptCache(database).loadTranscript("fixture", "main", "main"))
+        } finally {
+          database.close()
+        }
+      }
+    } finally {
+      context.deleteDatabase(name)
+    }
+  }
 
   @Test
   fun absentInvalidSyntheticAndErrorFactsAreNotReplacedWithSessionUsage() =
@@ -107,16 +130,21 @@ class ChatMessageMetadataTest {
       runCurrent()
       val parsed = controller.messages.value
       assertEquals(rows.size, parsed.size)
-      assertEquals(emptyList<Pair<String, String>>(), chatMessageMetadata(parsed[0]))
-      assertEquals(listOf("Model" to "example-model"), chatMessageMetadata(parsed[1]))
-      assertEquals(listOf("Output tokens" to "12", "Model" to "media-model"), chatMessageMetadata(parsed[2]))
-      assertEquals(listOf("Output tokens" to "3"), chatMessageMetadata(parsed[3]))
-      assertEquals(listOf("Output tokens" to "4"), chatMessageMetadata(parsed[4]))
+      assertEquals(emptyList<Pair<String, String>>(), recorded(parsed[0]))
+      assertEquals(listOf("Model" to "example-model"), recorded(parsed[1]))
+      assertEquals(listOf("Output" to "12", "Model" to "media-model"), recorded(parsed[2]))
+      assertEquals(listOf("Output" to "3"), recorded(parsed[3]))
+      assertEquals(listOf("Output" to "4"), recorded(parsed[4]))
       assertTrue(parsed[3].isError && parsed[4].isError)
-      assertTrue(chatMessageMetadata(parsed[5]).isEmpty())
-      assertTrue(chatMessageMetadata(parsed[6]).isEmpty())
-      assertEquals(listOf("Cache write" to "9"), chatMessageMetadata(parsed[7]))
+      assertTrue(recorded(parsed[5]).isEmpty())
+      assertTrue(recorded(parsed[6]).isEmpty())
+      assertEquals(listOf("Cache write" to "9"), recorded(parsed[7]))
     }
+
+  private fun recorded(message: ChatMessage): List<Pair<String, String>> {
+    val details = chatMessageDetails(message)
+    return details.tokens.map { (label, count) -> label to count.toString() } + listOfNotNull(details.cost?.let { "Cost" to it.toString() }, details.model?.let { "Model" to it })
+  }
 
   private fun chatText(message: ChatMessage) = message.content.mapNotNull { it.text }.joinToString("")
 }

@@ -4,6 +4,7 @@ import {
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import {
   copyReplyPayloadMetadata,
@@ -26,7 +27,10 @@ export type BlockReplyPipeline = {
   stop: () => void;
   hasBuffered: () => boolean;
   didStream: () => boolean;
-  didStreamTerminalReply?: (minimumAssistantMessageIndex?: number) => boolean;
+  didStreamTerminalReply?: (
+    minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex?: number,
+  ) => boolean;
   isAborted: () => boolean;
   hasSentPayload: (payload: ReplyPayload) => boolean;
   getSourceRecovery?: (payload: ReplyPayload) => readonly BlockReplySource[] | undefined;
@@ -34,7 +38,10 @@ export type BlockReplyPipeline = {
   isFinalPayloadRetryBlocked?: (payload: ReplyPayload) => boolean;
   getSentMediaUrls: () => readonly string[];
   getRetryBlockedMediaUrls?: () => readonly string[];
-  hasRetryBlockedTerminalDelivery?: (minimumAssistantMessageIndex?: number) => boolean;
+  hasRetryBlockedTerminalDelivery?: (
+    minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex?: number,
+  ) => boolean;
   hasRetryBlockedDelivery: () => boolean;
 };
 
@@ -361,19 +368,35 @@ export function createBlockReplyPipeline(params: {
         }
         attempt.outcome = "failed-deliver";
         attempt.pending = true;
-        return await runAbortableTimeout(
-          async (signal) => {
-            timeoutSignal = signal;
-            return await deliverBlockReply(() =>
-              onBlockReply(payload, {
-                abortSignal: signal,
-                timeoutMs,
-              }),
-            );
-          },
-          timeoutMs || undefined,
-          "block reply delivery",
-        );
+        let receipt: ReturnType<typeof deliverBlockReply> | undefined;
+        try {
+          return await runAbortableTimeout(
+            (signal) => {
+              timeoutSignal = signal;
+              receipt = deliverBlockReply(
+                () => onBlockReply(payload, { abortSignal: signal, timeoutMs }),
+                signal,
+              );
+              return receipt;
+            },
+            timeoutMs || undefined,
+            "block reply delivery",
+          );
+        } catch (error) {
+          const pending = receipt;
+          if (!timeoutSignal?.aborted || !pending) {
+            throw error;
+          }
+          const settled = await runAbortableTimeout(
+            () => pending,
+            timeoutMs,
+            "block reply receipt",
+          );
+          if (settled.pending || settled.outcome !== "delivered") {
+            throw error;
+          }
+          return settled;
+        }
       })
       .then((delivery) => {
         if (!delivery) {
@@ -404,8 +427,8 @@ export function createBlockReplyPipeline(params: {
       .catch((err: unknown) => {
         if (timeoutSignal?.aborted) {
           aborted = true;
-          logVerbose(
-            `block reply delivery timed out after ${timeoutMs}ms; skipping remaining block replies to preserve ordering`,
+          createSubsystemLogger("auto-reply").warn(
+            `Block reply delivery timed out after ${timeoutMs}ms without confirmed delivery; remaining blocks withheld to preserve ordering.`,
           );
           return;
         }
@@ -532,11 +555,13 @@ export function createBlockReplyPipeline(params: {
   const hasAttempt = (
     predicate: (attempt: BlockAttempt) => boolean,
     minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex = Infinity,
   ) => {
     for (const [index, attempts] of blockAttemptsByMessage) {
       if (
         (minimumAssistantMessageIndex === undefined ||
           (index ?? 0) >= minimumAssistantMessageIndex) &&
+        (index ?? 0) < refusedAssistantMessageIndex &&
         attempts.some(predicate)
       ) {
         return true;
@@ -551,10 +576,11 @@ export function createBlockReplyPipeline(params: {
     stop: () => coalescer?.stop(),
     hasBuffered: () => coalescer?.hasBuffered() || bufferedPayloads.length > 0,
     didStream: () => didStream,
-    didStreamTerminalReply: (minimumAssistantMessageIndex = 0) =>
+    didStreamTerminalReply: (minimumAssistantMessageIndex, refusedAssistantMessageIndex) =>
       hasAttempt(
         (attempt) => attempt.terminalDeliveryConfirmed === true,
         minimumAssistantMessageIndex,
+        refusedAssistantMessageIndex,
       ),
     isAborted: () => aborted,
     hasSentExactPayload: (payload) =>
@@ -620,10 +646,11 @@ export function createBlockReplyPipeline(params: {
     },
     getSentMediaUrls: () => Array.from(sentMediaUrls),
     hasRetryBlockedDelivery: () => hasAttempt(hasBlockReplyDeliveryCustody),
-    hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex = 0) =>
+    hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex, refusedAssistantMessageIndex) =>
       hasAttempt(
         (attempt) => attempt.terminal && hasBlockReplyDeliveryCustody(attempt),
         minimumAssistantMessageIndex,
+        refusedAssistantMessageIndex,
       ),
     getRetryBlockedMediaUrls: () =>
       Array.from(

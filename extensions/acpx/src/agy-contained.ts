@@ -57,9 +57,12 @@ export function buildAgyContainedToolGuidance(hasOpenClawTools: boolean): string
 }
 
 function buildAgyContainedHooks(denyScriptPath: string): string {
-  const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+  const windows = process.platform === "win32";
+  const quote = (value: string) =>
+    windows ? `"${value.replace(/(\\*)%/g, '$1$1"^%"')}"` : `'${value.replaceAll("'", `'\\''`)}'`;
   const { BUN_BE_BUN } = resolveRuntimeWorkerEnv(pathToFileURL(denyScriptPath), {});
-  const prefix = BUN_BE_BUN ? `BUN_BE_BUN=${BUN_BE_BUN} ` : "";
+  const assignment = `BUN_BE_BUN=${BUN_BE_BUN}`;
+  const prefix = !BUN_BE_BUN ? "" : windows ? `set "${assignment}" && ` : `${assignment} `;
   return `${JSON.stringify({
     "openclaw-contained": {
       PreToolUse: [
@@ -78,9 +81,10 @@ function buildAgyContainedHooks(denyScriptPath: string): string {
   })}\n`;
 }
 
-function containmentError(detail: string): AgentHarnessPreflightError {
+function containmentError(detail: string, scope?: "harness"): AgentHarnessPreflightError {
   const message = `Google Antigravity could not start a contained session for this restricted turn: ${detail}`;
   return new AgentHarnessPreflightError(message, {
+    scope,
     desktopMessage: message,
     userMessage:
       "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
@@ -240,6 +244,7 @@ export async function prepareAgyContainedLaunch(params: {
   if (!isNativeAgyLaunch(params.command)) {
     throw containmentError(
       "it needs the Antigravity CLI launch (`agy acp`), not a configured antigravity command.",
+      "harness",
     );
   }
   const [cli = ""] = params.command;

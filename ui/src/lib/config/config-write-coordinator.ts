@@ -141,8 +141,17 @@ export function createConfigWriteCoordinator({
     refreshSnapshot: () =>
       run(() => loadConfig(state, { background: true, draftWrites: writes }), "config"),
     isDisposed,
+    canSave: () => canCallConfigMethod("config.set"),
     pauseAutoSaveDraftConnection,
     clearAutoSaveDraftConnection,
+    resendDraft: () => {
+      if (writesSuspended) {
+        pauseAutoSaveDraftConnection();
+        return;
+      }
+      captureAutoSaveDraftConnection(true);
+      scheduleAutoSave();
+    },
     publish,
     reconcileAppliedRefresh: appliedRefresh.reconcile,
   });
@@ -167,6 +176,7 @@ export function createConfigWriteCoordinator({
     task: (onSubmitted: ConfigSubmissionObserver) => Promise<T>,
     auto = false,
   ): Promise<T> => {
+    const revisionAtStart = draftRevision;
     const { flight, onSubmitted } = reconciliation.createFlight();
     const submit = task(onSubmitted);
     flight.promise = submit
@@ -185,9 +195,13 @@ export function createConfigWriteCoordinator({
           uncertainDraftWrite,
           auto ? reconcileAutoSaveDraftConnection : undefined,
         );
+        const editedDuringSave =
+          draftRevision !== revisionAtStart &&
+          flight.submission?.operation === "save" &&
+          flight.submission.form !== null;
         const wantsTrailing =
           autoSave.trailing ||
-          (auto &&
+          ((auto || editedDuringSave) &&
             saved &&
             state.configFormDirty &&
             state.configFormMode === "form" &&

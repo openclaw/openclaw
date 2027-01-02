@@ -92,10 +92,12 @@ defineSolidBridge<Props>(
       animationFrame = window.requestAnimationFrame(renderFrame);
     };
     const syncPlayback = () => {
-      if (visible && playbackEnabled) {
+      const { nativeWindowActive: native, windowBlurred } = document.documentElement.dataset;
+      const active = native === undefined ? windowBlurred === undefined : native === "true";
+      if (active && visible && playbackEnabled) {
         setAnimationRequested(true);
       }
-      if (!shouldAnimate()) {
+      if (!active || !shouldAnimate()) {
         stopAnimation();
         if (stillPose) {
           drawPose(stillPose);
@@ -145,9 +147,15 @@ defineSolidBridge<Props>(
         ["data-theme-mode", "data-theme-mascot"],
         () => setThemeRevision((value) => value + 1),
       );
+      const stopWindow = observeDocumentRootAttributes(
+        document,
+        ["data-window-blurred", "data-native-window-active"],
+        syncPlayback,
+      );
       draw(performance.now() / 1_000);
       syncPlayback();
       return () => {
+        stopWindow();
         stopTheme();
         stopAnimation();
       };

@@ -14,7 +14,12 @@ installation and the desktop app, see [Linux](/platforms/linux).
 ## Requirements
 
 - Omarchy 4 with its Quickshell bar. Earlier Waybar-based versions are not supported.
-- Python 3 and PyGObject.
+- The Arch packages `base-devel` and `qt6-base` to build the panel at install time.
+  Omarchy has included both in its base install since 4.5. On 4.0.x or a customized
+  installation, check with `pacman -Q base-devel qt6-base`. If either is missing,
+  install it through your package manager before updating the plugin.
+- A plugin directory on a filesystem that permits execution. Upgrading an
+  existing plugin on a `noexec` mount stops before replacing its files.
 - Either a connected OpenClaw Linux desktop app with Omarchy integration, or an
   `openclaw` CLI with a configured, reachable Gateway and support for
   `openclaw gateway call --expect-url`.
@@ -32,16 +37,27 @@ From an OpenClaw source checkout containing `apps/linux/omarchy`, run:
 bash apps/linux/omarchy/install.sh
 ```
 
-Check and enable it:
+To verify the source package and check the installed plugin's status, run:
 
 ```bash
-omarchy plugin validate ~/.config/omarchy/plugins/openclaw.desktop
-omarchy plugin enable openclaw.desktop
+omarchy plugin validate apps/linux/omarchy
+omarchy plugin list --json
 ```
 
+If the installer reports an unknown result, check the list again when the
+shell responds. If the plugin is missing, run `omarchy-shell shell rescanPlugins`
+and check again. If it is disabled, run `omarchy plugin enable openclaw.desktop`.
 Click the OpenClaw mascot and confirm that the panel shows the expected agents and
 sessions before sending a prompt. With the desktop app, set your intended Gateway as
 Primary first.
+
+On an upgrade from the Python worker, Omarchy can keep a running widget's old
+service until its shell exits. The installer leaves the existing `bridge.py`
+available for that service to reconnect. After every Omarchy session using this
+installation has restarted, open the panel and refresh it. Confirm that the
+running worker's `/proc/<pid>/exe` points to `openclaw-panel` in the installed
+plugin directory. You can then remove the old `bridge.py` if it matches
+`plugin/bridge.py` in the backup printed by the upgrade.
 
 ## Use agents, sessions, and quick prompts
 

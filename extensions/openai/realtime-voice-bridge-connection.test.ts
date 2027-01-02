@@ -6,6 +6,8 @@ import type {
   RealtimeVoiceGatewayControl,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import capabilityCatalog from "./capability-catalog.js";
+import { openAIRealtimeHost } from "./realtime-host.js";
 import { OpenAIQuicksilverGatewayBridge } from "./realtime-quicksilver-gateway-bridge.js";
 import { buildOpenAIRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 
@@ -51,6 +53,7 @@ import { createOpenAIRealtimeTestSupport } from "./realtime-voice-test-support.j
 
 const {
   parseSent,
+  connectReadyBridge,
   createNativeBridge,
   requireSocket,
   beginBridgeConnection,
@@ -71,6 +74,20 @@ const {
   createQuicksilverBrowserBrokerFixture,
 } = createOpenAIRealtimeTestSupport({ ...mocks, buildOpenAIRealtimeVoiceProvider });
 
+function getCatalogVoiceProvider() {
+  expect.assert(typeof capabilityCatalog === "function");
+  const catalog = capabilityCatalog({
+    ...openAIRealtimeHost,
+    isProviderApiKeyConfigured: vi.fn(),
+    isProviderApiKeyConfiguredAsync: vi.fn(),
+    resolveApiKeyForProvider: vi.fn(),
+    captureWsEvent: vi.fn(),
+  });
+  const provider = catalog.realtimeVoiceProviders?.find((entry) => entry.id === "openai");
+  expect.assert(provider);
+  return provider;
+}
+
 describe("OpenAI realtime voice bridge connection", () => {
   beforeEach(() => {
     resetTestState();
@@ -78,6 +95,43 @@ describe("OpenAI realtime voice bridge connection", () => {
 
   afterEach(() => {
     restoreTestEnvironment();
+  });
+
+  describe.each(["catalog", "registered"] as const)("%s provider", (source) => {
+    it.each([
+      ["nova", "alloy", true],
+      [" Marin ", "marin", false],
+      [undefined, "alloy", false],
+    ] as const)(
+      "reports GA bridge voice substitution for configured %s",
+      async (voice, effectiveVoice, substituted) => {
+        using runtimeWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const logger = { debug: vi.fn(), warn: vi.fn() };
+        const provider =
+          source === "registered"
+            ? buildOpenAIRealtimeVoiceProvider({ logger })
+            : getCatalogVoiceProvider();
+        const bridge = provider.createBridge({
+          providerConfig: { apiKey: "test-api-key-test", model: "gpt-realtime-2.1", voice },
+          onAudio: vi.fn(),
+          onClearAudio: vi.fn(),
+        });
+        try {
+          const socket = await connectReadyBridge(bridge);
+          expect(bridge.isConnected()).toBe(true);
+          expect(requireNestedRecord(requireSession(socket), ["audio", "output"]).voice).toBe(
+            effectiveVoice,
+          );
+          const expectedWarnings = substituted
+            ? [[expect.stringMatching(/unsupported.*nova.*using.*alloy/i)]]
+            : [];
+          expect(runtimeWarn.mock.calls).toEqual(source === "catalog" ? expectedWarnings : []);
+          expect(logger.warn.mock.calls).toEqual(source === "registered" ? expectedWarnings : []);
+        } finally {
+          await bridge.close();
+        }
+      },
+    );
   });
 
   it("uses the configured realtime endpoint without minting a client secret", async () => {

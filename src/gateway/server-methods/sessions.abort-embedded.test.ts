@@ -9,6 +9,7 @@ import {
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { runAgentEndSideEffects } from "../../agents/harness/agent-end-side-effects.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { releaseSwarmRun, isSwarmRunActive } from "../../agents/subagents/swarm/swarm-scheduler.js";
@@ -18,6 +19,11 @@ import * as sessions from "../../config/sessions/session-accessor.js";
 import * as sessionEntryRead from "../../config/sessions/session-entry-read-runtime.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import {
   claimSessionControllerTask,
@@ -574,6 +580,45 @@ async function seedChild(id: string, turn: string, queued = true, requester = pa
   });
 }
 
+it("clearQueued stops the parent queue while the child is held and before reading its session", async () => {
+  await seedParent();
+  await seedChild("queued-child", "parent");
+  const dispatch = vi.fn(async () => {});
+  enqueueCollector("stop-order", "queued-child", dispatch, "capacity");
+  const context = abortContext();
+  const queued = createActiveRun(parentKey, {
+    ...parentIdentity,
+    queued: true,
+    owner: { connId: "operator" },
+  });
+  rpcSourceTesting.set("queued-parent", queued);
+  const onAbort = vi.fn(() => releaseSwarmRun("capacity"));
+  queued.input.abortSignal.addEventListener("abort", onAbort, { once: true });
+  let parentStoppedAtFirstChildRead: boolean | undefined;
+  const read = sessionEntryRead.withSessionEntryReadOnlyInWorker;
+  const reader = vi
+    .spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker")
+    .mockImplementation((scope, assertCurrent, consume) => {
+      if (scope.sessionKey === childKey("queued-child")) {
+        parentStoppedAtFirstChildRead ??= queued.input.abortSignal.aborted;
+      }
+      return read(scope, assertCurrent, consume);
+    });
+  const respond = vi.fn();
+  try {
+    await stopSession(parentKey, respond, context, { clearQueued: true });
+    expectStopResponse(respond, { ok: true, abortedRunId: "queued-parent", status: "aborted" });
+    expect(parentStoppedAtFirstChildRead).toBe(true);
+    expect(onAbort).toHaveReturnedWith(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await getSubagentRunByChildSessionKey(childKey("queued-child"))).toMatchObject({
+      endedReason: "subagent-killed",
+    });
+  } finally {
+    reader.mockRestore();
+  }
+});
+
 it("exact embedded Stop cancels running and queued collectors without dispatching the queued sibling", async () => {
   await seedParent();
   await seedChild("running", "parent", false);
@@ -751,6 +796,21 @@ it.each([true, false])(
     );
     setActiveEmbeddedRun(parentId, parent, parentKey, undefined, "main", operation);
     setActiveEmbeddedRun("running", child, childKey("running"));
+    const hooks: string[] = [];
+    initializeGlobalHookRunner(
+      createMockPluginRegistry(
+        ["run_stopped", "agent_end"].map((hookName) => ({
+          hookName,
+          handler: () => hooks.push(hookName),
+        })),
+      ),
+    );
+    operation.abortSignal.addEventListener("abort", () =>
+      runAgentEndSideEffects({
+        event: { messages: [], success: false },
+        ctx: { runId: "parent", ...parentIdentity },
+      }),
+    );
     try {
       if (finalizing) {
         operation.freezeAbort();
@@ -766,6 +826,7 @@ it.each([true, false])(
       });
       expect(registration.controller.signal.aborted).toBe(!finalizing);
       expect(parentAbort).toHaveBeenCalledTimes(finalizing ? 0 : 1);
+      expect(hooks).toEqual(finalizing ? [] : ["run_stopped", "agent_end"]);
       await fixture.settle();
       expect.soft(childAbort).toHaveBeenCalledTimes(finalizing ? 0 : 1);
       expect(dispatch).not.toHaveBeenCalled();
@@ -788,6 +849,7 @@ it.each([true, false])(
         expect(isSwarmRunActive("running")).toBe(false);
       }
     } finally {
+      resetGlobalHookRunner();
       clearActiveEmbeddedRun(parentId, parent, parentKey);
       clearActiveEmbeddedRun("running", child, childKey("running"));
       operation.complete();

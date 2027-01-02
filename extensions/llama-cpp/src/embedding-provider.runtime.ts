@@ -19,6 +19,7 @@ import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
   ensureLlamaCppModel,
+  isPinnedHuggingFaceFile,
   prepareManagedLlamaServer,
   resolveKnownLlamaCppModelArtifact,
   reconcileManagedLlamaServer as reconcileLocalService,
@@ -55,10 +56,11 @@ async function prepareEmbeddingServer(
     source: embeddingSource,
     cacheDir,
     download: true,
+    refreshChanged: true,
   });
   const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
   const sha256 =
-    preset && (pin || !/^(?:hf|huggingface):/iu.test(embeddingSource))
+    preset && (pin || !isPinnedHuggingFaceFile(embeddingSource))
       ? await sha256File(embeddingModelPath)
       : undefined;
   const server = await prepareManagedLlamaServer({

@@ -1,4 +1,3 @@
-import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import { ensureCustomElementDefined } from "../app/lazy-custom-element.ts";
 import { i18n, t } from "../i18n/index.ts";
@@ -43,9 +42,6 @@ const MARKDOWN_CACHE_MAX_CHARS = 50_000;
 type MarkdownCacheEntry = { html: string; highlighting?: boolean };
 const markdownCache = new Map<string, MarkdownCacheEntry>();
 let markdownCacheChars = 0;
-const preparedFragments = new Map<MarkdownCacheEntry, DocumentFragment>();
-const PREPARED_FRAGMENT_LIMIT = 32;
-export type MarkdownPrewarmMode = "html" | "idle-html" | "cold-fragment" | "fragment";
 export const HIGHLIGHTABLE_CODE_RE = /<pre><code(?! class="markdown-block-art")/u;
 
 export function appendMarkdownTruncationNotice(truncated: {
@@ -119,8 +115,11 @@ function decorateMarkdownAnchor(node: Element): void {
       node.removeAttribute("href");
       return;
     }
-    if (parseGitHubLinkTarget(url.href)) {
-      for (const element of [node, ...node.querySelectorAll("[title]")]) {
+    const hasTitle = node.hasAttribute("title");
+    const titled = node.firstElementChild ? node.querySelectorAll("[title]") : null;
+    if ((hasTitle || titled?.length) && parseGitHubLinkTarget(url.href)) {
+      const elements = hasTitle ? [node, ...(titled ?? [])] : [...titled!];
+      for (const element of elements) {
         const title = element.getAttribute("title");
         const hasContentName = !element.matches("progress") && hasMarkdownContentName(element);
         if (title && !hasContentName && !element.getAttribute("aria-label")?.trim()) {
@@ -162,6 +161,44 @@ export function normalizeMarkdownInput(source: string): string {
   return normalizeMarkdownLineBreaks(stripUnsupportedCitationControlMarkers(source));
 }
 
+function renderMarkdownBody(
+  renderInput: string,
+  renderOptions: MarkdownRenderEnv & { mathBudget?: MarkdownMathBudget },
+  blockArt: boolean | undefined,
+  renderTokens: typeof import("./markdown-tokens.ts").renderMarkdownTokens | undefined,
+  sanitizer: ReturnType<typeof markdownSanitizer>,
+): { fragment: DocumentFragment } | { rendered: string | HTMLDivElement } {
+  const documentMode = renderOptions.mode === "document";
+  const truncated = documentMode
+    ? { text: renderInput, truncated: false, total: renderInput.length }
+    : truncateText(renderInput, MARKDOWN_CHAR_LIMIT);
+  const input = renderOptions.progressBars
+    ? stripProgressCardRawContentBlocks(appendMarkdownTruncationNotice(truncated))
+    : appendMarkdownTruncationNotice(truncated);
+  if (blockArt ?? isMarkdownBlockArtText(truncated.text)) {
+    return { rendered: renderMarkdownCodeBlock(input, "", renderOptions, { blockArt: true }) };
+  }
+  if (!documentMode && truncated.text.length > MARKDOWN_PARSE_LIMIT) {
+    return { rendered: toPlainTextElement(input, renderOptions) };
+  }
+  try {
+    if (renderTokens) {
+      const tokens = parseMarkdownTokens(input, renderOptions);
+      const fragment = renderTokens(tokens, renderOptions, sanitizer, decorateMarkdownAnchor);
+      if (fragment) {
+        return { fragment };
+      }
+      return {
+        rendered: markdownParser.renderer.render(tokens, markdownParser.options, renderOptions),
+      };
+    }
+    return { rendered: markdownParser.render(input, renderOptions) };
+  } catch (err) {
+    console.warn("[markdown] md.render failed, falling back to plain text:", err);
+    return { rendered: toPlainTextElement(input, renderOptions) };
+  }
+}
+
 export function renderSanitizedMarkdown(
   renderInput: string,
   renderOptions: MarkdownRenderEnv & { mathBudget?: MarkdownMathBudget },
@@ -174,46 +211,18 @@ export function renderSanitizedMarkdown(
     renderOptions.progressBars,
     returnFragment,
   );
-  const sanitize = (input: string | Node): MarkdownContent => {
-    if (!returnFragment) {
-      return sanitizer.sanitize(input);
-    }
+  const body = renderMarkdownBody(renderInput, renderOptions, blockArt, renderTokens, sanitizer);
+  if ("fragment" in body) {
     const template = document.createElement("template");
-    template.content.append(sanitizer.sanitize(input, { RETURN_DOM_FRAGMENT: true }));
+    template.content.append(body.fragment);
     return { html: template.innerHTML, fragment: template.content };
-  };
-  const documentMode = renderOptions.mode === "document";
-  const truncated = documentMode
-    ? { text: renderInput, truncated: false, total: renderInput.length }
-    : truncateText(renderInput, MARKDOWN_CHAR_LIMIT);
-  const input = renderOptions.progressBars
-    ? stripProgressCardRawContentBlocks(appendMarkdownTruncationNotice(truncated))
-    : appendMarkdownTruncationNotice(truncated);
-  if (blockArt ?? isMarkdownBlockArtText(truncated.text)) {
-    return sanitize(renderMarkdownCodeBlock(input, "", renderOptions, { blockArt: true }));
   }
-  if (!documentMode && truncated.text.length > MARKDOWN_PARSE_LIMIT) {
-    return sanitize(toPlainTextElement(input, renderOptions));
+  if (!returnFragment) {
+    return sanitizer.sanitize(body.rendered);
   }
-  let rendered: string | HTMLDivElement;
-  try {
-    if (renderTokens) {
-      const tokens = parseMarkdownTokens(input, renderOptions);
-      const fragment = renderTokens(tokens, renderOptions, sanitizer, decorateMarkdownAnchor);
-      if (fragment) {
-        const template = document.createElement("template");
-        template.content.append(fragment);
-        return { html: template.innerHTML, fragment: template.content };
-      }
-      rendered = markdownParser.renderer.render(tokens, markdownParser.options, renderOptions);
-    } else {
-      rendered = markdownParser.render(input, renderOptions);
-    }
-  } catch (err) {
-    console.warn("[markdown] md.render failed, falling back to plain text:", err);
-    rendered = toPlainTextElement(input, renderOptions);
-  }
-  return sanitize(rendered);
+  const template = document.createElement("template");
+  template.content.append(sanitizer.sanitize(body.rendered, { RETURN_DOM_FRAGMENT: true }));
+  return { html: template.innerHTML, fragment: template.content };
 }
 
 export function toSanitizedJsonHtml(json: MarkdownJson, options: MarkdownRenderOptions): string {
@@ -240,33 +249,34 @@ export function toSanitizedMarkdownContent(
   return prepareSanitizedMarkdown(markdownLocal, options, true);
 }
 
-export function prewarmSanitizedMarkdown(
+export function toSanitizedMarkdownFragment(
   markdownLocal: string,
-  options: MarkdownRenderOptions,
-  mode: MarkdownPrewarmMode = "cold-fragment",
-): boolean {
-  return prepareSanitizedMarkdown(markdownLocal, options, false, true, mode);
+  options: MarkdownRenderOptions = {},
+  renderTokens?: typeof import("./markdown-tokens.ts").renderMarkdownTokens,
+): DocumentFragment {
+  const { renderInput, renderOptions } = prepareMarkdownInput(markdownLocal, options);
+  if (!renderInput.trim()) {
+    return document.createDocumentFragment();
+  }
+  if (renderInput.length <= MARKDOWN_CACHE_MAX_CHARS) {
+    const cached = markdownCache.get(`${markdownRenderKey(renderOptions)}\0${renderInput}`);
+    if (
+      cached &&
+      (cached.highlighting === undefined || cached.highlighting === markdownHighlightingReady())
+    ) {
+      const template = document.createElement("template");
+      template.innerHTML = cached.html;
+      return template.content;
+    }
+  }
+  const sanitizer = markdownSanitizer(decorateMarkdownAnchor, renderOptions.progressBars, true);
+  const body = renderMarkdownBody(renderInput, renderOptions, undefined, renderTokens, sanitizer);
+  return "fragment" in body
+    ? body.fragment
+    : sanitizer.sanitize(body.rendered, { RETURN_DOM_FRAGMENT: true });
 }
 
-function prepareSanitizedMarkdown(
-  markdownLocal: string,
-  options: MarkdownRenderOptions,
-  returnFragment: boolean,
-): MarkdownContent;
-function prepareSanitizedMarkdown(
-  markdownLocal: string,
-  options: MarkdownRenderOptions,
-  returnFragment: boolean,
-  prewarm: true,
-  mode?: MarkdownPrewarmMode,
-): boolean;
-function prepareSanitizedMarkdown(
-  markdownLocal: string,
-  options: MarkdownRenderOptions,
-  returnFragment: boolean,
-  prewarm = false,
-  mode: MarkdownPrewarmMode = "cold-fragment",
-): MarkdownContent | boolean {
+function prepareMarkdownInput(markdownLocal: string, options: MarkdownRenderOptions) {
   const renderOptions = normalizeMarkdownRenderOptions(options);
   const prepared =
     renderOptions.mode === "document" || markdownLocal.length <= MARKDOWN_PARSE_LIMIT
@@ -277,14 +287,19 @@ function prepareSanitizedMarkdown(
         )
       : { source: markdownLocal, tokens: [] };
   renderOptions.humanMentionTokens = prepared.tokens;
-  const renderInput = normalizeMarkdownInput(prepared.source);
+  return { renderInput: normalizeMarkdownInput(prepared.source), renderOptions };
+}
+
+function prepareSanitizedMarkdown(
+  markdownLocal: string,
+  options: MarkdownRenderOptions,
+  returnFragment: boolean,
+): MarkdownContent {
+  const { renderInput, renderOptions } = prepareMarkdownInput(markdownLocal, options);
   if (!renderInput.trim()) {
-    return prewarm ? false : "";
+    return "";
   }
   if (renderInput.length > MARKDOWN_CACHE_MAX_CHARS) {
-    if (prewarm) {
-      return false;
-    }
     return renderSanitizedMarkdown(
       renderInput,
       renderOptions,
@@ -295,58 +310,13 @@ function prepareSanitizedMarkdown(
   }
   const cacheKey = `${markdownRenderKey(renderOptions)}\0${renderInput}`;
   let cached = markdownCache.get(cacheKey);
-  const previousChars = cached ? cacheKey.length + cached.html.length : 0;
-  const idle = prewarm && mode === "idle-html";
-  let content: MarkdownContent | undefined;
   if (
     !cached ||
     (cached.highlighting !== undefined && cached.highlighting !== markdownHighlightingReady())
   ) {
-    if (
-      idle &&
-      ((!cached && markdownCache.size >= MARKDOWN_CACHE_LIMIT) ||
-        markdownCacheChars - previousChars + cacheKey.length >= MARKDOWN_CACHE_TOTAL_CHARS)
-    ) {
-      return false;
-    }
-    if (cached) {
-      preparedFragments.delete(cached);
-    }
-    content = renderSanitizedMarkdown(
-      renderInput,
-      renderOptions,
-      undefined,
-      undefined,
-      prewarm && mode !== "html" && mode !== "idle-html",
-    );
-    cached = { html: markdownContentHtml(content) };
-    if (
-      idle &&
-      markdownCacheChars - previousChars + cacheKey.length + cached.html.length >
-        MARKDOWN_CACHE_TOTAL_CHARS
-    ) {
-      return true;
-    }
+    cached = { html: markdownContentHtml(renderSanitizedMarkdown(renderInput, renderOptions)) };
     if (HIGHLIGHTABLE_CODE_RE.test(cached.html)) {
       cached.highlighting = markdownHighlightingReady();
-    }
-    if (prewarm && mode !== "html" && mode !== "idle-html" && typeof content !== "string") {
-      preparedFragments.set(cached, content.fragment);
-      pruneMapToMaxSize(preparedFragments, PREPARED_FRAGMENT_LIMIT);
-    }
-  } else if (prewarm) {
-    if (mode !== "fragment" || preparedFragments.has(cached)) {
-      return false;
-    }
-    const template = document.createElement("template");
-    template.innerHTML = cached.html;
-    preparedFragments.set(cached, template.content);
-    pruneMapToMaxSize(preparedFragments, PREPARED_FRAGMENT_LIMIT);
-  } else if (returnFragment) {
-    const fragment = preparedFragments.get(cached);
-    if (fragment) {
-      content = { html: cached.html, fragment };
-      preparedFragments.delete(cached);
     }
   }
   const previous = markdownCache.get(cacheKey);
@@ -363,9 +333,8 @@ function prepareSanitizedMarkdown(
     const [key, entry] = markdownCache.entries().next().value!;
     markdownCacheChars -= key.length + entry.html.length;
     markdownCache.delete(key);
-    preparedFragments.delete(entry);
   }
-  return prewarm ? true : (content ?? cached.html);
+  return cached.html;
 }
 
 export function markdownRenderKey(options: MarkdownRenderEnv): string {

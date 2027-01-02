@@ -48,7 +48,6 @@ function evaluate(
     freshPostgresFloor?: number;
     migrationSchema?: (version: number) => string;
   } = {},
-  changedGuardFiles: string[] = [],
 ) {
   const base = { agent: current.agent, state: current.state };
   const before = current[family];
@@ -73,7 +72,7 @@ function evaluate(
         }
       : {}),
   };
-  return evaluateSchemaReaderFloor({ base, head, changedGuardFiles });
+  return evaluateSchemaReaderFloor({ base, head });
 }
 
 it("passes current main", () => {
@@ -360,14 +359,8 @@ it("reads the base catalog from the base SQL, not the head's generated catalogs"
     evaluateSchemaReaderFloor({
       base: sides(baseSql),
       head: sides(addColumn(baseSql, "session_windows", "floor_probe TEXT")),
-      changedGuardFiles: [],
     }),
   ).toEqual([]);
-});
-
-it("fails any classifier edit", () => {
-  const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
-  expect(message).toContain("cannot be decided cheaply");
 });
 
 it.each(["strict", "fresh"] as const)(
@@ -384,9 +377,7 @@ it.each(["strict", "fresh"] as const)(
           },
         },
       };
-      expect(
-        evaluateSchemaReaderFloor({ base: current, head, changedGuardFiles: [] })[0],
-      ).toContain(
+      expect(evaluateSchemaReaderFloor({ base: current, head })[0]).toContain(
         key === "strict"
           ? "AGENT_STRICT_READER_FLOOR changes"
           : "AGENT_SCHEMA_READER_FLOOR changes",
@@ -406,7 +397,6 @@ it("retains the stored PostgreSQL floor when the newest step declares a lower fl
   const messages = evaluateSchemaReaderFloor({
     base: { ...current, agent },
     head: { ...current, agent: head },
-    changedGuardFiles: [],
   });
   expect(messages).toHaveLength(1);
   expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");
@@ -415,6 +405,7 @@ it("retains the stored PostgreSQL floor when the newest step declares a lower fl
 function simulate(policy?: { strict: number; fresh: number }): string[] {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const check = pathToFileURL(path.join(root, "scripts/check-schema-reader-floor.mts")).href;
+  const stateDatabase = pathToFileURL(path.join(root, "src/state/openclaw-state-db.ts")).href;
   const result = childProcess.spawnSync(
     process.execPath,
     [
@@ -427,6 +418,10 @@ function simulate(policy?: { strict: number; fresh: number }): string[] {
        const policy = ${JSON.stringify(policy ?? null)};
        const base = policy ? { ...agent, agentReaderFloors: policy } : agent;
        const { messages } = await check.simulateAgentReaderFloors(base, agent.version);
+       const { isOpenClawStateDatabaseOpen } = await import(${JSON.stringify(stateDatabase)});
+       if (isOpenClawStateDatabaseOpen()) {
+         throw new Error("The simulation removed its directory while its state database was open");
+       }
        console.log("FLOOR_RESULT=" + JSON.stringify(messages));`,
     ],
     { cwd: root, encoding: "utf8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },

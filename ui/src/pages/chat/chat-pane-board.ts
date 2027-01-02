@@ -11,6 +11,7 @@ import { loadSettings, patchSettings } from "../../app/settings.ts";
 import type { BoardWidgetPageMenu } from "../../components/board/board-widget-cell-options.ts";
 import { t } from "../../i18n/index.ts";
 import { BOARD_GRID_COLUMNS } from "../../lib/board/grid-constants.ts";
+import { isPluginPage } from "../../lib/board/plugin-page.ts";
 import {
   acquireBoardProviderForSession,
   boardProviderCacheKey,
@@ -483,12 +484,17 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     }
     if (sessionKey && board.provider.hasLoadedSnapshot) {
       const previous = this.observedBoardPresence.get(sessionKey);
-      this.observedBoardPresence.set(sessionKey, board.hasBoard);
+      const { widgets } = board.snapshot;
+      const pluginPage =
+        (previous === false || previous === "plugin-page") &&
+        isPluginPage(widgets) &&
+        "plugin-page";
+      this.observedBoardPresence.set(sessionKey, pluginPage || board.hasBoard);
       if (
         this.presented &&
         !isNativeMobileHost() &&
-        previous === false &&
-        board.hasBoard &&
+        !pluginPage &&
+        (previous === false ? board.hasBoard : previous === "plugin-page" && widgets.length > 1) &&
         board.face === "chat" &&
         !this.readSavedDashboardLayout()
       ) {

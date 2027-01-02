@@ -58,6 +58,8 @@ title: "Agent schema history"
 | 46      | PostgreSQL keeps messages too large for its search index   | `v2026.12.9`  |
 | 47      | Language-independent PostgreSQL keyword search             | `v2026.12.9`  |
 | 48      | Trajectory archive tables                                  | `v2026.12.15` |
+| 49      | Smaller PostgreSQL cache indexes for open voice sessions   | Unreleased    |
+| 50      | SQLite index of helper result run IDs                      | Unreleased    |
 
 Version 3 never shipped. Versions 2 and 4-8 first appeared in `v2026.7.2-beta.1`, and version 9 in `v2026.7.2-beta.2`.
 
@@ -84,6 +86,14 @@ Development databases that have session tables and a schema version below 8 cann
 4. Upgrade the copy.
 
 ## Version notes
+
+### Agent schema 50
+
+SQLite adds two empty tables: one records which helper result each saved chat message belongs to, and one records how far each chat has been read. A chat's entries fill in the first time it saves a helper result or notice it has not saved before. That first save reads all of the chat's saved helper results and notices once, which takes longer on chats with many of them. After saved messages in a chat are rewritten or removed, the next such save reads them once more. Later saves read only what was added since. PostgreSQL changes only its version number. Existing messages are unchanged. For rollback, restore the verified pre-upgrade backup with its matching build.
+
+### Agent schema 49
+
+PostgreSQL rebuilds two cache indexes and backfills only open voice rows. Cache reads and writes wait until the backfill and both index builds commit. Allow time for two full cache scans when scheduling the upgrade. Cache contents, expiry, and SQLite layout are unchanged. For rollback, restore the verified pre-upgrade backup with its matching build.
 
 ### Agent schema 48
 

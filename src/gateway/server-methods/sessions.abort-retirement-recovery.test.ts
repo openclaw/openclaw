@@ -16,6 +16,8 @@ import {
   SqliteWorkerError,
   hasSqliteWorkerOutcomeUnknown,
 } from "../../infra/sqlite-worker-contract.js";
+import { forceKillSession } from "../session-force-kill.js";
+import { forceKillTestContext } from "../session-force-kill.test-support.js";
 import * as lifecycleState from "../session-lifecycle-state.js";
 import {
   abortContext,
@@ -107,6 +109,15 @@ it("persists the yielded parent's cancellation after retiring a successful child
   const terminalParent = parent();
   await expectStop("no-active-run");
   expect(parent()).toEqual(terminalParent);
+});
+
+it("force-kill records a yielded parent's cancellation when retiring the child's wake", async () => {
+  const result = await forceKillSession({
+    context: forceKillTestContext(getRuntimeConfig()),
+    sessionKey: parentKey,
+  });
+  await result.cleanup;
+  await expectRetiredParent();
 });
 
 it("reports committed continuation retirement separately from killed executions", async () => {

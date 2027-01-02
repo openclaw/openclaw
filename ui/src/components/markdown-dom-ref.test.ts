@@ -9,7 +9,6 @@ import { updateLinkReaderDisplay } from "./markdown-link-display.ts";
 import { toStreamingMarkdownDomParts } from "./markdown-live.ts";
 import {
   partitionMarkdownHtml,
-  prewarmSanitizedMarkdown,
   toSanitizedMarkdownContent,
   toSanitizedMarkdownHtml,
 } from "./markdown.ts";
@@ -19,49 +18,6 @@ function mountMarkdown(content: MarkdownContentValue) {
     targetElement: document.createElement("div"),
   });
 }
-
-it("consumes prepared DOM once and can prewarm another visible mount", () => {
-  const source = 'idle-cache-paragraph <img src="x" onerror="alert(1)">';
-  const html = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
-  let parses = 0;
-  Object.defineProperty(Element.prototype, "innerHTML", {
-    ...html,
-    set(value: string) {
-      if (this instanceof HTMLTemplateElement && value.includes("idle-cache-paragraph")) {
-        parses++;
-      }
-      html.set!.call(this, value);
-    },
-  });
-  onTestFinished(() => {
-    Object.defineProperty(Element.prototype, "innerHTML", html);
-  });
-  expect(prewarmSanitizedMarkdown(source, {})).toBe(true);
-  expect(prewarmSanitizedMarkdown(source, {})).toBe(false);
-  const cached = toSanitizedMarkdownContent(source);
-  expect(typeof cached).not.toBe("string");
-  const view = mountMarkdown(cached);
-  expect(view.container.querySelector("[onerror]")).toBeNull();
-  expect(parses).toBe(0);
-  const reused = toSanitizedMarkdownContent(source);
-  expect(reused).toBe(toSanitizedMarkdownHtml(source));
-  const second = mountMarkdown(reused);
-  expect(second.container.innerHTML).toBe(view.container.innerHTML);
-  expect(parses).toBe(1);
-  expect(prewarmSanitizedMarkdown(source, {})).toBe(false);
-  expect(prewarmSanitizedMarkdown(source, {}, "fragment")).toBe(true);
-  expect(prewarmSanitizedMarkdown(source, {}, "fragment")).toBe(false);
-  expect(parses).toBe(2);
-  const preparedParses = parses;
-  const rewarmed = toSanitizedMarkdownContent(source);
-  expect(typeof rewarmed).not.toBe("string");
-  const third = mountMarkdown(rewarmed);
-  expect(third.container.innerHTML).toBe(view.container.innerHTML);
-  expect(third.container.querySelector("[onerror]")).toBeNull();
-  expect(parses).toBe(preparedParses);
-  expect(prewarmSanitizedMarkdown(source, { interactiveImages: true })).toBe(true);
-  expect(prewarmSanitizedMarkdown("oversized ".repeat(6000), {})).toBe(false);
-});
 
 it("reuses sanitized HTML without retaining mounted DOM", () => {
   const marker = "html-only-visible-fragment";
@@ -73,8 +29,6 @@ it("reuses sanitized HTML without retaining mounted DOM", () => {
       ([value], index) =>
         html.mock.contexts[index] instanceof HTMLTemplateElement && value.includes(marker),
     ).length;
-  expect(prewarmSanitizedMarkdown(source, {}, "html")).toBe(true);
-  expect(parses()).toBe(0);
   const first = mountMarkdown(toSanitizedMarkdownContent(source));
   expect(first.container.querySelector("h3")?.textContent).toBe(marker);
   expect(first.container.querySelector("td")?.textContent).toBe("Ready");
@@ -90,72 +44,20 @@ it("reuses sanitized HTML without retaining mounted DOM", () => {
   expect(parses()).toBe(2);
 });
 
-it("bounds prepared DOM while keeping evicted HTML reusable", () => {
-  const source = (index: number) => `bounded-idle-fragment-${index}`;
-  for (let index = 0; index < 257; index++) {
-    expect(prewarmSanitizedMarkdown(source(index), {})).toBe(true);
-  }
-  expect(prewarmSanitizedMarkdown(source(0), {}, "fragment")).toBe(true);
-  expect(prewarmSanitizedMarkdown(source(256), {}, "fragment")).toBe(false);
-  expect(prewarmSanitizedMarkdown(source(256), {}, "fragment")).toBe(false);
-  for (let index = 1; index < 257; index++) {
-    expect(prewarmSanitizedMarkdown(source(index), {}, "fragment")).toBe(true);
-  }
-  expect(prewarmSanitizedMarkdown(source(0), {}, "fragment")).toBe(true);
-  expect(prewarmSanitizedMarkdown(source(256), {}, "fragment")).toBe(false);
-  expect(toSanitizedMarkdownHtml(source(0))).toBe(`<p>${source(0)}</p>\n`);
-  for (let index = 0; index < 64; index++) {
-    prewarmSanitizedMarkdown(`near-first-${index}`, {}, index < 8 ? "cold-fragment" : "html");
-  }
-  expect(prewarmSanitizedMarkdown("near-first-0", {}, "fragment")).toBe(false);
-  expect(prewarmSanitizedMarkdown("near-first-0", {}, "fragment")).toBe(false);
-  expect(prewarmSanitizedMarkdown("near-first-63", {}, "fragment")).toBe(true);
-  expect(prewarmSanitizedMarkdown("near-first-63", {}, "fragment")).toBe(false);
-});
-
-it("stops distant idle admission at the character budget without evicting nearby HTML", () => {
-  const near = "nearby-before-large-idle-sweep";
-  toSanitizedMarkdownHtml(near);
-  const sources = Array.from(
-    { length: 200 },
-    (_, index) => `large-idle-${index} ${"plain text ".repeat(4000)}`,
-  );
-  for (const source of sources) {
-    prewarmSanitizedMarkdown(source, {}, "idle-html");
-  }
-  expect(prewarmSanitizedMarkdown(near, {})).toBe(false);
-  expect(toSanitizedMarkdownHtml(near)).toBe(`<p>${near}</p>\n`);
-  const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
-  for (const source of sources) {
-    toSanitizedMarkdownHtml(source);
-  }
-  expect(parse.mock.calls.length).toBeGreaterThan(0);
-});
-
-it("isolates ordinary and progress policies for fragment and HTML callers", () => {
+it("isolates ordinary and progress policies", () => {
   const source =
     '<progress value="2" max="5">fragment-policy-progress</progress><img src="x" onerror="alert(1)"><a href="javascript:alert(2)">Link</a>';
-  expect(prewarmSanitizedMarkdown(source, { progressBars: true })).toBe(true);
-  expect(prewarmSanitizedMarkdown(source, {})).toBe(true);
-  const progress = toSanitizedMarkdownContent(source, { progressBars: true });
-  const ordinary = toSanitizedMarkdownContent(source);
-  if (typeof progress === "string" || typeof ordinary === "string") {
-    throw new Error("Fresh Markdown must retain its sanitized fragment");
+  const ordinary = toSanitizedMarkdownHtml(source);
+  const progress = toSanitizedMarkdownHtml(source, { progressBars: true });
+  expect(ordinary).not.toContain("<progress");
+  expect(progress).toContain('<progress value="2" max="5">');
+  for (const html of [ordinary, progress]) {
+    const view = document.createElement("div");
+    view.innerHTML = html;
+    expect(view.querySelector("[onerror], a[href^='javascript:']")).toBeNull();
   }
-  expect(progress.fragment.querySelector("progress")?.getAttribute("value")).toBe("2");
-  expect(ordinary.fragment.querySelector("progress")).toBeNull();
-  for (const fragment of [progress.fragment, ordinary.fragment]) {
-    expect(fragment.querySelector("script, [onerror], [href]")).toBeNull();
-  }
-
-  const ordinaryHtml = toSanitizedMarkdownHtml(`${source} ordinary string`);
-  const progressHtml = toSanitizedMarkdownHtml(`${source} progress string`, { progressBars: true });
-  expect(typeof ordinaryHtml).toBe("string");
-  expect(ordinaryHtml).not.toContain("<progress");
-  expect(typeof progressHtml).toBe("string");
-  expect(progressHtml).toContain('<progress value="2" max="5">');
-  expect(toSanitizedMarkdownContent(source)).toBe(ordinary.html);
-  expect(toSanitizedMarkdownContent(source, { progressBars: true })).toBe(progress.html);
+  expect(toSanitizedMarkdownContent(source)).toBe(ordinary);
+  expect(toSanitizedMarkdownContent(source, { progressBars: true })).toBe(progress);
 });
 
 it("mounts settled Markdown from one parse and preserves encoded carriage returns", () => {

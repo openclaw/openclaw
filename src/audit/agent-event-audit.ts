@@ -23,6 +23,7 @@ import type {
   ToolActionAuditEventInput,
 } from "./audit-event-types.js";
 import type { AuditEventWriter } from "./audit-event-writer.js";
+import { registerAuditHealthSource, requestAuditHealthSample } from "./audit-health.js";
 
 const MAX_TRACKED_RUN_INSTANCES = 1_024;
 
@@ -265,6 +266,15 @@ export function createAgentEventAuditRecorder(options: {
   );
   const pendingTerminals = new Map<string, PendingTerminal>();
   const bufferedStarts = new Map<string, AgentRunStartedAuditEventInput>();
+  const bufferedAt = new WeakMap<AgentRunStartedAuditEventInput, number>();
+  const detachHealth = registerAuditHealthSource((now) => {
+    const oldest = bufferedStarts.values().next().value;
+    return {
+      bufferedRunStarts: bufferedStarts.size,
+      pendingRunTerminals: pendingTerminals.size,
+      oldestBufferedStartMs: oldest ? Math.max(0, now - (bufferedAt.get(oldest) ?? now)) : 0,
+    };
+  });
   const openRunInstances = new Set<string>();
   const settledRunInstances = new Set<string>();
 
@@ -285,8 +295,12 @@ export function createAgentEventAuditRecorder(options: {
     }
     clearTimeout(pending.timer);
     pendingTerminals.delete(runInstance);
+    requestAuditHealthSample();
   };
   const flushBufferedStarts = (maxRemaining = 0) => {
+    if (bufferedStarts.size === 0) {
+      return;
+    }
     for (const [runInstance, start] of bufferedStarts) {
       if (bufferedStarts.size <= maxRemaining) {
         break;
@@ -294,6 +308,7 @@ export function createAgentEventAuditRecorder(options: {
       bufferedStarts.delete(runInstance);
       writer.record(start);
     }
+    requestAuditHealthSample();
   };
   const settleTerminal = (runInstance: string, finish: AgentRunFinishedAuditEventInput) => {
     const start = bufferedStarts.get(runInstance);
@@ -303,6 +318,7 @@ export function createAgentEventAuditRecorder(options: {
       bufferedStarts.delete(runInstance);
       rememberSettled(runInstance);
     }
+    requestAuditHealthSample();
   };
   const flushPending = (runInstance: string) => {
     const pending = pendingTerminals.get(runInstance);
@@ -330,6 +346,7 @@ export function createAgentEventAuditRecorder(options: {
     timer.unref?.();
     pendingTerminals.delete(runInstance);
     pendingTerminals.set(runInstance, { ...selected, timer });
+    requestAuditHealthSample();
     if (pendingTerminals.size > MAX_TRACKED_RUN_INSTANCES) {
       const oldest = pendingTerminals.keys().next().value;
       if (oldest !== undefined) {
@@ -358,6 +375,7 @@ export function createAgentEventAuditRecorder(options: {
           return;
         }
         openRunInstances.add(runInstance);
+        bufferedAt.set(projection.input, performance.now());
         bufferedStarts.set(runInstance, projection.input);
         flushBufferedStarts(MAX_TRACKED_RUN_INSTANCES);
         return;
@@ -389,7 +407,11 @@ export function createAgentEventAuditRecorder(options: {
         flushPending(runInstance);
       }
       flushBufferedStarts();
-      await writer.stop();
+      try {
+        await writer.stop();
+      } finally {
+        detachHealth();
+      }
     },
   };
 }

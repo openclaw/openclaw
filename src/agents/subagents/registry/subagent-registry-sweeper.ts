@@ -285,21 +285,22 @@ export function createSubagentRegistrySweeper(params: {
             }
             continue;
           }
-          if (
-            !executionRetired &&
-            entry.requesterSettleWake &&
-            entry.execution.status !== "running" &&
-            hasSubagentRunEnded(entry)
-          ) {
-            params.resumeRequesterSettleWake(runId, entry);
-            continue;
-          }
           if (!executionRetired && entry.killIntent) {
             await reconcileDurableSubagentKillIntent({
               ...params,
               runId,
               entry,
             });
+            continue;
+          }
+          if (
+            !executionRetired &&
+            entry.requesterSettleWake &&
+            (!entry.killReconciliation || entry.requesterSettleWake.requesterYieldBatch) &&
+            entry.execution.status !== "running" &&
+            hasSubagentRunEnded(entry)
+          ) {
+            params.resumeRequesterSettleWake(runId, entry);
             continue;
           }
           if (!executionRetired && entry.killReconciliation) {

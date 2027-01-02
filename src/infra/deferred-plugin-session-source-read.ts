@@ -37,12 +37,36 @@ export function databaseIdentity(
     : `inode:${file.ino}:birthtime:${readDatabaseIdentityBirthtime(file)}`;
 }
 
-export function resolveDeferredPluginSessionSourceKey(target: SessionImportTarget): string {
+export function resolveDeferredPluginSessionSourceKey(
+  target: SessionImportTarget,
+  retainForRollback = false,
+): string {
   return resolveLegacyMigrationSourceKey(
     DEFERRED_PLUGIN_SESSION_IMPORT_RECEIPT_KIND,
     target.storePath,
-    `${target.agentId}\0${path.resolve(target.sqlitePath)}`,
+    `${target.agentId}\0${path.resolve(target.sqlitePath)}${retainForRollback ? "\0trial" : ""}`,
   );
+}
+
+export function readSessionImportBinding(db: EngineConnection, target: SessionImportTarget) {
+  const trial = readLegacyMigrationReceiptFromDatabase(
+    db,
+    resolveDeferredPluginSessionSourceKey(target, true),
+  );
+  const retained = readLegacyMigrationReceiptFromDatabase(
+    db,
+    resolveDeferredPluginSessionSourceKey(target),
+  );
+  if (trial && !trial.removedSource && fs.existsSync(target.sqlitePath)) {
+    if (!retained || retained.removedSource) {
+      return trial;
+    }
+    const recorded = DeferredPluginSessionImportSchema.parse(JSON.parse(trial.reportJson));
+    if (!recorded.superseded && recorded.databaseIdentity === databaseIdentity(target.sqlitePath)) {
+      return trial;
+    }
+  }
+  return retained;
 }
 
 export function readDeferredPluginSessionImportReceipt(
@@ -61,9 +85,7 @@ export function readDeferredPluginSessionImportBindingReceipt(
 ) {
   const target = { ...params.target, sqlitePath: params.sqlitePath };
   const read = (db: EngineConnection) =>
-    tableExists(db, "migration_sources")
-      ? readLegacyMigrationReceiptFromDatabase(db, resolveDeferredPluginSessionSourceKey(target))
-      : undefined;
+    tableExists(db, "migration_sources") ? readSessionImportBinding(db, target) : undefined;
   return params.database
     ? read(params.database)
     : withExistingOpenClawStateDatabaseReadOnly(({ db }) => read(db), { env: params.env });

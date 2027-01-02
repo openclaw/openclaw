@@ -359,6 +359,9 @@ function enrichAgentEvent(
   const runState = routing?.eventState ?? state.runs.get(event.runId) ?? { seq: 0 };
   let data = event.data;
   if (routing && event.stream === "lifecycle") {
+    if (data.phase === "error" && context?.subagentCompletionRunIds?.length) {
+      data = { ...data, subagentCompletionRunIds: context.subagentCompletionRunIds };
+    }
     if (routing.completionSource) {
       data = { ...data, completionSource: routing.completionSource };
     }
@@ -588,9 +591,10 @@ export function emitAgentRunOutputTokens(params: {
   runId: string;
   lifecycleGeneration: string;
   outputTokens: number;
+  totalTokens?: number;
   usageReport?: { state: "available" | "unavailable" };
   sessionKey?: string;
-}): { outputTokens: number; usageReport?: { state: "available" | "unavailable" } } | undefined {
+}): ReturnType<typeof recordAgentRunOutputTokens> {
   return recordAgentRunOutputTokens({
     ...params,
     emit: (data) =>
