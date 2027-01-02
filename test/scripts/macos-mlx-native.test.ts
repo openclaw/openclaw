@@ -63,6 +63,32 @@ describe("native MLX proof scope", () => {
     );
   });
 
+  it.each(["private-positional", "--private-option"])(
+    "omits rejected CLI inputs from diagnostics (%s)",
+    (input) => {
+      const driver = fileURLToPath(
+        new URL("../../scripts/test-macos-mlx-native.mts", import.meta.url),
+      );
+      const child = spawnSync(resolveTestNodeExecPath(), [driver, input], { encoding: "utf8" });
+      expect(child.status).toBe(1);
+      expect(child.stderr).not.toContain(input);
+      expect(child.stderr.trim().split("\n").slice(-2)).toEqual([
+        "invalid native proof arguments",
+        "[mlx-native] FAILED (exit 1)",
+      ]);
+    },
+  );
+  it("keeps a rejected proof path out of the failure message", () => {
+    const run = nativeRun();
+    try {
+      proofDirectory(path.join(run.checkout, "private-missing"), run.checkout);
+    } catch (error) {
+      expect(detail(error)).toBe("native operation failed (ENOENT)");
+      return;
+    }
+    throw new Error("expected a missing proof directory");
+  });
+
   it("enforces the diagnostic scope in the CLI and runs no helper or inference", async () => {
     const { run, scenario, build } = selected();
     const args = ["--started", "1", "--proof-dir", run.proofDir, "--foundation-admission-only"];

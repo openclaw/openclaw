@@ -34,7 +34,18 @@ type Report = Facts & {
   cleanupErrors?: string[];
 };
 export function detail(error: unknown) {
-  return error instanceof Error ? error.message : "unknown native failure";
+  if (!(error instanceof Error)) {
+    return "unknown native failure";
+  }
+  if ("code" in error && typeof error.code === "string") {
+    if (error.code.startsWith("ERR_PARSE_ARGS_")) {
+      return "invalid native proof arguments";
+    }
+    if ("path" in error) {
+      return "native operation failed (" + error.code + ")";
+    }
+  }
+  return error.message;
 }
 
 export function isolatedEnvironment(env: NodeJS.ProcessEnv, home: string, hub: string) {
