@@ -77,6 +77,7 @@ const repositoryScriptEntries = [
   "scripts/perf/projection-write-cost/owner-config.mjs!",
   "scripts/perf/projection-write-cost/prepare.mts!",
   "scripts/perf/template-retirement-measure.mts",
+  "scripts/perf/session-row-churn-pair.mjs",
   "scripts/windows-release-promotion.mjs!",
   "scripts/windows-gateway-release.mjs!",
   // Offline composition is documented; Docker executes the staged finalizer by path.
