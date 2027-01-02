@@ -467,9 +467,10 @@ export function buildEmbeddedRunPayloads(params: {
           storedDelivery?.sourceMessageId,
         );
         addReplyPayloadMediaFailures(replyPayload, mediaFailures);
+        const assistantSource = readAgentAssistantSource(assistantForPayload);
         const assistantTranscriptSource =
-          mediaUrls?.length || mediaFailures?.length
-            ? readAgentAssistantSource(assistantForPayload)
+          mediaUrls?.length || mediaFailures?.length || assistantSource?.consumedSteeringInputIds
+            ? assistantSource
             : undefined;
         setReplyPayloadMetadata(replyPayload, {
           ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),

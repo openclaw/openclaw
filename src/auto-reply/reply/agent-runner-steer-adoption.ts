@@ -511,6 +511,7 @@ export async function runActiveReplySteer(
             activeReplyOperation,
             followupRun,
             params.sessionCtx,
+            queueIdentity,
           );
         }
       },

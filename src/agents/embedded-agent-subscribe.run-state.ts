@@ -90,6 +90,8 @@ export type CompletedAssistantAnswer = { assistant: AssistantHistoryMessage; mes
 
 export class EmbeddedAgentSubscribeState {
   assistantTexts: string[] = [];
+  declare consumedSteeringInputIds: readonly string[] | undefined;
+  steeringInputsAnswered = false;
   answerSegments: Array<{
     textEnd: number;
     messageEnd: number;

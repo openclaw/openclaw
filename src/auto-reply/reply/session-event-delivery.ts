@@ -203,10 +203,7 @@ export function createSessionEventReplyDelivery(params: {
       ) {
         return undefined;
       }
-      const callbackOwned =
-        kind !== "tool" &&
-        !metadata?.precedingInputAnswer &&
-        ownsSteeredReplyRoute(operation, route);
+      const callbackOwned = kind !== "tool" && ownsSteeredReplyRoute(operation, route, payload);
       if (kind === "block" && callbackOwned) {
         return { visibleReplySent: false };
       }

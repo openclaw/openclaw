@@ -21,6 +21,7 @@ type Source = {
   delivery: Extract<InternalFollowupRun["queuedFollowupReplyDisposition"], { kind: "deliver" }>;
   run: InternalFollowupRun;
   context: TemplateContext;
+  inputId?: string;
   release?: () => void;
   payloads: ReplyPayload[];
   delivered: Deferred<boolean>;
@@ -92,6 +93,7 @@ export function adoptSteeredReplyCompletion(
   operation: ReplyOperation,
   run: InternalFollowupRun,
   context: TemplateContext,
+  inputId?: string,
 ): (() => void) | undefined {
   const source = run.queuedFollowupReplyDisposition;
   const state = read(operation);
@@ -106,7 +108,15 @@ export function adoptSteeredReplyCompletion(
   const release = run[replyCallbackCustody]?.retain();
   const delivered = createDeferredCore<boolean>();
   void delivered.promise.catch(() => {});
-  const entry: Source = { delivery: source, run, context, release, payloads: [], delivered };
+  const entry: Source = {
+    delivery: source,
+    run,
+    context,
+    inputId,
+    release,
+    payloads: [],
+    delivered,
+  };
   state.sources.push(entry);
   state.retainContinuation?.();
   return () => {
@@ -143,14 +153,26 @@ export function retainSteeredReplyCompletion(operation: ReplyOperation | undefin
   }
 }
 
+function canCaptureReply(source: Source, payload?: ReplyPayload): boolean {
+  const metadata = payload && getReplyPayloadMetadata(payload);
+  const inputs = metadata?.assistantTranscriptSource?.consumedSteeringInputIds;
+  if (!inputs) {
+    return !metadata?.precedingInputAnswer;
+  }
+  return source.inputId !== undefined && inputs.includes(source.inputId);
+}
+
 export function ownsSteeredReplyRoute(
   operation: ReplyOperation | undefined,
   route: DeliveryContext,
+  payload?: ReplyPayload,
 ): boolean {
   const state = read(operation);
   return Boolean(
     state?.sources.some(
-      ({ run }) => channelRouteDedupeKey(sourceRoute(run)) === channelRouteDedupeKey(route),
+      (source) =>
+        channelRouteDedupeKey(sourceRoute(source.run)) === channelRouteDedupeKey(route) &&
+        canCaptureReply(source, payload),
     ),
   );
 }
@@ -167,28 +189,27 @@ export function captureSteeredReplyPayloads(
     ) ?? [];
   return async (payloads: ReplyPayload[], preparation: "reply-hooked" | "raw") => {
     const suppressed = { visibleReplySent: false, suppression: { reason: "channel_transform" } };
-    if (sources.length === 0) {
-      return suppressed;
-    }
-    const { run, context } = sources[0]!;
-    const { createChannelReplyPipeline } = await import("../../channels/message/reply-pipeline.js");
-    const pipeline = createChannelReplyPipeline({
-      cfg: run.run.config,
-      agentId: run.run.agentId,
-      channel: run.originatingChannel,
-      accountId: run.originatingAccountId,
-    });
-    const beforeDeliver = composeReplyDispatchBeforeDeliver(
-      preparation === "raw"
-        ? buildInboundReplyPayloadSendingBeforeDeliver(context, { runId: state?.runId })
-        : undefined,
-      buildProjectedInboundMessageSendingBeforeDeliver(context),
-    );
-    let captured = false;
+    const captured = new Set<Source>();
     for (const payload of payloads) {
-      if (getReplyPayloadMetadata(payload)?.precedingInputAnswer) {
+      const matching = sources.filter((source) => canCaptureReply(source, payload));
+      if (matching.length === 0) {
         continue;
       }
+      const { run, context } = matching[0]!;
+      const { createChannelReplyPipeline } =
+        await import("../../channels/message/reply-pipeline.js");
+      const pipeline = createChannelReplyPipeline({
+        cfg: run.run.config,
+        agentId: run.run.agentId,
+        channel: run.originatingChannel,
+        accountId: run.originatingAccountId,
+      });
+      const beforeDeliver = composeReplyDispatchBeforeDeliver(
+        preparation === "raw"
+          ? buildInboundReplyPayloadSendingBeforeDeliver(context, { runId: state?.runId })
+          : undefined,
+        buildProjectedInboundMessageSendingBeforeDeliver(context),
+      );
       const normalized = normalizeReplyPayload(payload, {
         ...pipeline,
         responsePrefixContext: pipeline.responsePrefixContextProvider?.(),
@@ -197,13 +218,13 @@ export function captureSteeredReplyPayloads(
         normalized &&
         (beforeDeliver ? await beforeDeliver(normalized, { kind: "final" }) : normalized);
       if (prepared) {
-        captured = true;
-        for (const source of sources) {
+        for (const source of matching) {
           source.payloads.push(prepared);
+          captured.add(source);
         }
       }
     }
-    if (!captured) {
+    if (captured.size === 0) {
       return suppressed;
     }
     const pending = {
@@ -213,18 +234,18 @@ export function captureSteeredReplyPayloads(
     if (state?.retained) {
       return pending;
     }
-    const finalization = Promise.allSettled(sources.map((source) => source.delivered.promise)).then(
-      (results) => {
-        const visibleReplySent = results.some(
-          (result) => result.status === "fulfilled" && result.value,
-        );
-        const failure = results.find((result) => result.status === "rejected");
-        if (failure?.status === "rejected" && !visibleReplySent) {
-          throw failure.reason;
-        }
-        return { visibleReplySent };
-      },
-    );
+    const finalization = Promise.allSettled(
+      [...captured].map((source) => source.delivered.promise),
+    ).then((results) => {
+      const visibleReplySent = results.some(
+        (result) => result.status === "fulfilled" && result.value,
+      );
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure?.status === "rejected" && !visibleReplySent) {
+        throw failure.reason;
+      }
+      return { visibleReplySent };
+    });
     void finalization.catch(() => {});
     return { visibleReplySent: false, finalization };
   };

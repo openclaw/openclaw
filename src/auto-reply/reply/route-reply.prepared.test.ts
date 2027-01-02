@@ -169,15 +169,18 @@ describe("prepared reply routing", () => {
     }
   });
 
-  it.for(["stored", "rejected", "declined"] as const)(
-    "preserves the earlier reply and confirms only a stored joined answer: %s",
+  it.for(["stored", "rejected", "declined", "successive", "shared"] as const)(
+    "preserves source replies and confirms only stored task answers: %s",
     async (writeOutcome, { signal }) => {
       const scope = { agentId: "main", sessionKey: "agent:main:joined-event" };
       const route = { channel: "matrix", to: "!room:example.invalid", accountId: "default" };
       const writeStarted = createDeferred();
       const writeGate = createDeferred();
       const buffered = createDeferred();
-      const taskWrites: string[][] = [];
+      const taskWrites: Array<{ id: string; texts: string[] }> = [];
+      const successive = writeOutcome === "successive";
+      const shared = writeOutcome === "shared";
+      const stored = writeOutcome !== "rejected" && writeOutcome !== "declined";
       fixtures.register({
         deliveryMode: "direct",
         sendText: async ({ text }) => {
@@ -186,24 +189,26 @@ describe("prepared reply routing", () => {
         },
       });
       setRuntimeConfigSnapshot({});
-      const deliver = Object.assign(
-        async (
-          batch: QueuedFollowupReplyBatch,
-          reportDelivery?: (receipt: { visibleReplySent: boolean }) => void,
-        ) => {
-          writeStarted.resolve();
-          await writeGate.promise;
-          if (writeOutcome === "rejected") {
-            throw new Error("task write rejected");
-          }
-          if (writeOutcome === "declined") {
-            reportDelivery?.({ visibleReplySent: false });
-            return;
-          }
-          taskWrites.push(batch.payloads.map((payload) => payload.text ?? ""));
-        },
-        { ownsCompletion: (channel: string | undefined) => channel === "matrix" },
-      );
+      const taskDelivery = (id: string) =>
+        Object.assign(
+          async (
+            batch: QueuedFollowupReplyBatch,
+            reportDelivery?: (receipt: { visibleReplySent: boolean }) => void,
+          ) => {
+            writeStarted.resolve();
+            await writeGate.promise;
+            if (writeOutcome === "rejected") {
+              throw new Error("task write rejected");
+            }
+            if (writeOutcome === "declined") {
+              reportDelivery?.({ visibleReplySent: false });
+              return;
+            }
+            taskWrites.push({ id, texts: batch.payloads.map((payload) => payload.text ?? "") });
+          },
+          { ownsCompletion: (channel: string | undefined) => channel === "matrix" },
+        );
+      const deliver = taskDelivery("first");
       const joined = createQueueTestRun(
         {
           prompt: "joined question",
@@ -232,7 +237,27 @@ describe("prepared reply routing", () => {
         },
         "event-run",
       );
-      adoptSteeredReplyCompletion(operation, joined, { Provider: "matrix", From: route.to });
+      adoptSteeredReplyCompletion(
+        operation,
+        joined,
+        { Provider: "matrix", From: route.to },
+        "first",
+      );
+      if (successive || shared) {
+        adoptSteeredReplyCompletion(
+          operation,
+          {
+            ...joined,
+            queuedFollowupReplyDisposition: {
+              kind: "deliver",
+              sendPolicy: "allow",
+              deliver: taskDelivery("second"),
+            },
+          },
+          { Provider: "matrix", From: route.to },
+          "second",
+        );
+      }
       recordSteeredReplyCompletion(operation, { kind: "completed" });
       const delivery = createSessionEventReplyDelivery({
         ...scope,
@@ -266,7 +291,28 @@ describe("prepared reply routing", () => {
       dispatcher.sendFinalReply(
         setReplyPayloadMetadata({ text: "earlier answer" }, { precedingInputAnswer: true }),
       );
-      dispatcher.sendFinalReply(answer);
+      if (successive) {
+        dispatcher.sendFinalReply(
+          setReplyPayloadMetadata(
+            { text: "first task answer" },
+            {
+              precedingInputAnswer: true,
+              assistantTranscriptSource: { consumedSteeringInputIds: ["first"] },
+            },
+          ),
+        );
+      }
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata(answer, {
+          assistantTranscriptSource: {
+            consumedSteeringInputIds: successive
+              ? ["second"]
+              : shared
+                ? ["first", "second"]
+                : ["first"],
+          },
+        }),
+      );
       dispatcher.markComplete();
       const settled = dispatcher.waitForIdle();
       try {
@@ -283,17 +329,22 @@ describe("prepared reply routing", () => {
         const receipt = await withinTest(settled, signal);
         assert(receipt, "Expected the final dispatcher receipt");
         expect(receipt.counts.final).toMatchObject({
-          delivered: writeOutcome === "stored" ? 2 : 1,
+          delivered: successive ? 3 : stored ? 2 : 1,
           failedAfterSend: writeOutcome === "rejected" ? 1 : 0,
         });
         if (writeOutcome === "declined") {
           expect(outcome.hasPendingDelivery()).toBe(false);
           expect(await withinTest(outcome.promise, signal)).toBe("delivered-not-visible");
         }
-        expect(taskWrites).toEqual(writeOutcome === "stored" ? [["joined answer"]] : []);
-        expect(outcome.getDeliveredPayload()?.text).toBe(
-          writeOutcome === "stored" ? "joined answer" : undefined,
+        expect(taskWrites).toEqual(
+          stored
+            ? [
+                { id: "first", texts: [successive ? "first task answer" : "joined answer"] },
+                ...(successive || shared ? [{ id: "second", texts: ["joined answer"] }] : []),
+              ]
+            : [],
         );
+        expect(outcome.getDeliveredPayload()?.text).toBe(stored ? "joined answer" : undefined);
       } finally {
         operation.complete();
         writeGate.resolve();
