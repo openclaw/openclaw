@@ -229,6 +229,7 @@ describe("Discord voice ingress execution correlation", () => {
           context: {
             senderIsOwner: false,
             speakerLabel: "Source nickname",
+            session: entry as never,
             senderName: "Guest Name",
             senderUsername: "guest-user",
           },

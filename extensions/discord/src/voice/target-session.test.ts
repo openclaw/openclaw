@@ -121,7 +121,7 @@ defineDiscordVoiceTests((h) => {
     ]);
   });
 
-  it.each([
+  it.each<{ rule: string; channels: Record<string, object>; alice: string; bob: string }>([
     { rule: "no list", channels: {}, alice: shared, bob: shared },
     { rule: "a list by name", channels: { projects: listed }, alice: shared, bob: own },
     { rule: "a list by id", channels: { [TARGET]: listed }, alice: shared, bob: own },
