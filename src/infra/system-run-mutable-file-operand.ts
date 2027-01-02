@@ -146,6 +146,9 @@ const NODE_BARE_FLAGS = new Set([
   ...[
     "abort-on-uncaught-exception",
     "disallow-code-generation-from-strings",
+    "enable-etw-by-custom-filter-only",
+    "enable-etw-stack-walking",
+    "etw-trace-debug",
     "expose-gc",
     "harmony",
     "harmony-shadow-realm",
@@ -315,7 +318,6 @@ const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^perl$/,
   /^php$/,
   PYTHON_EXECUTABLE,
-  /^ruby$/,
 ] as const;
 
 const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
@@ -485,14 +487,20 @@ function resolveOptionFilteredPositionalIndex(params: {
   return null;
 }
 
+function isRubyExecutable(executable: string): boolean {
+  return executable.startsWith("ruby") && isInterpreterLikeSafeBin(executable);
+}
+
 function isRubyStandaloneOption(token: string): boolean {
   return (
     /^-(?:[acdlnpsUvw]+|W(?:[012]|:[\w-]+)?|E.+)$/u.test(token) ||
     /^--(?:debug|verbose|[ry]?jit|(?:external-|internal-)?encoding=.+|(?:enable|disable)[=-].+)$/u.test(
       token,
     ) ||
-    /^--yjit-(?:disable|code-gc|stats(?:=quiet)?)$/u.test(token) ||
-    /^--yjit-(?:(?:call|cold)-threshold|(?:exec-)?mem-size)=\d+$/u.test(token)
+    /^--[ry]jit-(?:disable|stats|trace-exits|(?:call-threshold|exec-mem-size)=\d+)$/u.test(token) ||
+    token === "--rjit-trace" ||
+    /^--yjit-(?:code-gc|stats=quiet|log(?:=.+)?|perf(?:=(?:fp|iseq|codegen|map))?)$/u.test(token) ||
+    /^--yjit-(?:cold-threshold|mem-size|trace-exits-sample-rate)=\d+$/u.test(token)
   );
 }
 
@@ -708,7 +716,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
     return false;
   }
   if (
-    (executable === "ruby" && hasRubyUnsafeApprovalFlag(unwrapped.argv)) ||
+    (isRubyExecutable(executable) && hasRubyUnsafeApprovalFlag(unwrapped.argv)) ||
     (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv))
   ) {
     return false;
@@ -788,10 +796,7 @@ async function resolveMutableFileOperandIndex(
       return unwrapped.baseIndex + denoIndex;
     }
   }
-  if (executable === "ruby") {
-    if (hasRubyUnsafeApprovalFlag(unwrapped.argv)) {
-      return null;
-    }
+  if (isRubyExecutable(executable)) {
     const index = resolveOptionFilteredPositionalIndex({
       argv: unwrapped.argv,
       startIndex: 1,
@@ -800,6 +805,9 @@ async function resolveMutableFileOperandIndex(
     });
     if (index !== null) {
       return unwrapped.baseIndex + index;
+    }
+    if (hasRubyUnsafeApprovalFlag(unwrapped.argv)) {
+      return null;
     }
   }
   if (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv)) {
