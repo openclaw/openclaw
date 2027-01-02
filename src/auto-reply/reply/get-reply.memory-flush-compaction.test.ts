@@ -9,6 +9,7 @@ import {
   providerResponse,
 } from "../../agents/embedded-agent-runner.wire.test-support.js";
 import { waitForSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
+import * as owedNotes from "../../agents/session-maintenance/owed-notes.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../agents/sessions/compaction/checkpoint.test-support.js";
 import { writeTempPlugin } from "../../agents/test-helpers/temp-plugin-extension-fixtures.js";
@@ -64,6 +65,7 @@ async function withLedgerChat(
     respondWith: (hook: (sent: Sent, signal: AbortSignal) => Promise<Response | undefined>) => void;
     finishAfter: (count: number) => void;
     send: (abortSignal?: AbortSignal) => Promise<unknown>;
+    maintained: () => Promise<void>;
     entry: (storePath?: string) => NonNullable<ReturnType<typeof loadExactSessionEntry>>["entry"];
   }) => Promise<void>,
 ) {
@@ -167,7 +169,14 @@ async function withLedgerChat(
             : [];
       const text =
         current.kind === "summary"
-          ? checkpointText({ Goal: "Read the ledger." })
+          ? [
+              checkpointText({ Goal: "Read the ledger." }),
+              ...(body.includes("## Lasting facts")
+                ? [
+                    `\n## Lasting facts\n${[...current.records].map((id) => `- RECORD-${id}-START`).join("\n")}`,
+                  ]
+                : []),
+            ].join("\n")
           : current.kind === "flush"
             ? "NO_REPLY"
             : "Ledger read.";
@@ -187,6 +196,17 @@ async function withLedgerChat(
         { headers: { "content-type": "text/event-stream" } },
       );
     });
+    const scheduled: Array<Promise<void> | undefined> = [];
+    const scheduleOwedNotes = owedNotes.scheduleOwedNotes;
+    vi.spyOn(owedNotes, "scheduleOwedNotes").mockImplementation((...args) => {
+      const promise = scheduleOwedNotes(...args);
+      scheduled.push(promise);
+      return promise;
+    });
+    const maintained = async () => {
+      await Promise.all(scheduled.splice(0));
+      await waitForSessionMaintenance(sessionKey);
+    };
     let message = 0;
     try {
       await run({
@@ -196,6 +216,7 @@ async function withLedgerChat(
         sent,
         compactions,
         entry,
+        maintained,
         respondWith: (next) => {
           hook = next;
         },
@@ -221,26 +242,19 @@ async function withLedgerChat(
           ),
       });
     } finally {
-      await waitForSessionMaintenance(sessionKey);
+      await maintained();
       await clearActivePluginRegistry();
     }
   });
 }
 
 function recordsNeverOfferedToNotes(sent: readonly Sent[]): number[][] {
-  const offered = new Set<number>();
-  const missed: number[][] = [];
-  for (const [index, request] of sent.entries()) {
-    if (request.kind === "flush") {
-      request.records.forEach((record) => offered.add(record));
-    }
-    if (request.kind === "summary") {
-      const next = sent.slice(index + 1).find((later) => later.kind === "ordinary");
-      const kept = next?.records ?? new Set<number>();
-      missed.push([...request.records].filter((id) => !kept.has(id) && !offered.has(id)));
-    }
-  }
-  return missed;
+  const offered = new Set(
+    sent.flatMap(({ kind, records }) => (kind === "flush" ? [...records] : [])),
+  );
+  return sent.flatMap(({ kind, records }) =>
+    kind === "summary" ? [[...records].filter((id) => !offered.has(id))] : [],
+  );
 }
 
 const untilAborted = (signal: AbortSignal) =>
@@ -254,17 +268,22 @@ const untilAborted = (signal: AbortSignal) =>
   });
 
 it(
-  "offers each record to the memory flush before any compaction in the turn replaces it",
+  "offers the memory flush each record that the compactions of a turn replaced",
   { timeout: 180_000 },
   () =>
-    withLedgerChat("flush-each-compaction", async ({ sent, compactions, finishAfter, send }) => {
+    withLedgerChat("flush-each-compaction", async (chat) => {
+      const { sent, compactions, entry, finishAfter, maintained, send } = chat;
       finishAfter(2);
       await send();
       const foreground = sent.slice(0, sent.findLastIndex(({ kind }) => kind === "ordinary") + 1);
       expect(compactions()).toBe(2);
       expect(foreground.filter(({ kind }) => kind === "summary")).toHaveLength(2);
-      expect(foreground.some(({ kind }) => kind === "flush")).toBe(true);
-      expect(recordsNeverOfferedToNotes(foreground)).toEqual([[], []]);
+      expect(foreground.some(({ kind }) => kind === "flush")).toBe(false);
+      expect(foreground.find(({ kind }) => kind === "summary")?.records.size).toBeGreaterThan(0);
+      await maintained();
+      expect(recordsNeverOfferedToNotes(sent)).toEqual([[], []]);
+      expect(entry().idleSummary).toBeUndefined();
+      expect(entry().pendingFinalDelivery).toBeDefined();
     }),
 );
 
@@ -274,7 +293,7 @@ it(
   () =>
     withLedgerChat(
       "flush-failing",
-      async ({ sent, compactions, finishAfter, respondWith, send }) => {
+      async ({ sent, compactions, entry, finishAfter, maintained, respondWith, send }) => {
         finishAfter(3);
         respondWith(async ({ kind }) =>
           kind === "flush"
@@ -285,11 +304,13 @@ it(
         const foreground = sent.slice(0, sent.findLastIndex(({ kind }) => kind === "ordinary") + 1);
         expect(compactions()).toBe(3);
         expect(foreground.flatMap(({ kind }) => (kind === "ordinary" ? [] : [kind]))).toEqual([
-          "flush",
           "summary",
           "summary",
           "summary",
         ]);
+        await maintained();
+        expect(sent.slice(foreground.length).map(({ kind }) => kind)).toEqual(["flush"]);
+        expect(entry().idleSummary).toMatchObject({ applied: true, notesOwed: true });
       },
     ),
 );
@@ -299,7 +320,7 @@ it(
   { timeout: 180_000 },
   () =>
     withLedgerChat("flush-repeat", async (chat) => {
-      const { sent, compactions, finishAfter, respondWith, send } = chat;
+      const { sent, compactions, finishAfter, maintained, respondWith, send } = chat;
       finishAfter(2);
       let turn = 1;
       respondWith(async ({ kind }) => {
@@ -313,13 +334,13 @@ it(
       for (; turn <= 4; turn += 1) {
         const start = sent.length;
         await send();
-        await waitForSessionMaintenance(sessionKey);
+        await maintained();
         const kinds = sent.slice(start).map(({ kind }) => kind);
         flushes.push(
           kinds.filter((kind, index) => kind === "flush" && kinds[index - 1] !== "flush").length,
         );
       }
-      expect(flushes).toEqual([2, 1, 0, 0]);
+      expect(flushes).toEqual([1, 1, 0, 0]);
     }),
 );
 
@@ -347,11 +368,12 @@ it(
       await send(stop.signal).catch(() => undefined);
       expect(imaged).toBe(true);
       const survivor = entry(crashed);
-      expect(survivor.memoryFlush).toEqual({ kind: "succeeded", compactionCount: 0 });
+      expect(survivor.idleSummary).toMatchObject({ applied: true, notesOwed: true });
       respondWith(async () => undefined);
       const before = sent.length;
       const result = await runMemoryFlushIfNeeded({
         cfg: config,
+        compactionPending: true,
         recoveryContextTokenBudget: 64_000,
         defaultModel: `${provider}/${model}`,
         sessionEntry: survivor,
@@ -385,7 +407,7 @@ it(
   "counts a committed compaction when the turn is stopped right after it",
   { timeout: 180_000 },
   () =>
-    withLedgerChat("flush-stop", async ({ compactions, entry, respondWith, send }) => {
+    withLedgerChat("flush-stop", async ({ compactions, entry, maintained, respondWith, send }) => {
       const stop = new AbortController();
       let stopped = false;
       respondWith(async (request, signal) => {
@@ -398,15 +420,15 @@ it(
       });
       await send(stop.signal).catch(() => undefined);
       expect(stopped).toBe(true);
-      expect(entry()).toMatchObject({
-        compactionCount: 1,
-        memoryFlush: { kind: "succeeded", compactionCount: 0 },
-      });
+      expect(entry().compactionCount).toBe(1);
+      await maintained();
+      expect(entry()).toMatchObject({ compactionCount: 1, memoryFlush: { kind: "succeeded" } });
+      expect(entry().idleSummary).toBeUndefined();
     }),
 );
 
 it("keeps a flush out of the chat that /new starts during it", { timeout: 180_000 }, () =>
-  withLedgerChat("flush-reset", async ({ sent, compactions, entry, respondWith, send }) => {
+  withLedgerChat("flush-reset", async ({ entry, respondWith, send }) => {
     let entered: () => void = () => {};
     const flushing = new Promise<void>((resolve) => {
       entered = resolve;
@@ -437,7 +459,6 @@ it("keeps a flush out of the chat that /new starts during it", { timeout: 180_00
     expect(aborted).toBe(true);
     expect(after.lifecycleRevision).not.toBe(before.lifecycleRevision);
     expect(after.memoryFlush).toBeUndefined();
-    expect(compactions()).toBe(0);
-    expect(sent.some(({ kind }) => kind === "summary")).toBe(false);
+    expect(after.idleSummary).toBeUndefined();
   }),
 );

@@ -417,7 +417,7 @@ export function scheduleSessionMaintenance(
                                   "Session changed before optional maintenance admission",
                                 );
                               }
-                              if (entry.pendingFinalDelivery) {
+                              if (entry.pendingFinalDelivery && !request.owedNotes) {
                                 throw createAbortError(
                                   "Optional maintenance skipped while final delivery is pending",
                                 );
