@@ -86,4 +86,50 @@ describe("hook status", () => {
       },
     });
   });
+
+  it("marks internal hooks disabled when hooks.internal.enabled is false while keeping plugin hooks enabled", () => {
+    const bundledEntry = createHookEntry({
+      source: "openclaw-bundled",
+      events: ["command:new"],
+    });
+    const pluginEntry: HookEntry = {
+      ...createHookEntry({
+        source: "openclaw-plugin",
+        events: ["command:new"],
+      }),
+      hook: {
+        ...createHookEntry({
+          source: "openclaw-plugin",
+          events: ["command:new"],
+        }).hook,
+        name: "plugin-hook",
+        pluginId: "demo-plugin",
+      },
+    };
+
+    const report = buildWorkspaceHookStatus("/tmp/workspace", {
+      entries: [bundledEntry, pluginEntry],
+      config: {
+        hooks: {
+          internal: {
+            enabled: false,
+            entries: { "session-memory": { enabled: true } },
+          },
+        },
+      },
+    });
+
+    expect(report.hooks.find((h) => h.name === "session-memory")).toMatchObject({
+      enabledByConfig: false,
+      requirementsSatisfied: true,
+      loadable: false,
+      blockedReason: "disabled in config",
+    });
+    expect(report.hooks.find((h) => h.name === "plugin-hook")).toMatchObject({
+      enabledByConfig: true,
+      requirementsSatisfied: true,
+      loadable: true,
+      blockedReason: undefined,
+    });
+  });
 });

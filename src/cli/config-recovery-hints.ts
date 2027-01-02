@@ -3,6 +3,17 @@ import { findJsonRootSuffix } from "../config/io.recovery.js";
 import { isPluginPackagingRuntimeOutputInvalidConfigSnapshot } from "../config/recovery-policy.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { formatCliCommand, formatRecoveryCommand } from "./command-format.js";
+import { getSelectedCliProfile } from "./profile.js";
+
+export function formatConfigRecoveryCommand(command: string): string {
+  const profile = getSelectedCliProfile();
+  return profile
+    ? formatRecoveryCommand(command, {
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
+      })
+    : formatCliCommand(command);
+}
 
 export function formatConfigSourceRepairHint(
   snapshot: ConfigFileSnapshot,

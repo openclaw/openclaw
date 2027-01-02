@@ -103,7 +103,6 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
   #placed = false;
   #reaching = false;
   #frameWork = false;
-  #steps: { direction: "up" | "down"; reach: number; until: number; first: boolean } | null = null;
   #skipped: { rowKey: string; top: number } | null = null;
   #programmatic = false;
   #focusedRowKey: string | null = null;
@@ -152,6 +151,9 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
         return read((host) =>
           host.#window.current.start ? host.#window.heightAbove() + host.#headerHeight : 0,
         );
+      },
+      get firstRowKey() {
+        return read((host) => host.#window.rows[0]?.key);
       },
       indicators,
       arriving: this.entryAnimations.arriving,
@@ -429,7 +431,6 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     this.#inner = null;
     this.#placed = false;
     this.#frameWork = false;
-    this.#steps = null;
     this.#skipped = null;
   }
 
@@ -451,9 +452,6 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     const viewport = this.scrollElement;
     this.layout.connect(viewport, this.callbacks);
     this.#attach(viewport);
-    if (this.#frameWork && this.#extend()) {
-      return;
-    }
     this.#positionRail.update();
     this.searchReturn.commitSearchReturn(
       this.callbacks.onRequestEnd ?? (() => this.scrollToEnd({ source: "auto" })),
@@ -645,41 +643,27 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     if (this.renderer.committing || this.#advance()) {
       return true;
     }
-    const step = this.#window.update({
+    const moved = this.#window.update({
       viewport,
       content: this.#inner,
       following: this.position.following,
       moving,
     });
-    if (!step) {
+    if (!moved) {
       const retainedOffset = this.#retainedOffset();
-      if (retainedOffset !== this.#paintedRetainedOffset) {
-        this.#paintedRetainedOffset = retainedOffset;
-        this.#repaint();
-        return true;
+      if (retainedOffset === this.#paintedRetainedOffset) {
+        this.#frameWork = false;
+        return false;
       }
-      this.#frameWork = false;
-      return false;
+      this.#paintedRetainedOffset = retainedOffset;
     }
-    if (step.direction) {
-      this.#steps = {
-        direction: step.direction,
-        reach: step.reach,
-        until: performance.now() + step.budget,
-        first: true,
-      };
-    }
-    if (step.moved) {
-      this.#repaint();
-    } else {
-      this.#extend();
-    }
+    this.#repaint();
     return true;
   }
 
   #advance(): boolean {
     const viewport = this.scrollElement;
-    if (!viewport?.clientHeight || this.#extend()) {
+    if (!viewport?.clientHeight) {
       return true;
     }
     this.#reach();
@@ -689,25 +673,9 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     return this.renderer.committing;
   }
 
-  #extend(): boolean {
-    const steps = this.#steps;
-    if (
-      steps &&
-      !this.#target &&
-      (steps.first ||
-        (performance.now() < steps.until && !this.#window.reached(steps.direction, steps.reach))) &&
-      this.#window.extend(steps.direction)
-    ) {
-      steps.first = false;
-      return this.#repaint();
-    }
-    this.#steps = null;
-    return false;
-  }
-
   #mountSkipped(viewport: HTMLElement): void {
     const content = this.#inner;
-    if (!content || this.position.gliding) {
+    if (!content || this.position.gliding || !this.position.noticeMove()) {
       this.#skipped = null;
       return;
     }
@@ -751,18 +719,15 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
 
   #stopAtStart(view: number): boolean {
     const hit = this.position.takeStartHit();
-    if (this.position.following) {
+    const first = this.#rowAtOffset(0);
+    if (this.position.following || !first || (!hit && this.#window.current.start)) {
       return false;
     }
-    const first = this.#rowAtOffset(0);
-    if (this.#window.current.start) {
-      if (hit) {
-        this.#mountPlace(first);
-      }
-      return hit;
-    }
-    const row = first && this.#rowElement(first.rowKey);
-    if (row && (hit || row.getBoundingClientRect().top - view > first.top + 1)) {
+    const rowKey = hit && this.#rowIndexes.has(hit) ? hit : first.rowKey;
+    const row = this.#rowElement(rowKey);
+    if (!row) {
+      this.#mountPlace({ rowKey, top: first.top });
+    } else if (hit || row.getBoundingClientRect().top - view > first.top + 1) {
       this.position.holdRow(row, first.top);
     }
     return true;

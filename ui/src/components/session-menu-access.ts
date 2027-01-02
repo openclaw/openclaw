@@ -8,6 +8,7 @@ import {
   sessionAccessRowForBatch,
   type SessionMethodAccessRequest,
 } from "../lib/session-method-access.ts";
+import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import type { CloudWorkerStopAction } from "./cloud-worker-stop.ts";
 import type { SessionMenuActionKind } from "./session-menu-solid.tsx";
 import { sessionPlacementActionReason } from "./session-placement-action.ts";
@@ -164,4 +165,20 @@ export function sessionMenuReasons(params: {
     ...(cloudWorkerStopReason ? { "stop-cloud-worker": cloudWorkerStopReason } : {}),
     ...(deleteReason ? { delete: deleteReason } : {}),
   };
+}
+
+export function markableHiddenRuns(
+  snapshot: Parameters<typeof readSessionMethodAccess>[0],
+  row: SidebarRecentSession,
+): SidebarRecentSession[] {
+  return (row.subagentSummary?.unreadHiddenRuns ?? []).filter(
+    (run) =>
+      !run.isSideChat ||
+      readSessionMethodAccess(snapshot, {
+        method: "sessions.patchMany",
+        params: { patch: { unread: false } },
+        sessionScope: true,
+        session: run,
+      }).allowed,
+  );
 }

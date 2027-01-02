@@ -1,14 +1,20 @@
+import { createHash } from "node:crypto";
 import { closeSync, lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256File } from "@openclaw/fs-safe/durability";
 import { openRootFile } from "../infra/boundary-file-read.js";
 import { isHardlinkFallbackError } from "../infra/directory-durability.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { FsSafeError, openLocalFileSafely, root as fsRoot } from "../infra/fs-safe.js";
+import { FsSafeError, openLocalFileSafely, root as fsRoot, type Root } from "../infra/fs-safe.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { STAGED_INPUT_GITIGNORE, ensureStagedInputDirectory } from "../media/staged-inputs.js";
+import {
+  STAGED_INPUT_GITIGNORE,
+  ensureStagedInputDirectory,
+  stagedInputDirectory,
+} from "../media/staged-inputs.js";
 import { resolveUserPath } from "../utils.js";
 import { toRelativeSandboxPath, toRelativeWorkspacePath } from "./path-policy.js";
 import { assertSandboxStateOwnerPathCurrent } from "./sandbox/state-owner-path.js";
@@ -35,6 +41,42 @@ import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
 import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 
 const log = createSubsystemLogger("sandbox-workspace");
+const REUSABLE_INPUT_DIRECTORIES = 4;
+
+async function readStagedInput(params: {
+  root: Root;
+  dir: string;
+  stagedPath: string;
+  size: number;
+  sourceDigest: () => Promise<string>;
+  signal?: AbortSignal;
+}): Promise<"missing" | "intact" | "unusable"> {
+  const { root, dir, stagedPath, size, sourceDigest, signal } = params;
+  try {
+    await using staged = await root.open(stagedPath, { symlinks: "reject", hardlinks: "reject" });
+    if (staged.stat.size !== size) {
+      return "unusable";
+    }
+    await ensureStagedInputDirectory(root, path.posix.dirname(stagedPath), signal);
+    for (const editable of [stagedPath, path.posix.dirname(stagedPath)]) {
+      await fs.access(path.join(dir, editable), fs.constants.W_OK);
+    }
+    const { digest } = await sha256File(staged.handle, { maxBytes: size, signal });
+    return digest === (await sourceDigest()) ? "intact" : "unusable";
+  } catch (error) {
+    signal?.throwIfAborted();
+    return error instanceof FsSafeError && error.code === "not-found" ? "missing" : "unusable";
+  }
+}
+
+function isUnusableStagedInput(error: unknown): boolean {
+  const cause = error instanceof FsSafeError ? error.cause : error;
+  return (
+    (error instanceof FsSafeError && error.code === "already-exists") ||
+    hasErrnoCode(cause, "EACCES") ||
+    hasErrnoCode(cause, "EPERM")
+  );
+}
 
 async function removeLegacyState(
   operation: WorkspaceLegacyResetOperation,
@@ -135,6 +177,7 @@ export async function executeWorkspaceFilesystemOperation(
     };
     const dir = original.canonical;
     let created = false;
+    let stagedPath: string | undefined;
     const publish = async (name: string, content: string | Uint8Array, seed = false) => {
       if (await lstatIfExists(path.join(dir, name), "ENOENT")) {
         assertCurrent();
@@ -280,7 +323,7 @@ export async function executeWorkspaceFilesystemOperation(
         break;
       }
       case "stage-input": {
-        const { sourcePath, destination, prepareDirectory, maxBytes } = operation;
+        const { sourcePath, destination, prepareDirectory, reuseKey, maxBytes } = operation;
         let size: number;
         {
           await using source = await openLocalFileSafely({ filePath: sourcePath });
@@ -293,17 +336,79 @@ export async function executeWorkspaceFilesystemOperation(
           }
         }
         const root = await fsRoot(dir, { assertBeforeMutation: assertCurrent });
+        const copyTo = async (target: string) => {
+          await root.copyIn(target, sourcePath, {
+            clone: size >= 32 * 1024 * 1024 ? "auto" : "never",
+            maxBytes,
+            mkdir: false,
+            overwrite: false,
+            signal,
+          });
+          created = true;
+          stagedPath = target;
+        };
+        if (reuseKey) {
+          let digest: Promise<string> | undefined;
+          const sourceDigest = () =>
+            (digest ??= (async () => {
+              await using source = await openLocalFileSafely({ filePath: sourcePath });
+              return (await sha256File(source.handle, { maxBytes, signal })).digest;
+            })());
+          const vacancies: string[] = [];
+          for (let attempt = 0; attempt < REUSABLE_INPUT_DIRECTORIES && !stagedPath; attempt += 1) {
+            const directory = stagedInputDirectory(
+              createHash("sha256")
+                .update(JSON.stringify([reuseKey, attempt]))
+                .digest("hex"),
+            );
+            const candidate = `${directory}/${path.posix.basename(destination)}`;
+            const state = await readStagedInput({
+              root,
+              dir,
+              stagedPath: candidate,
+              size,
+              sourceDigest,
+              signal,
+            });
+            if (state === "intact") {
+              stagedPath = candidate;
+            } else if (state === "missing") {
+              vacancies.push(candidate);
+            }
+          }
+          for (const vacancy of vacancies) {
+            if (stagedPath) {
+              break;
+            }
+            const owned = await ensureStagedInputDirectory(
+              root,
+              path.posix.dirname(vacancy),
+              signal,
+            ).then(
+              () => true,
+              () => false,
+            );
+            signal?.throwIfAborted();
+            if (!owned) {
+              continue;
+            }
+            try {
+              await copyTo(vacancy);
+            } catch (error) {
+              signal?.throwIfAborted();
+              if (!isUnusableStagedInput(error)) {
+                throw error;
+              }
+            }
+          }
+          if (stagedPath) {
+            break;
+          }
+        }
         if (prepareDirectory) {
           await ensureStagedInputDirectory(root, prepareDirectory, signal);
         }
-        await root.copyIn(destination, sourcePath, {
-          clone: size >= 32 * 1024 * 1024 ? "auto" : "never",
-          maxBytes,
-          mkdir: false,
-          overwrite: false,
-          signal,
-        });
-        created = true;
+        await copyTo(destination);
         break;
       }
       case "copy": {
@@ -385,7 +490,7 @@ export async function executeWorkspaceFilesystemOperation(
     for (const evidence of filesystem) {
       assertWorkspaceFilesystemEvidence(evidence);
     }
-    return { type: "workspace", created, filesystem };
+    return { type: "workspace", created, stagedPath, filesystem };
   } catch (error) {
     return {
       type: "workspace-failed",

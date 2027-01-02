@@ -90,6 +90,9 @@ beforeEach(() => {
     rows.set(first.id, first.text);
     others.forEach((other) => rows.delete(other.id));
   });
+  vi.spyOn(owedStore, "mayOweAgain").mockImplementation(
+    async (item) => !withheld.some(([id]) => id === item.id),
+  );
   vi.spyOn(owedStore, "withhold").mockImplementation(async (item, cause) => {
     if (rows.delete(item.id)) {
       withheld.push([item.id, cause]);
@@ -132,7 +135,9 @@ function owed(
     diagnosticTrace?: DiagnosticTraceContext;
     restartTraceparent?: string;
     request?: ExecRequestOwner;
+    sessionKey?: string;
     sourceRunId?: string;
+    model?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
     onStartFailed?: () => void;
@@ -142,7 +147,7 @@ function owed(
   return wakeForOwed({
     owed: {
       id,
-      to: chatRef({ agentId: "main", sessionKey, storePath }),
+      to: chatRef({ agentId: "main", sessionKey: options.sessionKey ?? sessionKey, storePath }),
       kind: "exec",
       text: id,
       restartTraceparent: options.restartTraceparent,
@@ -153,6 +158,7 @@ function owed(
       },
     },
     requester: options.requester ?? "owner",
+    model: options.model ? { provider: "test", model: options.model } : undefined,
     diagnosticTrace: options.diagnosticTrace,
     options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
@@ -255,6 +261,172 @@ test("a saved result that cannot be read right now is tried again", async () => 
   await vi.advanceTimersByTimeAsync(3_000);
   expect(turns()).toEqual(["a"]);
   await expect(result.settled).resolves.toBe(true);
+});
+
+function readsRowThenFails(outcome: Partial<SessionEventOutcome> = {}) {
+  vi.spyOn(owedStore, "owe").mockImplementation(async (item) => {
+    rows.set(item.id, item.text);
+  });
+  mocks.enqueue.mockImplementation((_text: string, options: SessionEventOptions) => {
+    rows.delete(options.sourceTurnId!);
+    return turn({ status: "failed", delivered: false, error: "model unavailable", ...outcome });
+  });
+}
+
+test("a turn that keeps failing is tried five more times and then ends", async () => {
+  readsRowThenFails();
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue.mock.calls.map(([, options]) => options.sourceTurnId)).toEqual([
+    "a",
+    "a:retry-1",
+    "a:retry-2",
+    "a:retry-3",
+    "a:retry-4",
+    "a:retry-5",
+  ]);
+  await expect(result.settled).resolves.toBe(false);
+  expect(rows.size).toBe(0);
+});
+
+test("a result refused before the turn read it is not tried again", async () => {
+  readsRowThenFails();
+  const fails = mocks.enqueue.getMockImplementation()!;
+  mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+    withheld.push([options.sourceTurnId!, "policy-refused"]);
+    return fails(text, options);
+  });
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  expect(rows.size).toBe(0);
+  await expect(result.settled).resolves.toBe(false);
+});
+
+test("a new result keeps its own tries beside one on its last try", async () => {
+  readsRowThenFails();
+  owed("a");
+  await vi.advanceTimersByTimeAsync(40_000);
+  owed("b");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  const ids = mocks.enqueue.mock.calls.map(([, options]) => options.sourceTurnId);
+  expect(ids.filter((id) => id?.startsWith("b"))).toEqual([
+    "b",
+    "b:retry-1",
+    "b:retry-2",
+    "b:retry-3",
+    "b:retry-4",
+    "b:retry-5",
+  ]);
+});
+
+test.each<Partial<SessionEventOutcome>>([
+  { errorReason: "billing" },
+  { errorReason: "auth_permanent" },
+  { retryable: false },
+  { answered: true },
+  { error: "the model failed", deliveryError: "Forbidden: bot was blocked by the user" },
+])("a failed turn is not repeated with %o", async (outcome) => {
+  readsRowThenFails(outcome);
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  await expect(result.settled).resolves.toBe(outcome.answered === true);
+});
+
+test("Stop while the next try is being saved ends the result", async () => {
+  readsRowThenFails();
+  const saved = createDeferredCore();
+  vi.mocked(owedStore.owe).mockImplementationOnce(async (item) => {
+    await saved.promise;
+    rows.set(item.id, item.text);
+  });
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const result = owed("a", { request });
+  await vi.advanceTimersByTimeAsync(1_000);
+  const stop = captureExecRequestCancellation({ agentId: "main", sessionKey });
+  stop.cancel();
+  const settled = stop.settle();
+  await vi.advanceTimersByTimeAsync(0);
+  saved.resolve();
+  await settled;
+  await vi.advanceTimersByTimeAsync(0);
+  expect([...rows.keys()]).toEqual([]);
+  expect(withheld).toEqual([["a:retry-1", "user-stop"]]);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  await expect(result.settled).resolves.toBe(false);
+});
+
+test("a next try that could not be saved is saved again", async () => {
+  readsRowThenFails();
+  vi.mocked(owedStore.owe).mockRejectedValueOnce(new Error("storage unavailable"));
+  owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect([...rows.keys()]).toEqual([]);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(mocks.enqueue.mock.calls.map(([, options]) => options.sourceTurnId)).toEqual([
+    "a",
+    "a:retry-1",
+  ]);
+});
+
+test.each<Partial<SessionEventOutcome>>([{ status: "completed" }, { answered: true }])(
+  "a read error right after an answer keeps it answered with %o",
+  async (outcome) => {
+    readsRowThenFails(outcome);
+    vi.mocked(owedStore.readPendingOwed)
+      .mockImplementationOnce(async (item) => ({ ...item, text: "a" }))
+      .mockRejectedValueOnce(new Error("read interrupted"));
+    const result = owed("a");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(mocks.enqueue).toHaveBeenCalledOnce();
+    await expect(result.settled).resolves.toBe(true);
+  },
+);
+
+test("a read error right after a failed turn does not lose the next try", async () => {
+  readsRowThenFails();
+  vi.mocked(owedStore.readPendingOwed)
+    .mockImplementationOnce(async (item) => ({ ...item, text: "a" }))
+    .mockRejectedValueOnce(new Error("read interrupted"));
+  owed("a");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(mocks.enqueue.mock.calls.map(([, options]) => options.sourceTurnId)).toEqual([
+    "a",
+    "a:retry-1",
+  ]);
+});
+
+test("a turn that fails as a restart begins leaves its next try for the new Gateway", async () => {
+  readsRowThenFails();
+  const fails = mocks.enqueue.getMockImplementation()!;
+  mocks.enqueue.mockImplementation((...args) => {
+    gatewayWork.markGatewayRestartDraining();
+    return fails(...args);
+  });
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(result.settled).resolves.toBe(false);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  expect([...rows.keys()]).toEqual(["a:retry-1"]);
+});
+
+test("Stop between two tries ends the result", async () => {
+  readsRowThenFails();
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const result = owed("a", { request });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  expect([...rows.keys()]).toEqual(["a:retry-1"]);
+  const stop = captureExecRequestCancellation({ agentId: "main", sessionKey });
+  stop.cancel();
+  await stop.settle();
+  expect(withheld).toEqual([["a:retry-1", "user-stop"]]);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  await expect(result.settled).resolves.toBe(false);
+  expect(rows.size).toBe(0);
 });
 
 test("a finished turn that did not read the result is not repeated", async () => {
@@ -474,6 +646,15 @@ test("a chat that refuses the turn for good ends the result", async () => {
   expect(withheld).toEqual([["a", "failed"]]);
 });
 
+test("results of different models keep their own turns and their order when a wake fails", async () => {
+  mocks.enqueue.mockImplementationOnce(notStarted);
+  const request = createExecRequestOwner({ runId: "asked" });
+  owed("a", { request, model: "primary" });
+  owed("b", { request, model: "fallback" });
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(turns()).toEqual(["a", "a", "b"]);
+});
+
 test("one requester's results keep their order when a wake fails", async () => {
   mocks.enqueue.mockImplementationOnce(() =>
     turn({ status: "failed", executionStarted: false, error: "provider unavailable" }),
@@ -515,6 +696,86 @@ test.each([
   expect(turns()).toEqual([]);
   expect(withheld).toEqual([["a", cause]]);
   await expect(result.settled).resolves.toBe(false);
+});
+
+test("waiting results from different runs of one request share a turn", async () => {
+  const request = createExecRequestOwner({ runId: "asked" });
+  const other = createExecRequestOwner({ runId: "asked-later" });
+  owed("a", { request, sourceRunId: "first" });
+  owed("x", { request: other, sourceRunId: "elsewhere" });
+  owed("b", { request, sourceRunId: "second" });
+  owed("c", { request, sourceRunId: "third" });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["a\nb\nc", "x"]);
+});
+
+test("Stop withholds the results of its own request and leaves the others", async () => {
+  const request = createExecRequestOwner({ runId: "asked" });
+  const other = createExecRequestOwner({ runId: "asked-later" });
+  mocks.enqueue.mockImplementationOnce(notStarted);
+  owed("a", { request, sourceRunId: "first" });
+  owed("x", { request: other, sourceRunId: "elsewhere" });
+  owed("b", { request, sourceRunId: "second" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  request.controller.abort();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(turns()).toEqual(["a\nb", "x"]);
+  expect([...rows.keys()]).toEqual([]);
+});
+
+test.each([
+  { name: "after a restart", request: undefined, sessionKey: undefined },
+  {
+    name: "in a subagent",
+    request: createExecRequestOwner({ runId: "asked" }),
+    sessionKey: "agent:main:subagent:helper",
+  },
+])("results of different runs keep their own turns $name", async ({ request, sessionKey: to }) => {
+  owed("a", { request, sessionKey: to, sourceRunId: "first" });
+  owed("b", { request, sessionKey: to, sourceRunId: "second" });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["a", "b"]);
+});
+
+test.each(["refused", "stopped"])(
+  "a failed turn that was %s brings none of its results back and does not hold up others",
+  async (ending) => {
+    const request = createExecRequestOwner({ runId: "asked" });
+    mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+      const read = readsRow(text, options);
+      if (text === "c") {
+        return read;
+      }
+      if (ending === "refused") {
+        withheld.push([options.sourceTurnId!, "revoked"]);
+      } else {
+        request.controller.abort();
+      }
+      return turn({ status: "failed", delivered: false, error: "model unavailable" });
+    });
+    const shared = ["a", "b"].map((id) => owed(id, { request, sourceRunId: id }));
+    const other = owed("c", { request: createExecRequestOwner({ runId: "asked again" }) });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(turns()).toEqual(["a\nb", "c"]);
+    expect([...rows.keys()]).toEqual([]);
+    await expect(Promise.all([...shared, other].map(({ settled }) => settled))).resolves.toEqual([
+      false,
+      false,
+      true,
+    ]);
+  },
+);
+
+test.each([
+  { runs: ["first", "first"], shared: undefined },
+  { runs: ["first", "second"], shared: true },
+])("a turn with results of several runs is marked: $runs", async (testCase) => {
+  const request = createExecRequestOwner({ runId: "asked" });
+  testCase.runs.forEach((sourceRunId, index) => owed(`${index}`, { request, sourceRunId }));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["0\n1"]);
+  const options = mocks.enqueue.mock.calls[0]?.[1] as SessionEventOptions;
+  expect([options.sourceRunId, options.sharedRuns]).toEqual(["first", testCase.shared]);
 });
 
 test("a result handed over twice is read once", async () => {
@@ -782,7 +1043,7 @@ test.each([
     ending === "an admitted Stop after restart" || ending === "a refused Stop after restart";
   if (delayed) {
     owed("other");
-    owed("later", { request, admit });
+    owed("later", { request, admit, mcpTask: true });
   }
   await vi.advanceTimersByTimeAsync(10_000);
   if (delayed) {

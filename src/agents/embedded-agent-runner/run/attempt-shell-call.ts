@@ -1,3 +1,4 @@
+import type { InternalFollowupRun } from "../../../auto-reply/reply/queue/types.js";
 import { restartResumeSkipReason } from "../../../config/sessions/session-run-lifecycle-projection.js";
 import { admitSessionShellCall } from "../../../config/sessions/session-shell-call.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
@@ -84,7 +85,7 @@ export function createShellCallAdmission(
     if (claim?.operation !== replyOperation || claim.released || claim.releaseRequested) {
       return undefined;
     }
-    const source = claim.sources[0];
+    const source: InternalFollowupRun | undefined = claim.sources[0];
     const channel = normalizeMessageChannel(source?.originatingChannel);
     const event = source?.run.internalEventExecution;
     const provenance = source?.run.inputProvenance;
@@ -132,7 +133,7 @@ export function createShellCallAdmission(
     }
     return {
       channel,
-      to: source.originatingTo,
+      to: source.originatingDeliveryTo ?? source.originatingTo,
       accountId: source.originatingAccountId,
       threadId: source.originatingThreadId,
       replyToId: restart ? restart.replyToId : resolveFollowupReplyAnchor(source),

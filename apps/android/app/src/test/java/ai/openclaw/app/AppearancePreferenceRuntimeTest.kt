@@ -89,6 +89,7 @@ class AppearancePreferenceRuntimeTest {
         assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
         connect(profileId = "display-only", methods = methods, capabilities = caps)
         withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.chat.reactionViewerId.first { it == "display-only" } }
+        assertEquals("display-only", prefs.loadGatewayProfileId(endpoint.stableId))
         assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
         connect(methods = methods - "sessions.patch", capabilities = caps)
         assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)

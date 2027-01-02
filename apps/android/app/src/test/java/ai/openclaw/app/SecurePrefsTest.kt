@@ -160,74 +160,40 @@ class SecurePrefsTest {
   }
 
   @Test
-  fun sidebarPageOrderIsSanitizedReactiveAndPersisted() {
-    val context = RuntimeEnvironment.getApplication()
-    context
-      .getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
-      .edit()
-      .clear()
-      .commit()
-    val prefs = testPrefs(context)
-
-    assertEquals(defaultSidebarPageOrder, prefs.sidebarPageOrder.value)
-
-    prefs.setSidebarPageOrder(listOf("settings", "threads", "home", "threads", "unknown"))
-
-    val legacyOrder = listOf("threads", "home", "skills", "work")
-    val storedOrder = prefs.sidebarPageOrder.value
-    assertEquals(legacyOrder, storedOrder.take(legacyOrder.size))
-    assertTrue("New workspace pages follow the saved order", "usage" in storedOrder.drop(legacyOrder.size))
-    assertEquals(storedOrder.size, storedOrder.distinct().size)
-    assertEquals(storedOrder, testPrefs(context).sidebarPageOrder.value)
-    assertEquals(
-      defaultSidebarPageOrder,
-      sanitizeSidebarPageOrder(listOf("unknown", "unknown")),
-    )
-  }
-
-  @Test
-  fun sidebarVisiblePagesDefaultToMainPagesAndPersistAValidatedSubset() {
-    val context = RuntimeEnvironment.getApplication()
-    context
-      .getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
-      .edit()
-      .clear()
-      .commit()
-    val prefs = testPrefs(context)
-
-    assertEquals(defaultSidebarVisiblePages, prefs.sidebarVisiblePages.value)
-
-    prefs.setSidebarVisiblePages(listOf("settings", "threads", "usage", "home", "threads", "unknown"))
-
-    val expected = listOf("threads", "usage", "home")
-    assertEquals(expected, prefs.sidebarVisiblePages.value)
-    assertEquals(expected, testPrefs(context).sidebarVisiblePages.value)
-    assertEquals(defaultSidebarVisiblePages, sanitizeSidebarVisiblePages(listOf("unknown")))
-  }
-
-  @Test
-  fun legacySidebarPreferencesDropSettingsAndPreserveOtherPinsAndOrder() {
+  fun sidebarPagesDefaultPersistAndKeepTheShortcutsOfAnEarlierVersion() {
     val context = RuntimeEnvironment.getApplication()
     val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
-    for (
-    (storedPins, expectedPins) in
-    listOf(
-      """["settings","threads","work"]""" to listOf("threads", "work"),
-      """["settings"]""" to listOf("home", "threads", "skills", "work"),
-    )
-    ) {
+
+    fun upgraded(
+      order: String?,
+      visible: String?,
+    ): List<String> {
       plainPrefs
         .edit()
         .clear()
-        .putString("sidebar.pageOrder", """["threads","settings","home","work","skills"]""")
-        .putString("sidebar.visiblePages", storedPins)
+        .putString("sidebar.pageOrder", order)
+        .putString("sidebar.visiblePages", visible)
         .commit()
+      return testPrefs(context).sidebarPages.value
+    }
 
-      val prefs = testPrefs(context)
+    assertEquals(defaultSidebarPages, upgraded(null, null))
+    assertEquals(listOf("work", "threads"), upgraded("""["work","settings","home","threads","skills"]""", """["settings","threads","home","work"]"""))
+    assertEquals(listOf("skills", "threads", "work"), upgraded("""["skills","home"]""", null))
+    assertEquals(listOf("threads", "agents"), upgraded(null, """["agents","threads"]"""))
+    assertEquals(emptyList<String>(), upgraded(null, """["home"]"""))
 
-      assertEquals(listOf("threads", "home", "work", "skills"), prefs.sidebarPageOrder.value.take(4))
-      assertFalse("settings" in prefs.sidebarPageOrder.value)
-      assertEquals(expectedPins, prefs.sidebarVisiblePages.value)
+    upgraded("""["home","usage","desktop","threads","agents","skills"]""", """["home","usage","threads"]""")
+    testPrefs(context).setSidebarPages(listOf("threads", "usage"))
+    assertEquals(listOf("threads", "usage"), testPrefs(context).sidebarPages.value)
+    assertEquals(
+      listOf("home", "threads", "desktop", "usage", "agents", "skills"),
+      kotlinx.serialization.json.Json
+        .decodeFromString<List<String>>(requireNotNull(plainPrefs.getString("sidebar.pageOrder", null))),
+    )
+    for (pages in listOf(listOf("usage", "files", "threads"), emptyList())) {
+      testPrefs(context).setSidebarPages(pages)
+      assertEquals(pages, testPrefs(context).sidebarPages.value)
     }
   }
 
@@ -529,7 +495,11 @@ class SecurePrefsTest {
 
     val restored = SecurePrefs(context, securePrefs)
     assertEquals(mapOf("ui.theme" to "rose"), restored.pendingAppearancePreferenceEntries(profileScope))
+    val waiting = appearanceSyncState(restored.appearanceSyncRecord.value, "gateway-a", connected = false)
+    assertTrue(waiting.pending)
+    assertEquals("Other devices keep the theme from before the first offline edit", mapOf("ui.theme" to "claw"), waiting.shared)
     assertTrue(restored.completePendingAppearancePreferenceWrite("ui.theme", "rose", profileScope))
+    assertFalse(appearanceSyncState(restored.appearanceSyncRecord.value, "gateway-a", connected = true).pending)
     assertEquals(AppearanceThemeFamily.Rose, SecurePrefs(context, securePrefs).appearanceThemeFamily.value)
   }
 
@@ -693,6 +663,38 @@ class SecurePrefsTest {
       prefs.modelFavorites.value,
     )
     assertEquals(prefs.modelFavorites.value, SecurePrefs(context).modelFavorites.value)
+  }
+
+  @Test
+  fun hiddenPullRequestsSurviveRestartsAndUnreadableValues() {
+    val context = RuntimeEnvironment.getApplication()
+    val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
+    for (stored in listOf(null, "", "not json", """{"later":"format"}""")) {
+      plainPrefs
+        .edit()
+        .clear()
+        .putString("chat.hiddenPullRequests", stored)
+        .commit()
+      assertEquals(emptyList<String>(), testPrefs(context).hiddenChatPullRequests.value)
+    }
+    testPrefs(context).setChatPullRequestHidden("gateway|main|chat|openclaw/openclaw#1", true)
+    assertEquals(listOf("gateway|main|chat|openclaw/openclaw#1"), testPrefs(context).hiddenChatPullRequests.value)
+    testPrefs(context).setChatPullRequestHidden("gateway|main|chat|openclaw/openclaw#1", false)
+    assertEquals(emptyList<String>(), testPrefs(context).hiddenChatPullRequests.value)
+  }
+
+  @Test
+  fun hiddenChatPluginResultsSurviveRestartUntilShownAgain() {
+    val context = RuntimeEnvironment.getApplication()
+    val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
+    plainPrefs.edit().clear().commit()
+    val prefs = testPrefs(context)
+
+    prefs.setChatPluginResultHidden("chat-a", hidden = true)
+    prefs.setChatPluginResultHidden("chat-b", hidden = true)
+    prefs.setChatPluginResultHidden("chat-a", hidden = false)
+
+    assertEquals(listOf("chat-b"), testPrefs(context).hiddenChatPluginResults.value)
   }
 
   @Test
