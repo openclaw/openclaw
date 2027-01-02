@@ -1216,8 +1216,9 @@ class ChatControllerCommandControlsTest {
           Triple(emptySet<String>(), root, false) to false,
           Triple(setOf(tiles), """$root,"snoozedUntil":${now + 3_600_000}""", false) to false,
           Triple(null, root, false) to true,
-          // Unpinned elsewhere, but the app still has the old preferences.
+          // Unpinned or pinned elsewhere, but the app still has the old preferences.
           Triple(setOf(tiles), root, true) to false,
+          Triple(emptySet<String>(), root, false) to true,
         )
       for (filed in listOf(""""sidebarRoot":false,"sidebarParentKey":"agent:main:kitchen"""", """"sidebarRoot":false,"sidebarParentHidden":true""")) {
         for ((case, pinnedInRoster) in cases) {
@@ -1261,13 +1262,12 @@ class ChatControllerCommandControlsTest {
           assertEquals(null, chat().sidebarParentKey)
           assertEquals(pinnedAtOnce, chat().pinned)
 
-          // Only a possible pin makes the move itself ask for the next roster, which has the saved order.
-          val asksAgain = saved == null || pinnedAtOnce
+          // The move itself asks for the next roster, which has the current pin and the saved order.
           release.complete(Unit)
           advanceUntilIdle()
           assertEquals(pinnedInRoster, chat().pinned)
           val pins = controller.sessions.value.filter { it.pinned == true }
-          assertEquals(listOfNotNull("agent:main:garden".takeIf { asksAgain }, tiles.takeIf { pinnedInRoster }), pins.map { it.key })
+          assertEquals(listOfNotNull("agent:main:garden", tiles.takeIf { pinnedInRoster }), pins.map { it.key })
         }
       }
     }

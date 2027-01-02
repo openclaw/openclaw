@@ -10819,8 +10819,8 @@ class ChatController internal constructor(
         if (applied.key == _sessionKey.value) retainedPinRead?.cancel()
         applied = applied.copy(pinned = pinned)
       }
-      // The roster knows the order of the pins and whether this one was just removed.
-      if (pinned != false) refreshSessionsForCurrentWindow(captureCurrentAgent())
+      // The saved pins can be older than the move. The roster has the current pin and the order.
+      refreshSessionsForCurrentWindow(captureCurrentAgent())
     }
     publishSessions(
       if (index >= 0) current.toMutableList().also { it[index] = applied } else listOf(applied) + current,
