@@ -71,6 +71,7 @@ import { beginChatSending } from "./chat-send-state.ts";
 import {
   chatOfflineQueueStorageError,
   chatQueueCleanupError,
+  isChatResetCommand,
   reportChatQueueStorageFailure,
   retireDeliveredQueuedUserTurn,
   surfaceChatDeliveryFailure,
@@ -445,6 +446,7 @@ export async function sendPreparedChatQueueItem(
           runId,
           sessionKey: route,
           agentId: prepared.agentId,
+          confirmedReset: approvedCommand === "reset" && isChatResetCommand(message),
           ...(!attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision) &&
           sendingItem.localCommandName !== "reset" &&
           (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)

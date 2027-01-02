@@ -123,6 +123,7 @@ export async function prepareControlUiBootstrapConfig(
     chatTimeouts: {
       idleMs: resolveTimeoutMs("control-ui.idle-socket", 33_000, config),
       historyMs: resolveTimeoutMs("control-ui.opening-history", 30_000, config),
+      replyProbeMs: resolveTimeoutMs("control-ui.reply-probe", 15_000, config),
     },
     preferences,
     basePath,

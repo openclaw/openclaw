@@ -73,7 +73,7 @@ export type ControlUiPluginFrameGrantAck = {
 };
 
 export type ControlUiBootstrapConfig = {
-  chatTimeouts?: { idleMs: number; historyMs: number };
+  chatTimeouts?: { idleMs: number; historyMs: number; replyProbeMs?: number };
   preferences?: {
     profileId?: string;
     config?: Record<string, unknown>;

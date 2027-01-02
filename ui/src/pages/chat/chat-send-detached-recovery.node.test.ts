@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { startConnect, useHandshakeHarness } from "../../api/gateway-handshake.test-support.ts";
@@ -8,19 +8,74 @@ import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-supp
 import { getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
 const createClient = useHandshakeHarness({ randomUUID });
-beforeEach(() => {
-  vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
-});
+
+it.each(["silent", "late", "native", "normal ticks", "lost ping", "lost"])(
+  "settles one confirmed reset (%s)",
+  async (scenario) => {
+    const silent = scenario === "silent";
+    const regular = scenario === "normal ticks";
+    if (scenario === "native") {
+      Object.assign(window, {
+        __OPENCLAW_NATIVE_EMBED__: { platform: "android", formFactor: "phone" },
+      });
+    }
+    if (!silent && scenario !== "lost ping") {
+      vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
+    }
+    const client = createClient({ clientName: "openclaw-control-ui" });
+    const confirmConversationReset = vi.fn(async () => true);
+    const host = makeChatHost({ client, chatMessage: "/reset", confirmConversationReset });
+    const { ws, connectFrame } = await startConnect(client);
+    const auth = { ...host.hello?.auth, recoveryScope: "test" };
+    ws.emitMessage(gatewaySuccessFrame(connectFrame.id, { ...host.hello, auth }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.managesInitialHistoryTimeout).toBe(scenario !== "native");
+    const tick = () => ws.emitMessage({ type: "event", event: "tick" });
+    const timer = silent ? undefined : setInterval(tick, regular ? 30_000 : 4_000);
+    if (regular) {
+      await vi.advanceTimersByTimeAsync(16_000);
+    }
+    const sending = handleSendChat(host);
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(0);
+    const sends = () => ws.sent.map((s) => JSON.parse(s)).filter((f) => f.method === "chat.send");
+    const [{ id, params }] = sends();
+    expect(params.message).toBe("/reset");
+    const runId = params.idempotencyKey;
+    const wait =
+      scenario === "lost" ? GATEWAY_STARTUP_ADMISSION_WAIT_MS + 1_000 : silent ? 40_000 : 80_000;
+    await vi.advanceTimersByTimeAsync(wait);
+    clearInterval(timer);
+    if (scenario === "lost ping" || scenario === "late") {
+      expect(ws.sent.filter((s) => JSON.parse(s).method === "health.ping")).toHaveLength(1);
+    }
+    if (scenario !== "lost") {
+      ws.emitMessage(gatewaySuccessFrame(id, { runId, status: silent ? "ok" : "started" }));
+    } else {
+      expect(host.chatQueue[0]).toMatchObject({ sendRunId: runId, sendState: "held" });
+      reconcilePendingInputPage(host, undefined, [
+        { runId, state: "consumed", consumedByEventId: "saved" },
+      ]);
+    }
+    await sending;
+    expect(host.chatQueue).toHaveLength(0);
+    expect(confirmConversationReset).toHaveBeenCalledOnce();
+    expect(sends()).toHaveLength(1);
+    expect(wsInstances).toHaveLength(1);
+  },
+);
 
 it.each(["legacy audio", "unchanged", "newer input", "navigation", "account"])(
   "settles a detached approval without replay after %s",
   async (change) => {
+    vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
     const legacy = change === "legacy audio";
     const message = "/approve approval-123 allow-once";
     const attachment = legacy

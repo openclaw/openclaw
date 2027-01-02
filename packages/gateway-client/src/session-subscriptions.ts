@@ -129,11 +129,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
     const { retainFailedCleanup, releaseOnTimeout, ...subscriptionOptions } = options;
     const waiter: PendingSubscription = subscriptionOptions;
-    const cleanup = waiter.initialHistory && releaseOnTimeout;
     const agentId = waiter.agentId?.trim() || null;
     const scopeAgentId = normalizedAgentScope(agentId);
     const signal = waiter.signal;
     const narration = waiter.mode === "narration";
+    const cleanup = (waiter.initialHistory || narration) && releaseOnTimeout;
     const includeApprovals = waiter.includeApprovals === true;
     const includeLiveToolOutput = waiter.includeLiveToolOutput === true;
 

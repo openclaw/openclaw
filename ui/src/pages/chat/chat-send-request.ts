@@ -64,6 +64,7 @@ export async function requestChatSend(
   params: {
     message: string;
     detachedCommand?: true;
+    confirmedReset?: boolean;
     resentOnReconnect?: true;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
@@ -224,7 +225,11 @@ export async function requestChatSend(
         attachments,
       },
       {
-        timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        timeoutMs:
+          hasAudio && !params.detachedCommand && !params.confirmedReset
+            ? null
+            : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        ...(params.confirmedReset && { confirmedReset: true }),
         signal: request.signal,
         ...(onSent ? { onSent } : {}),
         ...(params.detachedCommand

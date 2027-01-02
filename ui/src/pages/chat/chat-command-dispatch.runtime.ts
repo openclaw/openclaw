@@ -353,6 +353,10 @@ export async function executeQueuedChatCommand(
   }
   chatOutboxOwner(host).syncHost(host);
   if (commandName === "reset") {
+    if (item.sendAttempts && item.sendState === "waiting-reconnect") {
+      const reason = "The reset may have completed. Check the conversation before retrying.";
+      return setCommandState("held", reason) ? "blocked" : "stop";
+    }
     const resetTarget = captureChatCommandTarget(host);
     if (!resetTarget) {
       setCommandState("failed", "The Gateway connection changed. Retry the command.");

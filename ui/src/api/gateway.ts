@@ -187,6 +187,7 @@ type Pending = WatchTime & {
   kind?: "send" | "read" | null;
   send?: { sessionKey: unknown; agentId: unknown; runId: unknown };
   replyStarted?: boolean;
+  resetAck?: "pending" | "probed";
   subscriptionGuard?: number | "first-reply";
   expire?: (timeoutMs: number) => void;
   window?: Deadline;
@@ -260,7 +261,7 @@ export class GatewayBrowserClient {
   readonly #awaitingReply = new Map<string, Pending>();
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
   readonly #historyChecks = new Map<string, Pending>();
-  #replyProbe?: WatchTime | null;
+  #replyProbe?: (WatchTime & { timeoutMs: number }) | null;
   #lastProbeRoundTripMs = 0;
   #maxInboundSilenceMs: number | null = null;
   #inboundSilenceTimer?: ReturnType<typeof setInterval>;
@@ -925,10 +926,13 @@ export class GatewayBrowserClient {
     }
     const gapMs = elapsedMs(this.#lastInboundActivityAt, now);
     const ageOf = (r: Pending) => elapsedMs(r.historyAt ?? r, now);
+    const heartbeatFresh = gapMs < this.#maxInboundSilenceMs;
     const protectedWait = (r: Pending) =>
-      (r.chat || r.window) && (r.historyMs ?? r.waitMs ?? 0) > ageOf(r);
+      (r.resetAck && !r.done && heartbeatFresh) ||
+      ((r.chat || r.window) && (r.historyMs ?? r.waitMs ?? 0) > ageOf(r));
     const canReplace = () => ![...this.#awaitingReply.values()].some(protectedWait);
-    const missed = this.#replyProbe && elapsedMs(this.#replyProbe, now) >= REPLY_PROBE_WINDOW_MS;
+    const missed =
+      this.#replyProbe && elapsedMs(this.#replyProbe, now) >= this.#replyProbe.timeoutMs;
     if (missed && canReplace()) {
       return this.forceReconnect("gateway first reply timeout");
     }
@@ -943,8 +947,13 @@ export class GatewayBrowserClient {
               elapsedMs(this.#lastPart, now) >= REPLY_PROBE_WINDOW_MS)) &&
           ageOf(sent) >= budget
         ) {
-          if (gapMs >= REPLY_PROBE_WINDOW_MS && canReplace()) {
+          if (!this.#replyProbe && gapMs >= REPLY_PROBE_WINDOW_MS && canReplace()) {
             return this.forceReconnect("gateway first reply timeout");
+          }
+          if (sent.resetAck && !sent.done) {
+            needsRoundTrip ||= sent.resetAck === "pending";
+            sent.resetAck = "probed";
+            continue;
           }
           this.#retireReplyDeadline(id);
           sent.expire?.(budget);
@@ -965,13 +974,14 @@ export class GatewayBrowserClient {
       needsRoundTrip ||= sent.done === true && !sent.statusPings;
     }
     if (history.length || (needsRoundTrip && !this.#replyProbe)) {
+      const timeoutMs = chatTimeout(this.#opts.chatTimeouts?.replyProbeMs) ?? REPLY_PROBE_WINDOW_MS;
       if (needsRoundTrip) {
-        this.#replyProbe ??= now;
+        this.#replyProbe ??= { ...now, timeoutMs };
       }
       const hello = this.#connectionHello;
       void this.#client
         .request("health.ping", undefined, {
-          timeoutMs: REPLY_PROBE_WINDOW_MS,
+          timeoutMs,
           onSent: this.#trackPing,
         })
         .then(
@@ -1130,7 +1140,7 @@ export class GatewayBrowserClient {
       });
       return;
     }
-    if (this.#inboundSilenceProbe === probe) {
+    if (this.#inboundSilenceProbe === probe || (!probe && this.#replyProbe)) {
       this.checkInboundSilence();
     }
   }
@@ -1356,6 +1366,7 @@ export class GatewayBrowserClient {
     params?: unknown,
     options?: GatewayProtocolRequestOptions & {
       detachedCommand?: true;
+      confirmedReset?: boolean;
       background?: true;
       resentOnReconnect?: true;
     },
@@ -1463,6 +1474,9 @@ export class GatewayBrowserClient {
             }
           } else if (probe?.recovery && !this.#chatGrant("live")) {
             probe.expiresAfterMs = Math.max(probe.expiresAfterMs, probe.recovery);
+          }
+          if (options?.confirmedReset && method === "chat.send" && Number.isFinite(timeoutMs)) {
+            now.resetAck = "pending";
           }
           now.expire = expireRequest;
           this.#awaitingReply.set(requestId, now);

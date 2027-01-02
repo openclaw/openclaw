@@ -75,7 +75,7 @@ export async function acquireSessionMessages(
       initialHistory,
       signal,
       retainFailedCleanup,
-      releaseOnTimeout: initialHistory && drop,
+      releaseOnTimeout: initialHistory || mode === "narration" ? drop : undefined,
     })
   );
 }

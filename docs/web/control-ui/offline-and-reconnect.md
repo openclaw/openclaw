@@ -51,12 +51,14 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 A reply in one chat does not extend the wait for another request. If data is
 still arriving, the browser can time out just the unanswered request. It also
 checks whether the Gateway still answers requests. If only events arrive and
-the check goes unanswered for 15 seconds, the browser reconnects.
+the check goes unanswered, the browser reconnects after 15 seconds by default.
 
 On a completely silent connection, a send that Chat can retry normally triggers
-a reconnect in about 33 seconds. Chat does not replay a confirmed queued
-`/reset` command, so it waits up to 60 seconds for its acknowledgment. A longer
-opening-history timeout still applies.
+a reconnect in about 33 seconds. A confirmed queued `/reset` gets up to 60 seconds
+on a silent connection. While heartbeats keep arriving, Chat waits for the
+original acknowledgment even if a ping goes unanswered. If the outcome is still unknown
+when the request expires, check the conversation before choosing **Retry**.
+Chat does not automatically repeat the reset or ask you to confirm it again.
 
 When assistant text arrives for a send with a finite timeout, Chat keeps waiting
 for the acknowledgment within that original timeout. Without a client timeout,
@@ -81,6 +83,7 @@ its dashboard. Use whole milliseconds. Remove a key to restore its default.
 | ---------------------------- | ------- | --------- | ------------------------------------------------------------------- |
 | `control-ui.idle-socket`     | Integer | 33,000 ms | How long a visible, idle tab tolerates silence before reconnecting. |
 | `control-ui.opening-history` | Integer | 30,000 ms | Wait for history bundled with a subscription, not separate reads.   |
+| `control-ui.reply-probe`     | Integer | 15,000 ms | Wait for a reply to the connection check after a request stalls.    |
 
 The browser checks idle connections about once a second. A slow connection or
 an actively arriving history response can extend the opening wait, up to eight
