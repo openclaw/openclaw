@@ -936,6 +936,18 @@ a.agent-tools-runtime-chip:hover {
   cursor: not-allowed;
 }
 
+.agent-skills-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.agent-skills-filters > :is(.settings-input, .settings-select) {
+  flex: 1 1 13rem;
+  min-width: 0;
+}
+
 .agent-skills-groups {
   display: grid;
   gap: 16px;

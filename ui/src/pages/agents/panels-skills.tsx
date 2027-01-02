@@ -15,7 +15,7 @@ import {
   onSettled,
   refresh,
 } from "solid-js";
-import type { SkillStatusReport } from "../../api/types.ts";
+import type { SkillStatusEntry, SkillStatusReport } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
   SettingsSection,
@@ -31,6 +31,7 @@ import { groupSkills } from "../../lib/skills-grouping.ts";
 import {
   computeSkillMissing,
   computeSkillReasons,
+  isSkillAvailable,
   isWorkshopSkill,
 } from "../../lib/skills-shared.ts";
 import { SkillStatusChips } from "../skills/skill-status.tsx";
@@ -157,7 +158,10 @@ function AgentSkillsContent(
   const filter = createMemo(() =>
     normalizeLowercaseStringOrEmpty(params.filter).normalize("NFC").replaceAll("\u00a0", " "),
   );
-  const filtered = createMemo(
+  const [status, setStatus] = createSignal("all");
+  const isEnabled = (skill: SkillStatusEntry) =>
+    isWorkshopSkill(skill) || !usingAllowlist() || allowSet().has(skill.name);
+  const matches = createMemo(
     () =>
       filter()
         ? searchableSkills()
@@ -169,11 +173,21 @@ function AgentSkillsContent(
         previous.length === next.length && previous.every((skill, index) => skill === next[index]),
     },
   );
+  const byStatus = createMemo(() => {
+    const all = matches();
+    const enabled = all.filter(isEnabled);
+    return {
+      all,
+      enabled,
+      available: enabled.filter(isSkillAvailable),
+      disabled: all.filter((skill) => !isEnabled(skill)),
+      missing: all.filter((skill) => computeSkillMissing(skill).length > 0),
+    };
+  });
+  const filtered = () => byStatus()[status() as keyof ReturnType<typeof byStatus>];
   const groups = createMemo(() => groupSkills(filtered()));
   const enabledCount = createMemo(() =>
-    usingAllowlist()
-      ? rawSkills().filter((skill) => isWorkshopSkill(skill) || allowSet().has(skill.name)).length
-      : rawSkills().length,
+    usingAllowlist() ? rawSkills().filter(isEnabled).length : rawSkills().length,
   );
   const inventoryReady = createMemo(() => !params.readError && Boolean(params.report));
   const missing = createMemo(() => {
@@ -251,6 +265,7 @@ function AgentSkillsContent(
       >
         <SettingsRow
           info
+          stackedOnNarrow
           title={t("agents.skillsPanel.filter")}
           description={
             inventoryReady()
@@ -258,15 +273,40 @@ function AgentSkillsContent(
               : undefined
           }
           control={
-            <input
-              class="settings-input"
-              aria-label={t("agents.skillsPanel.filter")}
-              value={params.filter}
-              onInput={(event) => params.onFilterChange(event.currentTarget.value)}
-              placeholder={t("agents.skillsPanel.searchPlaceholder")}
-              autocomplete="off"
-              name="agent-skills-filter"
-            />
+            <div class="agent-skills-filters">
+              <input
+                class="settings-input"
+                aria-label={t("agents.skillsPanel.filter")}
+                value={params.filter}
+                onInput={(event) => params.onFilterChange(event.currentTarget.value)}
+                placeholder={t("agents.skillsPanel.searchPlaceholder")}
+                autocomplete="off"
+                name="agent-skills-filter"
+              />
+              <select
+                class="settings-select"
+                name="agent-skills-status"
+                aria-label={t("agents.skillsPanel.status")}
+                value={status()}
+                onChange={(event) => setStatus(event.currentTarget.value)}
+              >
+                <option value="all">
+                  {t("agents.skillsPanel.all")} ({byStatus().all.length})
+                </option>
+                <option value="enabled">
+                  {t("agents.skillsPanel.enabled")} ({byStatus().enabled.length})
+                </option>
+                <option value="available">
+                  {t("agents.skillsPanel.available")} ({byStatus().available.length})
+                </option>
+                <option value="disabled">
+                  {t("agents.skillsPanel.disabled")} ({byStatus().disabled.length})
+                </option>
+                <option value="missing">
+                  {t("agents.skillsPanel.missingRequirements")} ({byStatus().missing.length})
+                </option>
+              </select>
+            </div>
           }
         />
         {inventoryReady() && filtered().length === 0 ? (
@@ -278,7 +318,9 @@ function AgentSkillsContent(
                 <details
                   class="agent-skills-group"
                   open={
-                    Boolean(filter()) || (group().id !== "workspace" && group().id !== "built-in")
+                    status() !== "all" ||
+                    Boolean(filter()) ||
+                    (group().id !== "workspace" && group().id !== "built-in")
                   }
                 >
                   <summary class="agent-skills-header">
@@ -289,8 +331,6 @@ function AgentSkillsContent(
                     <For each={group().skills} keyed={(skill) => skill.name}>
                       {(skill) => {
                         const learned = () => isWorkshopSkill(skill());
-                        const enabled = () =>
-                          learned() || !usingAllowlist() || allowSet().has(skill().name);
                         return (
                           <div
                             id={`agent.skills.${skill().name}`}
@@ -306,7 +346,7 @@ function AgentSkillsContent(
                                 {skill().name}
                               </span>
                               <Switch
-                                checked={enabled()}
+                                checked={isEnabled(skill())}
                                 disabled={learned() || !editable()}
                                 ariaLabel={skill().name}
                                 onChange={(checked) =>
