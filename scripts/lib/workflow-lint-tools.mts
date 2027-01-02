@@ -761,10 +761,12 @@ export function runCargoTool(
         { cwd: stage, stdio: "inherit" },
       );
       if (result.status !== 0) {
-        if (result.signal) {
-          throw new Error(`Build of ${expected} interrupted by ${result.signal}.`);
+        if (!result.error || !("code" in result.error) || result.error.code !== "ENOENT") {
+          throw new Error(
+            `Could not build ${expected} (${result.error?.message ?? result.signal ?? result.status}).`,
+          );
         }
-        unavailable = `Could not build ${expected} (${result.error?.message ?? result.status}). Install ${expected} on PATH or install Rust and Cargo.`;
+        unavailable = `Could not build ${expected} (${result.error.message}). Install ${expected} on PATH or install Rust and Cargo.`;
         return undefined;
       }
       return bin;
@@ -775,8 +777,6 @@ export function runCargoTool(
     },
     beforeBuild,
   );
-  // Only an acquisition miss is recoverable. Verification and scanner
-  // failures throw before reaching this point.
   return ran ? undefined : unavailable;
 }
 

@@ -352,7 +352,11 @@ An installed runner can still need Git or Go downloads on its first run.
 The checker requires the pinned upstream hook for each scanner. If you
 change a hook, repeat its ID, use the scanner name as an alias or add
 global settings, the checker uses a hook runner. Local and third-party
-hooks with the same ID or alias run alongside the scanner. It passes that scanner's hooks together in
+hooks with the same ID or alias run alongside the scanner. The five remote
+manifests pinned in this checkout have no aliases. After a revision change
+or when you add a repository, the runner resolves possible aliases from
+the new manifest. Update `manifestsWithoutAliases` only after checking
+that manifest. It passes that scanner's hooks together in
 configuration order, with the global settings, original `SKIP` and all
 candidate workflow paths. The runner handles filename expressions, file
 types, stages, aliases, `always_run`, `pass_filenames` and `fail_fast`.
@@ -502,9 +506,9 @@ the checker tries a verified Cargo build from the cache, then an installed
 existing Python installation use a compatible wheel even if Node targets a
 different architecture. If no runner is installed, the checker tries to
 build the missing tool with Cargo using the exact published crate version
-and its lockfile. If it cannot acquire the tool, it tries the temporary
-pre-commit environment described above. An interrupted build, failed
-verification or failed scan stops the check. Go and Cargo run a fresh build
+and its lockfile. If Cargo is missing or the checker cannot stage a build,
+it tries the temporary pre-commit environment described above. An interrupted
+or failed build, failed verification or failed scan stops the check. Go and Cargo run a fresh build
 from its private directory before removing it. If the cache refuses to launch
 a copy, the verified build is still usable.
 

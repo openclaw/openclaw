@@ -115,6 +115,14 @@ class WorkflowFailure extends Error {
 const ACTIONLINT_REPO = "https://github.com/rhysd/actionlint";
 const ZIZMOR_REPO = "https://github.com/zizmorcore/zizmor-pre-commit";
 const ZIZMOR_REVISION = "c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f";
+const manifestsWithoutAliases = new Map([
+  [ACTIONLINT_REPO, ACTIONLINT_REVISION],
+  [ZIZMOR_REPO, ZIZMOR_REVISION],
+  ["https://github.com/pre-commit/pre-commit-hooks", "v6.0.0"],
+  ["https://github.com/koalaman/shellcheck-precommit", "v0.11.0"],
+  ["https://github.com/astral-sh/ruff-pre-commit", "580f4ecf88124e8226fb96231fe92f115d14b339"],
+]);
+
 const ZIZMOR_NO_INPUTS = 3;
 const configPath = ".pre-commit-config.yaml";
 function skippedHooks(runner: "pre-commit" | "prek") {
@@ -274,18 +282,19 @@ function workflowPlan(
         "https://github.com/",
       )
       .replace(/(?:\.git)?\/?$/u, "");
-    // Pin the scanner itself. The runner selects all hooks by ID or alias,
-    // including local checks declared before or after the pinned scanner.
+    const mayInheritAlias =
+      entry.repo !== "local" &&
+      entry.repo !== "meta" &&
+      (!entry.rev || manifestsWithoutAliases.get(upstream) !== entry.rev);
     const pins = upstream === pinnedRepo ? entry.hooks.filter((hook) => hook.id === tool) : [];
     if (pins.length) {
       pinned.push({ ...entry, hooks: pins });
     }
     const hooks = entry.hooks.flatMap((hook, i) => {
-      if (hook.id !== tool && hook.alias !== tool) {
+      const resolveManifest = mayInheritAlias && (hook.alias === undefined || hook.alias === null);
+      if (hook.id !== tool && hook.alias !== tool && !resolveManifest) {
         return [];
       }
-      // Local system hooks use no checkout. Other companions need a private
-      // store because the scanner's receipt cannot validate their environments.
       if (
         !(upstream === pinnedRepo && hook.id === tool) &&
         !(entry.repo === "local" && checkoutLanguages.has(hook.language ?? ""))

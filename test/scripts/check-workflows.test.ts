@@ -995,7 +995,11 @@ describe("check-workflows", () => {
     const local = { name: "check", language: "system", entry: "check" };
     const before = { ...local, id: "check-name", alias: tool };
     const after = { ...local, id: tool, alias: tool, stages: ["manual"] };
-    const sibling = { repo: "https://example.com/hooks", rev: "v1", hooks: [{ id: tool }] };
+    const sibling = {
+      repo: "https://example.com/hooks",
+      rev: "v1",
+      hooks: [{ id: tool }, { id: "inherited" }],
+    };
     settings.repos.unshift({
       repo: "local",
       hooks: [before, { ...local, id: "other", alias: tool + "-extra" }],
@@ -1004,9 +1008,13 @@ describe("check-workflows", () => {
     writeFileSync(configPath, stringify(settings));
     writeCommand(temp, "node", ["echo post >> post"]);
     writeCommand(temp, tool, ['if [ "$1" = --version ]; then exit 1; fi', "exit 41"]);
-    const skip = (tool === "zizmor" ? "actionlint" : "zizmor") + ",check-name";
+    const other = tool === "zizmor" ? "actionlint" : "zizmor";
+    const skip = other + ",check-name";
     writeCommand(temp, runner, [
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+      runner === "pre-commit"
+        ? 'if [ "$1 $4" = "run ' + other + '" ]; then exit 0; fi'
+        : 'if [ "$1" = validate-config ] && [ "$2" = --full ]; then exit 0; fi',
       'test "$1 $2 $4" = "run --config ' + tool + '" && test "$SKIP" = "' + skip + '" || exit 8',
       "echo run >> count",
       '/bin/cp "$3" selected',
@@ -2144,6 +2152,7 @@ describe("check-workflows", () => {
     { phase: "python310", status: 0, calls: ["venv", "pip", "hook"] },
     { phase: "stock-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
     { phase: "stock-zizmor", status: 13, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-build-error", status: 1, calls: [] },
     { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
   ])("cleans up the pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
     const { temp, config, configPath } = workflowFixture();
@@ -2157,8 +2166,8 @@ describe("check-workflows", () => {
         config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline"),
       );
     }
-    if (phase === "stock-zizmor") {
-      writeCommand(temp, "cargo", ["exit 12"]);
+    if (phase === "stock-build-error") {
+      writeCommand(temp, "cargo", ["exit 101"]);
     }
     writeCommand(temp, "node", ["echo post >> post"]);
     writeCommand(temp, "python3", [
@@ -2178,7 +2187,7 @@ describe("check-workflows", () => {
       'test "$1 $2 $3 $4" = "-m pre_commit run --config" && test -f "$5" || exit 20',
       'test "$6 $7 $8" = "$TOOL --files .github/workflows/a.yaml" || exit 21',
       'test -d "$PRE_COMMIT_HOME" && test "$SKIP" = "' +
-        (tool === "zizmor" ? "actionlint" : "zizmor") +
+        (stock ? "" : "actionlint") +
         '" && test -z "$PREK_BINARY" || exit 22',
       ...(stock ? [] : ['command -p grep -q "zizmor --offline" "$5" || exit 23']),
       "echo hook >> calls",
@@ -2214,6 +2223,9 @@ describe("check-workflows", () => {
     );
     expect(result.status, result.stderr).toBe(status);
     expect(readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)).toEqual(calls);
+    if (phase === "stock-build-error") {
+      expect(result.stderr).toContain("Could not build zizmor 1.31.1 (101)");
+    }
     if (phase === "old" || phase === "venv") {
       expect(result.stderr).toContain("Python 3.10+ with venv support");
     }
