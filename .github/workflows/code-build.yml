@@ -1,0 +1,67 @@
+name: OpenClaw Code build and release
+
+on:
+  push:
+    branches: [code-main]
+    tags: ["code-v*"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve Code version and verify release tag
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          tag="code-v$version"
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            [[ $GITHUB_REF_NAME == "$tag" ]]
+            [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/code-main" --jq .object.sha) == "$GITHUB_SHA" ]]
+          fi
+          artifact=$tag
+          if [[ $GITHUB_REF_TYPE == branch ]]; then artifact="$tag-$GITHUB_SHA"; fi
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build and verify the Code image
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker build --build-arg GIT_COMMIT="$GITHUB_SHA" --build-arg OPENCLAW_DOCKER_BUILD_VERSION="$VERSION" -t "openclaw:$TAG" .
+          docker run --rm --entrypoint node "openclaw:$TAG" -e '
+            const info = require("/app/dist/build-info.json");
+            const assert = require("node:assert/strict");
+            assert.equal(info.version, process.argv[1]);
+            assert.equal(info.commit, process.argv[2]);
+          ' "$VERSION" "$GITHUB_SHA"
+          docker save "openclaw:$TAG" | gzip -1 > "$RUNNER_TEMP/$TAG.tar.gz"
+
+      - name: Require the Code guard for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/validate-downstream.yml/runs"
+          result=$(gh api "$runs?branch=code-main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs[0].conclusion')
+          [[ $result == success ]] || { echo "::error::Code guard has not passed for $GITHUB_SHA"; exit 1; }
+
+      - name: Store verified Code build or tagged release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.version.outputs.artifact }}
+          path: ${{ runner.temp }}/${{ steps.version.outputs.tag }}.tar.gz
+          if-no-files-found: error
