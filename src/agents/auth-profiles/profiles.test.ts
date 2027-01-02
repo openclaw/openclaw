@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import * as cliCredentials from "../cli-credentials.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { AUTH_STORE_VERSION } from "./constants.js";
 import { createApiKeyCredential as apiKey, oauthCred } from "./credential-fixtures.test-support.js";
@@ -990,5 +991,72 @@ describe("setAuthProfileOrder", () => {
 
       expect(updated?.order?.openai ?? null).toBeNull();
       expect(loadPersisted(agentDir)?.order?.openai ?? null).toBeNull();
+    }, true));
+
+  it("rejects a dangling order when a locally owned profile is removed concurrently", () =>
+    withProfileState(async ({ agentDir }) => {
+      fs.mkdirSync(agentDir, { recursive: true });
+      saveProfile("anthropic:synthetic", apiKey("anthropic", "sk-synthetic"), agentDir, {
+        order: { anthropic: ["anthropic:synthetic"] },
+      });
+
+      await removeProviderAuthProfilesWithLock({
+        agentDir,
+        provider: "anthropic",
+        profileIds: ["anthropic:synthetic"],
+      });
+
+      await expect(
+        setAuthProfileOrder({
+          agentDir,
+          provider: "anthropic",
+          order: ["anthropic:synthetic"],
+        }),
+      ).rejects.toThrow(/not saved.*list.*retry/i);
+
+      expect(loadPersisted(agentDir)?.order?.anthropic ?? null).toBeNull();
+    }, true));
+
+  it("rejects a profile belonging to a different provider under the lock", () =>
+    withProfileState(async ({ agentDir }) => {
+      fs.mkdirSync(agentDir, { recursive: true });
+      saveProfile("openai:other", apiKey("openai", "sk-other"), agentDir);
+
+      await expect(
+        setAuthProfileOrder({
+          agentDir,
+          provider: "anthropic",
+          order: ["openai:other"],
+        }),
+      ).rejects.toThrow(/openai/i);
+
+      expect(loadPersisted(agentDir)?.order?.anthropic ?? null).toBeNull();
+    }, true));
+
+  it("preserves ordering for a valid external-only MiniMax CLI profile", () =>
+    withProfileState(async ({ agentDir }) => {
+      fs.mkdirSync(agentDir, { recursive: true });
+      const spy = vi.spyOn(cliCredentials, "readMiniMaxCliCredentialsCached").mockReturnValue({
+        type: "oauth",
+        provider: "minimax-portal",
+        access: "minimax-access",
+        refresh: "minimax-refresh",
+        expires: Date.now() + 3_600_000,
+      });
+      try {
+        const updated = await setAuthProfileOrder({
+          agentDir,
+          provider: "minimax-portal",
+          order: ["minimax-portal:minimax-cli"],
+        });
+
+        expect(updated?.order?.["minimax-portal"]).toEqual(["minimax-portal:minimax-cli"]);
+        expect(loadPersisted(agentDir)?.order?.["minimax-portal"]).toEqual([
+          "minimax-portal:minimax-cli",
+        ]);
+        expect(loadPersisted(agentDir)?.profiles["minimax-portal:minimax-cli"]).toBeUndefined();
+      } finally {
+        spy.mockRestore();
+      }
     }, true));
 });

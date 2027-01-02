@@ -498,6 +498,13 @@ describe("models auth order", () => {
       agentDir: `/tmp/openclaw/agents/${agent}`,
       provider,
       order: ids,
+      ...(ids
+        ? {
+            externalCli: expect.objectContaining({
+              externalCliProviderIds: [provider],
+            }),
+          }
+        : {}),
     });
   }
   beforeEach(() => {

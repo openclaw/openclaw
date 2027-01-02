@@ -147,7 +147,20 @@ export async function saveModelAuthProfileOrder(params: {
 }): Promise<{ store: AuthProfileStore; billingRouteWarnings: string[] } | null> {
   const { cfg, agentDir, provider, order } = params;
   const previousRoutes = await captureBillingRoutesBeforeAuthStoreWrite(cfg);
-  const store = await setAuthProfileOrder({ agentDir, provider, order });
+  const store = await setAuthProfileOrder({
+    agentDir,
+    provider,
+    order,
+    ...(order
+      ? {
+          externalCli: {
+            allowKeychainPrompt: false,
+            config: cfg,
+            externalCliProviderIds: [provider],
+          },
+        }
+      : {}),
+  });
   if (!store) {
     return null;
   }
