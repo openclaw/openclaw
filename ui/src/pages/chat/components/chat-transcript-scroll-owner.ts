@@ -90,7 +90,7 @@ export class TranscriptScrollOwner {
   touching = false;
   #hitStart: string | undefined;
   #startRow: string | undefined;
-  #previousStart: { top: number; row?: string } = { top: 0 };
+  #previousStart: { top: number; row?: string } | undefined;
   #element: HTMLDivElement | null = null;
   #box: HTMLElement | null = null;
   #top = 0;
@@ -202,6 +202,7 @@ export class TranscriptScrollOwner {
     this.#shift = 0;
     this.#hitStart = undefined;
     this.#startRow = undefined;
+    this.#previousStart = undefined;
     this.touching = false;
   }
 
@@ -412,7 +413,7 @@ export class TranscriptScrollOwner {
     if (top - this.#top < -element.clientHeight) {
       if (element.scrollTop === 0) {
         this.#hitStart ??= this.#startRow ?? this.host.firstRowKey;
-      } else if (Math.abs(top - this.#previousStart.top) < 1) {
+      } else if (this.#previousStart && Math.abs(top - this.#previousStart.top) < 1) {
         this.#hitStart ??= this.#previousStart.row;
       }
     }
@@ -445,6 +446,19 @@ export class TranscriptScrollOwner {
     const hit = this.#hitStart;
     this.#hitStart = undefined;
     return hit;
+  }
+
+  noticeMove(): boolean {
+    const element = this.#element;
+    const top = element ? this.#read(element) : this.#top;
+    if (top === this.#top || top === this.#seen) {
+      return true;
+    }
+    if (this.following) {
+      return false;
+    }
+    this.#hold();
+    return true;
   }
 
   compensate(): void {
@@ -611,6 +625,9 @@ export class TranscriptScrollOwner {
       return;
     }
     const moving = this.#movingFrame || this.moving;
+    if (!moving) {
+      this.#previousStart = undefined;
+    }
     if (this.#resizeBox() || interacting || (moving && !this.touching)) {
       this.schedule();
     } else if (!this.#frame && !this.gliding && this.#written === null && !this.#restPublished) {

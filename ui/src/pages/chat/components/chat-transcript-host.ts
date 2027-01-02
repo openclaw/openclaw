@@ -675,7 +675,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
 
   #mountSkipped(viewport: HTMLElement): void {
     const content = this.#inner;
-    if (!content || this.position.gliding) {
+    if (!content || this.position.gliding || !this.position.noticeMove()) {
       this.#skipped = null;
       return;
     }
