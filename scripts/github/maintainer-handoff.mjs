@@ -15,7 +15,7 @@ import {
   securityProtection,
   time,
 } from "./barnacle-state.mjs";
-import { securityReviewContracts } from "./guard-review.mjs";
+import { securityReviewContracts, securityReviewDecision } from "./guard-review.mjs";
 
 const QUOTA_BLOCKING_LABELS = new Set([
   WAITING,
@@ -656,7 +656,10 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
       if (
         !at ||
         at > now ||
-        (sameStatusContext(context, gate.name) &&
+        ((sameStatusContext(context, gate.name) ||
+          Object.values(securityReviewContracts).some(
+            (contract) => contract.commentMarker && sameStatusContext(contract.context, context),
+          )) &&
           (result.creator?.id !== GITHUB_ACTIONS_BOT ||
             !result.description?.startsWith(`PR #${snapshot.pr.number}:`)))
       ) {
@@ -748,7 +751,12 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
   }
   const useMerge = merge.runs.length > 0 || merge.statuses.length > 0;
   for (const requirement of snapshot.requiredChecks) {
-    const checks = useMerge
+    const headContract = Object.values(securityReviewContracts).find(
+      (contract) =>
+        contract.commentMarker && sameStatusContext(contract.context, requirement.context),
+    );
+    const useRequiredMerge = useMerge && !headContract;
+    const checks = useRequiredMerge
       ? merge.runs.filter(
           (check) => check.name === requirement.context && check.head_sha === merge.sha,
         )
@@ -764,12 +772,12 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
           item.base?.repo?.id === snapshot.pr.base.repo.id,
       );
     const attributed = (candidate) =>
-      useMerge ||
+      useRequiredMerge ||
       candidate.check_suite?.id === gate.check_suite.id ||
       (candidate.app?.slug === "github-actions" &&
         Array.isArray(candidate.pull_requests) &&
         candidate.pull_requests.length === 0 &&
-        currentActionsRun(snapshot, candidate, gate, useMerge, baseChangedAt)) ||
+        currentActionsRun(snapshot, candidate, gate, useRequiredMerge, baseChangedAt)) ||
       (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
         associated(candidate));
     const candidates = checks.filter(
@@ -777,34 +785,50 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
         (requirement.integration_id == null || candidate.app?.id === requirement.integration_id) &&
         (attributed(candidate) || associated(candidate) || !candidate.pull_requests?.length),
     );
-    const primary = !useMerge && requirement.context === gate.name;
+    const primary = !useRequiredMerge && requirement.context === gate.name;
     const check = primary
       ? candidates.find((candidate) => candidate === gate)
       : candidates
           .filter(
             (candidate) =>
               candidate.app?.slug !== "github-actions" ||
-              currentActionsRun(snapshot, candidate, gate, useMerge, baseChangedAt),
+              currentActionsRun(snapshot, candidate, gate, useRequiredMerge, baseChangedAt),
           )
           .toSorted((a, b) => b.id - a.id)[0];
     if (check && !attributed(check)) {
       return unknown(`unverified-required-check:${requirement.context}`);
     }
-    const status = useMerge
+    const status = useRequiredMerge
       ? merge.statuses
           .filter((result) => sameStatusContext(result.context, requirement.context))
           .toSorted((a, b) => b.id - a.id)[0]
       : latestStatus(requirement.context);
-    if (status && sameStatusContext(requirement.context, gate.name)) {
+    if (
+      headContract &&
+      (!status ||
+        (requirement.integration_id != null && requirement.integration_id !== gate.app?.id))
+    ) {
+      return unknown(`unverified-required-status:${requirement.context}`);
+    }
+    if (status && (headContract || sameStatusContext(requirement.context, gate.name))) {
       const result = verifyGateStatus(status);
       if (result) {
         return result;
       }
+      if (
+        headContract &&
+        !securityReviewDecision(
+          headContract,
+          status.description.slice(`PR #${snapshot.pr.number}: `.length),
+        )
+      ) {
+        return unknown(`unverified-required-status:${requirement.context}`);
+      }
     }
     if (
       status &&
-      ((!useMerge && !sameStatusContext(requirement.context, gate.name)) ||
-        (useMerge &&
+      ((!useRequiredMerge && !headContract && !sameStatusContext(requirement.context, gate.name)) ||
+        (useRequiredMerge &&
           requirement.integration_id != null &&
           !(
             requirement.integration_id === gate.app?.id && status.creator?.id === GITHUB_ACTIONS_BOT
@@ -812,7 +836,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
     ) {
       return unknown(`unverified-required-status:${requirement.context}`);
     }
-    if (useMerge && status) {
+    if (useRequiredMerge && status) {
       if (
         !Number.isSafeInteger(status.id) ||
         !time(status.created_at) ||
@@ -829,7 +853,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
     }
     if (status) {
       const statusAt = statusSince(
-        useMerge ? merge.statuses : snapshot.statuses,
+        useRequiredMerge ? merge.statuses : snapshot.statuses,
         requirement.context,
       );
       if (!statusAt) {
@@ -837,7 +861,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
       }
       since = Math.max(since, statusAt);
     }
-    if (!check && (candidates.length > 0 || !(useMerge && status))) {
+    if (!check && (candidates.length > 0 || !((useRequiredMerge || headContract) && status))) {
       return unknown(`missing-required-check:${requirement.context}`);
     }
     if (!check) {
@@ -850,7 +874,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
       const attempt = requiredActionsAttempt(
         snapshot,
         check,
-        currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt),
+        currentActionsRun(snapshot, check, gate, useRequiredMerge, baseChangedAt),
       );
       if (attempt) {
         return attempt;

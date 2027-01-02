@@ -20,6 +20,10 @@ const sweeper = { id: 274271284, type: "Bot" };
 const barnacle = { id: 257215752, type: "Bot" };
 const READY = "status: 👀 ready for maintainer look";
 const PROOF = "proof: sufficient";
+const MAIN_CHECKS = [
+  { context: "openclaw/ci-gate", integration_id: 15368 },
+  { context: "openclaw/schema-floor-review", integration_id: 15368 },
+];
 const at = (number) => new Date(Date.parse("2026-12-01T00:00:00Z") + number * 1000).toISOString();
 
 function entry(number, ready = false) {
@@ -72,7 +76,7 @@ function entry(number, ready = false) {
     requiredCheckJobs: new Map(),
     statuses: [],
     checkRollup: "SUCCESS",
-    requiredChecks: [{ context: "openclaw/ci-gate", integration_id: 15368 }],
+    requiredChecks: structuredClone(MAIN_CHECKS),
   };
   if (ready) {
     snapshot.pr.labels = [READY, PROOF].map((name) => ({ name }));
@@ -217,7 +221,9 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
           type: "required_status_checks",
           parameters: {
             strict_required_status_checks_policy: false,
-            required_status_checks: [{ context: "openclaw/ci-gate", integration_id: 15368 }],
+            required_status_checks: structuredClone(
+              params.branch === "main" ? MAIN_CHECKS : MAIN_CHECKS.slice(0, 1),
+            ),
           },
         },
       ]);
@@ -3108,36 +3114,60 @@ describe("protected contributor capacity", () => {
       }
     });
   }
-  for (const exemption of ["role", "team", "association", "label"]) {
+  for (const exemption of ["role", "team", "association", "label", "app"]) {
     for (const action of ["opened", "reopened", "synchronize"]) {
-      it(`clears stale quota labels for a privileged author via ${exemption} on ${action}`, async () => {
-        const h = harness(inventory(21), 21, action);
-        const target = h.state.get(21);
-        target.pr.labels.push({ name: "r: too-many-prs" }, { name: "scripts" });
-        if (exemption === "role") {
-          h.github.rest.repos.getCollaboratorPermissionLevel = async () => ({
-            data: { permission: "maintain", role_name: "maintain", user: author },
-          });
-        } else if (exemption === "team") {
-          h.github.rest.teams.getMembershipForUserInOrg = async () => ({
-            data: { state: "active" },
-          });
-        } else if (exemption === "association") {
-          target.pr.author_association = "MEMBER";
-        } else {
-          target.pr.labels.push({ name: "maintainer" });
-        }
-        await h.run();
-        assert.deepEqual(closed(h), []);
-        assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
-        assert.ok(target.pr.labels.some((label) => label.name === "scripts"));
-        assert.deepEqual(
-          h.writes.map((write) => write.method),
-          ["unlabel"],
-        );
-        await h.run();
-        assert.equal(h.writes.length, 1);
-      });
+      for (const held of [false, true]) {
+        it(`clears stale quota labels for an exempt author via ${exemption} on ${action}, held=${held}`, async () => {
+          const h = harness(inventory(21), 21, action);
+          const target = h.state.get(21);
+          target.pr.labels.push({ name: "r: too-many-prs" }, { name: "scripts" });
+          if (exemption === "role") {
+            h.github.rest.repos.getCollaboratorPermissionLevel = async () => ({
+              data: { permission: "maintain", role_name: "maintain", user: author },
+            });
+          } else if (exemption === "team") {
+            h.github.rest.teams.getMembershipForUserInOrg = async () => ({
+              data: { state: "active" },
+            });
+          } else if (exemption === "association") {
+            target.pr.author_association = "MEMBER";
+          } else if (exemption === "app") {
+            target.pr.user = { id: 456, login: "fixture[bot]", type: "Bot" };
+          } else {
+            target.pr.labels.push({ name: "maintainer" });
+          }
+          if (held) {
+            target.pr.labels.push({ name: "hold" });
+          }
+          h.context.payload.pull_request = structuredClone(target.pr);
+          const query = h.github.graphql;
+          let inventoryReads = 0;
+          h.github.graphql = async (text, variables) => {
+            if (variables.login) {
+              inventoryReads++;
+            }
+            return query(text, variables);
+          };
+          await h.run();
+          assert.deepEqual(closed(h), []);
+          assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
+          assert.ok(target.pr.labels.some((label) => label.name === "scripts"));
+          assert.deepEqual(
+            h.writes.map((write) => write.method),
+            ["unlabel"],
+          );
+          assert.equal(
+            target.pr.labels.some((label) => label.name === "hold"),
+            held,
+          );
+          assert.equal(target.comments.length, 0);
+          if (exemption === "app") {
+            assert.equal(inventoryReads, 0);
+          }
+          await h.run();
+          assert.equal(h.writes.length, 1);
+        });
+      }
     }
   }
 
@@ -3746,6 +3776,10 @@ describe("protected contributor capacity", () => {
       s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-23");
       s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = "2026-12-23T00:00:00Z";
       s.statuses[0].created_at = "2026-12-23T00:00:00Z";
+      assert.equal((await h.read()).status, "reconcile");
+      s.statuses.forEach((status) => {
+        status.created_at = status.updated_at = "2026-12-23T00:00:00Z";
+      });
       assert.equal((await h.read()).status, "admit");
     });
   }
@@ -4904,6 +4938,68 @@ describe("protected contributor capacity", () => {
     });
   }
 
+  for (const merge of [false, true]) {
+    it(`admits from both required main head statuses with merge results=${merge}`, async () => {
+      const h = harness(inventory(21, 1));
+      const handoff = h.state.get(1);
+      if (merge) {
+        handoff.mergeResults.runs.push(
+          workflowCheck(handoff, { merge: true, name: "openclaw/ci-gate" }),
+        );
+      }
+      assert.equal((await h.read()).status, "admit");
+      const status = handoff.statuses.find(
+        (item) => item.context === "openclaw/schema-floor-review",
+      );
+      const original = structuredClone(status);
+      for (const fault of ["missing", "publisher", "pr", "decision", "run", "future"]) {
+        handoff.statuses = handoff.statuses.filter((item) => item.context !== original.context);
+        const invalid = structuredClone(original);
+        if (fault === "publisher") {
+          invalid.creator.id = 123;
+        } else if (fault === "pr") {
+          invalid.description = "PR #999: No schema floor change requires review";
+        } else if (fault === "decision") {
+          invalid.description = "PR #1: Unrecognized clearance";
+        } else if (fault === "run") {
+          invalid.target_url = "https://github.com/openclaw/openclaw/actions/runs/9999";
+        } else if (fault === "future") {
+          invalid.created_at = "2099-01-01T00:00:00Z";
+        }
+        if (fault !== "missing") {
+          handoff.statuses.push(invalid);
+        }
+        assert.equal((await h.read()).status, "reconcile", fault);
+        await h.run();
+        assert.equal(h.writes.length, 0, fault);
+        handoff.statuses = handoff.statuses.filter((item) => item.context !== original.context);
+        handoff.statuses.push(structuredClone(original));
+        assert.equal((await h.read()).status, "admit", fault);
+      }
+      for (const state of ["pending", "failure", "error"]) {
+        handoff.statuses.find((item) => item.context === original.context).state = state;
+        const result = await h.read();
+        assert.equal(result.protected, 0, state);
+        assert.equal(result.status, "restrict", state);
+      }
+      Object.assign(
+        handoff.statuses.find((item) => item.context === original.context),
+        original,
+      );
+      const request = h.github.request;
+      h.github.request = async (route, params) => {
+        const result = await request(route, params);
+        result.data[0].parameters.required_status_checks[1].integration_id = 9999;
+        return result;
+      };
+      assert.equal((await h.read()).status, "reconcile");
+      h.github.request = request;
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.match(h.state.get(21).comments[0].body, /20\/20 active, 1\/10 protected/);
+    });
+  }
+
   it("reconciles an additional status without PR and base attribution", async () => {
     const h = harness(inventory(21, 1));
     h.github.request = async () => ({
@@ -5438,8 +5534,13 @@ describe("protected contributor capacity", () => {
     assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     s.timeline.splice(-2);
     s.issueEvents.push({ id: 901, event: "base_ref_changed", created_at: "2026-12-22T00:00:00Z" });
+    s.baseChangedAt = Date.parse("2026-12-22T00:00:00Z");
     s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = reviewed;
     s.statuses[0].created_at = reviewed;
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
+    s.statuses.forEach((status) => {
+      status.created_at = status.updated_at = reviewed;
+    });
     assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 
@@ -5563,6 +5664,10 @@ describe("protected contributor capacity", () => {
     s.statuses[0].created_at = "2026-12-21T00:00:00Z";
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
     s.statuses[0].created_at = "2026-12-23T00:00:00Z";
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
+    s.statuses.forEach((status) => {
+      status.created_at = status.updated_at = "2026-12-23T00:00:00Z";
+    });
     assert.equal(quotaReadiness(s, NOW).since, Date.parse("2026-12-23T00:00:00Z"));
     assert.deepEqual((await h.read()).protectedNumbers, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });

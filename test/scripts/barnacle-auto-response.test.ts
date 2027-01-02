@@ -436,7 +436,7 @@ describe("barnacle-auto-response", () => {
     }
   });
 
-  it("preserves an app-authored PR on unconfirmed label removal and resumes from live state", async () => {
+  it("preserves an app-authored PR after a not-found removal and resumes from live state", async () => {
     const context = barnacleContext(
       {
         user: {
@@ -453,7 +453,10 @@ describe("barnacle-auto-response", () => {
     );
     const run = () =>
       runBarnacleAutoResponse({ github, context, expectedAppId: 2729701, core: { info() {} } });
-    await expect(run()).rejects.toThrow("Barnacle target changed during response admission");
+    await run();
+    expect((await github.rest.pulls.get()).data.labels).not.toContainEqual({
+      name: "r: too-many-prs",
+    });
     expectNoActions(calls, ["createComment", "update"]);
     await run();
     expect(calls.removeLabel).toStrictEqual([expectedRemoveLabel(123, "r: too-many-prs")]);

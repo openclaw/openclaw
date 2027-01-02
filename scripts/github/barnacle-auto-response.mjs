@@ -987,6 +987,7 @@ export async function runBarnacleAutoResponse({
       const labels = new Set((current.labels ?? []).map((label) => label.name ?? label));
       if (current.state === "open" && !current.merged && labels.has(activePrLimitLabel)) {
         let cleanup =
+          isAutomationUser(current.user) ||
           (context.payload.action === "synchronize" && labels.has("r: too-many-prs-override")) ||
           (await isPrivilegedTargetAuthor(
             github,
