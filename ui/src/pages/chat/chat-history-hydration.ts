@@ -812,11 +812,19 @@ export async function hydrateChatHistory(
     const applyInputs = () => {
       state.chatQueueModeOverride = response.sessionInfo?.queueMode;
       state.chatEffectiveQueueMode = response.sessionInfo?.effectiveQueueMode;
+      const row = runResponse.sessionInfo;
+      const active = row?.activeRunIds;
+      const runId = run?.runId ?? (active?.length === 1 ? active[0] : undefined);
+      const activeRunId =
+        runId && row && isSessionRunStateActive(row) && (!active || active.includes(runId))
+          ? runId
+          : undefined;
       if (applyPartial) {
-        return applyPartial(recovered ? "recovered" : "foreground");
+        return applyPartial(recovered ? "recovered" : "foreground", activeRunId);
       }
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
+        activeRunId,
         receipts:
           !previousSessionId || previousSessionId === state.currentSessionId
             ? response.inputReceipts

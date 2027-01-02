@@ -153,6 +153,11 @@ export function applyHistoryActiveRun(
   if (active.runIds !== undefined) {
     sessionInfo.activeRunIds = active.runIds;
   }
+  if (active.activeRunStart) {
+    sessionInfo.activeRunStart = active.activeRunStart;
+  } else {
+    delete sessionInfo.activeRunStart;
+  }
   if (active.active) {
     sessionInfo.status = active.status ?? "running";
   }

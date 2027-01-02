@@ -7,6 +7,8 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { describe, expect, it, vi } from "vitest";
 import * as nodes from "../lib/nodes/index.ts";
+import { gatewayRunStart } from "../lib/session-run-state.ts";
+import { resetWorkingProgress, resolveWorkingProgress } from "../pages/chat/chat-progress.ts";
 import {
   gatewayErrorFrame,
   gatewayEventFrame,
@@ -43,6 +45,50 @@ async function acceptConnect(
 
 describe("GatewayBrowserClient shared-auth handshake", () => {
   let client: GatewayBrowserClient;
+
+  it.each([-120_000, 120_000])(
+    "translates Gateway starts with a %i ms browser offset",
+    async (offset) => {
+      const challenge = 1_800_000_000_000;
+      vi.setSystemTime(challenge + offset);
+      client = createClient();
+      await startConnect(client);
+      expect(client.toBrowserTimestamp(challenge - 75_000)).toBe(Date.now() - 75_000);
+    },
+  );
+
+  it("keeps the recovered working clock until the reconnect challenge updates the offset", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(resetWorkingProgress);
+    const challenge = 1_800_000_000_000;
+    vi.setSystemTime(challenge + 120_000);
+    client = createClient();
+    const first = await startConnect(client);
+    await acceptConnect(first, { role: "operator", scopes: [] });
+    const row = {
+      key: "agent:main:reconnect",
+      kind: "direct" as const,
+      hasActiveRun: true,
+      activeRunIds: ["live"],
+      activeRunStart: { runId: "live", startedAt: challenge - 75_000 },
+    };
+    const elapsed = () => {
+      const start = gatewayRunStart(row.key, null, row, { client });
+      return (
+        Date.now() - resolveWorkingProgress(row.key, null, null, [], [], [], null, start).startedAt
+      );
+    };
+    const before = elapsed();
+    first.ws.emitClose(1006, "disconnected");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(getLatestWebSocket()).not.toBe(first.ws);
+    const connecting = elapsed();
+    const next = await challengeConnect(client, "reconnected");
+    await acceptConnect(next, { role: "operator", scopes: [] });
+    expect(client.toBrowserTimestamp(challenge)).toBe(Date.now());
+    expect([before, connecting, elapsed()]).toEqual([75_000, 77_000, 77_000]);
+  });
 
   it("publishes a cold hello and releases held requests while catalog code is still loading", async () => {
     const loading = Promise.withResolvers<void>();

@@ -242,6 +242,7 @@ export class GatewayBrowserClient {
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
   #replyParts?: SessionReplyParts;
+  #clockOffsetMs = 0;
   #lastInboundActivityAt: WatchTime & {
     pipeline?: Pending;
     lag?: boolean;
@@ -337,6 +338,10 @@ export class GatewayBrowserClient {
       createRequestId: generateUUID,
       createRequestError: (error) => new GatewayRequestError(error),
       buildConnectPlan: async (context) => {
+        const { challengeTs } = context;
+        if (challengeTs != null && Number.isFinite(challengeTs) && challengeTs > 0) {
+          this.#clockOffsetMs = Date.now() - challengeTs;
+        }
         const pending = this.#pendingOwner;
         if (pending) {
           await pending.promise;
@@ -596,6 +601,10 @@ export class GatewayBrowserClient {
 
   get gatewayUrl(): string {
     return this.#opts.url;
+  }
+
+  toBrowserTimestamp(timestamp: number): number {
+    return timestamp + this.#clockOffsetMs;
   }
 
   start() {

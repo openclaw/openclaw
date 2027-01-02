@@ -3,17 +3,28 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { gatewayRunStart } from "../../lib/session-run-state.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
+import { loadChatHistory } from "./chat-history.ts";
+import { makeRequestMock } from "./chat-host.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
+import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
+import { clearWorkingProgress } from "./chat-progress.ts";
+import { enqueueChatMessage, updateQueuedMessage } from "./chat-queue.ts";
+import { sendQueuedChatMessage } from "./chat-send-delivery.ts";
+import { nativeMessage, pendingText } from "./chat-thread-fixtures.test-support.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 function sessionsResult(rows: GatewaySessionRow[]): SessionsListResult {
   return sessionListResult(1, rows);
@@ -24,6 +35,432 @@ afterEach(() => {
   resetChatComposerState();
   resetTranscriptTestDom();
   vi.restoreAllMocks();
+});
+
+function workingTimer(
+  starts: Array<number | null | undefined>,
+  offset = 0,
+  beforeAck?: () => Promise<void>,
+) {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100_000 + offset);
+  const sessionInfo: GatewaySessionRow = {
+    key: "agent:main:main",
+    kind: "direct",
+    status: "running",
+    hasActiveRun: true,
+    activeRunIds: ["live"],
+    startedAt: 25_000,
+    activeRunStart: { runId: "live", startedAt: 25_000 },
+  };
+  const history: { messages: unknown[]; inputReceipts?: unknown[] } = { messages: [] };
+  const client = createTestGatewayClient(
+    makeRequestMock({
+      "chat.history": () => {
+        const startedAt = starts.shift();
+        const inFlightRun = startedAt === null ? undefined : { runId: "live", text: "", startedAt };
+        return { sessionInfo, ...history, inFlightRun };
+      },
+      "chat.send": async ({ idempotencyKey }: { idempotencyKey: string }) => {
+        await beforeAck?.();
+        return { runId: idempotencyKey, status: "started", messageSeq: 1 };
+      },
+    }),
+  );
+  client.toBrowserTimestamp = (ts) => ts + offset;
+  const { pane, state, context } = createRefreshChatPane(client);
+  state.sessionKey = sessionInfo.key;
+  state.sessionsResult = sessionsResult([sessionInfo]);
+  const container = createApplicationContextProvider(context);
+  const render = async (elapsed: string) => {
+    pane.render();
+    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+    await waitForSolid(() => {
+      expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(
+        elapsed,
+      );
+    });
+  };
+  return { state, render, clock, sessionInfo, client, history };
+}
+
+it.each([-120_000, 120_000])(
+  "recovers row and snapshot timing with a %i ms browser offset",
+  async (offset) => {
+    const { state, render } = workingTimer([null, 70_000, undefined], offset);
+    for (const elapsed of ["1m 15s", "30s", "30s"]) {
+      await loadChatHistory(state);
+      await render(elapsed);
+    }
+  },
+);
+
+it("recovers 43s from an owned row without a snapshot at -110s browser skew", async () => {
+  const { state, render, clock, sessionInfo } = workingTimer([null], -110_000);
+  clock.mockReturnValue(200_000);
+  sessionInfo.activeRunStart = { runId: "live", startedAt: 267_000 };
+  await loadChatHistory(state);
+  await render("43s");
+});
+
+it.each([
+  { startedAt: 90_000, elapsed: "30s" },
+  { startedAt: 110_000, elapsed: "10s" },
+])("corrects a queued replacement's estimate to $startedAt", async ({ startedAt, elapsed }) => {
+  const { state, render, clock, sessionInfo } = workingTimer([undefined, undefined]);
+  sessionInfo.status = "queued";
+  Reflect.deleteProperty(sessionInfo, "activeRunStart");
+  expect(sessionInfo.startedAt).toBe(25_000);
+  state.sessionsResult = sessionsResult([sessionInfo]);
+  handleChatGatewayEvent(state, {
+    sessionKey: state.sessionKey,
+    runId: "live",
+    state: "delta",
+    message: { role: "assistant", content: [{ type: "text", text: "" }] },
+  });
+  expect(state.chatStreamStartedAt).toBe(100_000);
+  clock.mockReturnValue(105_000);
+  await loadChatHistory(state);
+  expect(state.chatStreamStartedAt).toBe(100_000);
+  await render("5s");
+
+  clock.mockReturnValue(120_000);
+  sessionInfo.status = "running";
+  sessionInfo.activeRunStart = { runId: "live", startedAt };
+  await loadChatHistory(state);
+  expect(state.chatStreamStartedAt).toBe(startedAt);
+  await render(elapsed);
+});
+
+it("keeps the owned timer when only the legacy row start changes", async () => {
+  const { state, render, sessionInfo } = workingTimer([]);
+  await render("1m 15s");
+  state.sessionsResult = sessionsResult([{ ...sessionInfo, startedAt: 95_000 }]);
+  await render("1m 15s");
+});
+
+it("keeps the local request clock when the first render follows acknowledgment and a later row", async () => {
+  const { state, render, clock, sessionInfo } = workingTimer([]);
+  state.sessionsResult = sessionsResult([
+    { key: state.sessionKey, kind: "direct", sessionId: "current" },
+  ]);
+  state.currentSessionId = "current";
+  state.hello = sessionMutationGatewayHello(["operator.write"]);
+  clock.mockReturnValue(25_000);
+  await state.handleSendChat("Say hello");
+  const runId = expectDefined(state.chatRunId, "acknowledged run");
+  expect(state.chatQueue).toHaveLength(0);
+  expect(state.chatStreamStartedAt).toBe(25_000);
+  clock.mockReturnValue(100_000);
+  state.sessionsResult = sessionsResult([
+    {
+      ...sessionInfo,
+      activeRunIds: [runId],
+      startedAt: 95_000,
+      activeRunStart: { runId, startedAt: 95_000 },
+    },
+  ]);
+  await render("1m 15s");
+});
+
+function sendTimer(beforeAck?: () => Promise<void>) {
+  const timer = workingTimer([], 0, beforeAck);
+  const { state } = timer;
+  state.sessionsResult = sessionsResult([
+    { key: state.sessionKey, kind: "direct", sessionId: "current" },
+  ]);
+  state.currentSessionId = "current";
+  state.hello = sessionMutationGatewayHello(["operator.write"]);
+  return timer;
+}
+
+it("keeps the follow-up wait when chat.send acknowledges a mixed-case thread before the first receipt", async () => {
+  const { state, render, clock, sessionInfo, client } = sendTimer();
+  const key = "agent:main:main:thread:$Ab";
+  const request = vi.spyOn(client, "request");
+  state.sessionKey = key;
+  sessionInfo.key = key;
+  state.sessionsResult = sessionsResult([{ key, kind: "direct", sessionId: "current" }]);
+  state.chatRunId = "live";
+  state.chatStreamStartedAt = 25_000;
+  const runId = "followup";
+  clock.mockReturnValue(38_000);
+  const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
+  updateQueuedMessage(state, item.id, (queued) => ({
+    ...queued,
+    queueMode: "followup",
+    sendRunId: runId,
+    sessionKey: key.toLowerCase(),
+    routingSessionKey: key,
+  }));
+  clock.mockReturnValue(98_000);
+  await sendQueuedChatMessage(state, item.id, { storageMode: "memory", allowActiveRunSend: true });
+  await vi.waitFor(() => expect(state.chatQueue).toHaveLength(0));
+  expect(request.mock.calls.find(([method]) => method === "chat.send")?.[1]).toMatchObject({
+    sessionKey: key,
+  });
+  expect(state.chatRunId).toBe("live");
+  expect(gatewayRunStart("other", runId, undefined, state)).toBeUndefined();
+  clock.mockReturnValue(100_000);
+  await render("1m 15s");
+
+  state.chatRunId = null;
+  state.chatStreamStartedAt = null;
+  state.sessionsResult = sessionsResult([
+    { ...sessionInfo, activeRunIds: [runId], activeRunStart: { runId, startedAt: 98_000 } },
+  ]);
+  await render("1m 2s");
+});
+
+it.each([
+  ["agent:main:main:thread:$Ab", "1m 2s"],
+  ["agent:main:main:thread:$aB", "2s"],
+])(
+  "recovers only the visible thread's wait when history confirms %s before retry",
+  async (routingSessionKey, elapsed) => {
+    const { state, render, clock, sessionInfo, history } = workingTimer([98_000]);
+    const key = "agent:main:main:thread:$Ab";
+    sessionInfo.key = key;
+    sessionInfo.sessionId = "current";
+    sessionInfo.activeRunStart = { runId: "live", startedAt: 98_000 };
+    state.sessionKey = key;
+    state.currentSessionId = "current";
+    state.sessionsResult = sessionsResult([sessionInfo]);
+    clock.mockReturnValue(38_000);
+    const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
+    updateQueuedMessage(state, item.id, (queued) => ({
+      ...queued,
+      sessionKey: key.toLowerCase(),
+      routingSessionKey,
+      sessionId: "current",
+      queueMode: "followup",
+      waitingForInjection: true,
+      sendState: "waiting-reconnect",
+      sendRunId: "live",
+      sendAttempts: 1,
+    }));
+    clock.mockReturnValue(100_000);
+    history.inputReceipts = [{ runId: "live", state: "consumed", consumedByEventId: "input" }];
+    await loadChatHistory(state);
+    expect(state.chatQueue).toHaveLength(0);
+    await render(elapsed);
+  },
+);
+
+it("keeps a queued follow-up's elapsed time through acknowledgment and a later row", async () => {
+  const gate = Promise.withResolvers<void>();
+  const beforeAck = vi.fn(() => gate.promise);
+  const { state, render, clock, sessionInfo } = sendTimer(beforeAck);
+  clock.mockReturnValue(38_000);
+  const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
+  const { createdAt } = item;
+  clock.mockReturnValue(createdAt + 60_000);
+  const delivery = sendQueuedChatMessage(state, item.id, { storageMode: "memory" });
+  let runId: string;
+  try {
+    await vi.waitFor(() => expect(beforeAck).toHaveBeenCalledTimes(1));
+    expect(state.chatQueue).toMatchObject([
+      { createdAt, sendState: "sending", sendRunId: expect.any(String) },
+    ]);
+    runId = expectDefined(state.chatQueue[0]?.sendRunId, "pending follow-up run");
+    clock.mockReturnValue(createdAt + 62_000);
+    await render("1m 2s");
+  } finally {
+    gate.resolve();
+    await delivery;
+  }
+
+  await vi.waitFor(() => expect(state.chatQueue).toHaveLength(0));
+  expect(state.chatRunId).toBe(runId);
+  await render("1m 2s");
+  state.sessionsResult = sessionsResult([
+    {
+      ...sessionInfo,
+      activeRunIds: [runId],
+      activeRunStart: { runId, startedAt: createdAt + 60_000 },
+    },
+  ]);
+  await render("1m 2s");
+});
+
+it.each([
+  "row",
+  "snapshot",
+  "receipt",
+  "canonical",
+  "pending",
+  "sending",
+  "queue row",
+  "steer",
+  "cancelled",
+])("times a retained follow-up on first render with %s", async (source) => {
+  const { state, render, sessionInfo, history, clock } = workingTimer([98_000]);
+  const followup = source === "pending" || source === "sending";
+  for (const sendRunId of ["other", "live"]) {
+    clock.mockReturnValue(sendRunId === "live" ? 38_000 : 1_000);
+    const retrying = source === "sending" && sendRunId === "live";
+    const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
+    updateQueuedMessage(state, item.id, (queued) => ({
+      ...queued,
+      sendState: retrying ? "sending" : "waiting-reconnect",
+      sendRunId,
+      ...(source === "steer" ? { queueMode: "steer" as const } : {}),
+      ...(followup ? { queueMode: "followup" as const, waitingForInjection: true } : {}),
+      sendAttempts: retrying ? 2 : 1,
+    }));
+  }
+  expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other", "live"]);
+  if (followup || source === "queue row" || source === "steer" || source === "cancelled") {
+    clock.mockReturnValue(80_000);
+    state.sessionsResult = sessionsResult([
+      {
+        ...sessionInfo,
+        activeRunIds: ["other"],
+        activeRunStart: { runId: "other", startedAt: 1_000 },
+      },
+    ]);
+    if (source === "queue row") {
+      const input = pendingText("Follow up", 80_000, { runId: "live" });
+      reconcilePendingInputPage(state, { items: [{ ...input, queued: true }], total: 1 });
+    } else {
+      reconcilePendingInputPage(
+        state,
+        undefined,
+        [{ runId: "live", state: "pending", queued: true }],
+        ["live"],
+        "other",
+      );
+    }
+    expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other"]);
+    expect(state.chatSnapshotStart).toBeUndefined();
+    if (source === "cancelled") {
+      reconcilePendingInputPage(state, undefined, [
+        { runId: "live", state: "pending", cancelled: true },
+      ]);
+    }
+    if (followup) {
+      reconcilePendingInputPage(state, undefined, [
+        { runId: "live", state: "consumed", consumedByEventId: "input" },
+      ]);
+      reconcileChatRunLifecycle(state, { runId: "other", outcome: "done" });
+    }
+    clearWorkingProgress(state.sessionKey);
+    expect(gatewayRunStart(state.sessionKey, "live", undefined, {}, 98_000)?.startedAt).toBe(
+      98_000,
+    );
+    expect(
+      gatewayRunStart(`${state.sessionKey}:other`, "live", undefined, state, 98_000)?.startedAt,
+    ).toBe(98_000);
+  }
+  clock.mockReturnValue(100_000);
+  sessionInfo.activeRunStart = { runId: "live", startedAt: 98_000 };
+  state.sessionsResult = sessionsResult([sessionInfo]);
+  if (source === "receipt") {
+    history.inputReceipts = [{ runId: "live", state: "consumed", consumedByEventId: "input" }];
+  } else if (source === "canonical") {
+    history.messages = [
+      {
+        role: "user",
+        content: "Follow up",
+        __openclaw: { id: "input", seq: 1, idempotencyKey: "live:user" },
+      },
+    ];
+  }
+  if (source !== "row") {
+    await loadChatHistory(state);
+    if (source !== "snapshot") {
+      expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other"]);
+    }
+  } else {
+    expect(state.chatRunId).toBeNull();
+  }
+  await render(source === "cancelled" || source === "steer" ? "2s" : "1m 2s");
+});
+
+it.each(["row", "snapshot"])(
+  "keeps %s timing when reconnect repeats the same start",
+  async (source) => {
+    const { state, render, client, clock } = workingTimer(
+      source === "snapshot" ? [25_000, 25_000, 70_000] : [25_000, 70_000],
+    );
+    if (source === "snapshot") {
+      await loadChatHistory(state);
+    }
+    await render("1m 15s");
+    clock.mockReturnValue(102_000);
+    client.toBrowserTimestamp = (ts) => ts + 3_000;
+    await loadChatHistory(state);
+    await render("1m 17s");
+    expect(state.chatStreamStartedAt).toBe(25_000);
+    await loadChatHistory(state);
+    await render("29s");
+  },
+);
+
+it.each([
+  { name: "no snapshot", starts: [null], elapsed: ["1m 15s"] },
+  { name: "no snapshot start", starts: [undefined], elapsed: ["1m 15s"] },
+  { name: "an invalid snapshot start", starts: [0], elapsed: ["1m 15s"] },
+  { name: "a later missing start", starts: [70_000, undefined], elapsed: ["30s", "30s"] },
+  {
+    name: "a later exact start",
+    starts: [undefined, 70_000, undefined],
+    elapsed: ["1m 15s", "30s", "30s"],
+  },
+])("keeps the working timer after reload with $name", async ({ starts, elapsed }) => {
+  const remaining = [...starts];
+  const { state, render } = workingTimer(remaining);
+  for (const value of elapsed) {
+    await loadChatHistory(state);
+    await render(value);
+  }
+  expect(remaining).toHaveLength(0);
+});
+
+it("replaces a live delta's local estimate with the matching session start", async () => {
+  const { state, render } = workingTimer([undefined]);
+  handleChatGatewayEvent(state, {
+    sessionKey: state.sessionKey,
+    runId: "live",
+    state: "delta",
+    message: { role: "assistant", content: [{ type: "text", text: "" }] },
+  });
+  expect(state.chatStreamStartedAt).toBe(100_000);
+  await loadChatHistory(state);
+  expect(state.chatStreamStartedAt).toBe(25_000);
+  await render("1m 15s");
+});
+
+it("keeps an interrupt's own start while the session still lists the old run", async () => {
+  const { state, render, clock } = workingTimer([]);
+  const original = nativeMessage("user", "Original", 25_000, { runId: "live" });
+  state.chatMessages = [original];
+  state.chatRunId = "live";
+  state.chatStreamStartedAt = 25_000;
+  await render("1m 15s");
+  state.chatStream = "Still replying";
+  state.chatQueue = [
+    {
+      id: "send",
+      text: "Try again",
+      queueMode: "interrupt",
+      createdAt: 95_000,
+      sendState: "sending",
+      sendAttempts: 1,
+      pendingRunId: "new",
+    },
+  ];
+  await render("5s");
+  clock.mockReturnValue(102_000);
+  state.chatMessages = [
+    original,
+    { role: "assistant", content: "Still replying", timestamp: 90_000 },
+    nativeMessage("user", "Try again", 95_000, { runId: "new" }),
+  ];
+  state.chatStream = "";
+  state.chatRunId = "new";
+  state.chatStreamStartedAt = 95_000;
+  state.chatQueue = [];
+  await render("7s");
 });
 
 describe.each([false, true])("chat run activity (recovery ready: %s)", (recoveryScopeReady) => {

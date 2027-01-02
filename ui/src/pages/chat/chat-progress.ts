@@ -3,6 +3,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatRunStart } from "../../lib/session-run-state.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
@@ -13,6 +14,7 @@ registerChatComposerEnglish();
 type WorkingProgress = {
   key: string;
   runId: string | null;
+  commentaryRunId?: string;
   startedAt: number;
 };
 
@@ -50,7 +52,7 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-const workingProgressBySession = new Map<string, WorkingProgress>();
+const workingProgressBySession = new Map<string, WorkingProgress & { gatewayStartedAt?: number }>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
 
@@ -148,6 +150,15 @@ export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   );
 }
 
+export function workingStartTime(sessionKey: string, start: ChatRunStart | undefined) {
+  const cached = workingProgressBySession.get(sessionKey);
+  return start?.gatewayStartedAt !== undefined &&
+    cached?.runId === start.runId &&
+    cached.gatewayStartedAt === start.gatewayStartedAt
+    ? cached.startedAt
+    : start?.startedAt;
+}
+
 export function resolveWorkingProgress(
   sessionKey: string,
   runId: string | null,
@@ -156,7 +167,8 @@ export function resolveWorkingProgress(
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
   placementTurnId: string | null = null,
-  wakeRunId?: string,
+  gatewayStart?: ChatRunStart,
+  soleActiveRunId?: string,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const queuedProgress = visibleSends.find(
@@ -182,10 +194,29 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  const explicitRunId = runId ?? queuedRunId ?? segmentRunId ?? toolRunId ?? wakeRunId;
+  const pending = queuedProgress && (!runId || queuedProgress.queueMode === "interrupt");
+  const activeRunId = runId ?? segmentRunId ?? toolRunId ?? soleActiveRunId;
+  const explicitRunId = pending ? queuedRunId : (activeRunId ?? gatewayStart?.runId);
+  const start = gatewayStart?.runId === explicitRunId ? gatewayStart : undefined;
+  const localSend =
+    pending || (queuedRunId && queuedRunId === explicitRunId)
+      ? queuedProgress
+      : explicitRunId
+        ? visibleSends.find(
+            (item) =>
+              item.sendState === "waiting-reconnect" &&
+              item.id !== placementTurnId &&
+              item.sendRunId === explicitRunId,
+          )
+        : undefined;
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
-    cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;
+    cached &&
+    ((!cached.runId && (!pending || cached.startedAt === queuedProgress.createdAt)) ||
+      cached.runId === explicitRunId ||
+      (!explicitRunId && !queuedProgress))
+      ? cached
+      : null;
   const candidates = [
     compatibleCached?.startedAt,
     streamStartedAt,
@@ -207,19 +238,40 @@ export function resolveWorkingProgress(
       .filter((message) => !explicitRunId || message?.runId === explicitRunId)
       .map((message) => message?.["__openclawToolStreamReceivedAt"]),
   ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-  const startedAt = candidates.length > 0 ? Math.min(...candidates) : Date.now();
+  const submittedAt =
+    localSend?.id === placementTurnId && localSend.queueMode !== "interrupt"
+      ? streamStartedAt
+      : localSend?.createdAt;
+  const displayedRunId = explicitRunId ?? compatibleCached?.runId ?? null;
+  const previous =
+    displayedRunId && compatibleCached?.runId === displayedRunId ? compatibleCached : null;
+  const startedAt =
+    (start?.source === "local" ? start.startedAt : undefined) ??
+    submittedAt ??
+    workingStartTime(sessionKey, start) ??
+    (previous?.gatewayStartedAt !== undefined ? previous.startedAt : undefined) ??
+    (candidates.length > 0 ? Math.min(...candidates) : Date.now());
   const key =
     compatibleCached?.key ??
     `stream-working:${JSON.stringify([
       sessionKey,
       explicitRunId ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
+  const progress: WorkingProgress = { key, runId: displayedRunId, startedAt };
+  if (queuedProgress?.queueMode === "interrupt") {
+    const owner = activeRunId ?? cached?.commentaryRunId ?? cached?.runId;
+    if (owner && owner !== queuedRunId) {
+      progress.commentaryRunId = owner;
+    }
+  }
   setSessionCacheValue(workingProgressBySession, sessionKey, {
-    key,
-    runId: explicitRunId ?? compatibleCached?.runId ?? null,
-    startedAt,
+    ...progress,
+    gatewayStartedAt:
+      submittedAt == null && start?.source !== "local"
+        ? (start?.gatewayStartedAt ?? previous?.gatewayStartedAt)
+        : undefined,
   });
-  return { key, runId: explicitRunId ?? compatibleCached?.runId ?? null, startedAt };
+  return progress;
 }
 
 export function clearWorkingProgress(sessionKey: string): void {

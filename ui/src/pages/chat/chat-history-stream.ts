@@ -1,13 +1,14 @@
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { gatewayRunStart, isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
-import { isContextCompactionMessage } from "./chat-progress.ts";
+import { isContextCompactionMessage, workingStartTime } from "./chat-progress.ts";
 import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -232,6 +233,16 @@ export function applyHistoryRun(
     historyRun.isCurrent() &&
     !hasOtherSendingRun(inFlightRunId),
   );
+  const start = gatewayRunStart(
+    state.sessionKey,
+    inFlightRunId,
+    sessionInfo,
+    state,
+    run?.startedAt,
+  );
+  const startedAt =
+    workingStartTime(state.sessionKey, start) ??
+    (state.chatRunId === inFlightRunId ? asFiniteNumber(state.chatStreamStartedAt) : undefined);
   if (
     (resetStream &&
       (!state.chatRunId || replacesOwnedRun) &&
@@ -240,10 +251,13 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    adoptStartedChatRun(state, inFlightRunId, Date.now());
+    adoptStartedChatRun(state, inFlightRunId, startedAt ?? Date.now());
   }
   if (!run || state.chatRunId !== inFlightRunId) {
     return;
+  }
+  if (start?.source === "snapshot" && startedAt != null) {
+    state.chatSnapshotStart = { ...start, startedAt, sessionKey: state.sessionKey };
   }
   const live = runProjectionsBeforeApply[inFlightRunId];
   applyStream?.(
@@ -252,5 +266,6 @@ export function applyHistoryRun(
     live,
     replacesOwnedRun || previousRunProjections[inFlightRunId]?.message === live?.message,
     observedRunActivity,
+    startedAt,
   );
 }

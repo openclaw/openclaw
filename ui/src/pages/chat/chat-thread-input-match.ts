@@ -63,6 +63,12 @@ export function sameChatItemsStructuralInput(
   return (
     sameFields(previous, next, structuralFields) &&
     sameFields(previous.archiveNotice, next.archiveNotice, ["key", "label"]) &&
+    sameFields(previous.gatewayStart, next.gatewayStart, [
+      "runId",
+      "gatewayStartedAt",
+      "source",
+      "startedAt",
+    ]) &&
     previous.reasoning?.runId === next.reasoning?.runId &&
     previousReasoning?.length === nextReasoning?.length &&
     (previousReasoning?.every(

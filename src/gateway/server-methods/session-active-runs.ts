@@ -20,6 +20,7 @@ import {
 } from "../../sessions/session-controller.queries.js";
 import {
   getRpcSourceProjectSessionActive,
+  getRpcSourceStartedAt,
   isRpcSourceWaitingForTurn,
   listRpcSourceEntries,
   listRpcSourceEntriesForOwners,
@@ -50,6 +51,7 @@ export type { VisibleActiveSessionRunProjector } from "./shared-types.js";
 type TrackedActiveSessionRun = {
   runId: string;
   owner: SessionControllerEntry;
+  startedAt?: number;
   terminalPersistence?: boolean;
   progress?: "queued" | "running";
 };
@@ -103,9 +105,16 @@ function collectTrackedActiveSessionRuns(
       trackedRpcSourceRefs,
     },
     (runId, ref, progress, terminalPersistence) => {
+      const startedAt =
+        progress === "running" && !terminalPersistence && !ref.adapter.projectSessionTerminalPending
+          ? getRpcSourceStartedAt(ref)
+          : undefined;
       runs.push({
         runId,
         owner: ref.input.mailbox.owner,
+        ...(typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0
+          ? { startedAt }
+          : {}),
         ...(progress ? { progress } : {}),
         ...(terminalPersistence ? { terminalPersistence: true } : {}),
       });
@@ -215,6 +224,7 @@ export function resolveVisibleActiveSessionRunState(
   const runIds: string[] = [];
   let hasTerminalPersistence = false;
   let trackedRunning = false;
+  let activeRunStart: VisibleActiveSessionRunState["activeRunStart"];
   let trackedQueued = false;
   for (const active of trackedRuns) {
     if (!owners.includes(active.owner)) {
@@ -225,7 +235,12 @@ export function resolveVisibleActiveSessionRunState(
     } else {
       runIds.push(active.runId);
     }
-    trackedRunning ||= active.progress === "running" && !isAgentRunPendingAdmission(active.runId);
+    if (active.progress === "running" && !isAgentRunPendingAdmission(active.runId)) {
+      trackedRunning = true;
+      if (!active.terminalPersistence && active.startedAt !== undefined) {
+        activeRunStart = { runId: active.runId, startedAt: active.startedAt };
+      }
+    }
     trackedQueued ||= active.progress === "queued";
   }
   const directSubagent = getLatestLiveSubagentRunByChildSessionKey(
@@ -325,6 +340,14 @@ export function resolveVisibleActiveSessionRunState(
   return {
     active,
     ...(identitiesComplete ? { runIds: runIds.toSorted() } : {}),
+    ...(identitiesComplete &&
+    !subagentCapacityWait &&
+    projectedRunState !== "capacity-wait" &&
+    runIds.length === 1 &&
+    activeRunStart &&
+    activeRunStart.runId === runIds[0]
+      ? { activeRunStart }
+      : {}),
     ...(active &&
     !running &&
     (embeddedRunState === "queued" ||

@@ -683,7 +683,9 @@ export function prepareProjectedSessionPresentation(
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
       facts[26] = yieldWait.goalRunState;
-      facts.length = 27;
+      facts[27] = run?.activeRunStart?.runId;
+      facts[28] = run?.activeRunStart?.startedAt;
+      facts.length = 29;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -884,6 +886,7 @@ export function prepareProjectedSessionPresentation(
         row,
         projectGatewaySessionActiveRun(run, row.status),
         run.runIds === undefined ? {} : { activeRunIds: run.runIds },
+        run.activeRunStart ? { activeRunStart: run.activeRunStart } : {},
       );
     }
     if (!includeActivitySummary) {

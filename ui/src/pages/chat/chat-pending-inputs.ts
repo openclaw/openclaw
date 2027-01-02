@@ -15,6 +15,12 @@ import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { beginClipboardCopy } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import {
+  clearChatRunStarts,
+  promoteRetainedRunStart,
+  retainChatRunStart,
+} from "../../lib/session-run-state.ts";
+import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -261,9 +267,11 @@ export function reconcilePendingInputPage(
   page: ChatPendingInputsPage | undefined,
   receipts?: ChatInputReceipts,
   queriedRunIds?: readonly string[],
+  activeRunId?: string,
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const stopped = new Set<string>();
+  const consumed = new Set<string>();
   const view = receipts?.length ? getChatPendingInputs(state) : undefined;
   for (const receipt of receipts ?? []) {
     if (receipt.state === "pending" && receipt.cancelled) {
@@ -277,6 +285,7 @@ export function reconcilePendingInputPage(
         }
       }
     } else if (receipt.state === "consumed") {
+      consumed.add(receipt.runId);
       view?.ownCancellationRuns?.delete(receipt.runId);
     }
   }
@@ -284,6 +293,10 @@ export function reconcilePendingInputPage(
     if (input.runId && input.state !== "queued") {
       stopped.add(input.runId);
     }
+  }
+  const consumedActiveRunId = activeRunId && consumed.has(activeRunId) ? activeRunId : undefined;
+  if (consumedActiveRunId) {
+    promoteRetainedRunStart(state, consumedActiveRunId);
   }
   for (const item of state.chatQueue) {
     const runId = item.sendRunId;
@@ -295,20 +308,40 @@ export function reconcilePendingInputPage(
     if (!accepted && (!canonical || (canonical.id === null && canonical.sequence === null))) {
       continue;
     }
-    if (accepted ? !stopped.has(runId) : canonical && !canonical.isImported) {
-      const sessionKey = item.sessionKey ?? state.sessionKey;
-      retainReconnectReply(
-        state,
-        runId,
-        { sessionKey, agentId: item.agentId },
-        item.routingSessionKey,
-        item.sessionId,
-      );
+    const delivered = !stopped.has(runId) && !canonical?.isImported;
+    const reconnectTarget = {
+      sessionKey: item.sessionKey ?? state.sessionKey,
+      agentId: item.agentId,
+    };
+    if (delivered) {
+      retainReconnectReply(state, runId, reconnectTarget, item.routingSessionKey, item.sessionId);
     }
     adoptQueuedEdit(state, item);
-    removeQueuedMessage(state, item.id);
+    const removed = removeQueuedMessage(state, item.id);
+    if (
+      removed === "removed" &&
+      delivered &&
+      (item.sendState === "waiting-reconnect" ||
+        (accepted &&
+          item.sendState === "sending" &&
+          item.queueMode === "followup" &&
+          item.waitingForInjection)) &&
+      item.queueMode !== "steer" &&
+      visibleDeliverySessionMatches(state, reconnectTarget, item.routingSessionKey)
+    ) {
+      retainChatRunStart(
+        state,
+        runId,
+        item.createdAt,
+        Date.now(),
+        canonical ? activeRunId : consumedActiveRunId,
+      );
+    }
   }
   if (stopped.size) {
+    for (const runId of stopped) {
+      clearChatRunStarts(state, state.sessionKey, runId);
+    }
     settleStoppedReconnectReply(state, stopped);
   }
   return displayPage;
@@ -364,6 +397,7 @@ export function applyChatPendingInputs(
   options: {
     receipts?: ChatInputReceipts;
     queriedRunIds?: readonly string[];
+    activeRunId?: string;
   } = {},
 ): void {
   let view = getChatPendingInputs(state);
@@ -377,7 +411,13 @@ export function applyChatPendingInputs(
     return;
   }
   const { receipts } = update;
-  const displayPage = reconcilePendingInputPage(state, update.page, receipts, ids);
+  const displayPage = reconcilePendingInputPage(
+    state,
+    update.page,
+    receipts,
+    ids,
+    options.activeRunId,
+  );
   if (view?.ownOnly) {
     view.ownOnly = undefined;
     view.request = undefined;

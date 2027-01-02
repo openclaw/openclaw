@@ -7,6 +7,7 @@ import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { isRealUserInput } from "../../../lib/chat/message-normalizer.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
+import { gatewayRunStart } from "../../../lib/session-run-state.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
@@ -129,6 +130,12 @@ export function projectChatTranscript(
     archiveNotice: buildChatArchiveNotice(props.transcriptMetadata ?? activeSession),
     runId: props.runId ?? null,
     soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
+    gatewayStart: gatewayRunStart(
+      props.sessionKey,
+      props.runId ?? null,
+      activeSession,
+      props.historyState,
+    ),
     compactionStatus: props.compactionStatus,
     locale,
     messages: props.messages,
@@ -373,7 +380,8 @@ export function projectChatTranscript(
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
-    bubbleActivityActive: bubbleActivityGroupKey !== undefined,
+    bubbleActivityActive:
+      bubbleActivityGroupKey !== undefined && activityRunId === workingIndicator?.runId,
     assistant: assistantIdentity,
     startupLabel,
     retryAt: props.retryAt,

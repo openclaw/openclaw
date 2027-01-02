@@ -183,7 +183,7 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
         },
       };
     },
-    apply(this: void, commit?: "foreground" | "recovered") {
+    apply(this: void, commit?: "foreground" | "recovered", activeRunId?: string) {
       if (!owned()) {
         return;
       }
@@ -247,6 +247,8 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
           state,
           accepted?.length ? { items: accepted, total: accepted.length } : undefined,
           confirmed,
+          undefined,
+          activeRunId,
         );
       }
       const items = settleHeld

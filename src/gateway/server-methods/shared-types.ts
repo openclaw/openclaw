@@ -703,6 +703,7 @@ export type SessionRuntimeScope = {
 export type VisibleActiveSessionRunState = {
   active: boolean;
   runIds?: string[];
+  activeRunStart?: { runId: string; startedAt: number };
   status?: "queued";
 };
 

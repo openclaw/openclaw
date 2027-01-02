@@ -95,10 +95,34 @@ it.each(["explicit", "segment", "tool", "cached"] as const)(
       draw(container, { ...props, messages: [user], streamSegments: [segment] });
       await flushDeferredRowPrune();
     }
-    draw(container, {
+    const active = {
       ...props,
       streamSegments: source === "segment" ? [segment] : [],
       toolMessages: source === "tool" ? [activeTool] : [],
+      selectedSession:
+        source === "tool"
+          ? {
+              key: "main",
+              kind: "direct" as const,
+              hasActiveRun: true,
+              activeRunIds: ["old-run"],
+              activeRunStart: { runId: "old-run", startedAt: 1 },
+            }
+          : undefined,
+    };
+    draw(container, active);
+    await flushDeferredRowPrune();
+    expect(content(container)).toContain("Checking the result.");
+    expect(container.textContent).not.toContain("Older run's commentary.");
+    draw(container, {
+      ...active,
+      queue: [
+        queued("interrupt", "Try again.", 10, "sending", {
+          queueMode: "interrupt",
+          sendRunId: "replacement",
+          sendAttempts: 1,
+        }),
+      ],
     });
     await flushDeferredRowPrune();
     expect(content(container)).toContain("Checking the result.");

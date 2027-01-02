@@ -139,13 +139,14 @@ export function buildChatItems(
       handedOff ? segments.filter((segment) => segment.runId !== handedOff) : segments,
       handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
       props.initialTurnId ?? null,
-      props.liveContinuation?.runId === props.soleActiveRunId ? props.soleActiveRunId : undefined,
+      props.gatewayStart,
+      props.soleActiveRunId,
     );
     return progress;
   };
   const activeCommentaryRunId =
     mode !== "history" && props.persistCommentary === false && (props.runWorking || props.runActive)
-      ? normalizeOptionalString(resolveProgress().runId)
+      ? normalizeOptionalString(resolveProgress().commentaryRunId ?? resolveProgress().runId)
       : undefined;
   const history = facts?.history ?? displayChatHistory(props);
   if (facts) {
@@ -563,7 +564,7 @@ export function buildChatItems(
       ? resolveProgress().runId
       : null);
   const historyTurnBounds = findCurrentTurnBounds(items);
-  const { pendingKeys, historicalKeys, activeInputKey } = placeChatInputs(
+  const { pendingKeys, historicalKeys, activeInputKey, interruptInputKey } = placeChatInputs(
     items,
     history,
     props,
@@ -843,7 +844,7 @@ export function buildChatItems(
     props.stream === null && props.loading === true && !hasContentBeforeProgress;
   const hasEmptyLiveStream = props.stream !== null && props.stream.trim().length === 0;
   const showWorkingIndicator =
-    !props.runFinalizing &&
+    (!props.runFinalizing || Boolean(interruptInputKey)) &&
     (!compaction || compaction.phase === "complete") &&
     ((props.runWorking === true && !initialHistoryLoad) ||
       hasEmptyLiveStream ||
@@ -876,7 +877,10 @@ export function buildChatItems(
     const liveRunId = props.runId ?? props.reasoning?.runId ?? liveProgress.runId;
     appendActiveRunItem(items, activeTurnBounds, {
       kind: "stream",
-      key: liveProgress.key,
+      key:
+        props.runId && props.runId !== liveProgress.runId
+          ? `stream-working:${JSON.stringify([props.sessionKey, props.runId])}`
+          : liveProgress.key,
       text: visibleText,
       thinking: activeReasoning?.text,
       startedAt: timestampAfterVisibleItems(
@@ -893,14 +897,21 @@ export function buildChatItems(
   let streamOnset: Extract<ChatItem, { kind: "stream" }> | undefined;
   if (showWorkingIndicator) {
     const workingProgress = resolveProgress();
-    const workingRunId = props.runId ?? workingProgress.runId;
+    const workingRunId = workingProgress.runId;
     const indicator: Extract<ChatItem, { kind: "reading-indicator" }> = {
       kind: "reading-indicator",
       key: workingProgress.key,
       startedAt: workingProgress.startedAt,
       ...optionalRunIdentity(workingRunId),
     };
-    const contentEnd = insertionIndexesForBounds(items, activeTurnBounds).maximum;
+    const workingBounds =
+      workingRunId === currentRunId
+        ? activeTurnBounds
+        : boundToPendingInputs(
+            (workingRunId ? canvasRunBounds(workingRunId) : null) ??
+              (interruptInputKey ? { afterKey: interruptInputKey } : activeInputBounds),
+          );
+    const contentEnd = insertionIndexesForBounds(items, workingBounds).maximum;
     const isInput = (item: ChatItem) =>
       item.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user";
     const following = items.slice(contentEnd);
@@ -908,12 +919,13 @@ export function buildChatItems(
     const isRead = (item: ChatItem) =>
       isInput(item) &&
       item.kind === "message" &&
-      (steerTargetRunId(item.message) === currentRunId ||
+      (steerTargetRunId(item.message) === workingRunId ||
         (answered < 0 && persistedMessageEntryId(item.message) !== null));
     const unread = following.findIndex((item) => !isRead(item));
     const progressIndex = unread < 0 ? items.length : contentEnd + unread;
     if (
       facts &&
+      workingRunId === currentRunId &&
       !activeReasoning &&
       !searchFiltering &&
       progressIndex === contentEnd &&

@@ -662,6 +662,56 @@ describe("buildCachedChatItems row identity", () => {
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
     buildItems(props).find((item) => item.kind === "reading-indicator");
+  it("uses live tool timing while the session row still describes the previous reply", () => {
+    const indicator = readingIndicator({
+      runWorking: true,
+      soleActiveRunId: "old",
+      gatewayStart: { runId: "old", startedAt: 10_000, source: "row" },
+      toolMessages: [{ role: "toolResult", runId: "new", __openclawToolStreamReceivedAt: 80_000 }],
+    });
+    expect(indicator).toMatchObject({ runId: "new", startedAt: 80_000 });
+  });
+  it("starts a fresh clock when the sole active run changes without a timestamp", () => {
+    vi.spyOn(Date, "now").mockReturnValue(80_000);
+    const first = readingIndicator({
+      runWorking: true,
+      soleActiveRunId: "A",
+      gatewayStart: { runId: "A", startedAt: 25_000, source: "row" },
+    });
+    expect(first).toMatchObject({ runId: "A", startedAt: 25_000 });
+    const next = readingIndicator({ runWorking: true, soleActiveRunId: "B" });
+    expect(next).toMatchObject({
+      runId: "B",
+      startedAt: 80_000,
+      key: 'stream-working:["main","B"]',
+    });
+    expect(next?.key).not.toBe(first?.key);
+  });
+
+  it.each(["row", "snapshot"] as const)(
+    "keeps the placement attempt clock when a %s start arrives",
+    (source) => {
+      const queued = queuedSend("initial-turn", "Hello", 1_000, "sending", {
+        sendRunId: "run",
+        sendAttempts: 1,
+      });
+      const props = {
+        runWorking: true,
+        initialTurnId: queued.id,
+        queue: [queued],
+        streamStartedAt: 11_000,
+      };
+      const pending = readingIndicator(props);
+      expect(pending).toMatchObject({ runId: "run", startedAt: 11_000 });
+      expect(
+        readingIndicator({
+          ...props,
+          gatewayStart: { runId: "run", startedAt: 71_000, source },
+        }),
+      ).toMatchObject({ key: pending?.key, runId: "run", startedAt: 11_000 });
+    },
+  );
+
   it("keeps one working row from optimistic send through acknowledgement", () => {
     const sessionKey = "agent:main:working-row";
     const failed = queuedSend("failed", "Earlier failure", 0, "failed", {
@@ -722,6 +772,54 @@ describe("buildCachedChatItems working spark", () => {
     expect(next.indicator.startedAt).toBe(3_000);
     expect(other.indicator.key).not.toBe(pending.indicator.key);
     expect(readingIndicator({ sessionKey, queue: [failed] })).toBeUndefined();
+  });
+
+  it("places the interrupt timer after its input while the old reply is streaming", () => {
+    const original = nativeUser("live", "Original", 25_000, { runId: "live" });
+    const reply = {
+      messages: [original],
+      runId: "live",
+      runWorking: false,
+      runFinalizing: true,
+      stream: "Still replying",
+      streamStartedAt: 25_000,
+    };
+    const before = requireItem(buildItems(reply), "stream");
+    const pending = buildItems({
+      ...reply,
+      queue: [
+        queuedSend("send", "Try again", 95_000, "sending", {
+          queueMode: "interrupt",
+          sendAttempts: 1,
+          pendingRunId: "new",
+        }),
+      ],
+    });
+    expectRoles(pending, ["user", "stream", "user", "reading-indicator"]);
+    const stream = requireItem(pending, "stream");
+    const indicator = requireItem(pending, "reading-indicator");
+    expect(stream).toMatchObject({ runId: "live", text: "Still replying", isStreaming: true });
+    expect(indicator).toMatchObject({ runId: "new", startedAt: 95_000 });
+    expect(stream.key).toBe(before.key);
+    expect(indicator.key).not.toBe(stream.key);
+
+    const acknowledged = buildItems({
+      messages: [
+        original,
+        assistant("Still replying", 90_000),
+        nativeUser("new", "Try again", 99_000, { runId: "new" }),
+      ],
+      runId: "new",
+      runWorking: true,
+      stream: "",
+      streamStartedAt: 100_000,
+    });
+    expectRoles(acknowledged, ["user", "assistant", "user", "reading-indicator"]);
+    expect(requireItem(acknowledged, "reading-indicator")).toMatchObject({
+      key: indicator.key,
+      runId: "new",
+      startedAt: 95_000,
+    });
   });
 
   it("times an externally admitted run from its own start, not the previous run's activity", () => {

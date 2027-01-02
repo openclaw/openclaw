@@ -19,6 +19,7 @@ import {
   saveRecording,
 } from "../../lib/chat/recording-target.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
+import { retainChatRunStart } from "../../lib/session-run-state.ts";
 import {
   scopedAgentIdForSession,
   visibleDeliverySessionMatches,
@@ -522,6 +523,24 @@ export async function sendPreparedChatQueueItem(
           if ((!host.chatRunId && !joinsSessionRun) || prepared.queueMode === "interrupt") {
             adoptStartedChatRun(host, ack.runId, startedAt);
           }
+          if (
+            host.chatRunId === ack.runId &&
+            ack.runId === runId &&
+            !steering &&
+            !waitingForInjection
+          ) {
+            host.chatSnapshotStart = {
+              sessionKey: host.sessionKey,
+              runId,
+              startedAt:
+                Number.isFinite(sendingItem.createdAt) &&
+                sendingItem.createdAt > 0 &&
+                sendingItem.createdAt <= startedAt
+                  ? sendingItem.createdAt
+                  : startedAt,
+              source: "local",
+            };
+          }
           const acknowledgedAt = performance.now();
           if (
             acknowledgedAt - requestStartedAtMs >= 5_000 &&
@@ -561,6 +580,16 @@ export async function sendPreparedChatQueueItem(
         }
         const retirementFailed = retirement === "storage-failed";
         if (isVisible()) {
+          if (
+            retirement === "retired" &&
+            !completed &&
+            sendingItem.queueMode === "followup" &&
+            ack.runId === runId &&
+            (host.chatSnapshotStart?.sessionKey !== host.sessionKey ||
+              host.chatSnapshotStart.runId !== runId)
+          ) {
+            retainChatRunStart(host, runId, sendingItem.createdAt, startedAt);
+          }
           const projectionScope = readChatSessionProjectionScope(host, {
             sessionKey: route,
             agentId: prepared.agentId,

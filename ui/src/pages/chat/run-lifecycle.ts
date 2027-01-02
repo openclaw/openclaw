@@ -26,7 +26,12 @@ import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-id
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
-import { isSessionAwaitingResult, isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import {
+  type ChatRunStartState,
+  clearChatRunStarts,
+  isSessionAwaitingResult,
+  isSessionRunStateActive,
+} from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
@@ -143,6 +148,7 @@ export type LocalTerminalReconcile = {
 type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
 
 type RunLifecycleHost = ToolStreamState &
+  ChatRunStartState &
   Omit<Partial<ToolStreamHost>, "sessions"> & {
     sessionKey: string;
     chatRunError?: ChatRunError | null;
@@ -679,6 +685,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     clearRunIndicators(host, runId);
   }
   if (options.outcome && runId) {
+    clearChatRunStarts(host, sessionKey, runId);
     retireToolStreamLiveState(host, runId);
   }
   if (options.clearLocalRun) {

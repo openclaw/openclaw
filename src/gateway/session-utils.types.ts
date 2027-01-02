@@ -85,6 +85,7 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   waitingForBackgroundProcess?: boolean;
   yieldWaitReasons?: SessionRow["yieldWaitReasons"];
   activeRunIds?: string[];
+  activeRunStart?: { runId: string; startedAt: number };
   hasAutomation?: boolean;
   subagentRunState?: SubagentRunState;
   hasActiveSubagentRun?: boolean;

@@ -5,6 +5,7 @@ import { createApplicationContextProvider } from "../../../test-helpers/applicat
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
+import { queued } from "../chat-thread-fixtures.test-support.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { render, renderChatThread } from "../test-helpers/chat-transcript-native.tsx";
 import { agentEvent, createHost, useToolStreamFakeTimers } from "../tool-stream.test-helpers.ts";
@@ -126,3 +127,68 @@ it("renders unfinished widget input through the transcript with tool details hid
   draw();
   await waitForSolid(() => expect(find('[data-content-kind="widget-input"]')).toBeNull());
 });
+
+it.each(["run-b", undefined])(
+  "keeps live tool status separate from a pending interrupt (%s)",
+  async (sendRunId) => {
+    const host = createHost({ chatRunId: "run-a" });
+    useToolStreamFakeTimers();
+    handleAgentEvent(
+      host,
+      agentEvent("run-a", 1, "tool", {
+        phase: "start",
+        name: "read",
+        toolCallId: "read-a",
+      }),
+    );
+    vi.advanceTimersByTime(100);
+    vi.useRealTimers();
+
+    const { container, props, draw, find } = mountThread("bubble-interrupt", {
+      sessionKey: "main",
+      runId: "run-a",
+      stream: null,
+      showToolCalls: true,
+      toolMessages: host.chatToolMessages,
+    });
+    const dots = () => find(".chat-activity-group--working .chat-bubble-dots--working");
+    const disclosure = () => find("details.chat-bubble-activity--working");
+    await settleToolBridges(container);
+    expect(dots()).not.toBeNull();
+    expect(disclosure()).toBeNull();
+
+    props.queue = [
+      queued("interrupt-b", "New user input", Date.now(), "sending", {
+        sendRunId,
+        sendAttempts: 1,
+        queueMode: "interrupt",
+      }),
+    ];
+    draw();
+    await settleToolBridges(container);
+    const input = Array.from(container.querySelectorAll(".chat-text")).find(
+      (node) => node.textContent?.trim() === "New user input",
+    );
+    expect(input).toBeDefined();
+    expect(dots()).not.toBeNull();
+    expect(disclosure()).not.toBeNull();
+    expect(dots()!.compareDocumentPosition(input!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      input!.compareDocumentPosition(disclosure()!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    props.runId = "run-b";
+    props.queue = [];
+    draw();
+    await settleToolBridges(container);
+    expect(find(".chat-activity-group--working")).toBeNull();
+    expect(disclosure()).not.toBeNull();
+
+    props.runActive = false;
+    props.runWorking = false;
+    draw();
+    await settleToolBridges(container);
+    expect(dots()).toBeNull();
+    expect(disclosure()).toBeNull();
+  },
+);
