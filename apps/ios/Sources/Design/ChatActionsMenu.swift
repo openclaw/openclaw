@@ -246,6 +246,7 @@ struct ChatActionsMenu: View {
             } label: {
                 Label("Copy link", systemImage: "link")
             }
+            .disabled(state.isDisabled)
         case .sideChat:
             Button { self.sideChat?() } label: {
                 Label("Side Chat", systemImage: Self.sideChatSymbol)
