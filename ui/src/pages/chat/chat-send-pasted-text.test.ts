@@ -247,7 +247,9 @@ it.each([false, true])("consumes only the delivered reset paste (queued: %s)", a
     }
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(confirmConversationReset).toHaveBeenCalledOnce();
-    expect(findChatSendPayload(host).message).toBe(text.trimEnd());
+    expect(findChatSendPayload(host).message).toBe(
+      "/reset soft Review this\n\n" + "Meeting notes.\n".repeat(80).trimEnd(),
+    );
     expect(host.chatAttachments.map(({ id }) => id)).toEqual([card.id, file.id]);
     host.chatMessage = "Next draft";
     host.chatAttachments = [...host.chatAttachments, newerCard];
