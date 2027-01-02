@@ -86,16 +86,7 @@ struct RootSidebar: View {
     private var agentHeader: some View {
         let isGatewaySelected = self.selectedDestination == .gateway
         return HStack(spacing: 8) {
-            if let selectedAgent = self.selectedAgent {
-                RootSidebarAgentIdentity(selectedAgent: selectedAgent)
-            } else {
-                Image("OpenClawHorizontal")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 112)
-                    .frame(minHeight: 44, alignment: .leading)
-                    .accessibilityLabel(Text(verbatim: "OpenClaw"))
-            }
+            RootSidebarAgentIdentity(appModel: self.appModel)
             Spacer(minLength: 0)
             RootSidebarGatewayControl(fallbackName: self.gatewayName) {
                 self.selectSidebarDestination(.gateway)
@@ -107,24 +98,6 @@ struct RootSidebar: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-    }
-
-    private var selectableAgents: [AgentSummary] {
-        self.appModel.displayAgents
-    }
-
-    private var selectedAgent: AgentSummary? {
-        self.selectableAgents.first(where: { $0.id == self.currentAgentID })
-    }
-
-    private var currentAgentID: String {
-        let selected = self.appModel.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !selected.isEmpty {
-            return selected
-        }
-        // A cold start draws the sidebar before the routing identity restores the default agent.
-        return self.appModel.gatewayDefaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? self.appModel.cachedAgentIdentities.defaultAgentID ?? ""
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {
@@ -681,12 +654,35 @@ struct RootSidebar: View {
 
 /// Session updates redraw the drawer and its attention badges, not the presented native menu.
 private struct RootSidebarAgentIdentity: View {
-    @Environment(NodeAppModel.self) private var appModel
-    let selectedAgent: AgentSummary
+    let appModel: NodeAppModel
+
+    private var currentAgentID: String {
+        let selected = self.appModel.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !selected.isEmpty {
+            return selected
+        }
+        // A cold start draws the sidebar before the routing identity restores the default agent.
+        return self.appModel.gatewayDefaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? self.appModel.cachedAgentIdentities.defaultAgentID ?? ""
+    }
 
     var body: some View {
-        let selectedAgent = self.selectedAgent
         let agents = self.appModel.displayAgents
+        let currentID = self.currentAgentID
+        if let selectedAgent = agents.first(where: { $0.id == currentID }) {
+            self.selector(selectedAgent, agents: agents)
+        } else {
+            Image("OpenClawHorizontal")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 112)
+                .frame(minHeight: 44, alignment: .leading)
+                .accessibilityLabel(Text(verbatim: "OpenClaw"))
+        }
+    }
+
+    @ViewBuilder
+    private func selector(_ selectedAgent: AgentSummary, agents: [AgentSummary]) -> some View {
         if agents.count > 1 {
             Menu {
                 Picker(selection: Binding(
