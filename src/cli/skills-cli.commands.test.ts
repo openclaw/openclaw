@@ -853,7 +853,7 @@ describe("skills cli commands", () => {
       managedSkillsDir: "/tmp/workspace/skills",
       skills: [],
     });
-    await run("list", "--json");
+    await run(["list", "--json"]);
     expect(JSON.parse(stdout.at(-1) ?? "{}")).toEqual({
       workspaceDir: "/tmp/workspace",
       managedSkillsDir: "/tmp/workspace/skills",
