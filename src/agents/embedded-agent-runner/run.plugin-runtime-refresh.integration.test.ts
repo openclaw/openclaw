@@ -175,11 +175,11 @@ it.each(["separate", "silent", "shared", "error", "aborted", "fallback", "retain
     const { createSubscribedSessionHarness } =
       await import("../embedded-agent-subscribe.e2e-harness.js");
     const { setSteeringMessageIdentity } = await import("../sessions/steering-message-identity.js");
-    const { runId } = fixtureRunParams();
+    const { runId, sessionId } = fixtureRunParams();
     registerAgentRunContext(runId, {});
     onTestFinished(() => clearAgentRunContext(runId));
     const sessionKey = "agent:main:refresh-answers";
-    const operation = createTestReplyOperation({ sessionKey });
+    const operation = createTestReplyOperation({ sessionKey, sessionId });
     onTestFinished(() => operation.complete());
     const failure = boundary === "error" || boundary === "aborted" ? boundary : undefined;
     const raw = boundary === "fallback" || boundary === "retained";
@@ -329,7 +329,7 @@ it.each(["separate", "silent", "shared", "error", "aborted", "fallback", "retain
     releaseRunEntryTurnState(runId);
     operation.complete();
     await operation.ownerSettlement;
-    const freshOperation = createTestReplyOperation({ sessionKey });
+    const freshOperation = createTestReplyOperation({ sessionKey, sessionId });
     onTestFinished(() => freshOperation.complete());
     const fresh = await produce([], "New turn", { operation: freshOperation });
     const payloads = buildEmbeddedRunPayloads({
