@@ -2,7 +2,6 @@ import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host
 import { resolveContextEngineOwnerPluginId } from "../../context-engine/registry.js";
 import { buildContextEngineRuntimeSettings } from "../../context-engine/runtime-settings.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
-import { formatErrorMessage } from "../../infra/errors.js";
 import { withProviderRateLimitRetryDeadline } from "../../llm/provider-rate-limit.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
@@ -11,9 +10,7 @@ import {
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
-import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
-import { extractEmbeddedAssistantText } from "../embedded-agent-utils.js";
 import { isStrictAgenticExecutionContractActive } from "../execution-contract.js";
 import type { FailoverReason } from "../failover/signal.js";
 import { runWithAgentHarnessUserInputContinuation } from "../harness/user-input-continuation.js";
@@ -73,16 +70,16 @@ import {
   resolveEmbeddedRunAttemptTerminalState,
   yieldSilentTurnToOwedResult,
 } from "./run/terminal-outcome.js";
-import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
+import {
+  resolveEmbeddedRunTerminal,
+  runDeliveredTextToolCallIntentCheck,
+} from "./run/terminal-resolution.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
 import { resolveEmbeddedRunTerminalTimeout } from "./run/terminal-timeout.js";
 import { createTerminalToolPresentationTracker } from "./run/terminal-tool-presentation.js";
 import { createAgentTurnTaintState } from "./run/turn-taint-state.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
-
-const TEXT_TOOL_CALL_LITERAL_INTENT_SYSTEM_PROMPT =
-  "Classify whether the user's request explicitly asked for a tool call as literal text or an example without executing it. Reply with exactly one word: LITERAL or EXECUTE. Reply LITERAL only if the user asked for the tool call text itself and did not ask to run the tool. Otherwise reply EXECUTE.";
 
 export async function runPreparedEmbeddedLoop(
   refresh: EmbeddedPluginRuntimeRefresh,
@@ -769,68 +766,32 @@ export async function runPreparedEmbeddedLoop(
           traceAttempts,
           thinkLevel: assistantFailureOutcome.thinkLevel,
           contextRecoveryState,
-          resolveDeliveredTextToolCallLiteralIntent: async ({ toolName, assistantText }) => {
-            const auth = getApiKeyInfo();
-            const agentDir = dispatchedAttempt.preparedAttempt.agentDir;
-            if (
-              !auth ||
-              !agentDir ||
-              pluginHarnessOwnsTransport ||
-              !agentHarness.runIsolatedCompletionV2 ||
-              !params.prompt.trim() ||
-              !assistantText.trim()
-            ) {
-              return false;
-            }
-            try {
-              const isolated = await agentHarness.runIsolatedCompletionV2({
-                authorization: {
-                  owner: "host",
-                  model: dispatchedAttempt.preparedAttempt.model,
-                  auth,
-                },
-                provider,
-                modelId,
-                config: params.config ?? {},
-                agentId: sessionAgentId,
-                agentDir,
-                workspaceDir: dispatchedAttempt.preparedAttempt.workspaceDir,
-                purpose: "isolated-completion",
-                systemPrompt: TEXT_TOOL_CALL_LITERAL_INTENT_SYSTEM_PROMPT,
-                prompt: `User request:\n${params.prompt.trim()}\n\nAssistant reply (tool "${toolName}" was not executed):\n${assistantText}`,
-                timeoutMs: resolveAgentTimeoutMs({
-                  cfg: params.config,
-                  overrideMs: params.timeoutMs,
-                }),
-                streamParams: { maxTokens: 16, temperature: 0 },
-                streamParamsMode: "preferred",
-                thinkLevel: "off",
-                outputTextPolicy: "strict-visible",
-                abortSignal: input.laneController.abortSignal,
-                assertCurrent: assertAdmittedActive,
-              });
-              if (
-                isolated.assistant.stopReason === "error" ||
-                isolated.assistant.stopReason === "aborted"
-              ) {
-                return false;
-              }
-              const verdict = prepareAgentRunTerminalReply({
-                rawText: extractEmbeddedAssistantText(isolated.assistant),
-              })
-                .text.trim()
-                .toUpperCase();
-              return verdict === "LITERAL";
-            } catch (error) {
-              if (input.laneController.abortSignal.aborted) {
-                throw error;
-              }
-              log.debug(
-                `literal text-tool-call intent check failed; falling back to corrective retry: ${formatErrorMessage(error)}`,
-              );
-              return false;
-            }
-          },
+          resolveDeliveredTextToolCallIntent: ({ toolName, assistantText }) =>
+            runDeliveredTextToolCallIntentCheck({
+              harness: agentHarness,
+              pluginHarnessOwnsTransport,
+              auth: getApiKeyInfo(),
+              authPlan: terminalAuthPlan,
+              authProfileStore: preparedRuntime.attemptAuthProfileStore,
+              model: dispatchedAttempt.preparedAttempt.model,
+              provider,
+              modelId,
+              config: params.config ?? {},
+              agentId: sessionAgentId,
+              agentDir: dispatchedAttempt.preparedAttempt.agentDir,
+              workspaceDir: dispatchedAttempt.preparedAttempt.workspaceDir,
+              userPrompt: params.prompt,
+              toolName,
+              assistantText,
+              timeoutMs: resolveAgentTimeoutMs({
+                cfg: params.config,
+                overrideMs: params.timeoutMs,
+              }),
+              abortSignal: input.laneController.abortSignal,
+              assertCurrent: assertAdmittedActive,
+              usageAccumulator,
+              agentMeta: terminalPrepared.agentMeta,
+            }),
         });
         if (terminalResolution.action === "retry") {
           continue;

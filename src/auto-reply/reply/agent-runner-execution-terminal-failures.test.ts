@@ -322,6 +322,7 @@ it.each(["storage", "preflight"] as const)(
         replyDeliveryState: "delivered",
         runParams: { messageChannel: "webchat" },
       });
+      first.resolveDeliveredTextToolCallIntent = async () => "execute";
       await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
 
       const storageError = Object.assign(new Error("SQLITE_FULL: database or disk is full"), {

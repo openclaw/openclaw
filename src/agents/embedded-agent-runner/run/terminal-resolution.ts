@@ -15,6 +15,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { captureModelCostPricing } from "../../../model-catalog/usage-pricing.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
 import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
 import {
@@ -23,11 +24,16 @@ import {
 } from "../../../shared/assistant-error-format.js";
 import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import {
+  estimateAggregateUsageCost,
+  estimateAggregateUsageCostAsync,
+} from "../../../utils/usage-format.js";
+import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import {
   endsWithSilentReplyLine,
+  prepareAgentRunTerminalReply,
   sanitizeAgentRunTerminalReply,
 } from "../../agent-run-terminal-reply.js";
 import {
@@ -37,11 +43,16 @@ import {
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
+import { extractEmbeddedAssistantText } from "../../embedded-agent-utils.js";
 import { describeFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
 import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
 } from "../../failover/assistant-request-failure-copy.js";
+import type {
+  AgentHarnessImplementation,
+  AgentHarnessIsolatedCompletionParamsV2,
+} from "../../harness/types.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
@@ -54,9 +65,15 @@ import {
 } from "../../reply-completion.js";
 import { persistedUserTurnKey } from "../../tool-outcome-instructions.js";
 import { hasPendingSessionToolHandoff } from "../../tools/session-tool-handoff.js";
+import { normalizeUsage } from "../../usage.js";
 import { log } from "../logger.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
-import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
+import type { EmbeddedAgentMeta, EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
+import {
+  mergeUsageIntoAccumulator,
+  toNormalizedUsage,
+  type UsageAccumulator,
+} from "../usage-accumulator.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import {
   hasAttemptTerminalState,
@@ -110,6 +127,140 @@ const COMPACTION_CONTINUATION_RETRY_INSTRUCTION =
   "The previous attempt compacted the conversation context before producing a final user-visible answer. Continue from the compacted transcript and produce the final answer now. Do not restart from scratch, do not repeat completed work, and do not rerun tools unless the transcript clearly lacks required evidence.";
 const BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX =
   "Before accepting the previous final answer, apply this revision request and produce the revised final answer. Do not repeat completed work or rerun tools unless the request explicitly requires it.";
+const TEXT_TOOL_CALL_INTENT_SYSTEM_PROMPT =
+  "Classify whether the user's request explicitly asked for a tool call as literal text or an example without executing it. Reply with exactly one word: LITERAL or EXECUTE. Reply LITERAL only if the user asked for the tool call text itself and did not ask to run the tool. Otherwise reply EXECUTE.";
+
+export type DeliveredTextToolCallIntent = "execute" | "literal" | "indeterminate";
+
+export async function runDeliveredTextToolCallIntentCheck(params: {
+  harness: Pick<AgentHarnessImplementation, "runIsolatedCompletionV2">;
+  pluginHarnessOwnsTransport: boolean;
+  auth: ResolvedProviderAuth | null;
+  authPlan?: Extract<
+    AgentHarnessIsolatedCompletionParamsV2["authorization"],
+    { owner: "harness" }
+  >["plan"];
+  authProfileStore?: AuthProfileStore;
+  model: Extract<
+    AgentHarnessIsolatedCompletionParamsV2["authorization"],
+    { owner: "host" }
+  >["model"];
+  provider: string;
+  modelId: string;
+  config: AgentHarnessIsolatedCompletionParamsV2["config"];
+  agentId: string;
+  agentDir: string | undefined;
+  workspaceDir: string;
+  userPrompt: string;
+  toolName: string;
+  assistantText: string;
+  timeoutMs: number;
+  abortSignal?: AbortSignal;
+  assertCurrent?: () => void;
+  usageAccumulator: UsageAccumulator;
+  agentMeta: EmbeddedAgentMeta;
+}): Promise<DeliveredTextToolCallIntent> {
+  if (
+    !params.agentDir ||
+    !params.harness.runIsolatedCompletionV2 ||
+    !params.userPrompt.trim() ||
+    !params.assistantText.trim()
+  ) {
+    return "indeterminate";
+  }
+  const authorization: AgentHarnessIsolatedCompletionParamsV2["authorization"] | undefined =
+    params.pluginHarnessOwnsTransport
+      ? params.authPlan && params.authProfileStore
+        ? {
+            owner: "harness",
+            plan: params.authPlan,
+            authProfileStore: params.authProfileStore,
+          }
+        : undefined
+      : params.auth
+        ? { owner: "host", model: params.model, auth: params.auth }
+        : undefined;
+  if (!authorization) {
+    return "indeterminate";
+  }
+  try {
+    const isolated = await params.harness.runIsolatedCompletionV2({
+      authorization,
+      provider: params.provider,
+      modelId: params.modelId,
+      config: params.config,
+      agentId: params.agentId,
+      agentDir: params.agentDir,
+      workspaceDir: params.workspaceDir,
+      purpose: "isolated-completion",
+      systemPrompt: TEXT_TOOL_CALL_INTENT_SYSTEM_PROMPT,
+      prompt: `User request:\n${params.userPrompt.trim()}\n\nAssistant reply (tool "${params.toolName}" was not executed):\n${params.assistantText}`,
+      timeoutMs: params.timeoutMs,
+      streamParams: { maxTokens: 16, temperature: 0 },
+      streamParamsMode: "preferred",
+      thinkLevel: "off",
+      outputTextPolicy: "strict-visible",
+      abortSignal: params.abortSignal,
+      assertCurrent: params.assertCurrent,
+    });
+    const isolatedUsage = normalizeUsage(isolated.assistant.usage);
+    if (isolatedUsage) {
+      mergeUsageIntoAccumulator(params.usageAccumulator, isolatedUsage);
+      const updatedUsage = toNormalizedUsage(params.usageAccumulator);
+      params.agentMeta.usage = updatedUsage;
+      if (updatedUsage?.costStatus === "partial") {
+        delete params.agentMeta.costUsd;
+        delete updatedUsage.cost;
+      } else {
+        const directCost = estimateAggregateUsageCost({ usage: updatedUsage });
+        if (directCost !== undefined) {
+          params.agentMeta.costUsd = directCost;
+        } else {
+          const pricing = await captureModelCostPricing(params.config, params.agentDir);
+          const estimated = await estimateAggregateUsageCostAsync({
+            usage: updatedUsage,
+            prepareCost: async () =>
+              pricing.resolve(params.agentMeta.provider, params.agentMeta.model),
+          });
+          if (estimated !== undefined) {
+            params.agentMeta.costUsd = estimated;
+            if (updatedUsage) {
+              updatedUsage.cost = { ...updatedUsage.cost, total: estimated };
+            }
+          } else {
+            delete params.agentMeta.costUsd;
+            if (updatedUsage) {
+              delete updatedUsage.cost;
+            }
+          }
+        }
+      }
+    }
+    if (isolated.assistant.stopReason === "error" || isolated.assistant.stopReason === "aborted") {
+      return "indeterminate";
+    }
+    const verdict = prepareAgentRunTerminalReply({
+      rawText: extractEmbeddedAssistantText(isolated.assistant),
+    })
+      .text.trim()
+      .toUpperCase();
+    if (verdict === "EXECUTE") {
+      return "execute";
+    }
+    if (verdict === "LITERAL") {
+      return "literal";
+    }
+    return "indeterminate";
+  } catch (error) {
+    if (params.abortSignal?.aborted) {
+      throw error;
+    }
+    log.debug(
+      `delivered text-tool-call intent check indeterminate; preserving delivered reply: ${formatErrorMessage(error)}`,
+    );
+    return "indeterminate";
+  }
+}
 
 type TerminalResolution =
   | { action: "retry" }
@@ -159,10 +310,10 @@ export async function resolveEmbeddedRunTerminal(input: {
   traceAttempts: TraceAttempt[];
   thinkLevel?: string;
   contextRecoveryState: EmbeddedRunContextRecoveryState;
-  resolveDeliveredTextToolCallLiteralIntent?: (params: {
+  resolveDeliveredTextToolCallIntent?: (params: {
     toolName: string;
     assistantText: string;
-  }) => Promise<boolean>;
+  }) => Promise<DeliveredTextToolCallIntent>;
 }): Promise<TerminalResolution> {
   const { runParams, attempt, retryState, sessionPromptState } = input;
   const pendingToolName = retryState.pendingTextToolCallName;
@@ -227,22 +378,31 @@ export async function resolveEmbeddedRunTerminal(input: {
     textToolCallAttempt &&
     input.prepared.replyDeliveryState === "delivered" &&
     isInternalMessageChannel(runParams.messageChannel ?? runParams.messageProvider);
-  const literalDeliveredTextToolCall =
-    deliveredTextToolCallCandidate &&
-    runParams.trigger !== "cron" &&
-    retryState.textToolCallAttempts === 0 &&
-    !retryState.pendingTextToolCallName &&
-    !terminalAborted &&
-    !terminalTimedOut &&
-    !promptError &&
-    !attempt.lastToolError &&
-    Boolean(attempt.textToolCallName) &&
-    (await input.resolveDeliveredTextToolCallLiteralIntent?.({
-      toolName: attempt.textToolCallName!,
-      assistantText:
-        input.prepared.finalAssistantRawText?.trim() || attempt.assistantTexts.join("\n").trim(),
-    })) === true;
-  const deliveredTextToolCall = deliveredTextToolCallCandidate && !literalDeliveredTextToolCall;
+  let deliveredTextToolCall = false;
+  if (deliveredTextToolCallCandidate) {
+    if (runParams.trigger === "cron" || Boolean(retryState.pendingTextToolCallName)) {
+      deliveredTextToolCall = true;
+    } else if (
+      !continuationPending &&
+      !collectorResultRecorded &&
+      !settledTurnFinalizationAttempted &&
+      retryState.textToolCallAttempts === 0 &&
+      !terminalAborted &&
+      !terminalTimedOut &&
+      !promptError &&
+      !attempt.lastToolError &&
+      !attempt.replayMetadata.hadPotentialSideEffects &&
+      Boolean(attempt.textToolCallName) &&
+      input.resolveDeliveredTextToolCallIntent
+    ) {
+      const intent = await input.resolveDeliveredTextToolCallIntent({
+        toolName: attempt.textToolCallName!,
+        assistantText:
+          input.prepared.finalAssistantRawText?.trim() || attempt.assistantTexts.join("\n").trim(),
+      });
+      deliveredTextToolCall = intent === "execute";
+    }
+  }
   const replyRecoverySuppressed =
     continuationPending ||
     (input.prepared.replyDeliveryState !== "missing" && !deliveredTextToolCall) ||
@@ -485,10 +645,11 @@ async function completeEmbeddedRun(
   const { promptError } = projectAgentRunAttemptTerminal(input.attempt.terminal);
   const terminalFailure =
     promptError ?? terminalOutcome.error ?? input.incompleteTurnText ?? MISSING_REPLY_NOTICE_TEXT;
-  const storageFailureText = renderStorageFailureSummary(
-    classifyGatewayStorageFailure(terminalFailure),
-  );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
+  const storageFailureText = renderStorageFailureSummary(
+    classifyGatewayStorageFailure(terminalFailure) ??
+      classifyGatewayStorageFailure(terminalAssistant),
+  );
   const preflightNotice = renderAgentHarnessPreflightUserMessage(promptError);
   const providerRefusalText =
     !terminalAborted &&

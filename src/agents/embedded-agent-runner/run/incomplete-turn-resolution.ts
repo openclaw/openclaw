@@ -208,7 +208,7 @@ export function resolveIncompleteTurnNotice(params: {
   }
   const preflightFailureText = renderAgentHarnessPreflightUserMessage(promptError);
   const storageFailureText = renderStorageFailureSummary(
-    classifyGatewayStorageFailure(promptError),
+    classifyGatewayStorageFailure(promptError) ?? classifyGatewayStorageFailure(assistant),
   );
   const providerRefusalFailure = Boolean(assistant && isProviderRefusalAssistantError(assistant));
   const textToolCallFailureText =
