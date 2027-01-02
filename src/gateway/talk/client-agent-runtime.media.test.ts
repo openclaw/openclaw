@@ -296,11 +296,11 @@ async function runMediaOnlyTalkConsult(
     return { payloads, meta: { durationMs: 0, terminalReply: { disposition: "visible" } } };
   });
 
-  const deliveries = new Map<string, string>();
+  const deliveries = new Map<string, string | undefined>();
   const runtime = createTalkClientAgentRuntime({
     config: cfg,
     getPreparedSessionEntry: () => sessionEntry,
-    onChatMediaDelivered: (deliveredRunId, delivery) => deliveries.set(deliveredRunId, delivery),
+    onChatMediaFinalized: (deliveredRunId, delivery) => deliveries.set(deliveredRunId, delivery),
   });
   const run = runtime.runEmbeddedAgent({
     runId,
@@ -337,6 +337,7 @@ async function runMediaOnlyTalkConsult(
     );
   return {
     result,
+    finalized: deliveries.has(runId),
     chatMediaDelivery: deliveries.get(runId),
     displayContent: readMessage("final")?.openclawDisplayContent,
     progressDisplayContent: readMessage("progress")?.openclawDisplayContent,
@@ -432,6 +433,7 @@ it.each(["Stop", "timeout", "restart", "message-free final", "message-free final
       await fs.mkdir(state.workspaceDir, { recursive: true });
       await fs.writeFile(progressImagePath, createSolidPngBuffer(1, 1, { r: 200, g: 32, b: 32 }));
       const result = await runMediaOnlyTalkConsult(state, [], { progressImagePath, end });
+      expect(result.finalized).toBe(false);
       expect(result.progressDisplayContent).toBeUndefined();
       expect(result.managedImages).toEqual([]);
       expect(result.chatMediaDelivery).toBeUndefined();
@@ -469,11 +471,10 @@ it("does not report chat media delivery when the attachment fails", () =>
     await fs.mkdir(state.workspaceDir, { recursive: true });
     const imagePath = path.join(state.workspaceDir, "missing.png");
 
-    const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
-      state,
-      [{ path: imagePath }],
-    );
+    const { finalized, chatMediaDelivery, displayContent, managedImages } =
+      await runMediaOnlyTalkConsult(state, [{ path: imagePath }]);
 
+    expect(finalized).toBe(true);
     expect(displayContent).toEqual([expect.objectContaining({ type: "attachment_error" })]);
     expect(managedImages).toEqual([]);
     expect(chatMediaDelivery).toBeUndefined();
@@ -673,14 +674,14 @@ it("keeps progress and final images of an incognito Talk consult out of managed 
         });
         return { payloads, meta: { durationMs: 0, terminalReply: { disposition: "visible" } } };
       });
-      const deliveries = new Map<string, string>();
+      const deliveries = new Map<string, string | undefined>();
       await withStoreRemoteFixture({ url: fixtureUrl }, () =>
         runWithSessionActorStorage(
           { actor, authority: actorAuthority, agentId, path: owner.path },
           async () => {
             const runtime = createTalkClientAgentRuntime({
               config: cfg,
-              onChatMediaDelivered: (deliveredRunId, delivery) =>
+              onChatMediaFinalized: (deliveredRunId, delivery) =>
                 deliveries.set(deliveredRunId, delivery),
             });
             const result = await runtime.runEmbeddedAgent({
@@ -697,7 +698,7 @@ it("keeps progress and final images of an incognito Talk consult out of managed 
 
             expect(model.run).toHaveBeenCalledOnce();
             expect(result.payloads?.[0]?.text).toBe(caption);
-            expect(deliveries.get(runId)).toBeUndefined();
+            expect(deliveries.has(runId)).toBe(false);
             const events = await loadTranscriptEvents(scope);
             expect(JSON.stringify(events)).toContain("Drawing it now");
             expect(JSON.stringify(events)).not.toContain("/api/chat/media/outgoing/");

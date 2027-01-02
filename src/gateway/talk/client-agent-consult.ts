@@ -190,7 +190,7 @@ export function createTalkClientAgentConsultRunner(params: {
     let registeredSource: RpcSourceRef | undefined;
     let advanceRelaySession: ((sessionId: string) => void) | undefined;
     const resolveGatewayContext = params.context.resolveGatewayContext;
-    const chatMediaRuns = new Map<string, AgentRunFinalMediaDelivery>();
+    const chatMediaRuns = new Map<string, AgentRunFinalMediaDelivery | "none">();
     const consultInSession = (
       consultParams: Parameters<typeof consultRealtimeVoiceAgentInSessionRuntime>[0],
     ) =>
@@ -200,7 +200,7 @@ export function createTalkClientAgentConsultRunner(params: {
     const runtime = createTalkClientAgentRuntime({
       config,
       getPreparedSessionEntry: () => preparedSessionEntry,
-      onChatMediaDelivered: (runId, delivery) => chatMediaRuns.set(runId, delivery),
+      onChatMediaFinalized: (runId, delivery) => chatMediaRuns.set(runId, delivery ?? "none"),
       onSessionIdChanged: (sessionId) => {
         advanceRelaySession?.(sessionId);
         currentSessionId = sessionId;

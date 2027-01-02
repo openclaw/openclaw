@@ -69,7 +69,7 @@ export function createTalkClientAgentRuntime(params: {
   bindOperationalRunInstance?: (instance: OperationalRunInstanceRef) => void;
   onSessionIdChanged?: (sessionId: string) => void;
   onCommandCompleted?: (instance: OperationalRunInstanceRef) => void;
-  onChatMediaDelivered?: (runId: string, delivery: AgentRunFinalMediaDelivery) => void;
+  onChatMediaFinalized?: (runId: string, delivery: AgentRunFinalMediaDelivery | undefined) => void;
 }) {
   const agentRuntime = createPluginRuntime().agent;
   if (params.assertCurrent) {
@@ -368,9 +368,8 @@ export function createTalkClientAgentRuntime(params: {
             ) {
               params.onCommandCompleted?.(operationalRunInstance);
             }
-            const mediaDelivery = media?.finalMediaDelivery();
-            if (mediaDelivery) {
-              params.onChatMediaDelivered?.(runParams.runId, mediaDelivery);
+            if (media) {
+              params.onChatMediaFinalized?.(runParams.runId, media.finalMediaDelivery());
             }
             // SAFETY: the command owner returns the embedded run result shape (payloads + meta) it received from the runner.
             return result as Awaited<ReturnType<typeof agentRuntime.runEmbeddedAgent>>;

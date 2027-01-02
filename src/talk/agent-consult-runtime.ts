@@ -315,7 +315,7 @@ export function consultRealtimeVoiceAgentInSessionRuntime(
 }
 
 type RealtimeVoiceAgentConsultSessionReceipts = {
-  chatMediaDelivery?: (runId: string) => "complete" | "partial" | undefined;
+  chatMediaDelivery?: (runId: string) => "complete" | "partial" | "none" | undefined;
 };
 
 async function consultRealtimeVoiceAgentInternal(
@@ -770,8 +770,9 @@ async function runRealtimeVoiceAgentConsult(
       const currentInputPayloads = (result.payloads ?? []).filter(
         (payload) => getReplyPayloadMetadata(payload)?.precedingInputAnswer !== true,
       );
+      const mediaDelivery = receipts.chatMediaDelivery?.(runId);
       const text = collectRealtimeVoiceAgentConsultVisibleText(
-        receipts.chatMediaDelivery
+        mediaDelivery !== undefined
           ? currentInputPayloads.map((payload) => {
               const flags: Parameters<
                 typeof collectRealtimeVoiceAgentConsultVisibleText
@@ -787,8 +788,7 @@ async function runRealtimeVoiceAgentConsult(
           : currentInputPayloads,
       );
       if (!text) {
-        const mediaDelivery = receipts.chatMediaDelivery?.(runId);
-        if (mediaDelivery) {
+        if (mediaDelivery === "complete" || mediaDelivery === "partial") {
           return {
             text:
               mediaDelivery === "partial"
