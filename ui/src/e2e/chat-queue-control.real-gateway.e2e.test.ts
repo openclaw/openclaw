@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
+import type { WebSocketRoute } from "playwright";
 import { describe, expect, it } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
@@ -18,11 +19,14 @@ const sessionKey = "agent:main:queue-control";
 const prompt = "Read the sample project.";
 const messages = ["First: list the files.", "Second: run the tests.", "Third: write a summary."];
 const edited = "First: list only the source files.";
+const editedWhilePaused = "Second: edited while the queue was paused.";
+const offlinePrompt = "Review the release notes.";
+const offlineMessages = ["Fourth: check the links.", "Fifth: fix the typos."];
 
 async function startProvider() {
   const asked: string[] = [];
   let held: ServerResponse | undefined;
-  const known = [prompt, ...messages, edited];
+  const known = [prompt, ...messages, edited, editedWhilePaused, offlinePrompt, ...offlineMessages];
   const reserved = await reserveTestPortListener({
     offsets: [0],
     createListener: () =>
@@ -39,7 +43,7 @@ async function startProvider() {
             (left, right) => input.lastIndexOf(right) - input.lastIndexOf(left),
           )[0]!;
           asked.push(latest);
-          if (latest === prompt) {
+          if (latest === prompt || latest === offlinePrompt) {
             held = response;
             return;
           }
@@ -54,6 +58,13 @@ async function startProvider() {
   return {
     port: reserved.claim.port,
     asked,
+    release() {
+      writeOpenAiResponsesText(held!, {
+        text: "The release notes look good.",
+        messageId: "message_released",
+        responseId: "response_released",
+      });
+    },
     async close() {
       held?.destroy();
       reserved.listener.closeAllConnections();
@@ -175,18 +186,94 @@ describe.skipIf(!enabled)("Queue control through a real Gateway", () => {
                 await expect.poll(() => page.locator(".session-glyph__ring").count()).toBe(0);
                 await picture("queue-paused.png");
 
+                await rows.filter({ hasText: second }).dblclick();
+                await rows.locator(".chat-queue__edit-input").fill(editedWhilePaused);
+                await rows.locator(".chat-queue__edit-input").press("Enter");
+                await expect.poll(texts).toEqual([third, edited, editedWhilePaused]);
+
                 await page.reload();
                 await waitForControlUiGatewayReady(page);
                 await paused.waitFor();
-                await expect.poll(texts).toEqual([third, edited, second]);
+                await expect.poll(texts).toEqual([third, edited, editedWhilePaused]);
                 expect(provider.asked).toEqual([prompt]);
 
                 await paused.locator(".chat-queue__resume").click();
                 await expect
                   .poll(() => provider.asked, { timeout: 60_000 })
-                  .toEqual([prompt, third, edited, second]);
+                  .toEqual([prompt, third, edited, editedWhilePaused]);
                 await expect.poll(() => rows.count()).toBe(0);
                 await picture("queue-done.png");
+              },
+            ),
+        }),
+      180_000,
+    );
+
+    it(
+      "runs messages written offline in order after the page is closed",
+      (test) =>
+        suite.runScenario(test, {
+          retainedState: () => instance.stateDir,
+          run: () =>
+            suite.withPage(
+              { viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block" },
+              async ({ page }) => {
+                const key = "agent:main:offline-messages";
+                const before = provider.asked.length;
+                const asked = () => provider.asked.slice(before);
+                await callGateway(instance, "sessions.create", {
+                  key,
+                  agentId: "main",
+                  label: "Release notes",
+                });
+                await pairFixture(page, instance);
+                let online = true;
+                const sockets = new Set<WebSocketRoute>();
+                await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, async (socket) => {
+                  if (!online) {
+                    await socket.close();
+                    return;
+                  }
+                  sockets.add(socket);
+                  socket.connectToServer();
+                });
+                await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+                await waitForControlUiGatewayReady(page);
+                const { pane, composer, send, stop } = chatControls(page);
+                await composer.fill(offlinePrompt);
+                await send.click();
+                await expect.poll(asked).toEqual([offlinePrompt]);
+                await stop.waitFor();
+
+                online = false;
+                await Promise.all([...sockets].map((socket) => socket.close()));
+                await pane.locator(".agent-chat__input--offline").waitFor();
+                const rows = pane.locator(".chat-queue__item");
+                for (const [index, message] of offlineMessages.entries()) {
+                  await composer.fill(message);
+                  await composer.press("Control+Enter");
+                  await expect.poll(() => rows.count()).toBe(index + 1);
+                }
+
+                online = true;
+                await expect
+                  .poll(() => rows.getByText("Queued", { exact: true }).count(), {
+                    timeout: 45_000,
+                  })
+                  .toBe(2);
+                await expect
+                  .poll(() => rows.locator(".chat-queue__text").allTextContents())
+                  .toEqual(offlineMessages);
+                await writeFile(
+                  path.join(suite.artifactDir, "offline-messages.png"),
+                  await page.screenshot({ animations: "disabled" }),
+                );
+                expect(asked()).toEqual([offlinePrompt]);
+                await page.close();
+                provider.release();
+                await expect
+                  .poll(asked, { timeout: 60_000 })
+                  .toEqual([offlinePrompt, ...offlineMessages]);
               },
             ),
         }),

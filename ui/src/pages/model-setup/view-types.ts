@@ -11,6 +11,7 @@ type OptionalOwnerProps =
   | "resultsBelow"
   | "onFeedback"
   | "onWizardDialog"
+  | "onWizardBack"
   | "agentLabel"
   | "credentialChoices"
   | "onClose"
@@ -27,6 +28,7 @@ export type ModelSetupViewProps = Omit<
   Partial<Pick<ModelSetupOwnerView, OptionalOwnerProps>> &
   IconProps & {
     detectionIdentity: () => ModelSetupDetection | undefined;
+    showSummary?: boolean;
     wizardBusy?: boolean;
     revision?: () => unknown;
   };

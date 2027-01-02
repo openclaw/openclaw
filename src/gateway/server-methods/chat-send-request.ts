@@ -88,6 +88,7 @@ export function isChatSendTextCommand(
 }
 
 export type NormalizedChatSendRequest = {
+  ordinaryChat?: boolean;
   activeSteer?: { runId: string; profileId: string };
   participating?: true;
   normalizeThinkingLevelOverride?: boolean;
@@ -399,6 +400,15 @@ export function normalizeChatSendRequest(params: {
     return reject("Idle admission requires an anchored ordinary message.");
   }
   if (
+    p.replacesQueued &&
+    (!ordinaryChat ||
+      params.activeSteer ||
+      p.queueMode !== "followup" ||
+      p.replacesQueued === p.idempotencyKey)
+  ) {
+    return reject("Only an ordinary follow-up message can replace a queued message.");
+  }
+  if (
     mentions.value &&
     (!(isBrowserOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) ||
       !client?.authenticatedUserProfile ||
@@ -454,12 +464,14 @@ export function normalizeChatSendRequest(params: {
           : []),
         ...(workContext ? [workContext.snapshot] : []),
         ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
+        ...(p.replacesQueued ? [{ replacesQueued: p.replacesQueued }] : []),
         ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
         ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
         ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
       ]);
 
   const value: NormalizedChatSendRequest = {
+    ordinaryChat,
     ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),
     chatSendReceivedAtMs,
     clientInfo,

@@ -233,8 +233,7 @@ extension OpenClawChatViewModel {
         // refetch it, since this pass also stands in for health recovery's fetch.
         if !history.applied { self.scheduleProgressCardFetch(for: session) }
         async let catalogs: Void = self.refreshCatalogsAfterRecovery(session: session)
-        async let composer: Void = self.loadComposerCapabilities(
-            force: self.composerCapabilityState.missedChanges)
+        async let composer: Void = self.loadComposerCapabilities()
         if !healthConfirmed { await self.pollHealthIfNeeded(force: true, sessionSnapshot: session) }
         if self.healthOK, !self.hasCurrentSessionMetadata {
             await self.fetchSessions(limit: 50, sessionSnapshot: session, openChatOnly: true)
@@ -302,9 +301,16 @@ extension OpenClawChatViewModel {
 
     private func canChangeOpenChatRow(_ change: OpenClawChatSessionsChangedEvent) -> Bool {
         guard self.openChatRowKey != nil, let row = change.session,
-              row.parentSessionKey == nil, row.spawnedBy == nil else { return true }
+              row.isSideChat || (row.parentSessionKey == nil && row.spawnedBy == nil) else { return true }
         return self.matchesCurrentSessionKey(
             incoming: change.sessionKey ?? row.key, agentId: change.agentId, current: self.sessionKey)
+    }
+
+    private func holdsChangedRow(_ change: OpenClawChatSessionsChangedEvent) -> Bool {
+        guard self.openChatRowKey != nil, let row = change.session, row.sessionId != nil, row.kind != nil,
+              !row.isArchived, (change.sessionKey ?? row.key) == row.key else { return false }
+        return self.sessions.contains { $0.key == row.key } &&
+            !self.sessions.contains { $0.parentSessionKey == row.key || $0.spawnedBy == row.key }
     }
 
     func applySessionChangeProjection(
@@ -391,8 +397,11 @@ extension OpenClawChatViewModel {
             })
         }
         guard change.reason == "patch" || change.reason == "command-metadata" else { return nil }
-        self.refreshSessions(limit: 50, openChatOnly: matchesCurrentSession(eventSessionKey))
-        guard matchesCurrentSession(eventSessionKey) else { return nil }
+        guard matchesCurrentSession(eventSessionKey) else {
+            if !self.holdsChangedRow(change) { self.refreshSessions(limit: 50) }
+            return nil
+        }
+        self.refreshSessions(limit: 50, openChatOnly: true)
         let session = self.currentSessionSnapshot()
         return Task { [weak self] in await self?.fetchModels(sessionSnapshot: session) }
     }
@@ -1705,7 +1714,7 @@ extension OpenClawChatViewModel {
                             let decoded = if payload.kind == "delta" {
                                 await Self.decodeHistoryDelta(payload)
                             } else {
-                                await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+                                await Self.decodeMessages(from: payload)
                             }
                             guard let incoming = decoded else { return (payload, nil) }
                             try Task.checkCancellation()
@@ -1722,7 +1731,7 @@ extension OpenClawChatViewModel {
                         sessionKey: target.deliverySessionKey,
                         agentID: target.agentID,
                         inputRunIDs: inputRunIDs)
-                    let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+                    let incoming = await Self.decodeMessages(from: payload)
                     try Task.checkCancellation()
                     self.noteGatewayHeldInputs(payload, asked: inputRunIDs, connection: connection)
                     await confirmOutboxCommandsNow(

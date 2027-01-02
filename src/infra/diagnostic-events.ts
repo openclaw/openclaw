@@ -54,6 +54,7 @@ import type {
   DiagnosticRuntimeMeasurementFields,
   DiagnosticWorkerRequestFields,
   PostgresStatementBatch,
+  PostgresWorkerTiming,
 } from "./diagnostic-process-types.js";
 import type { DiagnosticGatewayFields } from "./diagnostic-rpc-types.js";
 import type {
@@ -907,7 +908,11 @@ export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
     localDeliveryScope?: boolean;
     processingStartedAtMs?: number;
     cronJob?: DiagnosticCronJob;
-    workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
+    workerDatabase?: Readonly<{
+      engine: DatabaseEngineId;
+      failed?: true;
+      postgresTiming?: PostgresWorkerTiming;
+    }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
     retainPostgres?: () => () => void;
   }>;
@@ -1100,7 +1105,7 @@ function dispatchDiagnosticEvent(
         continue;
       }
       const otel = isTrustedOtelDiagnosticListener(listener);
-      if (options.otelListenersOnly && !otel) {
+      if (options.otelListenersOnly !== undefined && options.otelListenersOnly !== otel) {
         continue;
       }
       try {
@@ -1287,7 +1292,7 @@ type EmitDiagnosticEventOptions = {
   privateData?: DiagnosticEventPrivateData;
   trustedTraceContext?: boolean;
   queuedPhase?: true;
-  otelListenersOnly?: true;
+  otelListenersOnly?: boolean;
 };
 
 type IngressRunTraceListener = (runId: string, trace: DiagnosticTraceContext | undefined) => void;
@@ -1474,7 +1479,7 @@ function emitDiagnosticEventWithTrust(
       workerDatabase: options.workerDatabase,
       privateData,
       hostPluginId,
-      ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
+      otelListenersOnly: options.otelListenersOnly,
     };
     const postgres = options.hostPostgres;
     if (postgres) {
@@ -1488,6 +1493,9 @@ function emitDiagnosticEventWithTrust(
           : {
               traceparent: postgres.traceparent,
               failed: postgres.failed,
+              bridgeMs: postgres.bridgeMs,
+              roundTrips: postgres.roundTrips,
+              statementMs: postgres.statementMs,
               dropped: postgres.dropped + postgres.statements.length,
               statements: [],
               omitted: true,
@@ -1617,6 +1625,24 @@ export function emitWorkerRequestDiagnosticEvent(
   workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"],
 ) {
   emitDiagnosticEventWithTrust(event, true, { hostPostgres, workerDatabase });
+}
+
+export function emitDiagnosticPhaseCompleted(
+  phase: DiagnosticPhaseSnapshot,
+  destination: "all" | "local" | DiagnosticTraceContext,
+): void {
+  const event = { type: "diagnostic.phase.completed" as const, ...phase };
+  if (typeof destination === "string") {
+    emitDiagnosticEventWithTrust(
+      event,
+      false,
+      destination === "local" ? { otelListenersOnly: false } : {},
+    );
+  } else {
+    emitDiagnosticEventWithTrust({ ...event, trace: destination }, true, {
+      otelListenersOnly: true,
+    });
+  }
 }
 
 export function createQueuedDiagnosticPhaseEmitter() {

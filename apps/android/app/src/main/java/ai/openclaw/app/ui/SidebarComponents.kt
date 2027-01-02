@@ -2,151 +2,62 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.isSessionRunActive
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawRowIcon
+import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.design.sessionColorStripe
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.HourglassEmpty
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationDrawerItemDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onVisibilityChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
-import kotlin.math.abs
+import androidx.compose.ui.unit.sp
+
+private val sidebarRowShape = RoundedCornerShape(26.dp)
+private val sidebarChildIndent = 16.dp
+
+internal val sidebarRowStyle: TextStyle = ClawTheme.type.body.copy(fontSize = 15.sp, lineHeight = 22.5.sp)
 
 @Composable
-internal fun SidebarSearchField(
-  query: String,
-  onQueryChange: (String) -> Unit,
-  palette: SidebarPalette,
-  modifier: Modifier = Modifier,
-) {
-  OutlinedTextField(
-    value = query,
-    onValueChange = onQueryChange,
-    modifier = modifier.fillMaxWidth().testTag("sidebar-search"),
-    singleLine = true,
-    label = { Text(nativeString("Search sessions")) },
-    leadingIcon = {
-      Icon(
-        imageVector = Icons.Default.Search,
-        contentDescription = null,
-      )
-    },
-    trailingIcon = {
-      if (query.isNotEmpty()) {
-        IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(48.dp)) {
-          Icon(
-            imageVector = Icons.Default.Close,
-            contentDescription = nativeString("Clear session search"),
-          )
-        }
-      }
-    },
-    colors =
-      OutlinedTextFieldDefaults.colors(
-        focusedTextColor = palette.text,
-        unfocusedTextColor = palette.text,
-        focusedContainerColor = palette.elevated,
-        unfocusedContainerColor = palette.elevated,
-        cursorColor = palette.text,
-        focusedBorderColor = ClawTheme.colors.primary,
-        unfocusedBorderColor = palette.hairline,
-        focusedLabelColor = palette.text,
-        unfocusedLabelColor = palette.muted,
-        focusedLeadingIconColor = palette.text,
-        unfocusedLeadingIconColor = palette.muted,
-        focusedTrailingIconColor = palette.text,
-        unfocusedTrailingIconColor = palette.muted,
-      ),
-  )
-}
-
-@Composable
-internal fun SidebarSectionTitle(
-  label: String,
-  palette: SidebarPalette,
-  modifier: Modifier = Modifier,
-) {
+internal fun SidebarSectionLabel(label: String) {
   Text(
     text = label,
-    style = ClawTheme.type.caption.copy(fontWeight = FontWeight.SemiBold),
-    color = palette.muted,
-    modifier = modifier.semantics { heading() }.padding(horizontal = 12.dp, vertical = 6.dp),
-    maxLines = 1,
-  )
-}
-
-@Composable
-internal fun SidebarDisclosureIcon(
-  expanded: Boolean,
-  palette: SidebarPalette,
-) {
-  Icon(
-    imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-    contentDescription = null,
-    tint = palette.muted,
-    modifier = Modifier.size(18.dp),
+    modifier = Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 4.dp).semantics { heading() },
+    style = ClawTheme.type.groupLabel,
+    color = ClawTheme.colors.textMuted,
   )
 }
 
@@ -154,62 +65,77 @@ internal fun SidebarDisclosureIcon(
 internal fun SidebarCollapsibleHeader(
   label: String,
   expanded: Boolean,
-  palette: SidebarPalette,
   onClick: () -> Unit,
-  modifier: Modifier = Modifier,
-  iconContent: (@Composable () -> Unit)? = null,
-  trailingContent: (@Composable () -> Unit)? = null,
-  attention: SidebarAttention? = null,
-  /** Work in children this collapsed section hides; announced with the expansion state. */
-  hiddenActivity: SidebarSessionActivity? = null,
+  leading: (@Composable () -> Unit)? = null,
+  trailing: (@Composable () -> Unit)? = null,
+  request: SidebarAttention? = null,
+  hiddenSignal: SessionSignal? = null,
 ) {
-  val expansionState = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
-  val activityState = hiddenActivity?.let { sidebarSessionActivityLabel(it) }
+  val signal = if (request != null) SessionSignal.Decision else hiddenSignal
+  val state =
+    listOfNotNull(
+      nativeString(if (expanded) "Expanded" else "Collapsed"),
+      request?.status ?: signal?.let(::sessionSignalLabel),
+    ).joinToString(", ")
   Row(
     modifier =
-      modifier
+      Modifier
         .fillMaxWidth()
-        .heightIn(min = 48.dp)
-        .clip(RoundedCornerShape(10.dp))
+        .heightIn(min = ClawTheme.spacing.touchTarget)
+        .clip(sidebarRowShape)
         .clickable(role = Role.Button, onClick = onClick)
-        .semantics { stateDescription = listOfNotNull(expansionState, activityState).joinToString(", ") }
-        .padding(horizontal = 8.dp),
+        .semantics { stateDescription = state }
+        .padding(horizontal = 16.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    SidebarDisclosureIcon(expanded, palette)
-    iconContent?.invoke()
+    leading?.invoke()
     Text(
       text = label,
-      style = ClawTheme.type.body,
-      color = palette.text,
       modifier = Modifier.weight(1f),
+      style = ClawTheme.type.groupLabel,
+      color = ClawTheme.colors.textMuted,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
-    attention?.let { SidebarAttentionIndicator(it, palette) }
-    hiddenActivity?.let { SidebarSessionActivityIndicator(activity = it, palette = palette) }
-    trailingContent?.invoke()
+    signal?.let { SessionSignalMark(it, request) }
+    trailing?.invoke()
+    SidebarDisclosureIcon(expanded)
   }
+}
+
+@Composable
+internal fun SidebarDisclosureIcon(expanded: Boolean) {
+  Icon(
+    imageVector = ImageVector.vectorResource(if (expanded) R.drawable.ic_symbol_expand_less else R.drawable.ic_symbol_expand_more),
+    contentDescription = null,
+    modifier = Modifier.size(18.dp),
+    tint = ClawTheme.colors.textMuted,
+  )
 }
 
 @Composable
 internal fun SidebarActionRow(
   label: String,
-  icon: ImageVector,
-  palette: SidebarPalette,
   onClick: () -> Unit,
 ) {
-  SidebarRowSurface(selected = null, palette = palette, onClick = onClick) {
-    Spacer(modifier = Modifier.size(28.dp))
-    Text(
-      text = label,
-      style = ClawTheme.type.body,
-      color = palette.muted,
-      modifier = Modifier.weight(1f),
-      maxLines = 1,
-    )
-    Icon(imageVector = icon, contentDescription = null, tint = palette.muted, modifier = Modifier.size(18.dp))
+  SidebarRow(selected = null, onClick = onClick) {
+    Text(label, Modifier.weight(1f), style = sidebarRowStyle, color = ClawTheme.colors.textMuted)
+  }
+}
+
+@Composable
+internal fun SidebarStatus(
+  text: String,
+  progress: Boolean = false,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    if (progress) ClawSpinner(contentDescription = null, size = 14.dp, strokeWidth = 2.dp)
+    Text(text = text, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
   }
 }
 
@@ -217,406 +143,134 @@ internal fun SidebarActionRow(
 internal fun SidebarNavigationRow(
   destination: SidebarDestination,
   selected: Boolean,
-  pinned: Boolean? = null,
-  palette: SidebarPalette,
   onClick: () -> Unit,
-  canMoveUp: Boolean,
-  canMoveDown: Boolean,
-  onMove: (Int) -> Boolean,
-  onDragActiveChange: (Boolean) -> Unit,
+  signal: SessionSignal? = null,
+  request: SidebarAttention? = null,
 ) {
-  val currentOnMove by rememberUpdatedState(onMove)
-  val pinStateDescription =
-    pinned?.let { nativeString(if (it) "Pinned" else "Not pinned") }
-  val moveUpLabel = nativeString("Move up")
-  val moveDownLabel = nativeString("Move down")
-
-  SidebarRowDrag(
-    dragKey = destination,
-    onDragCommit = { onMove(it) },
-    onDragActiveChange = onDragActiveChange,
-    commitOnRelease = false,
-  ) { visualDragging, dragModifier ->
-    NavigationDrawerItem(
-      label = {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = destination.localizedLabel(),
-            style = ClawTheme.type.body,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-          )
-          if (pinned == true) {
-            Icon(
-              painter = painterResource(R.drawable.ic_web_check),
-              contentDescription = nativeString("Pinned"),
-              tint = palette.text,
-              modifier = Modifier.size(18.dp),
-            )
-          }
-        }
-      },
-      selected = selected,
-      onClick = onClick,
-      icon = {
-        Icon(
-          imageVector = destination.icon,
-          contentDescription = null,
-          modifier = Modifier.size(20.dp),
-        )
-      },
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .heightIn(min = 48.dp)
-          .semantics {
-            if (pinStateDescription != null) stateDescription = pinStateDescription
-            customActions =
-              buildList {
-                if (canMoveUp) add(CustomAccessibilityAction(moveUpLabel) { currentOnMove(-1) })
-                if (canMoveDown) add(CustomAccessibilityAction(moveDownLabel) { currentOnMove(1) })
-              }
-          }.then(dragModifier),
-      shape = RoundedCornerShape(10.dp),
-      colors =
-        NavigationDrawerItemDefaults.colors(
-          selectedContainerColor = palette.selection,
-          unselectedContainerColor = if (visualDragging) palette.elevated else Color.Transparent,
-          selectedIconColor = palette.text,
-          unselectedIconColor = palette.text,
-          selectedTextColor = palette.text,
-          unselectedTextColor = palette.text,
-        ),
-    )
+  SidebarRow(selected = selected, onClick = onClick, state = request?.status ?: signal?.let(::sessionSignalLabel)) {
+    ClawRowIcon(destination.icon())
+    SidebarRowTitle(destination.localizedLabel(), selected)
+    signal?.let { SessionSignalMark(it, request) }
   }
 }
-
-internal enum class SidebarSessionActivity {
-  Queued,
-  Running,
-  Unread,
-  Failed,
-}
-
-private val sidebarFailureStatuses = setOf("failed", "timeout", "killed", "error")
-
-internal fun sidebarSessionActivity(
-  status: String?,
-  lastRunError: String?,
-  hasActiveRun: Boolean?,
-  unread: Boolean,
-  continuing: Boolean = false,
-): SidebarSessionActivity? {
-  val normalizedStatus = status?.trim()?.lowercase()
-  val active = isSessionRunActive(hasActiveRun, normalizedStatus)
-  return when {
-    !lastRunError.isNullOrBlank() || normalizedStatus in sidebarFailureStatuses -> SidebarSessionActivity.Failed
-    normalizedStatus == "queued" && active -> SidebarSessionActivity.Queued
-    continuing || active -> SidebarSessionActivity.Running
-    unread -> SidebarSessionActivity.Unread
-    else -> null
-  }
-}
-
-internal fun sidebarSessionActivityLabel(activity: SidebarSessionActivity): String =
-  when (activity) {
-    SidebarSessionActivity.Failed -> nativeString("Run failed")
-    SidebarSessionActivity.Queued -> nativeString("Queued")
-    SidebarSessionActivity.Running -> nativeString("Working")
-    SidebarSessionActivity.Unread -> nativeString("Needs attention")
-  }
 
 @Composable
-internal fun SidebarSessionActivityIndicator(
-  activity: SidebarSessionActivity,
-  palette: SidebarPalette,
+internal fun RowScope.SidebarRowTitle(
+  title: String,
+  selected: Boolean,
+  strong: Boolean = false,
+  enabled: Boolean = true,
+  detail: String? = null,
 ) {
-  when (activity) {
-    SidebarSessionActivity.Queued,
-    SidebarSessionActivity.Failed,
-    -> {
-      val failed = activity == SidebarSessionActivity.Failed
-      Icon(
-        imageVector = if (failed) Icons.Default.ErrorOutline else Icons.Default.HourglassEmpty,
-        contentDescription = if (failed) nativeString("Run failed") else nativeString("Queued"),
-        modifier = Modifier.size(if (failed) 16.dp else 15.dp),
-        tint = if (failed) ClawTheme.colors.danger else palette.muted,
-      )
-    }
-
-    SidebarSessionActivity.Running -> {
-      var visible by remember { mutableStateOf(false) }
-      Box(
-        Modifier
-          .size(15.dp)
-          .onVisibilityChanged(minFractionVisible = 0f) { visible = it }
-          .clearAndSetSemantics { stateDescription = nativeString("Working") },
-      ) {
-        if (visible) {
-          CircularProgressIndicator(color = ClawTheme.colors.primary, strokeWidth = 2.dp)
-        }
-      }
-    }
-
-    SidebarSessionActivity.Unread -> {
-      Box(
-        modifier =
-          Modifier
-            .size(7.dp)
-            .clip(CircleShape)
-            .background(ClawTheme.colors.primary)
-            .clearAndSetSemantics { stateDescription = nativeString("Needs attention") },
+  Column(Modifier.weight(1f)) {
+    Text(
+      text = title,
+      style = if (strong) sidebarRowStyle.copy(fontWeight = FontWeight.Bold) else sidebarRowStyle,
+      color =
+        when {
+          selected -> ClawTheme.colors.selectedText
+          enabled -> ClawTheme.colors.text
+          else -> ClawTheme.colors.textMuted
+        },
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    if (!detail.isNullOrEmpty()) {
+      Text(
+        text = detail,
+        style = ClawTheme.type.captionSmall,
+        color = if (selected) ClawTheme.colors.selectedTextMuted else ClawTheme.colors.textMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
     }
   }
 }
 
-/** Disclosure for a session row that owns nested child sessions. */
 internal data class SidebarSessionChildren(
-  val count: Int,
   val expanded: Boolean,
-  /** Work hidden inside a collapsed parent, so it stays visible without expanding. */
-  val collapsedActivity: SidebarSessionActivity?,
+  val hiddenSignal: SessionSignal?,
   val onToggle: () -> Unit,
 )
-
-private val sidebarChildIndent = 16.dp
 
 @Composable
 internal fun SidebarSessionRow(
   session: ChatSessionEntry,
   selected: Boolean,
-  palette: SidebarPalette,
   onClick: () -> Unit,
-  onDragCommit: ((Int) -> Unit)? = null,
-  onDragActiveChange: (Boolean) -> Unit = {},
-  attention: SidebarAttention? = null,
+  onOpenActions: () -> Unit,
+  request: SidebarAttention? = null,
+  needsDecision: Boolean = request != null,
   depth: Int = 0,
   children: SidebarSessionChildren? = null,
 ) {
-  val activity =
-    sidebarSessionActivity(
-      status = session.status,
-      lastRunError = session.lastRunError,
-      hasActiveRun = session.hasActiveRun,
-      unread = session.unread == true,
-    )
-  val sessionStateDescription =
-    attention?.status ?: activity?.let { sidebarSessionActivityLabel(it) } ?: nativeString("Selected").takeIf { selected }
-  SidebarRowSurface(
+  val signal = session.signal(needsDecision) ?: children?.hiddenSignal?.takeUnless { children.expanded }
+  SidebarRow(
     selected = selected,
-    stateDescription = sessionStateDescription,
-    palette = palette,
-    stripeColor = ClawTheme.colors.sessionColor(session.color),
     onClick = onClick,
-    dragKey = session.key,
-    onDragCommit = onDragCommit,
-    onDragActiveChange = onDragActiveChange,
-    contentPadding = PaddingValues(start = 12.dp + sidebarChildIndent * depth, end = 12.dp, top = 8.dp, bottom = 8.dp),
+    state = request?.status ?: signal?.let(::sessionSignalLabel),
+    stripeColor = ClawTheme.colors.sessionColor(session.color),
+    onLongClick = onOpenActions,
+    depth = depth,
   ) {
-    Column(modifier = Modifier.weight(1f)) {
-      Text(
-        text = sessionPresentationTitle(session) { session.key },
-        style = ClawTheme.type.body,
-        color = palette.text,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Text(
-        text = attention?.status ?: sessionListSubtitle(session, fallback = sessionSourceLabel(session.key), activeRunLabel = sessionStateDescription),
-        style = ClawTheme.type.caption,
-        color = palette.muted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
-    if (attention != null) {
-      SidebarAttentionIndicator(attention, palette)
-    } else {
-      activity?.let { SidebarSessionActivityIndicator(activity = it, palette = palette) }
-    }
-    if (session.pinned == true) {
-      Icon(
-        imageVector = Icons.Default.PushPin,
-        contentDescription = nativeString("Pinned"),
-        modifier = Modifier.size(13.dp),
-        tint = palette.muted,
-      )
-    }
-    children?.let { SidebarSessionChildrenToggle(it, palette) }
-  }
-}
-
-@Composable
-private fun SidebarSessionChildrenToggle(
-  children: SidebarSessionChildren,
-  palette: SidebarPalette,
-) {
-  // The toggle merges the count and chevron into one control, read as "3, Expand child sessions".
-  Row(
-    modifier =
-      Modifier
-        .heightIn(min = 48.dp)
-        .clip(RoundedCornerShape(10.dp))
-        .clickable(role = Role.Button, onClick = children.onToggle)
-        .testTag("sidebar-session-children-toggle")
-        .padding(horizontal = 6.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(4.dp),
-  ) {
-    if (!children.expanded) {
-      children.collapsedActivity?.let { SidebarSessionActivityIndicator(activity = it, palette = palette) }
-    }
-    Text(text = children.count.toString(), style = ClawTheme.type.caption, color = palette.muted)
-    Icon(
-      imageVector = if (children.expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-      contentDescription =
-        if (children.expanded) {
-          nativeString("Collapse child sessions")
-        } else {
-          nativeString("Expand child sessions")
-        },
-      tint = palette.muted,
-      modifier = Modifier.size(18.dp),
+    SidebarRowTitle(
+      title = sessionPresentationTitle(session) { session.key },
+      selected = selected,
+      strong = signal == SessionSignal.Unread,
     )
+    signal?.let { SessionSignalMark(it, request) }
+    children?.let { SidebarSessionChildrenToggle(it) }
   }
 }
 
 @Composable
-internal fun SidebarRowSurface(
-  selected: Boolean?,
-  stateDescription: String? = null,
-  palette: SidebarPalette,
-  enabled: Boolean = true,
-  stripeColor: Color? = null,
-  onClick: () -> Unit,
-  dragKey: Any? = null,
-  onDragCommit: ((Int) -> Unit)? = null,
-  onDragActiveChange: (Boolean) -> Unit = {},
-  contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-  content: @Composable RowScope.() -> Unit,
-) {
-  SidebarRowDrag(
-    dragKey = dragKey,
-    enabled = enabled,
-    onDragCommit = onDragCommit,
-    onDragActiveChange = onDragActiveChange,
-  ) { visualDragging, dragModifier ->
-    Row(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .heightIn(min = 48.dp)
-          .clip(RoundedCornerShape(10.dp))
-          .background(
-            if (selected == true) {
-              palette.selection
-            } else if (visualDragging) {
-              palette.elevated
-            } else {
-              Color.Transparent
-            },
-          ).sessionColorStripe(stripeColor)
-          .then(
-            if (selected == null) {
-              Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            } else {
-              Modifier.selectable(enabled = enabled, selected = selected, role = Role.Button, onClick = onClick)
-            },
-          ).then(
-            if (stateDescription == null) {
-              Modifier
-            } else {
-              Modifier.semantics { this.stateDescription = stateDescription }
-            },
-          ).then(dragModifier)
-          .padding(contentPadding),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-      content = content,
-    )
-  }
-}
-
-@Composable
-private fun SidebarRowDrag(
-  dragKey: Any?,
-  enabled: Boolean = true,
-  onDragCommit: ((Int) -> Unit)?,
-  onDragActiveChange: (Boolean) -> Unit,
-  commitOnRelease: Boolean = true,
-  content: @Composable (visualDragging: Boolean, dragModifier: Modifier) -> Unit,
-) {
-  val dragThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
-  val haptic = LocalHapticFeedback.current
-  val currentOnDragCommit by rememberUpdatedState(onDragCommit)
-  val currentOnDragActiveChange by rememberUpdatedState(onDragActiveChange)
-  var dragOffset by remember(dragKey) { mutableFloatStateOf(0f) }
-  var dragging by remember(dragKey) { mutableStateOf(false) }
-  val cancelDrag = {
-    dragOffset = 0f
-    if (dragging) {
-      dragging = false
-      currentOnDragActiveChange(false)
-    }
-  }
-  val finishDrag = {
-    val commit = currentOnDragCommit
-    if (commitOnRelease && commit != null && abs(dragOffset) >= dragThresholdPx) {
-      commit(if (dragOffset < 0f) -1 else 1)
-    }
-    cancelDrag()
-  }
-  val dragModifier =
-    if (!enabled || onDragCommit == null) {
-      Modifier
-    } else {
-      Modifier.pointerInput(dragKey, dragThresholdPx) {
-        // Compose owns pointer cancellation; a fold during a held drag is best effort.
-        detectDragGesturesAfterLongPress(
-          onDragStart = {
-            dragOffset = 0f
-            dragging = true
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            currentOnDragActiveChange(true)
-          },
-          onDragEnd = finishDrag,
-          onDragCancel = cancelDrag,
-        ) { change, dragAmount ->
-          change.consume()
-          dragOffset += dragAmount.y
-          if (!commitOnRelease && abs(dragOffset) >= dragThresholdPx) {
-            val direction = if (dragOffset < 0f) -1 else 1
-            currentOnDragCommit?.invoke(direction)
-            dragOffset -= direction * dragThresholdPx
-          }
-        }
-      }
-    }
-
-  val visualDragging = dragging
+private fun SidebarSessionChildrenToggle(children: SidebarSessionChildren) {
+  val label = nativeString(if (children.expanded) "Collapse child sessions" else "Expand child sessions")
   Box(
     modifier =
       Modifier
-        .fillMaxWidth()
-        .zIndex(if (visualDragging) 1f else 0f)
-        .graphicsLayer {
-          translationY = if (visualDragging) dragOffset else 0f
-          scaleX = if (visualDragging) 1.015f else 1f
-          scaleY = if (visualDragging) 1.015f else 1f
-          shadowElevation = if (visualDragging) 10.dp.toPx() else 0f
-        },
+        .size(ClawTheme.spacing.touchTarget)
+        .clip(CircleShape)
+        .clickable(role = Role.Button, onClick = children.onToggle)
+        .semantics { contentDescription = label }
+        .testTag("sidebar-session-children-toggle"),
+    contentAlignment = Alignment.Center,
   ) {
-    content(visualDragging, dragModifier)
-    if (visualDragging) {
-      HorizontalDivider(
-        color = ClawTheme.colors.primary,
-        thickness = 2.dp,
-        modifier = Modifier.align(if (dragOffset < 0f) Alignment.TopCenter else Alignment.BottomCenter),
-      )
-    }
+    SidebarDisclosureIcon(children.expanded)
   }
+}
+
+@Composable
+internal fun SidebarRow(
+  selected: Boolean?,
+  onClick: () -> Unit,
+  state: String? = null,
+  enabled: Boolean = true,
+  stripeColor: Color? = null,
+  onLongClick: (() -> Unit)? = null,
+  depth: Int = 0,
+  content: @Composable RowScope.() -> Unit,
+) {
+  Row(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .heightIn(min = ClawTheme.spacing.touchTarget)
+        .clip(sidebarRowShape)
+        .background(if (selected == true) ClawTheme.colors.accentSoft else Color.Transparent)
+        .sessionColorStripe(stripeColor)
+        .combinedClickable(
+          enabled = enabled,
+          role = Role.Button,
+          onLongClickLabel = onLongClick?.let { nativeString("Session actions") },
+          onLongClick = onLongClick,
+          onClick = onClick,
+        ).semantics {
+          if (selected != null) this.selected = selected
+          if (state != null) stateDescription = state
+        }.padding(start = 16.dp + sidebarChildIndent * depth, end = 16.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(14.dp),
+    content = content,
+  )
 }

@@ -92,6 +92,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Pin the live CLI session limit per process to a positive integer instead of sizing it automatically (16–64). Above 16, one slot stays reserved for users. Memory checks still apply.",
   "agents.defaults.cliLiveSessionMinFreeMiB":
     "Minimum available host memory in MiB before starting a new CLI live session (default: 1024). Set to 0 to disable the memory check. Lower values increase the risk of running out of memory.",
+  "agents.defaults.cliLiveSessionSwapWeight":
+    "Linux only. Fraction of free swap to count toward the CLI live-session memory floor (0 to 1, default: 0). For example, 0.5 counts half. Swapping can slow turns.",
   "agents.defaults.model.primary": "Primary model (provider/model).",
   "agents.defaults.model.fallbacks":
     "Ordered fallback models (provider/model). Used when the primary model fails.",

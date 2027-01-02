@@ -16,6 +16,7 @@ import {
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
+import { isDiskFull } from "../config/sessions/storage-wait.js";
 import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -716,7 +717,11 @@ async function beginPreparedReplyMessageInjectionTarget(
         recordParticipant();
         settleAcceptance(true);
         if (result?.transcriptCommit === "unconfirmed") {
-          return { status: "indeterminate", errorMessage: result.errorMessage };
+          return {
+            status: "indeterminate",
+            errorMessage: result.errorMessage,
+            diskFull: isDiskFull(result.cause) || undefined,
+          };
         }
         if (targetRunId) {
           await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(

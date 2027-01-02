@@ -103,7 +103,6 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
   #placed = false;
   #reaching = false;
   #frameWork = false;
-  #steps: { direction: "up" | "down"; reach: number; until: number; first: boolean } | null = null;
   #skipped: { rowKey: string; top: number } | null = null;
   #programmatic = false;
   #focusedRowKey: string | null = null;
@@ -429,7 +428,6 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     this.#inner = null;
     this.#placed = false;
     this.#frameWork = false;
-    this.#steps = null;
     this.#skipped = null;
   }
 
@@ -451,9 +449,6 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     const viewport = this.scrollElement;
     this.layout.connect(viewport, this.callbacks);
     this.#attach(viewport);
-    if (this.#frameWork && this.#extend()) {
-      return;
-    }
     this.#positionRail.update();
     this.searchReturn.commitSearchReturn(
       this.callbacks.onRequestEnd ?? (() => this.scrollToEnd({ source: "auto" })),
@@ -645,41 +640,27 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     if (this.renderer.committing || this.#advance()) {
       return true;
     }
-    const step = this.#window.update({
+    const moved = this.#window.update({
       viewport,
       content: this.#inner,
       following: this.position.following,
       moving,
     });
-    if (!step) {
+    if (!moved) {
       const retainedOffset = this.#retainedOffset();
-      if (retainedOffset !== this.#paintedRetainedOffset) {
-        this.#paintedRetainedOffset = retainedOffset;
-        this.#repaint();
-        return true;
+      if (retainedOffset === this.#paintedRetainedOffset) {
+        this.#frameWork = false;
+        return false;
       }
-      this.#frameWork = false;
-      return false;
+      this.#paintedRetainedOffset = retainedOffset;
     }
-    if (step.direction) {
-      this.#steps = {
-        direction: step.direction,
-        reach: step.reach,
-        until: performance.now() + step.budget,
-        first: true,
-      };
-    }
-    if (step.moved) {
-      this.#repaint();
-    } else {
-      this.#extend();
-    }
+    this.#repaint();
     return true;
   }
 
   #advance(): boolean {
     const viewport = this.scrollElement;
-    if (!viewport?.clientHeight || this.#extend()) {
+    if (!viewport?.clientHeight) {
       return true;
     }
     this.#reach();
@@ -687,22 +668,6 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
       this.#mountSkipped(viewport);
     }
     return this.renderer.committing;
-  }
-
-  #extend(): boolean {
-    const steps = this.#steps;
-    if (
-      steps &&
-      !this.#target &&
-      (steps.first ||
-        (performance.now() < steps.until && !this.#window.reached(steps.direction, steps.reach))) &&
-      this.#window.extend(steps.direction)
-    ) {
-      steps.first = false;
-      return this.#repaint();
-    }
-    this.#steps = null;
-    return false;
   }
 
   #mountSkipped(viewport: HTMLElement): void {
@@ -750,7 +715,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
   }
 
   #stopAtStart(view: number): boolean {
-    const hit = this.position.takeStartHit();
+    const hit = this.position.takeStartHit() && this.startDistance <= 1;
     if (this.position.following) {
       return false;
     }
