@@ -105,7 +105,6 @@ function restartOwnSystemdUserUnit(): void {
     hasSystemdUnitDependents(unit) ||
     hasSystemdUnitExitActions(unit) ||
     !hasOnlyGeneratedDependencies(unit) ||
-    // A queued restart job can expire while cgroup cleanup is still stopping the unit.
     unit.jobtimeoutusec !== "infinity" ||
     unit.jobrunningtimeoutusec !== "infinity" ||
     !canStartWithoutRateLimit(unit)
