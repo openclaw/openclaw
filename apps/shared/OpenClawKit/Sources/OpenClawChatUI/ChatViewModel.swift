@@ -396,6 +396,9 @@ public final class OpenClawChatViewModel {
 
     var legacySessions: [OpenClawChatSessionEntry] = []
     var openSessionRowRevision = 0
+    var sessionDisplayNamesRevision = 0
+    @ObservationIgnored var observedLegacyAddressedNames: [String: String?] = [:]
+    @ObservationIgnored var observedLegacyAddressedNamesOverflowed = false
     var unobservedLegacySessions: [OpenClawChatSessionEntry] {
         self._legacySessions
     }
