@@ -74,6 +74,8 @@ Common commands
 - Docs export: `gog docs export <docId> --format txt --out /tmp/doc.txt`
 - Docs cat: `gog docs cat <docId>`
 
+To verify a Sheets update or append, request `--json` and pass the returned `updatedRange` to `gog sheets get <sheetId> "<updatedRange>" --json` using the same account. For an append, the input range finds the table; it is not necessarily the range that was written. If an append times out without a response, check whether the row is already present before retrying.
+
 Calendar Colors
 
 - Use `gog calendar colors` to see all available event colors (IDs 1-11)
