@@ -191,11 +191,15 @@ export function restoreChatEditorDraft(
   return { draft: result.editorText ?? "", attachments, editorAttachmentsIncomplete: incomplete };
 }
 
-function beginChatBranchChange(state: ChatState, isCurrent: () => boolean, rewindEntryId?: string) {
+function beginChatBranchChange(
+  state: ChatState,
+  isCurrent: () => boolean,
+  ownsRewind?: (id: string) => boolean,
+) {
   state.chatInputRecall?.pending?.controller.abort();
   const changes = (chatHistoryRequests(state).branchChanges ??= new Set());
   const ready = Promise.withResolvers<boolean>();
-  const change = { isCurrent, ready: ready.promise, rewindEntryId };
+  const change = { isCurrent, ready: ready.promise, ownsRewind };
   changes.add(change);
   return (history?: ReturnType<typeof loadChatHistory>) => {
     if (changes.delete(change)) {
@@ -233,7 +237,8 @@ export async function rewindChatHistory(
   const composerSignature = readComposer();
   const attachmentReadSignal = attachmentReads.readSignal;
   const ownsComposer = captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
-  const finishChange = beginChatBranchChange(state, viewIsCurrent, entryId);
+  const ownsRewind = (id: string) => id === entryId && ownsComposer();
+  const finishChange = beginChatBranchChange(state, viewIsCurrent, ownsRewind);
   try {
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
