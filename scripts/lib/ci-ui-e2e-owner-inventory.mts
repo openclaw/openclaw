@@ -1531,6 +1531,15 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ],
   ),
   pageWatch(
+    "ui/src/e2e/route-asset-requests.e2e.test.ts",
+    ["model-providers", "model-setup", "plugins", "skills"],
+    [
+      "ui/src/components/wizard-login-controller.tsx",
+      "ui/src/pages/model-setup/wizard-view-solid.tsx",
+      "ui/src/pages/plugins/plugins-page-view.tsx",
+    ],
+  ),
+  pageWatch(
     "ui/src/e2e/route-css.e2e.test.ts",
     ["chat", "cron", "skills"],
     ["ui/src/pages/chat/chat-page.tsx"],
@@ -1817,6 +1826,14 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     "ui/src/e2e/settings-config-recovery.e2e.test.ts",
     ["config"],
     ["ui/src/components/settings-save-indicator.ts"],
+  ),
+  pageWatch(
+    "ui/src/e2e/settings-loading-skeletons.e2e.test.ts",
+    ["model-providers", "plugins"],
+    [
+      "ui/src/pages/model-providers/model-providers-controller.ts",
+      "ui/src/pages/model-providers/view.tsx",
+    ],
   ),
   pageWatch("ui/src/e2e/settings-message-width.e2e.test.ts", ["chat", "config"]),
   pageWatch(
