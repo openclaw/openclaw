@@ -15,6 +15,7 @@ import {
   suspendingGatewayError,
 } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -195,6 +196,36 @@ describe("transient outbox delivery recovery", () => {
       });
     },
   );
+
+  it("resends an unsaved first message once when the reader switches chats meanwhile", async () => {
+    useFakeClock();
+    failStorage();
+    const send = vi
+      .fn((params: unknown) => ({ runId: started(params).runId, status: "ok" }))
+      .mockRejectedValueOnce(pendingAdmission());
+    const host = makeChatHost({
+      sessionKey: "agent:main:fresh",
+      currentSessionId: null,
+      chatDisplayedLeafEntryId: null,
+      chatMessage: "Retain this input",
+      requestHandlers: { "chat.history": { messages: [] }, "chat.send": send },
+    });
+    await handleSendChat(host);
+    const subscription = Promise.withResolvers<boolean>();
+    const requests = chatHistoryRequests(host);
+    requests.subscriptionReady = subscription.promise;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(send).toHaveBeenCalledTimes(1);
+    Object.assign(host, { sessionKey: "agent:main:other", currentSessionId: "other-session" });
+    requests.subscriptionReady = undefined;
+    subscription.resolve(true);
+    await waitForFast(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.calls[1]?.[0]).toMatchObject({
+      sessionKey: "agent:main:fresh",
+      idempotencyKey: requireRecord(send.mock.calls[0]?.[0], "first send").idempotencyKey,
+    });
+    await waitForFast(() => expect(chatOutboxOwner(host).allItems(host)).toEqual([]));
+  });
 
   const cases = ["timeout", "admission", "reset", "replacement"];
   it.each(cases)("pins background replay after %s", async (cause) => {

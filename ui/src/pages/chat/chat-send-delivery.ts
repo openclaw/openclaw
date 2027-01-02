@@ -111,7 +111,11 @@ export async function sendQueuedChatMessage(
       }
       return failPreparation(t("chat.sendErrors.activeLeafChanged"));
     }
-    const confirmedEmpty = queued && !queued.sessionId && queued.expectedLeafEntryId === null;
+    const confirmedEmpty =
+      queued &&
+      !queued.admissionPending &&
+      !queued.sessionId &&
+      queued.expectedLeafEntryId === null;
     if (confirmedEmpty && startedSessionKey && host.sessionKey !== startedSessionKey) {
       preparationFailure = "pending";
       return false;
