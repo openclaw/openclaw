@@ -58,6 +58,7 @@ async function appendBranchEntry(params: {
   entry: SessionBranchEntry;
   rewrittenEntryIds: ReadonlyMap<string, string>;
   appendMessage: RewriteMessageAppender;
+  copyClippedLabel: (sourceId: string) => string | undefined;
   replacement?: AgentMessage;
 }): Promise<string> {
   const { sessionManager, entry, rewrittenEntryIds, appendMessage } = params;
@@ -129,9 +130,12 @@ async function appendBranchEntry(params: {
         entry.fromHook,
       );
     default:
-      return sessionManager.appendLabelChangeAsync(
-        remapEntryId(entry.targetId, rewrittenEntryIds) ?? entry.targetId,
-        entry.label,
+      return (
+        params.copyClippedLabel(entry.id) ??
+        sessionManager.appendLabelChangeAsync(
+          remapEntryId(entry.targetId, rewrittenEntryIds) ?? entry.targetId,
+          entry.label,
+        )
       );
   }
 }
@@ -206,6 +210,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
       entry,
       rewrittenEntryIds,
       appendMessage,
+      copyClippedLabel: rewrite.copyClippedLabel,
       replacement: entry.type === "message" ? selected.get(entry.id) : undefined,
     });
     rewrittenEntryIds.set(entry.id, newEntryId);

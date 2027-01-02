@@ -361,6 +361,48 @@ it.each(["before", "after"])(
   },
 );
 
+it("keeps a bookmark on a clipped message when editing the visible tail", async () => {
+  const { target, directory } = await persistedTarget("rewrite-clipped-label");
+  const seed = await SessionManager.openAsync(target, directory);
+  const first = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("kept", 1)),
+    "original",
+  );
+  const second = expectDefined(await seed.appendMessageAsync(makeUserMessage("before", 2)), "edit");
+  const bookmark = await seed.appendLabelChangeAsync(first, "bookmark");
+  await waitForSessionTranscriptProjection(target);
+  const limits = { maxEvents: 2, maxBytes: 4096 };
+  const view = await SessionManager.openAsync(target, directory, limits);
+  expect(view.getLeafId()).toBe(second);
+  expect(view.getAppendParentId()).toBe(bookmark);
+  await expect(view.appendLabelChangeAsync(first, "new")).rejects.toThrow("not found");
+  await expect(rewrite(view, second, makeUserMessage("after", 2))).resolves.toMatchObject({
+    changed: true,
+  });
+  await waitForSessionTranscriptProjection(target);
+  const full = await SessionManager.openAsync(target, directory);
+  const branch = full.getBranch();
+  expect(branch).toMatchObject([
+    { type: "message", id: first },
+    { type: "message", parentId: first, message: { content: "after" } },
+    { type: "label", targetId: first, label: "bookmark" },
+  ]);
+  const edited = branch[1]!.id;
+  const copied = branch[2]!.id;
+  expect(copied).not.toBe(bookmark);
+  expect(branch[2]!.parentId).toBe(edited);
+  expect(full.getLabel(first)).toBe("bookmark");
+  const reopened = await SessionManager.openAsync(target, directory, limits);
+  for (const bounded of [view, reopened]) {
+    expect(bounded.getLeafId()).toBe(edited);
+    expect(bounded.getAppendParentId()).toBe(copied);
+    expect(bounded.getLabel(first)).toBeUndefined();
+  }
+  await reopened.appendMessageAsync(makeUserMessage("more", 3));
+  const final = await SessionManager.openAsync(target, directory);
+  expect(final.getBranch().at(-1)?.parentId).toBe(copied);
+});
+
 it("keeps the stored compaction start even when the window starts later", async () => {
   const { target, directory } = await persistedTarget("rewrite-truncated-retention");
   const seed = await SessionManager.openAsync(target, directory);

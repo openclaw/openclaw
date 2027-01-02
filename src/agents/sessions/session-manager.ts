@@ -70,6 +70,7 @@ import {
   sessionManagerReadTranscriptStart,
 } from "./session-manager-current-turn.js";
 import type { TranscriptRewriteSuffix } from "./session-manager-hydration.js";
+import { generateSessionEntryId } from "./session-manager-id.js";
 import { prepareSessionManagerSync } from "./session-manager-incognito-scope.js";
 import {
   prepareSessionManagerHydration,
@@ -357,7 +358,7 @@ export class SessionManager extends SessionManagerBranching {
         };
         const rewrite = this.prepareTranscriptRewriteView(undefined, undefined, assertPrepared);
         return {
-          sessionManager: rewrite.sessionManager,
+          ...rewrite,
           commit: async (ids: ReadonlyMap<string, string>) => {
             assertPrepared();
             return withSessionManagerWrite(this, () => {
@@ -470,7 +471,7 @@ export class SessionManager extends SessionManagerBranching {
         suffix,
       );
       return {
-        sessionManager: rewrite.sessionManager,
+        ...rewrite,
         commit: (ids: ReadonlyMap<string, string>) =>
           withSessionManagerWrite(this, () => runSessionPersistenceAsync(rewrite.commit(ids))),
       };
@@ -571,6 +572,19 @@ export class SessionManager extends SessionManagerBranching {
     }
     return {
       sessionManager: prepared,
+      copyClippedLabel: (sourceId: string) => {
+        const source = suffix?.omitted.get(sourceId);
+        if (source?.type !== "label" || prepared.byId.has(source.targetId)) {
+          return undefined;
+        }
+        // Only replay a label read from this suffix. A new label must still prove
+        // its target is loaded, even when the session has older stored messages.
+        return prepared.appendEntry({
+          ...source,
+          id: generateSessionEntryId(),
+          parentId: prepared.appendParentId,
+        }).entry.id;
+      },
       commit: function* (
         this: SessionManager,
         rewrittenEntryIds: ReadonlyMap<string, string>,
@@ -634,12 +648,16 @@ export class SessionManager extends SessionManagerBranching {
             Object.assign(entry, { supersedesEntryId: original?.id });
           }
         }
-        publication.buildIndex();
-        for (const [id, parent] of this.opaqueParentsById) {
-          publication.opaqueParentsById.set(id, parent);
-        }
-        for (const [id, parent] of this.logicalParentsById) {
-          publication.logicalParentsById.set(id, parent);
+        // Bounded replay needs the staged index until the leaf is selected. Rebuilding
+        // would hide labels with clipped targets before retainRewriteWindow can bridge them.
+        if (!suffix) {
+          publication.buildIndex();
+          for (const [id, parent] of this.opaqueParentsById) {
+            publication.opaqueParentsById.set(id, parent);
+          }
+          for (const [id, parent] of this.logicalParentsById) {
+            publication.logicalParentsById.set(id, parent);
+          }
         }
         const last = entries.at(-1);
         const leaf = last
