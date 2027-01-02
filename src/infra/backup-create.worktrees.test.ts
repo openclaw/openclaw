@@ -49,10 +49,10 @@ describe("backup managed workspaces", () => {
         }
       });
       const workspace = state.statePath("worktree-projections");
-      await fs.mkdir(workspace, { mode: 0o111 });
       await state.writeConfig({ agents: { defaults: { workspace } } });
       const original = await fs.readFile(databasePath);
-      const archive = await createVerifiedBackup(state);
+      await fs.mkdir(workspace, { mode: 0o111 });
+      const archive = await createVerifiedBackup(state).finally(() => fs.chmod(workspace, 0o700));
       const restored = await restoreBackup(state, archive);
       const restoredPath = (source: string) =>
         path.join(restored.targetPath, buildBackupArchivePath(archive.archiveRoot, source));
