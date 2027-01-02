@@ -1,5 +1,9 @@
 import { createManagedHandoffBootIdentityReader } from "../infra/update-managed-service-handoff-boot.js";
-import { getFileLockProcessStartTime, isPidDefinitelyDead } from "../shared/pid-alive.js";
+import {
+  getFileLockProcessStartTime,
+  getProcessStartTime,
+  isPidDefinitelyDead,
+} from "../shared/pid-alive.js";
 
 let bootIdentity: string | null | undefined;
 
@@ -41,4 +45,11 @@ export function inspectNodeWorkerProcessIdentity(
     return isPidDefinitelyDead(identity.pid) ? "dead" : "live";
   }
   return isPidDefinitelyDead(identity.pid) ? "dead" : "unknown";
+}
+
+export function nodeWorkerProcessPredatesPidNamespace(
+  identity: NodeWorkerProcessIdentity,
+): boolean {
+  const namespaceStartTime = getProcessStartTime(1);
+  return namespaceStartTime !== null && identity.startTime < namespaceStartTime;
 }
