@@ -1,17 +1,12 @@
 import { type FunctionResponse, FunctionResponseScheduling } from "@google/genai";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export type GoogleLiveSerializedFunctionResponse = {
-  payload: FunctionResponse;
-  serialized: string;
-};
-
 export function buildGoogleLiveFunctionResponse(params: {
   callId: string;
   name: string;
   result: unknown;
   consult?: { interim: boolean; spokeInCallingTurn: boolean };
-}): GoogleLiveSerializedFunctionResponse {
+}): FunctionResponse {
   const { callId, name, result, consult } = params;
   const wrapsResult = !isRecord(result);
   const functionResponse: FunctionResponse = {
@@ -36,5 +31,5 @@ export function buildGoogleLiveFunctionResponse(params: {
       payload.willContinue = true;
     }
   }
-  return { payload, serialized: JSON.stringify(payload) };
+  return payload;
 }
