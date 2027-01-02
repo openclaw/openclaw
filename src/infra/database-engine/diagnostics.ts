@@ -23,7 +23,8 @@ import type { PortDescriptor } from "./port-types.js";
 import {
   assessPostgresReader,
   postgresReaderFallback,
-  readerPositionSql,
+  readerIdentitySql,
+  readerLagSql,
   readerPlatformSql,
 } from "./postgres-reader.js";
 import { readPostgresStoreMetadata, withPostgresConnection } from "./postgres-store-metadata.js";
@@ -145,16 +146,24 @@ async function inspectPostgres(
                         "SELECT set_config('application_name', 'openclaw:reader:doctor', false), set_config('default_transaction_read_only', 'on', false)",
                       );
                       const platform = await reader.query<{ aurora: number }>(readerPlatformSql);
+                      const lag = await reader.query<Record<string, unknown>>(
+                        readerLagSql(platform.rows[0]?.aurora === 1),
+                      );
                       const response = await reader.query<Record<string, unknown>>(
-                        readerPositionSql(engine.namespace, platform.rows[0]?.aurora === 1),
+                        readerIdentitySql(engine.namespace),
                       );
                       return assessPostgresReader(
                         { ...position, database: result.database },
-                        response.rows[0],
+                        { ...response.rows[0], ...lag.rows[0] },
                         maxLagMs,
                       );
                     },
-                    { connectionTimeoutMillis: timeoutMs, query_timeout: timeoutMs },
+                    {
+                      connectionTimeoutMillis: timeoutMs,
+                      query_timeout: timeoutMs,
+                      signal: AbortSignal.timeout(timeoutMs),
+                      deferControl: true,
+                    },
                   ).catch(() => postgresReaderFallback("unreachable"));
                 }
               }

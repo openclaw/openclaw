@@ -6,11 +6,13 @@ import { createChannelIngressQueue } from "../../channels/message/ingress-queue.
 import { withOpenClawStateDatabaseReadSnapshot } from "../../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { getDatabaseEngineSelection, withDatabaseEngineSelection } from "./context.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 import { postgresReaderStatus } from "./postgres-reader-status.js";
+import { tryPostgresReport } from "./postgres-report.worker.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () => {
   const state = useMixedAgentPair("postgres", "sqlite");
@@ -29,7 +31,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () =
     expect(await queue.claim("head", { ownerId: "worker" })).toBeTruthy();
     await queue.enqueue("follower", {}, { laneKey: "lane", receivedAt: claimedAt - 1 });
 
-    using _ = vi.spyOn(Date, "now").mockReturnValue(claimedAt + INGRESS_CLAIM_LEASE_MS);
+    using clock = vi.spyOn(Date, "now").mockReturnValue(claimedAt + INGRESS_CLAIM_LEASE_MS);
     const selection = getDatabaseEngineSelection()!;
     expect(selection.postgres?.reader).toBeUndefined();
     const { pressure } = await countChannelIngressQueueHealth(state.root);
@@ -59,18 +61,46 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () =
     if (typeof replica === "string") {
       await check(replica, "available");
       const reader = { connection: replica, maxLagMs: 60_000, timeoutMs: 1_500 };
+      using calls = vi.spyOn(PostgresSyncConnection.prototype, "prepare");
+      using transaction = vi.spyOn(PostgresSyncConnection.prototype, "exec");
+      const writer = database.db;
+      if (!isPostgresSqlConnection(writer)) {
+        throw new Error("PostgreSQL writer expected");
+      }
+      const reportRead = withEngineStoreAdmission(() =>
+        tryPostgresReport(writer, reader, (db) => db.isTransaction),
+      );
+      expect(reportRead.value).toBe(true);
+      const lag = calls.mock.calls.findIndex(([sql]) =>
+        sql.includes("pg_last_xact_replay_timestamp"),
+      );
+      const identity = calls.mock.calls.findIndex(([sql]) => sql.includes("openclaw_schema_meta"));
+      const begin = transaction.mock.calls.findIndex(([sql]) => sql.startsWith("BEGIN"));
+      expect(calls.mock.invocationCallOrder[lag]).toBeLessThan(
+        transaction.mock.invocationCallOrder[begin]!,
+      );
+      expect(calls.mock.invocationCallOrder[identity]).toBeGreaterThan(
+        transaction.mock.invocationCallOrder[begin]!,
+      );
       await withDatabaseEngineSelection(
         { ...selection, postgres: { ...selection.postgres!, reader } },
         async () => {
           const context = captureOpenClawStateReadWorkerContext();
           const read = () => countChannelIngressQueueHealth(state.root, context);
-          _.mockReturnValue(claimedAt + INGRESS_CLAIM_LEASE_MS - 1000);
-          const started = performance.now();
+          clock.mockReturnValue(claimedAt + INGRESS_CLAIM_LEASE_MS - 1000);
           const report = await read();
-          expect.soft(report.expiresAt).toBeLessThanOrEqual(started + 1002);
+          expect(report.expiresAt).toBeLessThanOrEqual(performance.now() + 1000);
           const held = await withOpenClawStateDatabaseReadSnapshot(read);
           expect(held.expiresAt).toBeUndefined();
           expect(held.pressure).toEqual([]);
+          const last = postgresReaderStatus(reader);
+          expect(last.routing).toBe("reader");
+          await countChannelIngressQueueHealth(state.root, context, true);
+          expect(postgresReaderStatus(reader)).toMatchObject({
+            routing: "writer",
+            reason: "expired",
+            lagMs: last.lagMs,
+          });
         },
       );
     }

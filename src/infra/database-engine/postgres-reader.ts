@@ -13,6 +13,7 @@ export type PostgresReaderStatus = {
     | "wrong-store"
     | "unknown-lag"
     | "lagging"
+    | "expired"
     | "read-failed";
 };
 
@@ -34,14 +35,15 @@ export function postgresReaderFallback(
 export const readerPlatformSql =
   "SELECT (pg_catalog.to_regprocedure('pg_catalog.aurora_replica_status()') IS NOT NULL)::int AS aurora";
 
-export function readerPositionSql(namespace: string, aurora: boolean) {
-  const position = aurora
-    ? "(session_id <> 'MASTER_SESSION_ID')::int AS replica, replica_lag_in_msec::float8 AS lag_ms"
-    : "pg_is_in_recovery()::int AS replica, (extract(epoch FROM clock_timestamp() - pg_last_xact_replay_timestamp()) * 1000)::float8 AS lag_ms";
-  return `SELECT current_setting('transaction_read_only') AS read_only, ${position}, current_database() AS database, store_id, version::int, ddl_hash
-    FROM ${quoteSqliteIdentifier(namespace)}.openclaw_schema_meta
-    ${aurora ? "CROSS JOIN pg_catalog.aurora_replica_status()" : ""} WHERE store = 'state'
-    ${aurora ? "AND server_id = pg_catalog.aurora_db_instance_identifier()" : ""}`;
+export function readerLagSql(aurora: boolean) {
+  return aurora
+    ? "SELECT (session_id <> 'MASTER_SESSION_ID')::int AS replica, replica_lag_in_msec::float8 AS lag_ms FROM pg_catalog.aurora_replica_status() WHERE server_id = pg_catalog.aurora_db_instance_identifier()"
+    : "SELECT pg_is_in_recovery()::int AS replica, (extract(epoch FROM clock_timestamp() - pg_last_xact_replay_timestamp()) * 1000)::float8 AS lag_ms";
+}
+
+export function readerIdentitySql(namespace: string) {
+  return `SELECT current_setting('transaction_read_only') AS read_only, current_database() AS database, store_id, version::int, ddl_hash
+    FROM ${quoteSqliteIdentifier(namespace)}.openclaw_schema_meta WHERE store = 'state'`;
 }
 
 export function assessPostgresReader(

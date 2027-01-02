@@ -1,6 +1,7 @@
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import {
   observePostgresReader,
+  postgresReaderStatus,
   shouldProbePostgresReader,
 } from "../../infra/database-engine/postgres-reader-status.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -91,6 +92,12 @@ export async function countChannelIngressQueueHealth(
       return { failed: failed ?? [], pressure: pressure ?? [] };
     }
     const status = reply.result.reader;
+    if (reader && writerOnly) {
+      const last = postgresReaderStatus(reader);
+      if (last.routing === "reader") {
+        observePostgresReader(reader, { ...last, routing: "writer", reason: "expired" });
+      }
+    }
     if (reader && status) {
       observePostgresReader(reader, status);
       if (status.routing === "reader" && reply.result.failed && reply.result.pressure) {

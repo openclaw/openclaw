@@ -6,7 +6,8 @@ import { getPostgresPhysicalFacts } from "./physical-facts.js";
 import {
   assessPostgresReader,
   postgresReaderFallback,
-  readerPositionSql,
+  readerIdentitySql,
+  readerLagSql,
   readerPlatformSql,
   type PostgresReaderStatus,
 } from "./postgres-reader.js";
@@ -46,10 +47,11 @@ export function tryPostgresReport<T>(
       },
     );
     const db = replica;
+    const aurora = db.prepare(readerPlatformSql).get()?.aurora === 1;
+    const position = db.prepare(readerLagSql(aurora)).get();
     return runPostgresReadSnapshotSync(db, () => {
-      const aurora = db.prepare(readerPlatformSql).get()?.aurora === 1;
-      const sample = db.prepare(readerPositionSql(facts.namespace, aurora)).get();
-      const status = assessPostgresReader(identity, sample, reader.maxLagMs);
+      const store = db.prepare(readerIdentitySql(facts.namespace)).get();
+      const status = assessPostgresReader(identity, { ...store, ...position }, reader.maxLagMs);
       if (status.routing !== "reader") {
         return { status };
       }
