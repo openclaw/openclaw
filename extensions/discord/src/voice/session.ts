@@ -97,6 +97,8 @@ export type VoiceGuildLifecycle =
   | { status: "stopped"; generation: number; reason: string };
 
 export type VoiceSessionEntry = {
+  voiceSession?: Pick<VoiceSessionEntry, "route" | "agentSessionContext">;
+  targetUserIds?: string[];
   generation: number;
   captureOnly: boolean;
   autoJoinWhenOccupied: boolean;

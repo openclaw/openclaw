@@ -58,6 +58,7 @@ export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   tree: ScopeTree;
   path: string[];
   needsName?: boolean;
+  hasNameRules?: boolean;
   stricterEntries?: Array<ScopeTree["scopes"][string]>;
 } {
   const guilds =
@@ -82,6 +83,7 @@ export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   };
   // A thread's own entry wins, then its parent channel's, then an unresolved name key.
   const idKey = findIdKey(params.groupId) ?? findIdKey(params.groupParentId);
+  const nameRules = idKey === undefined ? listDiscordChannelNameRules(channels) : [];
   const nameKeys =
     idKey === undefined
       ? [...new Set(listDiscordChannelNameKeys(params.groupChannel))].filter((key) =>
@@ -107,9 +109,8 @@ export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   return {
     tree: { scopes: { guild, ...(channel ? { channel } : {}) } },
     path: channel ? ["guild", "channel"] : ["guild"],
-    needsName:
-      idKey === undefined &&
-      listDiscordChannelNameRules(channels).some((rule) => rule.tools ?? rule.toolsBySender),
+    needsName: nameRules.some((rule) => rule.tools ?? rule.toolsBySender),
+    hasNameRules: nameRules.length > 0,
     stricterEntries: nameKeys.flatMap((key) => (key === channelKey ? [] : (channels?.[key] ?? []))),
   };
 }

@@ -196,6 +196,9 @@ export class DiscordVoiceManager {
       const session = entry.agentSessionContext;
       const sessionChannelId = session.groupParentId ?? session.groupId ?? "";
       entry.channelName = names.get(entry.channelId) ?? entry.channelName;
+      if (entry.voiceSession) {
+        entry.voiceSession.agentSessionContext.groupChannel = entry.channelName;
+      }
       session.groupChannel = names.get(sessionChannelId) ?? session.groupChannel;
     }
   }

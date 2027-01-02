@@ -252,6 +252,8 @@ export class DiscordVoiceSessions {
     };
     let agentSessionMode: "voice" | "target" = "voice";
     let agentSessionTarget: string | undefined;
+    let voiceSession: VoiceSessionEntry["voiceSession"];
+    let targetUserIds = [""];
     try {
       const routeParams = {
         ...this.params,
@@ -266,6 +268,7 @@ export class DiscordVoiceSessions {
         peer: { kind: "channel", id: sessionChannelId },
       });
       route = voiceRoute;
+      const ownSession = { route, agentSessionContext };
       const agentSession = routeParams.voiceConfig?.agentSession;
       if (agentSession?.mode === "target") {
         const target = agentSession.target?.trim();
@@ -286,6 +289,7 @@ export class DiscordVoiceSessions {
         });
         if (parsed.kind === "user") {
           agentSessionContext = {};
+          targetUserIds = [parsed.id];
         } else {
           const targetChannel =
             parsed.id === channelInfo.id
@@ -305,6 +309,7 @@ export class DiscordVoiceSessions {
             directUserId,
             conversationId: targetChannel.id,
           });
+          targetUserIds = targetChannel.recipients?.map(({ id }) => id) ?? [];
           const { client } = this.params;
           const isThread = isDiscordThreadChannelType(targetChannel.type);
           const groupParentId = isThread ? (targetChannel.parentId ?? "") : undefined;
@@ -324,6 +329,7 @@ export class DiscordVoiceSessions {
           peer,
         });
         agentSessionMode = "target";
+        voiceSession = ownSession;
         agentSessionTarget = parsed.normalized;
       }
     } catch (err) {
@@ -400,6 +406,8 @@ export class DiscordVoiceSessions {
       voiceSessionKey: voiceRoute.sessionKey,
       agentSessionContext,
       route,
+      voiceSession,
+      targetUserIds,
       audio,
       processingQueue: Promise.resolve(),
       conversations: new DiscordVoiceConversationQueue(),

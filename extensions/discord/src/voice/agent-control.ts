@@ -42,16 +42,17 @@ async function controlDiscordVoiceAgentRun(params: DiscordVoiceAgentControlParam
     }
   };
   assertCurrent();
+  const { route, agentSessionContext } = (context ?? params.context).session;
   return controlRealtimeVoiceAgentRun({
-    sessionKey: params.entry.route.sessionKey,
+    sessionKey: route.sessionKey,
     text: params.text,
     ...(params.mode !== undefined ? { mode: params.mode } : {}),
     assertCurrent,
     getToolAuthorityOverlayAsync: async () => {
       assertCurrent();
       const session = await getDiscordRuntime().agent.session.getSessionEntryAsync({
-        agentId: params.entry.route.agentId,
-        sessionKey: params.entry.route.sessionKey,
+        agentId: route.agentId,
+        sessionKey: route.sessionKey,
         readConsistency: "latest",
       });
       assertCurrent();
@@ -59,7 +60,7 @@ async function controlDiscordVoiceAgentRun(params: DiscordVoiceAgentControlParam
         originatingChannel: "discord",
         messageProvider: "discord-voice",
         agentAccountId: params.accountId,
-        ...params.entry.agentSessionContext,
+        ...agentSessionContext,
         senderId: params.userId,
         senderName: context?.senderName,
         senderUsername: context?.senderUsername,

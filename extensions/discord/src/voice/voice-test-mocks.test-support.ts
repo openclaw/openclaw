@@ -390,29 +390,34 @@ vi.mock("./participant-context.js", async (importOriginal) => {
       }
       const context = mocks.syntheticVoiceAdmissions.get(args[0].entry)?.get(args[0].userId);
       return context
-        ? Promise.resolve(context)
+        ? Promise.resolve({ session: args[0].entry, ...context })
         : actual.resolveDiscordVoiceIngressContextWithParticipants(...args);
     },
   };
 });
 
 // mock-isolation: the voice harness supplies its own plugin runtime and credentials.
-vi.mock("../runtime.js", () => ({
-  getOptionalDiscordRuntime: vi.fn(() => ({
-    mediaUnderstanding: { transcribeAudioFile: mocks.transcribeAudioFileMock },
-  })),
-  getDiscordRuntime: () => ({
-    agent: {
-      runCommandFromIngress: mocks.agentCommandMock,
-      session: { getSessionEntryAsync: async () => undefined },
-    },
-    mediaUnderstanding: {
-      transcribeAudioFile: mocks.transcribeAudioFileMock,
-    },
-    tts: {
-      prepareTtsRequest: mocks.prepareTtsRequestMock,
-      textToSpeechStream: mocks.textToSpeechStreamMock,
-      textToSpeech: mocks.textToSpeechMock,
-    },
-  }),
-}));
+vi.mock("../runtime.js", async () => {
+  const { createPluginRuntimeMock } = await import("openclaw/plugin-sdk/channel-test-helpers");
+  const { channel } = createPluginRuntimeMock();
+  return {
+    getOptionalDiscordRuntime: vi.fn(() => ({
+      mediaUnderstanding: { transcribeAudioFile: mocks.transcribeAudioFileMock },
+    })),
+    getDiscordRuntime: () => ({
+      channel,
+      agent: {
+        runCommandFromIngress: mocks.agentCommandMock,
+        session: { getSessionEntryAsync: async () => undefined },
+      },
+      mediaUnderstanding: {
+        transcribeAudioFile: mocks.transcribeAudioFileMock,
+      },
+      tts: {
+        prepareTtsRequest: mocks.prepareTtsRequestMock,
+        textToSpeechStream: mocks.textToSpeechStreamMock,
+        textToSpeech: mocks.textToSpeechMock,
+      },
+    }),
+  };
+});
