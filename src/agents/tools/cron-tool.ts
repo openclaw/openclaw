@@ -459,6 +459,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               const target = await readTarget(id);
               const removed = await callGateway("cron.remove", gatewayOpts, {
                 id,
+                ...(params.agentCreatedOnly === true ? { agentCreatedOnly: true } : {}),
                 ...(target ? { expectedConfigRevision: target.configRevision } : {}),
               });
               if (isRecord(removed) && removed.removed === true) {

@@ -143,6 +143,7 @@ export function resolveCronMutationCommitGuard(
     allowCurrentJob?: boolean;
     allowPersonalEdit?: boolean;
     allowPersonalRun?: boolean;
+    agentCreatedOnly?: { profileId: string | undefined };
     acceptingOwner?: string;
     expectedConfigRevision?: string;
   },
@@ -179,6 +180,22 @@ export function resolveCronMutationCommitGuard(
         throw new TypeError("Automation no longer exists.");
       }
       assertHumanCronJobAccess(jobScope.human, job, jobScope.acceptingOwner);
+      if (jobScope.agentCreatedOnly) {
+        const scope = jobScope.callerScope;
+        const creator = job.createdActor?.delegatedBy;
+        if (
+          !scope ||
+          creator?.type !== "human" ||
+          creator.id !== jobScope.agentCreatedOnly.profileId ||
+          creator.id !== job.ownerProfileId ||
+          job.pluginCommand ||
+          !cronTrustedJobOwnedByCaller(job, scope, { requireAccount: true })
+        ) {
+          throw new TypeError(
+            "You can only remove automations you created for this person in this conversation.",
+          );
+        }
+      }
       if (options?.modelJobPolicy) {
         assertHumanCronExecutionAccess(
           jobScope.human,

@@ -743,14 +743,15 @@ export const cronHandlers: GatewayRequestHandlers = {
     validateCronRemoveParams,
     async (request, { human, jobId, callerScope, job }) => {
       const { params, respond, context, client } = request;
+      const editor =
+        callerScope?.personalProfileId ??
+        client?.internal?.operatorRunAuthority?.profileId ??
+        (params.agentCreatedOnly ? callerScope?.creatorProfileId : undefined);
       if (
         callerScope &&
         !callerScope.manageAll &&
         callerScope.currentJobId !== jobId &&
-        isAnotherPersonsCronJob(
-          job,
-          callerScope.personalProfileId ?? client?.internal?.operatorRunAuthority?.profileId,
-        )
+        isAnotherPersonsCronJob(job, editor)
       ) {
         respond(
           false,
@@ -776,6 +777,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           callerScope,
           jobId,
           allowCurrentJob: usesCurrentJobCapability,
+          agentCreatedOnly: params.agentCreatedOnly ? { profileId: editor } : undefined,
           expectedConfigRevision,
         });
         const identity = client?.internal?.agentRuntimeIdentity;

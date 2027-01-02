@@ -203,6 +203,149 @@ function addJob(tools: CreatorTransportTools, name: string, overrides: Record<st
   });
 }
 
+it.each(["Ann", "Ann cli", "origin", "subagent", "Ben", "unknown", "human", "takeover"])(
+  "schedule cleanup: %s",
+  async (scenario) => {
+    const ann = ensureProfileForEmail("ann@example.test").id;
+    const other = scenario === "Ben" || scenario === "takeover";
+    const profileId = other ? ensureProfileForEmail("ben@example.test").id : ann;
+    const signIn = async (id: string) => {
+      const client = createOperatorClient({ profileId: id, scopes: ["operator.write"] });
+      client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+      client.authPolicy = captureGatewayAuthPolicy(config, {
+        role: "operator",
+        authMethod: "token",
+      });
+      const request = { client, context: fixture.context, sourceAuthority: null };
+      const source = expectDefined(await prepareGatewayOperatorRunAuthority(request), "operator");
+      onTestFinished(source.release);
+      return { client, authority: source.authority };
+    };
+    const owner = await signIn(ann);
+    const requester = other ? await signIn(profileId) : owner;
+    const origin = { sessionKey: SESSION, operatorProfileId: ann };
+    const payload = { kind: "agentTurn" as const, message: "Check", toolsAllow: [] };
+    if (scenario === "human") {
+      await cronService.add(
+        {
+          name: "Watch",
+          schedule: { kind: "every", everyMs: 60_000 },
+          enabled: true,
+          sessionTarget: "current",
+          sessionKey: SESSION,
+          wakeMode: "now",
+          payload,
+          delivery: { mode: "none" },
+          owner: ownedJob.owner,
+        },
+        { createdActor: { ...CREATOR, id: ann } },
+      );
+    } else {
+      await inRun(
+        "create",
+        admission("create", owner.client),
+        boundTo(fixture, async (_, admitted, creator) => {
+          const senderIsOwner = owner.authority.grant.owner;
+          const tools = await createCreatorTransportTools({
+            transport: "embedded",
+            config,
+            admitted,
+            creator,
+            senderIsOwner,
+          });
+          await addJob(tools, "Watch", { payload });
+        }),
+        owner.authority,
+        origin,
+      );
+    }
+    const job = expectDefined((await fixture.read())[0], "saved job");
+    expect(job.ownerProfileId).toBe(ann);
+    const jobId = job.id;
+    if (scenario === "takeover") {
+      await cronService.update(jobId, { ownerProfileId: profileId }, { saver: { profileId } });
+      expect(cronService.getJob(jobId)?.ownerProfileId).toBe(profileId);
+    }
+    const child = ["subagent", "origin"].includes(scenario)
+      ? "agent:main:subagent:child"
+      : undefined;
+    if (child) {
+      replaceSessionEntrySync(
+        { sessionKey: child },
+        {
+          sessionId: "child",
+          updatedAt: Date.now(),
+          spawnedBy: SESSION,
+          spawnDepth: 1,
+          inheritedToolPolicyVersion: 1,
+          inheritedToolAllow: [AUTOMATIONS_TOOL_NAME],
+        },
+      );
+    }
+    const allowed = !other && scenario !== "human" && scenario !== "unknown";
+    await inRun(
+      "finished",
+      undefined,
+      boundTo(fixture, async (_, admitted) => {
+        const cli = scenario === "Ann cli";
+        if (cli) {
+          await ensureMcpLoopbackServer();
+          onTestFinished(closeMcpLoopbackServer);
+        }
+        const tools = await createCreatorTransportTools({
+          transport: cli ? "cli" : "embedded",
+          config,
+          admitted,
+          senderIsOwner: false,
+          trigger: "event",
+          child,
+          inputProvenance: child
+            ? undefined
+            : { kind: "internal_system", sourceTool: "exec", runId: "create" },
+        });
+        const token = tools.mcpCapture?.token;
+        if (token) {
+          onTestFinished(() => void revokeMcpLoopbackClientGrant(token));
+        }
+        const invoke = async (action: string, extra = {}) => {
+          const result = await tools.invoke(AUTOMATIONS_TOOL_NAME, { action, jobId, ...extra });
+          if (!cli) {
+            return result;
+          }
+          const details: unknown = JSON.parse(expectDefined(extractFirstTextBlock(result), action));
+          return { details };
+        };
+        const reads = ["list", "get", "runs"];
+        for (const action of ["add", "update", "run", ...(child ? reads : [])]) {
+          if (cli) {
+            await expect(invoke(action)).rejects.toThrow("On this system-started turn");
+          } else {
+            await expect(invoke(action)).resolves.toMatchObject({ details: { gated: true } });
+          }
+        }
+        if (!child) {
+          expect(await invoke("list")).toMatchObject({ details: { jobs: [{ id: jobId }] } });
+          expect(await invoke("get")).toMatchObject({ details: { id: jobId } });
+          expect(await invoke("runs")).toMatchObject({ details: { entries: [] } });
+        }
+        const remove = invoke("remove", cli ? {} : { agentCreatedOnly: false });
+        if (allowed) {
+          await expect.soft(remove).resolves.toMatchObject({ details: { removed: true } });
+        } else {
+          const message =
+            scenario === "human" || scenario === "takeover"
+              ? "You can only remove automations you created for this person in this conversation."
+              : "Only this automation’s owner or an administrator can change it.";
+          await expect.soft(remove).rejects.toThrow(message);
+        }
+      }),
+      scenario === "unknown" || scenario === "origin" ? undefined : requester.authority,
+      scenario === "origin" || scenario === "Ben" ? origin : undefined,
+    );
+    expect((await fixture.read()).map((j) => j.id)).toEqual(allowed ? [] : [jobId]);
+  },
+);
+
 it("edits the requester’s personal automations from any conversation without borrowing its owner", async () => {
   const alice = ensureProfileForEmail("automation-alice@example.test").id;
   const bob = ensureProfileForEmail("automation-bob@example.test").id;
