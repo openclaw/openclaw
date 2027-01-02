@@ -365,6 +365,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
       this.position.requestFollow();
       return true;
     }
+    this.#notifyNavigation();
     this.searchReturn.setSearchReturn();
     this.#clearJump();
     this.position.toEnd(behavior);
@@ -381,6 +382,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     if (!this.#reveal.rowKey(target)) {
       return false;
     }
+    this.#notifyNavigation();
     if (typeof target === "string") {
       this.searchReturn.setSearchReturn(target);
     }
@@ -857,6 +859,12 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
   #rowAtOffset(scrollTop: number) {
     const padding = Number.parseFloat(this.scrollElement?.style.paddingTop ?? "") || 0;
     return this.#window.rowAt(scrollTop - padding - this.#headerHeight);
+  }
+
+  #notifyNavigation(): void {
+    if (this.#viewport) {
+      publishTranscriptScroll(this.#viewport, { type: "navigate" });
+    }
   }
 
   #clearJump(): void {

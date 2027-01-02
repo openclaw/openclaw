@@ -287,7 +287,7 @@ export function createPositionRail(props: PositionRailParams) {
       stopTranscriptScroll = subscribeTranscriptScroll(root, (observation) => {
         if (observation.type === "offset") {
           requestObservation();
-        } else if (observation.type === "input") {
+        } else if (observation.type === "input" || observation.type === "navigate") {
           startJump?.abort();
           if (reader.followingResize) {
             reader.followActive = true;
@@ -705,10 +705,7 @@ export function createPositionRail(props: PositionRailParams) {
           event.stopPropagation();
         }
       },
-      onMarkerSelect: (anchorId) => {
-        startJump?.abort();
-        transcript.revealMessage(anchorId);
-      },
+      onMarkerSelect: (anchorId) => transcript.revealMessage(anchorId),
     };
   }
 

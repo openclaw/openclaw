@@ -582,8 +582,8 @@ suite.define(() => {
     );
   });
 
-  it.each(["keyboard", "pointer"])(
-    "reaches the start across history pages by %s",
+  it.each(["keyboard", "pointer", "scroll to latest"])(
+    "honors the last destination across history pages: %s",
     async (input) => {
       await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
         const messages = Array.from({ length: 90 }, (_, index) => ({
@@ -615,7 +615,20 @@ suite.define(() => {
         await prepareRailPage(page, "dark");
         const thread = page.locator(".chat-thread");
         const start = thread.getByRole("button", { name: "Jump to start of conversation" });
-        await browserExpect(thread.getByText("Checkpoint 89", { exact: true })).toBeInViewport();
+        const latest = thread.getByText("Checkpoint 89", { exact: true });
+        await browserExpect(latest).toBeInViewport();
+        if (input === "scroll to latest") {
+          await gateway.deferNext("chat.history");
+          await start.click();
+          await gateway.waitForRequest("chat.history");
+          await page.getByRole("button", { name: "Scroll to latest" }).click();
+          await browserExpect(latest).toBeInViewport();
+          await gateway.resolveDeferred("chat.history");
+          await expect.poll(() => railCount(thread.locator(".chat-position-rail"))).toBe(85);
+          await waitForChatScrollIdle(page);
+          await browserExpect(latest).toBeInViewport();
+          return;
+        }
         if (input === "keyboard") {
           await gateway.deferNext("chat.history");
           await thread.focus();
