@@ -120,8 +120,34 @@ Add the sidecar to the repository's Compose project:
 docker compose -f docker-compose.yml -f deploy/lightpanda/compose.yaml up -d --wait lightpanda
 ```
 
-Set `cdpUrl: "ws://lightpanda:9222"` in the profile below, and use the same Compose files
-and project name when you start the Gateway. No browser port is published to the host.
+Configure the OpenClaw Gateway to reach the sidecar by its service name:
+
+```json5
+{
+  browser: {
+    ssrfPolicy: {
+      allowedHostnames: ["lightpanda"],
+    },
+    profiles: {
+      lightpanda: {
+        engine: "lightpanda",
+        cdpUrl: "ws://lightpanda:9222",
+        attachOnly: true,
+      },
+    },
+  },
+}
+```
+
+The service name resolves to a private container address, which the default browser
+[SSRF policy](/gateway/config-browser-ui-desktop) blocks for remote CDP endpoints;
+`allowedHostnames` trusts only that exact host. The sample starts this variant with
+`--advertise-host lightpanda` because Lightpanda rejects WebSocket connections whose `Host`
+header names a host it does not advertise. `compose.host.yaml` removes that flag so loopback
+clients keep the default `127.0.0.1` advertisement.
+
+Use the same Compose files and project name when you start the Gateway. No browser port is
+published to the host.
 
 For Podman, verify that service names resolve before you use the sidecar URL. netavark
 without its `aardvark-dns` helper leaves container DNS broken even when the engine starts.
