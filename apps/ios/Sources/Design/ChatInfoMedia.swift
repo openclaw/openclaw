@@ -22,6 +22,17 @@ enum ChatInfoRead<Value: Sendable>: Sendable {
 }
 
 extension ChatInfoVisit {
+    @MainActor func mediaDiscovery(_ state: ChatInfoDiscoveryRow.State, retry: @escaping () -> Void) -> some View {
+        ChatInfoDiscoveryRow(
+            symbol: "doc",
+            title: String(localized: "No files yet"),
+            detail: self.isProfile ? String(localized: "Files from the main chat show up here") :
+                String(localized: "Ask for an image or a file and it shows up here"),
+            failure: String(localized: "Couldn’t load media and files"),
+            state: state,
+            retry: retry)
+    }
+
     static let stripLimit = 10
     static let tileRadius: CGFloat = 14
 
@@ -106,32 +117,32 @@ extension ChatInfoVisit {
 }
 
 extension ChatInfoCatalog {
-    @discardableResult
-    func refreshMedia(for visit: ChatInfoVisit, in app: NodeAppModel) async -> Bool {
+    func refreshMedia(for visit: ChatInfoVisit, in app: NodeAppModel) async {
+        self.media = self.media.replaced(by: .loading)
         let authority = app.operatorAuthorityGeneration
         let generation = app.chatPresentation.mediaGeneration
         let media: ChatInfoRead<[ArtifactSummary]>
         do {
             media = try await visit.loadMedia(in: app)
         } catch {
-            guard !Task.isCancelled, authority == app.operatorAuthorityGeneration else { return false }
+            guard !Task.isCancelled, authority == app.operatorAuthorityGeneration else { return }
             self.mediaRequestFailed(error)
-            return true
+            self.media = self.media.replaced(by: .failed)
+            return
         }
-        guard !Task.isCancelled, authority == app.operatorAuthorityGeneration else { return false }
+        guard !Task.isCancelled, authority == app.operatorAuthorityGeneration else { return }
         switch media {
         case .loaded:
             let store = await ChatInfoThumbnailStore.open(for: visit, catalog: self, in: app)
             guard !Task.isCancelled, authority == app.operatorAuthorityGeneration,
                   self.accessRevision == visit.model.sessionAccessRevision,
                   self.scope.lifecycleRevision == visit.model.activeSessionEntry()?.lifecycleRevision
-            else { return false }
+            else { return }
             self.thumbnails = generation == app.chatPresentation.mediaGeneration ? store : nil
             self.media = media
-        case .failed: return true
+        case .failed: self.media = self.media.replaced(by: .failed)
         case .loading: break
         }
-        return false
     }
 }
 
@@ -139,11 +150,6 @@ struct ChatInfoMedia: View {
     let visit: ChatInfoVisit
     @Environment(NodeAppModel.self) private var app
     @Environment(ChatInfoCatalog.self) private var catalog
-    @State private var failed = false
-
-    private var media: ChatInfoRead<[ArtifactSummary]> {
-        self.catalog.media.replaced(by: self.failed ? .failed : .loading)
-    }
 
     @State private var attempt: UInt64 = 0
     @State private var stripVisible = false
@@ -151,7 +157,7 @@ struct ChatInfoMedia: View {
     @State private var showsGallery = false
 
     private var items: [ArtifactSummary] {
-        if case let .loaded(items) = self.media { return items }
+        if case let .loaded(items) = self.catalog.media { return items }
         return []
     }
 
@@ -177,8 +183,7 @@ struct ChatInfoMedia: View {
             self.catalog.accessRevision,
             self.catalog.allowsSavedThumbnails ? 1 : 0,
         ]) {
-            self.failed = false
-            self.failed = await self.catalog.refreshMedia(for: self.visit, in: self.app)
+            await self.catalog.refreshMedia(for: self.visit, in: self.app)
         }
         .modifier(ChatInfoArtifactViewer(visit: self.visit, items: self.items, requestedID: self.$requestedID))
         .navigationDestination(isPresented: self.$showsGallery) {
@@ -188,7 +193,7 @@ struct ChatInfoMedia: View {
     }
 
     @ViewBuilder private var card: some View {
-        switch self.media {
+        switch self.catalog.media {
         case .loading:
             // Quiet tiles in the strip's box, so arriving items do not move the sections below.
             ScrollView(.horizontal) {
@@ -236,17 +241,7 @@ struct ChatInfoMedia: View {
     }
 
     private func discovery(_ state: ChatInfoDiscoveryRow.State) -> some View {
-        ChatInfoDiscoveryRow(
-            symbol: "doc",
-            title: String(localized: "No files yet"),
-            detail: self.visit.isProfile ? String(localized: "Files from the main chat show up here") :
-                String(localized: "Ask for an image or a file and it shows up here"),
-            failure: String(localized: "Couldn’t load media and files"),
-            state: state)
-        {
-            self.failed = false
-            self.attempt += 1
-        }
+        self.visit.mediaDiscovery(state) { self.attempt += 1 }
     }
 
     static func symbol(for item: ArtifactSummary) -> String {
@@ -311,7 +306,9 @@ struct ChatInfoMediaButton: View {
                         current() && (saved == nil || store?.isCurrent(in: self.app) == true)
                     })
                 } catch {
-                    if saved != nil, let store, let diskKey, current(), store.isCurrent(in: self.app) {
+                    if (error as? URLError)?.code == .cannotDecodeContentData,
+                       saved != nil, let store, let diskKey, current(), store.isCurrent(in: self.app)
+                    {
                         try? await store.cache.removeImages(for: diskKey)
                     }
                     throw error

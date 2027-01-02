@@ -200,12 +200,39 @@ public final class OpenClawChatViewModel {
     /// session rows and would otherwise stay stale until reconnect.
     public internal(set) var sessionGroupsRevision = 0
     public internal(set) var sessionAccessRevision: UInt64 = 0
-    private var confirmedAccessRevision: UInt64 = 0
+    private struct MediaAccess: Equatable {
+        let session: SessionSnapshot
+        let key: String
+        let sessionID: String
+        let lifecycle: String?
+        let revision: UInt64
+        let role: SessionSharingRole
+    }
+
+    private var confirmedMediaAccess: MediaAccess?
+
+    private func mediaAccess(for row: OpenClawChatSessionEntry) -> MediaAccess? {
+        guard row.invitedAccess == nil, let role = row.sharingRole, role == .owner || role == .admin,
+              let id = row.sessionId, !id.isEmpty else { return nil }
+        return MediaAccess(
+            session: self.currentSessionSnapshot(),
+            key: row.key,
+            sessionID: id,
+            lifecycle: row.lifecycleRevision,
+            revision: self.sessionAccessRevision,
+            role: role)
+    }
+
+    func confirmMediaAccess(from rows: [OpenClawChatSessionEntry]) {
+        guard let row = self.currentSessionEntry(),
+              let fresh = rows.first(where: { $0.key == row.key && $0.agentId == row.agentId }) else { return }
+        self.confirmedMediaAccess = self.mediaAccess(for: fresh)
+    }
 
     public var allowsSavedSessionMedia: Bool {
-        guard self.confirmedAccessRevision == self.sessionAccessRevision,
-              let row = self.activeSessionEntry(), row.invitedAccess == nil else { return false }
-        return row.sharingRole == .owner || row.sharingRole == .admin
+        guard let confirmedMediaAccess, let row = self.currentSessionEntry(),
+              self.sessionId == nil || self.sessionId == confirmedMediaAccess.sessionID else { return false }
+        return self.mediaAccess(for: row) == confirmedMediaAccess
     }
 
     public internal(set) var sessionBranches: [OpenClawChatSessionBranch] = []
@@ -1609,12 +1636,7 @@ extension OpenClawChatViewModel {
                 self.hasWholeRoster = true
             }
             self.readySessionMetadataGeneration = metadataGeneration
-            if self.confirmedAccessRevision != accessRevision, let row = self.currentSessionEntry(),
-               res.sessions
-                   .contains(where: { $0.key == row.key && $0.sessionId == row.sessionId && $0.agentId == row.agentId })
-            {
-                self.confirmedAccessRevision = accessRevision
-            }
+            self.confirmMediaAccess(from: res.sessions)
             self.syncSessionReactions()
             if self.healthOK {
                 reconcilePendingOutboxBranchScopes()

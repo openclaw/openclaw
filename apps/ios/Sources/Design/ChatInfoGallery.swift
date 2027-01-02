@@ -16,6 +16,7 @@ struct ChatInfoGallery: View {
         return []
     }
 
+    @State private var attempt = UUID()
     @State private var tab = Tab.media
     @State private var requestedID: String?
     @Environment(\.colorScheme) private var colorScheme
@@ -30,9 +31,19 @@ struct ChatInfoGallery: View {
 
     var body: some View {
         ScrollView(.vertical) {
-            switch self.tab {
-            case .media: self.grid
-            case .files: self.list
+            switch self.catalog.media {
+            case .loaded:
+                switch self.tab {
+                case .media: self.grid
+                case .files: self.list
+                }
+            case .loading:
+                self.visit.mediaDiscovery(.loading) {}.padding(.horizontal, 16)
+            case .failed:
+                self.visit.mediaDiscovery(.failed) {
+                    self.catalog.media = .loading
+                    self.attempt = UUID()
+                }.padding(.horizontal, 16)
             }
         }
         .safeAreaBar(edge: .top) {
@@ -47,7 +58,7 @@ struct ChatInfoGallery: View {
         .navigationTitle(Text("Media and files"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
-        .task(id: self.catalog.id) {
+        .task(id: [self.catalog.id, self.attempt]) {
             if case .loading = self.catalog.media {
                 await self.catalog.refreshMedia(for: self.visit, in: self.app)
             }
