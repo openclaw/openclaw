@@ -1,4 +1,5 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
@@ -12,6 +13,7 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { addGatewayServiceCommands } from "../daemon-cli/register-service-commands.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import {
   addGatewayClientOptions,
   callGatewayFromCliWithTransport,
@@ -43,6 +45,66 @@ const loadStabilityBundleModule = createLazyPromise(
 
 const DEFAULT_GATEWAY_RPC_TIMEOUT_MS = 10_000;
 const SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS = 40_000;
+const INVALID_USAGE_COST_REPLY =
+  "Gateway usage.cost reply did not include a valid cost summary. Try again, or contact the Gateway admin if the problem persists.";
+const INVALID_STABILITY_REPLY =
+  "Gateway diagnostics.stability reply did not include a valid stability snapshot. Try again, or contact the Gateway admin if the problem persists.";
+
+function isCostUsageTotals(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.totalCost === "number" &&
+    Number.isFinite(value.totalCost) &&
+    typeof value.totalTokens === "number" &&
+    typeof value.missingCostEntries === "number"
+  );
+}
+
+function isCostUsageSummary(value: unknown): value is CostUsageSummary {
+  return (
+    isRecord(value) &&
+    typeof value.updatedAt === "number" &&
+    typeof value.days === "number" &&
+    Array.isArray(value.daily) &&
+    value.daily.every(
+      (entry) => isRecord(entry) && typeof entry.date === "string" && isCostUsageTotals(entry),
+    ) &&
+    isCostUsageTotals(value.totals) &&
+    (value.cacheStatus === undefined ||
+      (isRecord(value.cacheStatus) && typeof value.cacheStatus.status === "string")) &&
+    (value.partial === undefined ||
+      (isRecord(value.partial) && typeof value.partial.message === "string"))
+  );
+}
+
+function isDiagnosticStabilitySnapshot(value: unknown): value is DiagnosticStabilitySnapshot {
+  if (!isRecord(value) || !isRecord(value.summary)) {
+    return false;
+  }
+  const { memory, payloadLarge } = value.summary;
+  return (
+    typeof value.count === "number" &&
+    typeof value.capacity === "number" &&
+    typeof value.dropped === "number" &&
+    Array.isArray(value.events) &&
+    value.events.every(
+      (event) =>
+        isRecord(event) &&
+        typeof event.seq === "number" &&
+        typeof event.ts === "number" &&
+        Number.isFinite(event.ts) &&
+        typeof event.type === "string",
+    ) &&
+    isRecord(value.summary.byType) &&
+    Object.values(value.summary.byType).every((count) => typeof count === "number") &&
+    (memory === undefined || (isRecord(memory) && typeof memory.pressureCount === "number")) &&
+    (payloadLarge === undefined ||
+      (isRecord(payloadLarge) &&
+        typeof payloadLarge.count === "number" &&
+        isRecord(payloadLarge.bySurface) &&
+        Object.values(payloadLarge.bySurface).every((count) => typeof count === "number")))
+  );
+}
 
 function gatewayCallOpts(cmd: Command): Command {
   return addGatewayClientOptions(cmd, { timeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS }).option(
@@ -382,7 +444,10 @@ export function registerGatewayCli(program: Command) {
           if (!reply) {
             return;
           }
-          await printSummary(reply.result as CostUsageSummary);
+          if (!isCostUsageSummary(reply.result)) {
+            throwExpectedCliError(INVALID_USAGE_COST_REPLY);
+          }
+          await printSummary(reply.result);
         }, "Gateway usage cost failed"),
       ),
   );
@@ -600,8 +665,12 @@ export function registerGatewayCli(program: Command) {
           if (!reply) {
             return;
           }
-          await printGatewayResult(rpcOpts.json, reply.result, (rich) =>
-            renderStabilitySummary(reply.result as DiagnosticStabilitySnapshot, rich),
+          const snapshot = reply.result;
+          if (!isDiagnosticStabilitySnapshot(snapshot)) {
+            throwExpectedCliError(INVALID_STABILITY_REPLY);
+          }
+          await printGatewayResult(rpcOpts.json, snapshot, (rich) =>
+            renderStabilitySummary(snapshot, rich),
           );
         }, "Gateway stability failed"),
       ),

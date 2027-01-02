@@ -22,6 +22,37 @@ const mocks = await vi.hoisted(async () => ({
       if (method === "gateway.suspend.resume") {
         return { ok: true, status: "running", resumed: true };
       }
+      if (method === "usage.cost") {
+        return {
+          updatedAt: 1,
+          days: 30,
+          daily: [],
+          totals: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            totalCost: 0,
+            inputCost: 0,
+            outputCost: 0,
+            cacheReadCost: 0,
+            cacheWriteCost: 0,
+            missingCostEntries: 0,
+            cacheUnmeasuredInput: 0,
+          },
+        };
+      }
+      if (method === "diagnostics.stability") {
+        return {
+          generatedAt: "2026-04-22T12:00:00.000Z",
+          capacity: 100,
+          count: 0,
+          dropped: 0,
+          events: [],
+          summary: { byType: {} },
+        };
+      }
       return { ok: true };
     },
   ),
