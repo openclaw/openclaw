@@ -430,7 +430,10 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   async function isBackendWorking(pid: number) {
     let probe: pg.Client;
     try {
-      probe = new pg.Client({ connectionString: url });
+      probe = new pg.Client({
+        connectionString: url,
+        fallback_application_name: `openclaw:${store}:${process.pid}`,
+      });
     } catch {
       return false;
     }

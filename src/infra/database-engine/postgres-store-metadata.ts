@@ -26,10 +26,11 @@ export async function withPostgresConnection<T>(
   const { Client } = await import("pg");
   const { signal, onSingleConnection, deferControl, ...connectionOptions } = options ?? {};
   signal?.throwIfAborted();
-  const client = new Client({
+  const connection = {
     connectionString: input.connection,
-    ...connectionOptions,
-  });
+    fallback_application_name: `openclaw:cli:${process.pid}`,
+  };
+  const client = new Client({ ...connection, ...connectionOptions });
   client.on("error", () => undefined);
   let control: Client | undefined;
   type Backend = { pid: number; started: string };
@@ -87,7 +88,7 @@ export async function withPostgresConnection<T>(
       }
       signal?.throwIfAborted();
       const probe = new Client({
-        connectionString: input.connection,
+        ...connection,
         connectionTimeoutMillis: 3000,
         query_timeout: 3000,
       });
