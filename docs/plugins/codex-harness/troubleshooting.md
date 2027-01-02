@@ -22,18 +22,25 @@ Symptoms, causes, and fixes for the Codex app-server harness. Part of the [Codex
 
 **Legacy Codex model refs remain in config.** Run `openclaw doctor --fix`. It rewrites them to `openai/*`, removes old runtime pins, and keeps your auth profile overrides.
 
-**The turn uses the API key instead of the ChatGPT login.** Collect a redacted log excerpt on the OpenClaw host. This command only reads:
+**The turn uses the API key instead of the ChatGPT login.** Collect a redacted excerpt on the OpenClaw host. For recent failures, the [`openclaw logs`](/cli/logs) command below reads up to 2,000 lines from the last 1,000,000 bytes of the active log (local file if the Gateway is unavailable). Use the Gateway's `OPENCLAW_STATE_DIR` if set and `openclaw --profile <name> logs` for a named profile. For older failures or without Gateway credentials, set `log_file` to the [Gateway log file](/gateway/logging#where-logs-live) covering the failure.
+
+If only the Linux service journal captured the failure, replace the `if` through `fi` block with `journalctl --user -u openclaw-gateway.service --no-pager`. Use the affected unit (`openclaw-gateway-<profile>.service` for a named profile). Keep the pipe to `grep`, redaction, and 200-line limit.
 
 ```bash
 (
-  pattern='openai/gpt-5\.[45]|openai[-]codex|agentRuntime(\.id)?|harnessRuntime|Runtime: OpenAI Codex|legacy OpenAI Codex prefix|candidateProvider[": ]+openai|status[": ]+401|Incorrect API key|No API key|api-key path|API-key path|OAuth'
+  log_file=''
+  pattern='openai/gpt-|openai[-]codex|agentRuntime(\.id)?|harnessRuntime|Runtime: OpenAI Codex|legacy OpenAI Codex prefix|candidateProvider[": ]+openai|status[": ]+401|Incorrect API key|No API key|api-key path|API-key path|OAuth'
 
-  if ls /tmp/openclaw/openclaw-*.log >/dev/null 2>&1; then
-    grep -E -i -n "$pattern" /tmp/openclaw/openclaw-*.log 2>/dev/null || true
+  if [ -n "$log_file" ]; then
+    cat "$log_file"
   else
-    journalctl --user -u openclaw-gateway --since today --no-pager 2>/dev/null \
-      | grep -E -i "$pattern" || true
-  fi
+    openclaw logs --json --limit 2000 --max-bytes 1000000 | node -e '
+      require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+        const { raw } = JSON.parse(line);
+        if (typeof raw === "string") console.log(raw);
+      });
+    '
+  fi | grep -E -i "$pattern" || true
 ) | sed -E \
     -e 's/(Authorization: Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED]/Ig' \
     -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED]/Ig' \
