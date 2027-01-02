@@ -18,6 +18,7 @@ type ControlUiKeepaliveSocket = Omit<WebSocketKeepaliveSocket, "ping" | "on" | "
 
 const KEEPALIVE_INTERVAL_MS = 25_000;
 const DEFAULT_PONG_GRACE_MS = 25_000;
+const UPLOAD_PONG_EXTENSION_MS = 185_000;
 const CONTROL_UI_PONG_GRACE_MS = 90_000;
 const PING_WRITE_TIMEOUT_MS = 25_000;
 
@@ -31,6 +32,7 @@ export type WebSocketHeartbeatDiagnostics = PingWrite & {
 
 type MissedPongHandler = (diagnostics: WebSocketHeartbeatDiagnostics) => void;
 type KeepaliveTransport = Pick<Socket, "setTimeout" | "on" | "off" | "timeout">;
+type UploadTransport = KeepaliveTransport & Partial<Pick<Socket, "bytesRead">>;
 
 export function startWebSocketKeepalive(
   socket: ControlUiKeepaliveSocket,
@@ -50,9 +52,21 @@ export function startWebSocketKeepalive(
   transport?: KeepaliveTransport,
   options?: { controlUiOperator?: boolean },
 ): () => void {
-  const controlUiSocket = options?.controlUiOperator
-    ? (socket as ControlUiKeepaliveSocket) // SAFETY: Only the wider socket overload permits a true opt-in.
-    : undefined;
+  return startGatewayConnectionKeepalive(
+    socket as ControlUiKeepaliveSocket, // SAFETY: Only the wider socket overload permits a true opt-in.
+    onMissedPong,
+    transport,
+    { controlUiOperator: options?.controlUiOperator },
+  );
+}
+
+export function startGatewayConnectionKeepalive(
+  socket: ControlUiKeepaliveSocket,
+  onMissedPong: MissedPongHandler | undefined,
+  transport: UploadTransport | undefined,
+  options: { controlUiOperator?: boolean; uploadGrace?: boolean },
+): () => void {
+  const controlUiSocket = options.controlUiOperator ? socket : undefined;
   const ping: ControlUiKeepaliveSocket["ping"] = controlUiSocket
     ? (data, mask, callback) => controlUiSocket.ping(data, mask, callback)
     : (_data, mask, callback) => socket.ping(undefined, mask, callback);
@@ -61,6 +75,7 @@ export function startWebSocketKeepalive(
   let lastInboundAt: number | undefined;
   let lastPongAt: number | undefined;
   let pongDeadline: number | undefined;
+  let lastBytesRead = 0;
   let controlUiPongTimer: ReturnType<typeof setTimeout> | undefined;
   const clearControlUiPongTimer = () => {
     clearTimeout(controlUiPongTimer);
@@ -129,11 +144,14 @@ export function startWebSocketKeepalive(
       stop();
       return;
     }
+    const bytesRead = (options.uploadGrace && transport?.bytesRead) || 0;
+    const uploadExtensionMs = bytesRead > lastBytesRead ? UPLOAD_PONG_EXTENSION_MS : 0;
+    lastBytesRead = bytesRead;
     if (awaitingPong && onMissedPong) {
       if (
         writeTimeoutActive ||
         (controlUiSocket && awaitingPong.pingWriteState === "completed") ||
-        (pongDeadline !== undefined && performance.now() < pongDeadline)
+        (pongDeadline !== undefined && performance.now() < pongDeadline + uploadExtensionMs)
       ) {
         return;
       }
