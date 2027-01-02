@@ -477,7 +477,7 @@ it.each([
     },
   ],
   [
-    "extensions/deepseek/model-profiles/v4-pro.yml",
+    "extensions/deepseek/model-profiles/v4-flash.yml",
     { defaults: { reasoning: { level: "high", budgetTokens: 64 } } },
   ],
   [
@@ -494,6 +494,246 @@ it.each([
     put(source, { ...profile, spec: { ...profile.spec, common: { behavior: { chat } } } });
     await expect(generateModelProfileModules()).rejects.toThrow(
       `${error ?? "Unsupported built-in chat behavior or ancestry"}: openclaw/${profile.metadata.name}`,
+    );
+  },
+);
+
+it.each([
+  ["deepseek", "deepseek-v4-flash", "Invalid named catalog profile binding"],
+  ["openrouter", "deepseek-v4-pro", "Invalid named catalog profile binding"],
+  ["deepseek", "deepseek-v4-pro-preview", "Invalid profile-to-manifest default association"],
+])(
+  "rejects an invalid named catalog profile for %s/%s",
+  async (catalogProvider, model, message) => {
+    await expect(
+      generateModelProfileModules([
+        [
+          "DEEPSEEK_NAMED",
+          { profileFile: "extensions/deepseek/model-profiles/v4-flash.yml" },
+          { provider: catalogProvider, model, scope: "catalog" },
+        ],
+      ]),
+    ).rejects.toThrow(message);
+  },
+);
+
+const zaiCatalogAlias = [
+  "ZAI_GLM_54",
+  { profileFile: "extensions/zai/model-profiles/glm-5-3.yml", profileName: "zai-glm-5-4" },
+  { provider: "zai", model: "glm-5.4", scope: "catalog" },
+] as const satisfies ProfileRegistration;
+
+it.each(["", "zai/glm-5-4", " zai-glm-5-4 ", 5.4, "zai-glm-5-3"])(
+  "rejects an invalid explicit catalog profile name %j",
+  async (profileName) => {
+    const [stem, source, binding] = zaiCatalogAlias;
+    const invalid = [stem, { ...source, profileName }, binding];
+    await expect(
+      Reflect.apply(generateModelProfileModules, undefined, [[invalid]]),
+    ).rejects.toThrow();
+  },
+);
+
+it.each(["padded model", "shadow provider key", "foreign owner"])(
+  "rejects an explicit-name catalog alias with a %s",
+  async (variant) => {
+    const path = "extensions/zai/openclaw.plugin.json";
+    const zaiManifest = JSON.parse(readFileSync(new URL(path, root), "utf8"));
+    const catalogs = zaiManifest.modelCatalog.providers;
+    switch (variant) {
+      case "padded model":
+        catalogs.zai.models.push({ id: " glm-5.4 " });
+        break;
+      case "shadow provider key":
+        catalogs[" ZAI "] = catalogs.zai;
+        break;
+      case "foreign owner":
+        zaiManifest.id = "foreign-zai";
+        break;
+    }
+    put(path, zaiManifest);
+    await expect(generateModelProfileModules([zaiCatalogAlias])).rejects.toThrow(
+      "Invalid profile-to-manifest default association",
+    );
+  },
+);
+
+it("requires the named catalog profile's manifest to belong to its source plugin", async () => {
+  const recipe = [
+    "DEEPSEEK_NAMED",
+    { profileFile: "extensions/deepseek/model-profiles/v4-flash.yml" },
+    { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
+  ] as const satisfies ProfileRegistration;
+  await expect(generateModelProfileModules([recipe])).resolves.toBeInstanceOf(Map);
+  const source = "extensions/deepseek/openclaw.plugin.json";
+  const sourceManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+  put(source, { ...sourceManifest, id: "other-plugin" });
+  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
+    "Invalid profile-to-manifest default association",
+  );
+});
+
+it.each([
+  {
+    description: "a different provider",
+    profileName: "google-gemini-3-8-flash",
+    target: { provider: "google-vertex" },
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "multiple models",
+    profileName: "google-gemini-3-8-flash",
+    target: { canonicalModelId: ["gemini-3.8-flash"] },
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "an ID from another provider",
+    profileName: "google-gemini-3-8-flash",
+    target: { canonicalModelId: "mistral-large-latest" },
+    message: "Named host profile binding must match one catalog row",
+  },
+  {
+    description: "an unregistered Google model",
+    profileName: "google-gemini-3-8-flash",
+    target: { canonicalModelId: "gemini-unregistered-flash" },
+    message: "Named host profile binding must match one catalog row",
+  },
+  {
+    description: "the source profile's own name",
+    profileName: "google-gemini-3-5-flash",
+    target: {},
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "an unaccepted default level",
+    profileName: "google-gemini-3-8-flash",
+    target: { defaultThinkingLevels: ["high"] },
+    message: "Unsupported default thinking level",
+  },
+])("rejects a named host profile with $description", async ({ profileName, target, message }) => {
+  const recipe = [
+    "GOOGLE_GEMINI_3_8_FLASH",
+    { profileFile: "extensions/google/model-profiles/gemini-3-5-flash.yml", profileName },
+    {
+      provider: "google",
+      canonicalModelId: "gemini-3.8-flash",
+      defaultThinkingLevels: ["medium"],
+      ...target,
+    },
+  ] as const;
+  await expect(Reflect.apply(generateModelProfileModules, undefined, [[recipe]])).rejects.toThrow(
+    message,
+  );
+});
+
+it("requires a named host profile's catalog model to be unique", async () => {
+  const recipe = [
+    "GOOGLE_GEMINI_3_8_FLASH",
+    {
+      profileFile: "extensions/google/model-profiles/gemini-3-5-flash.yml",
+      profileName: "google-gemini-3-8-flash",
+    },
+    { provider: "google", canonicalModelId: "gemini-3.8-flash", defaultThinkingLevels: ["medium"] },
+  ] as const satisfies ProfileRegistration;
+  await expect(generateModelProfileModules([recipe])).resolves.toBeInstanceOf(Map);
+  const source = "extensions/google/openclaw.plugin.json";
+  const googleManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+  const models = googleManifest.modelCatalog.providers.google.models;
+  const flash = models.find((row: { id: string }) => row.id === "gemini-3.8-flash");
+  models.push(expectDefined(flash, "Google Gemini 3.8 Flash catalog row"));
+  put(source, googleManifest);
+  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
+    "Named host profile binding must match one catalog row: google/gemini-3.8-flash",
+  );
+});
+
+const qwenMaxFallback = [
+  "QWEN_38_MAX",
+  {
+    profileFile: "extensions/qwen/model-profiles/qwen-3-8-flash.yml",
+    profileName: "qwen-3-8-max",
+    outputBasename: "qwen-3-8-max",
+  },
+  {
+    provider: "qwen",
+    canonicalModelId: "qwen3.8-max",
+    defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    fallback: "defaultThinkingLevel",
+  },
+] as const satisfies ProfileRegistration;
+
+it.each([
+  { description: "relative path", outputBasename: "../qwen-3-8-max" },
+  { description: "absolute path", outputBasename: "/qwen-3-8-max" },
+  { description: "generated suffix", outputBasename: "qwen-3-8-max.generated.ts" },
+  {
+    description: "noncanonical source basename",
+    profileFile: "extensions/qwen/model-profiles/qwen flash.yml",
+  },
+  {
+    description: "unsupported fallback",
+    fallback: "cacheRetention",
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "other provider in the same plugin",
+    provider: "qwen-token-plan",
+    message: "Invalid named host profile binding",
+  },
+])("rejects a named host fallback with $description", async (options) => {
+  const [stem, input, binding] = qwenMaxFallback;
+  const recipe = [
+    stem,
+    {
+      ...input,
+      profileFile: options.profileFile ?? input.profileFile,
+      outputBasename: options.outputBasename ?? input.outputBasename,
+    },
+    {
+      ...binding,
+      provider: options.provider ?? binding.provider,
+      fallback: options.fallback ?? binding.fallback,
+    },
+  ];
+  await expect(Reflect.apply(generateModelProfileModules, undefined, [[recipe]])).rejects.toThrow(
+    options.message ?? "Invalid named host profile fallback path",
+  );
+});
+
+it("keeps a named host fallback beside its source and rejects a duplicate destination", async () => {
+  const [, input, binding] = qwenMaxFallback;
+  const target = "extensions/qwen/model-profiles/qwen-3-8-max.generated.ts";
+  const outputs = await generateModelProfileModules([qwenMaxFallback]);
+  expect(outputs.get(target)).toBe(readFileSync(new URL(target, root), "utf8"));
+
+  await expect(
+    generateModelProfileModules([
+      qwenMaxFallback,
+      [
+        "QWEN_DUPLICATE_FALLBACK",
+        { ...input, profileName: "qwen-3-8-duplicate" },
+        { ...binding, canonicalModelId: "qwen3.8-flash" },
+      ],
+    ]),
+  ).rejects.toThrow("Duplicate model profile output " + target);
+});
+
+it.each(["padded model ID", "shadow provider key"] as const)(
+  "rejects an ambiguous named host catalog with a %s",
+  async (variant) => {
+    const source = "extensions/qwen/openclaw.plugin.json";
+    const qwenManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+    const catalogs = qwenManifest.modelCatalog.providers;
+    const cloud = catalogs.qwen;
+    if (variant === "padded model ID") {
+      const max = cloud.models.find((row: { id: string }) => row.id === "qwen3.8-max");
+      cloud.models.push({ ...expectDefined(max, "Qwen 3.8 Max catalog row"), id: " qwen3.8-max " });
+    } else {
+      catalogs[" QWEN "] = cloud;
+    }
+    put(source, qwenManifest);
+    await expect(generateModelProfileModules([qwenMaxFallback])).rejects.toThrow(
+      "Named host profile binding must match one catalog row: qwen/qwen3.8-max",
     );
   },
 );
@@ -565,7 +805,7 @@ function setBuiltinLevel(plugin: string, leafName: string, level: string) {
 it.each([
   ["google", "gemini-4-argon", "high"],
   ["google", "gemini-3-5-flash", "off"],
-  ["google", "gemini-3-6-flash", "high"],
+  ["google", "gemini-3-5-flash", "high"],
   ["minimax", "m3", "max"],
   ["mistral", "api-reasoning", "medium"],
   ["ollama", "cloud-thinking", "minimal"],
@@ -574,7 +814,6 @@ it.each([
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
   ["zai", "glm-binary", "high"],
-  ["zai", "glm-5-2", "medium"],
   ["zai", "glm-5-3", "medium"],
   ["meta", "muse-wonder-1.0", "adaptive"],
   ["meta", "muse-spark-1.3", "off"],
@@ -639,10 +878,24 @@ it.each([
       "nemotron-3-ultra",
     ],
   },
-  { providerId: "qwen", slug: "qwen-3-8-max", ids: ["qwen3.8-max"] },
-  { providerId: "qwen", slug: "qwen-3-8-flash", ids: ["qwen3.8-flash"] },
-  { providerId: "qwen", slug: "token-plan-qwen-3-8-max", ids: ["qwen3.8-max"] },
-  { providerId: "qwen", slug: "token-plan-qwen-3-8-flash", ids: ["qwen3.8-flash"] },
+  {
+    providerId: "qwen",
+    slug: "qwen-3-8-flash",
+    ids: ["qwen3.8-flash"],
+    derived: [{ slug: "qwen-3-8-max", profileName: "qwen-3-8-max", ids: ["qwen3.8-max"] }],
+  },
+  {
+    providerId: "qwen",
+    slug: "token-plan-qwen-3-8-flash",
+    ids: ["qwen3.8-flash"],
+    derived: [
+      {
+        slug: "token-plan-qwen-3-8-max",
+        profileName: "qwen-token-plan-qwen-3-8-max",
+        ids: ["qwen3.8-max"],
+      },
+    ],
+  },
   { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "xiaomi", slug: "mimo-2-6-pro", ids: ["mimo-v2.6-pro"] },
@@ -650,30 +903,69 @@ it.each([
   { providerId: "xiaomi", slug: "mimo-2-6-flash", ids: ["mimo-v2.6-flash"] },
   { providerId: "xiaomi", slug: "mimo-2-5", ids: ["mimo-v2.5"] },
   { providerId: "xiaomi", slug: "mimo-2-5-pro", ids: ["mimo-v2.5-pro"] },
-  { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
-  { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
+  {
+    providerId: "zai",
+    slug: "glm-binary",
+    ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"],
+    derived: [{ slug: "glm-5-2", profileName: "zai-glm-5-2", ids: ["glm-5.2"] }],
+  },
   {
     providerId: "zai",
     slug: "glm-5-3",
     ids: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+    catalog: { modelId: "glm-5.4", profileName: "zai-glm-5-4" },
   },
 ])(
   "projects the same changed level to the $slug host and exact fallback models",
-  async ({ providerId, slug, ids }) => {
+  async ({ providerId, slug, ids, derived = [], catalog }) => {
     files.clear();
     const original = await generateModelProfileModules();
     const updated = setBuiltinLevel(providerId, slug, "low");
     const host = "src/agents/model-profiles/plugin-bindings.generated.ts";
-    const plugin = `extensions/${providerId}/model-profiles/${slug}.generated.ts`;
+    const fallbacks = [{ slug, profileName: updated.metadata.name, ids }, ...derived];
     const outputs = await generateModelProfileModules();
+    const changedPaths = [host];
+    for (const { slug: outputSlug, profileName, ids: modelIds } of fallbacks) {
+      const plugin = `extensions/${providerId}/model-profiles/${outputSlug}.generated.ts`;
+      changedPaths.push(plugin);
+      expect(outputs.get(host)).toContain(
+        runtimeJson({ ...updated, metadata: { ...updated.metadata, name: profileName } }),
+      );
+      const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
+      for (const model of modelIds) {
+        expect(fallback).toContain(`["${model}", "low"]`);
+      }
+    }
+    if (catalog) {
+      const { modelId, profileName } = catalog;
+      const manifestPath = `extensions/${providerId}/openclaw.plugin.json`;
+      const defaultsPath = "src/plugins/provider-manifest-defaults.generated.ts";
+      changedPaths.push(manifestPath, defaultsPath);
+      expect(outputs.get(host)).toContain(
+        runtimeJson({ ...updated, metadata: { ...updated.metadata, name: profileName } }),
+      );
+      const expectedManifest = JSON.parse(expectDefined(original.get(manifestPath), manifestPath));
+      const models = expectedManifest.modelCatalog.providers[providerId].models;
+      const row = expectDefined(
+        models.find(({ id }: { id: string }) => id === modelId),
+        modelId,
+      );
+      row.compat = { ...row.compat, defaultThinkingLevel: "low" };
+      expect(JSON.parse(expectDefined(outputs.get(manifestPath), manifestPath))).toEqual(
+        expectedManifest,
+      );
+
+      const before = expectDefined(original.get(defaultsPath), defaultsPath);
+      const expected = before.replace(
+        /(profileId: "openclaw\/zai-glm-5-4",[\s\S]*?model: "glm-5\.4",\s*scope: "catalog",\s*defaultThinkingLevel: )"max"/u,
+        '$1"low"',
+      );
+      expect(expected).not.toBe(before);
+      expect(outputs.get(defaultsPath)).toBe(expected);
+    }
     expect(
       [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),
-    ).toEqual([plugin, host]);
-    expect(outputs.get(host)).toContain(runtimeJson(updated));
-    const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
-    for (const model of ids) {
-      expect(fallback).toContain(`["${model}", "low"]`);
-    }
+    ).toEqual(changedPaths.toSorted());
   },
 );
 

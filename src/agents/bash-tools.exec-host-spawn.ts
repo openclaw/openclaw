@@ -17,6 +17,7 @@ export function execShellRuntimeEnv(env: Record<string, string>) {
 export async function prepareHostExecSpawn(params: {
   command: string;
   execCommand?: string;
+  shellArgv?: readonly [string, ...string[]];
   workdir: string;
   env: Record<string, string>;
   shellPathBaseline?: string;
@@ -27,7 +28,9 @@ export async function prepareHostExecSpawn(params: {
   acceptsInput?: boolean;
 }) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
-    const { shell, args: shellArgs } = params.shellConfig ?? (await getShellConfig());
+    const { shell, args: shellArgs } = params.shellArgv
+      ? { shell: params.shellArgv[0], args: params.shellArgv.slice(1) }
+      : (params.shellConfig ?? (await getShellConfig()));
     const env = omitGatewayCredentialEnv(params.env);
     let shellPathBaseline = params.shellPathBaseline;
     let commandWithPathPrepend = params.execCommand ?? params.command;

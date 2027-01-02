@@ -214,6 +214,7 @@ export async function runExecProcess({
   sessionId?: string;
   execCommand?: string;
   preparedLaunch?: PreparedGatewayLaunch;
+  shellArgv?: readonly [string, ...string[]];
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;

@@ -33,6 +33,7 @@ import type {
 } from "./session-source-authority.js";
 import {
   bindExactSessionEntryCheck,
+  bindPlainSessionEntrySource,
   composeSessionSourceAssertion,
 } from "./session-source-authority.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
@@ -352,6 +353,19 @@ async function prepareSessionEntryCurrentCheck(
               refuse,
             });
       const preparedSource = Object.assign(source, { assertScopeCurrent });
+      if (
+        readSource &&
+        !nativeSource &&
+        params.sessionId === undefined &&
+        !params.isActive &&
+        params.alternatives === undefined
+      ) {
+        bindPlainSessionEntrySource(
+          preparedSource,
+          `file:${readSource.databaseIdentity}`,
+          target.sessionKey,
+        );
+      }
       const entryCurrent: SessionEntryCurrentCheck | undefined =
         readSource && entryOnly
           ? {

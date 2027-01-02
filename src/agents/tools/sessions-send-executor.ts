@@ -531,7 +531,7 @@ export async function executeSessionsSend(
       // unless it is sent as the owner.
       // Neither does another agent's request to the agent trusted at Gateway startup to act as
       // the owner. That agent's own sends still limit its workers, even ones on the same agent.
-      const senderCeiling =
+      const limitingMode =
         (targetAgentId !== requesterAgentId &&
           getInProcessGatewayToolContext()?.isSessionOrchestrator?.(targetAgentId)) ||
         targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
@@ -539,7 +539,11 @@ export async function executeSessionsSend(
           !getInProcessGatewayToolContext()?.isSessionOrchestrator?.(requesterAgentId)) ||
         mode === "resume"
           ? undefined
-          : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
+          : senderMode;
+      const senderCeiling = resolveSenderPermissionCeiling(
+        limitingMode,
+        targetSessionEntry?.permissionMode,
+      );
       const senderLabel = senderCeiling && senderMode && PERMISSION_MODE_LABELS[senderMode];
       const source = {
         agentId: requesterSession.agentId,
@@ -716,7 +720,9 @@ export async function executeSessionsSend(
           callGateway: communication.callGateway,
           runId,
           mode: deliveryMode,
-          ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
+          ...(limitingMode && limitingMode !== "full"
+            ? { senderPermissionMode: limitingMode }
+            : {}),
           sendParams,
           workerMessageOwner,
           workerMessageAuthority: communication.workerMessageAuthority,

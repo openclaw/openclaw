@@ -145,11 +145,3 @@ export async function runWorkshopDecayPass(
 
   return { archived };
 }
-
-export async function archiveUnusedWorkshopSkills(
-  config: OpenClawConfig,
-  agentId: string,
-  nowMs = Date.now(),
-): Promise<WorkshopChange[]> {
-  return (await runWorkshopDecayPass(config, agentId, nowMs)).archived;
-}

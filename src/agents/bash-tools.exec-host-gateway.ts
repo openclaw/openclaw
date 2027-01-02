@@ -114,6 +114,18 @@ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
 };
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
 
+type GatewayAllowlistParams = ProcessGatewayAllowlistParams & {
+  shellArgv?: readonly [string, ...string[]];
+};
+
+async function selectGatewayShell({ shellArgv }: GatewayAllowlistParams) {
+  if (shellArgv || process.platform === "win32") {
+    return { shell: undefined, shellArgv: shellArgv ?? (await resolveGatewayShellArgv()) };
+  }
+  const shell = await getShellConfig();
+  return { shell, shellArgv: [shell.shell, ...shell.args] as const };
+}
+
 export function createGatewayProcessExecAudit(
   params: Pick<
     ProcessGatewayAllowlistParams,
@@ -198,8 +210,13 @@ export function createGatewayProcessExecAudit(
   };
 }
 
+export async function resolveGatewayShellArgv(): Promise<[string, ...string[]]> {
+  const { shell, args } = await getShellConfig();
+  return [shell, ...args];
+}
+
 export async function processGatewayAllowlist(
-  params: ProcessGatewayAllowlistParams,
+  params: GatewayAllowlistParams,
 ): Promise<ProcessGatewayAllowlistResult> {
   const audit = createGatewayProcessExecAudit(params);
   try {
@@ -214,7 +231,7 @@ export async function processGatewayAllowlist(
 }
 
 async function evaluateGatewayAllowlist(
-  params: ProcessGatewayAllowlistParams,
+  params: GatewayAllowlistParams,
   audit: ReturnType<typeof createGatewayProcessExecAudit>,
 ): Promise<ProcessGatewayAllowlistResult> {
   const deny = createGatewayExecDenial(params);
@@ -255,13 +272,13 @@ async function evaluateGatewayAllowlist(
     agentId: params.agentId,
   });
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
-  const shell = process.platform === "win32" ? undefined : await getShellConfig();
   const shouldPrepareAllowlistExecution =
     hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
+  const { shell, shellArgv } = await selectGatewayShell(params);
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
     enforcePlannedArgv: shouldPrepareAllowlistExecution,
-    shellArgv: shell && [shell.shell, ...shell.args],
+    shellArgv,
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
     safeBinProfiles: params.safeBinProfiles,
@@ -593,7 +610,7 @@ async function evaluateGatewayAllowlist(
       mutableFileBinding,
       uncertainCwd: allowlistEval.uncertainCwd,
       inlineEvalHit: inlineEvalHit !== null,
-      shell: shell?.shell,
+      shell: shellArgv[0],
     });
     params.signal?.throwIfAborted();
     const result = await evaluateProcessExecRestrictPolicies({
@@ -1333,6 +1350,7 @@ async function evaluateGatewayAllowlist(
               title: params.title,
               preparedLaunch,
               execCommand: approvalDecision.execCommandOverride,
+              shellArgv: process.platform === "win32" ? shellArgv : undefined,
               workdir: params.workdir,
               env: params.env,
               shellPathBaseline: params.shellPathBaseline,

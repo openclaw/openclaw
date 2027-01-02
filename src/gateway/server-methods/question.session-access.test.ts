@@ -220,6 +220,20 @@ it.each([
       addedBy: f.owner.authenticatedUserProfile!.profileId,
       expectedSessionId: "requesting-chat",
     });
+    const sender = { agentId: "main", sessionKey: "agent:main:sender" };
+    const senderMember = roleClient("view", "sender-member");
+    senderMember.connect.scopes = ["operator.write", "operator.questions"];
+    await upsertSessionEntryCore(sender, { ...f.entry, sessionId: "sending-chat" });
+    for (const [chat, expectedSessionId] of [
+      [sender, "sending-chat"],
+      [{ agentId: "main", sessionKey: requestParams.sessionKey }, f.entry.sessionId],
+    ] as const) {
+      addSessionMember(chat, {
+        identityId: senderMember.authenticatedUserProfile!.profileId,
+        addedBy: f.owner.authenticatedUserProfile!.profileId,
+        expectedSessionId,
+      });
+    }
     const projection = await createSessionRowProjection({ cfg: f.cfg });
     sourceReleases.add(() => projection.dispose());
     await projection.ensureMaterialized();
@@ -227,7 +241,7 @@ it.each([
       requestParams.runId,
       {
         operationalRunInstance: requesterAuthority.operationalRunInstance,
-        ...(route.handedOver ? {} : { questionRequester: requester }),
+        questionRequester: route.handedOver ? sender : requester,
       },
       { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
     );
@@ -293,6 +307,7 @@ it.each([
       [peer(broadQuestionClient(f.owner), "answer-but-no-chat-send"), null],
       [peer(requesterMember, "chat-send-but-no-worker-answer"), null],
       [peer(f.owner, "old-client", false), undefined],
+      [peer(senderMember, "sender-but-no-supervisor"), route.handedOver ? sender.sessionKey : null],
     ] as const;
     useBroadcaster(peers.map(([p]) => p));
     const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>

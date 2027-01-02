@@ -142,10 +142,3 @@ export async function readCleanupObservation(
     return undefined;
   }
 }
-
-export async function readCleanupBaselineMs(
-  agentId: string,
-  nowMs: number,
-): Promise<number | undefined> {
-  return (await readCleanupObservation(agentId, nowMs))?.sinceMs;
-}

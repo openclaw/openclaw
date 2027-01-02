@@ -20,37 +20,29 @@ public struct OpenClawAppearance: Equatable, Sendable {
         definition: [String: Any]?,
         accent: String? = nil,
         fontUI: String?,
-        fontChat: String?) -> OpenClawAppearance
+        fontChat: String?,
+        useThemeFonts: Bool = true) -> OpenClawAppearance
     {
-        var appearance = self.themed(themeID: themeID, definition: definition, fontUI: fontUI, fontChat: fontChat)
+        var palette = OpenClawThemePalette.native
+        var defaults: (ui: OpenClawTypeface, chat: OpenClawTypeface)?
+        if themeID != "claw", let builtin = OpenClawThemePalette.builtins[themeID] {
+            palette = builtin
+            defaults = OpenClawThemeTypography.builtinDefaults[themeID]
+        } else if themeID != "claw", let custom = definition.flatMap(OpenClawThemePalette.custom(definition:)) {
+            palette = custom
+            defaults = (.system, .system)
+        }
         if let hex = GatewayUserPreferences.normalizedAccentHex(accent),
            let value = UInt32(hex.dropFirst(), radix: 16)
         {
-            appearance.palette = appearance.palette.accented(value)
+            palette = palette.accented(value)
         }
-        return appearance
-    }
-
-    private static func themed(
-        themeID: String,
-        definition: [String: Any]?,
-        fontUI: String?,
-        fontChat: String?) -> OpenClawAppearance
-    {
-        let ui = fontUI.flatMap(OpenClawTypeface.init(rawValue:))
-        let chat = fontChat.flatMap(OpenClawTypeface.init(rawValue:))
-        if themeID != "claw", let palette = OpenClawThemePalette.builtins[themeID] {
-            let defaults = OpenClawThemeTypography.builtinDefaults[themeID]
-            return OpenClawAppearance(
-                palette: palette,
-                typography: .resolve(defaults: defaults, ui: ui, chat: chat))
-        }
-        if themeID != "claw", let palette = definition.flatMap(OpenClawThemePalette.custom(definition:)) {
-            return OpenClawAppearance(
-                palette: palette,
-                typography: .resolve(defaults: (ui: .system, chat: .system), ui: ui, chat: chat))
-        }
-        return OpenClawAppearance(palette: .native, typography: .resolve(defaults: nil, ui: ui, chat: chat))
+        return OpenClawAppearance(
+            palette: palette,
+            typography: .resolve(
+                defaults: useThemeFonts ? defaults : nil,
+                ui: fontUI.flatMap(OpenClawTypeface.init(rawValue:)),
+                chat: fontChat.flatMap(OpenClawTypeface.init(rawValue:))))
     }
 }
 
