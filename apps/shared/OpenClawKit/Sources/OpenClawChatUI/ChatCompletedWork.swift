@@ -56,7 +56,9 @@ extension ChatTranscriptRow {
     static func collapseCompletedWork(
         _ rows: [Self],
         runWorking: Bool,
-        isMessageVisible: (OpenClawChatMessage) -> Bool = { _ in true },
+        isMessageVisible: (OpenClawChatMessage) -> Bool = {
+            OpenClawChatDisplayOptions.assistantTrace.isMessageVisible($0, activeRunIDs: [])
+        },
         activeRunIDs: Set<String> = [],
         searchActive: Bool = false,
         liveToolRunIDs: Set<String> = [],
