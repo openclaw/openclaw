@@ -5,6 +5,7 @@ import ai.openclaw.app.ui.chat.ChatInfoScreen
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.LocalChatEndPull
+import ai.openclaw.app.ui.chat.LocalChatWrapCode
 import ai.openclaw.app.ui.design.ClawScaffold
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -42,7 +43,7 @@ internal fun UnifiedChatShellScreen(
   onOpenAgents: () -> Unit = {},
 ) {
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
-  LaunchedEffect(viewModel) { viewModel.refreshTalkSetupReadiness() }
+  val wrapCode by viewModel.chatWrapCodeLines.collectAsState()
   val selectionGeneration by viewModel.chatSelectionGeneration.collectAsState()
   val focusManager = LocalFocusManager.current
   if (chatInfoOpen) {
@@ -62,7 +63,10 @@ internal fun UnifiedChatShellScreen(
     contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 0.dp, bottom = 0.dp),
     contentWindowInsets = WindowInsets.safeDrawing,
   ) {
-    CompositionLocalProvider(LocalChatEndPull provides chatEndPullTarget(viewModel, onOpenSessions, onOpenChatInfo)) {
+    CompositionLocalProvider(
+      LocalChatEndPull provides chatEndPullTarget(viewModel, onOpenSessions, onOpenChatInfo),
+      LocalChatWrapCode provides wrapCode,
+    ) {
       ChatScreen(
         viewModel = viewModel,
         offlineNotice = offlineNotice,

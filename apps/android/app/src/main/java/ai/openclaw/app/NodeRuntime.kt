@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatAgentSessionSelectionOwner
 import ai.openclaw.app.chat.ChatCacheScope
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatHumanMention
 import ai.openclaw.app.chat.ChatPullRequests
 import ai.openclaw.app.chat.ChatReactionAccess
@@ -6172,6 +6173,8 @@ class NodeRuntime internal constructor(
     idempotencyKey: String,
     mentions: List<ChatHumanMention> = emptyList(),
     canAdmit: () -> Boolean = { true },
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
     onSaved: () -> Unit = {},
   ): Boolean =
     chat.sendMessageAwaitAcceptance(
@@ -6182,6 +6185,8 @@ class NodeRuntime internal constructor(
       idempotencyKey = idempotencyKey,
       mentions = mentions,
       canAdmit = canAdmit,
+      followUpMode = followUpMode,
+      replyToId = replyToId,
       onSaved = onSaved,
     )
 

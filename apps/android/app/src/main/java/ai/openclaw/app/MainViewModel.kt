@@ -9,6 +9,7 @@ import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatEndPullDestination
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatGoalAction
 import ai.openclaw.app.chat.ChatGoalChange
 import ai.openclaw.app.chat.ChatHistory
@@ -844,6 +845,7 @@ class MainViewModel internal constructor(
   val chatWrapCodeLines: StateFlow<Boolean> = prefs.chatWrapCodeLines
   val chatEndPullEnabled: StateFlow<Boolean> = prefs.chatEndPullEnabled
   val chatEndPullDestination: StateFlow<ChatEndPullDestination> = prefs.chatEndPullDestination
+  internal val chatFollowUpMode: StateFlow<ChatFollowUpMode> = prefs.chatFollowUpMode
   internal val chatVerbosity: StateFlow<ChatVerbosityState> = runtimeState(initial = ChatVerbosityState()) { it.chatSettings.verbosity }
   internal val execApprovalInbox: StateFlow<GatewayExecApprovalInboxState> =
     runtimeState(initial = GatewayExecApprovalInboxState()) { it.execApprovalInbox }
@@ -1901,6 +1903,8 @@ class MainViewModel internal constructor(
 
   fun setChatEndPullDestination(value: ChatEndPullDestination): Unit = prefs.setChatEndPullDestination(value)
 
+  internal fun setChatFollowUpMode(value: ChatFollowUpMode): Unit = prefs.setChatFollowUpMode(value)
+
   internal fun setChatDisplayPreference(
     preference: ChatDisplayPreference,
     value: Boolean,
@@ -2551,11 +2555,13 @@ class MainViewModel internal constructor(
   internal fun beginChatComposerSend(
     owner: ChatComposerOwner,
     thinking: String,
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
   ): ChatComposerSendStartResult {
     if (!isCurrentChatComposerOwner(owner)) return ChatComposerSendStartResult.Unavailable
     val start = chatComposerState.beginSend(owner)
     val request = start.request ?: return start.result
-    dispatchChatComposerSend(request, thinking)
+    dispatchChatComposerSend(request, thinking, followUpMode, replyToId)
     return ChatComposerSendStartResult.Started
   }
 
@@ -2573,6 +2579,8 @@ class MainViewModel internal constructor(
   private fun dispatchChatComposerSend(
     request: ChatComposerSendRequest,
     thinking: String,
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
   ) {
     val outgoing = request.attachments.map(PendingAttachment::toOutgoingAttachment)
     viewModelScope.launch {
@@ -2587,6 +2595,8 @@ class MainViewModel internal constructor(
               attachments = outgoing,
               mentions = request.mentions,
               idempotencyKey = request.commandId,
+              followUpMode = followUpMode,
+              replyToId = replyToId,
               onSaved = { chatComposerState.completeSend(request, accepted = true) },
             )
           }.getOrDefault(false)

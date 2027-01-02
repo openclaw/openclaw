@@ -86,6 +86,8 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -172,6 +174,7 @@ private fun stackedLineHeight(): Dp {
 @Composable
 internal fun ChatComposer(
   owner: ChatComposerOwner,
+  onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
   compactHeight: Boolean,
@@ -234,6 +237,7 @@ internal fun ChatComposer(
   onRetryConnection: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
+  onOpenSendOptions: (() -> Unit)?,
 ) {
   val value = readValue()
   val lastPrimaryActionTap = remember(owner) { mutableLongStateOf(-PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS) }
@@ -244,6 +248,7 @@ internal fun ChatComposer(
     }
   val dictationActive = dictationState.isActive
   val hasContent = value.trim().isNotEmpty() || attachments.isNotEmpty()
+  val openSendOptions = onOpenSendOptions?.takeIf { chatMessageCanSteer(value) }
   // Offline sends queue durably too (text, images, and voice notes), so the gate is identical
   // to the connected one; admission errors keep the draft when the durable queue refuses it.
   val sendEnabled =
@@ -339,7 +344,7 @@ internal fun ChatComposer(
     val showSecondaryControls = expanded && (!singleRow || paneWidth >= 600.dp)
     ComposerSurface(
       radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
-      modifier = Modifier.weight(1f).testTag("chat-composer-surface"),
+      modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
     ) {
       ChatComposerFrame(
         stacked = expanded && (!singleRow || dictationActive),
@@ -567,6 +572,8 @@ internal fun ChatComposer(
                   lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
                   onSend()
                 },
+                onLongClickLabel = openSendOptions?.let { nativeString("Send options") },
+                onLongClick = openSendOptions,
               )
             }
 
