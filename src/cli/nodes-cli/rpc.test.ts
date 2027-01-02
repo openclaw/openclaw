@@ -11,6 +11,7 @@ vi.mock("../gateway-rpc.js", () => ({
 import {
   buildNodeInvokeParams,
   callNodeDiagnosticsGatewayCli,
+  callNodesGatewayCli,
   parseOptionalNodeFiniteNumber,
   parseOptionalNodeInteger,
   resolveCliNode,
@@ -49,6 +50,30 @@ describe("node inventory resolution", () => {
     const inventory = { ts: 123, nodes: [] };
     callGateway.mockResolvedValueOnce(inventory);
     await expect(callNodeDiagnosticsGatewayCli("node.list", {}, {})).resolves.toEqual(inventory);
+  });
+
+  it.each([
+    null,
+    undefined,
+    {},
+    { pending: [] },
+    { paired: [] },
+    { pending: {}, paired: [] },
+    { pending: [], paired: "stale" },
+  ])("rejects malformed node.pair.list payload %j", async (payload) => {
+    callGateway.mockResolvedValueOnce(payload);
+    await expect(callNodesGatewayCli("node.pair.list", {}, {})).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message:
+        "Gateway returned an invalid node.pair.list response (expected pending and paired arrays). Retry, and if it persists, report the issue with the Gateway version.",
+    });
+    expect(calledMethods()).toEqual(["node.pair.list"]);
+  });
+
+  it("preserves empty node.pair.list collections", async () => {
+    const pairing = { pending: [], paired: [] };
+    callGateway.mockResolvedValueOnce(pairing);
+    await expect(callNodesGatewayCli("node.pair.list", {}, {})).resolves.toEqual(pairing);
   });
 
   it("uses paired records when an older Gateway rejects the exact node.list method", async () => {

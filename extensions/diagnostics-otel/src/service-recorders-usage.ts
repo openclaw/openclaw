@@ -85,7 +85,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         if (outcome === "error") {
           span.setStatus({ code: SpanStatusCode.ERROR });
         }
-        runtime.completeTurnSpan(scope, span, Date.now());
+        runtime.completeTurnSpan(scope, span, Date.now(), metadata);
       });
     }
   }
@@ -359,7 +359,12 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (evt.outcome === "error" && evt.error) {
         span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
       }
-      runtime.completeTurnSpan(runtime.internalOrTrustedTraceContext(evt, metadata), span, evt.ts);
+      runtime.completeTurnSpan(
+        runtime.internalOrTrustedTraceContext(evt, metadata),
+        span,
+        evt.ts,
+        metadata,
+      );
     },
     "message.delivery.started"(evt) {
       runtime.messageDeliveryStartedCounter.add(1, messageDeliveryAttrs(evt));

@@ -858,6 +858,7 @@ extension OpenClawChatViewModel {
         draftAttachments: [OpenClawPendingAttachment] = [],
         queueMode: OpenClawChatQueueMode? = nil,
         replyToId: String? = nil,
+        expectedSessionID: String? = nil,
         session: SessionSnapshot) async -> Bool
     {
         guard let outbox else { return false }
@@ -893,7 +894,7 @@ extension OpenClawChatViewModel {
             canonicalSessionKey: deliverySessionKey,
             agentID: agentID,
             sessionRoutingContract: routingContract)
-        let command = OpenClawChatOutboxCommand(
+        var command = OpenClawChatOutboxCommand(
             id: id,
             sessionKey: session.key,
             deliverySessionKey: deliverySessionKey,
@@ -917,6 +918,8 @@ extension OpenClawChatViewModel {
             status: .queued,
             retryCount: 0,
             lastError: nil)
+        command.expectedSessionID = ChatPayloadDecoding
+            .trimmedNonEmptyString(expectedSessionID ?? self.composedSessionID)
         await self.waitForBootstrapOutboxBranchCapture(for: session)
         // Recheck restored or stale drafts before durable admission; an oversized
         // row would otherwise retry the same connection-closing frame after reconnect.
@@ -928,6 +931,9 @@ extension OpenClawChatViewModel {
                 attachments: draftAttachments)
         } else {
             nil
+        }
+        if expectedSessionID == nil, await self.transport.hasLiveConnection() != false {
+            command.expectedSessionID = nil
         }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
@@ -1143,6 +1149,11 @@ extension OpenClawChatViewModel {
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
                 self.clearOutboxState(forCommandID: command.id)
+                let scope = Self.outboxBranchScope(for: command)
+                if command.startsConversation, self.startingChatChecks.removeValue(forKey: scope) != nil {
+                    self.heldOutboxScopes[scope] = nil
+                    self.flushOutboxIfNeeded()
+                }
             }
         }
     }
@@ -1503,7 +1514,7 @@ extension OpenClawChatViewModel {
         var confirmationTargets: [OutboxDeliveryTarget: Set<String>] = [:]
         self.confirmStartingChats(in: sendable, routeLease: routeLease)
         for command in sendable where Self.needsOutboxDeliveryReconciliation(command) &&
-            command.newChatSettings == nil
+            !command.startsConversation
         {
             confirmationTargets[Self.deliveryTarget(for: command), default: []].insert(command.id)
         }
@@ -1574,10 +1585,12 @@ extension OpenClawChatViewModel {
                 case .continueFlush:
                     break
                 case let .continueAndReconcile(target):
-                    if command.newChatSettings == nil {
-                        confirmationTargets[target, default: []].insert(command.id)
-                    } else if let commands = await outbox.loadCommandsIfAvailable() {
+                    if command.startsConversation, let commands = await outbox.loadCommandsIfAvailable(),
+                       commands.first(where: { $0.id == command.id })?.startsConversation != false
+                    {
                         self.confirmStartingChats(in: commands, routeLease: routeLease)
+                    } else {
+                        confirmationTargets[target, default: []].insert(command.id)
                     }
                 case .stop:
                     isStopped = true
@@ -1673,7 +1686,7 @@ extension OpenClawChatViewModel {
         routeLease: OpenClawChatTransportRouteLease)
     {
         for command in commands
-            where command.newChatSettings != nil && Self.needsOutboxDeliveryReconciliation(command)
+            where command.startsConversation && Self.needsOutboxDeliveryReconciliation(command)
         {
             guard command.status != .failed || !self.answeredOutboxCommandIDs.contains(command.id) else { continue }
             let scope = Self.outboxBranchScope(for: command)
@@ -1687,14 +1700,14 @@ extension OpenClawChatViewModel {
     /// A Gateway can drop the first message of a chat when the next one arrives before the chat exists.
     private func continueStartingChats() async {
         guard self.healthOK, let commands = await self.outbox?.loadCommandsIfAvailable() else { return }
-        let unstarted = commands.filter { $0.newChatSettings != nil }
+        let unstarted = commands.filter(\.startsConversation)
         let starting = Set(unstarted.filter { $0.status == .awaitingConfirmation }.map(Self.outboxBranchScope(for:)))
         let unfinished = unstarted.filter { $0.status != .queued || Self.needsOutboxDeliveryReconciliation($0) }
         let started = Set(self.startingChatChecks.keys).subtracting(unfinished.map(Self.outboxBranchScope(for:)))
         for scope in started {
             self.startingChatChecks[scope] = nil
         }
-        for scope in starting {
+        for scope in starting where self.heldOutboxScopes[scope] == nil {
             let checks = (self.startingChatChecks[scope] ?? 0) + 1
             self.startingChatChecks[scope] = checks
             self.holdOutboxScope(scope, afterAttempts: checks)
@@ -1861,7 +1874,10 @@ extension OpenClawChatViewModel {
                 expectedSessionSettings: command.expectedSessionSettings,
                 queueMode: command.queueMode)
             target.replyToId = command.replyToId
-            if routeLease.supportsInputCustody { target.expectedLeafEntryID = command.expectedLeafEntryID }
+            if routeLease.supportsInputCustody {
+                target.expectedLeafEntryID = command.expectedLeafEntryID
+                target.expectedSessionID = command.expectedSessionID
+            }
             self.outboxDispatchedCommandIDs.insert(command.id)
             let response = try await routeLease.sendMessage(
                 sessionKey: command.deliverySessionKey,
@@ -1931,7 +1947,9 @@ extension OpenClawChatViewModel {
                     command, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError)
                 return parked ? .continueFlush : .stop
             }
-            if error.detailsReason == Self.activeLeafChangedReason {
+            if error.detailsReason == Self.activeLeafChangedReason ||
+                error.detailsReason == "session-incarnation-changed"
+            {
                 let parked = await self.parkOutboxCommand(
                     command, outbox: outbox, reason: Self.branchChangedError)
                 guard parked else { return .stop }

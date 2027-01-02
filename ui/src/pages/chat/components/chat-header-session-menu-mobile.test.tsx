@@ -2,6 +2,16 @@
 
 import { createSignal, flush, Show } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import type { GatewaySessionRow } from "../../../api/types.ts";
+import type { ApplicationContext } from "../../../app/context.ts";
+import {
+  createTestSessionCapability,
+  sessionsResult,
+} from "../../../lib/sessions/session-capability.test-support.ts";
+import { createContext, createGatewayHarness } from "../../../test-helpers/app-sidebar.ts";
+import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
+import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { openSubmenu } from "../../../test-helpers/session-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -13,7 +23,11 @@ import { chatPaneHeaderSessionMenu, mountChatPaneHeader } from "./chat-pane-head
 
 afterEach(() => document.body.replaceChildren());
 
-async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
+async function menuFixture(
+  mobile: boolean | undefined,
+  group = "Alpha",
+  context?: ApplicationContext,
+) {
   const menu = document.createElement("openclaw-chat-header-session-menu");
   const onAction = vi.fn();
   const [currentPage, setCurrentPage] = createSignal<HeaderSessionMenuPage>();
@@ -32,7 +46,11 @@ async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
   menu.archiveAllowed = true;
   menu.groups = ["Zebra", group];
   menu.session = { ...menu.session, sessionId: "session-123", label: "Session", category: "Zebra" };
-  document.body.append(menu);
+  const container = context ? createApplicationContextProvider(context) : document.body;
+  container.append(menu);
+  if (context) {
+    document.body.append(container);
+  }
   await menu.updateComplete;
   expect(menu.openMenu()).toBe(true);
   flush();
@@ -108,6 +126,96 @@ it.each([
   await menu.updateComplete;
   expect(retiredPage.textContent).toContain(group);
   expect(retiredPage.textContent).not.toContain("Alpine");
+});
+
+it("lists the chats of the source chat's agent and searches the older ones", async () => {
+  const row = (name: string, agentId = "helper"): GatewaySessionRow => ({
+    key: `agent:${agentId}:dashboard:${name}`,
+    agentId,
+    kind: "direct",
+    sessionId: name,
+    label: name,
+  });
+  const lists: Record<string, unknown>[] = [];
+  let answer: (() => Promise<void>) | undefined;
+  const gateway = createGatewayHarness(
+    createTestGatewayClient(async (method, raw) => {
+      if (method !== "sessions.list") {
+        return {};
+      }
+      const params = raw as Record<string, unknown>;
+      lists.push(params);
+      await answer?.();
+      if (params.agentId !== "helper") {
+        return sessionsResult([row("Main chat", "main")], 1);
+      }
+      return params.search
+        ? sessionsResult(params.search === "none" ? [] : [row("Old main supervisor")], 1)
+        : {
+            ...sessionsResult(
+              [row("Recent 0"), row("Recent 1"), { ...row("twin"), label: "Recent 1" }],
+              1,
+            ),
+            totalCount: 300,
+            hasMore: true,
+            nextOffset: 200,
+          };
+    }),
+  );
+  gateway.publish({ hello: gatewayHelloForMethods(["sessions.patch", "sessions.list"]) });
+  const sessions = createTestSessionCapability(gateway.gateway);
+  await sessions.refresh({ agentId: "main", force: true });
+  const context = createContext(gateway.gateway, sessions);
+  const { menu } = await menuFixture(true, "Alpha", context);
+  menu.session = { ...menu.session, row: row("source") };
+  await menu.updateComplete;
+  flush();
+  const before = lists.length;
+  let release = () => {};
+  answer = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  menu.querySelector<HTMLButtonElement>('[value="compact:open-hand-over"]')!.click();
+  flush();
+  await waitForSolid(() => expect(menu.textContent).toContain("Loading…"));
+  expect(menu.textContent).not.toContain("No matching chats");
+  await vi.waitFor(() => expect(lists).toHaveLength(before + 1));
+  release();
+  await waitForSolid(() => expect(menu.textContent).toContain("Recent 1"));
+  expect(menu.querySelectorAll(".oc-menu-item__details")).toHaveLength(2);
+  expect(menu.textContent).not.toContain("Main chat");
+  expect(lists.slice(before)).toEqual([expect.objectContaining({ agentId: "helper" })]);
+
+  const search = menu.querySelector<HTMLInputElement>("input[data-search]")!;
+  const type = (query: string) => {
+    search.value = query;
+    search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    flush();
+  };
+  answer = () => Promise.reject(new Error("Test failure"));
+  type("Old");
+  type("Old super");
+  expect(menu.textContent).toContain("Loading…");
+  await waitForSolid(() => expect(menu.textContent).toContain("Test failure"));
+  expect(menu.textContent).not.toContain("No matching chats");
+  answer = undefined;
+  menu.querySelector<HTMLButtonElement>('[value="chats-retry"]')!.click();
+  flush();
+  await waitForSolid(() => expect(menu.textContent).toContain("Old main supervisor"));
+  expect(menu.textContent).not.toContain("Recent 1");
+  const searched = expect.objectContaining({
+    agentId: "helper",
+    search: "super",
+    searchTitlesOnly: true,
+  });
+  expect(lists.slice(before + 1)).toEqual([searched, searched]);
+  type("none");
+  await waitForSolid(() => expect(menu.textContent).toContain("No matching chats"));
+  type("");
+  await waitForSolid(() => expect(menu.textContent).toContain("Recent 1"));
+  await waitForSolid(() => expect(menu.textContent).not.toContain("Old main supervisor"));
+  expect(sessions.state.result?.sessions.map(({ label }) => label)).toEqual(["Main chat"]);
 });
 
 it.each([false, undefined])(

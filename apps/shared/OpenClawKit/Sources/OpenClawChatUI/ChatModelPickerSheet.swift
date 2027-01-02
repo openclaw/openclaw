@@ -496,7 +496,8 @@ private struct ChatModelPickerModelRow: View {
         let name = OpenClawChatViewModel.shortModelLabel(
             name: self.model.name,
             provider: self.model.provider,
-            modelID: self.model.modelID)
+            modelID: self.model.modelID,
+            choices: self.viewModel.modelChoices)
         let providerName = self.provider?.displayName ?? self.model.provider
         let spokenName = name + ", " + (self.route ?? providerName)
         HStack(spacing: 0) {

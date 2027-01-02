@@ -126,6 +126,13 @@ describe("check-deadcode-exports", () => {
     }
   });
 
+  it("keeps both workflow-launched MLX drivers in the production scan", () => {
+    expectEntries(knipConfig.workspaces["."].entry, [
+      "scripts/test-macos-mlx-native.mts!",
+      "scripts/test-macos-mlx-settings.mts!",
+    ]);
+  });
+
   it("includes every sealed worker build entry in the production scan", () => {
     const entries = knipConfig.workspaces["."].entry;
     for (const { source } of Object.values(runtimeProcessDeployManifest)) {

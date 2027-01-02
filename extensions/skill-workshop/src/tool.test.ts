@@ -1,5 +1,11 @@
 import fs from "node:fs/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type {
+  OpenClawPluginApi,
+  OpenClawPluginToolContext,
+  OpenClawPluginToolFactory,
+} from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { listWorkshopChanges } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -9,6 +15,7 @@ import * as library from "./library.js";
 import { setWorkshopRuntime } from "./runtime.js";
 import * as skillsRoot from "./skills-root.js";
 import { useWorkshopPluginScope } from "./test-support.js";
+import { registerSkillWorkshopTool } from "./tool-factory.js";
 import { createSkillWorkshopTool, type SkillWorkshopToolOptions } from "./tool.js";
 
 const { run, scoped } = useWorkshopPluginScope();
@@ -188,6 +195,77 @@ describe("skill_workshop", () => {
     expect(result).toContain('Created "staging-deploy"');
     expect(result).toContain("- deploy: Deploy staging");
     expect(result).not.toContain("- staging-deploy:");
+  });
+
+  it("registers skill_workshop as read-only for subagent, cron, and hook runs while allowing primary, account-named DM, ACP, and Workshop review runs", async () => {
+    const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
+    const api = createTestPluginApi({ id: "skill-workshop", registerTool });
+    registerSkillWorkshopTool(api);
+    const registered = registerTool.mock.calls[0]?.[0] as OpenClawPluginToolFactory<2> | undefined;
+    expect(registered?.contextVersion).toBe(2);
+
+    const callFactory = (ctx: Partial<OpenClawPluginToolContext<2>>) => {
+      const tool = run(() =>
+        registered!.create({
+          config: runtimeConfig,
+          agentId: "main",
+          assertInvocationCurrent: () => {},
+          ...ctx,
+        }),
+      );
+      if (!tool || Array.isArray(tool)) {
+        throw new Error("Expected a single skill_workshop tool instance");
+      }
+      return async (action: string, params: Record<string, unknown> = {}) => {
+        const result = await run(() =>
+          tool.execute("call-1", {
+            action,
+            ...(action === "list" ? {} : { name: "deploy" }),
+            ...params,
+          }),
+        );
+        return (result.content as Array<{ text?: string }>)[0]?.text ?? "";
+      };
+    };
+
+    for (const [ctx, label] of [
+      [{ sessionKey: "agent:main:subagent:child-1" }, "subagent"],
+      [{ sessionKey: "agent:main:cron:job-1:run:run-1" }, "cron"],
+      [{ sessionKey: "agent:main:main", scheduledRun: true, runTrigger: "cron" }, "cron"],
+      [{ sessionKey: "agent:main:hook:webhook-1" }, "hook"],
+      [{ sessionKey: "agent:main:main", scheduledRun: true, runTrigger: "event" }, "hook"],
+    ] as const) {
+      const restricted = callFactory(ctx);
+      expect(await restricted("list")).toContain("- deploy:");
+      expect(await restricted("view")).toContain("1. Run make deploy.");
+      await expect(restricted("patch", patch)).rejects.toThrow(`not ${label} runs`);
+      await expect(restricted("archive", { reason: "cleanup" })).rejects.toThrow(
+        `not ${label} runs`,
+      );
+    }
+
+    const dmAccountNamedSubagent = callFactory({
+      sessionKey: "agent:main:telegram:subagent:direct:123",
+      runTrigger: "user",
+    });
+    expect(
+      await dmAccountNamedSubagent("patch", { old_text: "make deploy", new_text: "make dm-ship" }),
+    ).toContain('Patched "deploy"');
+
+    const acpTool = callFactory({ sessionKey: "agent:main:acp:live-1" });
+    expect(
+      await acpTool("patch", { old_text: "make dm-ship", new_text: "make acp-ship" }),
+    ).toContain('Patched "deploy"');
+
+    const workshopReview = callFactory({
+      sessionKey: "agent:main:main",
+      scheduledRun: true,
+      backgroundRun: { sourceSessionKey: "agent:main:main", ownerPluginId: "skill-workshop" },
+    });
+    expect(await workshopReview("view")).toContain("make acp-ship");
+    expect(
+      await workshopReview("patch", { old_text: "make acp-ship", new_text: "make reviewed-ship" }),
+    ).toContain('Patched "deploy"');
   });
 });
 

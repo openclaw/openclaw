@@ -24,7 +24,18 @@ struct ControlUIAppearanceTests {
         let preferences = Data(#"{"status":"no_durable_identity"}"#.utf8)
         let selection = try #require(ControlUIAppearanceSelection.decode(theme: theme, preferences: preferences))
         #expect(selection == ControlUIAppearanceSelection(themeID: "tide"))
-        #expect(selection.appearance.typography.uiBody == OpenClawTypeface.ibmPlexSans.face)
+        #expect(selection.appearance().typography.uiBody == OpenClawTypeface.ibmPlexSans.face)
+        #expect(selection.appearance(useThemeFonts: false).typography == .native)
+    }
+
+    @Test func `disabling theme fonts keeps colors and explicit font choices`() {
+        let selection = ControlUIAppearanceSelection(
+            themeID: "dash", accent: "#445566", fontUI: "theme", fontChat: "lora")
+        let appearance = selection.appearance(useThemeFonts: false)
+        #expect(appearance.palette == selection.appearance().palette)
+        #expect(appearance.typography.uiBody == .inter)
+        #expect(appearance.typography.uiDisplay == .redHatDisplay)
+        #expect(appearance.typography.chatBody == OpenClawTypeface.lora.face)
     }
 
     /// The Control UI's order: the person's accent, the Gateway's, then the theme's. Choosing a theme saves "theme".
@@ -62,6 +73,18 @@ struct ControlUIAppearanceTests {
     ])
     func `only theme and typeface preferences refresh the appearance`(key: String, affects: Bool) {
         #expect(ControlUIAppearanceSelection.affects(preferenceKey: key) == affects)
+    }
+
+    @MainActor @Test func `previewing another theme leaves the active appearance alone`() {
+        let choices = AppearanceChoices()
+        let current = choices.shown
+        let id = current.themeID == "dash" ? "phosphor" : "dash"
+        var theme = AppearanceChoices.Theme(id: id, name: id, isLoading: true)
+        #expect(choices.sample(for: theme) == nil)
+        theme.appearance = ControlUIAppearanceSelection(themeID: id).appearance()
+        theme.isLoading = false
+        #expect(choices.sample(for: theme)?.palette == OpenClawThemePalette.builtins[id])
+        #expect(choices.shown == current)
     }
 
     @MainActor @Test func `tapping the theme in use saves nothing`() {

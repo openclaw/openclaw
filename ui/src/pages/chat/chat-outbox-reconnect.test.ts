@@ -1393,7 +1393,7 @@ it("keeps an offline message across a reload during a picker wait", async () => 
 });
 
 it.each(["failed history", "active run", "failed subscription", "an active roster entry"])(
-  "checks a reviewed legacy Retry against its own thread, not a sibling with %s",
+  "sends a reviewed Retry to its own thread despite a sibling with %s",
   async (siblingState) => {
     const attempted = siblingState === "failed subscription";
     const saved = idleChatHistory(second);
@@ -1411,8 +1411,9 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
       chatQueue: [
         queued("retry", "Retained retry", 1, attempted ? "waiting-reconnect" : "waiting-idle", {
           sessionKey: second,
+          routingSessionKey: second,
           sessionId: "saved-session",
-          retryLifecycleRevision: "reviewed",
+          expectedLeafEntryId: "saved-leaf",
           sendRunId: "saved-key",
           sendAttempts: attempted ? 1 : 0,
         }),
@@ -1447,12 +1448,13 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
       requestCalls(host.request, "chat.history").map(
         ([, params]) => requireRecord(params, "history").sessionKey,
       ),
-    ).toEqual([first, second]);
+    ).toEqual(attempted ? [first] : [first, second]);
     const sends = requestCalls(host.request, "chat.send");
     expect(sends).toHaveLength(1);
     expect(sends[0]?.[1]).toMatchObject({
       sessionKey: second,
       sessionId: "saved-session",
+      expectedSessionId: "saved-session",
       expectedLeafEntryId: "saved-leaf",
       idempotencyKey: "saved-key",
     });
@@ -1536,7 +1538,7 @@ it("keeps an unbound legacy attempt held until its saved thread is reviewed", as
 
 it("keeps the original unbound submission key after a local payload rejection", async () => {
   const history = { ...idleChatHistory(), sessionId: "original" };
-  history.sessionInfo.sessionId = history.sessionId;
+  Object.assign(history.sessionInfo, { sessionId: "original", activeLeafEntryId: "leaf" });
   const send = vi.fn(ack("ok")).mockRejectedValueOnce(new GatewayPayloadLimitError(1000, 500));
   const host = makeChatHost({
     chatQueue: [

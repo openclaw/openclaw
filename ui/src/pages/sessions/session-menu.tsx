@@ -65,6 +65,7 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
         label: resolveSessionRowTitle(row),
         placementAction: sessionMenuPlacementAction(row, context.agents.state.agentsList),
         target: { key: row.key, agentId: row.agentId },
+        row,
         sessionId: normalizeOptionalString(row.sessionId) ?? null,
         isChild: isSidebarSessionChild(row, context),
         pinned: context.navigation.snapshot.sidebarEntries.includes(

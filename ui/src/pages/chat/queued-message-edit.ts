@@ -136,7 +136,7 @@ function isEditableQueuedItem(
       (item.sendState === "failed" &&
         item.sendAttempts === 0 &&
         item.sendRequestStartedAtMs === undefined &&
-        item.retryLifecycleRevision === undefined &&
+        !item.offlineTarget &&
         !item.workContextUnavailable &&
         !item.widgetPrompt &&
         item.text.trim().length > 0 &&
