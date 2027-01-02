@@ -184,26 +184,8 @@ await runWithFailedTrailer("macos-mlx-settings", async () => {
     const archive = path.join(scratch, "stable.tar");
     await run("git", ["archive", "--format=tar", "--output", archive, stableSHA], current);
     await run(
-      "python3",
-      [
-        "-I",
-        "-S",
-        "-c",
-        [
-          "import pathlib,tarfile,sys",
-          "root=pathlib.Path(sys.argv[2]); root.mkdir()",
-          "with tarfile.open(sys.argv[1]) as archive:",
-          " entries=archive.getmembers()",
-          " assert len(entries)<=200000 and sum(x.size for x in entries)<=2*1024**3, 'Source export exceeds bound'",
-          " for entry in entries:",
-          "  target=root/entry.name; assert target.resolve().is_relative_to(root.resolve()) and '.git' not in target.parts",
-          "  assert entry.isdir() or entry.isfile() or entry.issym(), 'Unsupported source entry'",
-          "  if entry.issym(): assert not pathlib.Path(entry.linkname).is_absolute() and (target.parent/entry.linkname).resolve().is_relative_to(root.resolve())",
-          "  archive.extract(entry,root)",
-        ].join("\n"),
-        archive,
-        stable,
-      ],
+      process.execPath,
+      ["scripts/lib/macos-mlx-settings-source.mts", archive, stable],
       current,
     );
     fs.unlinkSync(archive);
