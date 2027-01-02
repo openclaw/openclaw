@@ -138,14 +138,6 @@ no-self-blob-url extensions/particle/model-profiles/particle-1.yml	2
 no-self-blob-url extensions/qwen/model-profiles/qwen-3-8-flash.yml	2
 no-self-blob-url extensions/qwen/model-profiles/qwen-3-8-max.yml	2
 no-self-blob-url extensions/qwen/model-profiles/qwen-4-max.yml	2
-no-self-blob-url extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml	4
-no-self-blob-url extensions/qwen/model-profiles/token-plan-glm-5-1.yml	2
-no-self-blob-url extensions/qwen/model-profiles/token-plan-glm-5-2.yml	2
-no-self-blob-url extensions/qwen/model-profiles/token-plan-glm-5.yml	2
-no-self-blob-url extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml	2
-no-self-blob-url extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml	2
-no-self-blob-url extensions/qwen/model-profiles/token-plan-qwen-4-max.yml	2
-no-self-blob-url extensions/qwen/model-profiles/token-plan-thinking-only.yml	2
 no-self-blob-url extensions/tencent/model-profiles/tokenhub-hy4.yml	2
 no-self-blob-url extensions/tencent/model-profiles/tokenplan-hy4.yml	2
 no-self-blob-url extensions/tts-local-cli/model-profiles/speech.yml	2
