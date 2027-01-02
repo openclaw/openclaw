@@ -110,6 +110,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         row.effectiveCommunication,
         row.archived,
         row.category,
+        row.reportsToParent,
+        row.sidebarParentKey,
+        row.sharingRole,
         row.icon,
         row.color,
       ],
@@ -596,7 +599,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     (): MenuEntry[] => {
       const current = inputs.compactView;
       if (mobile()) {
-        return current === "snooze" || current === "open-in"
+        return current === "snooze" || current === "open-in" || current === "hand-over"
           ? view.compact(current)
           : mobileMenu.root(root());
       }

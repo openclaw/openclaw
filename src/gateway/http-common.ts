@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Result } from "@openclaw/normalization-core/result";
 import type { z } from "zod";
 import { buildMissingScopeErrorDetails } from "../../packages/gateway-protocol/src/index.js";
+import { readJsonBodyWithLimit } from "../infra/http-body.js";
 import { sendJson } from "../infra/http-json.js";
 import {
   clearHttpResponseRepresentationHeaders,
@@ -14,7 +16,6 @@ import { retainGatewayRootWorkAdmissionContinuation } from "../process/gateway-w
 import { isAgentDatabaseInspectionPendingError } from "../state/agent-database-admission.js";
 import type { GatewayAuthResult } from "./auth.js";
 import { respondPlainText } from "./control-ui-http-utils.js";
-import { readJsonBody } from "./hooks.js";
 import {
   GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER,
   GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE,
@@ -196,6 +197,29 @@ export function sendSessionReadForbidden(res: ServerResponse) {
     ok: false,
     error: { type: "forbidden", message: "session access required" },
   });
+}
+
+export async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes: number,
+  timeoutMs?: number,
+): Promise<Result<unknown, string>> {
+  const result = await readJsonBodyWithLimit(req, {
+    maxBytes,
+    timeoutMs,
+    emptyObjectOnEmpty: true,
+    destroyOnLimit: false,
+  });
+  if (result.ok) {
+    return result;
+  }
+  if (result.code === "PAYLOAD_TOO_LARGE") {
+    return { ok: false, error: "payload too large" };
+  }
+  if (result.code === "REQUEST_BODY_TIMEOUT") {
+    return { ok: false, error: "request body timeout" };
+  }
+  return { ok: false, error: result.error };
 }
 
 export async function readJsonBodyOrError(

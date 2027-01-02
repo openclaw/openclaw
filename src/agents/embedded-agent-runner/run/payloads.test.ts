@@ -161,29 +161,38 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
   });
 
   it("selects each sealed and open segment's answer around NO_REPLY", () => {
-    const answers = ["First answer.", "NO_REPLY", "Third answer."];
+    const answers = ["First answer.", "NO_REPLY", "Third answer.", "Last answer."];
     const messages = answers.map((text) =>
       makeAgentAssistantMessage({ content: [{ type: "text", text }] }),
     );
     const payloads = buildPayloads({
       assistantTexts: answers.flatMap((text) => ["Checking first.", text]),
-      answerSegments: messages.slice(0, 2).map((lastAssistant, index) => ({
+      answerSegments: messages.slice(0, 3).map((lastAssistant, index) => ({
         textEnd: (index + 1) * 2,
         messageEnd: (index + 1) * 2,
         finalMessageStart: (index + 1) * 2,
         lastAssistant,
       })),
-      lastAssistant: messages[2],
-      currentAssistant: messages[2],
-      assistantMessageIndex: 6,
+      lastAssistant: messages[3],
+      currentAssistant: messages[3],
+      assistantMessageIndex: 8,
     });
-    expect(payloads.map((payload) => payload.text)).toEqual(["First answer.", "Third answer."]);
+    expect(payloads.map((payload) => payload.text)).toEqual([
+      "First answer.",
+      "Third answer.",
+      "Last answer.",
+    ]);
     expect(
       payloads.map((payload) => getReplyPayloadMetadata(payload)?.assistantMessageIndex),
-    ).toEqual([2, 6]);
+    ).toEqual([2, 6, 8]);
     expect(
       payloads.map((payload) => getReplyPayloadMetadata(payload)?.precedingInputAnswer),
-    ).toEqual([true, undefined]);
+    ).toEqual([true, true, undefined]);
+    expect(payloads.map((payload) => getReplyPayloadMetadata(payload)?.beforeFirstInput)).toEqual([
+      true,
+      undefined,
+      undefined,
+    ]);
   });
 
   it.each([

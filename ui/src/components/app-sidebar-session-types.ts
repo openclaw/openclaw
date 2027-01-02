@@ -399,6 +399,7 @@ export type SidebarSessionPatch = Pick<
   | "pinned"
   | "sidebarRoot"
   | "sidebarParentKey"
+  | "reportsToParent"
   | "snoozedUntil"
   | "unread"
   | "label"

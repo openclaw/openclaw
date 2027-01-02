@@ -60,6 +60,7 @@ import {
   resolveExplicitSettingsTransport,
   resolvePreparedExtraParams,
 } from "../extra-params.js";
+import { resolveManagedGoogleCacheRetention } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import { createAttemptModelRequestTransformer } from "../model-request-hook.js";
 import type { PromptCacheRequestObservation } from "../prompt-cache-request-observer.js";
@@ -776,6 +777,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
         : undefined,
     );
   }
+  const cachePreference = attempt.runtimePlan?.transport?.resolveCachePreference?.({
+    provider: attempt.provider,
+    modelId: attempt.modelId,
+    model: policyModel,
+  });
   const applied = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
@@ -792,11 +798,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       {
         resolveOutputTokens: transportOutputTokens,
         preparedExtraParams: effectiveExtraParams,
-        cachePreference: attempt.runtimePlan?.transport?.resolveCachePreference?.({
-          provider: attempt.provider,
-          modelId: attempt.modelId,
-          model: policyModel,
-        }),
+        cachePreference,
         transportConfig: attempt.transportConfig,
         modelCallUrgency: resolveModelCallUrgency(attempt),
         fallbackActive: attempt.fallbackActive,
@@ -829,14 +831,21 @@ export async function prepareEmbeddedAttemptTransport(input: {
             : {}),
         }
       : undefined;
-  const effectivePromptCacheRetention = resolveCacheRetention(
-    effectiveExtraParams,
-    attempt.provider,
-    attempt.model.api,
-    attempt.modelId,
-    promptCacheCompat,
-    attempt.model.baseUrl,
-  );
+  const effectivePromptCacheRetention =
+    resolveCacheRetention(
+      effectiveExtraParams,
+      attempt.provider,
+      attempt.model.api,
+      attempt.modelId,
+      promptCacheCompat,
+      attempt.model.baseUrl,
+    ) ??
+    resolveManagedGoogleCacheRetention(
+      effectiveExtraParams,
+      attempt.model.api,
+      attempt.modelId,
+      cachePreference,
+    );
   const agentTransportOverride = resolveAgentTransportOverride({
     settingsManager: input.settingsManager,
     effectiveExtraParams,

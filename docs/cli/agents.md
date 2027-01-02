@@ -93,9 +93,9 @@ Create a chief of staff with a researcher, writer, and reviewer. Stop the local 
 | Flag                     | Default                     | Description                                                             |
 | ------------------------ | --------------------------- | ----------------------------------------------------------------------- |
 | `--preset <name>`        | `team`                      | Team preset. `team` is the only one.                                    |
-| `--coordinator <id>`     | `coordinator`               | Coordinator agent ID.                                                   |
+| `--coordinator <id>`     | `coordinator`               | Coordinator ID. Omit for the default. A blank value fails.              |
 | `--prefix <p>`           | none                        | Prefix for all four IDs, such as `editorial-researcher`.                |
-| `--workspace-root <dir>` | default workspace directory | Parent directory for the four workspaces.                               |
+| `--workspace-root <dir>` | default workspace directory | Parent of all four workspaces. Omit for the default. Blank values fail. |
 | `--non-interactive`      |                             | Do not prompt.                                                          |
 | `--json`                 |                             | Print the created agents, paths, `coordinatorId`, and `ambientOwnerId`. |
 

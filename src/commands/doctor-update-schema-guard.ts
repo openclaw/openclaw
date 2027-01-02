@@ -7,6 +7,7 @@ import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
 import { resolveStateDir } from "../config/paths.js";
 import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { getGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
@@ -400,6 +401,7 @@ async function runGuardUpdateDoctorSchemaUpgrade(options: {
 }
 
 export async function preflightUpdateDoctorCli(options: {
+  clientCredentials?: boolean;
   json?: boolean;
   fullIntegrityCheck?: boolean;
 }) {
@@ -412,8 +414,10 @@ export async function preflightUpdateDoctorCli(options: {
     });
     return undefined;
   }
+  const credentialsOnly =
+    options.clientCredentials && !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
   const serviceSchemas = getGatewayServiceInstallation()
-    ? await prepareDoctorDatabasePreflight()
+    ? await prepareDoctorDatabasePreflight(credentialsOnly ? { scope: "state" } : undefined)
     : undefined;
   const schemas = await guardUpdateDoctorSchemaUpgrade({
     ...options,
