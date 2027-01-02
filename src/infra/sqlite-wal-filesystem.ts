@@ -4,7 +4,7 @@ import { probeTreeClone } from "@openclaw/fs-safe/copy";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import type { Result } from "@openclaw/normalization-core/result";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { hasErrnoCode } from "./errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "./errno.js";
 
 const NETWORK_FILESYSTEM_MAGIC = new Set([0x6969, 0x517b, 0xff534d42, 0xfe534d42]);
 const ROLLBACK_FILESYSTEM_MAGIC = new Set([...NETWORK_FILESYSTEM_MAGIC, 0x01021997]);
@@ -45,7 +45,18 @@ function findExistingVolumePaths(
       current = parent;
       continue;
     }
-    const existingPath = fs.realpathSync(current);
+    let existingPath: string;
+    try {
+      existingPath = fs.realpathSync(current);
+    } catch (error) {
+      ignoreMissingPath(error);
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return null;
+      }
+      current = parent;
+      continue;
+    }
     return {
       canonicalPath: stats.isDirectory() ? existingPath : path.dirname(existingPath),
       originalPath: stats.isDirectory() ? current : path.dirname(current),
