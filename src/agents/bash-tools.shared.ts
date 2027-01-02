@@ -26,6 +26,7 @@ export type BashSandboxConfig = {
   settleWorkspace?: () => Promise<void>;
   placement?: true;
   placementNodeId?: string;
+  placementDeviceFolder?: true;
 };
 
 export function createBashSandboxConfig(
@@ -50,6 +51,9 @@ export function createBashSandboxConfig(
     settleWorkspace: sandbox.workspaceSync?.settle,
     ...(sandbox.placement ? { placement: true as const } : {}),
     ...(sandbox.placementNodeId ? { placementNodeId: sandbox.placementNodeId } : {}),
+    ...("placementDeviceFolder" in sandbox && sandbox.placementDeviceFolder === true
+      ? { placementDeviceFolder: true as const }
+      : {}),
   };
 }
 

@@ -253,7 +253,17 @@ async function resolveBackendValidatedSandboxWorkdir(params: {
   workdir: string;
   sandbox: BashSandboxConfig;
 }): Promise<SandboxWorkdir | null> {
-  const workspaceHostCwd = await resolveExistingHostWorkdir(params.sandbox.workspaceDir);
+  const { sandbox } = params;
+  if (sandbox.placement && sandbox.placementNodeId && sandbox.placementDeviceFolder) {
+    const root = sandbox.containerWorkdir;
+    const candidate = path.posix.resolve(root, params.workdir);
+    if (mapContainerWorkdirRelativeToRoot({ root, workdir: candidate }) === null) {
+      return null;
+    }
+    const cwd = await sandbox.validateWorkdir?.(candidate);
+    return cwd ? { hostCwd: cwd, containerCwd: cwd } : null;
+  }
+  const workspaceHostCwd = await resolveExistingHostWorkdir(sandbox.workspaceDir);
   if (!workspaceHostCwd) {
     return null;
   }
@@ -279,7 +289,7 @@ async function resolveBackendValidatedSandboxWorkdir(params: {
     }
     workdir = { hostCwd: workspaceHostCwd, containerCwd };
   }
-  return await validateBackendWorkdir({ workdir, sandbox: params.sandbox });
+  return await validateBackendWorkdir({ workdir, sandbox });
 }
 
 async function resolveHostValidatedSandboxWorkdir(params: {
