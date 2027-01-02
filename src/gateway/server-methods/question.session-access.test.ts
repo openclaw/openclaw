@@ -10,6 +10,7 @@ import { addSessionMember } from "../../config/sessions/session-sharing-store.na
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
+  clearAgentRunContext,
   registerAgentRunContext,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
@@ -75,6 +76,7 @@ afterEach(() => {
     release();
   }
   sourceReleases.clear();
+  clearAgentRunContext(requestParams.runId);
 });
 
 function questionPeer(client: GatewayClient, connId: string) {
