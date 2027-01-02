@@ -31,6 +31,22 @@ const rewoundSession = "agent:main:rewound-chat";
 const otherSessions = ["second", "third", "fourth"].map((name) => `agent:main:${name}-chat`);
 const otherSession = otherSessions[0]!;
 
+const dictationResponses = {
+  "talk.catalog": {
+    transcription: { ready: true, providers: [] },
+    realtime: { providers: [] },
+    speech: { providers: [] },
+    modes: [],
+    transports: [],
+    brains: [],
+  },
+  "talk.session.create": {
+    sessionId: "rewind-dictation",
+    transcriptionSessionId: "rewind-dictation",
+    audio: { inputEncoding: "g711_ulaw", inputSampleRateHz: 8000 },
+  },
+};
+
 const isUncovered = (target: Locator) =>
   target.evaluate((element) => {
     const { left, top, width, height } = element.getBoundingClientRect();
@@ -477,23 +493,7 @@ suite.define(() => {
   it("holds the offer back during dictation", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       await installTalkBrowserFixtures(page, "dictation");
-      const chat = await openChatWithHeldRewind(page, {
-        methodResponses: {
-          "talk.catalog": {
-            transcription: { ready: true, providers: [] },
-            realtime: { providers: [] },
-            speech: { providers: [] },
-            modes: [],
-            transports: [],
-            brains: [],
-          },
-          "talk.session.create": {
-            sessionId: "rewind-dictation",
-            transcriptionSessionId: "rewind-dictation",
-            audio: { inputEncoding: "g711_ulaw", inputSampleRateHz: 8000 },
-          },
-        },
-      });
+      const chat = await openChatWithHeldRewind(page, { methodResponses: dictationResponses });
       await chat.composer.fill("N");
       await chat.finish();
       await chat.offer.waitFor();
@@ -516,6 +516,60 @@ suite.define(() => {
       await chat.offer.click();
       await expect.poll(() => chat.composer.inputValue()).toMatch(/spoken\n\n/);
       await expect.poll(() => chat.composer.inputValue()).toContain(earlierText);
+    });
+  });
+
+  it("brings the offer back when dictation is cancelled", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installTalkBrowserFixtures(page, "dictation");
+      const chat = await openChatWithHeldRewind(page, { methodResponses: dictationResponses });
+      await chat.composer.fill("N");
+      await chat.finish();
+      await chat.offer.waitFor();
+      await page.waitForTimeout(2500);
+      await page.getByRole("button", { name: "Dictation", exact: true }).click();
+      await chat.gateway.waitForRequest("talk.session.create");
+      await expect.poll(() => chat.offer.count()).toBe(0);
+      await page.waitForTimeout(2500);
+      await page.keyboard.press("Escape");
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+    });
+  });
+
+  it("keeps an older offer’s text when newer offers need the attachment space", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const chat = await openChatWithHeldRewind(page);
+      const image = Buffer.concat([Buffer.from(ONE_PIXEL_PNG_B64, "base64"), Buffer.alloc(3e6)]);
+      const editorAttachments = ["a", "b", "c", "d", "e"].map((name) => ({
+        type: "image",
+        mimeType: "image/png",
+        fileName: `${name}.png`,
+        data: image.toString("base64"),
+      }));
+      await chat.composer.fill("N");
+      await chat.gateway.resolveDeferred("sessions.rewind", {
+        editorText: earlierText,
+        editorAttachments,
+      });
+      await chat.offer.waitFor();
+      await navigateToControlUiSession(page, otherSession);
+      await expect.poll(() => chat.offer.count()).toBe(0);
+      await chat.gateway.deferNext("sessions.rewind");
+      await chat.rewind(chat.firstMessage);
+      await chat.composer.fill("M");
+      await chat.gateway.resolveDeferred("sessions.rewind", {
+        editorText: firstText,
+        editorAttachments,
+      });
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`M\n\n${firstText}`);
+      await expect.poll(() => chat.images.count()).toBe(5);
+      await navigateToControlUiSession(page, rewoundSession);
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+      await page.getByText("An attachment could not be loaded.", { exact: false }).waitFor();
+      expect(await chat.images.count()).toBe(0);
     });
   });
 

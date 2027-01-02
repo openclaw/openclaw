@@ -415,6 +415,29 @@ describe("sessions.changed coalescing", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each(["reset", "new", "delete"])(
+    "publishes a queued %s before the later update that follows it",
+    async (reason) => {
+      const context = createContext();
+      const prepared = createDeferred();
+      holdExactPreparation(getSessionRowProjection(context)!, prepared.promise);
+      const sessionKey = "agent:main:chat";
+      emitSessionsChanged(context, { reason: "first", sessionKey });
+      await Promise.resolve();
+      for (const next of [reason, reason, "patch", "latest"]) {
+        emitSessionsChanged(context, { reason: next, sessionKey });
+      }
+      prepared.resolve();
+      await flushPendingSessionsChangedEvents(context);
+      expect(broadcasts(context).map(([event, payload]) => [event, payload])).toMatchObject([
+        ["sessions.changed", { reason: "first" }],
+        ["socket.drain", { reason, sessionKey }],
+        ["sessions.changed", { reason, sessionKey }],
+        ["sessions.changed", { reason: "latest", sessionKey }],
+      ]);
+    },
+  );
+
   it("keeps an alias tombstone behind an admitted row publication", async () => {
     const context = createContext(new Set(["conn-1"]), {
       agents: { entries: { main: {} } },

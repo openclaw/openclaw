@@ -89,8 +89,13 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         }
       : undefined,
   };
+  let dictationLocked = voice.dictation.locksComposer;
   onSettled(() =>
     voice.dictation.subscribe(() => {
+      if (dictationLocked !== voice.dictation.locksComposer) {
+        dictationLocked = voice.dictation.locksComposer;
+        currentProps.onDictationLockChange?.();
+      }
       if (voice.dictation.locksComposer) {
         state.editRevision += 1;
         currentProps.onDismissRealtimeTalkError?.();

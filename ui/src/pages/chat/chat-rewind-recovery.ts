@@ -8,6 +8,7 @@ import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcil
 import type { ChatPageHost } from "./chat-state-host.ts";
 
 const REWIND_PROGRESS_DELAY_MS = 500;
+const MAX_KEPT_ATTACHMENT_CHARS = 32 * 1024 * 1024;
 
 type RewindRecovery = {
   client: ChatPageHost["client"];
@@ -16,7 +17,13 @@ type RewindRecovery = {
   pending: number;
   slow: boolean;
   kept?: SessionsRewindResult;
+  keptOrder?: number;
 };
+
+let keptCount = 0;
+
+const attachmentChars = (result: SessionsRewindResult | undefined) =>
+  result?.editorAttachments?.reduce((total, { data }) => total + data.length, 0) ?? 0;
 
 export type ChatRewindNotice =
   | { status: "pending" }
@@ -26,6 +33,8 @@ class ChatRewindRecoveries {
   private entries: RewindRecovery[] = [];
   private stopGateway?: () => void;
   private readonly revision = createSignal(0, { ownedWrite: true });
+
+  constructor(private readonly siblings: ReadonlyMap<string, ChatRewindRecoveries>) {}
 
   begin(gateway: ApplicationContext["gateway"], state: ChatPageHost, agentId: string | undefined) {
     this.stopGateway ??= this.followGateway(gateway);
@@ -59,6 +68,8 @@ class ChatRewindRecoveries {
     return {
       complete: (kept?: SessionsRewindResult) => {
         recovery.kept = kept;
+        recovery.keptOrder = keptCount += 1;
+        this.releaseOlderAttachments();
         settle();
       },
       settle,
@@ -96,10 +107,38 @@ class ChatRewindRecoveries {
     };
   }
 
+  refresh(): void {
+    if (this.entries.length) {
+      this.publish();
+    }
+  }
+
   clear(): void {
     this.stopGateway?.();
     this.stopGateway = undefined;
     this.keepEntries([]);
+  }
+
+  private releaseOlderAttachments(): void {
+    let chars = 0;
+    for (const entry of [...this.siblings.values()]
+      .flatMap(({ entries }) => entries)
+      .toSorted((a, b) => (b.keptOrder ?? 0) - (a.keptOrder ?? 0))) {
+      const size = attachmentChars(entry.kept);
+      if (!entry.kept || !size) {
+        continue;
+      }
+      if (chars && chars + size > MAX_KEPT_ATTACHMENT_CHARS) {
+        entry.kept = {
+          ...entry.kept,
+          editorAttachments: undefined,
+          editorAttachmentsIncomplete: true,
+        };
+      } else {
+        chars += size;
+      }
+    }
+    this.siblings.forEach((sibling) => sibling.refresh());
   }
 
   private followGateway(gateway: ApplicationContext["gateway"]): () => void {
@@ -170,7 +209,7 @@ export function rewindRecoveriesForPane(
   }
   let recoveries = byPane.get(paneId);
   if (!recoveries) {
-    recoveries = new ChatRewindRecoveries();
+    recoveries = new ChatRewindRecoveries(byPane);
     byPane.set(paneId, recoveries);
   }
   return recoveries;
