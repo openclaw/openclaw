@@ -22,6 +22,7 @@ import { resolveGatewayProbeSnapshot, type GatewayProbeSnapshot } from "./status
 export async function scanStatusJsonGateway(
   opts: StatusGatewayProbeBudget & {
     all?: boolean;
+    splitOnly?: boolean;
   },
 ): Promise<{ scan?: StatusJsonScanResult; gatewaySnapshot?: GatewayProbeSnapshot }> {
   const env = process.env;
@@ -34,7 +35,7 @@ export async function scanStatusJsonGateway(
     () => readGatewayDispatchConfigWithShellEnvFallback({ configPath, env }).catch(() => null),
     { env },
   );
-  if (!cfg) {
+  if (!cfg || (opts.splitOnly && !cfg.database?.postgres?.readConnection)) {
     return {};
   }
   let projectionError = "Gateway status is unavailable.";
@@ -87,6 +88,9 @@ export async function scanStatusJsonGateway(
       presence: gatewaySnapshot.gatewayProbe?.presence ?? null,
       configSnapshot: null,
     };
+  }
+  if (opts.splitOnly) {
+    return { gatewaySnapshot };
   }
   const agentNames = new Map(cliProjection?.agents.rows.map((agent) => [agent.id, agent.name]));
   const agentStatus: StatusJsonScanResult["agentStatus"] = {

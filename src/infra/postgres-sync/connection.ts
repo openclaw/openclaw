@@ -304,7 +304,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     const unconfirmedReadClose = this.outcomeUnknown && isCommittingPostgresReadSnapshot(this);
     if (!this.failure && this.outcomeUnknown && !unconfirmedReadClose) {
       if (this.reader) {
-        markReceiptFailure();
+        markReceiptFailure(this.bridge ? Atomics.load(this.bridge.control, 2) : 0);
         observePostgresReader(postgresReaderBlocked("replay-pending"));
       }
       this.pendingWrite = true;

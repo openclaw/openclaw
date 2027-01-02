@@ -340,6 +340,9 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
     generatedName = row?.generated_name ?? null;
     backendPid = row?.backend_pid;
+    if (data.requireWritable && backendPid) {
+      Atomics.store(control, 2, backendPid);
+    }
     schema = namespace;
     store = identity.family;
   }

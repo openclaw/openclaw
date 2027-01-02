@@ -100,26 +100,14 @@ export const healthHandlers: GatewayRequestHandlers = {
     const scopes = client?.connect.scopes ?? [];
     const includeSensitive = scopes.includes(ADMIN_SCOPE);
     const hostDesktopStatus = await context.hostDesktopService?.status();
-    const prepared = await prepareStatusSummary({
-      includeSensitive,
-      includeChannelSummary: params.includeChannelSummary !== false,
-      includeCliProjection: params.includeCliProjection === true,
-      sessionRowProjection: getSessionRowProjection(context),
-      ...(hostDesktopStatus ? { hostDesktopStatus } : {}),
-    }).catch(async (error: unknown) => {
-      if (!(error instanceof Error) || !error.message.includes("PostgreSQL reader blocked:")) {
-        throw error;
-      }
-      const cfg = context.getRuntimeConfig();
-      if (!cfg.database?.postgres?.readConnection) {
-        throw error;
-      }
+    const cfg = context.getRuntimeConfig();
+    const partial = async () => {
       const { describeAdmittedDatabaseStores } =
         await import("../../infra/database-engine/admitted-diagnostics.js");
       const stores = describeAdmittedDatabaseStores(cfg);
       const blocked = stores.find((store) => store.reader?.routing === "blocked");
       if (!blocked) {
-        throw error;
+        return undefined;
       }
       blocked.issues.push(
         "PostgreSQL reader unavailable. Sessions, heartbeat, channels and queued events could not be collected.",
@@ -148,7 +136,47 @@ export const healthHandlers: GatewayRequestHandlers = {
           },
         }),
       };
-    });
+    };
+    const collect = () =>
+      prepareStatusSummary({
+        includeSensitive,
+        includeChannelSummary: params.includeChannelSummary !== false,
+        includeCliProjection: params.includeCliProjection === true,
+        sessionRowProjection: getSessionRowProjection(context),
+        ...(hostDesktopStatus ? { hostDesktopStatus } : {}),
+      });
+    const { readConnection, readTimeoutMs } = cfg.database?.postgres ?? {};
+    const known = async () => {
+      if (!readConnection) {
+        return undefined;
+      }
+      const { postgresReaderStatus, hasRecentReaderFailure, recheckPostgresReader } =
+        await import("../../infra/database-engine/postgres-reader-status.js");
+      const state = postgresReaderStatus();
+      if (state.routing !== "blocked" || state.reason === "unprobed") {
+        return undefined;
+      }
+      const result = await partial();
+      if (result && !hasRecentReaderFailure(readTimeoutMs)) {
+        recheckPostgresReader();
+      }
+      return result;
+    };
+    const prepared =
+      (await known()) ??
+      (await collect().catch(async (error: unknown) => {
+        if (
+          readConnection &&
+          error instanceof Error &&
+          error.message.includes("PostgreSQL reader blocked:")
+        ) {
+          const degraded = await partial();
+          if (degraded) {
+            return degraded;
+          }
+        }
+        throw error;
+      }));
     const workerPools = await readGatewayWorkerPoolFacts();
     const childRuntime = await prepareChildRuntimeViability();
     const status = prepared.publish().summary;

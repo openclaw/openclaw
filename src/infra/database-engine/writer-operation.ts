@@ -15,6 +15,10 @@ export function withPostgresWriter<T>(run: () => T): T {
   return isPostgresWriterOperation() ? run() : writer.run(true, run);
 }
 
+export function withIndependentPostgresRead<T>(run: () => T): T {
+  return writer.exit(run);
+}
+
 export async function withPostgresStartup<T>(run: () => Promise<T>): Promise<T> {
   const scope = { active: true };
   try {

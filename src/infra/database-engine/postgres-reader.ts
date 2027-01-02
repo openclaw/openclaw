@@ -50,11 +50,60 @@ export function failedReceiptCount() {
   return buffer ? Atomics.load(new BigUint64Array(buffer), 1) : 0n;
 }
 
-export function markReceiptFailure() {
+const firstBackend = 4;
+const settledWrite = 0xffffffffn;
+
+export function markReceiptFailure(backendPid?: number) {
   const buffer = postgresPoolState.endpoints?.replayPosition;
-  if (buffer) {
-    Atomics.add(new BigUint64Array(buffer), 1, 1n);
+  if (!buffer) {
+    return;
   }
+  const position = new BigUint64Array(buffer);
+  const slot = firstBackend + Number(Atomics.add(position, 1, 1n));
+  if (slot >= position.length) {
+    if (!buffer.growable) {
+      return;
+    }
+    const size = (slot + 1) * BigUint64Array.BYTES_PER_ELEMENT;
+    if (size > buffer.maxByteLength) {
+      return;
+    }
+    try {
+      buffer.grow(size);
+    } catch (error) {
+      if (slot >= position.length) {
+        throw error;
+      }
+    }
+  }
+  Atomics.store(position, slot, backendPid === undefined ? settledWrite : BigInt(backendPid));
+}
+
+export function pendingWriterCheck(failures: bigint) {
+  const buffer = postgresPoolState.endpoints?.replayPosition;
+  if (!buffer || failures === 0n) {
+    return undefined;
+  }
+  const position = new BigUint64Array(buffer);
+  const pids = new Set<bigint>();
+  for (let n = Number(Atomics.load(position, 3)); n < Number(failures); n++) {
+    const slot = firstBackend + n;
+    const pid = slot < position.length ? Atomics.load(position, slot) : 0n;
+    if (!pid) {
+      return "SELECT 1 AS pending";
+    }
+    if (pid !== settledWrite) {
+      pids.add(pid);
+    }
+  }
+  if (pids.size) {
+    return (
+      "SELECT 1 AS pending FROM pg_catalog.pg_stat_activity WHERE pid IN (" +
+      [...pids].join(",") +
+      ") LIMIT 1"
+    );
+  }
+  return undefined;
 }
 
 export function replayReceiptPending() {

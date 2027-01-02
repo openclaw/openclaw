@@ -2,7 +2,13 @@ import { channel } from "node:diagnostics_channel";
 import { describe, expect, it, vi } from "vitest";
 import * as subsystem from "../../logging/subsystem.js";
 import { postgresPoolState } from "../postgres-sync/pool-state.js";
-import { observePostgresReader, postgresReaderStatus } from "./postgres-reader-status.js";
+import { withDatabaseEngineSelection } from "./context.js";
+import {
+  hasRecentReaderFailure,
+  recheckPostgresReader,
+  observePostgresReader,
+  postgresReaderStatus,
+} from "./postgres-reader-status.js";
 import {
   assessPostgresReader,
   describeReplicaLag,
@@ -13,6 +19,8 @@ import {
   failedReceiptCount,
   markReceiptFailure,
 } from "./postgres-reader.js";
+import * as metadata from "./postgres-store-metadata.js";
+import { resolveDatabaseFamilyEngines } from "./registry.js";
 
 const writer = {
   database: "test",
@@ -39,7 +47,7 @@ describe("PostgreSQL reader diagnostics", () => {
 
   it("debounces lag in both directions but reports blocked reads immediately", () => {
     const previous = postgresPoolState.endpoints;
-    const readerObservation = new SharedArrayBuffer(2 * BigInt64Array.BYTES_PER_ELEMENT);
+    const readerObservation = new SharedArrayBuffer(3 * BigInt64Array.BYTES_PER_ELEMENT);
     postgresPoolState.endpoints = {
       services: [],
       allocation: new SharedArrayBuffer(4),
@@ -77,14 +85,70 @@ describe("PostgreSQL reader diagnostics", () => {
         "replay-pending",
       ]);
       expect(logs).toHaveBeenCalledTimes(1);
+      expect(hasRecentReaderFailure(100)).toBe(true);
+      now.mockReturnValue(100_100);
+      expect(hasRecentReaderFailure(100)).toBe(false);
+      expect(hasRecentReaderFailure()).toBe(true);
       now.mockReturnValue(130_000);
       expect(observe(0)).toBe("available");
+      expect(hasRecentReaderFailure(60000)).toBe(false);
       expect(logs).toHaveBeenCalledTimes(2);
     } finally {
       now.mockRestore();
       factory.mockRestore();
       logs.mockRestore();
       changes.unsubscribe(events);
+      postgresPoolState.endpoints = previous;
+    }
+  });
+
+  it("shares the outage recheck and ignores a response overtaken by another failure", async () => {
+    const previous = postgresPoolState.endpoints;
+    const readerObservation = new SharedArrayBuffer(3 * BigInt64Array.BYTES_PER_ELEMENT);
+    postgresPoolState.endpoints = {
+      services: [],
+      allocation: new SharedArrayBuffer(4),
+      readerObservation,
+    };
+    const now = vi.spyOn(Date, "now").mockReturnValue(100000);
+    const gate = Promise.withResolvers<void>();
+    const probe = vi
+      .spyOn(metadata, "withPostgresInspectionConnection")
+      .mockReturnValue(gate.promise);
+    const selection = {
+      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+      postgres: {
+        connection: "postgresql://primary.example.test/db",
+        schemaPrefix: "fixture",
+        reader: {
+          connection: "postgresql://reader.example.test/db",
+          timeoutMs: 100,
+          maxLagMs: 5000,
+        },
+      },
+    };
+    try {
+      await withDatabaseEngineSelection(selection, async () => {
+        observePostgresReader(postgresReaderBlocked("unreachable"));
+        now.mockReturnValue(100200);
+        recheckPostgresReader();
+        recheckPostgresReader();
+        await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+        observePostgresReader(postgresReaderBlocked("replay-pending"));
+        gate.resolve();
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect.soft(postgresReaderStatus().reason).toBe("replay-pending");
+        now.mockReturnValue(100400);
+        recheckPostgresReader();
+        await vi.waitFor(() => expect(postgresReaderStatus().routing).toBe("reader"));
+        expect(probe).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      gate.resolve();
+      probe.mockRestore();
+      now.mockRestore();
       postgresPoolState.endpoints = previous;
     }
   });

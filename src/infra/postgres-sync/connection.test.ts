@@ -139,8 +139,8 @@ function transportFixture(
   let command: string | undefined;
   let queryError: PostgresErrorData | undefined;
   const { port1, port2 } = new MessageChannel();
-  const control = new Int32Array(new SharedArrayBuffer(8));
-  control.set([1, 1]);
+  const control = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
+  control.set([1, 1, 42]);
   const service = new Int32Array(new SharedArrayBuffer(8));
   const db = harness.connection();
   const bridge = { port: port1, control, service, requestId: 1 };
@@ -744,7 +744,7 @@ it("retains unknown-write handling for a lost raw batch after a read-only BEGIN"
 
 it("blocks independent readers when a split writer loses its COMMIT reply", () => {
   const previous = postgresPoolState.endpoints;
-  const replayPosition = new SharedArrayBuffer(4 * BigUint64Array.BYTES_PER_ELEMENT);
+  const replayPosition = new SharedArrayBuffer(5 * BigUint64Array.BYTES_PER_ELEMENT);
   const position = new BigUint64Array(replayPosition);
   position[0] = 21n;
   postgresPoolState.endpoints = {
@@ -764,6 +764,7 @@ it("blocks independent readers when a split writer loses its COMMIT reply", () =
       expect.objectContaining({ code: "outcome-unknown" }),
     );
     expect(requiredReplayPosition).toThrow(/replay-pending/);
+    expect(position[4]).toBe(42n);
   } finally {
     postgresPoolState.endpoints = previous;
   }

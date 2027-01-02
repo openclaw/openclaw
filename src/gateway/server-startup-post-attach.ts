@@ -3,6 +3,7 @@ import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveInternalHookSelection } from "../hooks/configured.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-state-context.js";
 import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -438,7 +439,7 @@ export async function startGatewayPostAttachRuntime(params: {
           });
           return pluginRegistry;
         });
-  const sidecarsPromise = params.trackStartupWork(startSidecars);
+  const sidecarsPromise = params.trackStartupWork(() => withPostgresStartup(startSidecars));
   void params
     .trackStartupWork(async (signal) => {
       try {
@@ -450,38 +451,40 @@ export async function startGatewayPostAttachRuntime(params: {
           return;
         }
         params.onSidecarsReady?.();
-        await runGatewayStartupObservers({
-          registry: sidecarRegistry,
-          signal,
-          resolveGatewayContext: params.resolveGatewayContext,
-          startDurableProcesses: startDurableProcesses
-            ? () => startDurableProcesses(signal)
-            : undefined,
-          loadSubagentRegistryActivation: async () =>
-            (await import("../agents/subagents/registry/subagent-registry.js"))
-              .activateSubagentRegistry,
-          port: params.port,
-          config: params.gatewayPluginConfigAtStart,
-          workspaceDir: params.defaultWorkspaceDir,
-          getCron: () =>
-            (params.getCronService?.() ?? params.deps.cron) as
-              | PluginHookGatewayCronService
-              | undefined,
-          isClosing: params.isClosing,
-          unlockStartupMethods: () => {
-            params.onChannelsStarted?.();
-            return params.unlockStartupMethods();
-          },
-          startupTrace: params.startupTrace,
-          log: params.log,
-          logHooks: params.logHooks,
-          createHookRunner: async (...args) =>
-            (await import("../plugins/hooks.js")).createHookRunner(...args),
-          refreshLatestUpdateRestartSentinel: async () =>
-            (await import("./server-update-sentinel.js")).prepareLatestUpdateRestartSentinel(
-              restartSentinelContext.workerContext.environment,
-            ),
-        });
+        await withPostgresStartup(() =>
+          runGatewayStartupObservers({
+            registry: sidecarRegistry,
+            signal,
+            resolveGatewayContext: params.resolveGatewayContext,
+            startDurableProcesses: startDurableProcesses
+              ? () => startDurableProcesses(signal)
+              : undefined,
+            loadSubagentRegistryActivation: async () =>
+              (await import("../agents/subagents/registry/subagent-registry.js"))
+                .activateSubagentRegistry,
+            port: params.port,
+            config: params.gatewayPluginConfigAtStart,
+            workspaceDir: params.defaultWorkspaceDir,
+            getCron: () =>
+              (params.getCronService?.() ?? params.deps.cron) as
+                | PluginHookGatewayCronService
+                | undefined,
+            isClosing: params.isClosing,
+            unlockStartupMethods: () => {
+              params.onChannelsStarted?.();
+              return params.unlockStartupMethods();
+            },
+            startupTrace: params.startupTrace,
+            log: params.log,
+            logHooks: params.logHooks,
+            createHookRunner: async (...args) =>
+              (await import("../plugins/hooks.js")).createHookRunner(...args),
+            refreshLatestUpdateRestartSentinel: async () =>
+              (await import("./server-update-sentinel.js")).prepareLatestUpdateRestartSentinel(
+                restartSentinelContext.workerContext.environment,
+              ),
+          }),
+        );
       } finally {
         if (startDurableProcesses && !durableStartup && !durableStopped) {
           (await import("../agents/bash-process-control.js")).failRestoringServices(

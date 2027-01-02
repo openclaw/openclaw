@@ -631,6 +631,7 @@ export type StatusSummary = Omit<
     "heartbeat" | "channelSummary" | "queuedSystemEvents" | "sessions"
   > & {
     runtimeVersion?: string | null;
+    databaseReader?: import("../infra/database-engine/postgres-reader.js").PostgresReaderStatus;
     unavailable?: ("sessions" | "heartbeat" | "channelSummary" | "queuedSystemEvents")[];
     tlsRenewalValidFrom?: string;
     recentCrashes?: readonly import("../infra/gateway-crash.js").GatewayCrashRecord[];

@@ -184,22 +184,24 @@ async function createGatewayKernelWithSdkHost(
     pluginMetadata.publish(bootstrap.pluginMetadataSnapshot);
     const preparedPluginRegistryOwner = pluginRegistryOwner;
     const runtime = await bootstrap.startupTrace.measure("gateway.kernel-state", () =>
-      prepareGatewayKernelState({
-        bootstrap,
-        scheduler,
-        bootId,
-        pluginRegistryOwner: preparedPluginRegistryOwner,
-        getPluginReloadStatus: () =>
-          lifecycleRuntime?.kernel.pluginRuntimeGeneration.getReloadStatus(),
-        port,
-        opts,
-        log,
-        logChannels,
-        logHooks,
-        logPlugins,
-        gatewayRuntime,
-        resolveChannelRuntime: getChannelRuntime,
-      }),
+      withPostgresStartup(() =>
+        prepareGatewayKernelState({
+          bootstrap,
+          scheduler,
+          bootId,
+          pluginRegistryOwner: preparedPluginRegistryOwner,
+          getPluginReloadStatus: () =>
+            lifecycleRuntime?.kernel.pluginRuntimeGeneration.getReloadStatus(),
+          port,
+          opts,
+          log,
+          logChannels,
+          logHooks,
+          logPlugins,
+          gatewayRuntime,
+          resolveChannelRuntime: getChannelRuntime,
+        }),
+      ),
     );
     kernelState = runtime;
     bindLegacyPluginSdkResourceHost(runtime.resolvePluginGatewayContext, sdkResourceHost);

@@ -19,6 +19,7 @@ import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.j
 import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/targets.js";
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { FsSafeError } from "../infra/fs-safe.js";
 import { validateLocalWorkspaceForCreation } from "../infra/workspace-path.js";
 import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
@@ -234,7 +235,9 @@ async function evaluateMainCreationGate(
   return undefined;
 }
 
-export async function checkAgentCreationGate(rawAgentId: string): Promise<CreateError | undefined> {
+export const checkAgentCreationGate = postgresWriterOperation(runAgentCreationGate);
+
+async function runAgentCreationGate(rawAgentId: string): Promise<CreateError | undefined> {
   const agentId = normalizeAgentId(rawAgentId);
   return await withConfigMutationExclusive(async (lockedConfig) => {
     const gate = await evaluateMainCreationGate(lockedConfig, agentId);
@@ -256,7 +259,9 @@ export async function checkAgentCreationGate(rawAgentId: string): Promise<Create
   });
 }
 
-export async function createAgent(params: CreateAgentParams): Promise<CreateAgentResult> {
+export const createAgent = postgresWriterOperation(runCreateAgent);
+
+async function runCreateAgent(params: CreateAgentParams): Promise<CreateAgentResult> {
   const expectedConfigHash = params.stagedConfig
     ? (params.stagedConfig.writeSnapshot.snapshot.hash ?? null)
     : params.expectedConfigHash;

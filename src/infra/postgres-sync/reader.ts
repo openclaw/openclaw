@@ -11,6 +11,7 @@ import {
   publishWriterReceipt,
   replayReceiptPending,
   failedReceiptCount,
+  pendingWriterCheck,
   type WriterReceipt,
   readerCaughtUp,
   readerLagSql,
@@ -38,6 +39,8 @@ export type ReaderTarget = {
 export function admitWriterSource(writer: PostgresSqlConnection) {
   const aurora = writer.prepare(readerPlatformSql).get()?.aurora === 1;
   const failures = failedReceiptCount();
+  const check = pendingWriterCheck(failures);
+  const covered = check && writer.prepare(check).get() ? 0n : failures;
   const receipt = writerReceipt(
     writer.prepare(writerReceiptSql(aurora, !replayReceiptPending())).get(),
     aurora,
@@ -46,7 +49,7 @@ export function admitWriterSource(writer: PostgresSqlConnection) {
   if (!buffer) {
     throw new Error("PostgreSQL writer is missing its replay position");
   }
-  publishWriterReceipt(receipt, failures);
+  publishWriterReceipt(receipt, covered);
   const position = new BigUint64Array(buffer);
   return {
     database: receipt.database,

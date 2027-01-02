@@ -411,6 +411,29 @@ describe("Gateway status owner routing", () => {
     });
   });
 
+  it.each([true, false])(
+    "returns a known reader outage without waiting on a full summary (recent=%s)",
+    async (recent) => {
+      const blocked = postgresReaderBlocked("unreachable");
+      vi.spyOn(readerState, "postgresReaderStatus").mockReturnValue(blocked);
+      vi.spyOn(readerState, "hasRecentReaderFailure").mockReturnValue(recent);
+      const summary = vi
+        .spyOn(statusSummary, "prepareStatusSummary")
+        .mockRejectedValue(new ReaderAdmissionError(blocked));
+      const result = await callStatus({
+        database: {
+          engine: "postgres",
+          postgres: {
+            connection: "postgresql://writer.example.test/db",
+            readConnection: "postgresql://reader.example.test/db",
+          },
+        },
+      });
+      expect(result).toMatchObject({ partial: true, databaseReader: blocked });
+      expect(summary).not.toHaveBeenCalled();
+    },
+  );
+
   it("reports unavailable details and the reader reason without a CLI projection", async () => {
     const status = postgresReaderBlocked("replay-pending", 3540);
     vi.spyOn(readerState, "postgresReaderStatus").mockReturnValue(status);

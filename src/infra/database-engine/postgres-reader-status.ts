@@ -31,12 +31,77 @@ export function postgresReaderStatus(): PostgresReaderStatus {
     : postgresReaderBlocked(reason, lagMs);
 }
 
+export function hasRecentReaderFailure(timeoutMs = 1500) {
+  const buffer = postgresPoolState.endpoints?.readerObservation;
+  if (!buffer || postgresReaderStatus().routing !== "blocked") {
+    return false;
+  }
+  const observations = new BigInt64Array(buffer);
+  if (observations.length < 3) {
+    return false;
+  }
+  const observed = Number(Atomics.load(observations, 2));
+  const age = Date.now() - observed;
+  return observed > 0 && age >= 0 && age < timeoutMs;
+}
+
+const refreshing = new WeakSet<SharedArrayBuffer>();
+
+export function recheckPostgresReader() {
+  const observation = postgresPoolState.endpoints?.readerObservation;
+  if (
+    !observation ||
+    observation.byteLength < 3 * BigInt64Array.BYTES_PER_ELEMENT ||
+    refreshing.has(observation)
+  ) {
+    return;
+  }
+  const samples = new BigInt64Array(observation);
+  const observed = Atomics.load(samples, 2);
+  const status = Atomics.load(samples, 0);
+  const current = () =>
+    observation === postgresPoolState.endpoints?.readerObservation &&
+    Atomics.load(samples, 2) === observed &&
+    Atomics.load(samples, 0) === status;
+  refreshing.add(observation);
+  const check = async () => {
+    const { getDatabaseEngineSelection } = await import("./context.js");
+    const input = getDatabaseEngineSelection()?.postgres;
+    if (!input?.reader || hasRecentReaderFailure(input.reader.timeoutMs)) {
+      return;
+    }
+    const { withPostgresInspectionConnection } = await import("./postgres-store-metadata.js");
+    await withPostgresInspectionConnection(input, async () => undefined, {
+      query_timeout: input.reader.timeoutMs,
+    });
+    if (current() && getDatabaseEngineSelection()?.postgres === input) {
+      observePostgresReader({
+        configured: true,
+        reachable: true,
+        reason: "unknown-lag",
+        lagMs: null,
+        routing: "reader",
+      });
+    }
+  };
+  void check()
+    .catch(() => {
+      if (current() && postgresReaderStatus().routing === "blocked") {
+        Atomics.store(new BigInt64Array(observation), 2, BigInt(Date.now()));
+      }
+    })
+    .finally(() => refreshing.delete(observation));
+}
+
 export function observePostgresReader(status: PostgresReaderStatus) {
   const buffer = postgresPoolState.endpoints?.readerObservation;
   if (!buffer) {
     return;
   }
   const observations = new BigInt64Array(buffer);
+  if (observations.length >= 3) {
+    Atomics.store(observations, 2, status.routing === "blocked" ? BigInt(Date.now()) : 0n);
+  }
   const lag = BigInt((status.lagMs ?? -1) + 1) << 8n;
   for (;;) {
     const previous = Atomics.load(observations, 0);

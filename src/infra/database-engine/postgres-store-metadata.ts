@@ -6,6 +6,7 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { racePromiseWithAbortSignal } from "../abort-signal.js";
 import { POSTGRES_APPLICATION_NAME_IF_EMPTY } from "../postgres-application-name.js";
+import { getPostgresPool } from "../postgres-sync/pool.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import {
@@ -21,8 +22,9 @@ import {
   replayReceiptPending,
   publishWriterReceipt,
   failedReceiptCount,
+  pendingWriterCheck,
+  postgresReaderBlocked,
   markReceiptFailure,
-  hasAdmittedSource,
 } from "./postgres-reader.js";
 import { listDatabaseEngineStores } from "./registry.js";
 import { isValidSchemaMinReader } from "./schema-floor.js";
@@ -62,14 +64,19 @@ export function withPostgresConnection<T>(
   run: ConnectionTask<T>,
   options?: ConnectionOptions,
 ): Promise<T> {
-  if (!input.reader || !hasAdmittedSource()) {
+  if (!input.reader) {
     return withConnection(input.connection, run, options);
   }
+  getPostgresPool();
   return withConnection(
     input.connection,
     async (client, reserveControl) => {
-      const aurora =
-        (await client.query<{ aurora: number }>(readerPlatformSql)).rows[0]?.aurora === 1;
+      const backend = (
+        await client.query<{ aurora: number; pid: number }>(
+          readerPlatformSql + ", pg_backend_pid() AS pid",
+        )
+      ).rows[0];
+      const aurora = backend?.aurora === 1;
       const capture = async () =>
         publishWriterReceipt(
           writerReceipt((await client.query(writerReceiptSql(aurora))).rows[0], aurora),
@@ -81,7 +88,7 @@ export function withPostgresConnection<T>(
         try {
           await capture();
         } catch {
-          markReceiptFailure();
+          markReceiptFailure(backend?.pid ?? 0);
         }
       }
     },
@@ -212,6 +219,10 @@ async function admitReadConnection(
       source = await withConnection(
         writer,
         async (primary) => {
+          const check = pendingWriterCheck(failures);
+          if (check && (await setupQuery(primary, deadline, check)).rows.length) {
+            throw new ReaderAdmissionError(postgresReaderBlocked("replay-pending"));
+          }
           const result = await setupQuery(
             primary,
             deadline,

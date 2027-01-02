@@ -124,7 +124,7 @@ function bridge(
   host.emit("message", {
     connection: {
       port,
-      signal: new SharedArrayBuffer(8),
+      signal: new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT),
       url,
       schema,
       connectTimeoutMs: 60_000,

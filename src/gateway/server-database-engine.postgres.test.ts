@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
+import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -212,6 +213,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     .for([
       "gateway run",
       "gateway run installation",
+      "agents add retained",
       "doctor --fix writer only",
       "doctor --fix online",
       "doctor --fix offline",
@@ -242,11 +244,11 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           OPENCLAW_SKIP_CHANNELS: "1",
           OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
           OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
-          OPENCLAW_SKIP_CRON: "1",
+          OPENCLAW_SKIP_CRON: mode.endsWith("installation") ? undefined : "1",
           OPENCLAW_SKIP_GMAIL_WATCHER: "1",
           OPENCLAW_SKIP_PROVIDERS: "1",
           OPENCLAW_NO_RESPAWN: "1",
-          OPENCLAW_TEST_MINIMAL_GATEWAY: "1",
+          OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
         },
         config: {
           database: {
@@ -270,7 +272,13 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         const { createUpdateRun, finishUpdateRun, recordUpdateRunStep } =
           await import("../infra/update-run-ledger.js");
         const warning = "split-history-fixture";
-        if (!mode.startsWith("gateway run")) {
+        if (mode === "agents add retained") {
+          const { openOpenClawAgentDatabase } = await import("../state/openclaw-agent-db.js");
+          withEngineStoreAdmission(() =>
+            openOpenClawAgentDatabase({ agentId: "keeper", env: current.env }),
+          );
+          await closeOpenClawAgentDatabasesAsync();
+        } else if (!mode.startsWith("gateway run")) {
           withEngineStoreAdmission(() => {
             const { runId } = createUpdateRun({ trigger: "cli" });
             recordUpdateRunStep(runId, {
@@ -287,6 +295,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         expect(anchor).toBeDefined();
         await current.writeConfig({
           ...sourceConfig,
+          ...(mode.endsWith("installation") ? { agents: { entries: { main: {} } } } : {}),
           database: {
             ...sourceConfig.database,
             postgres: {
@@ -303,9 +312,30 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         delete instance.env.NODE_OPTIONS;
         delete instance.env.VITEST;
         delete instance.env.NODE_ENV;
-        if (mode.startsWith("gateway run")) {
+        if (mode === "agents add retained") {
+          const retainedPath = resolveOpenClawAgentSqlitePath({
+            agentId: "keeper",
+            env: current.env,
+          });
+          const retained = await readPostgresAnchor(current, retainedPath);
+          expect(retained).toBeDefined();
+          const args = [
+            "agents",
+            "add",
+            "keeper",
+            "--non-interactive",
+            "--workspace",
+            path.join(current.stateDir, "workspace-keeper"),
+            "--json",
+          ];
+          const result = await instance.cli(args, { execPath: node, timeoutMs: 60000 });
+          expect(result.code).toBe(0);
+          expect(JSON.parse(result.stdout)).toMatchObject({ agentId: "keeper" });
+          expect(await readPostgresAnchor(current, retainedPath)).toEqual(retained);
+        } else if (mode.startsWith("gateway run")) {
           await instance.startGateway();
           expect(instance.child?.pid).toBeGreaterThan(0);
+          expect(instance.readiness.at(-1)?.outcome).toBe("ready");
           expect(instance.logs()).toContain("PostgreSQL reader: unreachable (blocked)");
           expect(instance.logs()).toContain("Device pairing preload deferred");
           const status = await instance.cli(["gateway", "call", "status", "--json"], {
@@ -322,6 +352,38 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
             channelSummary: null,
             queuedSystemEvents: null,
           });
+          if (mode.endsWith("installation")) {
+            const json = await instance.cli(["status", "--json"], {
+              execPath: node,
+              timeoutMs: 60000,
+            });
+            expect.soft(json.code).toBe(0);
+            if (!json.code) {
+              expect(JSON.parse(json.stdout)).toMatchObject({
+                partial: true,
+                databaseReader: { reason: "unreachable" },
+                gateway: { reachable: true },
+                collection: {
+                  notCollected: expect.arrayContaining([
+                    expect.objectContaining({ fields: ["updateRunStatus", "backups"] }),
+                  ]),
+                },
+                sessions: { count: null },
+                unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
+              });
+            }
+            const report = await instance.cli(["status"], { execPath: node, timeoutMs: 60000 });
+            expect.soft(report.code).toBe(0);
+            expect.soft(report.stdout).toMatch(/PostgreSQL reader.*unreachable/i);
+            for (const section of [
+              "sessions",
+              "heartbeat",
+              "channelSummary",
+              "queuedSystemEvents",
+            ]) {
+              expect(report.stdout).toContain(section + ": unavailable");
+            }
+          }
           await instance.stopGateway();
         } else {
           const result = await instance.cli(["doctor", "--fix", "--non-interactive"], {

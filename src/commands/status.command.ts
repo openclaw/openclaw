@@ -64,8 +64,22 @@ export async function statusCommand(
     return;
   }
 
+  const online = await import("./status.scan.gateway.js").then(({ scanStatusJsonGateway }) =>
+    scanStatusJsonGateway({ ...probeBudget, splitOnly: true }),
+  );
+  const partial = online.gatewaySnapshot?.gatewayProbe?.status;
+  if (partial?.databaseReader && partial.unavailable?.length) {
+    runtime.log("Gateway reachable (partial status)");
+    runtime.log("PostgreSQL reader: " + sanitizeTerminalText(partial.databaseReader.reason));
+    for (const field of partial.unavailable) {
+      runtime.log(sanitizeTerminalText(field) + ": unavailable");
+    }
+    return;
+  }
   const scan = await import("./status.scan.js")
-    .then(({ scanStatus }) => scanStatus({ ...probeBudget, deep: opts.deep }))
+    .then(({ scanStatus }) =>
+      scanStatus({ ...probeBudget, deep: opts.deep }, online.gatewaySnapshot),
+    )
     .catch((error: unknown) =>
       reportStatusScanFailureUnlessInterrupted(error, runtime, probeBudget),
     );

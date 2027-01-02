@@ -449,6 +449,65 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       expect(replayReceiptPending()).toBe(false);
     });
 
+    it.each([true, false])(
+      "keeps reads blocked until the original writer settles a disconnected COMMIT (commit=%s)",
+      async (commitParent) => {
+        const pg = input();
+        const namespace = primary.escapeIdentifier(
+          prefix + (commitParent ? "_uncertain_commit" : "_uncertain_abort"),
+        );
+        const table = namespace + ".items";
+        await primary.query(`CREATE SCHEMA ${namespace}; CREATE TABLE ${namespace}.parents (id int PRIMARY KEY);
+        INSERT INTO ${namespace}.parents VALUES (1); CREATE TABLE ${table} (id int PRIMARY KEY REFERENCES ${namespace}.parents DEFERRABLE INITIALLY DEFERRED)`);
+        const read = () =>
+          withPostgresReadConnection(
+            pg,
+            async (db) => (await db.query("SELECT id FROM " + table)).rows,
+          );
+        await primary.query("BEGIN");
+        try {
+          await primary.query("DELETE FROM " + namespace + ".parents");
+          await withPostgresConnection(pg, async (owner) => {
+            await owner.query("BEGIN");
+            const result = await owner.query<{ pid: number }>(
+              "INSERT INTO " + table + " VALUES (1) RETURNING pg_backend_pid() AS pid",
+            );
+            const pid = result.rows[0]!.pid;
+            const commit = owner.query("COMMIT").then(
+              () => false,
+              () => true,
+            );
+            await expect
+              .poll(
+                async () =>
+                  (
+                    await primary.query(
+                      "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS waiting",
+                      [pid],
+                    )
+                  ).rows[0].waiting,
+              )
+              .toBe(true);
+            await owner.end();
+            expect(await commit).toBe(true);
+          });
+          expect(replayReceiptPending()).toBe(true);
+          const probe = () =>
+            withEngineStoreAdmission(() => {
+              const { db } = openOpenClawStateDatabase();
+              return db.prepare("SELECT pg_is_in_recovery()::int AS replica").get();
+            });
+          expect.soft(probe).toThrow(/replay-pending/);
+          await expect.soft(read()).rejects.toThrow(/replay-pending/);
+          expect.soft(replayReceiptPending()).toBe(true);
+        } finally {
+          await primary.query(commitParent ? "ROLLBACK" : "COMMIT");
+        }
+        await expect.poll(read).toEqual(commitParent ? [{ id: 1 }] : []);
+        expect(replayReceiptPending()).toBe(false);
+      },
+    );
+
     it("refuses an independent maintenance snapshot from another database on the same replica", async () => {
       const pg = input();
       const other = new URL(pg.reader.connection);
