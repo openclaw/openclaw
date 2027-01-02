@@ -5,6 +5,7 @@ import type { readModelFallbackNotice } from "../../../../../src/shared/model-fa
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
+import { resolveMessageDisplayMarkdown } from "../../../lib/chat/message-display.ts";
 import { extractText, extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
@@ -16,8 +17,10 @@ import {
   isInterSessionMessage,
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
+import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { attachmentFailureReason } from "./chat-message-attachment-status.ts";
 import { projectMessageMedia } from "./chat-message-media-projection.ts";
+import { transcriptImageName } from "./chat-transcript-attachments.ts";
 
 registerChatComposerEnglish();
 
@@ -27,6 +30,7 @@ type AnnouncementPart = {
   key: string;
   text: string;
   cues?: readonly string[];
+  runId?: string;
   streaming?: boolean;
 };
 
@@ -75,7 +79,16 @@ function assistantMessageProse(message: unknown): string {
 }
 
 function assistantMessageCues(message: unknown) {
-  const { images, attachments } = projectMessageMedia(message, normalizeMessage(message).content);
+  const normalized = normalizeMessage(message);
+  const media = projectMessageMedia(message, normalized.content);
+  const inline =
+    media.orderedContent.some((item) => item.type !== "text") &&
+    resolveMessageDisplayMarkdown(message, normalized) &&
+    !readAsyncQuestions(message);
+  const images = inline ? media.supplementalImages : media.images;
+  const attachments = inline
+    ? [...media.supplementalAttachments, ...media.orderedContent]
+    : media.attachments;
   const label = (name: string | undefined) =>
     truncateUtf16Safe(name?.trim() || t("chat.imageLightbox.untitled"), CUE_LABEL_MAX_CHARS);
   const delivered = (name: string | undefined) =>
@@ -87,10 +100,13 @@ function assistantMessageCues(message: unknown) {
         : [],
     ),
     files: [
-      ...images.map((image) => delivered(image.fileName?.trim() || image.alt)),
-      ...attachments.flatMap((item) =>
-        item.type === "attachment" ? delivered(item.attachment.label) : [],
-      ),
+      ...images.map((image) => delivered(transcriptImageName(image))),
+      ...attachments.flatMap((item) => {
+        if (item.type === "image") {
+          return delivered(transcriptImageName(item.image));
+        }
+        return item.type === "attachment" ? delivered(item.attachment.label) : [];
+      }),
     ],
   };
 }
@@ -157,7 +173,7 @@ export function latestTranscriptAnnouncement(
         }
         const reply = owner ? assistantMessageAnnouncement(owner.message) : null;
         if (owner && reply) {
-          return announcement(owner.key, reply.text, reply.cues);
+          return { ...announcement(owner.key, reply.text, reply.cues), runId: item.runId };
         }
         readMessage = assistantMessageFailures;
       }
@@ -173,7 +189,11 @@ export function latestTranscriptAnnouncement(
           );
           const prose = text?.kind === "stream" ? stripMediaDirectives(text.text).trim() : "";
           if (text && prose) {
-            return { ...announcement(text.key, prose), streaming: true };
+            return {
+              ...announcement(text.key, prose),
+              streaming: true,
+              runId: item.outcome.kind === "active" ? item.runId : undefined,
+            };
           }
         }
         continue;
@@ -215,7 +235,10 @@ export function latestTranscriptAnnouncement(
           const source = group.messages[index];
           const reply = readMessage(source?.message);
           if (reply) {
-            return announcement(source?.key ?? group.key, reply.text, reply.cues);
+            return {
+              ...announcement(source?.key ?? group.key, reply.text, reply.cues),
+              runId: group.runId,
+            };
           }
         }
       }
@@ -240,7 +263,7 @@ type HeardReply = { spoken: readonly string[]; prose: boolean; seen: string };
 export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
   private readonly heardReplies = new Map<string, HeardReply>();
-  private streamedProse?: string;
+  private streamedProse?: AnnouncementPart;
   private fallbackKey?: string;
   private pendingAttempts?: { runId: string; models: Set<string> };
   private lastMessage: unknown;
@@ -254,6 +277,15 @@ export class TranscriptAnnouncementState {
     const messages = announcement?.messages ?? [];
     this.lastMessage = messages.at(-1);
     const reply = announcement?.reply;
+    const stream = this.streamedProse;
+    if (
+      !announce ||
+      !reply?.streaming ||
+      reply.key !== stream?.key ||
+      reply.runId !== stream.runId
+    ) {
+      this.streamedProse = undefined;
+    }
     const seen = JSON.stringify(reply);
     const heard =
       reply && (!reply.streaming || reply.key === this.replyKey)
@@ -281,7 +313,12 @@ export class TranscriptAnnouncementState {
       }
     }
     const changed = reply && heard?.seen !== seen;
-    const streamed = !heard && !reply?.streaming && reply?.text === this.streamedProse;
+    const streamed =
+      !heard &&
+      !reply?.streaming &&
+      stream?.runId &&
+      reply?.runId === stream.runId &&
+      reply.text === stream.text;
     const prose = changed && !heard?.prose && !streamed ? reply.text : "";
     const cues = changed
       ? cuesThatFit(unspokenCues(reply.cues ?? [], heard?.spoken ?? []), prose)
@@ -322,8 +359,8 @@ export class TranscriptAnnouncementState {
         prose: heard?.prose || Boolean(reply.text),
         seen,
       });
-      if (prose || streamed) {
-        this.streamedProse = reply.streaming ? prose : undefined;
+      if (reply.streaming && prose) {
+        this.streamedProse = reply;
       }
     }
     if (replyText || newAttempt || (newFallback && !alreadyAnnounced)) {

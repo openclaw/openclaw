@@ -293,6 +293,18 @@ describe("streamed replies with attachments", () => {
     );
   });
 
+  it.each([
+    ["another run", "run-next"],
+    ["a gap in the same run", streamRun],
+  ])("announces identical saved prose after %s", async (_case, nextRun) => {
+    const publish = await open();
+    expect(publish(...live("Done."))).toBe("Done.");
+    if (nextRun === streamRun) {
+      expect(publish()).toBeNull();
+    }
+    expect(publish(assistant("Done.", "next", 4, nextRun))).toBe("Done.");
+  });
+
   it("reads later prose of a run whose live row keeps its key", async () => {
     const publish = await open();
     const saved = assistant("Checking the files.", "media-progress", 3);

@@ -538,9 +538,9 @@ describe("chat transcript rendering", () => {
 
   describe("attachment announcements", () => {
     const text = (value: string) => ({ type: "text", text: value });
-    const file = (url: string) => ({
+    const file = (url: string, label = url.split("/").at(-1)) => ({
       type: "attachment",
-      attachment: { url, kind: "document", label: url.split("/").at(-1) },
+      attachment: { url, kind: "document", label },
     });
     const failure = (label: string) => ({
       type: "attachment_error",
@@ -623,6 +623,16 @@ describe("chat transcript rendering", () => {
         "a directive in its own block between fences",
         [[text("Your report.\n```"), text("MEDIA:/tmp/report.pdf"), text("```")]],
         ["Attached file: report.pdf Your report.\n```\n```"],
+      ],
+      [
+        "two inline labels for one document URL",
+        [[text("Compare."), report, file("/media/a/report.pdf", "Reference report.pdf")]],
+        ["Attached file: report.pdf Attached file: Reference report.pdf Compare."],
+      ],
+      [
+        "a raster image by its URL filename",
+        [[{ type: "image", url: "https://cdn.example/report.png?preview=1" }]],
+        ["Attached file: report.png"],
       ],
       [
         "an unnamed cross-origin SVG",
