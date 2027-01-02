@@ -8143,9 +8143,9 @@ surfaces:
           - name: Pairing-code approval
             coverageIds: [telegram.pairing-code-approval]
             description: Pairing-code approval, first-owner bootstrap, and commands.ownerAllowFrom
-          - name: Numeric Telegram user ID normalization with telegram
+          - name: Telegram user ID normalization
             coverageIds: [telegram.numeric-user-id]
-            description: "and tg: prefixes"
+            description: "Strip `telegram:` and `tg:` prefixes before matching numeric sender IDs against the allowlist."
           - name: allowFrom
             coverageIds: [telegram.allowfrom]
             description: allowFrom, groupAllowFrom, access groups, and DM-versus-group boundaries
