@@ -1,7 +1,9 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as notes from "../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -29,6 +31,7 @@ import {
   interceptPluginCaptureReclamation,
   sweepPluginSourceCapturesForTest,
 } from "./plugin-source-capture-directory.test-support.js";
+import { hasPrunablePluginNativeCaptures } from "./plugin-source-capture-report.js";
 import { writeArtifact as write } from "./public-surface.test-support.js";
 
 const temp = useAutoCleanupTempDirTracker((cleanup) =>
@@ -486,6 +489,76 @@ it("reclaims aged tokenless roots and retries locked roots", async () => {
   );
 });
 
+function tokenCapture(name: string) {
+  const directory = path.join(stateDir, "tmp", "plugin-captures", name);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  return { directory, token: path.join(directory, "owner.sqlite") };
+}
+
+it("previews a token that needs recovery without writing to it", async () => {
+  const { directory, token } = tokenCapture("interrupted");
+  const writer = spawnSync(process.execPath, [
+    "-e",
+    `const { DatabaseSync } = require("node:sqlite");
+     const db = new DatabaseSync(process.argv[1]);
+     db.exec("CREATE TABLE filler (value BLOB)");
+     for (let i = 0; i < 50; i++) db.exec("INSERT INTO filler VALUES (randomblob(3000))");
+     db.exec("PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE filler SET value = randomblob(3000)");
+     process.kill(process.pid, "SIGKILL");`,
+    token,
+  ]);
+  expect(writer.signal ?? writer.status, String(writer.stderr)).not.toBe(0);
+  const snapshot = () =>
+    fs
+      .readdirSync(directory)
+      .toSorted()
+      .map((name) => [name, fs.readFileSync(path.join(directory, name)).toString("base64")]);
+  const before = snapshot();
+  expect(before.map(([name]) => name)).toEqual(["owner.sqlite", "owner.sqlite-journal"]);
+
+  await expect(hasPrunablePluginNativeCaptures(stateDir)).resolves.toBe(true);
+
+  expect(snapshot()).toEqual(before);
+});
+
+it.runIf(process.getuid)(
+  "does not request maintenance for another user's tokenless legacy capture",
+  async () => {
+    const { directory } = tokenCapture("foreign");
+    advanceAge();
+    await expect(hasPrunablePluginNativeCaptures(stateDir)).resolves.toBe(true);
+
+    const uid = process.getuid!();
+    vi.spyOn(process, "getuid").mockReturnValue(uid + 1);
+    await expect(hasPrunablePluginNativeCaptures(stateDir)).resolves.toBe(false);
+    await captureDirectory.prunePluginNativeCaptureDirectories(stateDir, new Set(), () => {}, {
+      startup: true,
+    });
+    expectExists(directory, true);
+  },
+);
+
+it.each([
+  [1, 0],
+  [2, 1],
+])("previews a retained capture with token version %i", async (version, warnings) => {
+  const { directory, token } = tokenCapture("versioned");
+  const retained = write(path.join(directory, "native", "admission", "addon"), "retained");
+  const db = new DatabaseSync(token);
+  db.exec(`PRAGMA user_version=${version}`);
+  db.close();
+
+  const result = await captureDirectory.prunePluginNativeCaptureDirectories(
+    stateDir,
+    new Set([fs.realpathSync(retained)]),
+    () => {},
+    { startup: true, preview: true },
+  );
+
+  expect(result.removed).toEqual([]);
+  expect(result.warnings).toHaveLength(warnings);
+});
+
 it.each(["managed", "fallback"] as const)(
   "reclaims only unreferenced native roots under maintenance while preserving live custody (%s)",
   async (location) => {
@@ -566,6 +639,7 @@ it.each(["managed", "fallback"] as const)(
     advanceAge();
     await using _ = cleanupStack([releaseWarm, () => live.root.dispose()]);
     inspectProcesses.mockReturnValue({ error: "fixture unreadable host argv" });
+    await expect(hasPrunablePluginNativeCaptures(stateDir)).resolves.toBe(true);
     const output = await duringMaintenance(runCaptureReport);
     expect(output).toContain("Removed 1 unreferenced native plugin capture root(s).");
     expectExists(orphan.root.directory);
@@ -580,6 +654,7 @@ it.each(["managed", "fallback"] as const)(
     other.expectRetained();
     expectBytes(legacyFile, "unqualified legacy payload");
     tokenless.expectRetained();
+    await expect(hasPrunablePluginNativeCaptures(stateDir)).resolves.toBe(false);
   },
 );
 

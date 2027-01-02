@@ -18,6 +18,10 @@ import {
   SQLITE_STAGING_TOKEN_FILES,
 } from "../infra/sqlite-staging-token.js";
 
+export function isLegacyPluginCaptureReclaimable(uid: number): boolean {
+  return !process.getuid || uid === process.getuid();
+}
+
 export async function reclaimLegacyPluginCapture(candidate: PluginCaptureReclaimCandidate) {
   const current = fs.lstatSync(candidate.directory);
   if (
@@ -25,7 +29,7 @@ export async function reclaimLegacyPluginCapture(candidate: PluginCaptureReclaim
     current.dev === candidate.identity.dev &&
     current.ino === candidate.identity.ino &&
     current.uid === candidate.identity.uid &&
-    (!process.getuid || current.uid === process.getuid())
+    isLegacyPluginCaptureReclaimable(current.uid)
   ) {
     await fsPromises.rm(candidate.directory, { recursive: true, force: true });
   }
@@ -60,6 +64,7 @@ export type NativeCaptureMaintenance = {
   assertCurrent: () => void | Promise<void>;
   removed: string[];
   startup?: boolean;
+  preview?: boolean;
 };
 const observedNativeLoadPaths = new Set<string>();
 const nativeLoadObservers = new Set<(filename: string) => void>();
@@ -134,6 +139,32 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
         currentOwner.ino === originalOwner.ino
       );
     };
+    const native = path.join(directory, "native");
+    const isNativeKept = (nativeDirectory: string) => {
+      const contained = (file: string) => file.startsWith(nativeDirectory + path.sep);
+      return (
+        [...(nativeMaintenance?.retainedPaths ?? [])].some(contained) ||
+        [...nativeReferences.keys()].some(contained)
+      );
+    };
+    if (nativeMaintenance?.preview) {
+      acquireSqliteStagingToken(directory, "inspect")();
+      const nativeStat = fs.lstatSync(native, { throwIfNoEntry: false });
+      const entries = nativeStat?.isDirectory()
+        ? await fsPromises.readdir(native, { withFileTypes: true })
+        : undefined;
+      if (
+        captured ||
+        !nativeStat ||
+        entries?.length === 0 ||
+        entries?.some(
+          (entry) => entry.isDirectory() && !isNativeKept(path.join(native, entry.name)),
+        )
+      ) {
+        nativeMaintenance.removed.push(directory);
+      }
+      return;
+    }
     const release = acquireSqliteStagingToken(directory, "reclaim");
     let released = false;
     const errors: unknown[] = [];
@@ -142,7 +173,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
       if (!unchanged()) {
         return;
       }
-      const native = path.join(directory, "native");
       const nativeStat = fs.lstatSync(native, { throwIfNoEntry: false });
       await nativeMaintenance?.assertCurrent();
       if (!unchanged()) {
@@ -160,11 +190,7 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
           if (!unchanged()) {
             return;
           }
-          const contained = (file: string) => file.startsWith(nativeDirectory + path.sep);
-          if (
-            [...nativeMaintenance.retainedPaths].some(contained) ||
-            [...nativeReferences.keys()].some(contained)
-          ) {
+          if (isNativeKept(nativeDirectory)) {
             continue;
           }
           retiringNativeRoots.add(nativeDirectory);

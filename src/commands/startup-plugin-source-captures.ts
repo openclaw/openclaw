@@ -35,13 +35,16 @@ export async function cleanupStartupPluginSourceCaptures(env = process.env): Pro
     if (!(await hasCaptureDirectories(stateDir, directory))) {
       return;
     }
+    const { hasPrunablePluginNativeCaptures, pruneUnreferencedPluginNativeCaptures } =
+      await import("../plugins/plugin-source-capture-report.js");
+    if (!(await hasPrunablePluginNativeCaptures(stateDir, env))) {
+      return;
+    }
     const [
       { withDoctorSqliteMaintenanceLock, DoctorSqliteMaintenanceLockUnavailableError },
-      { pruneUnreferencedPluginNativeCaptures },
       { isGatewayLifecycleContentionError },
     ] = await Promise.all([
       import("./doctor-sqlite-maintenance-lock.js"),
-      import("../plugins/plugin-source-capture-report.js"),
       import("../infra/gateway-lock.js"),
     ]);
     const result = await withDoctorSqliteMaintenanceLock({

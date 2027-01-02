@@ -27,6 +27,7 @@ import {
 } from "./plugin-source-capture-context.js";
 import {
   createPluginNativeCaptureCustody,
+  isLegacyPluginCaptureReclaimable,
   reclaimLegacyPluginCapture,
   type NativeCaptureMaintenance,
 } from "./plugin-source-capture-native-loads.js";
@@ -215,6 +216,10 @@ async function reclaimInstances(
         };
         if (collect) {
           collect(candidate);
+        } else if (nativeMaintenance?.preview) {
+          if (isLegacyPluginCaptureReclaimable(stat.uid)) {
+            nativeMaintenance.removed.push(canonical);
+          }
         } else {
           await nativeMaintenance?.assertCurrent();
           await reclaimLegacyPluginCapture(candidate);
@@ -306,7 +311,7 @@ export async function prunePluginNativeCaptureDirectories(
   stateDir: string,
   retainedPaths: ReadonlySet<string>,
   assertCurrent: () => void | Promise<void>,
-  options: { startup?: boolean } = {},
+  options: { startup?: boolean; preview?: boolean } = {},
 ) {
   const removed: string[] = [];
   const warnings: string[] = [];

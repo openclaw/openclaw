@@ -11,6 +11,7 @@ import { capturePluginSourceSnapshot } from "./plugin-generation-capture.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 import { prunePluginNativeCaptureDirectories } from "./plugin-source-capture-directory.js";
 import { resolvePluginSourceCapturesDirectory } from "./plugin-source-capture-path.js";
+import { hasPrunablePluginNativeCaptures } from "./plugin-source-capture-report.js";
 import {
   acquirePluginSourceSnapshot,
   pluginSourceSnapshotClosureDigest,
@@ -87,10 +88,12 @@ it("reclaims an interrupted snapshot publisher only after its token releases", a
   acquireSqliteStagingToken(published, "create")();
   const prune = () =>
     prunePluginNativeCaptureDirectories(stateDir, new Set(), () => {}, { startup: true });
+  await expect(hasPrunablePluginNativeCaptures(stateDir)).resolves.toBe(false);
   await prune();
   expect(fs.existsSync(stage)).toBe(true);
   await stop();
   expect(fs.existsSync(path.join(stage, "payload"))).toBe(true);
+  await expect(hasPrunablePluginNativeCaptures(stateDir)).resolves.toBe(true);
   const external = path.join(stateDir, "external");
   fs.mkdirSync(external);
   fs.writeFileSync(path.join(external, "sentinel"), "outside the stage");

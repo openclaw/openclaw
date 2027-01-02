@@ -3406,7 +3406,6 @@
 ["src/commands/sessions.default-agent-store.test.ts","../config/sessions/session-accessor.js","85f9333d416723f156a66f6619312058aa1ebf08494ef93eee15358c7893d30a",1]
 ["src/commands/startup-plugin-source-captures.test.ts","../infra/sqlite-readonly-worker.js","248ee5ba9b735eb109c9894586814d55073b3664ed689eea376e6f502b40cd2b",1]
 ["src/commands/startup-plugin-source-captures.test.ts","../infra/state-migrations.messages.js","521898b9d335d6469f7d35f7a2bcf404f2dd81166d5a0c10d75bb05234463b67",1]
-["src/commands/startup-plugin-source-captures.test.ts","../plugins/plugin-source-capture-report.js","3ab072c0847462bef1445c8ba72fbe4b48ca53065d4aa44d91660d0edc941722",1]
 ["src/commands/startup-plugin-source-captures.test.ts","../plugins/runtime-degraded-state.js","d5db030250c295cbe5cf8ffa3482e7a7debfab02874c991268a589e168cb1144",1]
 ["src/commands/startup-plugin-source-captures.test.ts","./doctor-config-preflight-plugin-verification.js","e1dbe589984eb69d382b0d333018ffe6a26c20822bc2a51d323b4f67bf0003f7",1]
 ["src/commands/status-json.test.ts","../gateway/call.js","64011d40301330b379e7aea54e4e35d6dfa3da206700467657e3fa35f1e31c87",1]
