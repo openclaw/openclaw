@@ -106,8 +106,25 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
   const resetCopied = createTimeout(() => setCopied(false), 2200);
   const extension = createMemo(() => {
     const current = status();
-    if (!current || current.status.state === "off") {
+    if (current?.status.state === "off") {
       return undefined;
+    }
+    if (!current) {
+      const signOut = openClawIdSignOutEntries(null);
+      if (!signOut.length) {
+        return undefined;
+      }
+      return {
+        identity: null,
+        entries: [],
+        signOut,
+        onSelect: (value: string) =>
+          selectOpenClawIdMenuValue(value, {
+            status: null,
+            client: context.gateway.snapshot.client,
+            basePath: props.basePath,
+          }),
+      };
     }
     const setup = remoteSetupAction(context.gateway);
     return {

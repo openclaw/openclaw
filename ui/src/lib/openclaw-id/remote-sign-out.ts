@@ -1,7 +1,8 @@
 import { listen } from "../reactive/listener.ts";
+import { openClawIdLoaderController } from "./loader.ts";
 
 export async function signOutOfRemoteOpenClawId(): Promise<void> {
-  const controller = navigator.serviceWorker?.controller;
+  const controller = openClawIdLoaderController();
   if (!controller) {
     throw new Error("The remote session is unavailable. Reload this page and try again.");
   }

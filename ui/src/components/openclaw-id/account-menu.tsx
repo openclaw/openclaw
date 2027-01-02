@@ -9,6 +9,7 @@ import {
   signInWithOpenClawId,
   signOutOfOpenClawId,
 } from "../../lib/openclaw-id/account.ts";
+import { openClawIdLoaderController } from "../../lib/openclaw-id/loader.ts";
 import { usesMembership } from "../../lib/openclaw-id/membership.ts";
 import { signOutOfRemoteOpenClawId } from "../../lib/openclaw-id/remote-sign-out.ts";
 import type {
@@ -509,12 +510,13 @@ export function openClawIdMenuEntries(
 }
 
 export function openClawIdSignOutEntries(status: OpenClawIdStatusResult | null): MenuEntry[] {
-  if (!status || status.status.state === "off") {
+  if (status?.status.state === "off") {
     return [];
   }
-  const available =
-    status.channel === "tunnel"
-      ? Boolean(navigator.serviceWorker?.controller)
+  const available = !status
+    ? Boolean(openClawIdLoaderController())
+    : status.channel === "tunnel"
+      ? Boolean(openClawIdLoaderController())
       : Boolean(status.accountSignIn && openClawIdAccount());
   return available
     ? [
@@ -598,10 +600,17 @@ export function selectOpenClawIdMenuValue(
     onLinkCopied?: () => void;
   },
 ): boolean {
-  if (!value.startsWith(VALUE_PREFIX) || !context.status || context.status.status.state === "off") {
+  if (!value.startsWith(VALUE_PREFIX) || context.status?.status.state === "off") {
     return false;
   }
   const { client, status } = context;
+  if (!status) {
+    if (value === SIGN_OUT && openClawIdLoaderController()) {
+      openDialog(signOutOfRemoteOpenClawId, "signOut");
+      return true;
+    }
+    return false;
+  }
   if (value === ENROLL && client && context.deviceGateway) {
     const gateway = context.deviceGateway;
     const revision = gateway.connectionRevision;
