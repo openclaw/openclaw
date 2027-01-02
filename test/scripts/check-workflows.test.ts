@@ -2228,7 +2228,7 @@ describe("check-workflows", () => {
           symlinkSync(env, stale, "dir");
           expect(select(useNode)).toMatch(/^private /u);
           rmSync(stale);
-          for (const name of ["renv", "py_env-", "unrecognized-old"]) {
+          for (const name of ["renv", "py_env-", "node_env-", "unrecognized-old"]) {
             const ordinary = path.join(prefix, name);
             mkdirSync(ordinary, { mode: 0o700 });
             symlinkSync("missing", path.join(ordinary, "ordinary"));

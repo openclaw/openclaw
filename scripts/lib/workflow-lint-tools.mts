@@ -1206,6 +1206,10 @@ function hookEnvironment(
   return { prefix, name, local: repo === "local" };
 }
 
+function isHookEnvironment(name: string, prefix: string) {
+  return name.length > prefix.length && name.startsWith(prefix);
+}
+
 function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnvironment> | "all") {
   const pending = [dir];
   while (pending.length > 0) {
@@ -1225,10 +1229,9 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
       for (const name of readdirSync(file)) {
         const child = join(file, name);
         if (file === dir && environment && environment !== "all") {
-          const sameLanguage = name.startsWith(environment.prefix);
+          const sameLanguage = isHookEnvironment(name, environment.prefix);
           const sibling =
-            environment.local &&
-            localPrefixes.some((prefix) => name.startsWith(prefix) && name.length > prefix.length);
+            environment.local && localPrefixes.some((prefix) => isHookEnvironment(name, prefix));
           if (sameLanguage || sibling) {
             if (!lstatSync(child).isDirectory()) {
               return false;
@@ -1967,7 +1970,7 @@ function environmentNames(checkout: string, selection: ReturnType<typeof hookEnv
         (selection === "all" ||
           (selection.name
             ? entry.name === selection.name
-            : entry.name.startsWith(selection.prefix))),
+            : isHookEnvironment(entry.name, selection.prefix))),
     )
     .map((entry) => entry.name);
 }
