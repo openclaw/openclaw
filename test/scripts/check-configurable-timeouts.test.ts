@@ -1120,6 +1120,18 @@ it("does not let a configurable cap pay for a fixed deadline", async () => {
   expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
     file + ":3 fixed timeoutMs: 30000",
   ]);
+  for (const fixed of [
+    "run(argv, { timeoutMs: 30_000 });",
+    "run( /* command */ argv, {timeoutMs: 30_000,});",
+    "run(argv, {\n  timeoutMs: 30_000,\n});",
+  ]) {
+    const lines = job(hard, hard).split("\n");
+    lines[3] = fixed;
+    write(file, lines.join("\n"));
+    expect
+      .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"]))
+      .toEqual([file + ":3 fixed timeoutMs: 30000"]);
+  }
   write(file, "\n" + job(hard, hard));
   expect
     .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"]))

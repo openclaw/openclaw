@@ -26,7 +26,7 @@ type TimeoutHit = {
   label: string;
   amount?: string;
   capped?: boolean;
-  caller?: string;
+  caller?: (string | number)[];
   api?: string;
   consumers?: { api: string; advisory: boolean }[];
   line: number;
@@ -5502,6 +5502,35 @@ function fixedTimeouts(
     }
     return undefined;
   }
+  function callerShape(amount: ts.Expression) {
+    let caller: ts.Node = amount.parent;
+    while (caller.parent && !ts.isCallExpression(caller) && !ts.isStatement(caller)) {
+      caller = caller.parent;
+    }
+    const parts: (string | number)[] = [];
+    function collect(node: ts.Node) {
+      if (node === amount) {
+        parts.push("duration");
+        return;
+      }
+      if (ts.isParenthesizedExpression(node)) {
+        collect(node.expression);
+        return;
+      }
+      parts.push(node.kind);
+      if (
+        ts.isIdentifier(node) ||
+        ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isNumericLiteral(node)
+      ) {
+        parts.push(node.text);
+      }
+      node.forEachChild(collect);
+    }
+    collect(caller);
+    return parts;
+  }
   const hits: TimeoutHit[] = [];
   function check(
     label: string,
@@ -5545,14 +5574,8 @@ function fixedTimeouts(
           continue;
         }
       }
-      let caller: ts.Node = amount.parent;
-      while (caller.parent && !ts.isCallExpression(caller) && !ts.isStatement(caller)) {
-        caller = caller.parent;
-      }
-      const start = caller.getStart(source);
-      const text = caller.getText(source);
       hits.push({
-        caller: text.slice(0, amount.getStart(source) - start) + text.slice(amount.end - start),
+        caller: callerShape(amount),
         label: label + ": " + fixed,
         amount: fixed,
         capped,
