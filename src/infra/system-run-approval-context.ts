@@ -320,21 +320,14 @@ export function parsePreparedSystemRunPayload(
         }
         legacyCwd = "unconfirmed";
       } else if (
-        canReview &&
-        platform === "linux" &&
-        cwd.startsWith("/run/") &&
-        resolved === `/var${cwd}`
+        (platform === "linux" && cwd.startsWith("/run/") && resolved === `/var${cwd}`) ||
+        ((platform === "darwin" || platform === "macos") &&
+          resolved &&
+          /^\/(?:tmp|var|etc)\//u.test(resolved) &&
+          `/private${resolved}` === cwd)
       ) {
-        legacyCwd = "unconfirmed";
-      } else if (
-        (!absoluteParent || canReview) &&
-        (platform === "darwin" || platform === "macos") &&
-        resolved &&
-        /^\/(?:tmp|var|etc)\//u.test(resolved) &&
-        `/private${resolved}` === cwd
-      ) {
-        if (absoluteParent) {
-          legacyCwd = "unconfirmed";
+        if (platform === "linux" || absoluteParent) {
+          legacyCwd = execPolicy?.security === "allowlist" ? "normalized" : "unconfirmed";
         }
       } else if (
         (absoluteParent || workdir !== cwd) &&

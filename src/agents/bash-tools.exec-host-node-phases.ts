@@ -464,7 +464,8 @@ export function buildNodeSystemRunInvoke(params: {
 }): Pick<Parameters<typeof invokeNodeSystemRun>[0], "invoke" | "invokeWaitMs"> {
   const { prepared, request } = params;
   const mayCheckSavedName =
-    !params.approvalDecision && prepared.execPolicy?.security === "allowlist";
+    params.approvalSource === "ask-fallback" ||
+    (!params.approvalDecision && prepared.execPolicy?.security === "allowlist");
   const { runTimeoutMs, invokeDeadlineMs, invokeWaitMs, companionInvokeReserveMs } =
     resolveNodeExecTimeouts(
       request.timeoutSec,

@@ -1036,19 +1036,25 @@ const openCompanion = /open the macOS companion app.*retry/i;
 const unansweredCompanion = /did not answer.*if you updated the node first.*update the app.*retry/i;
 
 it.skipIf(process.platform === "win32").each([
-  { timeoutSec: 60, delayMs: 6_000 },
-  { timeoutSec: 0, delayMs: 6_000 },
-  { timeoutSec: 60, delayMs: 11_000 },
+  { timeoutSec: 60, delayMs: 6_000, fallback: false },
+  { timeoutSec: 0, delayMs: 6_000, fallback: false },
+  { timeoutSec: 60, delayMs: 11_000, fallback: false },
+  { timeoutSec: 60, delayMs: 7_000, fallback: true },
+  { timeoutSec: 0, delayMs: 7_000, fallback: true },
 ])(
-  "checks a saved Mac name after $delayMs ms with timeout $timeoutSec",
-  async ({ timeoutSec, delayMs }) => {
+  "checks a saved Mac name after $delayMs ms with timeout $timeoutSec (node fallback: $fallback)",
+  async ({ timeoutSec, delayMs, fallback }) => {
     nodeHost.app = true;
     onTestCleanup(() => {
       nodeHost.app = false;
     });
     vi.stubEnv("PATH", "/usr/bin:/bin");
     setRuntimeConfigSnapshot({ timeouts: { "exec.companion-probe": 10_000 } });
-    saveRules([{ pattern: "date" }], { security: "allowlist", ask: "off" });
+    saveRules([{ pattern: "date" }], {
+      security: fallback ? "full" : "allowlist",
+      ask: "off",
+      askFallback: "allowlist",
+    });
     using probe = vi
       .spyOn(jsonlSocket, "requestJsonlSocket")
       .mockImplementation(async ({ timeoutMs, onTimeout }) =>
@@ -1063,15 +1069,17 @@ it.skipIf(process.platform === "win32").each([
     const caller = {
       ...request,
       command: "date -u",
+      ask: fallback ? "always" : "off",
       timeoutSec,
       defaultTimeoutSec: 60,
-    };
+    } satisfies ExecuteNodeHostCommandParams;
     const target = await resolveNodeExecutionTarget(caller);
     const prepared = await prepareNodeSystemRun({ request: caller, target });
     const invocation = buildNodeSystemRunInvoke({
       request: caller,
       target,
       prepared,
+      approvalSource: fallback ? "ask-fallback" : undefined,
       requireNodeAllowlist: false,
     });
     const result = await dispatchNodeSystemRun({
@@ -1090,7 +1098,7 @@ it.skipIf(process.platform === "win32").each([
       expect(companion).not.toHaveBeenCalled();
       return;
     }
-    expect(result.details.status).toBe("completed");
+    expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
     expect(companion).toHaveBeenCalledOnce();
     expect(companion.mock.calls[0]?.[0].request).toMatchObject({
       lookupName: "date",
@@ -2390,19 +2398,34 @@ it.each([
   },
 );
 
-it.runIf(process.platform === "linux" && process.getuid?.() !== 0).for(["allow-once", null])(
-  "binds the legacy Linux directory alias to a single review (decision: %s)",
+it
+  .runIf(process.platform === "linux" && process.getuid?.() !== 0)
+  .for(["off", "on-miss", "allow-once", null] as const)(
+  "uses the verified Linux directory alias under the existing policy (%s)",
   async (decision, { skip }) => {
-    const workdir = "/var/run/lock";
+    const workdir = "/var/run/./lock";
     const cwd = "/run/lock";
     if ((await fs.realpath(workdir).catch(() => undefined)) !== cwd) {
       skip("Requires /var/run pointing to /run with a lock directory");
     }
     nodePlatform = "linux";
-    savePolicy({ security: "full", ask: "always", askFallback: "full" });
     afterPrepare = async (payload) => {
       delete payload.cwdResolution;
     };
+    if (decision === "off" || decision === "on-miss") {
+      const pattern = await fs.realpath("/bin/pwd");
+      saveRules([{ pattern }], { security: "allowlist", ask: decision });
+      const result = await execute({
+        command: `${pattern} -P`,
+        workdir,
+        nonInteractiveApproval: true,
+      });
+      expect(result.details).toMatchObject({ status: "completed", aggregated: `${cwd}\n` });
+      expect(calledRpc("exec.approval.request")).toBe(false);
+      expect(invokeCount).toBe(1);
+      return;
+    }
+    savePolicy({ security: "full", ask: "always", askFallback: "full" });
     const execution = execute({ command: "/bin/pwd -P", workdir, ask: "always" });
     await waitForDecision(execution);
     const approvals = rpc.mock.calls.filter(([method]) => method === "exec.approval.request");
