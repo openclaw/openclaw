@@ -6,7 +6,7 @@ import test from "node:test";
 import { runTelegramUserCommand } from "./telegram-user-command.mjs";
 import { resolveTelegramChat, telegramRequest, telegramStatus } from "./telegram-user.mjs";
 
-function fixture(t) {
+function fixture(t, active = ["fixture", "second"]) {
   const root = mkdtempSync(join(tmpdir(), "telegram-user-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "config.local.json");
@@ -60,7 +60,10 @@ function fixture(t) {
             id: 43,
             first_name: "Example",
             last_name: "Tester",
-            username: "fixture",
+            usernames:
+              active === null
+                ? null
+                : { _: "usernames", active_usernames: active, disabled_usernames: ["disabled"] },
             type: { _: "userTypeRegular" },
           };
         case "getChat":
@@ -104,6 +107,14 @@ test("restores the tester database once and keeps the public status contract", a
   assert.equal(stored.testerUsername, "fixture");
   assert.equal(stored.untouched, true);
   assert.equal(stored.databaseEncryptionKey, config.databaseEncryptionKey);
+});
+
+test("does not expose inactive usernames when the tester has no primary name", async (t) => {
+  for (const active of [null, []]) {
+    const { run, path } = fixture(t, active);
+    assert.equal((await run("status", "--json")).user.username, null);
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).testerUsername, "");
+  }
 });
 
 test("rejects broken or wrong-account state before it can be rewritten", async (t) => {

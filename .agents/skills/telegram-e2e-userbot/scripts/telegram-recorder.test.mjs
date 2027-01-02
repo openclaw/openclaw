@@ -1201,7 +1201,9 @@ test("forwards only a new matching SUT text followed by a photo and confirms bot
       assert.equal(text, "here");
       assert.equal(readFileSync(path, "utf8"), "local fixture");
       assert.equal(signal.aborted, false);
-      add(message(6, "", image));
+      add(
+        message(6, "", { content: { _: "messagePhoto", caption: { _: "formattedText", text } } }),
+      );
       add(message(7, "here", { chat_id: chatId + 1 }));
       add(message(8, "", image));
       add(message(9, "here"));

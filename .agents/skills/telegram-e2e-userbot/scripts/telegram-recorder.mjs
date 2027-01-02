@@ -668,7 +668,7 @@ class TelegramRecorder {
       ) {
         return false;
       }
-      if (!ids.length && event.text === action.text) {
+      if (!ids.length && event.contentType === "messageText" && event.text === action.text) {
         ids.push(event.messageId);
       } else if (ids.length && event.contentType === "messagePhoto" && event.messageId > ids[0]) {
         ids.push(event.messageId);

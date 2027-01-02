@@ -193,7 +193,7 @@ export async function telegramStatus(request, user, version, { requireChat, chec
     id: me.id,
     firstName: me.first_name ?? null,
     lastName: me.last_name ?? null,
-    username: me.username ?? null,
+    username: me.usernames?.active_usernames?.[0] ?? null,
     isBot: me.type?._ === "userTypeBot",
   };
   const saved = {
