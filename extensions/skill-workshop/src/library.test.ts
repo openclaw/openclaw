@@ -29,7 +29,7 @@ vi.mock("openclaw/plugin-sdk/skill-workshop-host-runtime", async (importOriginal
 const { run, scoped } = useWorkshopPluginScope();
 const lib = scoped(libraryModule);
 const { resolveWorkshopSkillsDir } = scoped(skillsRootModule);
-const { archiveUnusedWorkshopSkills, runWorkshopDecayPass } = scoped(unusedArchiveModule);
+const { runWorkshopDecayPass } = scoped(unusedArchiveModule);
 const { noteUnusedArchiveTurn } = scoped(cleanupBaselineModule);
 
 let state: OpenClawTestState;
@@ -621,7 +621,7 @@ it("refuses internal harness wrapper IDs and oversized total markdown across a s
   );
 });
 
-describe("archiveUnusedWorkshopSkills", () => {
+describe("unused skill archiving", () => {
   const DAY_MS = 24 * 60 * 60_000;
   function agentConfig(runtime = "openclaw", sandbox?: "non-main"): OpenClawConfig {
     const defaults = {
@@ -635,8 +635,8 @@ describe("archiveUnusedWorkshopSkills", () => {
   let liveConfig: OpenClawConfig;
   let usageTracked: boolean;
   let usage: Map<string, { useCount: number; lastUsedAtMs: number }>;
-  const archiveUnused = (cfg = config, now = Date.now() + 31 * DAY_MS) =>
-    archiveUnusedWorkshopSkills(cfg, "main", now);
+  const archiveUnused = async (cfg = config, now = Date.now() + 31 * DAY_MS) =>
+    (await runWorkshopDecayPass(cfg, "main", now)).archived;
   const createNamed = (name: string) => create("1. Do it.", name, `${name} steps`);
   const baselineStore = () =>
     run(() =>
