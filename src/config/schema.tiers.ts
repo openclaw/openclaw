@@ -178,6 +178,9 @@ const ADVANCED_TUNING_PATHS = new Set([
 ]);
 
 function splitPath(path: string): string[] {
+  if (!path.includes("[") && !path.startsWith(".") && !path.endsWith(".") && !path.includes("..")) {
+    return path ? path.split(".") : [];
+  }
   return path
     .replace(/\[(\*|\d*)\]/g, (_match, segment: string) => `.${segment || "*"}`)
     .replace(/^\.+|\.+$/g, "")
@@ -185,69 +188,212 @@ function splitPath(path: string): string[] {
     .filter(Boolean);
 }
 
-function createHintMatcher(
+type HintRule = { parts: string[]; hint: ConfigUiHint; wildcardCount: number; order: number };
+type TierRule = { parts: string[]; advanced: boolean; wildcardCount: number; order: number };
+
+function resolveSchemaRootFilter(schema: Record<string, unknown>): ReadonlySet<string> | undefined {
+  const root = asSchemaObject(schema);
+  if (!root || !root.properties) {
+    return undefined;
+  }
+  if (
+    (root.additionalProperties && typeof root.additionalProperties === "object") ||
+    root.items ||
+    root.anyOf ||
+    root.oneOf ||
+    root.allOf
+  ) {
+    return undefined;
+  }
+  return new Set(Object.keys(root.properties));
+}
+
+function createTierAndHintMatcher(
   hints: ConfigUiHints,
-  acceptHint?: (hint: ConfigUiHint) => boolean,
-): (path: string) => ConfigUiHint | undefined {
-  type HintRule = { parts: string[]; hint: ConfigUiHint; wildcardCount: number; order: number };
-  const exact = new Map<string, ConfigUiHint>();
-  const wildcardsByPrefix = new Map<string, HintRule[]>();
-  let order = 0;
+  allowedRoots?: ReadonlySet<string>,
+): {
+  matchHint: (path: string) => ConfigUiHint | undefined;
+  matchTier: (path: string) => boolean | undefined;
+  addGeneratedTiers: (entries: ReadonlyArray<readonly [string, boolean]>) => void;
+} {
+  const exactHint = new Map<string, ConfigUiHint>();
+  const hintWildcards = new Map<string, HintRule[]>();
+  const exactTier = new Map<string, boolean>();
+  const tierWildcards = new Map<string, TierRule[]>();
+  const authoredKeyOrder = new Map<string, number>();
+  let entryOrder = 0;
+
   for (const [hintPath, hint] of Object.entries(hints)) {
-    if (acceptHint && !acceptHint(hint)) {
-      continue;
-    }
+    const order = entryOrder++;
+    authoredKeyOrder.set(hintPath, order);
     const parts = splitPath(hintPath);
-    const wildcardCount = parts.filter((part) => part === "*").length;
-    if (wildcardCount === 0) {
-      exact.set(parts.join("."), hint);
+    if (parts.length === 0) {
       continue;
     }
-    const prefix = parts.slice(0, parts.indexOf("*")).join(".");
+    const rootSegment = parts[0]!;
+    if (allowedRoots && rootSegment !== "*" && !allowedRoots.has(rootSegment)) {
+      continue;
+    }
+    const firstWildcard = parts.indexOf("*");
+    const hasTier = typeof hint.advanced === "boolean";
+    if (firstWildcard === -1) {
+      const canonical = parts.join(".");
+      exactHint.set(canonical, hint);
+      if (hasTier) {
+        exactTier.set(canonical, hint.advanced!);
+      }
+      continue;
+    }
+    let wildcardCount = 1;
+    for (let i = firstWildcard + 1; i < parts.length; i += 1) {
+      if (parts[i] === "*") {
+        wildcardCount += 1;
+      }
+    }
+    const prefix = parts.slice(0, firstWildcard).join(".");
     const key = `${parts.length}:${prefix}`;
-    const bucket = wildcardsByPrefix.get(key) ?? [];
-    bucket.push({ parts, hint, wildcardCount, order: order++ });
-    wildcardsByPrefix.set(key, bucket);
-  }
-  for (const bucket of wildcardsByPrefix.values()) {
-    bucket.sort((left, right) => left.wildcardCount - right.wildcardCount);
-  }
-  return (path) => {
-    const canonical = exact.get(path);
-    if (canonical !== undefined) {
-      return canonical;
+    const hintBucket = hintWildcards.get(key);
+    const hintRule: HintRule = { parts, hint, wildcardCount, order };
+    if (hintBucket) {
+      hintBucket.push(hintRule);
+    } else {
+      hintWildcards.set(key, [hintRule]);
     }
-    const parts = splitPath(path);
-    const direct = exact.get(parts.join("."));
-    if (direct !== undefined) {
-      return direct;
+    if (hasTier) {
+      const tierBucket = tierWildcards.get(key);
+      const tierRule: TierRule = {
+        parts,
+        advanced: hint.advanced!,
+        wildcardCount,
+        order,
+      };
+      if (tierBucket) {
+        tierBucket.push(tierRule);
+      } else {
+        tierWildcards.set(key, [tierRule]);
+      }
     }
-    let best: HintRule | undefined;
+  }
+  const sortRule = (
+    left: { wildcardCount: number; order: number },
+    right: { wildcardCount: number; order: number },
+  ) => left.wildcardCount - right.wildcardCount || left.order - right.order;
+  for (const bucket of hintWildcards.values()) {
+    bucket.sort(sortRule);
+  }
+  for (const bucket of tierWildcards.values()) {
+    bucket.sort(sortRule);
+  }
+
+  const lookupWildcard = <T extends { parts: string[]; wildcardCount: number; order: number }>(
+    wildcards: Map<string, T[]>,
+    parts: readonly string[],
+  ): T | undefined => {
+    if (wildcards.size === 0) {
+      return undefined;
+    }
+    let best: T | undefined;
     let prefix = parts.slice(0, -1).join(".");
     for (;;) {
-      const candidate = wildcardsByPrefix
-        .get(`${parts.length}:${prefix}`)
-        ?.find((rule) => rule.parts.every((part, index) => part === "*" || part === parts[index]));
-      if (
-        candidate &&
-        (!best ||
-          candidate.wildcardCount < best.wildcardCount ||
-          (candidate.wildcardCount === best.wildcardCount && candidate.order < best.order))
-      ) {
-        best = candidate;
+      const bucket = wildcards.get(`${parts.length}:${prefix}`);
+      if (bucket) {
+        for (const rule of bucket) {
+          let matches = true;
+          for (let i = 0; i < rule.parts.length; i += 1) {
+            const segment = rule.parts[i];
+            if (segment !== "*" && segment !== parts[i]) {
+              matches = false;
+              break;
+            }
+          }
+          if (matches) {
+            if (
+              !best ||
+              rule.wildcardCount < best.wildcardCount ||
+              (rule.wildcardCount === best.wildcardCount && rule.order < best.order)
+            ) {
+              best = rule;
+            }
+            break;
+          }
+        }
       }
       if (!prefix) {
         break;
       }
-      prefix = prefix.slice(0, Math.max(0, prefix.lastIndexOf(".")));
+      const lastDot = prefix.lastIndexOf(".");
+      prefix = lastDot === -1 ? "" : prefix.slice(0, lastDot);
     }
-    return best?.hint;
+    return best;
   };
-}
 
-function createTierMatcher(hints: ConfigUiHints): (path: string) => boolean | undefined {
-  const match = createHintMatcher(hints, (hint) => typeof hint.advanced === "boolean");
-  return (path) => match(path)?.advanced;
+  return {
+    matchHint: (path) => {
+      const canonical = exactHint.get(path);
+      if (canonical !== undefined) {
+        return canonical;
+      }
+      const parts = splitPath(path);
+      const direct = exactHint.get(parts.join("."));
+      if (direct !== undefined) {
+        return direct;
+      }
+      return lookupWildcard(hintWildcards, parts)?.hint;
+    },
+    matchTier: (path) => {
+      const canonical = exactTier.get(path);
+      if (canonical !== undefined) {
+        return canonical;
+      }
+      const parts = splitPath(path);
+      const direct = exactTier.get(parts.join("."));
+      if (direct !== undefined) {
+        return direct;
+      }
+      return lookupWildcard(tierWildcards, parts)?.advanced;
+    },
+    addGeneratedTiers: (entries) => {
+      if (entries.length === 0) {
+        return;
+      }
+      const dirtyBuckets = new Set<TierRule[]>();
+      for (const [path, advanced] of entries) {
+        const parts = splitPath(path);
+        if (parts.length === 0) {
+          continue;
+        }
+        const rootSegment = parts[0]!;
+        if (allowedRoots && rootSegment !== "*" && !allowedRoots.has(rootSegment)) {
+          continue;
+        }
+        const firstWildcard = parts.indexOf("*");
+        if (firstWildcard === -1) {
+          exactTier.set(parts.join("."), advanced);
+          continue;
+        }
+        let wildcardCount = 1;
+        for (let i = firstWildcard + 1; i < parts.length; i += 1) {
+          if (parts[i] === "*") {
+            wildcardCount += 1;
+          }
+        }
+        const prefix = parts.slice(0, firstWildcard).join(".");
+        const key = `${parts.length}:${prefix}`;
+        let bucket = tierWildcards.get(key);
+        if (!bucket) {
+          bucket = [];
+          tierWildcards.set(key, bucket);
+        }
+        const order = authoredKeyOrder.get(path) ?? entryOrder++;
+        authoredKeyOrder.set(path, order);
+        bucket.push({ parts, advanced, wildcardCount, order });
+        dirtyBuckets.add(bucket);
+      }
+      for (const bucket of dirtyBuckets) {
+        bucket.sort(sortRule);
+      }
+    },
+  };
 }
 
 function isNumericSchema(schema: ConfigJsonSchemaObject): boolean {
@@ -272,34 +418,59 @@ function visitSchemaNodes<T>(
   initialState: T,
   visit: (node: ConfigJsonSchemaObject, path: string, state: T) => T,
 ): void {
-  const visited = new WeakMap<object, Set<string>>();
+  const visited = new WeakMap<object, string | Set<string>>();
   const walk = (value: unknown, path: string, state: T): void => {
     const node = asSchemaObject(value);
     if (!node) {
       return;
     }
     const previousPaths = visited.get(node);
-    if (previousPaths?.has(path)) {
-      return;
-    }
-    if (previousPaths) {
-      previousPaths.add(path);
+    if (previousPaths !== undefined) {
+      if (typeof previousPaths === "string") {
+        if (previousPaths === path) {
+          return;
+        }
+        visited.set(node, new Set([previousPaths, path]));
+      } else {
+        if (previousPaths.has(path)) {
+          return;
+        }
+        previousPaths.add(path);
+      }
     } else {
-      visited.set(node, new Set([path]));
+      visited.set(node, path);
     }
     const nextState = visit(node, path, state);
-    for (const [key, child] of Object.entries(node.properties ?? {})) {
-      walk(child, path ? `${path}.${key}` : key, nextState);
+    if (node.properties) {
+      for (const [key, child] of Object.entries(node.properties)) {
+        walk(child, path ? `${path}.${key}` : key, nextState);
+      }
     }
     if (node.additionalProperties && typeof node.additionalProperties === "object") {
       walk(node.additionalProperties, path ? `${path}.*` : "*", nextState);
     }
-    const items = Array.isArray(node.items) ? node.items : node.items ? [node.items] : [];
-    for (const item of items) {
-      walk(item, path ? `${path}.*` : "*", nextState);
+    if (node.items) {
+      const itemPath = path ? `${path}.*` : "*";
+      if (Array.isArray(node.items)) {
+        for (const item of node.items) {
+          walk(item, itemPath, nextState);
+        }
+      } else {
+        walk(node.items, itemPath, nextState);
+      }
     }
-    for (const branches of [node.anyOf, node.oneOf, node.allOf]) {
-      for (const branch of branches ?? []) {
+    if (node.anyOf) {
+      for (const branch of node.anyOf) {
+        walk(branch, path, nextState);
+      }
+    }
+    if (node.oneOf) {
+      for (const branch of node.oneOf) {
+        walk(branch, path, nextState);
+      }
+    }
+    if (node.allOf) {
+      for (const branch of node.allOf) {
         walk(branch, path, nextState);
       }
     }
@@ -332,25 +503,25 @@ export function applyResolvedConfigTierHints(
   hints: ConfigUiHints,
 ): ConfigUiHints {
   const next = { ...hints };
-  const matchAuthoredHint = createHintMatcher(hints);
-  const authoredTier = createTierMatcher(hints);
+  const matcher = createTierAndHintMatcher(hints, resolveSchemaRootFilter(schema));
+  const generatedTiers: Array<readonly [string, boolean]> = [];
   visitSchemaNodes(schema, undefined, (node, path) => {
-    if (
-      path &&
-      isNumericSchema(node) &&
-      splitPath(path).at(-1) !== "port" &&
-      authoredTier(path) === undefined
-    ) {
-      mergeTierHint(next, path, true, matchAuthoredHint(path));
+    if (path && isNumericSchema(node)) {
+      const lastDot = path.lastIndexOf(".");
+      const leaf = lastDot === -1 ? path : path.slice(lastDot + 1);
+      if (leaf !== "port" && matcher.matchTier(path) === undefined) {
+        mergeTierHint(next, path, true, matcher.matchHint(path));
+        generatedTiers.push([path, true]);
+      }
     }
     return undefined;
   });
-  const matchTier = createTierMatcher(next);
+  matcher.addGeneratedTiers(generatedTiers);
 
   visitSchemaNodes(schema, true, (_node, path, inheritedTier) => {
-    const advanced = path ? (matchTier(path) ?? inheritedTier) : inheritedTier;
+    const advanced = path ? (matcher.matchTier(path) ?? inheritedTier) : inheritedTier;
     if (path) {
-      mergeTierHint(next, path, advanced, matchAuthoredHint(path));
+      mergeTierHint(next, path, advanced, matcher.matchHint(path));
     }
     return advanced;
   });

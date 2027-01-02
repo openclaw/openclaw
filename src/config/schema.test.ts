@@ -389,6 +389,24 @@ describe("config schema", () => {
     ).toBeUndefined();
   });
 
+  it("preserves the cached base schema across channel-only composition", () => {
+    const before = structuredClone(buildConfigSchemaCore().schema);
+    const composed = buildConfigSchemaCore({
+      plugins: [],
+      channels: [
+        {
+          id: "channel-only-test",
+          configSchema: objectSchema({ token: { type: "string" } }),
+        },
+      ],
+    });
+    const after = buildConfigSchemaCore().schema;
+    expect(after).toEqual(before);
+    expect(lookupConfigSchema(composed, "channels.channel-only-test.token")?.schema.type).toBe(
+      "string",
+    );
+  });
+
   it("accepts exec reviewer model config in global and agent scopes", () => {
     const reviewer = ToolsSchema.parse(
       reviewerTools({

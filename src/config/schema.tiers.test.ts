@@ -90,4 +90,23 @@ describe("config schema tiers", () => {
       expect(hints["custom.group.item.value"]?.advanced).toBe(!explicitCommon);
     },
   );
+
+  it("preserves original key order when numeric pass upgrades an authored wildcard hint", () => {
+    const hints = applyResolvedConfigTierHints(
+      customSchema({
+        group: objectSchema({
+          item: {
+            ...objectSchema({ value: text }),
+            additionalProperties: number,
+          },
+        }),
+      }),
+      {
+        "custom.group.item.*": { label: "Item" },
+        "custom.*.item.value": { advanced: false },
+      },
+    );
+    expect(hints["custom.group.item.*"]?.advanced).toBe(true);
+    expect(hints["custom.group.item.value"]?.advanced).toBe(true);
+  });
 });

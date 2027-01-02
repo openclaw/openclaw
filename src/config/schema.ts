@@ -6,7 +6,7 @@ import type {
 } from "../plugins/manifest-types.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
-import { computeBaseConfigSchemaResponse, computeBaseConfigUiHints } from "./schema-base.js";
+import { readBaseConfigSchemaStablePayload, readBaseConfigUiHints } from "./schema-base.js";
 import { applySharedChannelFieldHelp } from "./schema.channel-field-help.js";
 import type { ConfigUiHint, ConfigUiHints } from "./schema.hints.js";
 import { applySensitiveHints, applySensitiveUrlHints } from "./schema.hints.js";
@@ -177,15 +177,9 @@ function collectExtensionHintKeys(
   channels: ChannelUiMetadata[],
 ): Set<string> {
   const keys = new Set<string>();
-  const hintKeys = Object.keys(hints);
-  const collectPrefixedHintKeys = (prefix: string) => {
-    const childPrefix = `${prefix}.`;
-    for (const key of hintKeys) {
-      if (key === prefix || key.startsWith(childPrefix)) {
-        keys.add(key);
-      }
-    }
-  };
+  const pluginIds = new Set<string>();
+  const channelIds = new Set<string>();
+  const dottedPrefixes: string[] = [];
 
   const collectSchemaKeys = (schema: unknown, basePath: string) => {
     const node = asSchemaObject(schema);
@@ -193,14 +187,22 @@ function collectExtensionHintKeys(
       return;
     }
     keys.add(basePath);
-    for (const [propertyKey, propertySchema] of Object.entries(node.properties ?? {})) {
-      collectSchemaKeys(propertySchema, `${basePath}.${propertyKey}`);
+    if (node.properties) {
+      for (const [propertyKey, propertySchema] of Object.entries(node.properties)) {
+        collectSchemaKeys(propertySchema, `${basePath}.${propertyKey}`);
+      }
     }
     if (node.additionalProperties && typeof node.additionalProperties === "object") {
       collectSchemaKeys(node.additionalProperties, `${basePath}.*`);
     }
-    for (const item of Array.isArray(node.items) ? node.items : [node.items]) {
-      collectSchemaKeys(item, `${basePath}[]`);
+    if (node.items) {
+      if (Array.isArray(node.items)) {
+        for (const item of node.items) {
+          collectSchemaKeys(item, `${basePath}[]`);
+        }
+      } else {
+        collectSchemaKeys(node.items, `${basePath}[]`);
+      }
     }
   };
 
@@ -209,9 +211,12 @@ function collectExtensionHintKeys(
     if (!id) {
       continue;
     }
-    const prefix = `plugins.entries.${id}`;
-    collectPrefixedHintKeys(prefix);
-    collectSchemaKeys(plugin.configSchema, `${prefix}.config`);
+    if (id.includes(".")) {
+      dottedPrefixes.push(`plugins.entries.${id}`);
+    } else {
+      pluginIds.add(id);
+    }
+    collectSchemaKeys(plugin.configSchema, `plugins.entries.${id}.config`);
   }
 
   for (const channel of channels) {
@@ -219,9 +224,43 @@ function collectExtensionHintKeys(
     if (!id) {
       continue;
     }
-    const prefix = `channels.${id}`;
-    collectPrefixedHintKeys(prefix);
-    collectSchemaKeys(channel.configSchema, prefix);
+    if (id.includes(".")) {
+      dottedPrefixes.push(`channels.${id}`);
+    } else {
+      channelIds.add(id);
+    }
+    collectSchemaKeys(channel.configSchema, `channels.${id}`);
+  }
+
+  if (pluginIds.size > 0 || channelIds.size > 0 || dottedPrefixes.length > 0) {
+    const PLUGIN_PREFIX = "plugins.entries.";
+    const CHANNEL_PREFIX = "channels.";
+    for (const key of Object.keys(hints)) {
+      if (pluginIds.size > 0 && key.startsWith(PLUGIN_PREFIX)) {
+        const end = key.indexOf(".", PLUGIN_PREFIX.length);
+        const id =
+          end === -1 ? key.slice(PLUGIN_PREFIX.length) : key.slice(PLUGIN_PREFIX.length, end);
+        if (pluginIds.has(id)) {
+          keys.add(key);
+          continue;
+        }
+      }
+      if (channelIds.size > 0 && key.startsWith(CHANNEL_PREFIX)) {
+        const end = key.indexOf(".", CHANNEL_PREFIX.length);
+        const id =
+          end === -1 ? key.slice(CHANNEL_PREFIX.length) : key.slice(CHANNEL_PREFIX.length, end);
+        if (channelIds.has(id)) {
+          keys.add(key);
+          continue;
+        }
+      }
+      for (const prefix of dottedPrefixes) {
+        if (key === prefix || key.startsWith(`${prefix}.`)) {
+          keys.add(key);
+          break;
+        }
+      }
+    }
   }
 
   return keys;
@@ -398,7 +437,96 @@ function mergeExtensionSchemas(
   return schema;
 }
 
+function cloneMutableSchemaBranches(
+  schema: ConfigSchema,
+  options: { clonePlugins: boolean; cloneChannels: boolean; cloneAgentModels: boolean },
+): ConfigSchema {
+  const root = asSchemaObject(schema);
+  if (!root || !root.properties) {
+    return { ...schema };
+  }
+  const nextProperties: Record<string, unknown> = { ...root.properties };
+  if (options.clonePlugins) {
+    const pluginsNode = asSchemaObject(root.properties.plugins);
+    if (pluginsNode?.properties) {
+      const entriesNode = asSchemaObject(pluginsNode.properties.entries);
+      if (entriesNode) {
+        nextProperties.plugins = {
+          ...pluginsNode,
+          properties: {
+            ...pluginsNode.properties,
+            entries: {
+              ...entriesNode,
+              properties: { ...entriesNode.properties },
+            },
+          },
+        };
+      }
+    }
+  }
+  if (options.cloneChannels) {
+    const channelsNode = asSchemaObject(root.properties.channels);
+    if (channelsNode) {
+      nextProperties.channels = {
+        ...channelsNode,
+        properties: { ...channelsNode.properties },
+      };
+    }
+  }
+  if (options.cloneAgentModels) {
+    const agentsNode = asSchemaObject(root.properties.agents);
+    if (agentsNode?.properties) {
+      const nextAgentProps: Record<string, unknown> = { ...agentsNode.properties };
+      const defaultsNode = asSchemaObject(agentsNode.properties.defaults);
+      const defaultsModels = asSchemaObject(defaultsNode?.properties?.models);
+      if (defaultsNode?.properties && defaultsModels) {
+        nextAgentProps.defaults = {
+          ...defaultsNode,
+          properties: {
+            ...defaultsNode.properties,
+            models: {
+              ...defaultsModels,
+              ...(defaultsModels.patternProperties
+                ? { patternProperties: { ...defaultsModels.patternProperties } }
+                : {}),
+            },
+          },
+        };
+      }
+      const agentEntriesNode = asSchemaObject(agentsNode.properties.entries);
+      const agentEntryNode = asSchemaObject(agentEntriesNode?.additionalProperties);
+      const entryModels = asSchemaObject(agentEntryNode?.properties?.models);
+      if (agentEntriesNode && agentEntryNode?.properties && entryModels) {
+        nextAgentProps.entries = {
+          ...agentEntriesNode,
+          additionalProperties: {
+            ...agentEntryNode,
+            properties: {
+              ...agentEntryNode.properties,
+              models: {
+                ...entryModels,
+                ...(entryModels.patternProperties
+                  ? { patternProperties: { ...entryModels.patternProperties } }
+                  : {}),
+              },
+            },
+          },
+        };
+      }
+      nextProperties.agents = {
+        ...agentsNode,
+        properties: nextAgentProps,
+      };
+    }
+  }
+  return {
+    ...root,
+    properties: nextProperties,
+  };
+}
+
 let cachedBase: ConfigSchemaResponse | null = null;
+let cachedBaseRedactionHints: ConfigUiHints | null = null;
 
 function getBundledChannelSchemaMetadata(): ChannelUiMetadata[] {
   return GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.map((entry) => {
@@ -439,18 +567,24 @@ function buildBaseConfigSchema(): ConfigSchemaResponse {
   if (cachedBase) {
     return cachedBase;
   }
-  const generated = computeBaseConfigSchemaResponse();
+  const stable = readBaseConfigSchemaStablePayload();
   const bundledChannels = getBundledChannelSchemaMetadata();
-  const mergedWithoutSensitiveHints = applyMetadataHints(generated.uiHints, [], bundledChannels);
+  const mergedWithoutSensitiveHints = applyMetadataHints(stable.uiHints, [], bundledChannels);
   const mergedHints = applySensitiveHints(
     mergedWithoutSensitiveHints,
     collectExtensionHintKeys(mergedWithoutSensitiveHints, [], bundledChannels),
   );
-  const mergedSchema = mergeExtensionSchemas(generated.schema, bundledChannels);
-  const next = {
-    ...generated,
+  const clonedSchema = cloneMutableSchemaBranches(stable.schema, {
+    clonePlugins: false,
+    cloneChannels: true,
+    cloneAgentModels: false,
+  });
+  const mergedSchema = mergeExtensionSchemas(clonedSchema, bundledChannels);
+  const next: ConfigSchemaResponse = {
     schema: mergedSchema,
     uiHints: resolveMergedUiHints(mergedSchema, mergedHints, ["channels"]),
+    version: stable.version,
+    generatedAt: new Date().toISOString(),
   };
   cachedBase = next;
   return next;
@@ -470,11 +604,16 @@ export function buildConfigRedactionHints(params: {
   plugins: PluginUiMetadata[];
   channels: ChannelUiMetadata[];
 }): ConfigUiHints {
-  const bundledChannels = getBundledChannelSchemaMetadata();
-  const base = applyMetadataHints(computeBaseConfigUiHints(), [], bundledChannels);
-  const baseHints = applySensitiveHints(base, collectExtensionHintKeys(base, [], bundledChannels));
+  if (!cachedBaseRedactionHints) {
+    const bundledChannels = getBundledChannelSchemaMetadata();
+    const base = applyMetadataHints(readBaseConfigUiHints(), [], bundledChannels);
+    cachedBaseRedactionHints = applySensitiveHints(
+      base,
+      collectExtensionHintKeys(base, [], bundledChannels),
+    );
+  }
   const { plugins, channels } = limitExtensionSchemas(params);
-  return mergeConfigUiHints(baseHints, plugins, channels);
+  return mergeConfigUiHints(cachedBaseRedactionHints, plugins, channels);
 }
 
 export function buildConfigSchemaCore(params?: {
@@ -489,8 +628,18 @@ export function buildConfigSchemaCore(params?: {
   if (plugins.length === 0 && channels.length === 0) {
     return base;
   }
+  const hasAgentModelParams = plugins.some((plugin) =>
+    Object.values(plugin.providerRequest?.providers ?? {}).some((policy) =>
+      Boolean(policy.modelParamsSchema),
+    ),
+  );
   const mergedHints = mergeConfigUiHints(base.uiHints, plugins, channels);
-  const mergedSchema = mergeExtensionSchemas(structuredClone(base.schema), channels, plugins);
+  const clonedSchema = cloneMutableSchemaBranches(base.schema, {
+    clonePlugins: true,
+    cloneChannels: true,
+    cloneAgentModels: hasAgentModelParams,
+  });
+  const mergedSchema = mergeExtensionSchemas(clonedSchema, channels, plugins);
   const changedRoots = [
     ...(plugins.length ? ["plugins"] : []),
     ...(channels.length ? ["channels"] : []),
