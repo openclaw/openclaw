@@ -75,6 +75,7 @@ export type McpLoopbackScopedTools = {
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
   sessionFacts: ReturnType<typeof captureMcpCatalogSessionFacts>;
+  pairedComputerUse?: Pick<PairedComputerUseAvailability, "cacheKey" | "targetKey">;
   reusable: boolean;
 };
 
@@ -101,6 +102,7 @@ type McpLoopbackScopeParams = {
   onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
   nodeExecAvailability?: Awaited<ReturnType<typeof loadNodeExecAvailability>>;
   pairedComputerUseAvailability?: PairedComputerUseAvailability;
+  reuseTools?: McpLoopbackScopedTools;
   signal?: AbortSignal;
 };
 
@@ -239,6 +241,22 @@ async function resolvePairedComputerNodeScope(
     isComputerAllowedByMcpScope(params, mode) && params.context.modelHasVision !== false;
   if (!canReachOrdinaryComputerSurface) {
     return { params };
+  }
+  const reuseTools = params.reuseTools;
+  if (reuseTools?.pairedComputerUse) {
+    const availability = await loadPairedComputerUseAvailabilityForSurface({
+      computerAllowed: true,
+      modelHasVision: params.context.modelHasVision,
+      signal: params.signal,
+    });
+    params.assertCurrent();
+    if (availability?.targetKey === reuseTools.pairedComputerUse.targetKey) {
+      const catalogCurrent = availability.cacheKey === reuseTools.pairedComputerUse.cacheKey;
+      return {
+        params: { ...params, pairedComputerUseAvailability: availability },
+        ...(reuseTools.reusable && catalogCurrent ? { policyResolved: reuseTools } : {}),
+      };
+    }
   }
   const policyResolved = await resolveMcpLoopbackTools(params, mode);
   params.assertCurrent();
@@ -432,14 +450,40 @@ async function constructMcpLoopbackTools(
     ),
   );
   const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
+  const resolvedTools = tools.filter((tool) => presentedNames.has(tool.name));
+  const pairedComputerUse = params.pairedComputerUseAvailability;
+  const isLiveComputer = (tool: McpLoopbackTool) =>
+    readMcpLoopbackToolName(tool) === "computer" && isAgentToolExecutionAvailable(tool);
+  const heldComputer =
+    pairedComputerUse &&
+    params.reuseTools?.pairedComputerUse?.targetKey === pairedComputerUse.targetKey
+      ? params.reuseTools.tools.find(isLiveComputer)
+      : undefined;
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools: tools.filter((tool) => presentedNames.has(tool.name)),
+    tools: heldComputer
+      ? resolvedTools.map((tool) =>
+          isLiveComputer(tool)
+            ? copyAgentToolMetadata(heldComputer, {
+                ...heldComputer,
+                description: tool.description,
+                parameters: tool.parameters,
+              })
+            : tool,
+        )
+      : resolvedTools,
     toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
-    reusable:
-      !sessionFacts && !params.nodeExecAvailability && !params.pairedComputerUseAvailability,
+    ...(pairedComputerUse
+      ? {
+          pairedComputerUse: {
+            cacheKey: pairedComputerUse.cacheKey,
+            targetKey: pairedComputerUse.targetKey,
+          },
+        }
+      : {}),
+    reusable: !sessionFacts && !params.nodeExecAvailability,
   };
 }
 

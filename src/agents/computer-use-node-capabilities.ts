@@ -29,6 +29,7 @@ export type PreparedPairedComputerUse = {
 
 export type PairedComputerUseAvailability = {
   cacheKey: string;
+  targetKey: string;
   prepared?: PreparedPairedComputerUse;
 };
 
@@ -98,13 +99,14 @@ export async function loadPairedComputerUseAvailabilityForSurface(params: {
   ]);
   signal?.throwIfAborted();
   const eligible = nodes.filter(isEligibleComputerNode);
-  const cacheKey = stableStringify({
-    gateway,
-    nodes: eligible
-      // oxlint-disable-next-line unicorn/no-array-sort -- filter created this private array; node records stay untouched.
-      .sort((a, b) => a.nodeId.localeCompare(b.nodeId))
-      .map(({ nodeId, computerUse }) => ({ nodeId, computerUse })),
-  });
+  const nodeTargets = eligible
+    // oxlint-disable-next-line unicorn/no-array-sort -- filter created this private array; node records stay untouched.
+    .sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+    .map(({ nodeId, computerUse, connectedAtMs }) => ({
+      nodeId,
+      connectedAtMs,
+      computerUse,
+    }));
   const capabilities = [
     ...eligible.map((node) => node.computerUse),
     ...(gateway.configured && gateway.computerUse ? [gateway.computerUse] : []),
@@ -113,7 +115,11 @@ export async function loadPairedComputerUseAvailabilityForSurface(params: {
     capabilities.flatMap((capability) => capability?.actions ?? COMPUTER_USE_V1_ACTION_NAMES),
   );
   return {
-    cacheKey,
+    cacheKey: stableStringify({ gateway, nodes: nodeTargets }),
+    targetKey: stableStringify({
+      gatewayConfigured: gateway.configured,
+      nodes: nodeTargets,
+    }),
     prepared: {
       actions: COMPUTER_USE_V2_ACTION_NAMES.filter((action) => advertised.has(action)),
       gateway,

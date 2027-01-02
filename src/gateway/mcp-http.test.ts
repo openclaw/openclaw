@@ -94,6 +94,16 @@ const loadNodeExecAvailabilityMock = vi.hoisted(() =>
   vi.fn(async () => ({ cacheKey: "eligible", isAvailable: (): boolean => true })),
 );
 
+const loadPairedComputerUseAvailabilityMock = vi.hoisted(() =>
+  vi.fn(
+    async (
+      _params: unknown,
+    ): Promise<
+      { cacheKey: string; targetKey: string; prepared?: Record<string, unknown> } | undefined
+    > => undefined,
+  ),
+);
+
 const logWarnMock = vi.hoisted(() => vi.fn<(message: string) => void>());
 const sessionEntries = vi.hoisted(() => new Map<string, Record<string, unknown>>());
 const getRuntimeConfigMock = vi.hoisted(() => vi.fn(() => ({ session: { mainKey: "main" } })));
@@ -133,6 +143,13 @@ vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
 
 vi.mock("../agents/node-exec-availability.js", () => ({
   loadNodeExecAvailability: loadNodeExecAvailabilityMock,
+}));
+
+vi.mock("../agents/computer-use-node-capabilities.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/computer-use-node-capabilities.js")>()),
+  loadPairedComputerUseAvailabilityForSurface: (
+    ...args: Parameters<typeof loadPairedComputerUseAvailabilityMock>
+  ) => loadPairedComputerUseAvailabilityMock(...args),
 }));
 
 vi.mock("./tool-resolution.js", () => ({
@@ -388,6 +405,7 @@ beforeEach(() => {
   loadNodeExecAvailabilityMock
     .mockReset()
     .mockResolvedValue({ cacheKey: "eligible", isAvailable: () => true });
+  loadPairedComputerUseAvailabilityMock.mockReset().mockResolvedValue(undefined);
   logWarnMock.mockClear();
   sessionEntries.clear();
   resolveGatewayScopedToolsMock.mockClear();
@@ -1556,6 +1574,108 @@ describe("mcp loopback server", () => {
     await listNames(plainGrant.scope);
     await listNames(plainGrant.scope);
     expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(builds + 1);
+  });
+
+  it("relists a grant's computer tool on catalog changes and replaces it on target changes", async () => {
+    let cacheKey = "driver-stopped";
+    let targetKey = "computer-v1";
+    loadPairedComputerUseAvailabilityMock.mockImplementation(async () => ({
+      cacheKey,
+      targetKey,
+      prepared: { actions: ["screenshot"] },
+    }));
+    let buildCount = 0;
+    resolveGatewayScopedToolsMock.mockImplementation(async () => {
+      const build = ++buildCount;
+      return {
+        agentId: "main",
+        tools: [
+          makeMessageTool(),
+          makeMockTool({
+            name: "computer",
+            description: cacheKey,
+            execute: async () => ({
+              content: [{ type: "text", text: `build-${build}` }],
+            }),
+          }),
+        ],
+      };
+    });
+    await startLoopbackServerForTest();
+    const grant = await createCliGrant("computer-stable", {
+      context: { sessionKey: "agent:main:computer-stable" },
+    });
+    const readBuild = async () => {
+      const payload = await readOkMcpPayload(
+        await sendLoopbackToolCall({ ...grant.scope, name: "computer" }),
+      );
+      return payload.result?.content?.[0]?.text;
+    };
+
+    const readDescription = async () =>
+      (await readOkMcpPayload(await sendLoopbackToolsList(grant.scope))).result?.tools?.find(
+        (tool) => tool.name === "computer",
+      )?.description;
+
+    const first = await readBuild();
+    expect(first).toBeDefined();
+    expect(await readBuild()).toBe(first);
+
+    cacheKey = "driver-running";
+    expect(await readBuild()).toBe(first);
+    expect(await readDescription()).toBe("driver-running");
+
+    const buildsBeforeChange = buildCount;
+    targetKey = "computer-v2";
+    const afterChange = await readBuild();
+    expect(afterChange).not.toBe(first);
+    expect(buildCount).toBeGreaterThan(buildsBeforeChange);
+    expect(await readBuild()).toBe(afterChange);
+  });
+
+  it.each([
+    {
+      label: "node-exec grants",
+      context: {
+        sessionKey: "agent:main:computer-node-exec",
+        nodeExecAllowed: true,
+        toolsAllow: ["computer"],
+      },
+    },
+  ])("keeps the computer tool instance for $label", async ({ context }) => {
+    loadPairedComputerUseAvailabilityMock.mockResolvedValue({
+      cacheKey: "computer-node-v1",
+      targetKey: "computer-node-v1",
+      prepared: { actions: ["screenshot"] },
+    });
+    let buildCount = 0;
+    resolveGatewayScopedToolsMock.mockImplementation(async () => {
+      const build = ++buildCount;
+      return {
+        agentId: "main",
+        tools: [
+          makeMockTool({
+            name: "computer",
+            execute: async () => ({
+              content: [{ type: "text", text: `node-build-${build}` }],
+            }),
+          }),
+        ],
+      };
+    });
+    await startLoopbackServerForTest();
+    const grant = await createCliGrant("computer-node-exec", { context });
+    const readBuild = async () => {
+      const payload = await readOkMcpPayload(
+        await sendLoopbackToolCall({ ...grant.scope, name: "computer" }),
+      );
+      return payload.result?.content?.[0]?.text;
+    };
+    const first = await readBuild();
+    expect(first).toBeDefined();
+    const buildsBeforeSecond = buildCount;
+    expect(await readBuild()).toBe(first);
+    expect(buildCount).toBeGreaterThan(buildsBeforeSecond);
   });
 
   it("rejects a grant revoked while node availability is being resolved", async () => {

@@ -31,6 +31,7 @@ export type McpToolResultPayload = {
     instructions?: string;
     tools?: Array<{
       name: string;
+      description?: string;
       inputSchema?: Record<string, unknown>;
       _meta?: Record<string, unknown>;
     }>;
