@@ -54,14 +54,16 @@ export function prepareMessageMarkdown(
     opts,
     markdownRenderOptions,
   );
+  const messageOptions: MarkdownRenderOptions =
+    options.mode === "document" ? options : { ...options, hexPalette: "stream" };
   const isAssistant = opts.role === "assistant";
   const streaming = opts.isStreaming;
   const prepare = () => {
     let parts: [MarkdownContent, MarkdownContent];
     if (streaming && renderStreaming) {
-      parts = renderStreaming(source, options, isAssistant ? messageKey : undefined);
+      parts = renderStreaming(source, messageOptions, isAssistant ? messageKey : undefined);
     } else {
-      const content = toSanitizedMarkdownContent(source, options);
+      const content = toSanitizedMarkdownContent(source, messageOptions);
       const [stable, tail] = partitionMarkdownHtml(markdownContentHtml(content), messageKey);
       parts = [tail ? stable : content, tail];
     }
