@@ -463,13 +463,12 @@ async function steerFromDiscord(
     ...context,
   };
   const followed = createDeferred();
+  const runFollowup = vi.fn(async () => followed.resolve());
   try {
     await runActiveReplySteer(
       createSteerParams(DISCORD_KEY, run, operation, {
         ...(steeringIntent ? { steeringIntent } : {}),
-        runFollowup: async () => {
-          followed.resolve();
-        },
+        runFollowup,
         sessionCtx,
       }),
     );
@@ -481,6 +480,7 @@ async function steerFromDiscord(
       await withinTest(followed.promise, signal);
     }
     await run.controllerInput?.settlement.promise;
+    expect(runFollowup).toHaveBeenCalledTimes(steered ? 0 : 1);
     return steered ? "steered" : "waited";
   } finally {
     clearSessionQueues(
