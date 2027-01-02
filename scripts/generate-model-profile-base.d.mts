@@ -93,6 +93,11 @@ type AnthropicOpusProfileRoutes =
 export type ProfileRegistration =
   | ProfileSource
   | readonly [
+      exportStem: string,
+      source: Readonly<{ profileFile: `extensions/${string}/model-profiles/${string}.yml` }>,
+      binding: Readonly<{ provider: string; model: string; scope: "catalog" }>,
+    ]
+  | readonly [
       exportStem: "ANTHROPIC_SONNET_55" | "ANTHROPIC_OPUS_SONNET_5" | "ANTHROPIC_MYTHOS_5",
       source: Readonly<{ reasoningProfile: "anthropic-claude-5" }>,
       binding?: never,

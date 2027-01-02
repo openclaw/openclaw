@@ -477,7 +477,7 @@ it.each([
     },
   ],
   [
-    "extensions/deepseek/model-profiles/v4-pro.yml",
+    "extensions/deepseek/model-profiles/v4-flash.yml",
     { defaults: { reasoning: { level: "high", budgetTokens: 64 } } },
   ],
   [
@@ -497,6 +497,40 @@ it.each([
     );
   },
 );
+
+it.each([
+  ["deepseek", "deepseek-v4-flash", "Invalid named catalog profile binding"],
+  ["openrouter", "deepseek-v4-pro", "Invalid named catalog profile binding"],
+  ["deepseek", "deepseek-v4-pro-preview", "Invalid profile-to-manifest default association"],
+])(
+  "rejects an invalid named catalog profile for %s/%s",
+  async (catalogProvider, model, message) => {
+    await expect(
+      generateModelProfileModules([
+        [
+          "DEEPSEEK_NAMED",
+          { profileFile: "extensions/deepseek/model-profiles/v4-flash.yml" },
+          { provider: catalogProvider, model, scope: "catalog" },
+        ],
+      ]),
+    ).rejects.toThrow(message);
+  },
+);
+
+it("requires the named catalog profile's manifest to belong to its source plugin", async () => {
+  const recipe = [
+    "DEEPSEEK_NAMED",
+    { profileFile: "extensions/deepseek/model-profiles/v4-flash.yml" },
+    { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
+  ] as const satisfies ProfileRegistration;
+  await expect(generateModelProfileModules([recipe])).resolves.toBeInstanceOf(Map);
+  const source = "extensions/deepseek/openclaw.plugin.json";
+  const sourceManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+  put(source, { ...sourceManifest, id: "other-plugin" });
+  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
+    "Invalid profile-to-manifest default association",
+  );
+});
 
 it("omits source citations from the compiled profile inventory", async () => {
   files.clear();
