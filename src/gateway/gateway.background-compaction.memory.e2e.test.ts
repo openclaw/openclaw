@@ -175,6 +175,21 @@ describe("shared memory gateway (200k)", () => {
     expect(compactions(key)).toBe(1);
   }, 180_000);
 
+  it("answers a message that arrives while notes are saved, and saves them afterwards", async () => {
+    await start("memory");
+    const key = "agent:main:message-during-notes";
+    fx.summaries = "fail";
+    fx.notes = "hold";
+    await fill(key, ABOVE_TRIGGER);
+    await until(() => expect(requests).toContain("notes"));
+    fx.summaries = "write";
+    fx.notes = "write";
+    await send(key, "Asked during the notes", ABOVE_TRIGGER);
+    expect(held).toHaveLength(1);
+    expect(stored(key)?.memoryFlush?.failureCount).toBeUndefined();
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ kind: "succeeded" }));
+  }, 180_000);
+
   it("saves no early notes for a chat that started over during the summary", async () => {
     await start("memory");
     const key = "agent:main:restarted-chat";
