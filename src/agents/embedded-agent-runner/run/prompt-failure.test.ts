@@ -8,6 +8,7 @@ import {
 } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import { assertCurrentSessionTranscriptHeader } from "../../../config/sessions/session-entry-codec.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import * as providerHookRuntime from "../../../plugins/provider-hook-runtime.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { FailoverError } from "../../failover-error.js";
@@ -100,6 +101,59 @@ function makeParams(overrides: FixtureOptions = {}): Params {
 }
 
 describe("handleEmbeddedPromptFailure", () => {
+  it.each([
+    { code: "user_budget_exceeded" },
+    { errorType: "USER_BUDGET_EXCEEDED" },
+  ])(
+    "keeps a thrown request allowance refusal local and explains it (%s)",
+    async (fields) => {
+      const owner = vi
+        .spyOn(providerHookRuntime, "resolveLoadedProviderRuntimePlugin")
+        .mockReturnValue({
+          id: "proxy",
+          label: "Proxy",
+          auth: [],
+          matchesRequestScopedPaymentError: ({ code, errorType }) =>
+            code === "user_budget_exceeded" || errorType === "USER_BUDGET_EXCEEDED",
+        });
+      try {
+        const original = Object.assign(new Error("402 Payment Required"), {
+          provider: "proxy",
+          status: 402,
+          ...fields,
+        });
+        const input = makeParams({
+          provider: "proxy",
+          promptError: original,
+          failover: {
+            resolveAuthProfileFailureReason: (reason, options) =>
+              resolveAuthProfileFailureReason({ failoverReason: reason, ...options }),
+          },
+        });
+        const failure: unknown = await handleEmbeddedPromptFailure(input).catch(
+          (error: unknown) => error,
+        );
+        expect(failure).toBe(original);
+        expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+        expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+        expect(input.runInput.suspendForFailure).not.toHaveBeenCalled();
+        expect(input.traceAttempts).toMatchObject([{ result: "surface_error", reason: "format" }]);
+        expect(buildExternalRunFailureReply({ message: original.message, error: failure }).text).toBe(
+          "This request exceeds your usage allowance. Check how much you have left before trying again. You don’t need to sign in again.",
+        );
+        expect(
+          buildKnownAgentRunFailureReplyPayload({
+            err: failure,
+            sessionCtx: {},
+            resolvedVerboseLevel: "off",
+          })?.text,
+        ).toContain("This request exceeds your usage allowance");
+      } finally {
+        owner.mockRestore();
+      }
+    },
+  );
+
   it("admits current configured-key programs and rejects stale or foreign discovery at execution", async () => {
     let current = true;
     const modelRoute = {

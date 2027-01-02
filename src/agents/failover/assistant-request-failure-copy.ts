@@ -66,6 +66,8 @@ import type { FailoverReason } from "./signal.js";
 export const ERROR_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error|request failed|failed|exception)(?:\s+\d{3})?[:\s-]+/i;
 export { API_KEY_EXPIRED_ERROR_CODE, ERROR_DETAILS_HINT, PROVIDER_SCHEMA_REJECTION_USER_TEXT };
+export const REQUEST_USAGE_ALLOWANCE_TEXT =
+  "This request exceeds your usage allowance. Check how much you have left before trying again. You don’t need to sign in again.";
 const PROVIDER_OUTPUT_TOKEN_LIMIT_RE =
   /^['"]?(max_(?:tokens|output_tokens|completion_tokens|new_tokens))['"]?\s*(?:[:=]\s*)?\(?(\d[\d,]*)\)?\s+exceeds?\b.{0,120}?\b(?:maximum|max|limit)\b(?:\s+(?:output\s+)?tokens?)?(?:\s+(?:is|of)|\s*[:=])?\s*\(?(\d[\d,]*)\)?(?:\D|$)/i;
 const PROVIDER_CACHE_CONTROL_LIMIT_RE =
@@ -473,6 +475,8 @@ export function appendProviderErrorDetail(
   return appendSanitizedErrorDetail(copy, plain || message, shared);
 }
 
+const CONTEXT_COMMAND_TEXT = " Use /context detail to reduce fixed context, ";
+
 function appendSanitizedErrorDetail(
   copy: string,
   message: string | undefined,
@@ -485,7 +489,11 @@ function appendSanitizedErrorDetail(
         ? sanitizeSharedErrorMessage(message)
         : sanitizeProviderErrorMessage(message)
             .split(PUBLIC_SETTINGS_ADDRESS)
-            .map((part, index) => (index % 2 ? part : stripIdentifiers(part)))
+            .map((part, index) =>
+              index % 2
+                ? part
+                : part.split(CONTEXT_COMMAND_TEXT).map(stripIdentifiers).join(CONTEXT_COMMAND_TEXT),
+            )
             .join("");
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
@@ -691,6 +699,10 @@ export function renderAssistantFormatFailureCopy(
     return undefined;
   }
   const captured = options?.failure ?? captureApiRejection(raw, message);
+  const status = extractErrorHttpStatus(raw)?.code ?? captured.status;
+  if (reason === "format" && status === 402) {
+    return REQUEST_USAGE_ALLOWANCE_TEXT;
+  }
   const failure = selectProviderRejection(captured, body);
   if (failure.kind === "item-conflict") {
     return ITEM_CONFLICT_USER_TEXT;
@@ -721,7 +733,6 @@ export function renderAssistantFormatFailureCopy(
   if (thinking) {
     return thinking;
   }
-  const status = extractErrorHttpStatus(raw)?.code ?? captured.status;
   if (
     reason !== "format" &&
     !(

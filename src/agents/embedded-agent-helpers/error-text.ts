@@ -35,6 +35,7 @@ import {
 } from "../../shared/run-failure-notice.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
+  REQUEST_USAGE_ALLOWANCE_TEXT,
   appendProviderErrorDetail,
   formatDataPolicyErrorCopy,
   renderAssistantFormatFailureCopy,
@@ -447,7 +448,7 @@ export function formatUserFacingAssistantError(
   }
   if (facts.status === 402 && facts.reason === "format" && !facts.storageFailure) {
     return {
-      text: "This request exceeds your usage allowance. Check how much you have left before trying again. You don’t need to sign in again.",
+      text: REQUEST_USAGE_ALLOWANCE_TEXT,
       preserveUserMessage: true,
     };
   }

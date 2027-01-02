@@ -206,6 +206,31 @@ describe("embedded lifecycle", () => {
     });
   });
 
+  it("keeps type-only allowance diagnostics consistent before redaction", async () => {
+    const { ctx, onAgentEvent } = errorContext("402: daily usage limit reached, resets tomorrow", {
+      provider: "proxy",
+      errorType: "user_budget_exceeded x-api-key: private-fixture-value",
+    });
+    ctx.params.providerOwner = {
+      id: "proxy",
+      matchesRequestScopedPaymentError: ({ errorType }) =>
+        errorType === "user_budget_exceeded x-api-key: private-fixture-value",
+    };
+    await handleAgentEnd(ctx);
+    expect(onAgentEvent).toHaveBeenCalledWith({
+      stream: "lifecycle",
+      data: expect.objectContaining({
+        error: expect.stringContaining("This request exceeds your usage allowance"),
+        errorObservation: expect.objectContaining({
+          failoverReason: "format",
+          providerRuntimeFailureKind: "unclassified",
+          providerErrorType: "user_budget_exceeded x-api-key: ***",
+        }),
+      }),
+    });
+    expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain("private-fixture-value");
+  });
+
   it("classifies a rejected key from provider facts before redaction", async () => {
     const { ctx, onAgentEvent } = errorContext(
       '401 {"error":{"message":"Incorrect API key provided: sk-synthetic-opaque-key","code":"invalid_api_key"}}',

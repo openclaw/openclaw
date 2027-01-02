@@ -112,6 +112,7 @@ export function buildApiErrorObservationFields(
         {
           status: parsed?.httpCode ? Number(parsed.httpCode) : undefined,
           code: opts?.code ?? parsed?.code,
+          errorType: opts?.type ?? parsed?.type,
           message: trimmed,
           provider: opts?.providerOwner?.id ?? opts?.provider,
         },
