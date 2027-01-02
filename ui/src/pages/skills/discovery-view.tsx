@@ -378,18 +378,24 @@ export function SkillDiscovery(props: SkillsProps & { inventoryFailed: boolean }
         />
       </CatalogDiscoverySearch>
       {props.error && (
-        <InlineAlert tone="danger" role="alert">
+        <InlineAlert
+          tone="danger"
+          role="alert"
+          action={
+            connected() && props.inventoryFailed && props.state.skillsAgentId ? (
+              <button
+                type="button"
+                class="btn btn--sm"
+                aria-label={t("skillsPage.retryInventory")}
+                disabled={props.state.skillsLoading || props.state.skillOperation !== null}
+                onClick={() => props.onRetryInventory()}
+              >
+                {t("pluginsPage.tryAgain")}
+              </button>
+            ) : undefined
+          }
+        >
           {props.error}
-          {connected() && props.inventoryFailed && props.state.skillsAgentId && (
-            <button
-              type="button"
-              class="btn btn--sm"
-              disabled={props.state.skillsLoading || props.state.skillOperation !== null}
-              onClick={() => props.onRetryInventory()}
-            >
-              {t("skillsPage.retryInventory")}
-            </button>
-          )}
         </InlineAlert>
       )}
       <Errored

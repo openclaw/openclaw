@@ -52,6 +52,7 @@ suite.define(() => {
         exact: true,
       });
       await expect.poll(() => retry.isVisible()).toBe(true);
+      expect(await retry.textContent()).toBe("Try again");
       await gateway.deferNext("skills.status");
       await retry.click();
       await expect.poll(async () => (await gateway.getRequests("skills.status")).length).toBe(2);
