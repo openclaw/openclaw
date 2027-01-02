@@ -77,6 +77,38 @@ credentials, instructions, and tool policy.
 `talk.event` carries all Talk events. `talk.mode` tells connected clients your Talk state; it
 does not start or stop Talk on a device.
 
+### Change the voice during a call
+
+These methods need `operator.talk`. Use the Gateway connection that owns the call. For `get` and
+`set`, exactly one active call must match. Send `voiceSessionId` if you have more than one, or
+`sessionKey` if only one belongs to that session.
+
+| Method                | Params                                             | Use                                                                                                                                                                                                      |
+| --------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `talk.voice.get`      | `sessionKey?`, `voiceSessionId?`                   | Returns the call's `voice`, the available `voices`, and `canChange`.                                                                                                                                     |
+| `talk.voice.set`      | `voice`, `sessionKey?`, `voiceSessionId?`          | Switches to one of `voices`. Fails if `canChange` is `false` or another change is pending. Returns `status: "applied"` when done, or at once if the voice is already in use. Times out after 60 seconds. |
+| `talk.voice.complete` | `changeId`, `outcome`, `voiceSessionId?`, `error?` | The client in the call, not an agent, reports `ready` or `failed`. `ready` needs the new call's `voiceSessionId`.                                                                                        |
+
+For a managed agent run, the call owner applies the change directly. No client acknowledgement
+is needed. For client calls, `canChange` requires available `voices` and `"voice-selection"` in
+the call's `capabilities`.
+
+Handle `talk.voice.change` even while `talk.voice.set` is waiting. When `phase` is `"requested"`,
+keep the Gateway connection open through acknowledgement. Reconnecting cancels the change.
+
+1. Close only the voice call. For a client-owned call, use `talk.client.close` with
+   `{ sessionKey: event.sessionKey, voiceSessionId: event.voiceSessionId }`. For a realtime relay,
+   use `talk.session.close` with `{ sessionId: event.voiceSessionId }`.
+2. Use `talk.client.create` or `talk.session.create` respectively. Keep the original transport and
+   `capabilities`. Pass the event's `sessionKey` and `voice`, and set `voiceChangeId` to
+   `event.changeId`. Omit `voiceSessionId`.
+3. Read `voiceSessionId` from `talk.client.create` or `sessionId` from `talk.session.create`.
+   When the replacement is ready, send that value as `voiceSessionId` in `talk.voice.complete`
+   with the same `changeId` and `outcome: "ready"`. If creation fails, send the `changeId` and
+   `outcome: "failed"`.
+
+If `phase` is `"cancelled"`, the change failed or timed out.
+
 ### Text to speech
 
 | Method                             | Use                                                                                                                                                                                                                                    |

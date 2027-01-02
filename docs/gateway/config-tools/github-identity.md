@@ -227,6 +227,21 @@ Three rules apply to every write:
 - **Never repeat an uncertain write.** Read the PR, issue, or thread first. The write
   may have succeeded.
 
+### Call actions from a Gateway client
+
+Send `sessionKey` and optionally the session's `agentId`.
+
+- `sessions.github.publish` requires `operator.sessions.write` and `idempotencyKey`. Optional fields
+  include `title`, `body`, `draft` and publisher `selection`. For shared publication from the session
+  checkout, target an existing PR with `pullRequestUrl`. Omit `workspacePath`.
+- `sessions.github.readiness` checks the latest shared publication unless you specify `requestId`.
+  Use `operator.read` or, where authorized, `operator.sessions.read`.
+- `sessions.github.action` takes `action` and its parameters above. Use `operator.write` for `merge`,
+  `operator.sessions.write` otherwise. See [Edit a pull request](#edit-a-pull-request).
+
+Clients cannot use `create_comment`, `rebase`, `prepare_pr`, `refresh_base` or `upload_evidence`.
+These require the conversation's agent and `github_publish`.
+
 ### Who can do what
 
 OpenClaw checks the person who asked, on every action. If an administrator joins a
@@ -270,8 +285,8 @@ ready for review unless you set `draft: true`.
 
 - Without a `title` or `body`, a new PR uses the branch's first commit. To change them
   later, use `edit`.
-- To update a specific PR, send `pullRequestUrl` and the `workspacePath` with your
-  commits. The work must include the PR's current head.
+- To update a PR, pass `pullRequestUrl` and include its current head. Only agents can pass
+  `workspacePath` for local commits.
 - Cloud sessions target the default branch, or the parent repository's default branch
   for a fork.
 - A status of `requested` or `publishing` means the request was accepted. Keep its
@@ -323,6 +338,8 @@ Do not downgrade the Gateway while you work on an imported PR.
 1. Call `edit` with only `pullRequestUrl`, or with no target for the conversation's PR.
 2. Call it again with the returned `headCommit` as `expectedHeadCommit`, the new
    `title` or `body`, and the values you read as `expectedTitle` or `expectedBody`.
+   For shared publications, send `publication.requestId` as `requestId`. Omit `requestId` for
+   worktree associations or explicit URLs. Repeat any `pullRequestUrl`.
 
 Keep the attribution, marker, and footer in the body. Closed PRs are read-only. If
 someone edits the PR on GitHub at the same time, one edit can overwrite the other.
@@ -368,7 +385,9 @@ a PR this conversation did not publish, send `pullRequestUrl` on each call, with
 Do not submit a replacement for a failed or unconfirmed request: the push or PR may have
 succeeded.
 
-1. Call `readiness` with the `requestId`. It shows the last failure and any wait time.
+1. Pass the original `requestId` to `github_publish` with `action: "readiness"` to avoid checking
+   a newer publication. Gateway clients send the original `requestId` and `sessionKey` to
+   `sessions.github.readiness` (shared) or `sessions.github.status` (personal).
 2. Inspect the branch and PR on GitHub.
 3. Fix the reported access, network, or repository problem. The Gateway log has the
    recovery warning, and accounts are in **Settings → Profile → GitHub accounts**.
