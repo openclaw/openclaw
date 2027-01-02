@@ -66,6 +66,8 @@ const lineReference = (block: string) => {
   return line.length > 80 ? `${truncateUtf16Safe(line, 80)}…` : line;
 };
 
+export const isPartialUpdate = (section: string) => lineBlocks(section)[1] === LINES_CHANGED;
+
 export function applyChangedLines(section: string, update: string): string | undefined {
   const [heading, marker, ...changes] = lineBlocks(update);
   const lines = lineBlocks(section);
@@ -104,7 +106,7 @@ function changedLines(previous: string, current: string): string | undefined {
     CHANGES_END,
   ].join("\n");
   return update.length * 2 < current.length &&
-    !/^ {0,3}(`{3}|~{3})/m.test(`${previous}\n${current}`) &&
+    !/`{3}|~{3}/.test(`${previous}\n${current}`) &&
     [previous, current].every((text) => applyChangedLines(text, update) === current.trimEnd())
     ? update
     : undefined;

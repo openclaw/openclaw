@@ -74,6 +74,31 @@ describe("prompt updates for a section with few changed lines", () => {
     expect(update).toContain("## Notices\nSecond.");
   });
 
+  it("sends the whole section again once an earlier partial update has left the history", () => {
+    const start = tools.slice(0, 12);
+    const added = Array.from({ length: 70 }, (_, index) => tool(`late_${index}`));
+    const states = [start, [...start, "- Note."]];
+    for (const line of added) {
+      states.push([...states.at(-1)!, line]);
+    }
+    const prompts = states.map(prompt);
+    const sent = prompts
+      .slice(1)
+      .map((current, index) =>
+        buildSystemUpdateMessage(updateOf(prompts[index]!, current), "prompt-update", false),
+      );
+    const [prefix, renderedPrefix] = [prompts[0]!, prompts.at(-1)!];
+    expect(reconcilePromptUpdate({ prefix, renderedPrefix, history: sent })).toBeUndefined();
+    const update = reconcilePromptUpdate({ prefix, renderedPrefix, history: sent.slice(1) });
+    expect(update).not.toContain("Partial update");
+    expect(update).toContain([...start, "- Note.", ...added].join("\n"));
+  });
+
+  it("sends a section with a quoted code example in full", () => {
+    const quoted = (line: string) => prompt([...tools, "> ```text", `> ${line}`, "> ```"]);
+    expect(promptDelta(quoted("one"), quoted("two")).join("\n")).not.toContain("Partial update");
+  });
+
   it("gives the same section when an update is applied again", () => {
     const current = prompt([...without("tool_7"), tool("extra")]);
     const update = updateOf(prompt(tools), current);

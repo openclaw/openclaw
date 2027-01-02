@@ -11,6 +11,7 @@ import {
 import type { AgentMessage } from "../runtime/index.js";
 import {
   applyChangedLines,
+  isPartialUpdate,
   OPENING_TEXT,
   promptDelta,
   SECTION_ORDER_CHANGED,
@@ -106,10 +107,9 @@ function applyPromptUpdate(view: PromptView, update: string): PromptView {
       continue;
     }
     const first = next.findIndex(([name]) => name === heading);
-    const patched =
-      first >= 0 && group.length === 1 && applyChangedLines(next[first]![1], group[0]![1]);
-    if (patched) {
-      next[first] = [heading, patched];
+    if (isPartialUpdate(group[0]![1])) {
+      const patched = first >= 0 && applyChangedLines(next[first]![1], group[0]![1]);
+      next.splice(first, first < 0 ? 0 : 1, ...(patched ? [[heading, patched] as const] : []));
       continue;
     }
     const after = placement?.[1] === OPENING_TEXT ? "" : placement?.[1];

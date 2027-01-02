@@ -44,8 +44,11 @@ function lastPrompt() {
   ];
   const applies = (rule: string) =>
     parts.reduce((known, part) => {
-      if (part.includes(KEPT) || part.includes(`\n- ${rule}`)) {
+      if (part.includes(KEPT)) {
         return part.includes(`\n- ${rule}`);
+      }
+      if (new RegExp(`\\nAdded after: .+\\n- ${rule}`, "u").test(part)) {
+        return true;
       }
       return known && !part.includes(`\nRemoved: - ${rule}`);
     }, false);
