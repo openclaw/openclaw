@@ -3,6 +3,7 @@ package ai.openclaw.releasevalidation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.RectF
@@ -23,6 +24,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import java.io.File
+import java.util.regex.Pattern
 
 /** Native UI operations shared by the two release-only instrumentation APKs. */
 internal class ReleaseValidationUi(
@@ -97,35 +99,62 @@ internal class ReleaseValidationUi(
     return device.click(bounds.centerX(), bounds.centerY())
   }
 
-  fun swipe(forward: Boolean) {
-    val x = device.displayWidth / 2
-    val high = device.displayHeight * 30 / 100
-    val low = device.displayHeight * 78 / 100
+  fun swipe(
+    forward: Boolean,
+    viewport: Rect = Rect(0, 0, device.displayWidth, device.displayHeight),
+  ) {
+    val x = viewport.centerX()
+    val high = viewport.top + viewport.height() * 30 / 100
+    val low = viewport.top + viewport.height() * 78 / 100
+    check(!viewport.isEmpty && high < low) { "No visible region for a native swipe" }
     assertTrue(device.swipe(x, if (forward) low else high, x, if (forward) high else low, 16))
     device.waitForIdle(500)
   }
+
+  private val watch = context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
+  private var lastReplyMarker: String? = null
+  private val phoneSendControl = Pattern.compile("Send message|Send")
+  private val phoneStopControl = Pattern.compile("Stop response|Stopping…|Stop")
 
   fun reveal(
     selector: BySelector,
     label: String,
     attempts: Int = 36,
+    reacquire: Boolean = false,
+    restoringWearHistory: Boolean = false,
   ): UiObject2 {
-    repeat(attempts) { index ->
+    fun visibleTarget(): UiObject2? =
       try {
-        device.findObject(selector)?.let { node ->
-          if (node.visibleBounds.height() > 8 && node.visibleCenter.y in device.displayHeight / 8..device.displayHeight * 7 / 8) return node
+        device.findObject(selector)?.takeIf { node ->
+          node.visibleBounds.height() > 8 && node.visibleCenter.y in device.displayHeight / 8..device.displayHeight * 7 / 8
         }
       } catch (_: StaleObjectException) {
         // Read-only viewport observations can disappear during Compose layout.
+        null
       }
-      if (index == 0 && jumpToLatestIfAvailable()) {
+
+    val reacquireMillis = if (reacquire || restoringWearHistory) 2_000L else 0L
+    if (reacquireMillis > 0) {
+      device.wait(Condition<UiDevice, UiObject2?> { visibleTarget() }, reacquireMillis)?.let { return it }
+    }
+    val finalForwardStart = 22
+    var jumped = false
+    var remainingLookupMillis = 5_000L - reacquireMillis
+    repeat(attempts) { index ->
+      visibleTarget()?.let { return it }
+      val retryLatest = restoringWearHistory && !jumped && index == finalForwardStart
+      if (retryLatest) remainingLookupMillis -= latestLookupMillis
+      if ((index == 0 || retryLatest) && jumpToLatestIfAvailable()) {
+        jumped = true
         device.waitForIdle(500)
       } else {
-        swipe(forward = index < 6 || index >= 22)
+        swipe(forward = index < 6 || index >= finalForwardStart)
       }
     }
-    return requireObject(selector, label, 5_000)
+    return requireObject(selector, label, remainingLookupMillis)
   }
+
+  private val latestLookupMillis = 1_500L
 
   private fun jumpToLatestIfAvailable(): Boolean {
     val description = By.pkg(candidatePackage).desc("Jump to latest").enabled(true)
@@ -143,7 +172,7 @@ internal class ReleaseValidationUi(
           false
         }
       },
-      1_500,
+      latestLookupMillis,
     )
     return clicked
   }
@@ -156,7 +185,13 @@ internal class ReleaseValidationUi(
     assertTrue("$label: native click was rejected", nativeClick(selector, label))
   }
 
-  fun reply(marker: String): UiObject2 = reveal(By.pkg(candidatePackage).text(marker), "Candidate assistant reply was not visible: $marker")
+  fun reply(marker: String): UiObject2 =
+    reveal(
+      By.pkg(candidatePackage).text(marker),
+      "Candidate assistant reply was not visible: $marker",
+      reacquire = watch,
+      restoringWearHistory = watch && lastReplyMarker == null,
+    ).also { lastReplyMarker = marker }
 
   fun capture(name: String) {
     val directory = File(checkNotNull(context.getExternalFilesDir(null)), "release-validation").apply { mkdirs() }
@@ -171,10 +206,10 @@ internal class ReleaseValidationUi(
     val field = requireObject(By.pkg(candidatePackage).clazz("android.widget.EditText"), "Chat composer was not available")
     field.click()
     field.text = prompt(marker)
-    assertTrue("Native phone Send was rejected", nativeClick(By.pkg(candidatePackage).desc("Send").enabled(true), "Native phone Send was not enabled"))
+    assertTrue("Native phone Send was rejected", nativeClick(By.pkg(candidatePackage).desc(phoneSendControl).enabled(true), "Native phone Send was not enabled"))
     if (imeBounds() != null) device.pressBack()
     reply(marker)
-    assertTrue("Phone reply must settle its native run control", device.wait(Until.gone(By.pkg(candidatePackage).desc("Stop")), 30_000))
+    assertTrue("Phone reply must settle its native run control", device.wait(Until.gone(By.pkg(candidatePackage).desc(phoneStopControl)), 30_000))
   }
 
   fun verifyPhoneDraft(
@@ -187,11 +222,16 @@ internal class ReleaseValidationUi(
     val draft = "Synthetic release draft\nSecond draft line"
     field.click()
     field.text = draft
-    val keyboard = checkNotNull(device.wait(Condition<UiDevice, Rect?> { imeBounds() }, 10_000)) { "Real phone keyboard did not open" }
-    if (longReply) phoneLongReplyEdge(tail = true)
+    checkNotNull(device.wait(Condition<UiDevice, Rect?> { imeBounds() }, 10_000)) { "Real phone keyboard did not open" }
+    if (longReply) {
+      // Opening the keyboard can leave the tail visible without exercising a swipe.
+      phoneLongReplyEdge(tail = false, keyboardOpen = true)
+      phoneLongReplyEdge(tail = true, keyboardOpen = true)
+    }
     val transcriptSelector = if (longReply) By.pkg(candidatePackage).textContains(previousReply) else By.pkg(candidatePackage).text(previousReply)
     val reply = requireObject(transcriptSelector, "Transcript disappeared with the keyboard open")
-    assertTrue("Transcript must remain above the keyboard", reply.visibleBounds.bottom <= keyboard.top)
+    val currentKeyboard = checkNotNull(imeBounds()) { "Keyboard closed while reading the reply" }
+    assertTrue("Transcript must remain above the keyboard", reply.visibleBounds.bottom <= currentKeyboard.top)
     capture(screenshotName)
     device.pressBack()
     assertTrue("Back must dismiss the keyboard", device.wait(Condition<UiDevice, Boolean> { imeBounds() == null }, 5_000))
@@ -265,15 +305,33 @@ internal class ReleaseValidationUi(
     error("Native Wear $expected page was not reachable")
   }
 
-  fun phoneLongReplyEdge(tail: Boolean) {
+  fun phoneLongReplyEdge(
+    tail: Boolean,
+    keyboardOpen: Boolean = false,
+  ) {
     val sentinel = if (tail) "TRAILING SENTINEL" else "HEAD SENTINEL"
     repeat(100) {
-      val composer = device.findObject(By.pkg(candidatePackage).clazz("android.widget.EditText"))
-      val nodes = device.findObjects(By.pkg(candidatePackage).textContains(sentinel)).map { it.accessibilityNodeInfo }
-      val composerTop = checkNotNull(composer) { "Long reply lost its native composer" }.visibleBounds.top
-      val visibleEdge = nodes.any { node -> visibleCharacters(node, sentinel, composerTop) }
-      if (visibleEdge) return
-      swipe(forward = tail)
+      try {
+        val composer = checkNotNull(device.findObject(By.pkg(candidatePackage).clazz("android.widget.EditText"))) { "Long reply lost its native composer" }
+        val keyboard = imeBounds()
+        check(!keyboardOpen || keyboard != null) { "Keyboard closed while scrolling the long reply" }
+        val bottom = minOf(composer.visibleBounds.top, keyboard?.top ?: device.displayHeight)
+        val nodes = device.findObjects(By.pkg(candidatePackage).textContains("SENTINEL")).map { it.accessibilityNodeInfo }
+        if (nodes.any { visibleCharacters(it, sentinel, bottom) }) return
+
+        // Anchor to ANDROID_RELEASE_LONG_REPLY or its preceding reply while it
+        // enters the viewport. Other scrollables can sit above the keyboard.
+        val viewport =
+          nodes.firstNotNullOfOrNull(::scrollViewport)
+            ?: device.findObject(By.pkg(candidatePackage).textContains("Reply line "))?.accessibilityNodeInfo?.let(::scrollViewport)
+            ?: lastReplyMarker?.let { device.findObject(By.pkg(candidatePackage).text(it))?.accessibilityNodeInfo?.let(::scrollViewport) }
+        if (viewport != null && viewport.intersect(0, 0, device.displayWidth, bottom)) {
+          swipe(forward = tail, viewport = viewport)
+        }
+      } catch (_: StaleObjectException) {
+        // A changing keyboard inset can replace the row or the composer mid-query.
+        return@repeat
+      }
     }
     error("The rendered ${if (tail) "tail" else "head"} of the long phone reply was not reachable")
   }
@@ -330,6 +388,11 @@ internal class ReleaseValidationUi(
       .put("sentinels", sentinels)
   }
 
+  private fun scrollViewport(node: AccessibilityNodeInfo): Rect? {
+    val scrollable = generateSequence(node.parent) { it.parent }.take(32).firstOrNull { it.isScrollable } ?: return null
+    return Rect().also(scrollable::getBoundsInScreen)
+  }
+
   private fun visibleCharacters(
     node: AccessibilityNodeInfo,
     sentinel: String,
@@ -352,8 +415,7 @@ internal class ReleaseValidationUi(
         error("Release reader character proof requires Android 33 or newer")
       }
     if (boxes == null || boxes.size != sentinel.length) return false
-    val scrollable = generateSequence(node.parent) { it.parent }.take(32).firstOrNull { it.isScrollable } ?: return false
-    val viewport = Rect().also(scrollable::getBoundsInScreen)
+    val viewport = scrollViewport(node) ?: return false
     val bottom = minOf(viewport.bottom, bottomLimit) - 8
     val round = context.resources.configuration.isScreenRound
     val centerX = device.displayWidth / 2f

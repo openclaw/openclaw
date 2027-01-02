@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPathInside } from "@openclaw/fs-safe/path";
+import { SANDBOX_NODE_ARCHIVE, SANDBOX_NODE_ASSETS } from "../src/shared/sandbox-node-runtime.ts";
 import { ensureKyselyTypes } from "./generate-kysely-types.mts";
 import { BUNDLED_PLUGIN_BUILD_ENV_NAMES } from "./lib/bundled-plugin-build-entries.mjs";
 import { BUNDLED_PLUGIN_PATH_PREFIX } from "./lib/bundled-plugin-paths.mjs";
@@ -85,6 +86,7 @@ const GENERATED_SOURCE_DECLARATION_PATHSPEC = ":(glob)extensions/**/*.d.ts";
 export const TSDOWN_DECLARATION_EXTENSIONS = [".d.ts", ".d.mts", ".d.cts"];
 const SOURCE_DECLARATION_SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"];
 const RUN_NODE_SKIP_DTS_BUILD_ENV = "OPENCLAW_RUN_NODE_SKIP_DTS_BUILD";
+const MIN_SDK_DECLARATION_MEMORY_BYTES = 15 * 1024 ** 3;
 
 export { TSDOWN_PACKAGES_CACHE_INPUT };
 export const TSDOWN_UNIFIED_CACHE_ENV = [
@@ -265,6 +267,12 @@ function listExistingGeneratedDeclarationOutputPaths(
 
 function listExistingPreservedOutputPaths(cwd: string, env: NodeJS.ProcessEnv, fsImpl: typeof fs) {
   const protectedPaths = new Set([path.resolve(cwd, "dist/control-ui")]);
+  const sandboxArchive = path.resolve(cwd, SANDBOX_NODE_ASSETS, SANDBOX_NODE_ARCHIVE);
+  try {
+    if (fsImpl.lstatSync(sandboxArchive).isFile()) {
+      protectedPaths.add(sandboxArchive);
+    }
+  } catch {}
   const pendingDirectories = [path.join(cwd, "dist")];
   while (pendingDirectories.length > 0) {
     const directory = pendingDirectories.pop()!;
@@ -598,17 +606,79 @@ function normalizeTsdownNodeOptions(nodeOptions: string, maxOldSpaceMb: number) 
   return normalized.join(" ");
 }
 
-function resolveTsdownEnv(
+function sdkCpuQuotaAdmitsFourWorkers(params: ResolvedMemoryLimitParams) {
+  const groups = readProcessCgroupV2Snapshot(params, { requireFullHierarchy: true });
+  if (
+    !groups ||
+    groups.length === 0 ||
+    groups.at(-1)?.counters["cpu.max"] !== null ||
+    !groups.some(({ counters }) => typeof counters["cpu.max"] === "string")
+  ) {
+    return false;
+  }
+  return groups.every(({ counters }, index) => {
+    const raw = counters["cpu.max"];
+    // The full hierarchy root has no cpu.max. At least one descendant must
+    // expose the v2 CPU controller; missing descendant limits stay unqualified.
+    if (raw === null) {
+      return index === groups.length - 1;
+    }
+    if (raw === undefined) {
+      return false;
+    }
+    const values = raw.trim().split(/\s+/u);
+    const period = Number(values[1]);
+    if (values.length !== 2 || !Number.isFinite(period) || period <= 0) {
+      return false;
+    }
+    if (values[0] === "max") {
+      return true;
+    }
+    const quota = Number(values[0]);
+    return Number.isFinite(quota) && quota / period >= 4;
+  });
+}
+
+export function resolveTsdownEnv(
   env: NodeJS.ProcessEnv,
   params: ResolvedMemoryLimitParams = {},
+  profile?: "sdk-declarations",
 ): NodeJS.ProcessEnv {
   const nodeOptions = env.NODE_OPTIONS?.trim() ?? "";
   const budget = resolveTsdownMemoryBudget(params);
+  // An inherited or explicit Node heap stays assigned to the child, but it
+  // cannot substitute for current memory headroom when expanding Go's budget.
+  const currentBudget =
+    profile === "sdk-declarations"
+      ? resolveTsdownMemoryBudget({ ...params, env: {}, resolvedMemoryBudget: undefined })
+      : budget;
   const { env: compilerEnv } = applyLocalTsgoPolicy([], env, {
     logicalCpuCount: os.availableParallelism(),
     totalMemoryBytes: params.physicalMemoryBytes ?? os.totalmem(),
     memoryCapacityBytes: budget.capacityBytes,
   });
+  const localMode = env.OPENCLAW_LOCAL_CHECK_MODE?.trim().toLowerCase();
+  if (
+    profile === "sdk-declarations" &&
+    (params.platform ?? process.platform) === "linux" &&
+    (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
+    !env.GOMAXPROCS &&
+    !env.GOMEMLIMIT &&
+    compilerEnv.GOMAXPROCS === "2" &&
+    compilerEnv.GOMEMLIMIT === "3GiB" &&
+    localMode !== "throttled" &&
+    localMode !== "low-memory" &&
+    os.availableParallelism() >= 4 &&
+    (budget.capacityBytes ?? 0) >= MIN_SDK_DECLARATION_MEMORY_BYTES &&
+    tsdownBudgetAdmitsParallelNativeWork(budget.maxOldSpaceMb) &&
+    tsdownBudgetAdmitsParallelNativeWork(currentBudget.maxOldSpaceMb) &&
+    sdkCpuQuotaAdmitsFourWorkers(params)
+  ) {
+    // More workers at the generic 3 GiB limit increase GC work. Keep the measured
+    // SDK settings paired, including its native preparation work.
+    compilerEnv.GOMAXPROCS = "4";
+    compilerEnv.GOMEMLIMIT = "6GiB";
+  }
   return {
     ...compilerEnv,
     NODE_OPTIONS: normalizeTsdownNodeOptions(nodeOptions, budget.maxOldSpaceMb),
@@ -686,19 +756,29 @@ export function resolveTsdownBuildInvocation(
   params: TsdownBuildParams = {},
 ): TsdownBuildInvocation {
   const budget = resolveTsdownMemoryBudget(params);
-  const env = resolveTsdownEnv(params.env ?? process.env, {
-    ...params,
-    resolvedMemoryBudget: budget,
-  });
+  const inputEnv = params.env ?? process.env;
   const args = params.args ?? [];
+  const filters = readForwardedOptions(args, ["--filter", "-F"]);
+  const mainConfig = !args.some(isConfigArg) || selectsMainConfig(args);
+  const sdkDeclarations =
+    mainConfig &&
+    tsdownDeclarationsEnabled(args, inputEnv) &&
+    filters.length > 0 &&
+    filters.every((filter) =>
+      TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS.some((group) => group === filter),
+    ) &&
+    !args.some(isWatchArg);
+  const env = resolveTsdownEnv(
+    inputEnv,
+    { ...params, resolvedMemoryBudget: budget },
+    sdkDeclarations ? "sdk-declarations" : undefined,
+  );
   const forwardedArgs = wrapperOwnsTsdownCleanup(args)
     ? args.filter((arg) => arg !== "--clean" && !arg.startsWith("--clean="))
     : args;
   const explicitConcurrency = args.some(
     (arg) => arg === "--concurrency" || arg.startsWith("--concurrency="),
   );
-  const filters = readForwardedOptions(args, ["--filter", "-F"]);
-  const mainConfig = !args.some(isConfigArg) || selectsMainConfig(args);
   const runtimeOnly =
     !args.includes("--dts") &&
     mainConfig &&

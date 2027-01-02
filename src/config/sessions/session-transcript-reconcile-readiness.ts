@@ -10,6 +10,7 @@ import {
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
 export type SessionTranscriptReconcileParams = OpenClawAgentDatabaseOptions & {
@@ -51,8 +52,10 @@ export async function readSessionTranscriptProjectionStatus(
     const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
     try {
       execution.assertCurrent();
-      return await withSessionHistoryWorkerDatabase(databaseOptions, (owner) =>
-        owner.readProjectionStatus({ env: databaseOptions.env, sessionId }, abortSignal),
+      return await withSessionHistoryWorkerDatabase(
+        databaseOptions,
+        (owner) => owner.readProjectionStatus({ env: databaseOptions.env, sessionId }, abortSignal),
+        sessionStoreLane,
       );
     } finally {
       await execution.release();

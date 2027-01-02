@@ -13,11 +13,17 @@ import type { ModelAuthStatusResult, ModelCatalogResult } from "../api/types.ts"
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
+  closeReturnedProviderCatalog,
+  installProviderFromCatalog,
+  openProviderCatalog,
+} from "./model-providers.test-support.ts";
+import {
   loginHistoryMarker,
   loginOrigin,
   loginSessionKey,
   type ProviderBrowserLoginOptions,
   loginProvider,
+  connectPairedGateway,
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
@@ -145,28 +151,20 @@ suite.define(() => {
           }),
         );
         await page.goto(`${loginOrigin}/settings/model-providers`);
-        const secret = page.getByLabel("Gateway secret", { exact: true });
-        await secret.waitFor();
+        await page.getByLabel("Gateway secret", { exact: true }).waitFor();
         expect(await page.evaluate(() => window.isSecureContext)).toBe(true);
-        await secret.fill(fixture.instance.gatewayToken);
-        await page.locator(".login-gate__connect").click();
-        await page.locator('[data-kind="pairing-required"]').waitFor();
-        const devices = await fixture.instance.cli(["devices", "list", "--json"]);
-        expect(devices.code, devices.stderr).toBe(0);
-        const pending = JSON.parse(devices.stdout).pending;
-        expect(pending).toHaveLength(1);
-        const approved = await fixture.instance.cli(["devices", "approve", pending[0].requestId]);
-        expect(approved.code, approved.stderr).toBe(0);
-        await waitForControlUiGatewayReady(page);
+        await connectPairedGateway(page, fixture.instance);
         const modal = page.locator("openclaw-modal-dialog");
         const modalButton = (name: string) => modal.getByRole("button", { name, exact: true });
         const closeModal = async (name: string) => {
           await modalButton(name).click();
+          await closeReturnedProviderCatalog(page, loginProvider);
           await expect.poll(() => modal.count()).toBe(0);
         };
         const begin = async () => {
+          await openProviderCatalog(page);
           await page.locator("[data-models-catalog-search]").fill(loginProvider);
-          await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+          await installProviderFromCatalog(page, loginProvider);
           const link = page.locator(".wizard-step__external-link");
           await link.waitFor();
           const popup = context.waitForEvent("page");
@@ -230,11 +228,19 @@ suite.define(() => {
           expect.objectContaining({ provider: loginProvider, id: "ready", available: true }),
         );
         await call("sessions.patch", { key: sessionKey, model: `${loginProvider}/ready` });
+        const runId = "browser-login-existing-session";
         await call("chat.send", {
           sessionKey,
           message: "Confirm this signed-in fixture works.",
-          idempotencyKey: "browser-login-existing-session",
+          idempotencyKey: runId,
         });
+        expect(
+          await readback.client.request(
+            "agent.wait",
+            { runId, timeoutMs: 30_000 },
+            { timeoutMs: 40_000 },
+          ),
+        ).toMatchObject({ status: "ok" });
         await expect.poll(history).toContain("Signed-in fixture reply");
         expect(fixture.requests).toContain("/models");
         expect(fixture.requests).toContain("/chat/completions");

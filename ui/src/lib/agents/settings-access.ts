@@ -8,7 +8,7 @@ import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { canPresentGatewayMethod, type GatewayMethodOperatorScope } from "../gateway-methods.ts";
 import type { AgentsPanel } from "./panels.ts";
 
-export type AgentSettingsPanelAccess = "pending" | "available" | "denied";
+type AgentSettingsPanelAccess = "pending" | "available" | "denied";
 
 export function resolveAgentSettingsAccess(
   snapshot: Pick<ApplicationGatewaySnapshot, "hello">,
@@ -26,7 +26,7 @@ export function resolveAgentSettingsAccess(
     skills: canRead("skills.status"),
     channels: canRead("channels.status"),
     cron: canRead("cron.list") && canRead("cron.status"),
-    memory: canRead("doctor.memory.status") || canRead("doctor.memory.dreamDiary"),
+    memory: canRead("doctor.memory.status"),
   };
   const panel = (available: boolean): AgentSettingsPanelAccess =>
     !snapshot.hello ? "pending" : available ? "available" : "denied";

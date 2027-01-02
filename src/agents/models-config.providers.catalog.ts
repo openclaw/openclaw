@@ -98,6 +98,7 @@ export function materializeConfiguredProviderCatalogModels(
     materializeConfiguredProviderModelRows(
       projectOmlxModelDefaults(providerKey, provider, options.useListing === true),
       (id) => normalizeModelId(providerKey, id),
+      providerKey,
     ),
   );
 }

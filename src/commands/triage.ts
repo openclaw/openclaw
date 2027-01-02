@@ -101,10 +101,12 @@ async function collectTriageBundle(
   }
   try {
     const rpc = { timeout: "3000", json: true };
-    const [{ writeDiagnosticSupportExport }, { gatherDaemonStatus }] = await Promise.all([
-      import("../logging/diagnostic-support-export.js"),
-      import("../cli/daemon-cli/status.gather.js"),
-    ]);
+    const [{ writeDiagnosticSupportExport }, { gatherDaemonStatus }, { maskStatusCommandLines }] =
+      await Promise.all([
+        import("../logging/diagnostic-support-export.js"),
+        import("../cli/daemon-cli/status.gather.js"),
+        import("../cli/daemon-cli/status.port-format.js"),
+      ]);
     const result = await writeDiagnosticSupportExport({
       readHealthSnapshot: async () =>
         await callGatewayFromCliWithTransport("health", rpc, undefined, {
@@ -117,7 +119,10 @@ async function collectTriageBundle(
           sharedStateMode: "read-only",
         }),
       readStatusSnapshot: isDefaultInstallIdentity(redaction.env)
-        ? async () => await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false })
+        ? async () =>
+            maskStatusCommandLines(
+              await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false }),
+            )
         : undefined,
     });
     return { kind: "available", path: result.path };
@@ -403,7 +408,13 @@ async function runTriage(
   } else if (bundle.kind === "unavailable") {
     runtime.log(`Diagnostics export unavailable: ${bundle.reason}`);
   }
-  if (!runEmbedded && manualAgent?.agent === "kimi") {
+  const useEmbeddedCommand =
+    (runEmbedded && allowAgent) ||
+    (!allowAgent &&
+      updateResultPath !== undefined &&
+      !options.agent &&
+      !(runEmbedded && pendingUpdate));
+  if (manualAgent?.agent === "kimi" && !useEmbeddedCommand) {
     runtime.log(
       "Kimi Code runs one prompt with its native automatic permission policy (no approval prompts).",
     );
@@ -416,8 +427,6 @@ async function runTriage(
     return;
   }
   if (declined || !allowAgent || runEmbedded || !handoff) {
-    const useEmbeddedCommand =
-      runEmbedded || (!allowAgent && updateResultPath !== undefined && !options.agent);
     if (declined || !allowAgent) {
       runtime.log("No repair agent was started.");
     }
@@ -444,6 +453,9 @@ async function runTriage(
         : `Next step${!useEmbeddedCommand && manualAgent ? ` (${manualAgent.agent} detected)` : ""}:`,
     );
     runtime.log(`  ${command}`);
+    if (useEmbeddedCommand && !allowAgent) {
+      runtime.log("Run this command in an interactive terminal on the Gateway host.");
+    }
     if (declined) {
       return;
     }

@@ -53,6 +53,7 @@ import {
   recordContextEngineAssemblySnapshot,
   type ContextEngineAssemblySnapshot,
 } from "./context-engine-assembly-attempt.js";
+import { assembleContextEngine } from "./context-engine-assembly.js";
 import type { ContextEngineTurnAttemptFacts } from "./context-engine-turn-attempt.js";
 import { captureContextEngineTurnOperatorSource } from "./context-engine-turn-authority.js";
 
@@ -204,6 +205,7 @@ type HarnessContextEngineAssemblyParams = Omit<
   modelId: string;
   prompt?: string;
   beforePrompt?: () => Promise<void>;
+  abortSignal?: AbortSignal;
   runtimeContext?: ContextEngineRuntimeContext;
   transcriptReadFence?: UserTurnTranscriptAdmissionReceipt;
   promptBudget?: {
@@ -297,26 +299,27 @@ async function assembleHarnessContextEngineWithinSourceScope(
     tokenBudget,
   };
   const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext, params);
-  const assemble = async () => {
-    if (params.prompt !== undefined && params.beforePrompt) {
-      await params.beforePrompt();
-    }
-    return contextEngine.assemble({
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      messages,
-      tokenBudget,
-      ...(params.availableTools ? { availableTools: params.availableTools } : {}),
-      ...(params.citationsMode ? { citationsMode: params.citationsMode } : {}),
-      model: params.modelId,
-      runtimeSettings: {
-        ...runtimeSettings,
-        limits: { ...runtimeSettings.limits, promptTokenBudget: tokenBudget ?? null },
+  const assemble = () =>
+    assembleContextEngine(
+      contextEngine,
+      {
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        messages,
+        tokenBudget,
+        ...(params.availableTools ? { availableTools: params.availableTools } : {}),
+        ...(params.citationsMode ? { citationsMode: params.citationsMode } : {}),
+        model: params.modelId,
+        runtimeSettings: {
+          ...runtimeSettings,
+          limits: { ...runtimeSettings.limits, promptTokenBudget: tokenBudget ?? null },
+        },
+        runtimeContext,
+        ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
       },
-      runtimeContext,
-      ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
-    });
-  };
+      params.abortSignal,
+      params.beforePrompt,
+    );
   const result =
     contextEngine.info.id === "legacy"
       ? await assemble()
@@ -339,6 +342,7 @@ type PreparedHarnessContextEnginePrompt = {
   messages: AgentMessage[];
   systemPrompt: string;
   contextEnginePromptAuthority: NonNullable<AssembleResult["promptAuthority"]>;
+  historyShortened?: true;
   unwindowedContextEngineMessagesForPrecheck?: AgentMessage[];
 };
 
@@ -346,6 +350,7 @@ export async function prepareHarnessContextEnginePrompt(
   params: Parameters<typeof assembleHarnessContextEngine>[0] & {
     promptBudget: NonNullable<Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]>;
     activeTurn?: AgentMessage[];
+    registerSystemPromptTransform?: (transform: (prompt: string) => string) => void;
     repairToolUseResultPairing: boolean;
     isOpenAIResponsesApi: boolean;
     warn: (message: string) => void;
@@ -392,9 +397,21 @@ export async function prepareHarnessContextEnginePrompt(
       );
     };
     let bounded: AssembleResult;
+    let handingOff = false;
+    const beforePrompt = async () => {
+      handingOff = true;
+      await params.beforePrompt?.();
+      handingOff = false;
+    };
     try {
       const assembled = await assembleHarnessContextEngineWithinSourceScope(
-        params,
+        {
+          ...params,
+          beforePrompt:
+            params.beforePrompt && isActiveHarnessContextEngine(contextEngine)
+              ? beforePrompt
+              : undefined,
+        },
         contextEngine,
         tokenBudget,
         pipelineMessages,
@@ -402,20 +419,28 @@ export async function prepareHarnessContextEnginePrompt(
       bounded = prepareAssembly(assembled.result);
       snapshot = assembled.snapshot;
     } catch (error) {
+      params.abortSignal?.throwIfAborted();
+      if (handingOff) {
+        throw error;
+      }
       params.warn(`context engine assemble failed, using pipeline messages: ${String(error)}`);
       bounded = prepareAssembly({ messages: pipelineMessages, estimatedTokens: 0 });
     }
     const authority = bounded.promptAuthority ?? "assembled";
+    const assembledMessages = new Set(bounded.messages);
+    const historyShortened = pipelineMessages.some((message) => !assembledMessages.has(message));
+    const { systemPromptAddition } = bounded;
+    const compose = (systemPrompt: string) =>
+      prependSystemPromptAdditionAfterCacheBoundary({ systemPrompt, systemPromptAddition });
+    if (systemPromptAddition) {
+      params.registerSystemPromptTransform?.(compose);
+    }
     return {
       estimateFixedRequest: initial.estimateFixedRequest,
       messages: activeTurn ? bounded.messages.concat(activeTurn) : bounded.messages,
-      systemPrompt: bounded.systemPromptAddition
-        ? prependSystemPromptAdditionAfterCacheBoundary({
-            systemPrompt: initial.systemPrompt,
-            systemPromptAddition: bounded.systemPromptAddition,
-          })
-        : initial.systemPrompt,
+      systemPrompt: compose(initial.systemPrompt),
       contextEnginePromptAuthority: authority,
+      ...(historyShortened ? { historyShortened: true as const } : {}),
       ...(authority === "preassembly_may_overflow"
         ? { unwindowedContextEngineMessagesForPrecheck: preassemblyMessages }
         : {}),

@@ -1,6 +1,10 @@
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
 import type { Expression, Selectable } from "kysely";
-import { jsonPathValue } from "../infra/database-engine/json-values.js";
+import {
+  jsonNativeFieldsValid,
+  jsonPathValue,
+  jsonType,
+} from "../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -276,7 +280,6 @@ export function selectPluginStateEntriesInKeyRange(
   params: PluginStateKeyRangeParams & {
     order: "asc" | "desc";
     now: number;
-    exclusiveStart?: boolean;
   },
 ): PluginStateReadRow[] {
   assertPluginStateKey(db, params.keyStartInclusive, "entries");
@@ -286,10 +289,32 @@ export function selectPluginStateEntriesInKeyRange(
     .where("entry_key", params.exclusiveStart ? ">" : ">=", params.keyStartInclusive)
     .where("entry_key", "<", params.keyEndExclusive);
   const filter = params.valueFilter;
-  if (filter) {
-    query = query.where((eb) =>
-      eb(jsonPathValue(db, eb.ref("value_json"), eb.val(filter.path)), "=", filter.equals),
-    );
+  const postgres = isPostgresSqlConnection(db);
+  if (filter && (postgres || filter.equals.isWellFormed())) {
+    query = query.where((eb) => {
+      const value = eb.ref("value_json");
+      const path = eb.val(filter.path);
+      const matches = postgres
+        ? eb(jsonPathValue(db, value, path, "json"), "=", JSON.stringify(filter.equals))
+        : eb.and([
+            eb(jsonType(db, value, path), "=", "text"),
+            eb(jsonPathValue(db, value, path), "=", filter.equals),
+          ]);
+      const nativeFieldsValid = jsonNativeFieldsValid(db, value);
+      return eb
+        .case()
+        .when(
+          postgres
+            ? nativeFieldsValid
+            : eb.and([
+                nativeFieldsValid,
+                eb(eb.fn<number>("instr", [value, eb.val(String.raw`\u0000`)]), "=", 0),
+              ]),
+        )
+        .then(matches)
+        .else(eb.lit(true))
+        .end();
+    });
   }
   return executeSqliteQuerySync(db, query.orderBy("entry_key", params.order).limit(params.limit))
     .rows;
@@ -356,26 +381,21 @@ export function deleteExpiredPluginStateEntries(
   if (!hasExpiredEntries && pluginStateExpiryQuery(db)(now).rows.length === 0) {
     return 0;
   }
-  const expiredEntries = kysely
+  const expiredEntryKeys = kysely
     .selectFrom("plugin_state_entries")
-    .select(["plugin_id", "namespace", "entry_key"])
+    .select("entry_key")
     .where("expires_at", "is not", null)
     .where("expires_at", "<=", now)
     .where("plugin_id", "=", scope.pluginId)
-    .where("namespace", "=", scope.namespace);
+    .where("namespace", "=", scope.namespace)
+    .limit(PLUGIN_STATE_EXPIRY_BATCH_ROWS);
   const result = executeSqliteQuerySync(
     db,
     kysely
       .deleteFrom("plugin_state_entries")
-      .where((expression) =>
-        expression(
-          expression.refTuple("plugin_id", "namespace", "entry_key"),
-          "in",
-          expiredEntries
-            .limit(PLUGIN_STATE_EXPIRY_BATCH_ROWS)
-            .$asTuple("plugin_id", "namespace", "entry_key"),
-        ),
-      )
+      .where("plugin_id", "=", scope.pluginId)
+      .where("namespace", "=", scope.namespace)
+      .where("entry_key", "in", expiredEntryKeys)
       .returning(["plugin_id", "namespace", "entry_key"]),
   );
   pluginStatePublication.stageDeletions(db, result.rows);

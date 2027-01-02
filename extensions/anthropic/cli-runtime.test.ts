@@ -3,7 +3,7 @@ import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendMessageInjection,
   CliBackendToolPermissionResult,
   CliBackendTurnStatus,
@@ -17,6 +17,7 @@ import {
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as cliProcess from "./cli-process.js";
 import { CLAUDE_PROTOCOL_FIXTURE } from "./cli-runtime.protocol.test-support.js";
 import {
   collectClaudeCli,
@@ -51,11 +52,11 @@ const denied = (): CliBackendToolPermissionResult => ({
   behavior: "deny",
   message: "Fixture denied.",
 });
-const allowInput: NonNullable<CliBackendExecuteContext["requestToolPermission"]> = async ({
+const allowInput: NonNullable<CliBackendExecuteContextV2["requestToolPermission"]> = async ({
   toolInput,
 }) => ({ behavior: "allow", updatedInput: toolInput });
 const permission = (
-  handler: CliBackendExecuteContext["requestToolPermission"] = async () => denied(),
+  handler: CliBackendExecuteContextV2["requestToolPermission"] = async () => denied(),
 ) => vi.fn(handler);
 async function createContext(
   scenario = "normal",
@@ -69,7 +70,7 @@ async function createContext(
       systemPrompt: SYSTEM,
       liveSession,
       requestToolPermission: permission(),
-      requestUserInput: vi.fn<CliBackendExecuteContext["requestUserInput"]>(async () => ({
+      requestUserInput: vi.fn<CliBackendExecuteContextV2["requestUserInput"]>(async () => ({
         status: "cancelled",
         message: "No question expected.",
       })),
@@ -80,18 +81,18 @@ async function createContext(
   return { ...context, liveSession };
 }
 const collect = (
-  context: CliBackendExecuteContext,
-  overrides?: Partial<CliBackendExecuteContext>,
+  context: CliBackendExecuteContextV2,
+  overrides?: Partial<CliBackendExecuteContextV2>,
 ) => collectClaudeCli(overrides ? { ...context, ...overrides } : context);
 const runDetail = async (
-  context: CliBackendExecuteContext,
-  overrides?: Partial<CliBackendExecuteContext>,
+  context: CliBackendExecuteContextV2,
+  overrides?: Partial<CliBackendExecuteContextV2>,
 ) => resultDetail(await collect(context, overrides));
-const fixtureFile = (context: CliBackendExecuteContext, name: string) =>
+const fixtureFile = (context: CliBackendExecuteContextV2, name: string) =>
   path.join(context.cwd, name);
-const readFixture = (context: CliBackendExecuteContext, name: string) =>
+const readFixture = (context: CliBackendExecuteContextV2, name: string) =>
   readFile(fixtureFile(context, name), "utf8");
-const releaseFixture = (context: CliBackendExecuteContext, name: string) =>
+const releaseFixture = (context: CliBackendExecuteContextV2, name: string) =>
   writeFile(fixtureFile(context, `${name}.release`), "release");
 
 it("sends opening input and approved images without rewriting mentions", async () => {
@@ -105,7 +106,7 @@ it("sends opening input and approved images without rewriting mentions", async (
     { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
   ]);
 });
-function expectRetired(context: CliBackendExecuteContext, pid: number) {
+function expectRetired(context: CliBackendExecuteContextV2, pid: number) {
   expect(context.liveSession?.current()).toBeUndefined();
   expect(() => process.kill(pid, 0)).toThrow();
 }
@@ -130,9 +131,9 @@ function expectFinalResults(records: Record<string, unknown>[], count?: number) 
 }
 
 async function expectWarmResume(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   detail: Record<string, unknown>,
-  overrides: Partial<CliBackendExecuteContext> = {},
+  overrides: Partial<CliBackendExecuteContextV2> = {},
 ) {
   const handle = context.liveSession?.current();
   expect(handle?.isIdle()).toBe(true);
@@ -143,7 +144,10 @@ async function expectWarmResume(
   return next;
 }
 
-async function startInjection(scenario: string, overrides: Partial<CliBackendExecuteContext> = {}) {
+async function startInjection(
+  scenario: string,
+  overrides: Partial<CliBackendExecuteContextV2> = {},
+) {
   let injection: CliBackendMessageInjection | undefined;
   const context = await createContext(scenario, {
     ...overrides,
@@ -162,7 +166,7 @@ async function startInjection(scenario: string, overrides: Partial<CliBackendExe
 }
 
 async function fixtureReadyBeforeSettlement(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   fileName: string,
   operation: PromiseLike<unknown>,
   signal: AbortSignal,
@@ -251,6 +255,59 @@ describe("Claude native stdio boundary", () => {
       gate.resolve();
     }
   });
+  it("pauses native idle expiry while selected and rearms it after a failed handoff", async () => {
+    const context = await createContext();
+    let handle: ReturnType<typeof context.liveSession.current>;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await runDetail(context);
+      handle = context.liveSession.current();
+      if (!handle?.holdIdleTimeout) {
+        throw new Error("Expected an idle Claude process with an expiry timer");
+      }
+      const release = handle.holdIdleTimeout();
+      vi.advanceTimersByTime(600_001);
+      expect(context.liveSession.current()).toBe(handle);
+      release();
+      vi.advanceTimersByTime(600_001);
+      expect(context.liveSession.current()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      handle?.close("abort");
+      await handle?.waitForExit();
+    }
+  });
+
+  it("reports startup readiness only after initialize succeeds and not on warm reuse", async () => {
+    const context = await createContext("revoked-initialize");
+    const markReady = vi.fn();
+    context.liveSession.markReady = markReady;
+    const first = runDetail(context);
+    try {
+      await receipts.waitFor(fixtureFile(context, "initialize.ready"), "ready");
+      expect(markReady).not.toHaveBeenCalled();
+    } finally {
+      await releaseFixture(context, "initialize");
+    }
+    const detail = await first;
+    expect(markReady).toHaveBeenCalledExactlyOnceWith(context.liveSession.current());
+    await expectWarmResume(context, detail);
+    expect(markReady).toHaveBeenCalledOnce();
+  });
+
+  it.each(["recover", "down"])("checks MCP before sending the opening input: %s", async (mode) => {
+    const context = await createContext(`startup-mcp-${mode}`);
+    const run = collect(context, { args: [...context.args, "--mcp-config", "fixture.json"] });
+    if (mode === "recover") {
+      expect(resultDetail(await run).user).toBe(INPUT);
+      expect(await readFixture(context, "mcp.inputs")).toBe("2");
+    } else {
+      await expect(run).rejects.toThrow("after two attempts (status failed)");
+      await expect(readFixture(context, "mcp.inputs")).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await readFixture(context, "mcp.starts")).toBe("2");
+  });
+
   it.each(["failed", "pending"])("retires %s OpenClaw MCP startup", async (status) => {
     const context = await createContext();
     context.env.CLAUDE_FIXTURE_MCP_SERVERS = JSON.stringify([{ name: "openclaw", status }]);
@@ -686,6 +743,7 @@ describe("Claude native stdio boundary", () => {
         .flatMap((value) => value.split(","));
     };
     expect(args).not.toContain("bypassPermissions");
+    expect(flag("--thinking-display")).toEqual(["summarized"]);
     expect([flag("--permission-mode"), flag("--tools"), flag("--allowedTools")]).toEqual([
       ["default"],
       ["Read", "ToolSearch"],
@@ -732,7 +790,16 @@ describe("Claude native stdio boundary", () => {
   });
 
   it.each([
-    ["mcp-hook", "hookDecision", { continue: true }],
+    [
+      "mcp-hook",
+      "hookDecision",
+      {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          updatedInput: { file_path: "fixture.txt" },
+        },
+      },
+    ],
     ["mcp-elicitation", "elicitation", { action: "decline" }],
   ] as const)("leaves %s controls outside host permissions", async (scenario, field, expected) => {
     const context = await createContext(scenario);
@@ -903,6 +970,35 @@ describe("Claude native stdio boundary", () => {
     },
   );
 
+  it("reports written input before Claude settles it", async () => {
+    const { injection } = await startInjection("steer-refused");
+    const onInputWritten = vi.fn();
+    await expect(
+      injection.queueMessage("late input", async (submit) => submit(), { onInputWritten }),
+    ).rejects.toThrow("Claude CLI refused the injected input.");
+    expect(onInputWritten).toHaveBeenCalledOnce();
+  });
+
+  it("does not report input whose native write fails", async () => {
+    const createOwner = cliProcess.createClaudeCliProcessOwner;
+    let child: Awaited<ReturnType<ReturnType<typeof createOwner>["spawn"]>> | undefined;
+    vi.spyOn(cliProcess, "createClaudeCliProcessOwner").mockImplementation((...args) => {
+      const owner = createOwner(...args);
+      const spawn = owner.spawn.bind(owner);
+      vi.spyOn(owner, "spawn").mockImplementation(
+        async (options) => (child = await spawn(options)),
+      );
+      return owner;
+    });
+    const { injection } = await startInjection("steer-refused");
+    expectDefined(child?.stdin, "Claude CLI input pipe").destroy?.();
+    const onInputWritten = vi.fn();
+    await expect(
+      injection.queueMessage("lost input", async (submit) => submit(), { onInputWritten }),
+    ).rejects.toThrow("stdin is not writable");
+    expect(onInputWritten).not.toHaveBeenCalled();
+  });
+
   it("rejects injected input when authority fails at the write", async () => {
     const { context, injection } = await startInjection("steer-merged");
     await expect(
@@ -993,6 +1089,13 @@ describe("Claude native stdio boundary", () => {
       },
     });
     expect(resultDetail(records).turn).toBe(1);
+  });
+
+  it("keeps the turn when one tool result echoes a large image batch", async () => {
+    const records = await collect(await createContext("large-image-tool-result"));
+    const echo = records.find((record) => record.type === "user");
+    expect(JSON.stringify(echo).length).toBeGreaterThan(12_000_000);
+    expect(records.at(-1)).toMatchObject({ type: "result", result: "inspected" });
   });
 
   it.each([

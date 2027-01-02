@@ -52,6 +52,7 @@ export type ChannelsProps = {
   pairingChannelFilter: string | null;
   pairingAccountFilter: string | null;
   pairingPrompt: ChannelPairingPrompt | null;
+  checkingPairing?: boolean;
   pairingNotice: string | null;
   canManagePairing: boolean;
   canAdmin: boolean;

@@ -1,5 +1,10 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
-import { validateNodeEventParams } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  ErrorCodes,
+  errorShape,
+  validateNodeEventParams,
+  validateNodeUpdateStatus,
+} from "../../../packages/gateway-protocol/src/index.js";
 import {
   captureNodePairingGeneration,
   isNodePairingGenerationCurrent,
@@ -8,7 +13,10 @@ import {
 import { NODE_MCP_TOOLS_CALL_COMMAND } from "../../infra/node-commands.js";
 import { ApnsRegistrationPairingChangedError } from "../../infra/push-apns-store.errors.js";
 import { NodeWorkerProcessesChangedSchema } from "../../worker/worker-process-observation.js";
+import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "../events.js";
 import { pairingBindingForSession } from "../node-registry-pairing.js";
+import { setNodeUpdateStatus } from "../node-registry-private.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
 import { resolveDispatchableNodeSession, respondPairingChanged } from "./nodes.shared.js";
 import { respondUnavailableOnThrow } from "./response.js";
@@ -31,6 +39,18 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
     const publishResult = (result: NodeEventHandleResult) => {
       if (result.reason === "pairing_changed") {
         respondPairingChanged(respond);
+      } else if (result.reason === "operator_read_required") {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.FORBIDDEN,
+            operatorRefusalText(
+              "node-session-read-required",
+              "subscribe this node to session events",
+            ),
+          ),
+        );
       } else {
         respond(true, result, undefined);
       }
@@ -85,6 +105,21 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         respond(true, result, undefined);
         return;
       }
+      if (p.event === "node.update.status") {
+        const status = safeParseJson(payloadJSON ?? "");
+        let handled = false;
+        if (validateNodeUpdateStatus(status) && (await isEventConnectionCurrent())) {
+          handled = true;
+          setNodeUpdateStatus(context.nodeRegistry, nodeId, status);
+          context.broadcast(
+            GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
+            { nodeId },
+            { dropIfSlow: true },
+          );
+        }
+        respond(true, { ok: true, event: p.event, handled }, undefined);
+        return;
+      }
       if (p.event === "worker.processes.changed") {
         const change = NodeWorkerProcessesChangedSchema.safeParse(safeParseJson(payloadJSON ?? ""));
         let handled = false;
@@ -134,26 +169,14 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         nodeSession !== undefined &&
         nodeSession.connId === client?.connId &&
         nodeSession.permissions?.accessibility === true;
-      const bindSubscription =
-        (method: "nodeSubscribe" | "nodeUnsubscribe"): NodeEventContext["nodeSubscribe"] =>
-        async (subscriptionNodeId, sessionKey, subscriptionConnId) => {
-          if (
-            subscriptionNodeId !== nodeId ||
-            !subscriptionConnId ||
-            subscriptionConnId !== client?.connId ||
-            !(await isEventConnectionCurrent())
-          ) {
-            return;
-          }
-          context[method](subscriptionNodeId, sessionKey, subscriptionConnId);
-        };
       const nodeContext: NodeEventContext = {
         deps: context.deps,
+        getRuntimeConfig: context.getRuntimeConfig,
         agentFinishedPushVersions: context.nodeRegistry.agentFinishedPushVersions,
         broadcast: context.broadcast,
         nodeSendToSession: context.nodeSendToSession,
-        nodeSubscribe: bindSubscription("nodeSubscribe"),
-        nodeUnsubscribe: bindSubscription("nodeUnsubscribe"),
+        nodeSubscribe: context.nodeSubscribe,
+        nodeUnsubscribe: context.nodeUnsubscribe,
         broadcastVoiceWakeChanged: context.broadcastVoiceWakeChanged,
         addChatRun: context.addChatRun,
         removeChatRun: context.removeChatRun,

@@ -3,11 +3,6 @@ import { Portal } from "@solidjs/web";
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { registryFor } from "../../../components/overlay-registry.ts";
 import { PANEL_HOSTED_TABS_CHANGE_EVENT } from "../../../components/panel-hosted-tabs.ts";
-import {
-  BROWSER_PANEL_TOGGLE_EVENT,
-  LINK_READER_PANEL_TOGGLE_EVENT,
-  TERMINAL_PANEL_TOGGLE_EVENT,
-} from "../../../components/panel-toggle-contract.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
@@ -32,6 +27,7 @@ import { SidebarRegionDivider } from "./chat-sidebar-region-divider.tsx";
 import { createSidebarRegionGeometry } from "./chat-sidebar-region-geometry.ts";
 import {
   SidebarRegionHeader,
+  HOSTED_TAB_REQUESTS,
   closeEmptyMobileHost,
   PanelTypeOption,
   SidebarPanelLauncher,
@@ -128,13 +124,25 @@ function Region(props: RegionProps, host: RegionElement) {
       surface && surface.closest(".sidebar-region") === props.elements?.shell ? surface : null;
   };
 
-  const closeFocusedPanel = async (event: Event): Promise<void> => {
-    if (
-      event.defaultPrevented ||
-      !props.layout.open ||
-      (props.layout.expanded && !props.layout.expandedSide) ||
-      !props.callbacks
-    ) {
+  const fileBackEvent = "openclaw:native-file-back";
+  const closePanel = async (event: Event): Promise<void> => {
+    if (event.defaultPrevented || !props.callbacks) {
+      return;
+    }
+    const fileBack = event.type === fileBackEvent;
+    const active = fileBack
+      ? props.layout.columns[0]?.panels.find((panel) => panel.slot === "workspace")
+      : sidebarActivePanel(props.layout);
+    if (fileBack) {
+      if (!hasNativeFileBack(active)) {
+        return;
+      }
+      const workspace = sidebarPanelType(props.panelDefinitions, "workspace").view?.workspaceState;
+      const preview = workspace?.previews.find((entry) => entry.id === workspace.activePreviewId);
+      if (preview?.catalogVisible || preview?.content.kind === "mcp-app") {
+        return;
+      }
+    } else if (!props.layout.open || (props.layout.expanded && !props.layout.expandedSide)) {
       return;
     }
     const browserScope = event instanceof CustomEvent ? event.detail?.browserScope : undefined;
@@ -147,29 +155,38 @@ function Region(props: RegionProps, host: RegionElement) {
       document.activeElement instanceof HTMLIFrameElement
         ? document.activeElement.closest("[data-region]")
         : null;
-    const surface =
-      typeof browserScope === "string"
+    const surface = fileBack
+      ? active && panelElements.get(active.id)
+      : typeof browserScope === "string"
         ? browser?.closest("[data-region]")
         : (frame ?? focusedSurface);
-    const active = sidebarActivePanel(props.layout);
-    const provisional = isSidebarNewTabActive(props.layout);
+    const provisional = !fileBack && isSidebarNewTabActive(props.layout);
     if (
       (!active && !provisional) ||
       (props.presentation === "desktop" && active?.slot === "conversation") ||
       !surface?.isConnected ||
       surface.closest(".sidebar-region") !== props.elements?.shell ||
-      !surface.matches('[data-region="side"], [data-region-header="side"]') ||
-      surface.closest('[hidden], [inert], [aria-hidden="true"]') ||
+      (!fileBack && !surface.matches('[data-region="side"], [data-region-header="side"]')) ||
+      surface.closest('[hidden], [inert], [aria-hidden="true"]')
+    ) {
+      return;
+    }
+    const overlays = registryFor(document);
+    if (
       document.openClawModalLayers?.size ||
-      [...registryFor(document).members.keys()].some(
+      [...overlays.members.keys()].some(
         ({ surface: modal }) =>
           modal instanceof HTMLDialogElement && modal.open && modal.isConnected,
       )
     ) {
+      if (fileBack) {
+        event.preventDefault();
+        overlays.stack.at(-1)?.request(false);
+      }
       return;
     }
     event.preventDefault();
-    const header = sideHeader ?? null;
+    const header = active && active.id === props.layout.mainPanelId ? null : (sideHeader ?? null);
     focusedSurface = header;
     const restoreFocus = () => {
       if (props.layout.open && focusedSurface === header && header?.isConnected) {
@@ -199,9 +216,11 @@ function Region(props: RegionProps, host: RegionElement) {
     const hosted = readRegionHostedTabs(host, active);
     const hostedTabId = hosted?.activeHostedTabId;
     if (hosted && hostedTabId && hosted.hostedTabs.some((tab) => tab.id === hostedTabId)) {
-      await hosted.closeHostedTab(hostedTabId);
+      const closed = await hosted.closeHostedTab(hostedTabId);
       await host.updateComplete;
       if (
+        closed !== false &&
+        closed !== "verified" &&
         (props.presentation === "desktop" || props.mobileHost) &&
         isCurrentClose() &&
         sidebarActivePanel(props.layout)?.id === active.id &&
@@ -213,21 +232,6 @@ function Region(props: RegionProps, host: RegionElement) {
       }
       await finishClose();
       return;
-    }
-    if (props.presentation === "desktop" && active.slot === "companion") {
-      const clear = props.panelDefinitions.find((definition) => definition.slot === "companion")
-        ?.view?.onClearCompanion;
-      if (
-        !clear ||
-        !(await clear()) ||
-        !host.isConnected ||
-        props.panelIdPrefix !== scope ||
-        sidebarActivePanel(props.layout)?.id !== active.id ||
-        !props.layout.open ||
-        !props.callbacks
-      ) {
-        return;
-      }
     }
     props.callbacks.closeSlot(active.slot);
     refreshHostedTabs();
@@ -244,21 +248,28 @@ function Region(props: RegionProps, host: RegionElement) {
     if (!alreadyOpen) {
       return;
     }
-    const request =
-      slot === "browser"
-        ? ([BROWSER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }] as const)
-        : slot === "link-reader"
-          ? ([LINK_READER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }] as const)
-          : slot === "terminal"
-            ? ([TERMINAL_PANEL_TOGGLE_EVENT, { open: true, newSession: true }] as const)
-            : undefined;
+    const request = HOSTED_TAB_REQUESTS.find(([panel]) => panel === slot);
     if (request) {
-      host.deliverPanelEvent(slot, new CustomEvent(request[0], { detail: request[1] }));
+      const event = new CustomEvent(request[1], { detail: { ...request[2] } });
+      if (slot !== "browser") {
+        host.deliverPanelEvent(slot, event);
+        return;
+      }
+      const panel = host.readPanelHost(slot);
+      void host.awaitPanelCommit(slot).then(() => {
+        if (
+          host.isConnected &&
+          panel &&
+          host.readPanelHost(slot) === panel &&
+          sidebarActivePanel(props.layout)?.slot === slot
+        ) {
+          host.deliverPanelEvent(slot, event);
+        }
+      });
     }
   };
-  const hasNativeFileBack = () => {
+  const hasNativeFileBack = (active = sidebarActivePanel(props.layout)) => {
     hostedRevision();
-    const active = sidebarActivePanel(props.layout);
     if (active?.slot !== "workspace") {
       return false;
     }
@@ -443,6 +454,7 @@ function Region(props: RegionProps, host: RegionElement) {
                 <SidebarRegionHeader
                   {...props}
                   host={host}
+                  onOpenPanel={openPanelFromLauncher}
                   onOpenMobileLauncher={props.mobileHost ? openMobileLauncher : undefined}
                   hostedRevision={hostedRevision}
                   refreshHostedTabs={refreshHostedTabs}
@@ -516,7 +528,6 @@ function Region(props: RegionProps, host: RegionElement) {
       }
       previousLock = props.sideFocusLocked;
       const transitionLocked = props.sideFocusLocked;
-      const transitionManaged = props.sideFocusManaged;
       const transitionOrigin = props.sideFocusOrigin;
       const transitionOpen = props.layout.open === true;
       const side = props.elements?.outlet;
@@ -528,9 +539,6 @@ function Region(props: RegionProps, host: RegionElement) {
         const origin = active && region?.contains(active) && !inSide ? active : given;
         if (origin) {
           focusBeforeSideLock = origin;
-          if (transitionManaged) {
-            return;
-          }
           if (focusFrame !== null) {
             cancelAnimationFrame(focusFrame);
           }
@@ -588,14 +596,9 @@ function Region(props: RegionProps, host: RegionElement) {
   geometry.bindPresentation();
   listen(document, "pointerdown", trackFocus, options);
   listen(document, "focusin", trackFocus, options);
-  listen(
-    window,
-    "openclaw:native-close-focused-panel",
-    (event) => {
-      void closeFocusedPanel(event);
-    },
-    options,
-  );
+  const onNativeClose = (event: Event) => void closePanel(event);
+  listen(window, "openclaw:native-close-focused-panel", onNativeClose, options);
+  listen(window, fileBackEvent, onNativeClose, options);
   onSettled(() => {
     geometry.schedule();
     scheduleFocusTransition();
@@ -640,7 +643,6 @@ export const ChatSidebarRegion = defineSolidBridge<RegionProps, RegionMethods>(
       callbacks: { default: null, attribute: false },
       narrow: { default: false },
       sideFocusLocked: { default: false },
-      sideFocusManaged: { default: false },
       sideFocusOrigin: { default: undefined, attribute: false },
       availableWidth: { default: 0 },
       onPanelReady: { default: undefined, attribute: false },

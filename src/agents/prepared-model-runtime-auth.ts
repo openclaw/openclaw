@@ -12,6 +12,7 @@ import type { RuntimeAuthMaterialization } from "./auth-profiles/runtime-materia
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
 import type { SelectedModelCredential } from "./model-auth-selected-credential.js";
 import type { ModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import type { AuthStorageData } from "./sessions/auth-storage.js";
 
 export type PreparedModelRuntimeAuth = Readonly<{
@@ -124,12 +125,22 @@ export type ModelServiceTierObservation = {
   responseTier?: string;
 };
 
+export type SelectedAccountCatalogOutcome = ProviderCatalogOutcome & {
+  listedEntries?: readonly ModelCatalogEntry[];
+  listingRetryAt?: number;
+};
+
 export type PreparedAccountCatalogAccess = {
+  invalidateAt: (at: number) => void;
   reconcileAuth: (
     authStore: AuthProfileStore,
     includesProvider: (provider: string) => boolean,
     profileIds?: readonly string[],
   ) => void;
+  readPublishedOutcomes: (
+    profileId: string,
+    credential: AuthProfileCredential,
+  ) => readonly SelectedAccountCatalogOutcome[] | undefined;
   readServiceTierObservations: (params: {
     identityKey: string;
     modelId: string;
@@ -146,9 +157,9 @@ export type PreparedAccountCatalogAccess = {
     credential: AuthProfileCredential;
     allowDiscovery: boolean;
     refresh?: boolean;
-    load: (assertCurrent: () => void) => Promise<readonly ProviderCatalogOutcome[]>;
+    load: (assertCurrent: () => void) => Promise<readonly SelectedAccountCatalogOutcome[]>;
   }) => Promise<{
-    outcomes: readonly ProviderCatalogOutcome[];
+    outcomes: readonly SelectedAccountCatalogOutcome[];
     hasPublishedCatalog: boolean;
     isCurrent: () => boolean;
   }>;

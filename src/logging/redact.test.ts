@@ -131,6 +131,14 @@ describe("registered exact secret values", () => {
     expect(redactSecrets({ detail: "abcde" })).toEqual({ detail: "abcde" });
   });
 
+  it("masks registered secrets inside preserved source assignments", () => {
+    const secret = "lexicon.tokens[token_id]";
+    registerSecretValueForRedaction(secret);
+    const output = redactToolPayloadTextWithConfig(`token = ${secret}\nreturn token`);
+    expect(output).not.toContain(secret);
+    expect(output).toContain("\nreturn token");
+  });
+
   it("refreshes duplicate registration recency before eviction", () => {
     const first = "exact-registry-refresh-000";
     const second = "exact-registry-refresh-001";
@@ -856,6 +864,28 @@ it("reuses scalar probes only within the current log record", () => {
 });
 
 describe("structured diagnostic properties", () => {
+  it("preserves exact tokenizer markers while masking other token values", () => {
+    expect(
+      redactSecrets({
+        pad_token: "<pad>",
+        bos_token: "<bos>",
+        eos_token: "<eos>",
+        unk_token: "<unk>",
+        token: "<eos>",
+        wrong: { pad_token: "<eos>" },
+        credential: "opaque-token-credential",
+      }),
+    ).toEqual({
+      pad_token: "<pad>",
+      bos_token: "<bos>",
+      eos_token: "<eos>",
+      unk_token: "<unk>",
+      token: "***",
+      wrong: { pad_token: "***" },
+      credential: "opaque…tial",
+    });
+  });
+
   const redact = redactSecrets;
   it("uses current registry masking before reusing an exact text probe", () => {
     const text = "opaque-fixture-value";

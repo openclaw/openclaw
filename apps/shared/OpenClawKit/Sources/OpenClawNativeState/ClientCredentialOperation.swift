@@ -1,6 +1,5 @@
 import Foundation
 
-/// The bounded local credential protocol. Wire row keys match the TypeScript owner.
 public struct ClientCredentialOperation: Codable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case identityRead = "identity.read"

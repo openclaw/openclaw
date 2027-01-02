@@ -7,17 +7,20 @@ import {
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { recordYieldedAgentJobStop } from "../agent-turn/agent-job.js";
+import type { ChatRunState } from "../server-chat-state.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 
 export function createSessionAbortPersistence(params: {
+  chatRunState: ChatRunState | undefined;
   sessionKey: string;
+  stopRequested: boolean;
   agentId?: string;
   lifecycleRevision?: string;
-  startedAt?: number;
   lifecycleGeneration: string;
   stopReason?: string;
   assertCurrent?: () => void;
 }) {
+  const persist = params.chatRunState?.persistSessionAbort ?? persistGatewaySessionLifecycleEvent;
   return async (
     owner: Pick<ActiveEmbeddedRunOwner, "runId" | "sessionId" | "startedAtMs">,
     yielded?: { chat: ChatRef; lifecycleRevision?: string; publish: () => void },
@@ -33,7 +36,7 @@ export function createSessionAbortPersistence(params: {
         status: "cancelled",
         aborted: true,
         stopReason: params.stopReason ?? "rpc",
-        startedAt: owner.startedAtMs ?? (yielded ? undefined : params.startedAt),
+        startedAt: owner.startedAtMs,
         endedAt,
       },
     };
@@ -57,7 +60,8 @@ export function createSessionAbortPersistence(params: {
         lease?.release();
       }
     }
-    await persistGatewaySessionLifecycleEvent({
+    await persist({
+      stopRequested: params.stopRequested,
       sessionKey: yielded?.chat.sessionKey ?? params.sessionKey,
       agentId: yielded?.chat.agentId ?? params.agentId,
       event,

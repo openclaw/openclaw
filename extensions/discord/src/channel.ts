@@ -63,6 +63,7 @@ import { prepareDiscordConversationRouteOwnersAsync } from "./conversation-route
 import { shouldSuppressLocalDiscordExecApprovalPrompt } from "./exec-approvals.js";
 import {
   resolveDiscordGroupRequireMention,
+  resolveDiscordGroupSystemPrompt,
   resolveDiscordGroupToolPolicy,
 } from "./group-policy.js";
 import { withDiscordRequestAuthority } from "./internal/request-authority.js";
@@ -179,6 +180,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
       groups: {
         resolveRequireMention: resolveDiscordGroupRequireMention,
         resolveToolPolicy: resolveDiscordGroupToolPolicy,
+        resolveSystemPrompt: resolveDiscordGroupSystemPrompt,
       },
       mentions: {
         stripPatterns: () => ["<@!?\\d+>"],
@@ -372,7 +374,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
           }
           return lines;
         },
-        buildCapabilitiesDiagnostics: async ({ account, target, timeoutMs }) => {
+        buildCapabilitiesDiagnostics: async ({ account, cfg, target, timeoutMs }) => {
           if (!target?.trim()) {
             return undefined;
           }
@@ -418,6 +420,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
                 new Error(`Capabilities diagnostic timed out after ${timeoutMs}ms`),
               run: async (signal) =>
                 await sendModule.fetchChannelPermissionsDiscord(parsedTarget.id, {
+                  includeMessagePolicyContext: true,
                   cfg: statusCfg,
                   token,
                   accountId: account.accountId ?? undefined,
@@ -438,6 +441,16 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
               missingRequired,
               raw: perms.raw,
             };
+            const messagePolicy = perms.guildId
+              ? (await import("./capabilities-policy.js")).buildDiscordMessagePolicyDiagnostics({
+                  account,
+                  cfg,
+                  target: perms,
+                })
+              : undefined;
+            if (messagePolicy) {
+              details.messagePolicy = messagePolicy.details;
+            }
             return {
               details,
               lines: [
@@ -447,6 +460,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
                 missingRequired.length > 0
                   ? { text: `Missing required: ${missingRequired.join(", ")}`, tone: "warn" }
                   : { text: "Missing required: none", tone: "success" },
+                ...(messagePolicy?.lines ?? []),
               ],
             };
           } catch (err) {
@@ -666,6 +680,8 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             : currentMessagingTarget,
           currentChatType,
           currentMessagingTarget,
+          currentThreadTs:
+            context.MessageThreadId == null ? undefined : String(context.MessageThreadId),
           currentMessageId: normalizeDiscordSnowflake(context.CurrentMessageId ?? "") ?? undefined,
           hasRepliedRef,
         };

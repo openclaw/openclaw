@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import type { SessionGoal } from "../../api/types.ts";
 import { i18n } from "../../i18n/index.ts";
+import { ContentPresentation } from "../../lib/solid/presentation.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { ChatGoal } from "./components/chat-composer-goal.tsx";
@@ -53,6 +54,44 @@ beforeEach(async () => {
 });
 
 afterEach(() => vi.useRealTimers());
+
+it("shows the current continuation reason without pausing the saved goal", () => {
+  const view = mountGoal(goal, { canAct: true, resumeBusy: false, onGoalAction: vi.fn() });
+  for (const [goalRunState, label] of [
+    ["waiting", "Waiting"],
+    ["continuing", "Continuing"],
+    ["idle", "Paused until next reply"],
+  ] as const) {
+    view.update({ goalRunState });
+    expect(view.query('[role="status"]')?.textContent).toBe(label);
+    expect(view.query('[role="group"]')?.getAttribute("aria-label")).toBe(
+      label + " (100 used): Verify the deployment",
+    );
+  }
+  expect(view.query('[aria-label="Resume goal"]')).not.toBeNull();
+  expect(view.query('[aria-label="Pause goal"]')).not.toBeNull();
+  view.draw({ ...goal, status: "paused" });
+  expect(view.query('[role="status"]')?.textContent).toBe("Goal paused");
+});
+
+it("stops the goal timer while its chat is hidden and catches up on return", () => {
+  const [presented, setPresented] = createSignal(true);
+  const view = mountSolid(() => (
+    <ContentPresentation value={presented}>
+      <ChatGoal goal={goal} expanded={false} canAct={false} onExpandedChange={() => {}} />
+    </ContentPresentation>
+  ));
+  flush();
+  const elapsed = () => view.container.querySelector(".agent-chat__goal-elapsed")?.textContent;
+  const before = elapsed();
+  setPresented(false);
+  flush();
+  advanceTime(60_000);
+  expect(elapsed()).toBe(before);
+  setPresented(true);
+  flush();
+  expect(elapsed()).not.toBe(before);
+});
 
 it("shows Resume progress in the goal pill while the request is pending", () => {
   const view = mountGoal(

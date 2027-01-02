@@ -23,7 +23,7 @@ export const PROVIDER_LABELS = {
 
 export function providerUsageLabel(provider: string): string | undefined {
   const labels: Readonly<Record<string, string | undefined>> = PROVIDER_LABELS;
-  return labels[provider];
+  return Object.hasOwn(labels, provider) ? labels[provider] : undefined;
 }
 
 export function isOAuthOnlyUsageProvider(provider: UsageProviderId): boolean {

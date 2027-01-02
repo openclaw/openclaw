@@ -48,9 +48,13 @@ import {
 import { runWithModelFallback } from "./model-fallback-runner.js";
 import { recordModelFallbackStop as recordLightweightStop } from "./model-fallback-stop.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
-import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimePluginGenerationSupersededError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "./prepared-model-runtime-admission-errors.js";
 import {
   createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
   createSessionPlacementSettlementClosedAbortError,
   isSessionPlacementSettlementClosedError,
   createAgentRunSupersededAbortError,
@@ -537,9 +541,56 @@ describe("terminal fallback diagnostics", () => {
   ])("does not replay a terminal timeout or direct abort", async (make) => {
     await expectTerminalStop(make());
   });
-  it("preserves an idle-breaker result without reporting fallback success or trying another model", async () => {
+  it.each(["direct", "cause", "aggregate"] as const)(
+    "reports a superseded plugin generation through %s without retrying or logging private details",
+    async (wrapper) => {
+      await withStopDiagnostics(async (capture, warn) => {
+        const rejection = new PreparedModelRuntimePluginGenerationSupersededError(
+          "private-agent-directory",
+          "generation_mismatch",
+        );
+        const error =
+          wrapper === "cause"
+            ? new Error("lane task error", { cause: rejection })
+            : wrapper === "aggregate"
+              ? new AggregateError([rejection], "lane task error")
+              : rejection;
+        await expectTerminalStop(error);
+        await capture.flush();
+        const records = capture.records.filter(
+          (record) => record.attributes?.event === "model_fallback_chain_stopped",
+        );
+        expect(records).toHaveLength(1);
+        expect(records[0]?.attributes).toMatchObject({
+          reason: "local_runtime_coordination",
+          pluginGenerationFailure: "generation_mismatch",
+        });
+        expect(warn).toHaveBeenCalledOnce();
+        expect(String(warn.mock.calls[0]?.[0])).toContain(
+          "pluginGenerationFailure=generation_mismatch",
+        );
+        expect(JSON.stringify([records, warn.mock.calls])).not.toContain("private-agent-directory");
+      });
+    },
+  );
+  it("omits unexpected plugin failure values from stop diagnostics", async () => {
+    await withStopDiagnostics(async (capture, warn) => {
+      const error = new PreparedModelRuntimePluginGenerationSupersededError(
+        "private-agent-directory",
+        "owner_missing",
+      );
+      Object.assign(error, { pluginGenerationFailure: "private-error-detail" });
+      await expectTerminalStop(error);
+      await capture.flush();
+      expect(warn).toHaveBeenCalledOnce();
+      expect(JSON.stringify([capture.records, warn.mock.calls])).not.toContain(
+        "private-error-detail",
+      );
+    });
+  });
+  it("preserves a terminal timeout result without reporting fallback success or trying another model", async () => {
     await withStopDiagnostics(async (capture) => {
-      const terminalResult = { modelFallbackStopReason: "idle_timeout_circuit_breaker" };
+      const terminalResult = { modelFallbackStopReason: "agent_run_terminal_timeout" };
       const run = vi
         .fn()
         .mockRejectedValueOnce(new FailoverError("fixture failure", { reason: "format" }))
@@ -548,7 +599,7 @@ describe("terminal fallback diagnostics", () => {
         ...fallbackOptions,
         fallbacksOverride: ["fixture-next/fixture-model", "fixture-last/fixture-model"],
         run,
-        classifyResult: () => ({ stopReason: "idle_timeout_circuit_breaker" }),
+        classifyResult: () => ({ stopReason: "agent_run_terminal_timeout" }),
       });
       expect(run).toHaveBeenCalledTimes(2);
       expect(result.result).toBe(terminalResult);
@@ -562,10 +613,43 @@ describe("terminal fallback diagnostics", () => {
       expect(records[0]?.attributes?.decision).toBe("candidate_failed");
       expect(records[1]?.attributes).toMatchObject({
         event: "model_fallback_chain_stopped",
-        reason: "idle_timeout_circuit_breaker",
+        reason: "agent_run_terminal_timeout",
         candidateProvider: "fixture-next",
         candidateModel: "fixture-model",
       });
+    });
+  });
+  it.each([
+    ["rpc", () => createAgentRunDirectAbortError("rpc")],
+    ["user-stop", () => createAgentRunDirectAbortError("user-stop")],
+    ["watchdog", () => createAgentRunDirectAbortError("watchdog")],
+    ["restart", () => createAgentRunRestartAbortError()],
+    ["superseded", () => createAgentRunSupersededAbortError()],
+    ["timeout", () => new DOMException("private cancellation detail", "TimeoutError")],
+    ["external_signal", () => new Error("private cancellation detail")],
+  ] as const)("retains safe caller abort provenance: %s", async (abortCause, makeReason) => {
+    await withStopDiagnostics(async (capture, warn) => {
+      const controller = new AbortController();
+      const error = new Error("private startup failure");
+      error.name = "CodexAppServerStartupError";
+      const run = vi.fn(async () => {
+        controller.abort(makeReason());
+        throw error;
+      });
+      await expectTerminalStop(error, { abortSignal: controller.signal }, run);
+      await capture.flush();
+      const records = capture.records.filter(
+        (record) => record.attributes?.event === "model_fallback_chain_stopped",
+      );
+      expect(records).toHaveLength(1);
+      expect(records[0]?.attributes).toMatchObject({
+        reason: "caller_signal_aborted",
+        abortCause,
+        errorName: "CodexAppServerStartupError",
+      });
+      expect(warn).toHaveBeenCalledOnce();
+      expect(String(warn.mock.calls[0]?.[0])).toContain(`abortCause=${abortCause}`);
+      expect(JSON.stringify([records, warn.mock.calls])).not.toContain("private");
     });
   });
   it("sanitizes compact stop diagnostics without exposing error details", async () => {

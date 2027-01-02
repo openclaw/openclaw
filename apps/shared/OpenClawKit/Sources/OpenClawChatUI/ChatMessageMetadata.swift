@@ -28,15 +28,15 @@ extension ChatTranscriptRow {
             if role == "assistant" {
                 guard first.workPhase != "commentary" || first.isForwardedTurnBoundary,
                       !last.stoppedForToolUse,
-                      group.contains(where: { ChatMessageVisibleText.hasVisibleText(in: $0) ||
-                              $0.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+                      group.contains(where: { $0.hasRecommendation || ChatMessageVisibleText.hasVisibleText(in: $0) ||
+                              $0.content.contains { $0.isInlineAttachment || $0.preview?.isInlinePreview == true }
                       }),
                       !group.contains(where: { $0.workRunID.map(activeRunIDs.contains) == true }),
                       !(isTrailing && runWorking && (activeRunIDs.isEmpty || first.workRunID == nil))
                 else { return }
             }
             let model = role == "assistant" ? group.reversed().compactMap {
-                ChatPayloadDecoding.trimmedNonEmptyString($0.model)
+                $0.provider == "openclaw" ? nil : ChatPayloadDecoding.trimmedNonEmptyString($0.model)
             }.first { $0 != "gateway-injected" } : nil
             // Forwarded replies belong to another session's run; their duration is not this turn's.
             let duration = role == "assistant" && !first.isForwardedTurnBoundary
@@ -70,8 +70,8 @@ extension ChatTranscriptRow {
             return (first.steerTargetRunID ?? first.workRunID) == (next.steerTargetRunID ?? next.workRunID)
         }
         func kind(_ message: OpenClawChatMessage) -> String {
-            message.workPhase ?? (ChatMessageVisibleText.hasVisibleText(in: message) ||
-                message.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+            message.workPhase ?? (message.hasRecommendation || ChatMessageVisibleText.hasVisibleText(in: message) ||
+                message.content.contains { $0.isInlineAttachment || $0.preview?.isInlinePreview == true }
                 ? "reply" : "activity")
         }
         return first.workRunID == next.workRunID && kind(first) == kind(next)

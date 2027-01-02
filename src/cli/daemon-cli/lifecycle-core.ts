@@ -25,10 +25,14 @@ import { isGatewaySecretRefUnavailableError } from "../../gateway/credentials.js
 import { inspectPortUsage } from "../../infra/ports-inspect.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
 import { isWSL } from "../../infra/wsl.js";
+import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { formatCliCommand } from "../command-format.js";
-import { formatInvalidConfigRecoveryHint } from "../config-recovery-hints.js";
+import {
+  formatConfigRecoveryCommand,
+  formatInvalidConfigRecoveryHint,
+} from "../config-recovery-hints.js";
 import { resolveGatewayTokenForDriftCheck } from "./gateway-token-drift.js";
 import { resumeOperatorDisabledLaunchAgent } from "./launchd-recovery.js";
 import { getServiceActionPreflightFailure } from "./lifecycle-action-preflight.js";
@@ -88,7 +92,11 @@ async function failServiceNotLoaded(
   if (process.platform === "linux" && !(await isSystemdUserServiceAvailable().catch(() => false))) {
     hints = [
       ...hints,
-      ...renderSystemdUnavailableHints({ wsl: await isWSL(), kind: "generic_unavailable" }),
+      ...renderSystemdUnavailableHints({
+        wsl: await isWSL(),
+        kind: "generic_unavailable",
+        serviceNoun: params.serviceNoun,
+      }),
     ];
   }
   fail(
@@ -137,7 +145,7 @@ function warnServiceConfig(
   const warning = [
     `Config needs repair: ${issue.message}`,
     ...(issue.hints ?? []),
-    formatCliCommand("openclaw doctor --fix"),
+    formatConfigRecoveryCommand("openclaw doctor --fix"),
   ].join("\n");
   context.warnings.push(warning);
   if (!context.json) {
@@ -173,7 +181,11 @@ export async function runServiceUninstall(params: {
     } catch {}
   }
   try {
-    await params.service.uninstall({ env: process.env, stdout });
+    await params.service.uninstall({
+      env: process.env,
+      stdout,
+      warn: json ? (message) => warnings.push(message) : undefined,
+    });
   } catch (err) {
     fail(`${params.serviceNoun} uninstall failed: ${String(err)}`, params.renderFailureHints());
     return;
@@ -436,37 +448,29 @@ export async function runServiceStop(params: {
   if (loaded === null) {
     return;
   }
-  if (!loaded && !params.stopWhenNotLoaded) {
-    try {
+  try {
+    let stopManaged = loaded || params.stopWhenNotLoaded;
+    if (!stopManaged && process.platform === "linux") {
+      const runtime = await params.service
+        .readRuntime(process.env)
+        .catch(ignoreNonCleanupCommandError);
+      stopManaged =
+        runtime?.status === "running" || Boolean(runtime?.state && runtime.status !== "stopped");
+    }
+    if (!stopManaged) {
       const handled = await params.onNotLoaded?.({ json, stdout, fail });
-      if (handled) {
-        warnServiceConfig(await getServiceActionPreflightFailure("stop"), { json, warnings });
-        emitMessage({
-          ok: true,
-          result: handled.result,
-          message: handled.message,
-          warnings: mergeWarnings(warnings, handled.warnings),
-          service: buildDaemonServiceSnapshot(params.service, false),
-        });
-        return;
-      }
-    } catch (err) {
-      if (err instanceof ExitError) {
-        throw err;
-      }
-      fail(`${params.serviceNoun} stop failed: ${String(err)}`, params.renderFailureHints());
+      warnServiceConfig(await getServiceActionPreflightFailure("stop"), { json, warnings });
+      emitMessage({
+        ok: true,
+        result: handled?.result ?? "not-loaded",
+        message: handled
+          ? handled.message
+          : `${params.serviceNoun} service ${params.service.notLoadedText}.`,
+        warnings: mergeWarnings(warnings, handled?.warnings),
+        service: buildDaemonServiceSnapshot(params.service, false),
+      });
       return;
     }
-    warnServiceConfig(await getServiceActionPreflightFailure("stop"), { json, warnings });
-    emitMessage({
-      ok: true,
-      result: "not-loaded",
-      message: `${params.serviceNoun} service ${params.service.notLoadedText}.`,
-      service: buildDaemonServiceSnapshot(params.service, loaded),
-    });
-    return;
-  }
-  try {
     await params.service.stop({
       env: process.env,
       stdout,
@@ -474,6 +478,9 @@ export async function runServiceStop(params: {
       onMutation: gatewayStopAudit,
     });
   } catch (err) {
+    if (err instanceof ExitError) {
+      throw err;
+    }
     fail(`${params.serviceNoun} stop failed: ${String(err)}`, params.renderFailureHints());
     return;
   }
@@ -551,6 +558,7 @@ export async function runServiceRestart(params: {
   const { prepare: prepareIntent, clear: clearPreparedRestartIntent } = createServiceRestartIntent({
     ...params,
     intent: restartIntent,
+    onWait: () => stdout.write("Waiting for the Gateway to finish starting...\n"),
   });
   const prepareGatewayRestartIntent = async () => {
     await params.beforeServiceMutation?.();

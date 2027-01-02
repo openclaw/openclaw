@@ -13,6 +13,7 @@ import {
   consumeStructuredReplaySafeToolCall,
   consumeTrackedToolExecutionStarted,
 } from "./agent-tools.before-tool-call.state.js";
+import { readApplyPatchSummary } from "./apply-patch-summary.js";
 import {
   visibleMessageText,
   progressPostKey,
@@ -47,7 +48,6 @@ import {
   applyCurrentMessageProvider,
   applyToolSendReceiptForExtraction,
   buildPatchSummaryText,
-  buildProcessTerminalDiagnostic,
   didShellCronAddSucceed,
   emitToolResultOutput,
   extractExecOutput,
@@ -55,7 +55,6 @@ import {
   hasMessagingRichContent,
   isMiddlewareToolResultError,
   loadHookRunnerGlobal,
-  readApplyPatchSummary,
   readExecToolDetails,
   readMessagingText,
   resolveFallbackToolTerminalObserver,
@@ -86,6 +85,7 @@ import { parseExecApprovalResultText } from "./exec-approval-result.js";
 import { isCronAddAction } from "./harness/tool-result-facts.js";
 import { readMcpConnectAction } from "./mcp-connect-action.js";
 import { readMcpAppChannelView } from "./mcp-ui-resource.js";
+import { buildProcessTerminalDiagnostic } from "./process-terminal-diagnostic.js";
 import type { AgentEvent } from "./runtime/index.js";
 import {
   createToolValidationErrorSummary,
@@ -367,6 +367,11 @@ export async function prepareToolExecutionEnd(
           toolCallId,
         })
       : undefined;
+  const sends = ctx.state.answerSegments.at(-1)?.followingInputSends;
+  if (sends) {
+    sends.sourceReplyDelivered ||= messageDelivery?.sourceReplyDelivered;
+    sends.deliveredViaMessageTool ||= deliveredCurrentSourceReply;
+  }
   ctx.state.sourceReplyDelivered ||= messageDelivery?.sourceReplyDelivered;
   if (
     sourceReplyFinal !== false &&
@@ -376,18 +381,29 @@ export async function prepareToolExecutionEnd(
   }
   if (didDeliverMessagingResult && sentText.text) {
     ctx.state.messagingToolSentTexts.push(sentText.text);
+    if (sends) {
+      sends.texts++;
+    }
     ctx.trimMessagingToolSent();
   }
   const post = getProgressPost(messageDelivery);
   if (didDeliverMessagingResult && confirmedMessageTarget) {
+    if (sends) {
+      sends.targets++;
+    }
     ctx.state.messagingToolSentTargets.push({
       ...confirmedMessageTarget,
+      ...(messageDelivery?.partialDelivery ? { partialDelivery: true as const } : {}),
       ...(post ? { [progressPostKey]: post } : {}),
       ...sentText,
       ...(committedMediaUrls.length > 0 ? { mediaUrls: committedMediaUrls.slice() } : {}),
       ...(hasRichContent ? { hasRichContent: true as const } : {}),
       ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
     });
+    const sent = ctx.state.messagingToolSentTargets.at(-1);
+    if (sent?.allMediaDelivered && deliveredToCurrentRoute && !sent.partialDelivery) {
+      ctx.state.currentSourceSentMedia.push(sent);
+    }
     ctx.trimMessagingToolSent();
   }
   const sourceReplyText = deliveredMessageToolSourceReply
@@ -408,10 +424,16 @@ export async function prepareToolExecutionEnd(
   if (didDeliverMessagingResult && isMessagingSend) {
     if (committedMediaUrls.length > 0) {
       ctx.state.messagingToolSentMediaUrls.push(...committedMediaUrls);
+      if (sends) {
+        sends.media += committedMediaUrls.length;
+      }
       ctx.trimMessagingToolSent();
     }
     const sourceReplyPayload = extractMessagingToolSourceReplyPayload(result);
     if (sourceReplyPayload) {
+      if (sends) {
+        sends.sourceReplies++;
+      }
       ctx.state.messagingToolSourceReplyPayloads.push({
         ...sourceReplyPayload,
         ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),

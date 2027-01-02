@@ -102,6 +102,9 @@ for (const [jobId, job] of Object.entries(workflowDefinition.jobs)) {
 const platformCases = [
   { scenario: "timeouts-exhausted", attempts: 3, code: 124, checkout: false },
   { scenario: "receive-reset", attempts: 3, code: 0, checkout: true },
+  { scenario: "receive-eof", attempts: 3, code: 0, checkout: true },
+  { scenario: "receive-eof-exhausted", attempts: 3, code: 128, checkout: false },
+  { scenario: "receive-index-pack", attempts: 1, code: 128, checkout: false },
   { scenario: "recovery", attempts: 4, code: 0, checkout: true },
   { scenario: "early-leader-exit", attempts: 2, code: 0, checkout: true },
   { scenario: "harness-timeout", attempts: 2, code: 124, checkout: true },
@@ -287,6 +290,19 @@ syncFixtureBuiltinExports();
         expect(report.output.includes("refusing reuse or retry")).toBe(
           scenario === "cleanup-failure",
         );
+        if (scenario.startsWith("receive-eof")) {
+          const candidates = report.commands.filter(
+            ({ cwd, args }) => cwd === workspace && args.includes("fetch"),
+          );
+          expect(candidates).toHaveLength(scenario === "receive-eof" ? 2 : 3);
+          expect(candidates).toEqual(candidates.map(() => candidates[0]));
+          expect(report.output).toContain("fatal: early EOF");
+          expect(report.output).toContain("fatal: fetch-pack: invalid index-pack output");
+        }
+        if (scenario === "receive-index-pack") {
+          expect(report.output).toContain("fatal: fetch-pack: invalid index-pack output");
+          expect(report.output).not.toContain("fatal: early EOF");
+        }
         if (scenario.startsWith("cancel-")) {
           const alive = report.ownedProcesses.filter((entry) => entry.attempt === 1);
           expect(alive.map((entry) => entry.role).toSorted()).toEqual([
@@ -434,11 +450,11 @@ it.concurrent.for([
     const evidenceScripts = {
       "scripts/ios-screenshot-evidence.mjs": "workflow evidence script\n",
       "scripts/lib/ios-test-results.mjs": "workflow XCTest result verifier\n",
-      "scripts/lib/direct-run.mjs": "workflow direct-run script\n",
       "scripts/ci-static-step.sh": "workflow static-step script\n",
       "scripts/ci-collect-checks.sh": "workflow collect-checks script\n",
       "scripts/macos-native-runtime-artifact.mjs": "workflow native runtime artifact script\n",
       ...readFiles([
+        "scripts/lib/direct-run.mjs",
         "scripts/lib/process-memory.mts",
         "packages/normalization-core/src/mountinfo-path.ts",
       ]),
@@ -446,7 +462,10 @@ it.concurrent.for([
     const nodeSetupScripts = readFiles(["scripts/lib/pnpm-lockfile-documents.mjs"]);
     const platformScripts = {
       "scripts/lib/swift-toolchain.sh": "workflow Swift toolchain helper\n",
-      "scripts/ci-xcodebuild.py": "workflow Xcode diagnostics helper\n",
+      "scripts/ci-xcodebuild.mjs": "workflow Xcode diagnostics helper\n",
+      ...readFiles(["scripts/ios-access-restart-proof.mjs"]),
+      "scripts/swift-build-cache-metadata.mjs": "workflow input timestamp helper\n",
+      "scripts/lib/swift-build-cache-posix.c": "workflow descriptor operations\n",
     };
     const preflightScripts = readFiles([
       "scripts/ci-build-manifest.mjs",
@@ -729,6 +748,20 @@ it.concurrent.for([
                 expectFiles(harness, { [name]: contents });
               }
             }
+          }
+        }
+        if (kind === "platform") {
+          const linked = path.join(root, "linked harness");
+          symlinkSync(harness, linked, "junction");
+          for (const dir of [harness, linked]) {
+            const restart = spawnSync(
+              process.execPath,
+              [path.join(dir, "scripts/ios-access-restart-proof.mjs")],
+              { cwd: workspace, encoding: "utf8" },
+            );
+            expect(restart.status, restart.stderr).toBe(1);
+            expect(restart.stderr).toContain("Expected simulator UDID");
+            expect(restart.stderr).toContain("[ios-access-restart] FAILED (exit 1)");
           }
         }
         if (kind === "linux-node") {

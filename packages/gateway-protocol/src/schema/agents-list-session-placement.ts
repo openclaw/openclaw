@@ -11,7 +11,9 @@ export const AgentsListPlacementProperties = {
         closedObject({
           id: NonEmptyString,
           providerId: Type.Optional(NonEmptyString),
-          executionModes: Type.Optional(Type.Array(Type.Literal("worker-turn"))),
+          executionModes: Type.Optional(
+            Type.Array(Type.Union([Type.Literal("worker-turn"), Type.Literal("remote-exec")])),
+          ),
           inference: Type.Optional(Type.Literal("worker")),
         }),
       ),

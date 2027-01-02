@@ -1,4 +1,5 @@
 import type { Compilable } from "kysely";
+import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import type { SessionMessageEntry } from "../../agents/sessions/session-manager-types.js";
 import { jsonObjectTextEntries } from "../../infra/database-engine/json-values.js";
 import {
@@ -7,13 +8,15 @@ import {
 } from "../../infra/database-engine/physical-facts.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import {
-  getAdmittedSqliteSchemaFacts,
-  type SqliteSchemaFacts,
-} from "../../infra/sqlite-schema-facts.js";
+import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { hasPendingInputConsumptionColumn } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import {
+  admittedSchemaHasPendingInputConsumptionColumn,
+  hasPendingInputConsumptionColumn,
+  SESSION_INPUT_COMPLETIONS_TABLE,
+} from "../../state/openclaw-agent-pending-inputs-schema.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
   getSessionKysely,
@@ -26,12 +29,30 @@ import { readActiveTranscriptPathInTransaction } from "./session-accessor.sqlite
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import {
+  isFinalInputCompletion,
   normalizePendingInputReceiptRunIds,
   projectPendingInputReceipts,
 } from "./session-pending-input-value.js";
 
 type PendingInputScope = SessionAccessScope & { agentId: string; sessionId: string };
-const receiptSchemas = new WeakMap<SqliteSchemaFacts | PostgresPhysicalFacts, boolean>();
+const postgresReceiptSchemas = new WeakMap<PostgresPhysicalFacts, boolean>();
+
+function hasReceiptSchema(db: EngineConnection): boolean {
+  const sqlite = getAdmittedSqliteSchemaFacts(db);
+  if (sqlite) {
+    return admittedSchemaHasPendingInputConsumptionColumn(sqlite);
+  }
+  const schema = getPostgresPhysicalFacts(db);
+  if (!schema) {
+    throw new Error("Pending input receipt reads require admitted schema facts");
+  }
+  let hasReceipts = postgresReceiptSchemas.get(schema);
+  if (hasReceipts === undefined) {
+    hasReceipts = hasPendingInputConsumptionColumn(db);
+    postgresReceiptSchemas.set(schema, hasReceipts);
+  }
+  return hasReceipts;
+}
 
 function updateCollectedInputReceipts(
   db: EngineConnection,
@@ -138,17 +159,7 @@ export function listSessionPendingInputReceipts(
   }
   const resolved = resolveSqliteTranscriptScope(scope);
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
-    const schema =
-      getAdmittedSqliteSchemaFacts(database.db) ?? getPostgresPhysicalFacts(database.db);
-    if (!schema) {
-      throw new Error("Pending input receipt reads require admitted schema facts");
-    }
-    let hasReceipts = receiptSchemas.get(schema);
-    if (hasReceipts === undefined) {
-      hasReceipts = hasPendingInputConsumptionColumn(database.db);
-      receiptSchemas.set(schema, hasReceipts);
-    }
-    if (!hasReceipts) {
+    if (!hasReceiptSchema(database.db)) {
       return [];
     }
     const rows = executeSqliteQuerySync(
@@ -188,6 +199,33 @@ export function listSessionPendingInputReceipts(
       const eventId = committed.get(`${runId}:user`);
       if (eventId) {
         receipts.push({ runId, state: "consumed", consumedByEventId: eventId });
+      }
+    }
+    const unread = missing.filter((runId) => !committed.has(`${runId}:user`));
+    if (unread.length > 0 && tableExists(database.db, SESSION_INPUT_COMPLETIONS_TABLE)) {
+      const ended = executeSqliteQuerySync(
+        database.db,
+        getSessionKysely(database.db)
+          .selectFrom("session_input_completions")
+          .select(["run_id", "outcome_json"])
+          .where("session_key", "=", resolved.sessionKey)
+          .where("session_id", "=", scope.sessionId)
+          .where(
+            "idempotency_key",
+            "in",
+            unread.map((runId) => `${runId}:user`),
+          ),
+      ).rows;
+      for (const row of ended) {
+        // SAFETY: only writeSessionInputCompletion writes this table, with typed terminal outcomes.
+        const outcome = JSON.parse(row.outcome_json) as AgentRunTerminalOutcome;
+        if (
+          outcome.reason === "cancelled" &&
+          !outcome.activeSteer &&
+          isFinalInputCompletion(outcome)
+        ) {
+          receipts.push({ runId: row.run_id, state: "pending", cancelled: true });
+        }
       }
     }
     return receipts;

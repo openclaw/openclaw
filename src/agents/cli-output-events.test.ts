@@ -267,6 +267,7 @@ describe("createCliJsonlStreamingParser events", () => {
       text: "Checking tools. Done.",
       rawFinalText: "Done.",
       sessionId: "gemini-session-stream",
+      diagnosticUsage: { input: 4, output: 5, total: 9, usageReport: { state: "available" } },
       usage: {
         input: 4,
         output: 5,
@@ -332,6 +333,7 @@ describe("createCliJsonlStreamingParser events", () => {
       text: "Hello world",
       sessionId: "custom-successor",
       usage: { input: 3, output: 2, total: 5 },
+      diagnosticUsage: { input: 3, output: 2, total: 5, usageReport: { state: "available" } },
     });
   });
 
@@ -481,6 +483,7 @@ describe("createCliJsonlStreamingParser events", () => {
         total: 1,
       },
       errorText: "Invalid stream payload",
+      diagnosticUsage: { total: 1, usageReport: { state: "available" } },
     });
   });
 
@@ -574,37 +577,46 @@ describe("createCliJsonlStreamingParser events", () => {
     ]);
   });
 
-  it("emits streamed server tool result blocks", () => {
+  it("delivers a streamed server result once and checkpoints its subsequent native records", () => {
     const results: CliToolResultDelta[] = [];
+    const onCheckpoint = vi.fn();
     const parser = createClaudeParser({
-      backend: { ...localCliBackend },
+      backend: createClaudeBackend(),
       onToolUseStart: () => undefined,
       onToolResult: (delta) => results.push(delta),
+      onNativeToolResultCheckpoint: onCheckpoint,
     });
-
+    const tool = { type: "server_tool_use", id: "srvtoolu_stream", name: "web_search" };
+    const result = {
+      type: "web_search_tool_result",
+      tool_use_id: tool.id,
+      content: { type: "web_search_tool_result_error", error_code: "unavailable" },
+    };
     finishCliFrames(
       parser,
-      claudeBlockStart({ type: "server_tool_use", id: "srvtoolu_stream", name: "web_search" }, 0),
+      claudeBlockStart(tool, 0),
       claudeBlockStop(0),
-      claudeBlockStart(
-        {
-          type: "web_search_tool_result",
-          tool_use_id: "srvtoolu_stream",
-          content: { type: "web_search_tool_result_error", error_code: "unavailable" },
-        },
-        1,
-      ),
-      "",
-    );
-
-    expect(results).toEqual([
+      claudeBlockStart(result, 1),
       {
-        toolCallId: "srvtoolu_stream",
-        name: "web_search",
-        isError: true,
-        result: { type: "web_search_tool_result_error", error_code: "unavailable" },
+        type: "assistant",
+        uuid: "call",
+        message: { id: "msg", role: "assistant", content: [tool] },
       },
+      {
+        type: "assistant",
+        uuid: "result",
+        message: { id: "msg", role: "assistant", content: [result] },
+      },
+    );
+    expect(results).toEqual([
+      { toolCallId: tool.id, name: tool.name, isError: true, result: result.content },
     ]);
+    expect(onCheckpoint).toHaveBeenCalledExactlyOnceWith({
+      assistantId: "call",
+      resultId: "result",
+      toolCallId: tool.id,
+      resultType: result.type,
+    });
   });
 
   it.each([

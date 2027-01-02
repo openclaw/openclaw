@@ -14,6 +14,7 @@ import {
 import { createOpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 
 export const backgroundWorkFixture = {
   key: "agent:main:background-work",
@@ -27,13 +28,19 @@ export const backgroundWorkFixture = {
   nextReply: "This reply belongs to the new instruction.",
 };
 
-export async function createBackgroundWorkInstance(port: number, notifyOnExit = false) {
+export async function createBackgroundWorkInstance(
+  port: number,
+  notifyOnExit = false,
+  controlUiRoot?: string,
+  inProcess = false,
+) {
   const instance = await createOpenClawTestInstance({
     name: "background-work",
+    reserveIdlePort: !inProcess,
     env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
     config: {
       update: { checkOnStart: false },
-      gateway: { controlUi: { enabled: true } },
+      gateway: { controlUi: { enabled: true, ...(controlUiRoot ? { root: controlUiRoot } : {}) } },
       cron: { enabled: false },
       tools: {
         profile: "full",
@@ -56,6 +63,8 @@ export async function createBackgroundWorkInstance(port: number, notifyOnExit = 
           "background-fixture": {
             api: "openai-responses",
             apiKey: "synthetic-background-fixture-key",
+            request: { allowPrivateNetwork: true },
+            agentRuntime: { id: "openclaw" },
             baseUrl: "http://127.0.0.1:" + port + "/v1",
             models: [
               { id: "parent", name: "Fixture parent" },
@@ -312,16 +321,24 @@ export function observeBackgroundWorkRpc(page: Page, signal: AbortSignal) {
     "sessions.abort",
     "sessions.processes.list",
     "sessions.processes.stop",
+    "sessions.subagentRecovery",
   ]);
   page.on("websocket", (socket) => {
+    const observedFrames = new ControlUiWebSocketFrames();
+    socket.on("close", () => observedFrames.dispose());
     socket.on("framesent", ({ payload }) => {
+      observedFrames.sent(payload);
       const frame: GatewayFrame = JSON.parse(String(payload));
       if (frame.type === "req" && methods.has(frame.method)) {
         pending.set(frame.id, frame);
       }
     });
     socket.on("framereceived", ({ payload }) => {
-      const frame: GatewayFrame = JSON.parse(String(payload));
+      const observed = observedFrames.received(payload);
+      if (!observed?.complete) {
+        return;
+      }
+      const frame: GatewayFrame = JSON.parse(observed.text);
       if (frame.type !== "res") {
         return;
       }

@@ -27,7 +27,7 @@ struct ChatSessionApproval: View {
                 isResolving: self.submitting || (isSelected && self.appModel.pendingExecApprovalPromptResolving),
                 // A failure for lack of connection is the strip's ("Can’t reach …"); the card only re-enables.
                 error: isSelected && !self.appModel.pendingExecApprovalFailedUnreachable
-                    ? self.appModel.pendingExecApprovalPromptErrorText : nil,
+                    ? self.appModel.pendingExecApprovalFailureText : nil,
                 outcome: outcome,
                 canReview: self.appModel.approvalReviewItem(for: item.prompt) != nil,
                 review: {
@@ -104,6 +104,16 @@ private struct SessionApprovalCard: View {
         } content: {
             VStack(alignment: .leading, spacing: 10) {
                 self.request
+                if let detail = self.prompt.detailText, !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .font(OpenClawType.mono)
+                        .foregroundStyle(OpenClawBrand.textStrong)
+                        .lineLimit(6)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 2)
+                        .accessibilityIdentifier("chat-approval-arguments")
+                }
                 ApprovalScopeDetails(prompt: self.prompt)
                 if let warning = self.prompt.warningText, !warning.isEmpty {
                     Text(verbatim: warning)

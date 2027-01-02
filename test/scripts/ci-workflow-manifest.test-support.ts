@@ -14,7 +14,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { createChangedCiLintPlan } from "../../scripts/check-changed.mts";
 import { SOURCE_CHANNEL_TEST_POLICY } from "../../scripts/lib/ci-node-test-plan.mts";
 import { startupCorpusTestFiles } from "../vitest/vitest.startup-corpus-paths.mjs";
-import { uiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
+import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 import {
   evaluateWorkflowExpression,
   quoteShell,
@@ -28,7 +28,7 @@ import {
 export const CI_MANIFEST_FIXTURE_TARGETS = {
   ui: ["ui/src/fixture-1.test.ts", "ui/src/fixture-2.test.ts", "ui/src/fixture-3.test.ts"],
   mocked: Array.from({ length: 12 }, (_, index) => `ui/src/e2e/fixture-${index + 1}.e2e.test.ts`),
-  real: uiE2eRealGatewayTestFiles.slice(0, 2),
+  real: getUiE2eRealGatewayTestFiles().slice(0, 2),
   browser: ["extensions/browser/chrome-extension/bootstrap.chromium.test.ts"],
   windows: Array.from({ length: 5 }, (_, index) => `test/windows-part-${index + 1}.test.ts`),
 };
@@ -604,11 +604,13 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
     for (const name of [
       "release-context.mjs",
       "release-version.mjs",
+      "schema-reader-floor-files.mjs",
       "ci-ios-smoke-plan.mjs",
       "ci-blacksmith-capacity.mjs",
       "ci-node-test-capacity.mts",
       "vitest-shard-metadata.mts",
       "ci-skills-python-plan.mjs",
+      "ci-test-observation-paths.mts",
       "ci-test-observations.mjs",
       "changed-path-facts.mjs",
     ]) {
@@ -742,6 +744,7 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
         OPENCLAW_CI_RUNNER_PROFILE: options.runnerProfile ?? options.runnerBackend ?? "blacksmith",
         OPENCLAW_CI_NODE_RUNNER_BACKEND: options.nodeRunnerBackend ?? "",
         OPENCLAW_CI_TEST_RUNTIME_POLICY: "",
+        OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS: "true",
         OPENCLAW_CI_RUN_SKILLS_PYTHON: "true",
         OPENCLAW_CI_RUN_WINDOWS: "true",
         OPENCLAW_CI_WORKFLOW_REVISION: "b".repeat(40),

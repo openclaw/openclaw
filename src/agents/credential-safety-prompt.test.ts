@@ -18,4 +18,20 @@ describe("buildCredentialSafetyPrompt", () => {
     expect(prompt.includes("say how they were used or stored")).toBe(lines > 2);
     expect(prompt).not.toContain("legacy-secrets-tool");
   });
+
+  it.each([false, true])(
+    "omits group-login and channel-setup bullets when messaging is unavailable (controls=%s)",
+    (controlToolsAvailable) => {
+      const prompt = buildCredentialSafetyPrompt({
+        controlToolsAvailable,
+        messagingAvailable: false,
+      });
+
+      expect(prompt.split("\n")).toHaveLength(2);
+      expect(prompt).toContain("Permission blocks:");
+      expect(prompt).toContain("User-supplied credentials:");
+      expect(prompt).not.toContain("Group login or pairing:");
+      expect(prompt).not.toContain("openclaw channels add <channel>");
+    },
+  );
 });

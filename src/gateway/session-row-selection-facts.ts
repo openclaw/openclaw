@@ -17,6 +17,7 @@ export type SelectionRow = {
 
 const presentationFields = new Set<string>([
   "activeWriterRunId",
+  "idleSummary",
   "activitySummary",
   "sessionDiffBaseline",
   "sessionDiffBaselineCapture",
@@ -28,6 +29,7 @@ const presentationFields = new Set<string>([
   "outputTokens",
   "cacheRead",
   "cacheWrite",
+  "cacheUnmeasuredInput",
   "estimatedCostUsd",
   "contextTokens",
   "contextTokensSource",
@@ -52,6 +54,15 @@ export function sameSelectionFacts(previous: SelectionRow, next: SelectionRow) {
   if (previous.entry === next.entry) {
     return true;
   }
+  // Goal summaries in search text read token usage, so usage is a selection fact for goal rows.
+  if (
+    (previous.entry.goal || next.entry.goal) &&
+    (previous.entry.totalTokens !== next.entry.totalTokens ||
+      previous.entry.totalTokensFresh !== next.entry.totalTokensFresh ||
+      previous.entry.totalTokensVersion !== next.entry.totalTokensVersion)
+  ) {
+    return false;
+  }
   return sameSelectionEntry(previous.entry, next.entry);
 }
 
@@ -62,6 +73,7 @@ export function sameActivityFacetFacts(previous: SelectionRow, next: SelectionRo
     previous.agentId === next.agentId &&
     previous.storeTarget.storePath === next.storeTarget.storePath &&
     before.visibility === after.visibility &&
+    before.createdVia === after.createdVia &&
     before.incognito === after.incognito &&
     sessionActivityTimestamp(before) === sessionActivityTimestamp(after) &&
     before.participantCount === after.participantCount &&

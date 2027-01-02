@@ -84,8 +84,10 @@ export function buildGatewaySessionSnapshot(params: {
     archivedAt: sessionRow.archivedAt ?? null,
     archivedBy: sessionRow.archivedBy ?? null,
     archiveReason: sessionRow.archiveReason ?? null,
+    archivedWithParent: sessionRow.archivedWithParent ?? null,
     pinned: params.includeLegacyPins ? (sessionRow.pinned ?? false) : undefined,
     sidebarRoot: sessionRow.sidebarRoot ?? false,
+    sidebarParentKey: sessionRow.sidebarParentKey ?? null,
     pinnedAt: params.includeLegacyPins ? (sessionRow.pinnedAt ?? null) : undefined,
     snoozedUntil: sessionRow.snoozedUntil ?? null,
     snoozedAt: sessionRow.snoozedAt ?? null,
@@ -124,6 +126,7 @@ export function buildGatewaySessionSnapshot(params: {
     subagentRole: sessionRow.subagentRole,
     subagentControlScope: sessionRow.subagentControlScope,
     createdVia: sessionRow.createdVia,
+    createdSurface: sessionRow.createdSurface ?? null,
     createdAt: sessionRow.createdAt,
     forkSource: sessionRow.forkSource,
     previousSessionId: sessionRow.previousSessionId,
@@ -188,6 +191,9 @@ export function buildGatewaySessionSnapshot(params: {
     backgroundProcessCount: sessionRow.backgroundProcessCount ?? null,
     waitingForBackgroundProcess: sessionRow.waitingForBackgroundProcess ?? null,
     yieldWaitReasons: sessionRow.yieldWaitReasons ?? null,
+    ...(omitUnscopedGlobalGoal
+      ? {}
+      : { goalWaitingChildren: sessionRow.goalWaitingChildren ?? null }),
     ...(params.activeRunState == null
       ? {}
       : {
@@ -223,6 +229,8 @@ export function buildGatewaySessionSnapshot(params: {
   }
   if (sessionRow.key === "global" && !params.agentId) {
     delete session.goal;
+    delete session.goalRunState;
+    delete session.goalWaitingChildren;
   }
   if ((sessionRow.key === "global" || sessionRow.key === "unknown") && !params.agentId) {
     delete session.swarm;

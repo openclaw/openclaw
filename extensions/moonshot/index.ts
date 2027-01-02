@@ -71,11 +71,11 @@ export default defineSingleProviderPluginEntry({
     ],
     catalog: {
       discoveryMode: "strict",
-      buildProvider: buildMoonshotProvider,
-      buildStaticProvider: buildMoonshotProvider,
       allowExplicitBaseUrl: true,
       liveModelDiscovery: true,
     },
+    matchesContextOverflowError: ({ errorMessage }) =>
+      /\binput token length too long\b/i.test(errorMessage),
     normalizeResolvedModel: (ctx) =>
       ({
         ...ctx.model,

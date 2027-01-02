@@ -1,10 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { bindGroupThreadToolReply } from "../../auto-reply/group-thread-context.js";
 import {
   captureExternalSessionCommitGuard,
   composePreparedOnlySessionSource,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import {
+  readScheduledRequesterCeiling,
+  readScheduledRequesterProfileId,
+} from "../../cron/execution-context-registry.js";
 import { createCronMutationCompletion } from "../../cron/mutation-completion.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
@@ -52,6 +57,7 @@ import { runWithGatewaySessionSpawnContext } from "./gateway-session-spawn-conte
 import { callGatewayTool } from "./gateway.js";
 
 type InProcessGatewayCallOptions = {
+  scopes?: CallGatewayOptions["scopes"];
   onExecution?: (execution: Promise<void>) => void;
   resolveGatewayContext?: GatewayContextResolver;
   sessionMutationCommitGuard?: () => void;
@@ -412,15 +418,17 @@ export function bindAgentToolGatewayRequest(options?: {
   const runInCallerContext = AsyncLocalStorage.snapshot();
   return async <T>(request: AgentToolGatewayRequest): Promise<T> =>
     await runInCallerContext(
-      bindSessionSendDeliveryContext(() =>
-        callAgentToolGatewayRequestBound<T>(
-          request,
-          resolveGatewayContext,
-          agentToolGatewayRuntimeIdentities.get(request),
-          assertCallerCurrent,
-          (!resolver && !admitted) ||
-            (options?.hostedOnly === true && admitted?.localEmbedded === true),
-          options?.forwardAbortSignal,
+      bindSessionSendDeliveryContext(
+        bindGroupThreadToolReply(() =>
+          callAgentToolGatewayRequestBound<T>(
+            request,
+            resolveGatewayContext,
+            agentToolGatewayRuntimeIdentities.get(request),
+            assertCallerCurrent,
+            (!resolver && !admitted) ||
+              (options?.hostedOnly === true && admitted?.localEmbedded === true),
+            options?.forwardAbortSignal,
+          ),
         ),
       ),
     );
@@ -461,6 +469,7 @@ async function callInProcessGatewayToolBound<T>(
     {
       method,
       params,
+      scopes: options.scopes,
       agentToolCaller,
       sessionMutationCommitGuard: options.sessionMutationCommitGuard,
       signal: options.signal,
@@ -533,12 +542,26 @@ export async function callInProcessGatewayToolWithCreation<T = Record<string, un
   creation: TrustedSessionCreation,
   options: Omit<InProcessGatewayCallOptions, "onExecution"> = {},
 ): Promise<T> {
+  const caller = getGatewayToolCallerIdentity();
+  const operatorProfileId = resolveGatewayToolOperatorSelection().operatorAuthority?.profileId;
+  const scheduledProfileId = operatorProfileId
+    ? undefined
+    : readScheduledRequesterProfileId(caller);
+  const scopeLimit = scheduledProfileId && readScheduledRequesterCeiling(caller)?.scopes;
   const requesterProfileId =
-    resolveGatewayToolOperatorSelection().operatorAuthority?.profileId ??
+    operatorProfileId ??
+    scheduledProfileId ??
     creation.requesterProfileId ??
-    requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin);
+    requesterCreatorProfileId(caller?.requesterOrigin);
   const trustedCreation =
-    creation.via === "spawn" && requesterProfileId ? { ...creation, requesterProfileId } : creation;
+    creation.via === "spawn" && requesterProfileId
+      ? {
+          ...creation,
+          requesterProfileId,
+          ...(scheduledProfileId ? { startedByAutomation: true as const } : {}),
+          ...(scopeLimit ? { scopeLimit } : {}),
+        }
+      : creation;
   return await callInProcessGatewayToolBound(method, params, {
     ...options,
     sessionCreation: trustedCreation,

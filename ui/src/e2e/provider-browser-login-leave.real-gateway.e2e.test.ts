@@ -5,9 +5,11 @@ import { expect, it } from "vitest";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installProviderFromCatalog, openProviderCatalog } from "./model-providers.test-support.ts";
 import {
   loginOrigin,
   loginProvider,
+  connectPairedGateway,
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
@@ -37,23 +39,13 @@ const suite = createControlUiE2eSuite({
 
 async function connect(page: Page): Promise<void> {
   await page.goto(`${loginOrigin}/settings/model-providers`);
-  const secret = page.getByLabel("Gateway secret", { exact: true });
-  await secret.waitFor();
-  await secret.fill(fixture.instance.gatewayToken);
-  await page.locator(".login-gate__connect").click();
-  await page.locator('[data-kind="pairing-required"]').waitFor();
-  const devices = await fixture.instance.cli(["devices", "list", "--json"]);
-  expect(devices.code, devices.stderr).toBe(0);
-  const pending = JSON.parse(devices.stdout).pending;
-  expect(pending).toHaveLength(1);
-  const approved = await fixture.instance.cli(["devices", "approve", pending[0].requestId]);
-  expect(approved.code, approved.stderr).toBe(0);
-  await waitForControlUiGatewayReady(page);
+  await connectPairedGateway(page, fixture.instance);
 }
 
 async function beginSignIn(page: Page, context: BrowserContext): Promise<Page> {
+  await openProviderCatalog(page);
   await page.locator("[data-models-catalog-search]").fill(loginProvider);
-  await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+  await installProviderFromCatalog(page, loginProvider);
   const method = page
     .locator("openclaw-modal-dialog")
     .getByRole("button", { name: loginLabel, exact: true });

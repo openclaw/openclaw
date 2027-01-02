@@ -16,21 +16,27 @@ export function renderPendingPairingRequestsTable(params: {
   };
 }) {
   const { pending, paired, now, tableWidth, theme } = params;
-  const approvedByNode = new Map(paired.map((node) => [node.nodeId, node.commands]));
-  const commandDetails = pending.flatMap((request) => {
+  const approvedByNode = new Map(paired.map((node) => [node.nodeId, node]));
+  const details: string[] = [];
+  for (const request of pending) {
+    const approved = approvedByNode.get(request.nodeId);
     const commands = filterStringEntries(request.commands);
-    if (commands.length === 0) {
-      return [];
+    if (commands.length > 0) {
+      const known = Array.isArray(approved?.commands) ? new Set(approved.commands) : undefined;
+      const commandList = commands
+        .map((command) => `${command}${known && !known.has(command) ? " (new)" : ""}`)
+        .join(", ");
+      details.push(terminalText`${request.requestId}: commands ${commandList}`);
     }
-    const approvedCommands = approvedByNode.get(request.nodeId);
-    const approved = Array.isArray(approvedCommands)
-      ? new Set(filterStringEntries(approvedCommands))
-      : undefined;
-    const commandList = commands
-      .map((command) => `${command}${approved && !approved.has(command) ? " (new)" : ""}`)
-      .join(", ");
-    return [terminalText`${request.requestId}: commands ${commandList}`];
-  });
+    if (Array.isArray(approved?.caps)) {
+      const known = new Set(approved.caps);
+      const added = filterStringEntries(request.caps).filter((cap) => !known.has(cap));
+      if (added.length > 0) {
+        const capabilities = added.map((cap) => `${cap} (new)`).join(", ");
+        details.push(terminalText`${request.requestId}: capabilities ${capabilities}`);
+      }
+    }
+  }
   const rows = pending.map((r) => ({
     Request: terminalText`${r.requestId}`,
     Node: terminalText`${r.displayName?.trim() || r.nodeId}`,
@@ -52,6 +58,6 @@ export function renderPendingPairingRequestsTable(params: {
   }).trimEnd();
   return {
     heading: theme.heading("Pending"),
-    table: [table, ...commandDetails].join("\n"),
+    table: [table, ...details].join("\n"),
   };
 }

@@ -8,11 +8,12 @@ import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayClientInfo
-import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewaySessionRouting
+import ai.openclaw.app.gateway.gatewayTestConnectOptions
+import ai.openclaw.app.gateway.gatewayWebSocketUpgrade
 import ai.openclaw.app.gateway.testDeviceIdentityStore
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.NativeText
@@ -75,10 +76,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -1248,12 +1246,19 @@ class TalkModeManagerTest {
 
         val notice = checkNotNull(proof.manager.failureNotice.value) { "The failed reply must stay noticed while Talk listens again" }
         assertEquals("Speak failed: synthesis failed", notice.text)
+        assertEquals("Synthetic native reply", notice.unspokenReply)
         proof.manager.acknowledgeFailure(notice)
         assertNull(proof.manager.failureNotice.value)
         assertEquals(
           "Listening — Native Talk: Gateway did not advertise GPT-Live relay support; using device speech recognition and configured Talk voice.",
           proof.manager.statusText.value,
         )
+
+        val conversation = proof.manager.conversation
+        assertEquals(listOf("Speak this reply", "Synthetic native reply"), conversation.value.map { it.text })
+        proof.manager.setEnabled(false)
+        proof.manager.setEnabled(true)
+        assertTrue("A new conversation must not open on earlier words", conversation.value.isEmpty())
       }
     }
 
@@ -2351,6 +2356,91 @@ class TalkModeManagerTest {
         assertArrayEquals(byteArrayOf(1, 2, 3, 4), proof.writes.single().second)
         manager.stopTts()
       }
+    }
+
+  @Test
+  fun retainsVoiceAcrossRepliesExceptOnceAndClearsItForAnotherGateway() =
+    runBlocking {
+      installSpeechRecognitionService()
+      val provider = AtomicReference("elevenlabs")
+      val failNextConfig = AtomicBoolean(false)
+      val requests = ConcurrentLinkedQueue<JsonObject>()
+      val replies =
+        listOf(
+          "{\"voice\":\"temporary\",\"once\":true}\nOne reply only.",
+          "Use the configured voice.",
+          "{\"voice\":\"retained\"}\nKeep this voice.",
+          "Keep using the selected voice.",
+          "{\"voice\":\"temporary\",\"once\":true}\nOne reply only again.",
+          "Return to the selected voice.",
+          "{\"voice\":\"rejected\"}\nTry an unavailable voice.",
+          "Keep the last accepted voice.",
+        )
+      withStartedTalk(
+        responseForRequest = { request, _ ->
+          if (request.getValue("method").jsonPrimitive.content == "talk.config") {
+            """{"config":{"talk":{"provider":"${provider.get()}","resolved":{"provider":"${provider.get()}","config":{}},"realtime":{"mode":"stt-tts"}}}}"""
+          } else {
+            null
+          }
+        },
+        interceptRequest = { request, socket ->
+          if (request.getValue("method").jsonPrimitive.content == "talk.config" && failNextConfig.compareAndSet(true, false)) {
+            socket.send("""{"type":"res","id":${request.getValue("id")},"ok":false,"error":{"code":"UNAVAILABLE","message":"Config unavailable"}}""")
+            true
+          } else if (request.getValue("method").jsonPrimitive.content != "talk.speak") {
+            false
+          } else {
+            val params = request.getValue("params").jsonObject
+            requests.add(params)
+            val response =
+              if (params["voiceId"] == JsonPrimitive("rejected")) {
+                """"ok":false,"error":{"code":"UNAVAILABLE","message":"Voice unavailable","details":{"reason":"synthesis_failed"}}"""
+              } else {
+                """"ok":true,"payload":{"provider":"${provider.get()}","outputFormat":"mp3_44100_128","audioBase64":"AQIDBA=="}"""
+              }
+            socket.send("""{"type":"res","id":${request.getValue("id")},$response}""")
+            true
+          }
+        },
+      ) { proof ->
+        val manager =
+          TalkModeManager(
+            RuntimeEnvironment.getApplication(),
+            proof.scope,
+            proof.session,
+            isConnected = { true },
+            talkAudioPlayer = FakeTalkAudioPlayer().apply { finished.complete(Unit) },
+          )
+
+        suspend fun speak(reply: String) {
+          val speech = proof.scope.async { manager.speakAssistantReply(reply) }
+          awaitTalkWork(proof) { speech.isCompleted }
+          speech.await()
+        }
+        try {
+          for (reply in replies) speak(reply)
+          failNextConfig.set(true)
+          manager.handleGatewayEvent("config.changed", null)
+          speak("{\"voice\":\"recovered\"}\nAccept a voice while configuration is unavailable.")
+          speak("Keep the voice when configuration recovers.")
+          manager.handleGatewayEvent("config.changed", null)
+          speak("Keep the voice after an unrelated config refresh.")
+          provider.set("openai")
+          manager.handleGatewayEvent("config.changed", null)
+          speak("Use the new provider configured voice.")
+          speak("{\"voice\":\"coral\"}\nSelect a voice for the new provider.")
+          speak("Keep the new provider voice.")
+          manager.onGatewayScopeChanging()
+          speak("Use the new Gateway configured voice.")
+        } finally {
+          manager.stopAllCapture()
+        }
+      }
+      assertEquals(
+        listOf("temporary", null, "retained", "retained", "temporary", "retained", "rejected", "retained", "recovered", "recovered", "recovered", null, "coral", "coral", null),
+        requests.map { it["voiceId"]?.jsonPrimitive?.content },
+      )
     }
 
   @Test
@@ -3997,34 +4087,20 @@ class TalkModeManagerTest {
     try {
       try {
         server.enqueue(
-          MockResponse().withWebSocketUpgrade(
-            object : WebSocketListener() {
-              override fun onOpen(
-                webSocket: WebSocket,
-                response: Response,
-              ) {
-                webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"talk-playback-test","ts":1700000000123}}""")
+          gatewayWebSocketUpgrade({ """{"type":"event","event":"connect.challenge","payload":{"nonce":"talk-playback-test","ts":1700000000123}}""" }) { webSocket, text ->
+            val request = Json.parseToJsonElement(text).jsonObject
+            if (request["type"]?.jsonPrimitive?.content != "req") return@gatewayWebSocketUpgrade
+            if (interceptRequest(request, webSocket)) return@gatewayWebSocketUpgrade
+            val id = request.getValue("id").jsonPrimitive.content
+            val payload =
+              responseForRequest(request, webSocket) ?: when (request.getValue("method").jsonPrimitive.content) {
+                "connect" -> """{"features":{"methods":["talk.voice.get","talk.voice.set","talk.voice.complete"],"capabilities":["talk-session-close-disposition"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
+                "talk.config" -> """{"config":{}}"""
+                "talk.session.create" -> """{"relaySessionId":"playback-relay"}"""
+                else -> "{}"
               }
-
-              override fun onMessage(
-                webSocket: WebSocket,
-                text: String,
-              ) {
-                val request = Json.parseToJsonElement(text).jsonObject
-                if (request["type"]?.jsonPrimitive?.content != "req") return
-                if (interceptRequest(request, webSocket)) return
-                val id = request.getValue("id").jsonPrimitive.content
-                val payload =
-                  responseForRequest(request, webSocket) ?: when (request.getValue("method").jsonPrimitive.content) {
-                    "connect" -> """{"features":{"methods":["talk.voice.get","talk.voice.set","talk.voice.complete"],"capabilities":["talk-session-close-disposition"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
-                    "talk.config" -> """{"config":{}}"""
-                    "talk.session.create" -> """{"relaySessionId":"playback-relay"}"""
-                    else -> "{}"
-                  }
-                webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":$payload}""")
-              }
-            },
-          ),
+            webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":$payload}""")
+          },
         )
         server.start()
         session.connect(
@@ -4040,12 +4116,9 @@ class TalkModeManagerTest {
           bootstrapToken = null,
           password = null,
           options =
-            GatewayConnectOptions(
+            gatewayTestConnectOptions(
               role = "operator",
               scopes = listOf("operator.admin"),
-              caps = emptyList(),
-              commands = emptyList(),
-              permissions = emptyMap(),
               client = GatewayClientInfo("openclaw-android", "Android playback test", "1.0.0-test", "android", "ui", "playback-test", "android", "test"),
             ),
         )
@@ -4098,6 +4171,7 @@ class TalkModeManagerTest {
     synthesizer.result.complete(
       TalkSpeakResult.Success(
         TalkSpeakAudio(byteArrayOf(1, 2, 3), "mp3_44100_128", "audio/mpeg", ".mp3"),
+        provider = "elevenlabs",
       ),
     )
   }

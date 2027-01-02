@@ -14,6 +14,7 @@ import {
   createGatewayBenchEnv,
   writeGatewayBenchConfig,
 } from "../lib/gateway-bench-runtime.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 
 const { values } = parseArgs({
   options: {
@@ -126,10 +127,7 @@ function exitOf(child: ChildProcess) {
 async function freePort() {
   for (;;) {
     const server = createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
+    await listenOnLoopback(server);
     const address = server.address();
     assert(address && typeof address !== "string");
     await new Promise<void>((resolve, reject) => {

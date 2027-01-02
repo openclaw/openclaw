@@ -15,7 +15,9 @@ export type WorkspaceFilesystemMutation =
       relativePath: string;
       strictWorkspaceRoot?: boolean;
       boundary: "workspace" | "sandbox";
-      effect: { type: "write" | "create"; content: string } | { type: "remove" | "mkdir" };
+      effect:
+        | { type: "write" | "create"; content: string; executableBits?: number }
+        | { type: "remove" | "mkdir" };
     }
   | {
       kind: "publish" | "seed" | "purpose";
@@ -24,6 +26,16 @@ export type WorkspaceFilesystemMutation =
       content: string | Uint8Array;
     }
   | { kind: "remove"; dir: string; name: string }
+  | {
+      kind: "stage-input";
+      dir: string;
+      sourcePath: string;
+      destination: string;
+      prepareDirectory?: string;
+      reuseKey?: string;
+      maxBytes: number;
+    }
+  | { kind: "remove-empty-input"; dir: string; directory: string }
   | { kind: "copy"; dir: string; seed?: string }
   | { kind: "git-init"; dir: string };
 
@@ -57,7 +69,12 @@ export type WorkspaceFilesystemCommand = {
 };
 
 export type WorkspaceFilesystemReply =
-  | { type: "workspace"; created: boolean; filesystem: WorkspaceFilesystemEvidence[] }
+  | {
+      type: "workspace";
+      created: boolean;
+      stagedPath?: string;
+      filesystem: WorkspaceFilesystemEvidence[];
+    }
   | {
       type: "workspace-legacy-reset";
       removedPaths: string[];
@@ -79,7 +96,6 @@ export type WorkspaceFilesystemReply =
 export type WorkspaceFileSourceIdentity = readonly [
   canonicalPath: string,
   stat: FileIdentityStat | undefined,
-  workspaceRelativePath?: string,
 ];
 
 export type WorkspaceGuardedReadResult =
@@ -89,16 +105,14 @@ export type WorkspaceGuardedReadResult =
 export type WorkspaceFilesystemReadCommand = {
   type: "workspace-read";
   nativeMode: FsSafeNativeMode;
-  input: {
-    filePath: string;
-    workspaceDir: string;
-    rejectAliases?: boolean;
-  };
+  workspaceDir: string;
+  filePaths: string[];
+  rejectAliases?: boolean;
 };
 
 export type WorkspaceFilesystemReadReply = {
   type: "workspace-read";
-  result:
+  results: Array<
     | Extract<WorkspaceGuardedReadResult, { ok: true }>
     | {
         ok: false;
@@ -106,5 +120,6 @@ export type WorkspaceFilesystemReadReply = {
         error?: NativeWorkerFailure;
         fsCode?: FsSafeErrorCode;
         details?: Readonly<Record<string, unknown>>;
-      };
+      }
+  >;
 };

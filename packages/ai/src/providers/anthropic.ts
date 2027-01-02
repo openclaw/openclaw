@@ -5,10 +5,12 @@ import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.j
 import type { AnthropicContextManagementOptions, AnthropicOptions } from "../provider-options.js";
 import {
   isDirectAnthropicModel,
+  resolveAnthropicRequestCache,
   supportsAnthropicServerSideFallback,
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
 import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
+import { withRequestCompression } from "../transports/compressed-request-fetch.js";
 import { withModelRequestBodyBytes } from "../transports/model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "../transports/session-affinity.js";
 import { streamFragmentError } from "../transports/transport-utils.js";
@@ -27,7 +29,6 @@ import {
   prepareClaudeNoPrefillRequestContext,
   supportsClaudeAdaptiveThinking,
 } from "./anthropic-model-contract.js";
-import { resolveCacheRetention } from "./cache-retention.js";
 import { resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders } from "./github-copilot-headers.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
@@ -71,14 +72,15 @@ async function* iterateAnthropicEvents(
   response: Response,
   decoder: typeof AnthropicStream,
   signal?: AbortSignal,
-): AsyncGenerator<RawMessageStreamEvent> {
+): AsyncGenerator<RawMessageStreamEvent | { type: "error"; error: Error }> {
   if (!response.body) {
     throw new Error("Attempted to iterate over an Anthropic response with no body");
   }
 
   for await (const sse of decoder.rawEvents(response)) {
     if (sse.event === "error") {
-      throw new Error(sse.data);
+      yield { type: "error", error: new Error(sse.data) };
+      return;
     }
 
     notifyLlmRequestActivity(signal);
@@ -101,7 +103,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
   options,
 ) => {
   const stream = new AssistantMessageEventStream();
-  const requestContext = prepareClaudeNoPrefillRequestContext(model, context);
+  const requestContext = prepareClaudeNoPrefillRequestContext(model, context, options);
   let requestOptions = options;
   if (options?.thinkingEnabled === true && !supportsClaudeAdaptiveThinking(model)) {
     const budgetTokens = options.thinkingBudgetTokens ?? ANTHROPIC_MIN_THINKING_BUDGET_TOKENS;
@@ -122,14 +124,22 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
       let serverSideFallback = false;
       let directApiKeyBetaHeader: string | undefined;
       let claudeCodeVersion: string | undefined;
+      if (!client && requestOptions?.createClient) {
+        const modelFetch = getAiTransportHost().buildModelFetch(model);
+        client = await requestOptions.createClient({
+          baseURL: model.baseUrl,
+          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
+          maxRetries: 0,
+        });
+        // Payload policy reads the built client (for example the Vertex region for cache TTLs).
+        requestOptions = { ...requestOptions, client };
+      }
       if (!client) {
         const apiKey = requestOptions?.apiKey ?? getEnvApiKey(model.provider) ?? "";
         const dynamicHeaders =
           model.provider === "github-copilot"
             ? buildCopilotDynamicHeaders(requestContext.messages)
             : undefined;
-        const cacheRetention = requestOptions?.cacheRetention ?? resolveCacheRetention();
-        const sessionId = cacheRetention === "none" ? undefined : requestOptions?.sessionId;
         const thinkingEnabled = requestOptions?.thinkingEnabled === true;
         const interleavedThinking = requestOptions?.interleavedThinking ?? true;
         const useFineGrainedToolStreamingBeta =
@@ -152,7 +162,9 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const clientOptions = {
           baseURL: model.baseUrl,
           dangerouslyAllowBrowser: true,
-          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
+          fetch: modelFetch
+            ? withModelRequestBodyBytes(requestOptions, withRequestCompression(modelFetch))
+            : undefined,
           maxRetries: 0,
         };
         const baseHeaders = {
@@ -206,8 +218,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           defaultHeaders = Object.assign(
             {},
             baseHeaders,
-            sessionId && getAnthropicCompat(model).sendSessionAffinityHeaders
-              ? { "x-session-affinity": sessionId }
+            requestOptions?.sessionId &&
+              getAnthropicCompat(model).sendSessionAffinityHeaders &&
+              resolveAnthropicRequestCache(model, requestOptions, "provider").cacheControl
+              ? { "x-session-affinity": requestOptions.sessionId }
               : {},
             model.headers,
             optionsHeaders,

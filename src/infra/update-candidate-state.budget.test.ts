@@ -103,10 +103,11 @@ async function fixtureEventBeforeSettlement(
   await Promise.race([receipt, settled]);
 }
 
-it("keeps one-shot state worker stdout parseable with SQLite debug logging enabled", async ({
+it("keeps state workers usable with debug logging and a missing temporary directory", async ({
   signal,
 }) => {
   const root = await fs.realpath(tempDirs.make("state-worker-json-"));
+  vi.spyOn(os, "tmpdir").mockReturnValue(path.join(root, "missing"));
   const stateDir = path.join(root, "source");
   const database = path.join(stateDir, "state", "openclaw.sqlite");
   await fs.mkdir(path.dirname(database), { recursive: true });
@@ -125,7 +126,7 @@ it("keeps one-shot state worker stdout parseable with SQLite debug logging enabl
       OPENCLAW_STATE_DIR: stateDir,
       OPENCLAW_LOG_LEVEL: "debug",
     },
-    databases: [{ path: database, sizeBytes: (await fs.stat(database, { bigint: true })).size }],
+    databases: await readUpdateStateDatabaseSizes([database], workerOptions(root, signal)),
   };
   const inspectionPlan = parseUpdateStateInspectionWorker(
     await runUpdateStateInspectionWorker({

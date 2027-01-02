@@ -38,7 +38,7 @@ describe("Doctor Gateway close note output", { concurrent: false }, () => {
 
   beforeAll(async () => {
     state = await createOpenClawTestState({
-      label: "doctor-close-output",
+      label: "doctor-close-output-two",
       env: {
         OPENCLAW_GATEWAY_URL: undefined,
         OPENCLAW_GATEWAY_PORT: undefined,
@@ -231,7 +231,8 @@ describe("Doctor Gateway close note output", { concurrent: false }, () => {
     async ({ registered, reason, forbidden }) => {
       registerSecretValueForRedaction(registered);
       const output = await captureCloseNote(`remote ${reason}`);
-      expectText(output, ["remote", "***"], forbidden);
+      const closeNote = output.split("Gateway connection", 1)[0] ?? "";
+      expectText(closeNote, ["remote", "***"], forbidden);
     },
   );
 

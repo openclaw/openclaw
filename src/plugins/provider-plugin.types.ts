@@ -1,3 +1,4 @@
+import type { TransportStream } from "@openclaw/ai/transports";
 import type { AgentMessage, StreamFn } from "../../packages/agent-core/src/types.js";
 import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
 import type { ProviderFailoverReason } from "../agents/failover/signal.js";
@@ -149,7 +150,7 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
   resolveConfigApiKey?: (ctx: ProviderResolveConfigApiKeyContext) => string | null | undefined;
   buildReplayPolicy?: (ctx: ProviderReplayPolicyContext) => ProviderReplayPolicy | null | undefined;
   /**
-   * @deprecated Use sanitizeReplayHistoryAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+   * @deprecated Use sanitizeReplayHistoryAsync; removal is pending until published plugins have migrated.
    * Provider-owned replay-history sanitization.
    *
    * Runs after OpenClaw performs generic transcript cleanup. Use this for
@@ -181,11 +182,13 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
     ctx: ProviderExtraParamsForTransportContext,
   ) => ProviderExtraParamsForTransportResult | null | undefined;
   createStreamFn?: (ctx: ProviderCreateStreamFnContext) => StreamFn | null | undefined;
+  resolveRequestOutputTokens?: TransportStream["resolveOutputTokens"];
   transportIgnoresBaseUrl?: boolean;
   supportsSystemPromptCacheBoundary?: boolean;
   wrapStreamFn?: (ctx: ProviderWrapStreamFnContext) =>
     | (StreamFn & {
         preservesGenericCompatibility?: boolean;
+        resolveRequestOutputTokens?: TransportStream["resolveOutputTokens"];
       })
     | null
     | undefined;

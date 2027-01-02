@@ -1,6 +1,9 @@
 import type { Model } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
-import { resolveAnthropicTransportOptions } from "./anthropic-transport-options.js";
+import {
+  applyAnthropicThinkingOptions,
+  resolveAnthropicTransportOptions,
+} from "./anthropic-transport-options.js";
 
 const model = (id: string): Model<"anthropic-messages"> => ({
   id,
@@ -21,5 +24,15 @@ it.each([
   ["claude-opus-5-5", 128_000],
   ["claude-sonnet-4-6", 32_000],
 ])("uses the catalog output cap for %s", (id, expected) => {
-  expect(resolveAnthropicTransportOptions(model(id), {}, "sk-test").maxTokens).toBe(expected);
+  expect(resolveAnthropicTransportOptions(model(id), {}).maxTokens).toBe(expected);
 });
+
+it.each([undefined, Number.NaN, 0, -10, -Infinity, Infinity])(
+  "preserves the provider budget for manual thinking with capacity %s",
+  (maxTokens) => {
+    const selected = Object.assign(model("claude-3-7-sonnet-20250219"), { maxTokens });
+    const resolved = { maxTokens: 360 };
+    applyAnthropicThinkingOptions(selected, resolved, { reasoning: "low" }, "provider");
+    expect(resolved).toMatchObject({ maxTokens: 360, thinkingEnabled: false });
+  },
+);

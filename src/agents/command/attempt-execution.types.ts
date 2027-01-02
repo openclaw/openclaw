@@ -22,6 +22,7 @@ export type AgentAttemptParams = Pick<
     preparedRunAdmission: PreparedAgentRunAdmission;
     providerOverride: string;
     modelOverride: string;
+    modelSelectionLocked?: boolean;
     modelHasVision?: boolean;
     modelThinkingCapability?: RunEmbeddedAgentInternalParams["modelThinkingCapability"];
     preparedModelProfile?: RunEmbeddedAgentInternalParams["preparedModelProfile"];
@@ -41,6 +42,7 @@ export type AgentAttemptParams = Pick<
     preserveCliSessionBinding?: boolean;
     resolvedThinkLevel: ThinkLevel;
     thinkingExplicit?: boolean;
+    thinkingTurnExplicit?: boolean;
     fastMode?: FastMode;
     fastModeStartedAtMs?: number;
     fastModeAutoOnSeconds?: number;
@@ -78,6 +80,7 @@ export type AgentAttemptParams = Pick<
     onLifecycleGenerationChanged?: (lifecycleGeneration: string) => void;
     onCompactionAccounting?: RunEmbeddedAgentInternalParams["onCompactionAccounting"];
     onSuccessfulAuthProfile?: (selection: CommandMaintenanceProfiles) => void;
+    beforeRecoveryCompaction?: RunEmbeddedAgentInternalParams["beforeRecoveryCompaction"];
   };
 
 export type CommandMaintenanceProfiles = Pick<

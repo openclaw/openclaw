@@ -196,6 +196,34 @@ class GatewayExecApprovalParsingTest {
   }
 
   @Test
+  fun participantApprovalDecodesReviewFieldsAndOffersAllowOnceAndDeny() {
+    fun payload(
+      canDecide: String = "true",
+      hasReviewEvidence: String = "true",
+    ): String =
+      """
+      {"approval":{
+        "id":"plugin:participant-write","urlPath":"/approve/plugin%3Aparticipant-write","status":"pending",
+        "createdAtMs":100,"expiresAtMs":200,"canDecide":$canDecide,
+        "presentation":{
+          "kind":"plugin","title":"Allow Carol to use write?","description":"Carol is a participant in this session.",
+          "detail":"{\n  \"content\": \"a  b\\u{202E}\"\n}…[truncated]","hasReviewEvidence":$hasReviewEvidence,
+          "severity":"warning","toolName":"write","allowedDecisions":["allow-once","deny"]
+        }
+      },"canDecide":$canDecide}
+      """.trimIndent()
+
+    val pending =
+      parseGatewayExecApprovalGetPayload(payload(), json, "plugin:participant-write") as GatewayExecApprovalSnapshot.Pending
+    assertEquals(GatewayApprovalKind.Plugin, pending.summary.kind)
+    assertEquals(listOf("allow-once", "deny"), pending.summary.allowedDecisions)
+    assertEquals("{\n  \"content\": \"a  b\\u{202E}\"\n}…[truncated]", pending.summary.commandPreview)
+    assertTrue(parseGatewayExecApprovalGetPayload(payload(canDecide = "false"), json, "plugin:participant-write") is GatewayExecApprovalSnapshot.Pending)
+    assertNull(parseGatewayExecApprovalGetPayload(payload(canDecide = "\"yes\""), json, "plugin:participant-write"))
+    assertNull(parseGatewayExecApprovalGetPayload(payload(hasReviewEvidence = "1"), json, "plugin:participant-write"))
+  }
+
+  @Test
   fun unifiedParsingRejectsWrongOwnerIdentityAndMalformedVerdicts() {
     assertNull(
       parseGatewayExecApprovalGetPayload(
@@ -577,6 +605,24 @@ class GatewayExecApprovalParsingTest {
       approval = terminal(status = status, decision = decision),
       attribution = attribution,
     )
+
+  @Test
+  fun historyRestoresFinishedRequestsAndSkipsUnreadableOnes() {
+    val denied = terminalApproval("denied", "user", "deny")
+    val mine = denied.trimEnd().removeSuffix("}") + ""","source":{"sessionKey":"agent:main:main"},"resolver":{"kind":"device","id":"phone"}}"""
+    val records = parseGatewayExecApprovalHistory("""{"items":[$mine,{"id":"broken"},${pendingApproval()}]}""", Json, deviceId = "phone")
+    assertEquals(GatewayApprovalTerminalStatus.Denied, records.single().status)
+    assertEquals("agent:main:main", records.single().request.sessionKey)
+    assertTrue(records.single().resolvedHere)
+
+    val request = records.single().request.copy(expiresAtMs = 200)
+    val expired = GatewayExecApprovalInboxState(approvals = listOf(request)).withApprovals(emptyList(), nowMs = 201)
+    assertEquals(GatewayApprovalTerminalStatus.Expired, expired.records.single().status)
+    val winner = terminal(GatewayApprovalTerminalStatus.Allowed, "allow-once").copy(resolvedAtMs = 199)
+    val settled = expired.withApprovals(emptyList(), terminals = listOf(winner))
+    assertEquals(GatewayApprovalTerminalStatus.Allowed, settled.records.single().status)
+    assertEquals(199L, settled.records.single().resolvedAtMs)
+  }
 
   private fun terminal(
     status: GatewayApprovalTerminalStatus,

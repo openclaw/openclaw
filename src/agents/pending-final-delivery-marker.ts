@@ -19,6 +19,8 @@ export type PendingFinalDeliverySource = Readonly<
 
 type PersistPendingFinalDeliveryMarkerParams = {
   admittedSource?: PendingFinalDeliverySource;
+  sourceRunId?: string;
+  deliveryId?: string;
   agentId: string;
   deliver: boolean;
   sessionStore?: Record<string, SessionEntry>;
@@ -73,7 +75,7 @@ export async function persistPendingFinalDeliveryMarker(
   const now = Date.now();
   const expected = params.admittedSource ?? entry;
   const intentId = randomUUID();
-  const deliveryId = randomUUID();
+  const deliveryId = params.deliveryId ?? randomUUID();
   const persisted = await applySessionEntryReplacements<SessionEntry | undefined>({
     agentId: params.agentId,
     sessionKeys: [sessionKey],
@@ -94,6 +96,7 @@ export async function persistPendingFinalDeliveryMarker(
         ...current,
         pendingFinalDelivery: {
           kind: "transport-only",
+          ...(params.sourceRunId ? { sourceRunId: params.sourceRunId } : {}),
           intentId,
           deliveries: [{ id: deliveryId, state: "prepared" as const }],
           createdAt: now,

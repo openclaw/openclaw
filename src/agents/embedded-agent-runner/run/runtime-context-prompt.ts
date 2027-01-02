@@ -7,6 +7,7 @@ import {
   type UserMessage,
 } from "../../../llm/types.js";
 import {
+  appendCurrentInboundContext,
   isOpenClawSystemUpdateMessage,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   STEERING_RUNTIME_CONTEXT,
@@ -42,36 +43,6 @@ export type RuntimeContextCustomMessage = {
   timestamp: number;
 };
 
-export function appendCurrentInboundContext(
-  context: CurrentInboundPromptContext | undefined,
-  fragments: RuntimeContextFragment[],
-  legacyText = fragments.map((fragment) => fragment.text).join("\n\n"),
-): CurrentInboundPromptContext {
-  const inline = context?.promptJoiner === " ";
-  const append = (text?: string) =>
-    (inline ? [legacyText, text] : [text, legacyText]).filter(Boolean).join("\n\n");
-  return {
-    ...context,
-    text: append(context?.text),
-    ...(context?.participationAssessed
-      ? {
-          participationAssessed: {
-            text: append(context.participationAssessed.text),
-            fragments: [...context.participationAssessed.fragments, ...fragments],
-          },
-        }
-      : {}),
-    ...(context?.resumableText !== undefined
-      ? { resumableText: append(context.resumableText) }
-      : {}),
-    fragments: [
-      ...(context?.fragments ??
-        (context?.text ? [{ kind: "conversation-data" as const, text: context.text }] : [])),
-      ...fragments,
-    ],
-  };
-}
-
 export function buildCurrentInboundPrompt(params: {
   context: CurrentInboundPromptContext | undefined;
   prompt: string;
@@ -89,21 +60,31 @@ export async function appendWorkspaceDependencyNotice(
   context: CurrentInboundPromptContext | undefined,
   sandbox: SandboxContext | null | undefined,
 ) {
-  if (
-    sandbox?.workspaceSource !== "managed-worktree" ||
-    (await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules"))) ||
-    !(await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml")))?.isFile()
-  ) {
+  if (sandbox?.workspaceSource !== "managed-worktree") {
+    return context;
+  }
+  const lockfile = await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml"));
+  if (!lockfile?.isFile()) {
+    return context;
+  }
+  // A sandbox cloned from an older template keeps that template's install; checking out the
+  // session commit rewrites a changed lockfile, so it is newer than pnpm's install record.
+  const missing = !(await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules")));
+  const installed = missing
+    ? undefined
+    : await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules", ".modules.yaml"));
+  if (!missing && (!installed || installed.mtimeMs >= lockfile.mtimeMs)) {
     return context;
   }
   const installCommand =
     sandbox.docker.network === "none"
       ? "pnpm install --offline --frozen-lockfile"
       : "pnpm install --frozen-lockfile";
+  const state = missing ? "not installed" : "older than pnpm-lock.yaml";
   return appendCurrentInboundContext(context, [
     {
       kind: "runtime-instruction",
-      text: `At the start of this turn, dependencies are not installed in this workspace. If you need them, run \`${installCommand}\` from the repository root.`,
+      text: `At the start of this turn, dependencies are ${state} in this workspace. If you need them, run \`${installCommand}\` from the repository root.`,
     },
   ]);
 }

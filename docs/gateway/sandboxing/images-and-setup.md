@@ -4,75 +4,52 @@ title: "Images and setup"
 read_when: "You need to build or customize a sandbox image."
 ---
 
-Building the sandbox images from a source checkout or an npm install, and the network and certificate defaults that shape what an image must already contain.
+Build the image that your sandboxes run in, add tools to it, and set its network.
 
 ## Images and setup
 
-Default Docker image: `openclaw-sandbox:trixie-slim`
+The default image is `openclaw-sandbox:trixie-slim`, based on Debian 13. You must build it.
+Until then, commands and file tools fail with build instructions. A reply that needs no tool can
+still arrive, so test a new setup with a command. OpenClaw does not use another image instead.
 
-The bundled images use Debian 13 (trixie). After upgrading from the previous
-Bookworm defaults, build the trixie images before starting new sandboxes. Explicit
-custom image settings stay unchanged; update them only when you want to switch
-images, then [recreate the affected sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
-
-<Note>
-**Source checkout vs npm install**
-
-The npm package includes the standalone `scripts/sandbox-image-build.sh` builder
-and the default Dockerfile. `openclaw doctor --fix` locates this builder in the
-installed package, so you can run it from any directory with Docker available.
-Doctor skips image checks when sandbox mode is `off` (the default).
-
-The common and browser image builders still require a [source checkout](https://github.com/openclaw/openclaw)
-or the manual build instructions below. Doctor runs builders from the installation
-you invoked. To use a trusted source checkout, run its setup script directly or
-start Doctor there with `pnpm openclaw doctor --fix`.
-</Note>
+If you upgrade from the older Bookworm images, build the trixie images before you start new
+sandboxes. Custom image settings do not change. To switch a custom image, update the setting
+and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
 
 <Steps>
   <Step title="Build the default image">
+    From an npm install, set `agents.defaults.sandbox.mode` to `non-main` or `all`, then run:
+
+    ```bash
+    openclaw doctor --fix
+    ```
+
+    To rebuild an existing image after upgrading OpenClaw, run the packaged builder directly.
+    You can also run it before enabling sandboxing. For a global npm install:
+
+    ```bash
+    bash "$(npm root -g)/openclaw/scripts/sandbox-image-build.sh"
+    ```
+
+    For a local npm install, use `node_modules/openclaw/scripts/sandbox-image-build.sh`.
+
     From a source checkout:
 
     ```bash
     scripts/sandbox-setup.sh
     ```
 
-    From an npm install with Docker sandboxing already enabled (no source checkout needed):
-
-    ```bash
-    openclaw doctor --fix
-    ```
-
-    For a fresh install, first configure the Docker backend and enable sandboxing
-    by setting `agents.defaults.sandbox.mode` to `non-main` or `all`, then run
-    Doctor and accept the image build. See [Sandboxing](/gateway/sandboxing) for
-    mode selection.
-
-    To provision the image before enabling sandboxing, run the packaged builder
-    directly. For a global npm install:
-
-    ```bash
-    bash "$(npm root -g)/openclaw/scripts/sandbox-image-build.sh"
-    ```
-
-    For a local npm install, use that installation's
-    `node_modules/openclaw/scripts/sandbox-image-build.sh` path instead.
-
-    The default image does **not** include Node. If a skill needs Node (or other runtimes), either bake a custom image or install via `sandbox.docker.setupCommand` (requires network egress + writable root + root user).
-
-    OpenClaw does not silently substitute plain `debian:trixie-slim` when `openclaw-sandbox:trixie-slim` is missing. Sandbox runs that target the default image fail fast with a build instruction until you build it, because the bundled image carries `python3` for the sandbox write/edit helpers.
-
-    Doctor reports a missing default image as an update warning. Updates continue;
-    image builds remain a separate runtime repair. OpenClaw also does not silently
-    reuse a previous Bookworm image: its operating system and installed tools differ
-    from this version's default. An explicit `sandbox.docker.image` setting remains
-    the operator's choice.
+    The default image includes Node 24 for standalone skill scripts. Rebuild the image and
+    [recreate existing sandboxes](/cli/sandbox#openclaw-sandbox-recreate) to pick it up.
+    Use the common image if a skill also needs npm or pnpm.
 
   </Step>
   <Step title="Optional: build the common image">
-    For a more functional sandbox image with common tooling (for example `curl`, `jq`, Node 24, pnpm, `python3`, and `git`):
-
-    With `INSTALL_NODE=1` (the default), the image also provisions Chromium's Linux system libraries and fonts through the Playwright version pinned in `package.json`. Projects install their own matching browser executables in a writable workspace or cache. `INSTALL_NODE=0` skips this browser dependency step.
+    The common image installs npm, pnpm, build tools, and the system libraries that Chromium
+    needs. Its default Node major is 24. Set `NODE_MAJOR` when building to select another
+    major. Set `INSTALL_NODE=0 INSTALL_PNPM=0` to build the common image from the standard
+    base without Node, pnpm, or Chromium's system libraries. With those switches, a custom
+    base keeps its own Node installation. Projects install their own browser.
 
     From a source checkout:
 
@@ -80,89 +57,137 @@ start Doctor there with `pnpm openclaw doctor --fix`.
     scripts/sandbox-common-setup.sh
     ```
 
-    From an npm install, build the default image first (see above). Download [`scripts/docker/sandbox/Dockerfile.common`](https://github.com/openclaw/openclaw/blob/main/scripts/docker/sandbox/Dockerfile.common) and the root [`package.json`](https://github.com/openclaw/openclaw/blob/main/package.json) from the same OpenClaw commit or tag into an empty directory. Keep their filenames, then run from that directory:
+    From an npm install, build the default image first. Download [`scripts/docker/sandbox/Dockerfile.common`](https://github.com/openclaw/openclaw/blob/main/scripts/docker/sandbox/Dockerfile.common) and [`package.json`](https://github.com/openclaw/openclaw/blob/main/package.json) from the same OpenClaw version into an empty directory. Then run there:
 
     ```bash
     docker build -t openclaw-sandbox-common:trixie-slim -f Dockerfile.common .
     ```
 
-    `package.json` supplies the pinned pnpm and Playwright versions and must be in the build context, even with `--build-arg INSTALL_PNPM=0`. It is a read-only build input; you do not need a source checkout or a host pnpm installation.
-
-    Then set `agents.defaults.sandbox.docker.image` to `openclaw-sandbox-common:trixie-slim`.
+    Set `agents.defaults.sandbox.docker.image` to `openclaw-sandbox-common:trixie-slim`.
 
   </Step>
   <Step title="Optional: build the sandbox browser image">
-    From a source checkout:
+    This needs a [source checkout](https://github.com/openclaw/openclaw):
 
     ```bash
     scripts/sandbox-browser-setup.sh
     ```
 
-    The npm package does not include the browser Dockerfile or entrypoint. Use a source checkout to build this image.
-
   </Step>
 </Steps>
 
-By default, local container sandboxes run with **no network**. Override with `agents.defaults.sandbox.docker.network`.
+### Bundled JavaScript helpers in existing sandboxes
 
-Dependency-template builders keep `HOME` and XDG configuration, data, state, and
-cache directories in a private writable tmpfs outside the workspace. Package-manager
-state is discarded with the builder and is not staged as workspace content. This
-does not supply registry metadata or packages for offline installs. Runtime tool
-containers retain the image and `sandbox.docker.env` settings; custom images with a
-missing or read-only home need writable HOME/XDG paths for tools that write there.
+When a selected bundled skill declares a JavaScript runtime requirement, Docker and Podman
+sandboxes first use their existing Node or Bun (1.3.3 or later). Bun runs helpers with
+`--no-env-file --no-install` so they use the caller's environment. OpenClaw checks the login
+shell and the image's PATH. If neither provides a usable runtime, it can run packaged Node
+through the read-only skills mount on Linux x64 or ARM64. The same checks apply to the
+default image, the common image, and custom images. The actual guest must run the verified
+executable before OpenClaw selects the helper. On later turns OpenClaw reuses the file
+verification while the files are unchanged and checks that Node still starts with the current
+guest limits.
+Use the command in the skill instructions. It runs the checked executable with `NODE_OPTIONS`
+and `NODE_PATH` unset. The container's PATH and installed packages stay unchanged.
 
-The default-off [secret egress proxy](/gateway/secrets#secret-egress-proxy) is Gateway-loopback only. Sandbox exec receives neither its proxy/CA environment nor protected sentinels. Sandbox/container proxy reachability is not implemented; do not enable sandbox networking expecting secret substitution to work in this release.
+For slower hosts, use [operation timeouts](/gateway/configuration-reference#operation-timeouts).
+`sandbox.skill-runtime-admission` allows 30,000 ms for qualification, including staging.
+Cancellation stops queued work. An active filesystem operation finishes cleanup before
+another turn can use the same directory.
+`sandbox.mount-inspect` allows 5,000 ms for each mount check. An earlier caller deadline
+still applies. When building from source, `sandbox.skill-runtime-download` allows 120,000 ms
+to fetch each required Node archive, including its body. Set it in `OPENCLAW_TIMEOUTS`
+in the build environment.
 
-<Note>
-System package installation and certificate-store changes are image provisioning,
-not normal sandbox-turn behavior. The defaults deliberately combine no network,
-a read-only root filesystem, and a non-root image user, so an in-turn system package
-install should fail. Project-local dependencies can be installed in a writable
-workspace when the operator enables network egress. Prefer a custom image that
-already contains system packages and private certificate roots. If a Node process needs a private CA, also configure
-the CA path for Node, for example with `NODE_EXTRA_CA_CERTS`, through the custom
-image or `sandbox.docker.env`.
-</Note>
+A stopped sandbox keeps a previously qualified, still-authorized skill selection until its next
+sandboxed turn can qualify an update. `/context` and `/export-session` use the last live
+selection for that sandbox, including a pending result, without starting the guest.
+When a previously verified Node executable stops working, OpenClaw checks for a compatible
+Node or Bun in the guest before it reports a new helper as pending. A retained copy must
+still run with the executable named in its instructions.
+
+During an upgrade, the previous helper can stay available even if the incoming `SKILL.md`
+is missing. OpenClaw checks the entire previous copy against the package manifest and tests
+the interpreter in the guest. If neither version qualifies, the skill stays pending with a
+recovery notice. Other ready skills remain available. Resume a sandboxed turn to try again.
+
+If multiple sandboxes use the same skills directory, each keeps its selection until its
+own replacement qualifies. A turn that excludes all runtime helpers can start the container
+in the background. It leaves the other sandboxes' selections intact. Removing a skill from
+the global bundled allowlist or disabling it revokes its sandbox copies.
+
+If the guest cannot run packaged Node, preserve data you need, build the current default
+image or add Node or a supported Bun to your custom image, stop the Gateway, and
+[recreate the affected sandbox](/cli/sandbox#openclaw-sandbox-recreate).
+Copying this metadata into user, workspace, or plugin skills does not authorize runtime delivery
+or change their instructions.
+
+The runtime occupies about 123–127 MB per physical skills directory and guest architecture.
+Scopes sharing that directory share the executable. It remains available for stopped sandboxes
+and retained skill selections; removing a container does not remove its skills backing directory.
+Reclaim that storage only when the backing directory and its consumers are no longer needed.
+
+An interrupted first copy with native filesystem operations disabled can leave the same
+files as a damaged runtime. OpenClaw preserves both for inspection.
+If a pending helper reports an incomplete or changed Node runtime, stop the Gateway and all
+sandboxes sharing its skills directory. Move only the named subdirectory of `.openclaw-runtime`
+outside the skills directory and keep it for inspection. Restart the Gateway and resume a
+sandboxed turn. OpenClaw stages a fresh copy from the installed package and verifies it before use.
+
+### Packages, network, and certificates
+
+Sandboxes have **no network** by default. Change this with
+`agents.defaults.sandbox.docker.network`.
+
+Agents cannot install system packages during a turn, because the sandbox has no network, a
+read-only root, and a non-root user. Put system packages and private CA certificates in a
+custom image. For Node, also set `NODE_EXTRA_CA_CERTS` in the image or in
+`sandbox.docker.env`. Agents can install project dependencies in a writable workspace when the
+network is on.
+
+The [secret egress proxy](/gateway/secrets#secret-egress-proxy) does not work inside
+sandboxes.
 
 <AccordionGroup>
   <Accordion title="Sandbox browser Chromium defaults">
-    The bundled sandbox browser image applies conservative Chromium startup flags for containerized workloads:
+    Environment variables change the browser's startup options:
 
-    - `--remote-debugging-address=127.0.0.1`
-    - `--remote-debugging-port=<derived from OPENCLAW_BROWSER_CDP_PORT>`
-    - `--user-data-dir=${HOME}/.chrome`
-    - `--no-first-run`
-    - `--no-default-browser-check`
-    - `--disable-dev-shm-usage`
-    - `--disable-background-networking`
-    - `--disable-breakpad`
-    - `--disable-crash-reporter`
-    - `--no-zygote`
-    - `--metrics-recording-only`
-    - `--password-store=basic`
-    - `--use-mock-keychain`
-    - `--headless=new` when `browser.headless` is enabled.
-    - `--no-sandbox --disable-setuid-sandbox` (always enabled in the sandbox browser container).
-    - `--disable-3d-apis`, `--disable-gpu`, `--disable-software-rasterizer` by default; these graphics-hardening flags help containers without GPU support. Set `OPENCLAW_BROWSER_DISABLE_GRAPHICS_FLAGS=0` if your workload needs WebGL or other 3D features.
-    - `--disable-extensions` by default; set `OPENCLAW_BROWSER_DISABLE_EXTENSIONS=0` for extension-reliant flows.
-    - `--renderer-process-limit=2` by default; controlled by `OPENCLAW_BROWSER_RENDERER_PROCESS_LIMIT=<N>`, where `0` keeps Chromium's default.
+    | Variable                                      | Default | Effect                                                          |
+    | --------------------------------------------- | ------- | --------------------------------------------------------------- |
+    | `OPENCLAW_BROWSER_DISABLE_GRAPHICS_FLAGS`     | on      | Set `0` to allow WebGL and other 3D features.                   |
+    | `OPENCLAW_BROWSER_DISABLE_EXTENSIONS`         | on      | Set `0` to allow extensions.                                    |
+    | `OPENCLAW_BROWSER_RENDERER_PROCESS_LIMIT`     | `2`     | Number of renderer processes. `0` uses Chromium's own default.  |
 
-    If you need a different runtime profile, use a custom browser image and provide your own entrypoint. For local (non-container) Chromium profiles, use `browser.extraArgs` to append additional startup flags.
+    `browser.headless` starts Chromium without a window. Inside the container, Chromium always
+    runs with `--no-sandbox`.
+
+    For other options, build your own browser image with its own entrypoint. For a browser
+    outside a container, use `browser.extraArgs`.
 
   </Accordion>
   <Accordion title="Network security defaults">
-    - `network: "host"` is blocked.
-    - New Podman sandboxes are blocked by default for explicit host-access options: `slirp4netns:allow_host_loopback=true`, pasta `--map-gw` and `--map-host-loopback`, and container-to-host TCP forwards (`-T`/`--tcp-ns`). Existing sandboxes keep working after an update without changing their network or granting consent. Set `agents.defaults.sandbox.dangerous_network_mode: true` or the corresponding per-agent sandbox setting to permit new sandboxes with these options. Security audit still reports the dangerous mode. The saved config remains valid, so the Gateway, updates, and config tools continue working. Pasta's `none` operands and explicit `--no-map-gw` remain allowed.
-    - `bridge`, `none`, custom network names, and bare `slirp4netns`/`pasta` modes remain allowed. Docker network behavior is unchanged.
-    - Explicit recreation, removal, or normal pruning ends the existing sandbox's lifetime. Its next allocation uses the new-creation policy. Changing saved config does not change a running container's network; normal config-mismatch and mount-safety rules still apply. A forbidden automatic replacement preserves the old container rather than deleting it first. To remove host access, set `sandbox.docker.network` to a safe mode such as `"none"` or `"bridge"`, preserve needed container data, stop the Gateway through its service owner, and use [`openclaw sandbox list`](/cli/sandbox#openclaw-sandbox-list) to select the exact runtime for [`openclaw sandbox recreate`](/cli/sandbox#openclaw-sandbox-recreate). A blocked new allocation never falls back to unsandboxed execution.
-    - This is a targeted configuration guardrail, not a complete host-network boundary. Namespace-path joins (`ns:<path>`), pasta UDP forwarding, and options inherited from Podman's own configuration remain outside this check.
-    - `network: "container:<id>"` is blocked by default (namespace join bypass risk).
-    - Break-glass override: `agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin: true`.
+    | `docker.network`                           | Allowed                                                                                          |
+    | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+    | `none`, `bridge`, or a custom network      | Yes                                                                                              |
+    | `host`                                     | No                                                                                               |
+    | `container:<id>`                           | Only with `agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin: true`           |
+    | Podman options that reach the host         | Only with `agents.defaults.sandbox.dangerous_network_mode: true`                                 |
+
+    The Podman options are `slirp4netns:allow_host_loopback=true`, and for pasta `--map-gw`,
+    `--map-host-loopback`, `-T`, and `--tcp-ns`. Plain `slirp4netns` and `pasta` are allowed.
+
+    Sandboxes that already use these Podman options keep working until you recreate them or
+    they are pruned. After that, creation is blocked, and commands never run on the host
+    instead. To remove host access now, set `sandbox.docker.network` to `"none"` or
+    `"bridge"`, save any data you need from the container, stop the Gateway, and run
+    [`openclaw sandbox recreate`](/cli/sandbox#openclaw-sandbox-recreate).
+
+    This check does not cover everything. It misses `ns:<path>`, pasta UDP forwarding, and
+    options from Podman's own configuration.
 
   </Accordion>
 </AccordionGroup>
 
-Docker installs and the containerized gateway live here: [Docker](/install/docker)
-
-For Docker gateway deployments, `scripts/docker/setup.sh` can bootstrap sandbox config. Set `OPENCLAW_SANDBOX=1` (or `true`/`yes`/`on`) to enable that path. Override the socket location with `OPENCLAW_DOCKER_SOCKET`. Full setup and env reference: [Docker](/install/docker#agent-sandbox).
+To run the Gateway itself in Docker, see [Docker](/install/docker). Its
+`scripts/docker/setup.sh` sets up sandboxing when `OPENCLAW_SANDBOX=1` is set, and uses the
+socket in `OPENCLAW_DOCKER_SOCKET`. See [Agent sandbox](/install/docker#agent-sandbox).

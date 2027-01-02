@@ -198,7 +198,7 @@ it("keeps an alias's API key when the worst-status record lacks one", () => {
   const apiKey = { source: "env" as const, envVar: "GEMINI_API_KEY" };
   const [merged] = listEffectiveModelAuthProviders([
     provider({ provider: "google", status: "static", apiKey }),
-    provider({ provider: "google-gemini-cli", status: "missing" }),
+    provider({ provider: "GOOGLE", status: "missing" }),
   ]);
   expect(merged?.apiKey).toEqual(apiKey);
 });

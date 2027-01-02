@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { captureClaimNamespace } from "../../scripts/crabbox-staging-claims.mts";
 import {
   processDomain,
   type ProcessProvenance,
 } from "../../scripts/crabbox-staging-provenance.mts";
+import type { SourceWitness, SourceWitnessResult } from "../../scripts/crabbox-staging-witness.mts";
 import { createStaging, runStagingCommand } from "../../scripts/crabbox-staging.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
@@ -40,10 +42,15 @@ vi.mock("../../scripts/crabbox-staging-claims.mts", async (importOriginal) => ({
 }));
 vi.mock("../../scripts/crabbox-staging-witness.mts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/crabbox-staging-witness.mts")>()),
-  verifySourceWitness: async () =>
+  verifySourceWitness: async (params: { witness: SourceWitness }): Promise<SourceWitnessResult> =>
     injected.witnessFailure
       ? { ok: false, reason: injected.witnessFailure, error: new Error(injected.witnessFailure) }
-      : { ok: true, revalidate: () => injected.onRevalidate?.() },
+      : {
+          ok: true,
+          witness: params.witness,
+          revalidate: () => Promise.resolve(),
+          assertCurrent: () => injected.onRevalidate?.(),
+        },
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -243,6 +250,28 @@ posixIt("records provenance; same-host reboot recovery never probes reused PID",
   expect(fs.existsSync(fixture.owner.root)).toBe(false);
 });
 
+posixIt("recovers an interrupted macOS writer only after reboot and live-user checks", async () => {
+  const fixture = stage();
+  fixture.owner.admitted(captureClaimNamespace(join(fixture.owner.payload, "source")));
+  fixture.owner.hold("writers");
+  const before = fixture.read();
+  const args = ["recover", fixture.id];
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("producer exited"), { code: "ESRCH" });
+  });
+  await refused(fixture, args, /Writer settlement was not recorded/);
+  kill.mockRestore();
+  expectRetained(fixture, before, 0);
+
+  injected.provenance = newHost;
+  injected.userFailure = "live staging writer";
+  await refused(fixture, args, injected.userFailure);
+  expectRetained(fixture, before);
+  injected.userFailure = "";
+  expect(await command(fixture, args)).toMatchObject({ recovered: true });
+  expect(fs.existsSync(fixture.owner.root)).toBe(false);
+});
+
 const namespaceHost = { ...oldHost, platform: "linux" as const, hostId: "1".repeat(32) };
 posixIt.each([
   ["different host", oldHost, { ...newHost, hostId: "ffffffff-bbbb-4ccc-8ddd-eeeeeeeeeeee" }],
@@ -370,7 +399,10 @@ posixIt.each(legacyRefusals)(
     const before = fixture.read();
     const lockCount = injected.recoveryLocksCreated;
     await refused(fixture, args, reason);
-    expectRetained(fixture, before, lockCount);
+    expectRetained(fixture, before, defect === "live users" ? undefined : lockCount);
+    if (defect === "live users") {
+      expect(fs.existsSync(fixture.file("recovery.lock"))).toBe(false);
+    }
   },
 );
 
@@ -383,7 +415,8 @@ posixIt("rejects receipt changes during awaited user inspection", async () => {
     changedBytes = changeOwner(fixture);
   };
   await refused(fixture, args, "staging receipt changed during live-user inspection");
-  expectRetained(fixture, changedBytes, 0);
+  expectRetained(fixture, changedBytes);
+  expect(fs.existsSync(fixture.file("recovery.lock"))).toBe(false);
   expect(JSON.parse(changedBytes!)).not.toHaveProperty("operatorConfirmation");
 });
 
@@ -426,7 +459,10 @@ posixIt.each(["inspect", "recover"])(
     });
     expect(digest(fixture.read())).toBe(originalDigest);
     expect(fixture.stat().mtimeNs).toBeGreaterThan(bootTimeNs);
-    expectRetained(fixture, before, 0);
+    expectRetained(fixture, before, operation === "inspect" ? 0 : undefined);
+    if (operation === "recover") {
+      expect(fs.existsSync(fixture.file("recovery.lock"))).toBe(false);
+    }
   },
 );
 

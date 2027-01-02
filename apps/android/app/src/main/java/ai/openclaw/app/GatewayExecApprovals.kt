@@ -56,7 +56,56 @@ internal data class GatewayExecApprovalInboxState(
   val refreshing: Boolean = false,
   val errorText: String? = null,
   val notice: GatewayExecApprovalNotice? = null,
+  val records: List<GatewayExecApprovalRecord> = emptyList(),
 )
+
+/** A finished request. It stays readable and can never be decided again. */
+internal data class GatewayExecApprovalRecord(
+  val request: GatewayExecApprovalSummary,
+  val status: GatewayApprovalTerminalStatus,
+  val decision: String?,
+  val resolvedAtMs: Long,
+  val resolvedHere: Boolean = false,
+)
+
+private const val EXEC_APPROVAL_RECORD_LIMIT = 100
+
+/** Publishes the actionable rows and the record each finished row leaves behind in one snapshot. */
+internal fun GatewayExecApprovalInboxState.withApprovals(
+  approvals: List<GatewayExecApprovalSummary>,
+  notice: GatewayExecApprovalNotice? = null,
+  terminals: List<GatewayExecApprovalSnapshot.Terminal> = emptyList(),
+  nowMs: Long = System.currentTimeMillis(),
+): GatewayExecApprovalInboxState {
+  val pendingIds = approvals.mapTo(mutableSetOf()) { it.id }
+  val outcomes = terminals.associateByTo(mutableMapOf()) { it.id }
+  notice?.terminal?.let { outcomes[it.id] = it }
+  val expired = records.filter { it.status == GatewayApprovalTerminalStatus.Expired && it.request.id in outcomes }.map { it.request }
+  val finished =
+    (this.approvals + expired).filterNot { it.id in pendingIds }.mapNotNull { request ->
+      val terminal = outcomes[request.id]
+      val expiredAt = request.expiresAtMs?.takeIf { it <= nowMs }
+      when {
+        terminal != null -> GatewayExecApprovalRecord(request, terminal.status, terminal.decision, terminal.resolvedAtMs ?: nowMs, resolvedHere = notice?.resolvedHere == true && notice.terminal == terminal)
+        expiredAt != null -> GatewayExecApprovalRecord(request, GatewayApprovalTerminalStatus.Expired, null, expiredAt)
+        else -> null
+      }
+    }
+  return copy(approvals = approvals, notice = notice ?: this.notice, records = mergeExecApprovalRecords(records.filterNot { it.request.id in pendingIds }, finished))
+}
+
+/** Newer facts win, but only this device can say that the person here decided. */
+internal fun mergeExecApprovalRecords(
+  current: List<GatewayExecApprovalRecord>,
+  incoming: List<GatewayExecApprovalRecord>,
+): List<GatewayExecApprovalRecord> {
+  val byId = current.associateByTo(linkedMapOf()) { it.request.id }
+  incoming.forEach { record ->
+    val known = byId[record.request.id]
+    byId[record.request.id] = record.copy(resolvedHere = record.resolvedHere || known?.resolvedHere == true)
+  }
+  return byId.values.sortedBy { it.resolvedAtMs }.takeLast(EXEC_APPROVAL_RECORD_LIMIT)
+}
 
 internal enum class GatewayApprovalTerminalStatus(
   val wireValue: String,
@@ -81,6 +130,9 @@ internal sealed interface GatewayExecApprovalSnapshot {
     override val id: String,
     val status: GatewayApprovalTerminalStatus,
     val decision: String?,
+    val summary: GatewayExecApprovalSummary? = null,
+    val resolvedAtMs: Long? = null,
+    val resolverDeviceId: String? = null,
   ) : GatewayExecApprovalSnapshot
 }
 
@@ -115,7 +167,7 @@ internal enum class GatewayExecApprovalResolutionAttribution(
 
 private val execApprovalNoticePublications = AtomicLong()
 
-data class GatewayExecApprovalNotice(
+internal data class GatewayExecApprovalNotice(
   val approvalId: String,
   val message: String,
   val warning: Boolean,
@@ -123,6 +175,8 @@ data class GatewayExecApprovalNotice(
   // identical id/message, and conditional dismissal must not treat the stale
   // banner as equal to its replacement.
   val publication: Long = execApprovalNoticePublications.incrementAndGet(),
+  val terminal: GatewayExecApprovalSnapshot.Terminal? = null,
+  val resolvedHere: Boolean = false,
 )
 
 internal fun gatewayExecApprovalResolutionNotice(
@@ -153,6 +207,8 @@ internal fun gatewayExecApprovalResolutionNotice(
         }
       },
     warning = resolution.approval.status != GatewayApprovalTerminalStatus.Allowed,
+    terminal = resolution.approval,
+    resolvedHere = resolution.applied,
   )
 
 internal fun gatewayExecApprovalRemoteTerminalNotice(
@@ -244,8 +300,6 @@ internal fun parseGatewayExecApprovalListEntry(
   val createdAtMs = obj.strictNonNegativeLong("createdAtMs") ?: return null
   val expiresAtMs = obj.strictNonNegativeLong("expiresAtMs") ?: return null
   val request = obj["request"].asObjectOrNull()
-  // The legacy list is discovery-only. Its embedded request can contain runtime-only
-  // details, so rendering waits for the reviewer-safe unified approval projection.
   return GatewayExecApprovalSummary(
     id = id,
     commandText = nativeText("Command request"),
@@ -281,7 +335,9 @@ internal fun parseGatewayExecApprovalGetPayload(
   expectedId: String,
 ): GatewayExecApprovalSnapshot? =
   parseApprovalObject(payloadJson, json) { root ->
-    if (!root.hasExactKeys(APPROVAL_GET_RESULT_KEYS)) return null
+    if (!root.containsKey("approval") || !root.hasOnlyKeys(APPROVAL_GET_RESULT_KEYS)) return null
+    if (root.containsKey("canDecide") && root.strictBoolean("canDecide") == null) return null
+    if (root.containsKey("reviewEvidence") && root.strictString("reviewEvidence") == null) return null
     parseGatewayExecApprovalSnapshot(root["approval"].asObjectOrNull() ?: return null)
       ?.takeIf { it.id == expectedId }
   }
@@ -355,8 +411,9 @@ private fun parseGatewayExecApprovalSnapshot(obj: JsonObject): GatewayExecApprov
   val status = obj.strictString("status") ?: return null
   val terminalStatus = GatewayApprovalTerminalStatus.entries.firstOrNull { it.wireValue == status }
   val expectedKeys = APPROVAL_SNAPSHOT_KEYS_BY_STATUS[status] ?: return null
-  val attributionKeys = if (status == "pending") setOf("sourceSessionKey") else setOf("source", "resolver")
+  val attributionKeys = if (status == "pending") setOf("sourceSessionKey", "canDecide") else setOf("source", "resolver")
   if (!obj.keys.containsAll(expectedKeys) || !obj.hasOnlyKeys(expectedKeys + attributionKeys)) return null
+  if (obj.containsKey("canDecide") && obj.strictBoolean("canDecide") == null) return null
   val id = obj.strictApprovalId("id") ?: return null
   obj.strictNonEmptyString("urlPath") ?: return null
   val createdAtMs = obj.strictNonNegativeLong("createdAtMs") ?: return null
@@ -366,7 +423,7 @@ private fun parseGatewayExecApprovalSnapshot(obj: JsonObject): GatewayExecApprov
   if (terminalStatus == null) {
     return GatewayExecApprovalSnapshot.Pending(summary.copy(sessionKey = obj.strictNonEmptyString("sourceSessionKey")))
   }
-  obj.strictNonNegativeLong("resolvedAtMs") ?: return null
+  val resolvedAtMs = obj.strictNonNegativeLong("resolvedAtMs") ?: return null
   val reason = obj.strictString("reason") ?: return null
   if (reason !in APPROVAL_TERMINAL_REASONS) return null
   val decision = obj.strictString("decision")
@@ -376,8 +433,30 @@ private fun parseGatewayExecApprovalSnapshot(obj: JsonObject): GatewayExecApprov
     return null
   }
   if (terminalStatus == GatewayApprovalTerminalStatus.Allowed && decision?.let(summary.allowedDecisions::contains) != true) return null
-  return GatewayExecApprovalSnapshot.Terminal(id = id, status = terminalStatus, decision = decision)
+  val resolver = obj["resolver"].asObjectOrNull()
+  return GatewayExecApprovalSnapshot.Terminal(
+    id = id,
+    status = terminalStatus,
+    decision = decision,
+    summary = summary.copy(sessionKey = obj["source"].asObjectOrNull()?.strictNonEmptyString("sessionKey")),
+    resolvedAtMs = resolvedAtMs,
+    resolverDeviceId = resolver?.takeIf { it.strictString("kind") == "device" }?.strictNonEmptyString("id"),
+  )
 }
+
+/** Finished requests this operator may read. An unreadable item is skipped, never guessed. */
+internal fun parseGatewayExecApprovalHistory(
+  payloadJson: String,
+  json: Json,
+  deviceId: String?,
+): List<GatewayExecApprovalRecord> =
+  parseApprovalObject(payloadJson, json) { root ->
+    (root["items"] as? JsonArray)?.mapNotNull { item ->
+      val terminal = item.asObjectOrNull()?.let(::parseGatewayExecApprovalSnapshot) as? GatewayExecApprovalSnapshot.Terminal
+      val request = terminal?.summary ?: return@mapNotNull null
+      GatewayExecApprovalRecord(request, terminal.status, terminal.decision, terminal.resolvedAtMs ?: return@mapNotNull null, resolvedHere = deviceId != null && terminal.resolverDeviceId == deviceId)
+    }
+  }.orEmpty()
 
 private fun parseGatewayExecApprovalPresentation(
   id: String,
@@ -395,6 +474,7 @@ private fun parseGatewayExecApprovalPresentation(
     if (kind == GatewayApprovalKind.SystemAgent && decisions != listOf("allow-once", "deny")) return null
     if (kind == GatewayApprovalKind.SystemAgent && presentation.strictString("proposalHash")?.matches(Regex("[a-f0-9]{64}")) != true) return null
     if (kind == GatewayApprovalKind.Plugin && presentation.strictString("severity") !in setOf("info", "warning", "critical")) return null
+    if (presentation.containsKey("hasReviewEvidence") && presentation.strictBoolean("hasReviewEvidence") == null) return null
     val agentId = presentation.optionalString("agentId", requireNonEmpty = true) ?: return null
     val external = if (presentation.containsKey("externalResolution")) presentation["externalResolution"].asObjectOrNull() ?: return null else null
     val externalDecisions =
@@ -553,7 +633,7 @@ internal fun isWellFormedGatewayApprovalId(value: String): Boolean =
     // Valid UTF-16 pairs become supplementary code points; unmatched surrogates stay in this range.
     value.codePoints().noneMatch { it in 0xD800..0xDFFF }
 
-private val APPROVAL_GET_RESULT_KEYS = setOf("approval")
+private val APPROVAL_GET_RESULT_KEYS = setOf("approval", "reviewEvidence", "canDecide")
 
 private val APPROVAL_RESOLVE_RESULT_KEYS = setOf("applied", "approval")
 
@@ -576,7 +656,7 @@ private val EXEC_APPROVAL_PRESENTATION_KEYS =
   EXEC_APPROVAL_PRESENTATION_REQUIRED_KEYS +
     setOf("commandPreview", "warningText", "host", "nodeId", "agentId", "scope")
 
-private val PLUGIN_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "detail", "severity", "pluginId", "toolName", "agentId", "scope", "allowedDecisions", "externalResolution")
+private val PLUGIN_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "detail", "severity", "pluginId", "toolName", "agentId", "scope", "allowedDecisions", "externalResolution", "hasReviewEvidence")
 private val SYSTEM_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "proposalHash", "agentId", "allowedDecisions")
 
 private val APPROVAL_DECISIONS = setOf("allow-once", "allow-always", "deny")

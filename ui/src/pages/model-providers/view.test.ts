@@ -2,7 +2,8 @@
 
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { i18n, t } from "../../i18n/index.ts";
+import type { ModelAuthStatusProvider } from "../../api/types.ts";
+import { i18n } from "../../i18n/index.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { resolveDefaultModelPresentation, type ModelProviderCard } from "./data.ts";
@@ -31,19 +32,15 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
-  it("keeps the focused catalog search when a configured provider appears", () => {
+  it("keeps the focused Add provider action when a configured provider appears", () => {
     const initial = props({ cards: [], providerQuery: "openai" });
     const container = mount(initial);
-    const search = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
-    search.focus();
-    search.value = "Anthropic";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-
+    const add = container.querySelector<HTMLButtonElement>("[data-models-add-provider]")!;
+    add.focus();
     mount({ ...initial, cards: [card()] }, container);
-
-    const current = container.querySelector<HTMLInputElement>("[data-models-catalog-search]");
-    expect(current?.value).toBe("Anthropic");
-    expect(document.activeElement).toBe(current);
+    expect(container.querySelector("[data-models-add-provider]")).toBe(add);
+    expect(document.activeElement).toBe(add);
+    expect(container.querySelector("[data-models-catalog]")).toBeNull();
   });
 
   it("keeps the request summary separate from supplied error detail", () => {
@@ -548,6 +545,43 @@ describe("renderModelProviders", () => {
     expect(onAddProviderToggle).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [true, undefined, "Test & use for this agent"],
+    [false, undefined, "Test access"],
+    [true, "anthropic:existing", "Test access"],
+  ] as const)(
+    "names the saved-key retry for modelRequired=%s and profile=%s",
+    (modelRequired, addProviderProfileId, label) => {
+      const onRetryAddedKey = vi.fn();
+      const container = mount(
+        props({
+          addProviderOpen: true,
+          addProviderId: "anthropic",
+          modelRequired,
+          addProviderProfileId,
+          onRetryAddedKey,
+        }),
+      );
+      const retry = container.querySelector<HTMLButtonElement>(
+        "[data-models-key-dialog] button.primary",
+      );
+      expect(retry?.textContent?.trim()).toBe(label);
+      retry!.click();
+      expect(onRetryAddedKey).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("shows where an added key goes before a provider has any accounts", () => {
+    const view = props({ addProviderOpen: true, addProviderId: "anthropic" });
+    const authStatus = { ts: 1, providers: [], sharedApiKeyProviders: ["openai"] };
+    const container = mount({ ...view, authStatus });
+    const description = () =>
+      text(container.querySelector("[data-models-key-dialog] .oc-dialog__description"));
+    expect(description()).toBe("Only for Writer");
+    mount({ ...view, authStatus, addProviderId: "openai" }, container);
+    expect(description()).toBe("Shared with all agents");
+  });
+
   it("freezes provider and credential fields while adding a provider", () => {
     const container = mount(
       props({
@@ -644,15 +678,8 @@ describe("renderModelProviders", () => {
     expect(text(provider)).not.toContain("9145");
   });
 
-  it("leads a new user with the provider catalog and holds defaults until a model exists", () => {
-    const onCatalogConnect = vi.fn();
-    const openai = {
-      id: "openai",
-      label: "OpenAI",
-      choices: [],
-      authProviders: ["openai"],
-      apiKeyProviders: ["openai"],
-    };
+  it("offers Add provider to new users and holds defaults until a model exists", () => {
+    const onDiscover = vi.fn();
     const container = mount(
       props({
         cards: [],
@@ -660,21 +687,16 @@ describe("renderModelProviders", () => {
         defaultModels: { primary: "", fallbacks: [], utilityModel: null },
         thinkingOverridden: false,
         fastModeOverridden: false,
-        catalogProviders: [openai],
-        onCatalogConnect,
+        onDiscover,
       }),
     );
-    const catalog = container.querySelector("[data-models-catalog]");
-    expect(text(catalog)).toContain(t("modelProviders.catalog.firstTitle"));
     expect(container.querySelector(".model-providers__defaults")).toBeNull();
-    button(catalog!, "Connect")?.click();
-    expect(onCatalogConnect).toHaveBeenCalledWith("openai");
-    mount(props({ catalogProviders: [openai] }), container);
+    expect(container.querySelector("[data-models-catalog]")).toBeNull();
+    button(container, "+ Add provider")?.click();
+    expect(onDiscover).toHaveBeenCalledOnce();
+    mount(props(), container);
     expect(container.querySelector(".model-providers__defaults")).not.toBeNull();
-    const later = container.querySelector("[data-models-catalog]");
-    expect(text(later)).toContain(t("modelProviders.catalog.title"));
-    const openaiRow = later?.querySelector('[data-models-catalog-provider="openai"] p');
-    expect(text(openaiRow ?? null)).toContain("Connected");
+    expect(container.querySelector("[data-models-add-provider]")).not.toBeNull();
   });
 
   it.each([true])(
@@ -928,11 +950,22 @@ describe("renderModelProviders", () => {
 
   it("keeps the key editor focused while typing and uses the original config key for mutations", () => {
     const onSaveKey = vi.fn();
+    const owner: ModelAuthStatusProvider = {
+      provider: "openai",
+      displayName: "OpenAI",
+      status: "static",
+      apiKey: { source: "config" },
+      profiles: [
+        { profileId: "openai:manual", type: "api_key", status: "static", displayName: "Studio" },
+      ],
+    };
     let viewProps = props({
+      authStatus: { ts: 1, providers: [owner] },
       cards: [
         card({
           configKey: "OpenAI",
-          apiKey: { source: "config" },
+          apiKey: owner.apiKey,
+          profiles: owner.profiles,
           configApiKeys: [{ key: "OpenAI", reference: false }],
         }),
       ],
@@ -952,6 +985,18 @@ describe("renderModelProviders", () => {
     const provider = container.querySelector('[data-provider-id="openai"]');
     expect(provider).not.toBeNull();
     const input = provider!.querySelector<HTMLInputElement>(".model-providers__inline-form input")!;
+    const choose = (label: string) => {
+      const select = provider!.querySelector<HTMLSelectElement>(
+        ".model-providers__inline-form select",
+      )!;
+      select.value = [...select.options].find((option) => option.text === label)!.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      flush();
+    };
+    expect(text(provider!.querySelector(".model-providers__inline-form select"))).toContain(
+      "Provider settings and Studio",
+    );
+    choose("Studio");
     input.focus();
     for (const value of ["replacement-1", "replacement-12"]) {
       input.value = value;
@@ -960,8 +1005,14 @@ describe("renderModelProviders", () => {
       expect(document.activeElement).toBe(input);
       expect(input.value).toBe(value);
     }
+    mount(
+      { ...viewProps, authStatus: { ts: 2, providers: [{ ...owner, profiles: [] }] } },
+      container,
+    );
+    expect(button(provider!, "Save")?.disabled).toBe(true);
+    choose("API key set in config");
     button(provider!, "Save")?.click();
-    expect(onSaveKey).toHaveBeenCalledWith("openai", "OpenAI");
+    expect(onSaveKey).toHaveBeenCalledWith("openai", "OpenAI", undefined);
   });
 
   it("removes every saved account and the config API key in one confirmed request", () => {

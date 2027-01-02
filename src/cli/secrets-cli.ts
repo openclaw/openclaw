@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { danger } from "../globals.js";
@@ -7,6 +8,7 @@ import { defaultRuntime } from "../runtime.js";
 import type { SecretsApplyPlan } from "../secrets/plan.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { formatCliCommand } from "./command-format.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { rethrowExpectedCliError } from "./failure-output.js";
 import { addGatewayClientOptions, callGatewayFromCli, type GatewayRpcOpts } from "./gateway-rpc.js";
 import { formatDocsHelp } from "./help-format.js";
@@ -19,6 +21,24 @@ const secretsApplyLoader = createLazyImportLoader(() => import("../secrets/apply
 class SecretsPlanFileNotFoundError extends Error {}
 
 const SECRETS_PLAN_MAX_BYTES = 16 * 1024 * 1024;
+
+function printWarnings(
+  warnings: readonly string[],
+  json?: boolean,
+  alreadyShown: readonly string[] = [],
+): void {
+  for (const warning of new Set(warnings)) {
+    if (!json && alreadyShown.includes(warning)) {
+      continue;
+    }
+    const message = terminalText`- warning: ${warning}`;
+    if (json) {
+      defaultRuntime.error(message);
+    } else {
+      defaultRuntime.log(message);
+    }
+  }
+}
 
 function serializePlanFile(plan: SecretsApplyPlan, pathname: string): string {
   const raw = `${JSON.stringify(plan, null, 2)}\n`;
@@ -95,6 +115,14 @@ export function registerSecretsCli(program: Command): void {
       () =>
         callGatewayFromCli("secrets.reload", opts, undefined, {
           expectFinal: false,
+        }).then((reply: unknown) => {
+          const warnings = isRecord(reply) && reply.ok === true ? reply.warningCount : null;
+          return warnings === undefined ||
+            (typeof warnings === "number" && Number.isSafeInteger(warnings) && warnings >= 0)
+            ? reply
+            : throwExpectedCliError(
+                "OpenClaw couldn't verify the secrets reload result. Check the affected integration on the target Gateway or ask its administrator to confirm the rotation before retrying.",
+              );
         }),
       (err) => {
         rethrowExpectedCliError(err);
@@ -239,11 +267,7 @@ export function registerSecretsCli(program: Command): void {
               defaultRuntime.log(
                 `Preflight: changed=${configured.preflight.changed}, files=${configured.preflight.changedFiles.length}, warnings=${configured.preflight.warningCount}.`,
               );
-              if (configured.preflight.warningCount > 0) {
-                for (const warning of new Set(configured.preflight.warnings)) {
-                  defaultRuntime.log(terminalText`- warning: ${warning}`);
-                }
-              }
+              printWarnings(configured.preflight.warnings);
               if (
                 !configured.preflight.checks.resolvabilityComplete &&
                 configured.preflight.skippedExecRefs > 0
@@ -290,13 +314,10 @@ export function registerSecretsCli(program: Command): void {
                 plan: configured.plan,
                 write: true,
                 allowExec: Boolean(opts.allowExec),
+                onWarnings: (warnings) =>
+                  printWarnings(warnings, opts.json, configured.preflight.warnings),
               });
               if (!opts.json) {
-                for (const warning of new Set(result.warnings)) {
-                  if (!configured.preflight.warnings.includes(warning)) {
-                    defaultRuntime.log(terminalText`- warning: ${warning}`);
-                  }
-                }
                 defaultRuntime.log(
                   result.changed
                     ? `Secrets applied. Updated ${result.changedFiles.length} file(s).`
@@ -309,6 +330,7 @@ export function registerSecretsCli(program: Command): void {
             return { plan: configured.plan, preflight: configured.preflight };
           },
           (err) => {
+            rethrowExpectedCliError(err);
             defaultRuntime.error(
               danger(
                 terminalText`Secrets configure failed: ${formatErrorMessage(err)}. Re-run ${formatCliCommand("openclaw secrets audit")} before applying changes.`,
@@ -340,6 +362,7 @@ export function registerSecretsCli(program: Command): void {
               plan,
               write: !opts.dryRun,
               allowExec: Boolean(opts.allowExec),
+              onWarnings: (warnings) => printWarnings(warnings, opts.json),
             });
           },
           (err) => {
@@ -356,10 +379,8 @@ export function registerSecretsCli(program: Command): void {
         if (opts.json) {
           return;
         }
-        for (const warning of new Set(result.warnings)) {
-          defaultRuntime.log(terminalText`- warning: ${warning}`);
-        }
         if (opts.dryRun) {
+          printWarnings(result.warnings);
           defaultRuntime.log(
             result.changed
               ? `Secrets apply dry run: ${result.changedFiles.length} file(s) would change.`

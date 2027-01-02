@@ -1,4 +1,4 @@
-import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
+import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
 import { getPluginValueInstance } from "../../plugins/plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../../plugins/plugin-instance.types.js";
 import type { ReplyBackendHandle } from "../../sessions/session-controller.contracts.js";
@@ -54,7 +54,7 @@ export function attachCliReplyBackend(
 export function resolveCliExecutionTarget(context: {
   params: Pick<RunCliAgentParams, "sessionEntry" | "controlOperation">;
   backendId: string;
-  execute?: CliBackendExecute;
+  execute?: CliBackendExecuteV2;
 }): CliExecutionTarget {
   const entry = context.params.sessionEntry;
   if (context.backendId === "claude-cli" && entry?.execHost === "node") {
@@ -73,7 +73,7 @@ export function resolveCliExecutionTarget(context: {
 }
 
 export function retainCliPluginExecutionConsumer(
-  execute: CliBackendExecute | undefined,
+  execute: CliBackendExecuteV2 | undefined,
 ): PluginInstanceConsumer | undefined {
   const owner = execute ? getPluginValueInstance(execute) : undefined;
   if (!owner) {

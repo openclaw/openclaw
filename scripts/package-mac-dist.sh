@@ -196,7 +196,9 @@ audit_app_async_frames() {
   app_archs="$(/usr/bin/lipo -archs "$executable")"
   case " $app_archs " in
     *" arm64 "*)
-      python3 "$ROOT_DIR/apps/macos/scripts/audit-async-sleep-frames.py" "$executable"
+      # Node rejects an ESM file URL with a literal backslash in its checkout path.
+      # This standalone audit imports only builtins, so it can read source on stdin.
+      node --input-type=module - "$executable" < "$ROOT_DIR/apps/macos/scripts/audit-async-sleep-frames.mjs"
       ;;
     *)
 
@@ -215,14 +217,14 @@ audit_retained_dmg_async_frames() (
   set -euo pipefail
   dmg="$1"
   mount_dir="$(mktemp -d "$ROOT_DIR/dist/.notary-dmg.XXXXXX")"
-  mounted=0
+  mount_dir="$(cd "$mount_dir" && pwd -P)"
+  attached=0
+  audit_device=""
   cleanup_audit_mount() {
     local result=$?
-    if [[ "$mounted" == "1" ]]; then
-      if ! hdiutil detach "$mount_dir" >/dev/null; then
-
-        echo "WARN: Forcing detach of read-only DMG audit mount: $mount_dir" >&2
-        hdiutil detach "$mount_dir" -force >/dev/null || result=1
+    if [[ "$attached" == "1" ]]; then
+      if [[ -n "$audit_device" ]]; then
+        detach_disk_image "$dmg" "$audit_device" "$mount_dir" --force || result=1
       fi
     else
 
@@ -235,7 +237,12 @@ audit_retained_dmg_async_frames() (
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
   hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg" >/dev/null
-  mounted=1
+  attached=1
+  audit_device="$(disk_image_devices "$dmg" "" "$mount_dir")"
+  if [[ -z "$audit_device" ]]; then
+    echo "Error: retained DMG did not mount at the audit path: $mount_dir" >&2
+    exit 1
+  fi
   audit_app_async_frames "$mount_dir/OpenClaw.app"
 )
 

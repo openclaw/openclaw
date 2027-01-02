@@ -27,7 +27,13 @@ import { danger, logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
+import { createDiscordRestClient } from "../client.js";
+import { getChannelMessage } from "../internal/api.messages.js";
+import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
+import { Message } from "../internal/structures.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
+import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
+import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { createDiscordMessageReactionRuntime } from "./message-handler.process-reactions.js";
@@ -38,6 +44,7 @@ import {
   formatDiscordGroupThreadReply,
 } from "./message-handler.process-reply-runtime.js";
 import { completeDiscordSessionConflict } from "./message-handler.retry.js";
+import { resolveDiscordMessageText } from "./message-text.js";
 import { sendDiscordPreflightAudioTranscriptEcho } from "./preflight-audio.js";
 import {
   deliverDiscordReply,
@@ -63,7 +70,33 @@ type DiscordProviderDeliveryInfo = ReplyDispatchRuntimeInfo & {
   assertPlatformSendAuthorized: () => void;
 };
 
-export async function processDiscordMessage(ctx: DiscordMessagePreflightContext) {
+export async function processDiscordMessage(
+  ctx: DiscordMessagePreflightContext,
+  bufferedEdits?: DiscordHistoryEditWindow,
+) {
+  if (
+    ctx.inboundEventKind !== "user_request" ||
+    ((!ctx.isGuildMessage || ctx.historyLimit <= 0) &&
+      !resolveDiscordReferencedReplyMessage(ctx.message))
+  ) {
+    return await processDiscordMessageWithHistory(ctx);
+  }
+  if (bufferedEdits) {
+    return await processDiscordMessageWithHistory(ctx, bufferedEdits);
+  }
+  const historyEdits = createDiscordHistoryEditWindow(ctx.client, ctx.messageChannelId);
+  const stop = historyEdits.subscribe();
+  try {
+    return await processDiscordMessageWithHistory(ctx, historyEdits);
+  } finally {
+    stop();
+  }
+}
+
+async function processDiscordMessageWithHistory(
+  ctx: DiscordMessagePreflightContext,
+  historyEdits?: DiscordHistoryEditWindow,
+) {
   const dispatchStartedAt = Date.now();
   const {
     cfg,
@@ -140,11 +173,22 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     ctx,
     text,
     mediaList,
+    historyEdits,
   });
   if (!processContext) {
     return;
   }
   const { ctxPayload, persistedSessionKey, record, replyPlan } = processContext;
+  const referenced = historyEdits ? resolveDiscordReferencedReplyMessage(message) : null;
+  const referenceChannel = message.messageReference?.channel_id;
+  const referenceAuthor = referenced?.author;
+  const replyTarget =
+    referenced?.channelId === messageChannelId &&
+    (!referenceChannel || referenceChannel === messageChannelId) &&
+    referenced.id === ctxPayload.ReplyToId &&
+    referenceAuthor
+      ? referenced
+      : undefined;
   let deliverTarget = replyPlan.deliverTarget;
   const sourceReplyReference = replyPlan.replyReference;
   const sourceReplyToId = sourceReplyReference.peek();
@@ -320,7 +364,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       if (abortSignal?.aborted) {
         return false;
       }
-      await reactions.maybeBindToToolReaction(payload);
       await reactions.controller.setTool(payload.name);
       return await draftPreview.pushToolEvent(payload);
     },
@@ -333,15 +376,17 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       }
       return await draftPreview.pushItemEvent(payload);
     },
-    onPlanUpdate: async (payload) => {
-      if (payload.phase === "update") {
-        return await draftPreview.pushPlanProgress(payload.steps, {
-          explanation: payload.explanation,
-          explanationFormat: payload.explanationFormat,
-        });
-      }
-      return false;
-    },
+    onPlanUpdate: draftPreview.canStreamDraft
+      ? async (payload) => {
+          if (payload.phase === "update") {
+            return await draftPreview.pushPlanProgress(payload.steps, {
+              explanation: payload.explanation,
+              explanationFormat: payload.explanationFormat,
+            });
+          }
+          return false;
+        }
+      : undefined,
     onApprovalEvent: async (payload) => {
       return await draftPreview.pushApprovalEvent(payload);
     },
@@ -582,7 +627,11 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       dispatchAborted = true;
       return;
     }
-    const preparedResult = await dispatchChannelInboundTurn({
+    const dispatchTrackedTurn: typeof dispatchChannelInboundTurn = (input) =>
+      withDiscordReactionTracking(reactions.bindTrackedReaction, () =>
+        dispatchChannelInboundTurn(input),
+      );
+    const preparedResult = await dispatchTrackedTurn({
       cfg,
       channel: "discord",
       accountId: route.accountId,
@@ -634,8 +683,57 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
             limit: ctx.historyLimit,
           },
       replyOptions: {
+        pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
-        ...(turnAdoptionLifecycle ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle) : {}),
+        ...(turnAdoptionLifecycle
+          ? {
+              turnAdoptionLifecycle: {
+                ...bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle).turnAdoptionLifecycle,
+                queuedMessage:
+                  isDirectMessage &&
+                  !isRoomEvent &&
+                  !ctx.hasControlCommand &&
+                  ctx.preflightAudioTranscript === undefined &&
+                  (ctx.sourceMessageIds?.length ?? 1) === 1
+                    ? {
+                        original: text.trim(),
+                        read: async (signal) => {
+                          const { rest } = createDiscordRestClient({
+                            cfg,
+                            accountId,
+                            token,
+                            signal,
+                          });
+                          const latest = await getChannelMessage(
+                            rest,
+                            messageChannelId,
+                            message.id,
+                          );
+                          if (
+                            latest.id !== message.id ||
+                            latest.channel_id !== messageChannelId ||
+                            latest.author?.id !== message.author?.id ||
+                            typeof latest.content !== "string" ||
+                            latest.edited_timestamp === message.rawData.edited_timestamp
+                          ) {
+                            return undefined;
+                          }
+                          return resolveDiscordMessageText(
+                            new Message(ctx.client, {
+                              ...message.rawData,
+                              content: latest.content,
+                              mentions: latest.mentions,
+                              embeds: latest.embeds,
+                              components: latest.components,
+                            }),
+                            { includeForwarded: true },
+                          ).trim();
+                        },
+                      }
+                    : undefined,
+              },
+            }
+          : {}),
         abortSignal,
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,
@@ -720,6 +818,14 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     const finalDeliveryFailed =
       (finalReceipt?.failedBeforeSend ?? 0) + (finalReceipt?.failedAfterSend ?? 0) > 0;
     await draftPreview.cleanup({ failed: finalDeliveryFailed || dispatchError });
-    await reactions.finish({ dispatchAborted, dispatchError, finalDeliveryFailed });
+    await reactions.finish({
+      dispatchAborted,
+      dispatchError,
+      finalDeliveryFailed,
+      joinedActiveRun:
+        dispatchResult?.deferredToActiveRun === "steer" &&
+        dispatchResult.sendPolicyDenied !== true &&
+        dispatchResult.sourceReplyDeliveryMode !== "message_tool_only",
+    });
   }
 }

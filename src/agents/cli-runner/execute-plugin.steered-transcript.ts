@@ -2,9 +2,9 @@ import {
   MessageInjectionAcceptedUnconfirmedError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
-import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { hasPromptImageInput } from "../../media/prompt-image-input.js";
 import type {
   CliBackendMessageInjection,
@@ -16,9 +16,12 @@ import type {
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import type { CliNativeReplyCallbacks } from "../cli-output-contracts.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
+import { endLoopbackToolWaitsUntilRead } from "./loopback-tool-interruption.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -26,15 +29,21 @@ export function createSteeredCliMessageInjection(params: {
   getInjection: () => CliBackendMessageInjection | undefined;
   signal: AbortSignal;
   context: {
-    params: Pick<PreparedCliRunContext["params"], "cwd" | "workspaceDir" | "config" | "agentId">;
+    params: Pick<
+      PreparedCliRunContext["params"],
+      "runId" | "cwd" | "workspaceDir" | "config" | "agentId"
+    >;
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
+    submittedUserTurns?: PreparedCliRunContext["submittedUserTurns"];
   };
   onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
+  saveUserMessage?: CliNativeReplyCallbacks["saveUserMessage"];
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
+  let lastInput: Promise<void> = Promise.resolve();
   const queueMessage = async (
-    text: string,
+    originalText: string,
     options: Parameters<ReplyBackendMessageInjectionV2["queueMessage"]>[1],
     assertInjectionCurrent: () => void,
     prepareCurrent?: () => Promise<void>,
@@ -46,10 +55,18 @@ export function createSteeredCliMessageInjection(params: {
     const cwd = params.context.params.cwd ?? params.context.params.workspaceDir;
     let accepted = false;
     let failure: Error | undefined;
+    let markInputRead: (() => void) | undefined;
+    let earlierInput: Promise<void> | undefined;
+    const settled = createDeferredCore();
     let result: ReplyBackendQueueMessageResult | undefined;
     const recorder = options?.userTurnTranscriptRecorder;
     try {
-      const message = await recorder?.resolveMessage();
+      const inboundContext: QueuedSteeringContext | undefined = options?.currentInboundContext;
+      const edit = inboundContext?.refreshQueuedMessage
+        ? await inboundContext.refreshQueuedMessage(originalText)
+        : undefined;
+      const text = edit?.prompt ?? originalText;
+      const message = edit?.message ?? (await recorder?.resolveMessage());
       const images = hasPromptImageInput(options)
         ? await loadCliPromptImages({
             prompt: text,
@@ -62,7 +79,6 @@ export function createSteeredCliMessageInjection(params: {
             userTurnTranscriptRecorder: recorder,
           })
         : [];
-      const inboundContext = options?.currentInboundContext;
       const buildPromptContext = (): CliBackendPromptContext | undefined => {
         const context = inboundContext?.consumeForSubmission?.() ?? inboundContext;
         if (!context) {
@@ -94,6 +110,7 @@ export function createSteeredCliMessageInjection(params: {
       }
       const readPromptContext = () =>
         deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
+      const fromUser = options?.isInboundUserMessage || options?.isInboundUserReply;
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -104,9 +121,12 @@ export function createSteeredCliMessageInjection(params: {
               readPromptContext();
               submit();
               submitted = true;
-              params.onInputSubmitted?.(
-                options?.isInboundUserMessage || options?.isInboundUserReply ? recorder : undefined,
-              );
+              earlierInput = lastInput;
+              lastInput = settled.promise;
+              if (recorder) {
+                params.context.submittedUserTurns?.push(recorder);
+              }
+              params.onInputSubmitted?.(fromUser ? recorder : undefined);
             });
           } catch (cause) {
             if (submitted) {
@@ -123,12 +143,24 @@ export function createSteeredCliMessageInjection(params: {
             return readPromptContext();
           },
           ...(images.length > 0 ? { images } : {}),
+          onInputWritten: () => {
+            options?.onInputSubmitted?.();
+            if (fromUser && options?.steeringTiming !== "after-step") {
+              markInputRead ??= endLoopbackToolWaitsUntilRead(params.context.params.runId);
+            }
+          },
         },
       );
+      markInputRead?.();
+      await earlierInput;
       accepted = true;
       options?.onQueueAccepted?.(true);
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
-        const persisted = await recorder.persistApproved({ cwd });
+        let persisted: Awaited<ReturnType<typeof recorder.persistApproved>>;
+        const persist = async () => {
+          persisted = await recorder.persistApproved({ cwd });
+        };
+        await (params.saveUserMessage?.(persist) ?? persist());
         if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
           recorder.markBlocked();
           result = {
@@ -137,12 +169,7 @@ export function createSteeredCliMessageInjection(params: {
           };
         }
       }
-      if (
-        nativeInput &&
-        recorder?.hasPersisted() &&
-        message &&
-        readPersistedMediaFacts(message)?.some(isMeaningfulMediaFact)
-      ) {
+      if (nativeInput && recorder?.hasPersisted()) {
         options?.onNativeInputCommitted?.({
           importedFrom: params.context.backendResolved.id,
           cliSessionId: nativeInput.cliSessionId,
@@ -151,6 +178,9 @@ export function createSteeredCliMessageInjection(params: {
       }
     } catch (error) {
       failure = toErrorObject(error, "CLI steering failed.");
+    } finally {
+      markInputRead?.();
+      settled.resolve(earlierInput);
     }
     try {
       options?.onQueueSettled?.();
@@ -163,7 +193,7 @@ export function createSteeredCliMessageInjection(params: {
       }
       const errorMessage = `steered CLI user turn was not settled: ${formatErrorMessage(failure)}`;
       cliBackendLog.warn(errorMessage);
-      return { transcriptCommit: "unconfirmed", errorMessage };
+      return { transcriptCommit: "unconfirmed", errorMessage, cause: failure };
     }
     return result;
   };

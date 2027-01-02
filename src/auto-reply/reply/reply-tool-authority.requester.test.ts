@@ -1,16 +1,28 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../../agents/conversation-tool-policy-pipeline.js";
+import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
+import { decodeRequesterOrigin } from "../../agents/requester-origin.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { buildReplyRunStateParams } from "./agent-runner-run-params.js";
 import {
   createTestReplyOperation,
   queueCurrentReplyRunMessage,
 } from "./reply-run-registry.test-helpers.js";
+import {
+  captureInboundRequesterOrigin,
+  inboundRequesterRestrictsTools,
+  resolveInboundConversationToolPolicy,
+} from "./reply-tool-authority-inbound.js";
 import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createQueueTestRun, toolAuthorityOverlay } from "./reply-tool-authority.test-support.js";
 
@@ -300,5 +312,178 @@ describe("reply requester authority", () => {
         expect(queueMessage).toHaveBeenCalledOnce();
       },
     );
+  });
+
+  it.each([
+    { policyChannel: undefined, groupChannel: "#ops", expected: { deny: ["exec"] } },
+    { policyChannel: undefined, groupChannel: undefined, expected: { deny: ["exec"] } },
+    { policyChannel: "", groupChannel: "#ops", expected: undefined },
+    { policyChannel: "#ops", groupChannel: "#other", expected: { deny: ["exec"] } },
+  ])(
+    "looks up tool rules by policy channel $policyChannel and channel $groupChannel",
+    ({ policyChannel, groupChannel, expected }) => {
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({ id: "discord" }),
+        groups: {
+          resolveToolPolicy: (room) =>
+            room.groupChannel === "#ops" ? { deny: ["exec"] } : undefined,
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "discord", source: "test", plugin }]),
+      );
+      onTestFinished(resetPluginRuntimeStateForTest);
+      const ctx = {
+        Provider: "discord",
+        Surface: "discord",
+        ChatType: "channel",
+        From: "discord:channel:777",
+        SessionKey: "agent:main:discord:channel:777",
+        GroupSubject: "#ops",
+        GroupChannel: groupChannel,
+        GroupPolicyChannel: policyChannel,
+        SenderId: "222",
+      };
+      expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual(expected);
+    },
+  );
+
+  it.each([
+    { who: "the owner", scopes: ["operator.admin"], restricted: false },
+    { who: "another person", scopes: ["operator.write"], restricted: true },
+  ])("limits web chat in a group by its tool rules for $who", ({ scopes, restricted }) => {
+    const ctx = {
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      SessionKey: "agent:main:telegram:group:-100123",
+      GatewayClientScopes: scopes,
+    };
+    const config = {
+      channels: { telegram: { groups: { "-100123": { tools: { deny: ["exec"] } } } } },
+    };
+    expect(inboundRequesterRestrictsTools({ ctx, config })).toBe(restricted);
+
+    const { run } = createQueueTestRun({ prompt: "hello" });
+    const state = buildReplyRunStateParams({
+      ...run,
+      senderIsOwner: !restricted,
+      requesterOrigin: captureInboundRequesterOrigin(ctx),
+    });
+    const profile = resolveConversationCapabilityProfile({
+      ...buildEmbeddedAttemptToolRunContext(state),
+      config,
+      sessionKey: ctx.SessionKey,
+      messageProvider: "webchat",
+      chatType: "direct",
+      preparedSessionCapabilityStore: { [ctx.SessionKey]: {} },
+    });
+    expect(isConversationToolAllowed(profile, "exec")).toBe(!restricted);
+  });
+
+  it.each([
+    { senderId: "bob", sessionKey: undefined, restricted: false },
+    { senderId: "carol", sessionKey: undefined, restricted: true },
+    { senderId: "bob", sessionKey: "agent:main:acp:bound", restricted: false },
+    { senderId: "carol", sessionKey: "agent:main:acp:bound", restricted: true },
+  ])("follows the group's rule for $senderId in $sessionKey", (row) => {
+    const { senderId, sessionKey, restricted } = row;
+    const ctx = {
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      SessionKey: "agent:main:telegram:group:-100123",
+    };
+    const group = { tools: { deny: ["exec"] }, toolsBySender: { "id:bob": {} } };
+    const userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+      input: {
+        text: "hello",
+        requesterOrigin: {
+          sessionKey: ctx.SessionKey,
+          messageProvider: "webchat",
+          chatType: "direct",
+          senderId,
+        },
+      },
+      target: async () => undefined,
+    });
+    expect(
+      inboundRequesterRestrictsTools({
+        ctx,
+        config: { channels: { telegram: { groups: { "-100123": group } } } },
+        sessionKey,
+        userTurnTranscriptRecorder,
+      }),
+    ).toBe(restricted);
+  });
+
+  it.each([
+    { agent: "codex", group: "none", restricted: true },
+    { agent: "main", group: "none", restricted: false },
+    { agent: "main", group: "deny", restricted: true },
+    { agent: "main", group: "exception", restricted: false },
+    { agent: "codex", group: "exception", restricted: true },
+  ])("checks the bound ACP agent's rule ($agent) and the group's ($group)", (row) => {
+    const ctx = {
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      SessionKey: "agent:main:telegram:group:-100123",
+      SenderId: "carol",
+    };
+    const userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+      input: {
+        text: "hello",
+        requesterOrigin: {
+          sessionKey: ctx.SessionKey,
+          messageProvider: "webchat",
+          chatType: "direct",
+          senderId: "carol",
+        },
+      },
+      target: async () => undefined,
+    });
+    const tools = { toolsBySender: { "id:carol": { deny: ["exec"] } } };
+    const group = {
+      ...(row.group === "none" ? {} : { tools: { deny: ["exec"] } }),
+      ...(row.group === "exception" ? { toolsBySender: { "id:carol": {} } } : {}),
+    };
+    expect(
+      inboundRequesterRestrictsTools({
+        ctx,
+        config: {
+          agents: {
+            entries: { main: {}, codex: {}, [row.agent]: { tools } },
+          },
+          channels: { telegram: { groups: { "-100123": group } } },
+        },
+        sessionKey: "agent:codex:acp:bound",
+        userTurnTranscriptRecorder,
+      }),
+    ).toBe(row.restricted);
+  });
+
+  it("passes the thread's parent conversation to the channel group policy", () => {
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({ id: "discord" }),
+      groups: {
+        resolveToolPolicy: ({ groupId, groupParentId }) =>
+          groupId === "777" && groupParentId === "246" ? { deny: ["exec"] } : undefined,
+      },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const ctx = {
+      Provider: "discord",
+      Surface: "discord",
+      ChatType: "channel",
+      From: "discord:channel:777",
+      SessionKey: "agent:main:discord:channel:777",
+      ThreadParentId: "246",
+      SenderId: "222",
+    };
+    expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual({ deny: ["exec"] });
+    const stored = structuredClone(captureInboundRequesterOrigin(ctx));
+    expect(decodeRequesterOrigin(stored)?.groupParentId).toBe("246");
   });
 });

@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isThinTitleOpening } from "../../../../src/shared/session-title-opening.ts";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import type { DraftSessionCreateSelection } from "./create-params.ts";
@@ -51,7 +52,7 @@ export function buildSelectedSessionCreateParams(
   const thinkingLevel = normalizeOptionalString(draft.thinkingLevel);
   const message = draft.deferInitialTurn ? "" : draft.message;
   const titleSource =
-    draft.deferInitialTurn && draft.visibility !== "incognito"
+    draft.deferInitialTurn && draft.visibility !== "incognito" && !isThinTitleOpening(draft.message)
       ? truncateUtf16Safe(draft.message.trim(), 1_000)
       : undefined;
   const deviceFolder = draft.deviceFolder;

@@ -63,6 +63,7 @@ export function registerSharedClientManagedFallbackTests(params: {
     ] as {
       selection?: Promise<unknown>;
       selected?: { command: string; nativeCommand: string; version: string };
+      skipped?: { reason: string };
     };
 
     function selectCommand(command: string, managedFallbackCommandPaths?: string[]) {
@@ -93,16 +94,29 @@ export function registerSharedClientManagedFallbackTests(params: {
       vi.useRealTimers();
       installedState.selection = Promise.resolve(undefined);
       delete installedState.selected;
+      delete installedState.skipped;
     });
 
     it.each([
-      { failure: "spawn EACCES", installed: "spawn" },
-      { failure: "initialize refused", installed: "initialize" },
-      { failure: `app-server reported ${CODEX_APP_SERVER_VERSION}`, installed: "version" },
-      { failure: "Codex app-server 0.149.0 or newer is required", installed: "unsupported" },
-      { failure: "codex app-server initialize timed out", installed: "deadline hang" },
-      { failure: "codex app-server initialize timed out", installed: "hang" },
-      { failure: "another start failed", installed: "rejected hang" },
+      { failure: "spawn EACCES", installed: "spawn", skipped: "unknown" },
+      { failure: "initialize refused", installed: "initialize", skipped: "unknown" },
+      {
+        failure: `app-server reported ${CODEX_APP_SERVER_VERSION}`,
+        installed: "version",
+        skipped: "unknown",
+      },
+      {
+        failure: "Codex app-server 0.149.0 or newer is required",
+        installed: "unsupported",
+        skipped: "unknown",
+      },
+      {
+        failure: "codex app-server initialize timed out",
+        installed: "deadline hang",
+        skipped: "timed-out",
+      },
+      { failure: "codex app-server initialize timed out", installed: "hang", skipped: "timed-out" },
+      { failure: "another start failed", installed: "rejected hang", skipped: "unknown" },
     ] as const)("falls back to the bundled package on $installed failure", async (scenario) => {
       const isolated = scenario.installed === "deadline hang";
       const installed = createClientHarness();
@@ -148,6 +162,7 @@ export function registerSharedClientManagedFallbackTests(params: {
       expect(params.warn).toHaveBeenCalledWith(expect.stringContaining("failed to start"));
       await expect(installedState.selection).resolves.toBeUndefined();
       expect(installedState.selected).toBeUndefined();
+      expect(installedState.skipped?.reason).toBe(scenario.skipped);
       if (!isolated) {
         selectCommand("/cache/openclaw/codex");
         await expect(
@@ -157,6 +172,34 @@ export function registerSharedClientManagedFallbackTests(params: {
       }
       await bundled.client.closeAndWait({ exitTimeoutMs: 25, forceKillDelayMs: 5 });
       await clearSharedCodexAppServerClientAndWait({ exitTimeoutMs: 25, forceKillDelayMs: 5 });
+    });
+
+    it("keeps the installed binary when its caller goes stale only during startup", async () => {
+      let stale = false;
+      const cancelled = new Error("caller lifecycle changed");
+      const startSpy = vi
+        .spyOn(CodexAppServerClient, "start")
+        .mockImplementationOnce(async (_options, assertCurrent) => {
+          stale = true;
+          await assertCurrent?.();
+          throw new Error("unexpected startup");
+        });
+
+      const acquire = createIsolatedCodexAppServerClient({
+        startOptions: selectInstalledCodex(),
+        timeoutMs: 1_000,
+        assertCurrent: () => {
+          if (stale) {
+            stale = false;
+            throw cancelled;
+          }
+        },
+      });
+
+      await expect(acquire).rejects.toThrow("caller lifecycle changed");
+      expect(startSpy).toHaveBeenCalledOnce();
+      expect(params.warn).not.toHaveBeenCalledWith(expect.stringContaining("failed to start"));
+      expect(installedState.selected?.command).toBe(installedCommand);
     });
 
     it("keeps the installed binary when its handshake matches the selection", async () => {

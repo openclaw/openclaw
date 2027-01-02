@@ -11,6 +11,7 @@ import {
   stubGatewayStoreTestGlobals,
 } from "../../app/gateway-store.test-support.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
+import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { setAvatarGatewayOrigin } from "../../lib/identity-avatar-context.ts";
 import { peekModelCatalog } from "../../lib/model-catalog-store.ts";
 import { page, type ModelProvidersRouteData } from "./route.ts";
@@ -55,6 +56,7 @@ function createModelsRouter(selectedId: string | null = "main") {
   selection.set(selectedId);
   const context = Object.freeze({
     gateway: store.gateway,
+    runtimeConfig: createRuntimeConfigCapability(store.gateway),
     agents,
     agentSelection: chatSelection,
     settingsAgentSelection: selection,
@@ -67,6 +69,7 @@ function createModelsRouter(selectedId: string | null = "main") {
   });
   cleanups.push(() => {
     router.stop();
+    context.runtimeConfig.dispose();
     selection.dispose();
     chatSelection.dispose();
     agents.dispose();
@@ -187,6 +190,19 @@ it.each([true, false])("preserves provider deep links when connected=%s", async 
     provider: "openai",
     client: connected ? h.gateway.snapshot.client : null,
   });
+});
+
+it("does not open another agent’s key editor from a copied notice link", async () => {
+  const h = createModelsRouter("main");
+  await h.router.navigateLocation(
+    {
+      pathname: "/settings/model-providers",
+      search: "?provider=openai&connect=1&connectProfile=openai%3Adefault&connectAgent=research",
+      hash: "",
+    },
+    h.context,
+  );
+  expect(h.data()).toMatchObject({ agentId: "main", connect: false });
 });
 
 it.each([

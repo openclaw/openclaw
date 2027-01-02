@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { RuntimeConnection } from "@github/copilot-sdk";
+import { RuntimeConnection } from "@microsoft/copilot-sdk";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -14,12 +14,21 @@ vi.mock("./sdk-loader.js", async (importOriginal) => ({
   loadCopilotSdkWithIdentity: vi.fn(),
 }));
 
+const reportSettings: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
+const initialExcludeNetwork = Object.hasOwn(reportSettings, "excludeNetwork")
+  ? reportSettings.excludeNetwork
+  : null;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
   vi.stubEnv("COPILOT_CLI_PATH", "");
   vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", "");
 });
 afterEach(() => {
+  if (initialExcludeNetwork === null) {
+    Reflect.deleteProperty(reportSettings, "excludeNetwork");
+  } else {
+    reportSettings.excludeNetwork = initialExcludeNetwork;
+  }
   vi.unstubAllEnvs();
   vi.clearAllMocks();
 });
@@ -33,7 +42,7 @@ async function fixture() {
       ? "linuxmusl"
       : process.platform;
   const platform = `${os}-${process.arch}`;
-  const packageName = `@github/copilot-sdk-${platform}`;
+  const packageName = `@microsoft/copilot-sdk-${platform}`;
   const runtimeRoot = path.join(root, "runtime");
   const prebuild = path.join(runtimeRoot, "prebuilds", platform);
   const installedRuntime = path.join(sdkRoot, "node_modules", packageName);
@@ -52,7 +61,7 @@ async function fixture() {
   );
   const nativeRuntime = await write(path.join(prebuild, "runtime.node"), "original native runtime");
   vi.mocked(loadCopilotSdkWithIdentity).mockResolvedValue({
-    sdk: { RuntimeConnection } as typeof import("@github/copilot-sdk"),
+    sdk: { RuntimeConnection } as typeof import("@microsoft/copilot-sdk"),
     identity: {
       entryPath: sdkEntry,
       packageRoot: sdkRoot,
@@ -63,10 +72,20 @@ async function fixture() {
 }
 
 describe("Copilot runtime artifacts", () => {
-  it("preserves native links across equivalent captures and invalidates changed bytes", async () => {
+  it.each([
+    ["glibc", { glibcVersionRuntime: "2.39" }],
+    ["musl", {}],
+  ])("preserves native links and invalidates changed bytes on %s", async (_libc, header) => {
+    reportSettings.excludeNetwork = false;
+    using getReport = vi.spyOn(reportSettings, "getReport").mockReturnValue({ header });
     const files = await fixture();
+    const excluded: unknown[] = [];
+    getReport.mockImplementation(() => {
+      excluded.push(reportSettings.excludeNetwork);
+      return { header };
+    });
     const original = await captureCopilotRuntimeArtifact();
-    expect(original.connection).toMatchObject({ kind: "stdio", path: files.executable });
+    expect(original.connection).toMatchObject({ kind: "spawned-stdio", path: files.executable });
     const nativeCapture = path.join(files.root, "native-capture");
     await fs.rename(files.nativeRuntime, nativeCapture);
     await fs.symlink(nativeCapture, files.nativeRuntime, "file");
@@ -79,6 +98,19 @@ describe("Copilot runtime artifacts", () => {
     expect(captured.connection.path).toContain(`${path.sep}replacement${path.sep}`);
     expect(captured.binding).toEqual(original.binding);
     await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(true);
+    if (process.platform === "linux") {
+      expect(excluded.length).toBeGreaterThan(0);
+      expect(excluded).not.toContain(false);
+      let failedWithNetworkExcluded: boolean | undefined;
+      getReport.mockImplementationOnce(() => {
+        failedWithNetworkExcluded = reportSettings.excludeNetwork;
+        throw new Error("report failed");
+      });
+      await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(false);
+      expect(failedWithNetworkExcluded).toBe(true);
+      expect(reportSettings.excludeNetwork).toBe(false);
+      await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(true);
+    }
     await fs.writeFile(nativeCapture, "changed captured runtime");
     await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(false);
   });
@@ -98,7 +130,7 @@ describe("Copilot runtime artifacts", () => {
     await expect(captureCopilotRuntimeArtifact()).rejects.toThrow("stdio transport");
     vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", "STDIO");
     await expect(captureCopilotRuntimeArtifact()).resolves.toMatchObject({
-      connection: { kind: "stdio" },
+      connection: { kind: "spawned-stdio" },
     });
   });
 

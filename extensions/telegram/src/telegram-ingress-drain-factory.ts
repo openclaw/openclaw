@@ -1,16 +1,22 @@
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramBotInfo } from "./bot-info.js";
-import { runWithTelegramUpdateProcessingFrame } from "./bot-processing-outcome.js";
+import {
+  runWithTelegramSpooledReplayUpdate,
+  runWithTelegramUpdateProcessingFrame,
+} from "./bot-processing-outcome.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
+import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import {
   createTelegramIngressMonitor,
   resolveTelegramAdoptionStallTimeoutMs,
 } from "./telegram-ingress-drain.js";
 import { openTelegramIngressQueue } from "./telegram-ingress-spool.js";
+import { isTelegramStopUpdate } from "./telegram-ingress-supersede.js";
 import { readTelegramWidgetQueryId, telegramWidgetApi } from "./widgets/widget-bot-api.js";
 
 type TelegramSpooledBot = {
+  nativeCommandNames?: ReadonlyMap<string, string>;
   handleUpdate: (update: never) => Promise<void>;
   api: {
     answerCallbackQuery: (callbackQueryId: string) => Promise<unknown>;
@@ -38,11 +44,18 @@ export function createTelegramTransportIngressMonitor(
     configured: params.adoptionStallTimeoutMs,
     env: process.env,
   });
+  const dispatch = async (update: unknown) => {
+    const { result } = await runWithTelegramUpdateProcessingFrame(async () => {
+      await params.bot.handleUpdate(update as never);
+    });
+    return result;
+  };
   return createTelegramIngressMonitor({
     queue,
     getConfig: getRuntimeConfig,
     accountId: params.accountId,
     botInfo: params.botInfo,
+    nativeCommandNames: params.bot.nativeCommandNames,
     adoptionStallTimeoutMs,
     ...(params.pollIntervalMs === undefined ? {} : { pollIntervalMs: params.pollIntervalMs }),
     ...(params.onLog ? { onLog: params.onLog } : {}),
@@ -57,7 +70,7 @@ export function createTelegramTransportIngressMonitor(
         return;
       }
       const callbackQuery = isRecord(update) ? update.callback_query : undefined;
-      if (!isRecord(callbackQuery)) {
+      if (!isRecord(callbackQuery) || callbackQuery.data === TELEGRAM_STOP_CALLBACK_DATA) {
         return;
       }
       const callbackQueryId = callbackQuery.id;
@@ -66,11 +79,17 @@ export function createTelegramTransportIngressMonitor(
       }
       void startTelegramCallbackQueryAnswer(params.bot, callbackQueryId, context.isNew);
     },
-    dispatch: async (update) => {
-      const { result } = await runWithTelegramUpdateProcessingFrame(async () => {
-        await params.bot.handleUpdate(update as never);
-      });
-      return result;
+    onAdmissionFailure: (update) => {
+      const identity = {
+        botUsername: params.botInfo?.username,
+        nativeCommandNames: params.bot.nativeCommandNames,
+      };
+      if (isTelegramStopUpdate(update, identity)) {
+        void runWithTelegramSpooledReplayUpdate(update, () => dispatch(update)).catch(
+          (error: unknown) => params.onError?.(error),
+        );
+      }
     },
+    dispatch,
   });
 }

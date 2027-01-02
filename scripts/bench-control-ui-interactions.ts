@@ -22,6 +22,7 @@ import { createControlUiSandboxFixtureServer } from "../ui/src/test-helpers/cont
 import { createTeamScaleSidebarListOwner } from "../ui/src/test-helpers/control-ui-sidebar-list-fixture.ts";
 import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway-server.ts";
 import { mapColdLoadCpuProfile, summarizeCpuProfile } from "./lib/control-ui-cold-load-trace.ts";
+import { frames as settle } from "./lib/control-ui-interaction-navigation.ts";
 import {
   createScenarioFixture,
   interactionScenarios,
@@ -63,6 +64,7 @@ import {
   createWorkboardResourceFixture,
   prepareWorkboardResourceSource,
 } from "./lib/control-ui-workboard-resource-fixture.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
   options: {
@@ -168,26 +170,6 @@ const viewports = [
   { name: "desktop", width: 1440, height: 1000 },
   { name: "mobile", width: 390, height: 844 },
 ].filter((viewport) => values.viewport === "both" || values.viewport === viewport.name);
-
-async function settle(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
-}
-
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-  };
-}
 
 type ProcessWakeupSample = {
   sampleStartMach: string;

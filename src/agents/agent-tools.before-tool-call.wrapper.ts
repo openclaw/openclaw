@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
@@ -11,8 +12,12 @@ import { resolveDiagnosticModelContentCapturePolicy } from "../infra/diagnostic-
 import { recordDiagnosticToolExecutionDeadline } from "../infra/diagnostic-tool-execution-liveness.js";
 import {
   createChildDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
+  type DiagnosticTraceContext,
   freezeDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
+import { hasDiagnosticTracePropagationConsumer } from "../infra/diagnostic-trace-propagation.js";
 import { captureDiagnosticToolProgress } from "../logging/diagnostic-run-activity.js";
 import {
   getPluginOriginalValue,
@@ -33,6 +38,7 @@ import {
 import {
   buildToolContentPrivateData,
   emitToolBlockedSecurityEvent,
+  findSkillReadMatch,
   findSkillUsageMatch,
   observeToolOutcome,
   prepareToolTerminalPresentation,
@@ -86,7 +92,9 @@ import {
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
+import { rebindHeldParticipationTool } from "./participation-access-hold.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
+import { TOOLS_WITHOUT_PROJECT_FOLDER } from "./sandbox/constants.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
 import { prepareToolAttempt } from "./tool-attempt-events.js";
 import {
@@ -112,6 +120,22 @@ const INTERNAL_DISPOSED_RESULT = {
   details: { status: "skipped", deniedReason: "internal-dispose" },
 };
 
+function usesProjectFolder(tool: AnyAgentTool, args: unknown): boolean {
+  const name = normalizeToolPolicyName(tool.name || "tool");
+  if (
+    isCodeModeControlTool(tool) ||
+    getPluginToolMeta(tool)?.workspaceAccess === false ||
+    TOOLS_WITHOUT_PROJECT_FOLDER.has(name)
+  ) {
+    return false;
+  }
+  return !(
+    isRecord(args) &&
+    ((name === "sessions_send" && args.mode === "notify") ||
+      (name === "github_publish" && args.action === "inspect_pr"))
+  );
+}
+
 export async function prepareBeforeToolCallExecutionParams(params: {
   tool: AnyAgentTool;
   params: unknown;
@@ -119,6 +143,10 @@ export async function prepareBeforeToolCallExecutionParams(params: {
   ctx?: HookContext;
   signal?: AbortSignal;
 }): Promise<unknown> {
+  if (params.ctx?.settleSandboxWorkspace && usesProjectFolder(params.tool, params.params)) {
+    await params.ctx.settleSandboxWorkspace();
+    params.signal?.throwIfAborted();
+  }
   const prepare = params.tool.prepareBeforeToolCallParams;
   if (prepare && params.ctx?.awaitSessionDiffBaseline) {
     await params.ctx.awaitSessionDiffBaseline();
@@ -232,10 +260,13 @@ export function wrapToolWithBeforeToolCallHook(
   options: Partial<BeforeToolCallDiagnosticOptions> = {},
   metadataScope = getBeforeToolCallMetadataScope(tool),
 ): AnyAgentTool {
-  if (
-    (metadataScope && !metadataScope.entries) ||
-    readToolExecutionRefusal(tool.execute)?.pureGate === true
-  ) {
+  if (metadataScope && !metadataScope.entries) {
+    return tool;
+  }
+  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+    rebindHeldParticipationTool(tool, (source) =>
+      wrapToolWithBeforeToolCallHook(source, inputContext, options, metadataScope),
+    );
     return tool;
   }
   const execute = tool.execute;
@@ -271,10 +302,19 @@ export function wrapToolWithBeforeToolCallHook(
       const toolCallOrdinal = ctx?.allocateToolOutcomeOrdinal?.(toolCallId);
       const preExecutionStartedAt = Date.now();
       const normalizedToolName = normalizeToolPolicyName(toolName || "tool");
-      const trace =
-        hookOptions.emitDiagnostics && ctx?.trace
-          ? freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(ctx.trace))
-          : undefined;
+      const isCoreExec = diagnosticIdentity.toolSource === "core" && normalizedToolName === "exec";
+      let trace: DiagnosticTraceContext | undefined;
+      if (hookOptions.emitDiagnostics) {
+        if (ctx?.trace) {
+          trace = freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(ctx.trace));
+        } else if (
+          isCoreExec &&
+          ctx?.trigger === "cron" &&
+          hasDiagnosticTracePropagationConsumer()
+        ) {
+          trace = freezeDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope());
+        }
+      }
       const buildEventBase = (toolParams: unknown) => ({
         ...(ctx?.runId && { runId: ctx.runId }),
         ...(ctx?.sessionKey && { sessionKey: ctx.sessionKey }),
@@ -445,7 +485,10 @@ export function wrapToolWithBeforeToolCallHook(
       }
       let onImplementationStart: (() => void) | undefined;
       if (prepareControl) {
-        const decision = await prepareControl.pause(executeParams);
+        const decision = await prepareControl.pause(executeParams, {
+          input: hookParams,
+          output: outcome.params,
+        });
         if (!decision.launch) {
           recordGenericToolActionDecision(tool, toolCallId, "suppressed");
           return INTERNAL_DISPOSED_RESULT;
@@ -497,8 +540,10 @@ export function wrapToolWithBeforeToolCallHook(
                 ctx?.watchdogAttempt,
               );
               recordAdjustedParamsForToolCall(toolCallId, executeParams, ctx?.runId);
-              const skillUseScope = createToolSkillUseRecorder((match) =>
-                recordSkillUsed({ ctx, match, toolName: normalizedToolName, toolCallId }),
+              const skillUseScope = createToolSkillUseRecorder(
+                (match) =>
+                  recordSkillUsed({ ctx, match, toolName: normalizedToolName, toolCallId }),
+                (filePath) => findSkillReadMatch(filePath, ctx),
               );
               skillUse = skillUseScope;
               return liveness.run(() => {
@@ -515,7 +560,10 @@ export function wrapToolWithBeforeToolCallHook(
                 }
                 return skillUseScope.run(() => {
                   attempt?.start();
-                  return (execute as ForwardedToolExecution)(...args);
+                  const run = () => (execute as ForwardedToolExecution)(...args);
+                  return trace && (diagnosticIdentity.toolSource === "mcp" || isCoreExec)
+                    ? runWithDiagnosticTraceContext(trace, run)
+                    : run();
                 });
               });
             });
@@ -544,6 +592,7 @@ export function wrapToolWithBeforeToolCallHook(
             getInternalToolResultContentSource(result) ?? tool.resultContentSource,
           toolCallOrdinal,
           terminalPresentation: preparedTerminalPresentation?.project?.(result),
+          completed: { params: executeParams, result },
         });
         if (!signal?.aborted) {
           rememberPendingTerminalPresentation(preparedTerminalPresentation, ctx?.runId, toolCallId);
@@ -556,6 +605,7 @@ export function wrapToolWithBeforeToolCallHook(
         const skillMatch = findSkillUsageMatch({
           toolName: normalizedToolName,
           toolParams: executeParams,
+          result,
           ctx,
         });
         if (skillMatch && terminalDiagnostic.type === "tool.execution.completed") {
@@ -674,10 +724,13 @@ export function rewrapToolWithBeforeToolCallHook(
   metadataScope?: BeforeToolCallMetadataScope,
 ): AnyAgentTool {
   const sourceScope = getBeforeToolCallMetadataScope(tool);
-  if (
-    (sourceScope && !sourceScope.entries) ||
-    readToolExecutionRefusal(tool.execute)?.pureGate === true
-  ) {
+  if (sourceScope && !sourceScope.entries) {
+    return tool;
+  }
+  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+    rebindHeldParticipationTool(tool, (source) =>
+      rewrapToolWithBeforeToolCallHook(source, ctx, options, metadataScope),
+    );
     return tool;
   }
   const scope = metadataScope ?? sourceScope;

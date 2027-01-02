@@ -58,7 +58,6 @@ export function createToolEvent({
   args?: Record<string, unknown>;
   partialResult?: unknown;
   result?: unknown;
-  isError?: boolean;
 }): EventFrame {
   return { event: "agent", payload: { sessionKey, stream: "tool", data } } as unknown as EventFrame;
 }
@@ -101,7 +100,7 @@ export function expectConfigOption(options: unknown, id: string, fields: Record<
   }
 }
 
-function sessionUpdatePayloads(source: MockCallSource, updateType?: string) {
+function sessionUpdatePayloads(source: MockCallSource, updateType: string) {
   const payloads = source.mock.calls.map((call, index) => {
     const envelope = requireAcpObject(call[0], `session update envelope ${index}`);
     return {
@@ -109,9 +108,7 @@ function sessionUpdatePayloads(source: MockCallSource, updateType?: string) {
       update: requireAcpObject(envelope.update, `session update ${index}`),
     };
   });
-  return updateType
-    ? payloads.filter((payload) => payload.update.sessionUpdate === updateType)
-    : payloads;
+  return payloads.filter((payload) => payload.update.sessionUpdate === updateType);
 }
 
 export function expectSessionUpdate(source: MockCallSource, sessionId: string, updateType: string) {

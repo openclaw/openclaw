@@ -141,10 +141,12 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
   });
 
   it("keeps each query-batch service lease until its request settles", async () => {
+    const discoveryRelease = vi.fn();
     const firstRelease = vi.fn();
     const secondRelease = vi.fn();
     const acquireLocalService = vi
       .fn()
+      .mockResolvedValueOnce({ release: discoveryRelease })
       .mockResolvedValueOnce({ release: firstRelease })
       .mockResolvedValueOnce({ release: secondRelease });
     const { promise: secondResult, resolve: resolveSecond } = Promise.withResolvers<number[]>();
@@ -177,6 +179,12 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
       acquireLocalService,
     });
 
+    expect(acquireLocalService).toHaveBeenCalledOnce();
+    expect(discoveryRelease).toHaveBeenCalledOnce();
+    expect(fetchLmstudioModelsMock).toHaveBeenCalledOnce();
+    expect(prepareLmstudioModelForInferenceMock).not.toHaveBeenCalled();
+    acquireLocalService.mockClear();
+
     const pending = provider.embedBatch(["first", "second"], { inputType: "query" });
     await expect(pending).rejects.toThrow("first query failed");
 
@@ -191,6 +199,7 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
       expect.objectContaining({ providerId: "lmstudio", baseUrl: "http://localhost:1234/v1" }),
       undefined,
     );
+    expect(fetchLmstudioModelsMock).toHaveBeenCalledOnce();
     expect(firstRelease).toHaveBeenCalledOnce();
     expect(secondRelease).not.toHaveBeenCalled();
     expect(remoteEmbedBatch).not.toHaveBeenCalled();
@@ -291,6 +300,33 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
       expect.objectContaining({ client: expect.objectContaining({ model: requestedVariant }) }),
     );
   });
+
+  it.each([
+    ["lmstudio", `lmstudio/${EMBEDDING_MODEL}`, EMBEDDING_MODEL],
+    ["lmstudio", `lmstudio/lmstudio/${EMBEDDING_MODEL}`, `lmstudio/${EMBEDDING_MODEL}`],
+    ["LMStudio", `LMStudio/${EMBEDDING_MODEL}`, `LMStudio/${EMBEDDING_MODEL}`],
+  ])(
+    "predicts the same cold index model that create stores for %s and %s",
+    async (provider, model, expected) => {
+      const adapter = requireEmbeddingAdapter();
+      const config = {
+        models: {
+          providers: {
+            lmstudio: {
+              baseUrl: "http://localhost:1234/v1",
+              params: { preload: false },
+              models: [],
+            },
+          },
+        },
+      } as unknown as OpenClawConfig;
+
+      const result = await adapter.create({ config, provider, model });
+
+      expect(result.runtime?.cacheKeyData).toMatchObject({ model: expected });
+      expect(adapter.resolveIndexModel?.(model, provider)).toBe(expected);
+    },
+  );
 
   it("leases the exact configured alias for preload and embedding requests", async () => {
     const release = vi.fn();

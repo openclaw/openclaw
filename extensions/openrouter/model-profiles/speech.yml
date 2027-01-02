@@ -1,0 +1,16 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openrouter-speech
+extends: openclaw/base
+appliesTo:
+  providers: [openrouter]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: af_alloy
+        outputFormat: mp3

@@ -20,6 +20,7 @@ const responseMethods = [
   "chat.startup",
   "models.authStatus",
   "models.list",
+  "openclaw.setup.welcome.start",
   "sessions.describe",
   "sessions.list",
   "sessions.patch",
@@ -55,6 +56,8 @@ export function createMountedPanes(
         return { agentId: params?.agentId, name: "Assistant" };
       case "sessions.subscribe":
         return { subscribed: true };
+      case "sessions.processes.list":
+        return { sessionId: row?.sessionId ?? "mounted-session", processes: [], truncated: false };
       case "sessions.list":
         await readBarrier;
         return sessionsResult(

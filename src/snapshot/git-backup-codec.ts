@@ -4,8 +4,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { finished } from "node:stream/promises";
+import { readSqlitePortAllocation } from "../infra/database-engine/port-allocation-fact.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { createPrivateSqliteTempDirectory } from "../infra/sqlite-private-directory.js";
@@ -17,6 +19,7 @@ import {
   quoteSqliteIdentifier as quoteIdentifier,
 } from "../infra/sqlite-schema-sql.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
+import { restoreAutoincrementHighWater } from "../infra/sqlite-strict.js";
 import { decodeUtf8Chunks } from "../infra/utf8-input.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
@@ -27,12 +30,14 @@ import {
   getOpenClawAgentMigrationSchema,
 } from "../state/openclaw-agent-db-schema-helpers.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
-import { openClawStateMigrationAssertions } from "../state/openclaw-state-db-maintenance.js";
+import {
+  getOpenClawStateReplaySchema,
+  openClawStateMigrationAssertions,
+} from "../state/openclaw-state-db-maintenance.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
 } from "../state/openclaw-state-db-schema-version.js";
-import { getOpenClawStateRuntimeSchema } from "../state/openclaw-state-schema-compatibility.js";
 import { gitBackupRedaction, redactGitBackupRow } from "./git-backup-sanitizer.js";
 import { hashSnapshotArtifact } from "./manifest.js";
 import { buildSnapshotValidator } from "./openclaw-snapshot-copy.js";
@@ -609,10 +614,10 @@ export async function restoreGitBackupDirectory(params: {
     targetDirectory,
     ".git-backup-restore-",
   );
+  const stagedPath = path.join(stagingDirectory, SNAPSHOT_SQLITE_FILENAME);
   let database: DatabaseSync | undefined;
   try {
     applyPrivateModeSync(stagingDirectory, 0o700);
-    const stagedPath = path.join(stagingDirectory, SNAPSHOT_SQLITE_FILENAME);
     const stagedHandle = await fs.open(stagedPath, "wx", 0o600);
     await stagedHandle.close();
     database = openNodeSqliteDatabase(stagedPath);
@@ -632,6 +637,17 @@ export async function restoreGitBackupDirectory(params: {
         throw new Error(`Git backup table row count mismatch: ${table}`);
       }
     }
+    if (restoreIdentity.role === "global" && manifest.tables.session_state_heads?.rows) {
+      const pruned = readSqlitePortAllocation(
+        database,
+        "session_state_heads",
+        "pruned_max_sequence",
+        false,
+      );
+      if (pruned.called) {
+        restoreAutoincrementHighWater(database, "session_state_events", pruned.value);
+      }
+    }
     execSchemaStatements(database, [
       ...virtual.filter((statement) => !/\bUSING\s+vec0\b/iu.test(statement)),
       ...triggers,
@@ -649,9 +665,12 @@ export async function restoreGitBackupDirectory(params: {
     database.exec(`PRAGMA user_version = ${manifest.userVersion};`);
     const ownerSchema =
       restoreIdentity.role === "global"
-        ? getOpenClawStateRuntimeSchema({ includeVersionLazyAdditiveTables: false })
-        : getOpenClawAgentMigrationSchema(manifest.userVersion);
+        ? getOpenClawStateReplaySchema(database, { includeVersionLazyAdditiveTables: false })
+        : restoreIdentity.role === "agent"
+          ? getOpenClawAgentMigrationSchema(manifest.userVersion)
+          : undefined;
     if (
+      ownerSchema &&
       restoreIdentity.role === "global" &&
       readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION
     ) {
@@ -661,11 +680,11 @@ export async function restoreGitBackupDirectory(params: {
           database.exec(extractSqliteTableSchema(ownerSchema, table));
         }
       }
-    } else {
+    } else if (ownerSchema) {
       database.exec(ownerSchema);
     }
-    if (restoreIdentity.role === "agent") {
-      repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema);
+    if (restoreIdentity.role === "agent" && ownerSchema) {
+      repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema, { integrity: {} });
     }
     validateRestoredOwner(database, stagedPath, restoreIdentity, manifest.userVersion);
     const tables: GitBackupTableResult[] = [];
@@ -681,6 +700,7 @@ export async function restoreGitBackupDirectory(params: {
       throw new Error(`Restored Git backup does not match its table manifest: ${stagedPath}`);
     }
     database.close();
+    retireSqliteDatabaseAdmissionForPath(stagedPath);
     applyPrivateModeSync(stagedPath, 0o600);
     const artifact = await hashSnapshotArtifact(stagingDirectory);
     await publishVerifiedSqliteFile({
@@ -696,6 +716,7 @@ export async function restoreGitBackupDirectory(params: {
           validateRestoredOwner(published, publishedPath, restoreIdentity, manifest.userVersion);
         } finally {
           published.close();
+          retireSqliteDatabaseAdmissionForPath(publishedPath);
         }
       },
       afterPublish: (guard) => {
@@ -715,6 +736,7 @@ export async function restoreGitBackupDirectory(params: {
     if (database?.isOpen) {
       database.close();
     }
+    retireSqliteDatabaseAdmissionForPath(stagedPath);
     throw error;
   } finally {
     await fs.rm(stagingDirectory, { recursive: true, force: true }).catch(() => {

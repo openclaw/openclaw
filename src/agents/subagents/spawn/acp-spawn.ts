@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTurnTimeoutMs } from "../../../acp/control-plane/manager.turn-timeout.js";
 import type { AcpTurnAttachment } from "../../../acp/control-plane/manager.types.js";
 import { cleanupFailedAcpSpawn } from "../../../acp/control-plane/spawn.js";
 import { isAcpEnabledByPolicy, resolveAcpAgentPolicyError } from "../../../acp/policy.js";
@@ -18,6 +19,7 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import { admitOperatorAgent } from "../../../gateway/operator-admission.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../../gateway/session-utils-store-worker.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
@@ -46,7 +48,6 @@ import {
   inheritedToolAllowPatch,
   inheritedToolDenyPatch,
 } from "../../inherited-tool-deny.js";
-import { requesterCreatorProfileId } from "../../requester-origin.js";
 import { runSpawnPipeline, type SpawnBackendAdapter } from "../../spawn-pipeline.js";
 import {
   mintSpawnSessionKey,
@@ -58,7 +59,6 @@ import {
 import type { SpawnRequesterConversationSource } from "../../spawn-requester-origin.js";
 import { resolveSpawnedWorkspaceInheritance } from "../../spawned-context.js";
 import type { PreparedSessionPermissionPolicy } from "../../tool-fs-policy.types.js";
-import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { prepareSubagentSessionListReadCache } from "../registry/subagent-registry-state.js";
 import { countUntrackedActiveAcpRunsForOwner } from "./acp-spawn-admission.js";
 import {
@@ -102,10 +102,11 @@ import {
 } from "./subagent-capabilities.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "./subagent-depth.js";
 import { withPreparedSessionCapabilityRead } from "./subagent-session-store.js";
-import { readGatewayRunId } from "./subagent-spawn-gateway.js";
+import { captureSubagentSpawnGatewayContext, readGatewayRunId } from "./subagent-spawn-gateway.js";
 import { resolveSubagentSpawnOwnership } from "./subagent-spawn-ownership.js";
 import { resolveParticipationSpawnError } from "./subagent-spawn-participation.js";
 import { resolveConfiguredSubagentRunTimeoutSeconds } from "./subagent-spawn-plan.js";
+import { withSubagentRunBudget } from "./subagent-system-prompt.js";
 
 type SpawnAcpSandboxMode = "inherit" | "require";
 
@@ -166,9 +167,7 @@ export async function spawnAcpDirect(
     return buildAcpSpawnError("runtime_policy", participationError, "forbidden");
   }
   const cfg = getRuntimeConfig();
-  const creatorProfileId = requesterCreatorProfileId(
-    getGatewayToolCallerIdentity()?.requesterOrigin,
-  );
+  const { creatorProfileId, operatorAuthority } = captureSubagentSpawnGatewayContext();
   const runTimeoutSeconds = resolveConfiguredSubagentRunTimeoutSeconds({
     cfg,
     runTimeoutSeconds: params.runTimeoutSeconds,
@@ -256,6 +255,11 @@ export async function spawnAcpDirect(
   }
   const { agentId: targetAgentId, configAgentId, backendId } = targetAgentResult;
   const ownerAgentId = configAgentId ?? requesterAgentId;
+  try {
+    admitOperatorAgent(operatorAuthority, ownerAgentId);
+  } catch (error) {
+    return buildAcpSpawnError("agent_forbidden", formatErrorMessage(error), "forbidden");
+  }
   const senderRestricted = ctx.inheritedToolPolicySource === "sender";
   const requesterRoot = ctx.sessionPermissionPolicy?.root ?? ctx.workspaceDir;
   const requesterPolicyError = resolveAcpSenderSpawnError({
@@ -595,10 +599,14 @@ export async function spawnAcpDirect(
           ? startAcpSpawnParentStreamRelay({ ...parentRelayParams, runId })
           : undefined;
       state.parentRelay = startParentRelay(childIdem);
+      const budgetSeconds =
+        runTimeoutSeconds === 0 && cfg.agents?.defaults?.timeoutSeconds === 0
+          ? undefined
+          : resolveTurnTimeoutMs({ cfg, meta: state.initializedSession.initialized.meta }) / 1_000;
       const response = await runWithAgentToolSourceExecutionScope(ctx.assertActive, () =>
         launchAcpChildThroughGateway({
           assertDispatchCurrent: ctx.assertActive,
-          task: params.task,
+          task: withSubagentRunBudget(params.task, budgetSeconds),
           sessionKey,
           deliveryPlan,
           childIdem,

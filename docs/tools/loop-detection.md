@@ -15,45 +15,39 @@ arguments again and again. It is on by default.
 
 ## How it works
 
-The guard compares each tool call with the call before it. It compares only the
-tool name and the canonical arguments (key order does not matter). It never
-compares results, so a repeated failing call and a repeated successful call
-count the same way.
+The guard counts how many times in a row the model calls the same tool with the same
+arguments. Repeated calls count whether they succeed or fail.
 
-- **3rd identical call in a row:** the call runs. OpenClaw adds a system note to
-  its result that names the tool and tells the model to change its approach.
-- **20th identical call in a row:** block only matching calls in the batch.
-  If all are blocked, end the turn with `tool_repeat_limit`:
+- **3rd identical call in a row:** the call runs, and OpenClaw tells the model to change
+  its approach.
+- **20th identical call in a row:** OpenClaw blocks the call. By default, if every
+  call in the batch is blocked, the turn ends with `tool_repeat_limit`:
   `OpenClaw stopped this turn: the model called <tool> with the same arguments 20 times in a row. Send a new message to continue.`
 
-A different call resets the count. New user input also resets it.
-
-A call to an unavailable tool counts by name only, so a model that keeps trying
-a missing tool with changing arguments still reaches the note and the stop.
+A different call or a new message from you resets the count. Calls to an unavailable tool
+count by name only, even when the arguments change. For `exec`, changing only the display
+`title` or `description` usually does not reset the count.
 
 ### Tools that repeat by design
 
-Some tools poll or wait, so identical calls are expected. These tools declare
-`repeatable` and the guard skips them:
+Some tools poll or wait, so the guard skips them:
 
 - `wait` (Code Mode)
 - `process` with `poll`, `log` or `list`
 - `agents_wait` and `subagents` with `list`
 - `computer` with `screenshot` or `wait`
 
-`sessions_yield` is **not** exempt. Its calls count by name and arguments,
-regardless of the result. Repeated calls returning `nothing_pending` or
-`already_pending` therefore reach the same limit. A normal child-completion
-yield ends the current attempt; the resumed attempt starts with a fresh guard.
-Within one attempt, different calls reset the streak as described above.
+`sessions_yield` is **not** exempt.
 
-A plugin tool can declare `repeatable: true`, or `repeatable: { actions: [...] }`
-to skip only calls whose `action` argument is listed.
-
-Worker turns (cloud and node workers) run the same guard over all their tools and
-follow the same `tools.loopDetection.enabled` setting.
+A plugin tool can declare `repeatable: true`, or `repeatable: { actions: [...] }` to skip
+only calls whose `action` argument is listed.
 
 ## Configuration
+
+`recoveryAttempts` applies to in-process embedded turns, including those run by
+the Gateway and `openclaw agent --local`. Worker-hosted turns honor `enabled` but
+ignore `recoveryAttempts`. With the guard on, a worker ends the turn with
+`tool_repeat_limit` when every call in a batch is blocked.
 
 Global setting:
 
@@ -77,6 +71,7 @@ Per-agent override (optional, at `agents.entries.*.tools.loopDetection`):
         tools: {
           loopDetection: {
             enabled: true,
+            recoveryAttempts: 1,
           },
         },
       },
@@ -85,15 +80,22 @@ Per-agent override (optional, at `agents.entries.*.tools.loopDetection`):
 }
 ```
 
-The per-agent setting overrides the global setting.
+Each per-agent field overrides the matching global field.
 
-| Field     | Default | Effect                                         |
-| --------- | ------- | ---------------------------------------------- |
-| `enabled` | `true`  | Set `false` to turn the tool repeat guard off. |
+| Field              | Type             | Default | Effect                                                               |
+| ------------------ | ---------------- | ------- | -------------------------------------------------------------------- |
+| `enabled`          | boolean          | `true`  | Set `false` to turn the tool repeat guard off.                       |
+| `recoveryAttempts` | integer (0 to 2) | `0`     | Extra model requests per user message for in-process embedded turns. |
 
-Older loop-detection keys (`warningThreshold`, `criticalThreshold`,
-`detectors`, `postCompactionGuard` and similar) are retired; `openclaw doctor --fix`
-removes them.
+Set `recoveryAttempts: 1` to give the model a chance to answer from earlier results
+when the guard blocks every call in a batch.
+Blocked calls still do not run. Each assistant response uses at most one attempt,
+even if it contains several blocked calls. Retries and compaction share the same
+budget. A new user message starts a fresh budget. If the model repeats the call
+after spending the budget, the turn stops. Extra requests can add cost and delay.
+
+If your config still has older keys such as `warningThreshold`, `criticalThreshold`,
+`detectors`, or `postCompactionGuard`, run `openclaw doctor --fix` to remove them.
 
 ## Logs
 

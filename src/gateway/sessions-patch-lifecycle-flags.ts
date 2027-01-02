@@ -3,9 +3,34 @@ import { SessionsPatchMutationSchema } from "../../packages/gateway-protocol/src
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isSubagentSessionKey } from "../routing/session-key.js";
-import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
+import {
+  isIncognitoSessionKey,
+  isSubagentSessionKey,
+  parseAgentSessionKey,
+} from "../routing/session-key.js";
+import {
+  isCronSessionDisplayKey,
+  isSubagentSessionRow,
+} from "../shared/session-list-visibility.js";
+import {
+  isAgentMainSessionKey,
+  resolveProtectedSessionVisibilityError,
+} from "./server-methods/sessions-shared.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
+
+export function isPersistentSidebarSession(cfg: OpenClawConfig, key: string, entry: SessionEntry) {
+  return (
+    Boolean(entry.sessionId) &&
+    entry.archivedAt === undefined &&
+    !entry.incognito &&
+    !entry.pluginOwnerId &&
+    !isIncognitoSessionKey(key) &&
+    !isSubagentSessionRow(key, entry) &&
+    !isCronSessionDisplayKey(key) &&
+    Boolean(parseAgentSessionKey(key)) &&
+    !isAgentMainSessionKey(cfg, key)
+  );
+}
 
 export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
   const fields = Object.entries(patch)
@@ -47,6 +72,12 @@ export function resolveSessionSnoozeError(
   return undefined;
 }
 
+function leaveSideChat(entry: SessionEntry) {
+  if (entry.createdSurface === "side-chat") {
+    delete entry.createdSurface;
+  }
+}
+
 export function applySessionPatchLifecycleFlags(params: {
   cfg: OpenClawConfig;
   patch: SessionsPatchParams;
@@ -55,8 +86,29 @@ export function applySessionPatchLifecycleFlags(params: {
   storeKey: string;
   now: number;
   archivedBy?: SessionEntry["archivedBy"];
+  archivedWithParent?: boolean;
 }): ErrorShape | undefined {
   const { patch, next, existingEntry, storeKey, now, archivedBy } = params;
+  if (patch.sidebarParentKey !== undefined) {
+    const parent = patch.sidebarParentKey.trim();
+    if (
+      !existingEntry ||
+      !isPersistentSidebarSession(params.cfg, storeKey, next) ||
+      parseAgentSessionKey(parent)?.agentId !== parseAgentSessionKey(storeKey)?.agentId ||
+      parent === storeKey ||
+      patch.sidebarRoot !== undefined ||
+      patch.archived !== undefined ||
+      next.category?.trim() ||
+      patch.category !== undefined
+    ) {
+      return invalid(
+        "Move an active ungrouped chat under another active session in the same agent.",
+      ).error;
+    }
+    next.$sidebarParentKey = parent;
+    delete next.sidebarRoot;
+    leaveSideChat(next);
+  }
   if ("sidebarRoot" in patch) {
     if (patch.sidebarRoot === true) {
       if (isSubagentSessionKey(storeKey)) {
@@ -64,15 +116,29 @@ export function applySessionPatchLifecycleFlags(params: {
           .error;
       }
       next.sidebarRoot = true;
+      delete next.$sidebarParentKey;
+      leaveSideChat(next);
     } else {
       delete next.sidebarRoot;
     }
+  }
+  if (
+    typeof patch.category === "string" &&
+    next.$sidebarParentKey &&
+    next.$sidebarParentKey !== next.parentSessionKey
+  ) {
+    return invalid("Chat placement changed. Refresh before moving it to a group.").error;
   }
   if ("archived" in patch) {
     if (patch.archived === true) {
       if (next.archivedAt === undefined) {
         next.archivedAt = now;
         next.archiveReason = "manual";
+        if (params.archivedWithParent) {
+          next.$archivedWithParentAt = now;
+        } else {
+          delete next.$archivedWithParentAt;
+        }
         if (archivedBy) {
           next.archivedBy = archivedBy;
         } else {
@@ -86,6 +152,7 @@ export function applySessionPatchLifecycleFlags(params: {
       delete next.archivedAt;
       delete next.archivedBy;
       delete next.archiveReason;
+      delete next.$archivedWithParentAt;
     }
   }
 
@@ -123,6 +190,14 @@ export function applySessionPatchLifecycleFlags(params: {
     } else {
       delete next.pinnedAt;
     }
+  }
+
+  if (patch.queuePausedAt === null) {
+    delete next.queuePausedAt;
+    delete next.queuePausedFor;
+  }
+  if (patch.queueOrder) {
+    next.queueOrder = [...new Set([...patch.queueOrder, ...(next.queueOrder ?? [])])].slice(0, 100);
   }
 
   if ("unread" in patch) {

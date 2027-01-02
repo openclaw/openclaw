@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Client } from "../internal/discord.js";
 import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import type { DiscordChannelConfigResolved } from "./allow-list.js";
-import { resolveDiscordMemberAllowed, resolveDiscordOwnerAllowFrom } from "./allow-list.js";
+import { resolveDiscordMemberAccessState, resolveDiscordOwnerAllowFrom } from "./allow-list.js";
 import {
   clearGateways,
   getGateway,
@@ -53,26 +53,24 @@ describe("resolveDiscordOwnerAllowFrom", () => {
   });
 });
 
-it("resolveDiscordMemberAllowed: does not match non-ID role entries", () => {
-  const allowed = resolveDiscordMemberAllowed({
-    userAllowList: [],
-    userId: "unmatched-user",
-    roleAllowList: ["Admin"],
+it("does not match non-ID role entries", () => {
+  const { memberAllowed } = resolveDiscordMemberAccessState({
+    channelConfig: { allowed: true, users: [], roles: ["Admin"] },
+    sender: { id: "unmatched-user" },
     memberRoleIds: ["Admin"],
   });
 
-  expect(allowed).toBe(false);
+  expect(memberAllowed).toBe(false);
 });
 
-it("resolveDiscordMemberAllowed: denies when user and role allowlists do not match", () => {
-  const allowed = resolveDiscordMemberAllowed({
-    userAllowList: ["u2"],
-    roleAllowList: ["role-2"],
+it("denies when user and role allowlists do not match", () => {
+  const { memberAllowed } = resolveDiscordMemberAccessState({
+    channelConfig: { allowed: true, users: ["u2"], roles: ["role-2"] },
     memberRoleIds: ["role-1"],
-    userId: "u1",
+    sender: { id: "u1" },
   });
 
-  expect(allowed).toBe(false);
+  expect(memberAllowed).toBe(false);
 });
 
 describe("gateway-registry", () => {

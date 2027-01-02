@@ -12,6 +12,7 @@ import {
   type Model,
 } from "../../../llm/types.js";
 import { recordLiveServingContextLimit } from "../../../plugins/provider-catalog-expiry.js";
+import { isSharedChat } from "../../../sessions/session-chat-type-shared.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   formatContextOverflowLimitGuidance,
@@ -23,27 +24,49 @@ import {
   extractObservedOverflowContextWindow,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import {
+  getFailoverHttpStatus,
+  resolveFailoverClassificationFromError,
+} from "../../failover-error.js";
+import { renderSpecificProviderAccessFailureCopy } from "../../failover/assistant-request-failure-copy.js";
+import { isRequestBodyTooLarge } from "../../failover/context-overflow-tables.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
+import { classifySpecificProviderAccessFailure } from "../../failover/provider-access-failure.js";
 import type { FailoverClassification } from "../../failover/signal.js";
+import { MODELS_SIGN_IN_HINT, renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
 import {
   readModelServingContextWindow,
   readRecordedModelServingContextLimit,
 } from "../../model-serving-context.js";
 import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
-import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
+import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
+import {
+  ACCOUNT_FAILURES,
+  classifyCompactionReason,
+  isBenignCompactionSkipResult,
+} from "../compact-reasons.js";
 import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
 import { log } from "../logger.js";
 import {
   getProviderPromptState,
   markLastProviderPromptContextRejected,
 } from "../provider-prompt-state.js";
+import {
+  persistToolResultProjections,
+  retainEmbeddedSessionPromptState,
+} from "../session-prompt-state.js";
+import {
+  projectToolResultMessages,
+  restoreCacheTtlToolResultProjections,
+} from "../tool-result-truncation.js";
 import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import {
   compactEmbeddedRunForRecovery,
   type EmbeddedRunCompactionRecoveryInput,
 } from "./compaction-runtime.js";
 import { createRunRecoveryDiagId } from "./helpers.js";
+import type { CompactedTurnRetry } from "./internal-params.js";
 
 function renderRecoverySideEffectCaution(
   attempt: EmbeddedRunCompactionRecoveryInput["attempt"],
@@ -62,10 +85,11 @@ type EmbeddedRunOverflowRecoveryOutcome =
       kind: "compaction_failure" | "context_overflow";
       errorText: string;
       userText: string;
+      loginFailure?: { reason: "auth" | "auth_permanent"; rawError?: string; code?: string };
     };
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
-  requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl">;
+  requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl" | "input">;
   aborted: boolean;
   signalOwnedInterruption: boolean;
   promptError: unknown;
@@ -76,7 +100,7 @@ type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
   };
   attemptCompactionCount: number;
   prepareCurrentTranscriptRetry: () => void;
-  markOwnedTranscriptRetry: () => void;
+  markOwnedTranscriptRetry: (retry?: CompactedTurnRetry) => void;
 };
 
 const REJECTED_HISTORY_NOTICE =
@@ -161,12 +185,12 @@ async function maintainAfterRecoveryCompaction(
 
 export async function compactForEngineRequest(
   input: EmbeddedRunCompactionRecoveryInput,
-): Promise<void> {
+): Promise<boolean> {
   const { provider, model } = input.modelSelection;
   if (!input.genericCompactionRecoveryAllowed || input.contextTokenBudget === undefined) {
     declineEngineCompaction(input.runParams.runId);
     log.warn(`[context-engine] requested compaction is not available for ${provider}/${model}`);
-    return;
+    return false;
   }
   input.assertRecoveryActive();
   const compaction = await compactEmbeddedRunForRecovery(input, {
@@ -181,13 +205,18 @@ export async function compactForEngineRequest(
   input.assertRecoveryActive();
   if (result.compacted) {
     input.runParams.onAutoCompactionSucceeded?.(input.state.autoCompactionCount);
-    return;
+    return true;
+  }
+  if (input.attempt.boundarySummaryFailure) {
+    log.warn(`Summary fallback for ${provider}/${model} wrote no checkpoint`);
+    return false;
   }
   declineEngineCompaction(input.runParams.runId);
   log.warn(
     `[context-engine] requested compaction compacted nothing for ${provider}/${model}; ` +
       `ignoring further requests this run: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
   );
+  return false;
 }
 
 export async function recoverEmbeddedRunOverflow(
@@ -196,7 +225,11 @@ export async function recoverEmbeddedRunOverflow(
   if ((await recoverRejectedEarlierHistory(input)).action === "retry") {
     return { action: "retry" };
   }
-  const errorText = readProviderOverflowError(input);
+  const requestTooLarge = await recoverRequestTooLarge(input);
+  if (typeof requestTooLarge === "boolean") {
+    return requestTooLarge ? await retryFromTranscript(input) : { action: "none" };
+  }
+  const errorText = requestTooLarge ?? readProviderOverflowError(input);
   if (
     errorText === undefined ||
     !input.genericCompactionRecoveryAllowed ||
@@ -250,6 +283,8 @@ export async function recoverEmbeddedRunOverflow(
     kind: "compaction_failure" | "context_overflow",
     userText: string,
     failureText = errorText,
+    guidance = limitGuidance,
+    loginFailure?: { reason: "auth" | "auth_permanent"; rawError?: string; code?: string },
   ): EmbeddedRunOverflowRecoveryOutcome => {
     log.warn(
       `[context-overflow-recovery] unrecoverable provider overflow for ${provider}/${model}; ` +
@@ -259,7 +294,8 @@ export async function recoverEmbeddedRunOverflow(
       action: "surface",
       kind,
       errorText: failureText,
-      userText: userText + (limitGuidance ? ` ${limitGuidance}` : "") + caution,
+      userText: userText + (guidance ? ` ${guidance}` : "") + caution,
+      loginFailure,
     };
   };
   const providerPromptRejection = markLastProviderPromptContextRejected(
@@ -331,16 +367,8 @@ export async function recoverEmbeddedRunOverflow(
     return surface(isCompactionFailure ? "compaction_failure" : "context_overflow", overflowText);
   }
   input.state.overflowRecoveryAttempted = true;
-  const retry = async (): Promise<EmbeddedRunOverflowRecoveryOutcome> => {
-    input.markOwnedTranscriptRetry();
-    if (requiresTranscriptContinuation) {
-      input.prepareCurrentTranscriptRetry();
-    } else {
-      await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
-      input.assertRecoveryActive();
-    }
-    return { action: "retry" };
-  };
+  const retry = () =>
+    retryFromTranscript(input, { contextTokenBudget, toolMetas: input.attempt.toolMetas });
   if (input.attemptCompactionCount > 0) {
     log.warn(
       `context overflow persisted after in-attempt compaction for ${provider}/${model}; retrying once without another compaction`,
@@ -383,15 +411,155 @@ export async function recoverEmbeddedRunOverflow(
     return surface("context_overflow", overflowText);
   }
   const reasonClass = classifyCompactionReason(failedReason);
-  return surface(
-    "compaction_failure",
-    reasonClass === "unshrinkable_request"
-      ? failedReason
-      : reasonClass === "timeout"
-        ? "Auto-compaction timed out after the provider rejected the prompt. Send the message again to retry, or use /reset (or /new) to start a fresh session."
-        : "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model.",
-    `Auto-compaction failed after the provider rejected the prompt: ${failedReason}`,
+  const accountReason = result.failure?.reason;
+  const loginFailure =
+    accountReason === "auth" || accountReason === "auth_permanent"
+      ? { reason: accountReason, rawError: result.failure?.rawError, code: result.failure?.code }
+      : undefined;
+  const access =
+    loginFailure &&
+    classifySpecificProviderAccessFailure({
+      message: loginFailure.rawError,
+      code: loginFailure.code,
+      status: result.failure?.status,
+    });
+  const shared = isSharedChat(input.runParams.chatType, input.runParams.sessionKey);
+  const accessText =
+    access === "api_key_rejected"
+      ? undefined
+      : renderSpecificProviderAccessFailureCopy(
+          access,
+          shared ? undefined : result.failure?.provider,
+        );
+  const signInText =
+    loginFailure &&
+    (accessText ??
+      (result.failure?.provider
+        ? renderAuthProfileFailoverCopy({
+            reason: loginFailure.reason,
+            provider: result.failure.provider,
+            allInCooldown: false,
+            recoveryHint: MODELS_SIGN_IN_HINT,
+          })
+        : `Couldn't sign in to summarize this conversation. ${MODELS_SIGN_IN_HINT}`));
+  const accountFailure = ACCOUNT_FAILURES.has(accountReason ?? "");
+  const reportReason = reasonClass === "unshrinkable_request" || accountFailure;
+  if (reportReason || input.contextEngine.info.ownsCompaction) {
+    return surface(
+      "compaction_failure",
+      reportReason
+        ? (signInText ?? failedReason)
+        : reasonClass === "timeout"
+          ? "Auto-compaction timed out after the provider rejected the prompt. Send the message again to retry, or use /reset (or /new) to start a fresh session."
+          : "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model.",
+      `Auto-compaction failed after the provider rejected the prompt: ${signInText ?? failedReason}`,
+      accountFailure ? "" : limitGuidance,
+      loginFailure,
+    );
+  }
+  log.warn(`retrying once with earlier history shortened for ${provider}/${model}`);
+  input.state.rejectedPrompt = {
+    tokens: Math.max(observedOverflowTokens ?? contextTokenBudget * 2, contextTokenBudget + 1),
+    contextWindow: contextTokenBudget,
+  };
+  return await retry();
+}
+
+async function retryFromTranscript(
+  input: EmbeddedRunOverflowRecoveryInput,
+  retry?: CompactedTurnRetry,
+): Promise<EmbeddedRunOverflowRecoveryOutcome> {
+  if (!isCurrentAttemptReplaySafe(input.attempt)) {
+    input.prepareCurrentTranscriptRetry();
+  } else {
+    await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
+    input.assertRecoveryActive();
+  }
+  input.markOwnedTranscriptRetry(retry);
+  return { action: "retry" };
+}
+
+async function recoverRequestTooLarge(
+  input: EmbeddedRunOverflowRecoveryInput,
+): Promise<boolean | string | undefined> {
+  const errorText = input.promptError
+    ? formatErrorMessage(input.promptError)
+    : (input.assistantOverflowCandidate?.message.errorMessage ?? input.assistantErrorText);
+  if (
+    input.aborted ||
+    input.signalOwnedInterruption ||
+    !errorText ||
+    !isRequestBodyTooLarge(
+      errorText,
+      input.promptError ? getFailoverHttpStatus(input.promptError) : undefined,
+    ) ||
+    readProviderOverflowError(input) !== undefined ||
+    (input.promptError
+      ? resolveFailoverClassificationFromError(input.promptError, input.modelSelection.provider)
+      : input.assistantOverflowCandidate?.classification)
+  ) {
+    return undefined;
+  }
+  if (input.state.requestTooLargeRecoveryAttempted) {
+    return false;
+  }
+  if (!input.requestModel?.input.includes("image")) {
+    return errorText;
+  }
+  input.assertRecoveryActive();
+  const { sessionManager } = await input.prepareRecoverySession();
+  if (!sessionManager) {
+    return errorText;
+  }
+  const messages = sessionManager
+    .getBranch()
+    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+  const turnStart = messages.findLastIndex(
+    (message) =>
+      message.role === "user" || (message.role === "assistant" && message.stopReason !== "error"),
   );
+  using lease = retainEmbeddedSessionPromptState(input.getActiveSession().id);
+  const projection = lease.state.toolResults;
+  restoreCacheTtlToolResultProjections(
+    projection,
+    sessionManager[sessionManagerReadToolResultProjectionEntries](),
+  );
+  const effective = projectToolResultMessages({ messages, projectionState: projection });
+  const batch = effective.messages.flatMap((message, index) => {
+    const key = effective.keys[index];
+    if (index <= turnStart || !key || message.role !== "toolResult") {
+      return [];
+    }
+    const images = message.content.filter((block) => block.type === "image").length;
+    return images > 0 ? [{ key, message, images }] : [];
+  });
+  const images = batch.reduce((sum, item) => sum + item.images, 0);
+  if (turnStart < 0 || images === 0) {
+    return errorText;
+  }
+  input.state.requestTooLargeRecoveryAttempted = true;
+  for (const { key, message, images: count } of batch) {
+    const note =
+      `[${count} image${count === 1 ? "" : "s"} not sent: the provider rejected the request as too large ` +
+      `(HTTP 413). View fewer images per call or smaller crops.]`;
+    projection.replacements.set(key, {
+      cacheTtl: "hard",
+      content: [
+        ...message.content.filter((block) => block.type === "text"),
+        { type: "text", text: note },
+      ],
+    });
+    projection.frozen.add(key);
+  }
+  await persistToolResultProjections(projection, (customType, data) =>
+    sessionManager.appendCustomEntryAsync(customType, data),
+  );
+  input.assertRecoveryActive();
+  const { provider, model } = input.modelSelection;
+  log.warn(
+    `[request-too-large] ${provider}/${model} rejected the request body (HTTP 413); omitted ${images} tool-result image(s)`,
+  );
+  return true;
 }
 
 function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): string | undefined {
@@ -400,7 +568,9 @@ function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): str
   }
   if (input.promptError) {
     const text = formatErrorMessage(input.promptError);
-    return isLikelyContextOverflowError(text) ? text : undefined;
+    return isLikelyContextOverflowError(text, getFailoverHttpStatus(input.promptError))
+      ? text
+      : undefined;
   }
   const assistant = input.assistantOverflowCandidate?.message;
   const classification = input.assistantOverflowCandidate?.classification;

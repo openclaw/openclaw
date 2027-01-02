@@ -259,6 +259,13 @@ describe("resolveLogicalVisibleModelCatalog", () => {
       selectedRoute,
     });
 
+  const visibleSelected = (catalog: ModelCatalogEntry[], params: Partial<VisibleParams>) =>
+    visible(catalog, {
+      defaultProvider: "openai",
+      ...params,
+      evaluateEntry: evaluateSelectedEntry,
+    });
+
   it("preserves provider-owned strongest-first order through route projection", async () => {
     const catalog = [
       row("openai", "gpt-5.4", { name: "GPT-5.4", providerOrder: 3 }),
@@ -267,10 +274,8 @@ describe("resolveLogicalVisibleModelCatalog", () => {
       row("openai", "gpt-5.6-terra", { name: "GPT-5.6 Terra", providerOrder: 1 }),
     ];
 
-    const result = await visible(catalog, {
+    const result = await visibleSelected(catalog, {
       metadataSnapshot: createPluginMetadataSnapshotFixture(),
-      defaultProvider: "openai",
-      evaluateEntry: evaluateSelectedEntry,
     });
 
     expect(result.map((entry) => entry.id)).toEqual([
@@ -350,11 +355,7 @@ describe("resolveLogicalVisibleModelCatalog", () => {
       { ...platform, alias: "platform" },
       { ...chatGPT, alias: "selected" },
     ];
-    const result = await visible(catalog, {
-      defaultProvider: "openai",
-      view: "default",
-      evaluateEntry: evaluateSelectedEntry,
-    });
+    const result = await visibleSelected(catalog, { view: "default" });
 
     expect(result).toEqual([{ ...chatGPT, alias: "selected" }]);
   });
@@ -379,25 +380,14 @@ describe("resolveLogicalVisibleModelCatalog", () => {
 
   it("excludes a selected non-chat route even when its logical sibling supports chat", async () => {
     const catalog = [platform, { ...chatGPT, inference: { chat: false } }];
-    expect(
-      await visible(catalog, {
-        routeVariants: catalog,
-        defaultProvider: "openai",
-        evaluateEntry: evaluateSelectedEntry,
-      }),
-    ).toEqual([]);
+    expect(await visibleSelected(catalog, { routeVariants: catalog })).toEqual([]);
   });
 
   it("uses the selected route's deprecated lifecycle status", async () => {
     const platformAvailable = { ...platform, status: "available" as const };
     const chatGPTSelected = { ...chatGPT, status: "deprecated" as const };
     const catalog = [platformAvailable, chatGPTSelected];
-    const result = await visible(catalog, {
-      routeVariants: catalog,
-      defaultProvider: "openai",
-      view: undefined,
-      evaluateEntry: evaluateSelectedEntry,
-    });
+    const result = await visibleSelected(catalog, { routeVariants: catalog, view: undefined });
 
     expect(result.map((entry) => entry.id)).toEqual([]);
   });

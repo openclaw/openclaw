@@ -277,6 +277,7 @@ if (doctorDeadline || scenario === "borrowed-phase") {
     "./update-cli/update-finalization-output.ts",
     `
 import { captureUpdateFinalizationDoctorOutput as capture } from ${original("./update-cli/update-finalization-output.ts")};
+export * from ${original("./update-cli/update-finalization-output.ts")};
 import { advanceFinalizationFixtureClock, restoreFinalizationFixtureClock } from ${JSON.stringify(fixtureClockUrl)};
 export function captureUpdateFinalizationDoctorOutput(phase) {
   const append = capture(phase);

@@ -13,10 +13,17 @@ import {
   projectSubagentRunForMaintenance,
   projectSubagentRunForSessionList,
 } from "./subagent-delivery-state.js";
+import { SUBAGENT_GATEWAY_STOPPED_ERROR } from "./subagent-lifecycle-events.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
-import { hasParentStoreColumns } from "./subagent-registry.store.kernel.js";
-import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
+import {
+  hasMaintenanceProtectedColumn,
+  hasParentStoreColumns,
+} from "./subagent-registry.store.kernel.js";
+import type {
+  SubagentRunSqliteRow,
+  SubagentRunSqliteWriteRow,
+} from "./subagent-registry.store.row.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
 import { buildSubagentSessionChildren } from "./subagent-session-read-scope.js";
 
@@ -71,7 +78,7 @@ function readSubagentRegistryRows(
   scope: SubagentRegistryReadScope | undefined,
   database: Pick<OpenClawStateDatabase, "db">,
   projection: "full" | "maintenance" = "full",
-): SubagentRunSqliteRow[] {
+): SubagentRunSqliteWriteRow[] {
   const { db } = database;
   const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(db);
   let query = stateDb
@@ -87,6 +94,14 @@ function readSubagentRegistryRows(
     .select(
       projection === "full" ? "payload_json" : subagentMaintenancePayload(db).as("payload_json"),
     );
+  if (projection === "maintenance" && hasMaintenanceProtectedColumn(db)) {
+    query = query.where((eb) =>
+      eb.or([
+        eb("maintenance_protected", "is", null),
+        eb("maintenance_protected", "!=", sql.lit(0)),
+      ]),
+    );
+  }
   if (scope?.kind === "child") {
     query = query.where("child_session_key", "=", scope.sessionKey);
   } else if (scope?.kind === "runs") {
@@ -108,6 +123,7 @@ const subagentRetainedPayloadPaths = [
   "$.completion.resultText",
   "$.completion.fallbackResultText",
   "$.completion.terminalReply",
+  "$.lateExecCompletion.pendingMessage",
   "$.delivery.payload",
   "$.delivery.lastError",
   "$.execution.outcome.error",
@@ -118,24 +134,24 @@ const subagentRetainedPayloadPaths = [
   "$.queuedLaunch",
 ];
 
-function subagentMetadataPayload(db: EngineConnection): RawBuilder<string | null> {
+function subagentMetadataPayload(
+  db: EngineConnection,
+  removed = subagentRetainedPayloadPaths,
+): RawBuilder<string | null> {
   if (isPostgresSqlConnection(db)) {
     return /* kysely-allow-raw: Guard the engine's JSON mutation without changing stored payload bytes. */ sql<
       string | null
     >`CASE WHEN pg_input_is_valid(payload_json, 'jsonb') THEN ${jsonRemovePaths(
       db,
       expressionBuilder<SubagentRegistryDatabase, "subagent_runs">().ref("payload_json"),
-      subagentRetainedPayloadPaths.flatMap((path) => [
-        sql.val(path),
-        sql.val(`$.parentCompletion${path.slice(1)}`),
-      ]),
+      removed.flatMap((path) => [sql.val(path), sql.val(`$.parentCompletion${path.slice(1)}`)]),
     )} ELSE NULL END`;
   }
   return (
     /* kysely-allow-raw: omit retained bodies without selecting the first duplicate envelope. */
     sql<string | null>`CASE WHEN json_valid(payload_json)
       AND length(CAST(payload_json AS BLOB)) = length(CAST(printf('%s', payload_json) AS BLOB))
-    THEN json_remove(payload_json, ${sql.join(subagentRetainedPayloadPaths.flatMap((path) => [path, `$.parentCompletion${path.slice(1)}`]))})
+    THEN json_remove(payload_json, ${sql.join(removed.flatMap((path) => [path, `$.parentCompletion${path.slice(1)}`]))})
     ELSE NULL END`
   );
 }
@@ -161,7 +177,15 @@ const subagentSessionListPaths = [
   "execution.startedAt",
   "execution.endedAt",
   "execution.outcome.status",
+  "execution.outcome.error",
   "completion.required",
+  "requesterSettleWake.status",
+  "suppressCompletionDelivery",
+  "killIntent.requestedAt",
+  "killIntent.reason",
+  "killIntent.suppressTaskDelivery",
+  "killReconciliation.killedAt",
+  "killReconciliation.suppressTaskDelivery",
   "delivery.status",
   "delivery.requesterDelivery.state",
   "delivery.requesterDelivery.runId",
@@ -232,7 +256,8 @@ function projectSessionListJsonMembers(
       WHEN ${valueType} = 'object' THEN '{}'::json WHEN ${valueType} = 'array' THEN '[]'::json
       ELSE ${value} END ORDER BY ${ordinal})::text, '{}')
       FROM json_each(${payload}::json) WITH ORDINALITY AS ${cursor}
-      WHERE ${key} IN (${sql.join([...members.keys()])}))`;
+      WHERE ${key} IN (${sql.join([...members.keys()])})
+      AND (${key} <> 'error' OR ${value}::text = ${JSON.stringify(SUBAGENT_GATEWAY_STOPPED_ERROR)}))`;
   }
   const nested = [...members].flatMap(([name, children]) =>
     children.length
@@ -247,7 +272,8 @@ function projectSessionListJsonMembers(
     WHEN ${type} = 'true' THEN json('true') WHEN ${type} = 'false' THEN json('false')
     ELSE ${value} END)
     FROM json_each(${payload}) AS ${cursor}
-    WHERE ${key} IN (${sql.join([...members.keys()])}))`;
+    WHERE ${key} IN (${sql.join([...members.keys()])})
+    AND (${key} <> 'error' OR ${value} = ${SUBAGENT_GATEWAY_STOPPED_ERROR}))`;
 }
 
 const subagentSessionListPayload = (db: EngineConnection) =>
@@ -279,22 +305,25 @@ function readSubagentSessionListRows(
       .with(
         (cte) => cte("metadata_runs").materialized(),
         (query) => {
-          const selected = query
-            .selectFrom("subagent_runs")
-            .select([
-              "run_id",
-              "child_session_key",
-              "controller_session_key",
-              "requester_session_key",
-              ...parentStoreColumns(db),
-              "created_at",
-              (postgres
-                ? /* kysely-allow-raw: The recursive PostgreSQL projection omits retained bodies without a jsonb conversion. */ sql<
-                    string | null
-                  >`CASE WHEN ${jsonValid(db, payload)} THEN ${payload} ELSE NULL END`
-                : subagentMetadataPayload(db)
-              ).as("payload_json"),
-            ]);
+          const selected = query.selectFrom("subagent_runs").select([
+            "run_id",
+            "child_session_key",
+            "controller_session_key",
+            "requester_session_key",
+            ...parentStoreColumns(db),
+            "created_at",
+            (postgres
+              ? /* kysely-allow-raw: The recursive PostgreSQL projection omits retained bodies without a jsonb conversion. */ sql<
+                  string | null
+                >`CASE WHEN ${jsonValid(db, payload)} THEN ${payload} ELSE NULL END`
+              : subagentMetadataPayload(
+                  db,
+                  subagentRetainedPayloadPaths.filter(
+                    (path) => path !== "$.execution.outcome.error",
+                  ),
+                )
+            ).as("payload_json"),
+          ]);
           return scope.controllerSessionKeys
             ? selected.where(subagentControllerFilter(scope.controllerSessionKeys))
             : selected;
@@ -363,7 +392,7 @@ export function loadSubagentRunsByIdsInDatabase(
 }
 
 function decodeSubagentRegistryRows<T>(
-  rows: Iterable<SubagentRunSqliteRow>,
+  rows: Iterable<SubagentRunSqliteWriteRow>,
   project: (entry: SubagentRunRecord) => T,
 ): Map<string, T> {
   const runs = new Map<string, T>();

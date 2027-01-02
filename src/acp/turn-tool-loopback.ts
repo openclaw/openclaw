@@ -7,9 +7,12 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import type { HarnessToolLoopback } from "../agents/harness/host-tool-loopback.js";
+import { copyToolGrant } from "../agents/tool-policy-shared.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
+import { projectToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 
 /** Verified facts captured once at ACP turn admission; retries reuse them. */
 type AcpTurnToolFacts = {
@@ -22,8 +25,9 @@ type AcpTurnToolFacts = {
   sessionEntry?: SessionEntry;
   storePath?: string;
   workspaceDir?: string;
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   inputProvenance?: InputProvenance;
+  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   spawnedBy?: string;
   requester: {
     channel?: string;
@@ -52,8 +56,14 @@ export type AcpTurnToolLoopbackBinder = {
 };
 
 export function createAcpTurnToolLoopback(facts: AcpTurnToolFacts): AcpTurnToolLoopbackBinder {
-  const { requester } = facts;
+  const { requester, userTurnTranscriptRecorder } = facts;
   const senderIsOwner = readAdmittedRunOperatorAuthority(facts.admittedRunContext)?.grant.owner;
+  const getCurrentUserMessages = userTurnTranscriptRecorder
+    ? () => {
+        const message = userTurnTranscriptRecorder.getPersistedMessage?.();
+        return message ? [message] : [];
+      }
+    : undefined;
   const attemptFacts = Object.freeze({
     admittedRunContext: facts.admittedRunContext,
     runId: facts.runId,
@@ -63,7 +73,7 @@ export function createAcpTurnToolLoopback(facts: AcpTurnToolFacts): AcpTurnToolL
     sessionEntry: facts.sessionEntry,
     storePath: facts.storePath,
     workspaceDir: facts.workspaceDir,
-    toolsAllow: facts.toolsAllow ? [...facts.toolsAllow] : undefined,
+    ...projectToolGrant(copyToolGrant(facts.toolsAllow)),
     inputProvenance: facts.inputProvenance,
     spawnedBy: facts.spawnedBy,
     senderIsOwner: senderIsOwner === true,
@@ -99,6 +109,7 @@ export function createAcpTurnToolLoopback(facts: AcpTurnToolFacts): AcpTurnToolL
               selection: request.tools,
               assertActive,
               signal: attempt.signal,
+              ...(getCurrentUserMessages ? { getCurrentUserMessages } : {}),
             });
           })();
           opened.push(pending);

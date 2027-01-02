@@ -10,17 +10,14 @@ import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-con
 import {
   matchesSubagentChildSessionOwner,
   resolveSubagentChildAgentId,
-  resolveSubagentChildAuthority,
 } from "../registry/subagent-child-owner-match.js";
 import {
   consumeSubagentPauseNotice,
   completeRequesterSettleWakeState,
   transitionRequesterSettleWakeState,
   ensureDeliveryState,
-  clearSubagentPendingDelivery,
   recordRequesterDelivery,
 } from "../registry/subagent-delivery-state.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
 import {
   bindSubagentRunRecord,
   rowToSubagentRunRecord,
@@ -41,8 +38,12 @@ import type {
   SubagentCompletionMutationResult,
   SubagentCompletionRecord,
 } from "./subagent-completion-mutation.types.js";
+import {
+  markDelivered,
+  retiredCancellationEndedAt,
+  settleRequesterBatchMemberDelivery,
+} from "./subagent-completion-record.js";
 
-const SUSPENDED_RETENTION_MS = 7 * 24 * 60 * 60_000;
 type CompletionMutation = {
   subagent: SubagentRunRecord;
   retire?: boolean;
@@ -67,36 +68,6 @@ export function decodeSubagentCompletionRecord(
   };
 }
 
-export function retiredCancellationEndedAt(
-  subagent: SubagentRunRecord,
-  now: number,
-): number | undefined {
-  const endedAt = subagent.execution.endedAt;
-  if (
-    resolveSubagentChildAuthority(subagent).status === "mismatch" ||
-    subagent.execution.status !== "terminal" ||
-    subagent.execution.outcome?.status !== "error" ||
-    subagent.endedReason !== SUBAGENT_ENDED_REASON_KILLED ||
-    typeof endedAt !== "number" ||
-    !Number.isFinite(endedAt) ||
-    typeof subagent.cleanupCompletedAt !== "number" ||
-    !Number.isFinite(subagent.cleanupCompletedAt) ||
-    subagent.cleanupCompletedAt < endedAt ||
-    subagent.pauseReason ||
-    subagent.killIntent ||
-    subagent.suppressAnnounceReason === "steer-restart" ||
-    subagent.expectsCompletionMessage !== true ||
-    subagent.completion?.required !== true ||
-    !subagent.requesterSettleWake ||
-    subagent.delivery?.status !== "pending" ||
-    subagent.delivery.queueId ||
-    endedAt + SUSPENDED_RETENTION_MS > now
-  ) {
-    return undefined;
-  }
-  return endedAt;
-}
-
 function ownsRetiredCancellation(
   database: OpenClawStateDatabase,
   subagent: SubagentRunRecord,
@@ -114,29 +85,6 @@ function ownsRetiredCancellation(
       newerSibling,
     )
   );
-}
-
-function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
-  Object.assign(ensureDeliveryState(subagent), {
-    status: "delivered",
-    disposition: "delivered",
-    deliveredAt,
-    announcedAt: deliveredAt,
-    lastDropReason: undefined,
-  });
-  clearSubagentPendingDelivery(subagent);
-}
-
-export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, at: number): void {
-  if (
-    !isSubagentPausedByYield(subagent) &&
-    subagent.expectsCompletionMessage !== false &&
-    ["pending", "in_progress", "failed", "suspended"].includes(
-      subagent.delivery?.status ?? "pending",
-    )
-  ) {
-    markDelivered(subagent, at);
-  }
 }
 
 function prepareHistorySettledCompletion(
@@ -157,6 +105,8 @@ function prepareHistorySettledCompletion(
   markDelivered(subagent, now);
   Object.assign(ensureDeliveryState(subagent), { queueId: undefined });
   subagent.wakeOnDescendantSettle = undefined;
+  // Disk decoding resets this flag, but the caller still owns its active cleanup.
+  subagent.cleanupHandled = expected.cleanupHandled;
   return { subagent };
 }
 
@@ -259,6 +209,7 @@ function mutateRequesterBatch(
     settleRequesterBatchMemberDelivery(
       subagent,
       (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
+      params.outcome.delivered ? params.outcome.requesterVisibleFinalDelivered : undefined,
     );
     return { subagent, retire: completeRequesterSettleWakeState(subagent) };
   });

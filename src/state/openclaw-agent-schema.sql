@@ -565,6 +565,18 @@ CREATE TABLE IF NOT EXISTS transcript_rewrite_watermarks (
   FOREIGN KEY (session_id) REFERENCES "session_windows"(session_id) ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS session_transcript_cold_cleanup_marks (
+  session_id TEXT NOT NULL PRIMARY KEY,
+  archive_sha256 TEXT NOT NULL CHECK (length(archive_sha256) = 64),
+  archived_at INTEGER NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+  verified_rule INTEGER,
+  verified_at INTEGER,
+  verified_max_seq INTEGER,
+  FOREIGN KEY (session_id) REFERENCES session_transcript_cold_archives(session_id) ON DELETE CASCADE,
+  CHECK ((verified_rule IS NULL AND verified_at IS NULL AND verified_max_seq IS NULL) OR (verified_rule IS NOT NULL AND verified_at IS NOT NULL AND verified_max_seq IS NOT NULL))
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS trajectory_runtime_events (
   session_id TEXT NOT NULL,
   seq INTEGER NOT NULL,
@@ -645,6 +657,24 @@ CREATE INDEX IF NOT EXISTS idx_agent_transcript_event_identity_sequence
 
 CREATE INDEX IF NOT EXISTS idx_agent_transcript_event_sequence
   ON transcript_event_identities(session_id, event_type, seq DESC);
+
+CREATE TABLE IF NOT EXISTS transcript_report_runs (
+  session_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  run_id TEXT NOT NULL,
+  PRIMARY KEY (session_id, seq),
+  FOREIGN KEY (session_id, seq) REFERENCES transcript_events(session_id, seq) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_agent_transcript_report_runs
+  ON transcript_report_runs(session_id, run_id);
+
+CREATE TABLE IF NOT EXISTS transcript_report_run_coverage (
+  session_id TEXT NOT NULL PRIMARY KEY,
+  seq INTEGER NOT NULL,
+  generation TEXT NOT NULL,
+  FOREIGN KEY (session_id, seq) REFERENCES transcript_events(session_id, seq) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS context_engine_turn_outbox (
   enqueue_sequence INTEGER PRIMARY KEY,

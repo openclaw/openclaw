@@ -14,6 +14,7 @@ import { createEmbeddedRunHandle } from "../../../agents/embedded-agent-runner/r
 import { withPreparedEmbeddedRunToolAuthority } from "../../../agents/harness/tool-authority.runtime.js";
 import type { AgentSession } from "../../../agents/sessions/agent-session.js";
 import { AuthStorage } from "../../../agents/sessions/auth-storage.js";
+import { withMessageInjectionAdmission } from "../../../auto-reply/reply/message-injection-authority.js";
 import { setRuntimeConfigSnapshot } from "../../../config/io.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { TalkRealtimeConfig } from "../../../config/types.gateway.js";
@@ -32,7 +33,9 @@ import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtim
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { projectToolGrant } from "../../../shared/tool-grant.js";
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
+import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createChatRunState } from "../../server-chat-state.js";
@@ -347,18 +350,22 @@ export function withNativePlugin(
           rpcSourceTesting,
         });
       } finally {
-        for (const voiceSessionId of voiceSessionIds) {
-          await closeTalkClientGatewayControlSession({
-            voiceSessionId,
-            sessionKey: SESSION_KEY,
-            connId: CONNECTION_ID,
-          });
+        try {
+          for (const voiceSessionId of voiceSessionIds) {
+            await closeTalkClientGatewayControlSession({
+              voiceSessionId,
+              sessionKey: SESSION_KEY,
+              connId: CONNECTION_ID,
+            });
+          }
+          cleanupTalkConnection(CONNECTION_ID, context.logGateway);
+          for (const lifecycle of lifecycles) {
+            await lifecycle.cleanup?.({ reason: "disable" });
+          }
+        } finally {
+          clientVoiceSessionTesting.reset();
+          restoreActivePluginRegistrySnapshot(previousRegistry);
         }
-        cleanupTalkConnection(CONNECTION_ID, context.logGateway);
-        for (const lifecycle of lifecycles) {
-          await lifecycle.cleanup?.({ reason: "disable" });
-        }
-        restoreActivePluginRegistrySnapshot(previousRegistry);
       }
     },
   ).finally(() => {
@@ -493,6 +500,7 @@ export async function withParkedNativeTask(
               stream = prepareEmbeddedAttemptStream({
                 attempt: {
                   ...prepared,
+                  ...projectToolGrant(prepared.toolsAllow),
                   admittedRunContext,
                   model,
                   modelRegistry: embeddedSession.modelRegistry,
@@ -549,6 +557,16 @@ export async function withParkedNativeTask(
               handle.messageInjectionV2 = {
                 version: 2,
                 isAvailable: () => !backendAborted,
+                queueMessageAsync: async (text, options, preparation) => {
+                  const { queued } = await withMessageInjectionAdmission(
+                    preparation.prepareCurrent,
+                    () => {
+                      preparation.assertCurrent();
+                      return { queued: queueMessage(text, options) };
+                    },
+                  );
+                  return await queued;
+                },
                 queueMessage: async (text, options, assertCurrent) => {
                   assertCurrent();
                   return await queueMessage(text, options);

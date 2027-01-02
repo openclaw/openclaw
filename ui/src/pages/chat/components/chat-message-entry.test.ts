@@ -1,19 +1,19 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { pendingText } from "../chat-thread-fixtures.test-support.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import { createChatThreadHarness } from "./chat-message-native.test-support.tsx";
 import { toggleTranscriptSearch } from "./chat-thread-interactions.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
   requireElement as required,
-  resetTranscriptTestDom,
   threadProps,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 function pendingSend(id: string): ChatQueueItem {
@@ -99,8 +99,7 @@ function bubbles(container: HTMLElement) {
 }
 
 describe("chat transcript entry lifecycle", () => {
-  beforeEach(installTranscriptDomMocks);
-  afterEach(resetTranscriptTestDom);
+  useTranscriptDom();
 
   it.each(["animationend", "animationcancel", "disconnect"])(
     "retires a new prompt on %s without disturbing existing bubbles",
@@ -148,34 +147,42 @@ describe("chat transcript entry lifecycle", () => {
     },
   );
 
-  it("keeps consecutive pending steers in place through their history handoff", async () => {
+  it("keeps the next turn bright as a previous run finishes and the send gets its own run", async () => {
     const view = await setupEntryTranscript();
-    const first = { ...pendingSend("First input"), createdAt: 10, queueMode: "steer" as const };
-    const second = { ...pendingSend("Second input"), createdAt: 20, queueMode: "steer" as const };
-    view.set({ queue: [first] });
-    await flushDeferredRowPrune();
-    const thread = required(view.container, ".chat-thread");
-    thread.dispatchEvent(new Event("scroll"));
-    flush();
-    const firstBubble = expectDefined(bubbles(view.container)[0], "first prompt");
-    view.set({ queue: [first, second] });
-    const pendingBubbles = bubbles(view.container).filter((bubble) => bubble.dataset.messageText);
-    expect(pendingBubbles.map((bubble) => bubble.dataset.messageText)).toEqual([
-      "First input",
-      "Second input",
-    ]);
-    expect(pendingBubbles[0]).toBe(firstBubble);
+    view.startReply("previous", "Finishing up.");
+    const next = { ...pendingSend("Next turn"), queueMode: "steer" as const };
+    view.set({ stream: null, runActive: false, runWorking: true, runId: null, queue: [next] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    view.set({ runId: next.sendRunId, runActive: true });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+  });
 
-    view.props.messages = [first, second].map((input, index) => ({
-      role: "user",
-      content: input.text,
-      timestamp: input.createdAt,
-      __openclaw: { id: input.id, seq: index + 1, idempotencyKey: input.sendRunId },
-    }));
-    view.set({ queue: [] });
-    const settledBubbles = bubbles(view.container).filter((bubble) => bubble.dataset.messageText);
-    expect(settledBubbles).toHaveLength(2);
-    settledBubbles.forEach((bubble, index) => expect(bubble).toBe(pendingBubbles[index]));
+  it("keeps an unacknowledged opener bright when it replays during a later run", async () => {
+    const view = await setupEntryTranscript();
+    const opener = { ...pendingSend("Original turn"), sendAttempts: 1 };
+    view.set({ queue: [opener] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    view.set({ queue: [{ ...opener, sendState: "waiting-reconnect" }] });
+    view.startReply("another-client", "A later turn.");
+    view.set({ queue: [{ ...opener, sendAttempts: 2 }] });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("does not retarget a turn-opening steer to a later run during replay", async () => {
+    const view = await setupEntryTranscript();
+    const opener = { ...pendingSend("Start a turn"), queueMode: "steer" as const, sendAttempts: 1 };
+    view.set({ queue: [opener], runId: opener.sendRunId, runActive: true });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(view.container.querySelector(".chat-steer-now")).toBeNull();
+    view.set({ queue: [{ ...opener, sendState: "waiting-reconnect" }] });
+    view.startReply("later", "Someone else started another turn.");
+    view.set({ queue: [{ ...opener, sendAttempts: 2 }] });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
   });
 
   it("does not leave a dormant arrival when reduced motion disables animation", async () => {
@@ -242,6 +249,16 @@ describe("chat transcript entry lifecycle", () => {
     expect(view.container.querySelector(".chat-bubble.streaming")).toBe(reply);
     expect(reply.querySelector(".chat-text p")).toBe(paragraph);
 
+    const queue: ChatQueueItem[] = ["A", "B"].map((id, index) => ({
+      id,
+      text: id,
+      createdAt: 3_500 + index,
+      sendState: "waiting-idle",
+    }));
+    view.set({ queue });
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 480, 122.5));
+    view.set({ runWorking: false, runFinalizing: true });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
     const terminal = {
       role: "assistant",
       content: completedText,
@@ -252,6 +269,7 @@ describe("chat transcript entry lifecycle", () => {
       stream: null,
       streamStartedAt: null,
       runWorking: false,
+      runFinalizing: false,
       runActive: false,
       runId: null,
     });
@@ -268,6 +286,8 @@ describe("chat transcript entry lifecycle", () => {
       expect(matches[0], stage + ": unrelated reply is untouched").toBe(earlierReply);
       const current = expectDefined(matches[1], stage + ": current answer");
       expect.soft(current.closest(".chat-virtual-row"), stage + ": run frame").toBe(row);
+      expect(row.querySelector(".chat-working-indicator")).toBeNull();
+      expect(getComputedStyle(row).minHeight).toBe("122.5px");
       expect(current.textContent, stage + ": visible response").toContain(
         "A new reply with more tokens",
       );
@@ -276,6 +296,17 @@ describe("chat transcript entry lifecycle", () => {
     expect(view.container.querySelector('[data-entry-id="answer"]')).toBe(
       bubbles(view.container).at(-1),
     );
+    view.set({ queue: queue.toReversed() });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ typingActors: [{ id: "peer", label: "Ayaan" }] });
+    expect(view.container.querySelector('[data-virtual-row-key="presence:typing"]')).not.toBeNull();
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ typingActors: [] });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ queue: [], pendingInputs: [{ ...pendingText("B", 4_100), queued: true }] });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ pendingInputs: [] });
+    expect(getComputedStyle(row).minHeight).not.toBe("122.5px");
     view.remount();
     expect(entering(view.container)).toHaveLength(0);
   });
