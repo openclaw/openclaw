@@ -640,6 +640,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
         <ShellComponentBoundary
           label={t("modelSetup.wizard.dialogLabel")}
           onClose={() => props.page.mcpLogin.reset()}
+          showLoading
         >
           <WizardLogin
             controller={props.page.mcpLogin.dialog}
