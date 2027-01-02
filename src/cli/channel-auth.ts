@@ -1,4 +1,4 @@
-import { expectDefined } from "@openclaw/normalization-core";
+import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveChannelAccount } from "../channels/account-resolution.js";
@@ -28,6 +28,7 @@ import {
   formatChannelPluginNotInstalledMessage,
   formatUnsupportedChannelActionMessage,
 } from "./error-format.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 
 type ChannelAuthOptions = {
   agent?: string;
@@ -172,6 +173,14 @@ async function resolveChannelPluginForMode(
   };
 }
 
+function isChannelLogoutReply(reply: unknown): reply is { cleared: boolean; loggedOut?: boolean } {
+  return (
+    isRecord(reply) &&
+    typeof reply.cleared === "boolean" &&
+    (reply.loggedOut === undefined || typeof reply.loggedOut === "boolean")
+  );
+}
+
 function isChannelMissingFromGatewayRegistry(error: unknown): error is Error {
   const requestError = error as (Error & { gatewayCode?: unknown }) | undefined;
   return (
@@ -272,10 +281,11 @@ export async function runChannelLogout(
   }
   const accountId =
     normalizeOptionalString(opts.account) || resolveChannelDefaultAccountId({ plugin, cfg });
-  let result: { cleared: boolean; loggedOut?: boolean } | null;
+  let result: { cleared: boolean; loggedOut?: boolean } | null = null;
+  let gatewayReplied = false;
   const channelId = plugin.id;
   try {
-    result = await callGateway<{ cleared: boolean; loggedOut?: boolean }>({
+    const reply: unknown = await callGateway({
       ...cliGatewayTraceOptions(),
       config: cfg,
       method: "channels.logout",
@@ -287,6 +297,10 @@ export async function runChannelLogout(
       clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
       deviceIdentity: null,
     });
+    gatewayReplied = true;
+    if (isChannelLogoutReply(reply)) {
+      result = reply;
+    }
   } catch (error) {
     if (cfg.gateway?.mode === "remote") {
       throw error;
@@ -294,7 +308,11 @@ export async function runChannelLogout(
     runtime.log(
       `The running gateway could not log out ${channelId}/${accountId}, so trying local logout instead: ${formatErrorMessage(error)}`,
     );
-    result = null;
+  }
+  if (gatewayReplied && !result) {
+    throwExpectedCliError(
+      "Gateway channels.logout reply did not include a cleared boolean. Try again, or contact the Gateway admin if the problem persists.",
+    );
   }
   if (!result) {
     const account = await resolveChannelAccount({ plugin, cfg, accountId });
