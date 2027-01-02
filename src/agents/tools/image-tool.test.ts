@@ -13,6 +13,7 @@ import {
   buildMediaUnderstandingRegistry,
   getMediaUnderstandingProvider,
 } from "../../media-understanding/provider-registry.js";
+import * as imageOps from "../../media/image-ops.js";
 import type {
   ImageDescriptionRequest,
   ImagesDescriptionRequest,
@@ -1160,30 +1161,42 @@ describe("image tool implicit imageModel config", () => {
   it("resizes oversized native-vision PNG batches directly to sanitization limits in order", async () => {
     await withTempAgentDir(async (agentDir) => {
       const first = path.join(agentDir, "first.png");
+      const firstCopy = path.join(agentDir, "first-copy.png");
       const second = path.join(agentDir, "second.png");
-      await fs.writeFile(first, createLargeColorBlockPng(2200));
+      const largePng = createLargeColorBlockPng(2200);
+      await fs.writeFile(first, largePng);
+      await fs.writeFile(firstCopy, largePng);
       await fs.writeFile(second, createLargeColorBlockPng(400));
-      const tool = createRequiredImageTool({
-        agentDir,
-        workspaceDir: agentDir,
-        modelHasVision: true,
-        config: { agents: { defaults: { imageMaxDimensionPx: 600 } } },
-      });
-      const result = await tool.execute("native-batch", { paths: [first, second] });
-      const images = result.content.filter(
-        (block): block is { type: "image"; data: string; mimeType: string } =>
-          block.type === "image",
-      );
-      expect(images).toHaveLength(2);
-      expect(readJpegDimensions(Buffer.from(images[0]!.data, "base64"))).toEqual({
-        width: 600,
-        height: 600,
-      });
-      expect(images[1]!.mimeType).toBe("image/png");
-      expect(result.details).toMatchObject({
-        transport: "native",
-        images: [{ image: first }, { image: second }],
-      });
+      const resizeSpy = vi.spyOn(imageOps, "resizeToJpeg");
+      try {
+        const tool = createRequiredImageTool({
+          agentDir,
+          workspaceDir: agentDir,
+          modelHasVision: true,
+          config: { agents: { defaults: { imageMaxDimensionPx: 600 } } },
+        });
+        const result = await tool.execute("native-batch", { paths: [first, firstCopy, second] });
+        const images = result.content.filter(
+          (block): block is { type: "image"; data: string; mimeType: string } =>
+            block.type === "image",
+        );
+        expect(images).toHaveLength(3);
+        expect(readJpegDimensions(Buffer.from(images[0]!.data, "base64"))).toEqual({
+          width: 600,
+          height: 600,
+        });
+        expect(images[1]!.data).toBe(images[0]!.data);
+        expect(images[2]!.mimeType).toBe("image/png");
+        expect(
+          resizeSpy.mock.calls.map(([params]) => params.maxSide).filter((side) => side > 1),
+        ).toEqual([600]);
+        expect(result.details).toMatchObject({
+          transport: "native",
+          images: [{ image: first }, { image: firstCopy }, { image: second }],
+        });
+      } finally {
+        resizeSpy.mockRestore();
+      }
     });
   });
 

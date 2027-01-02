@@ -410,10 +410,11 @@ export function createImageTool(options?: {
         const nativeMaxDimensionPx =
           nativeSanitizationLimits?.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX;
         const deferPreservableImageOptimization =
-          imageRoute.kind === "native" && maxBytes === undefined && nativeMaxDimensionPx <= 2048
+          imageRoute.kind === "native" && maxBytes === undefined && nativeMaxDimensionPx < 2048
             ? {
                 maxInputBytes: MAX_IMAGE_INPUT_BYTES,
                 maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
+                targetMaxDimensionPx: nativeMaxDimensionPx,
               }
             : undefined;
         const sandboxConfig = resolveMediaToolSandboxConfig(
@@ -456,11 +457,11 @@ export function createImageTool(options?: {
         const imageWebMedia = await import("../../media/web-media.js");
         signal?.throwIfAborted();
 
-        const loadPreparedImage = async ({
-          normalizedRef,
-          refInfo,
-        }: (typeof preparedInputs)[number]): Promise<LoadedImageForTool> => {
-          signal?.throwIfAborted();
+        const loadPreparedImage = async (
+          { normalizedRef, refInfo }: (typeof preparedInputs)[number],
+          loadSignal: AbortSignal | undefined,
+        ): Promise<LoadedImageForTool> => {
+          loadSignal?.throwIfAborted();
           const { isDataUrl, isHttpUrl } = refInfo;
           const {
             resolvedPath,
@@ -476,7 +477,7 @@ export function createImageTool(options?: {
             sandbox: sandboxConfig,
           });
           let resolvedImage = resolvedPath ?? normalizedRef;
-          signal?.throwIfAborted();
+          loadSignal?.throwIfAborted();
 
           let media: WebMediaResult;
           if (isDataUrl) {
@@ -508,13 +509,13 @@ export function createImageTool(options?: {
                           bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
                         }
                       : {}),
-                    ...(signal ? { requestInit: { signal } } : {}),
+                    ...(loadSignal ? { requestInit: { signal: loadSignal } } : {}),
                   }),
             };
             try {
               media = await retryMissingFileAfterEarlierCalls(
                 () => imageWebMedia.loadWebMedia(resolvedImage, loadOptions),
-                signal,
+                loadSignal,
               );
             } catch (error) {
               if (
@@ -532,7 +533,7 @@ export function createImageTool(options?: {
                 resolvedImage,
                 error,
                 async (candidate) => {
-                  signal?.throwIfAborted();
+                  loadSignal?.throwIfAborted();
                   try {
                     await using probe = await openLocalMediaFile(candidate, mediaLocalRoots, {
                       inboundRoots: mediaInboundRoots,
@@ -558,12 +559,12 @@ export function createImageTool(options?: {
                   { cause: error },
                 );
               }
-              signal?.throwIfAborted();
+              loadSignal?.throwIfAborted();
               resolvedImage = selected.absolutePath;
               media = await imageWebMedia.loadWebMedia(resolvedImage, loadOptions);
             }
           }
-          signal?.throwIfAborted();
+          loadSignal?.throwIfAborted();
           if (media.kind !== "image") {
             throw new Error(`Unsupported media type: ${media.kind}`);
           }
@@ -577,10 +578,36 @@ export function createImageTool(options?: {
           };
         };
 
-        const loadedImages =
-          preparedInputs.length === 1
-            ? [await loadPreparedImage(preparedInputs[0]!)]
-            : await pMap(preparedInputs, loadPreparedImage, { concurrency: 4, stopOnError: true });
+        const loadedImages: LoadedImageForTool[] = [];
+        const hasRemoteUrl = preparedInputs.some((input) => input.refInfo.isHttpUrl);
+        if (preparedInputs.length === 1 || hasRemoteUrl) {
+          for (const input of preparedInputs) {
+            loadedImages.push(await loadPreparedImage(input, signal));
+          }
+        } else {
+          const batchAbort = new AbortController();
+          const loadSignal = signal
+            ? AbortSignal.any([signal, batchAbort.signal])
+            : batchAbort.signal;
+          const outcomes = await pMap(
+            preparedInputs,
+            async (input) => {
+              try {
+                return { ok: true as const, value: await loadPreparedImage(input, loadSignal) };
+              } catch (error) {
+                batchAbort.abort(error);
+                return { ok: false as const, error };
+              }
+            },
+            { concurrency: 4, stopOnError: false },
+          );
+          for (const outcome of outcomes) {
+            if (!outcome.ok) {
+              throw outcome.error;
+            }
+            loadedImages.push(outcome.value);
+          }
+        }
 
         if (imageRoute.kind === "native") {
           const content = await sanitizeContentBlocksImages(

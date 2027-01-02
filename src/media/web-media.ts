@@ -80,6 +80,7 @@ type WebMediaOptions = {
   deferPreservableImageOptimization?: {
     maxInputBytes: number;
     maxInputPixels: number;
+    targetMaxDimensionPx: number;
   };
   imageCompression?: ImageCompressionPolicy;
   ssrfPolicy?: SsrFPolicy;
@@ -443,6 +444,7 @@ export async function optimizeImageBufferForWebMedia(params: {
   deferPreservableImageOptimization?: {
     maxInputBytes: number;
     maxInputPixels: number;
+    targetMaxDimensionPx: number;
   };
 }): Promise<WebMediaResult> {
   const baseCap = params.maxBytes ?? maxBytesForKind("image");
@@ -484,11 +486,15 @@ export async function optimizeImageBufferForWebMedia(params: {
       if (declaredContentType?.startsWith("image/") && !declaredPreservableContentType) {
         return null;
       }
+      const preferredSide = resolveImageCompressionGrid(policy).sides[0] ?? DEFAULT_VISION_MAX_SIDE;
       if (
         deferPreservableImageOptimization &&
+        deferPreservableImageOptimization.targetMaxDimensionPx < preferredSide &&
         buffer.length <= deferPreservableImageOptimization.maxInputBytes &&
         probe.width > 0 &&
         probe.height > 0 &&
+        Math.max(probe.width, probe.height) >
+          deferPreservableImageOptimization.targetMaxDimensionPx &&
         probe.width * probe.height <= deferPreservableImageOptimization.maxInputPixels
       ) {
         return declaredPreservableContentType ?? actualContentType;
@@ -496,7 +502,6 @@ export async function optimizeImageBufferForWebMedia(params: {
       if (buffer.length > cap) {
         return null;
       }
-      const preferredSide = resolveImageCompressionGrid(policy).sides[0] ?? DEFAULT_VISION_MAX_SIDE;
       if (
         Math.max(probe.width, probe.height) > preferredSide ||
         !imageSatisfiesHardDimensionPolicy(buffer, policy, probe)
