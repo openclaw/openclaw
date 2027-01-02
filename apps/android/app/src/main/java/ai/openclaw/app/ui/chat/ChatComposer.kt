@@ -490,6 +490,17 @@ internal fun mergeChatDraft(
   }
 }
 
+/** Names the question first, as the web does: a bare "stop" would stop the agent instead of answering it. */
+internal fun addAnswer(
+  draft: String,
+  question: String,
+  answer: String,
+): String {
+  val quote = "> ${question.replace(Regex("[\\r\\n]"), " ").take(512)}"
+  val isNamed = draft.lines().lastOrNull { it.startsWith("> ") } == quote
+  return mergeSharedChatText(if (isNamed) answer else "$quote\n\n$answer", draft)
+}
+
 /** Appends system shares so existing drafts stay first and queued shares remain FIFO. */
 internal fun mergeSharedChatText(
   sharedText: String?,

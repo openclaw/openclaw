@@ -64,6 +64,7 @@ data class ChatMessage(
   val provider: String? = null,
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,
+  val asksQuestion: Boolean = false,
   val asyncQuestions: List<ChatAsyncQuestion> = emptyList(),
   val usage: ChatMessageUsage? = null,
   val cost: ChatMessageCost? = null,

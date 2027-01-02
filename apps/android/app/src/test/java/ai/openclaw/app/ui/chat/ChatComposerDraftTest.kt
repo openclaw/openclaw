@@ -713,6 +713,15 @@ class ChatComposerDraftTest {
   }
 
   @Test
+  fun tappedAnswersNameTheirQuestionOnce() {
+    val first = addAnswer("Only today", "Which\nbutton?", "Stop")
+    assertEquals("Only today\n\n> Which button?\n\nStop", first)
+    val second = addAnswer(first, "Which\nbutton?", "Start")
+    assertEquals("$first\n\nStart", second)
+    assertEquals("$second\n\n> When?\n\nFriday", addAnswer(second, "When?", "Friday"))
+  }
+
+  @Test
   fun queuedSharedTextPreservesArrivalOrder() {
     val first = mergeSharedChatText(sharedText = "first", currentInput = "")
 

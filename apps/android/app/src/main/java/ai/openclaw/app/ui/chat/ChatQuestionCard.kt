@@ -111,18 +111,14 @@ internal fun rememberOpenQuestion(prompts: List<ChatQuestionPrompt>): OpenQuesti
 @Composable
 internal fun ChatAsyncQuestionChoices(
   questions: List<ChatAsyncQuestion>,
+  enabled: Boolean,
   onChoose: (ChatAsyncQuestion, String) -> Unit,
 ) {
   questions.filter { it.options.isNotEmpty() }.forEach { question ->
-    val quote = if (questions.size > 1) listOf("> ${question.title.replace(Regex("[\\r\\n]"), " ").take(512)}") else emptyList()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
       if (questions.size > 1) Text(question.title, style = ClawTheme.type.label, color = ClawTheme.colors.text)
       question.options.forEach { option ->
-        ClawSecondaryButton(
-          option,
-          { onChoose(question, (quote + option).joinToString("\n\n")) },
-          Modifier.fillMaxWidth(),
-        )
+        ClawSecondaryButton(option, { onChoose(question, option) }, Modifier.fillMaxWidth(), enabled)
       }
     }
   }

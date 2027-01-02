@@ -190,6 +190,7 @@ internal fun ChatMessageList(
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
   repliedEntryIds: Set<String> = emptySet(),
+  draftReply: ChatReplyTarget? = null,
   onChooseAnswer: ((ChatReplyTarget, String) -> Unit)? = null,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   modifier: Modifier = Modifier,
@@ -417,7 +418,7 @@ internal fun ChatMessageList(
             } else {
               Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 bubble()
-                ChatAsyncQuestionChoices(asked) { question, answer ->
+                ChatAsyncQuestionChoices(asked, enabled = draftReply == null || draftReply.entryId == item.message.entryId) { question, answer ->
                   onChooseAnswer?.invoke(ChatReplyTarget(agentName, question.title, item.message.entryId), answer)
                 }
                 automations?.let { automationReceipts(it) }
