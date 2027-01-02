@@ -152,6 +152,7 @@ const NODE_BARE_FLAGS = new Set([
     "expose-gc",
     "harmony",
     "harmony-shadow-realm",
+    "heap-snapshot-on-oom",
     "interpreted-frames-native-stack",
     "jitless",
     "lazy",
@@ -495,7 +496,7 @@ function isRubyStandaloneOption(token: string): boolean {
   if (/^-[^-]/u.test(token)) {
     const unrecognized = token
       .slice(1)
-      .replace(/[acdlnpsUvw]|0[0-7]{0,3}|W(?:[0-7]|:[\w-]+$)?|K[EeSsUuNnAa]|E.+$|F.*$/gu, "");
+      .replace(/[acdlnpsUvw]|0[0-7]{0,3}|W(?:[0-7]|:[\w-]+$)?|K[EeSsUuNnAa]|E.+$|[Fi].*$/gu, "");
     return unrecognized === "";
   }
   return (
