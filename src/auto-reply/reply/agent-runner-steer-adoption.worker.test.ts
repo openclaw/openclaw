@@ -473,6 +473,7 @@ async function steerFromDiscord(
       }),
     );
     const steered = injected.length > 0;
+    expect(runFollowup).not.toHaveBeenCalled();
     operation.complete();
     if (steered) {
       expect(injected).toEqual([run.prompt]);
