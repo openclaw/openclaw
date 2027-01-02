@@ -2,9 +2,11 @@ import { expect, it } from "vitest";
 import {
   isSessionsHubRoute,
   isSettingsNavigationRoute,
+  isSettingsTakeover,
   pageTitleForRoute,
   visibleSettingsNavigationGroups,
 } from "./app-navigation.ts";
+import { setPluginTabSlugs } from "./app-route-paths.ts";
 import type { NativeDeviceSettingsCapability as Device } from "./app/native-device-settings.ts";
 import { getStaticCommandPaletteCatalogItems } from "./components/command-palette-catalog-search.ts";
 import { settingsParentTarget, settingsNavigationOwnerRoute } from "./lib/settings-navigation.ts";
@@ -16,6 +18,54 @@ import {
   createNativeDeviceSettingsSnapshot,
   createTauriDeviceSettingsSnapshot,
 } from "./test-helpers/native-device-settings.ts";
+
+const settingsTab = { pluginId: "fixture", id: "apps", placement: "settings" };
+const pluginLocation = { pathname: "/plugin", search: "?plugin=fixture&id=apps" };
+
+it.each([
+  [undefined, false],
+  ["profile", true],
+  ["model-setup", true],
+  ["settings", false],
+  ["chat", false],
+  ["plugin", true],
+] as const)("classifies Settings takeover for %s", (route, expected) => {
+  expect(isSettingsTakeover(route, settingsTab)).toBe(expected);
+  expect(isSettingsTakeover(route, [settingsTab], pluginLocation)).toBe(expected);
+});
+
+it.each(["route:workboard", undefined])("keeps placement %s outside Settings", (placement) => {
+  const tab = { ...settingsTab, placement };
+  expect(isSettingsTakeover("plugin", tab)).toBe(false);
+  expect(isSettingsTakeover("plugin", [tab], pluginLocation)).toBe(false);
+});
+
+it("keeps a missing tab outside Settings", () => {
+  expect(isSettingsTakeover("plugin")).toBe(false);
+});
+
+it.each([
+  ["?plugin=fixture&id=unknown", false],
+  ["", false],
+  ["?plugin=fixture&id=%20", false],
+  ["?plugin=%20fixture&id=apps%20", true],
+] as const)("classifies a Settings tab from query %s", (search, expected) => {
+  expect(isSettingsTakeover("plugin", [settingsTab], { pathname: "/plugin", search })).toBe(
+    expected,
+  );
+});
+
+it("recognizes a Settings tab slug under the UI base path", () => {
+  const tab = { ...settingsTab, slug: "connected-apps" };
+  setPluginTabSlugs([tab]);
+  try {
+    expect(
+      isSettingsTakeover("plugin", [tab], { pathname: "/ui/connected-apps", search: "" }, "/ui"),
+    ).toBe(true);
+  } finally {
+    setPluginTabSlugs();
+  }
+});
 
 it("titles the device route after the actual device, as its page does", () => {
   expect(pageTitleForRoute("device")).toBe("This device");

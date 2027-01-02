@@ -303,15 +303,17 @@ export function isSettingsNavigationRoute(routeId: NavigationRouteId): boolean {
 
 export function isSettingsTakeover(
   routeId: RouteId | undefined,
-  tabs?: readonly PluginTab[],
+  tabOrTabs?: PluginTab | readonly PluginTab[],
   location?: { pathname: string; search: string },
   basePath = "",
 ): boolean {
-  return (
-    (routeId !== undefined && isSettingsNavigationRoute(routeId)) ||
-    (routeId === "plugin" &&
-      pluginTabForLocation(tabs, location, basePath)?.placement === "settings")
-  );
+  if (routeId !== "plugin") {
+    return routeId !== undefined && isSettingsNavigationRoute(routeId);
+  }
+  const tab =
+    tabOrTabs &&
+    ("pluginId" in tabOrTabs ? tabOrTabs : pluginTabForLocation(tabOrTabs, location, basePath));
+  return tab?.placement === "settings";
 }
 
 export function navigationIconForRoute(routeId: NavigationRouteId): IconName {
