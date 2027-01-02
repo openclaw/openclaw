@@ -165,6 +165,7 @@ const MAX_COMMAND_EXPLANATION_NODES = 50_000;
 export class CommandExplanationWorkLimitError extends Error {}
 
 type SpanBase = {
+  origin?: { index: number; position: SourceSpan["startPosition"] };
   mapOffset?: (
     offset: number,
     edge: "start" | "end",
@@ -179,6 +180,19 @@ function hasDirectChildType(node: TreeSitterNode, type: string): boolean {
 }
 
 function translateSpan(span: SourceSpan, base: SpanBase): SourceSpan {
+  if (base.origin) {
+    const { index, position } = base.origin;
+    const shift = (point: SourceSpan["startPosition"]) => ({
+      row: position.row + point.row,
+      column: point.row === 0 ? position.column + point.column : point.column,
+    });
+    return {
+      startIndex: index + span.startIndex,
+      endIndex: index + span.endIndex,
+      startPosition: shift(span.startPosition),
+      endPosition: shift(span.endPosition),
+    };
+  }
   if (!base.mapOffset) {
     return span;
   }
@@ -1803,6 +1817,36 @@ function applyShellActions(
   }
 }
 
+function foldedPipelineBreaks(pipeline: TreeSitterNode, source: string): number[] {
+  const lineBreaks = pipeline.endPosition.row - pipeline.startPosition.row;
+  if (!lineBreaks || pipeline.hasError || pipeline.parent?.type !== "program") {
+    return [];
+  }
+  const breaks: number[] = [];
+  const pending = [pipeline];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (node.type === "pipeline" || node.type === "list") {
+      pending.push(...node.namedChildren.toReversed());
+    } else if (node.type === "command") {
+      let previous = node.firstChild;
+      for (const child of node.children) {
+        if (
+          previous &&
+          previous.endPosition.row < child.startPosition.row &&
+          ["command_name", "word", "raw_string", "string", "number"].includes(previous.type) &&
+          child.type === "word" &&
+          source[previous.endIndex - 1] !== "\\" &&
+          /^[ \t]*\n[ \t]*$/u.test(source.slice(previous.endIndex, child.startIndex))
+        ) {
+          breaks.push(source.indexOf("\n", previous.endIndex));
+        }
+        previous = child;
+      }
+    }
+  }
+  return breaks;
+}
+
 function walk(
   source: string,
   root: TreeSitterNode,
@@ -1829,6 +1873,34 @@ function walk(
     const { node, context } = frame;
     let state = frame.state;
     let loop = frame.loop;
+    const breaks =
+      node.type === "pipeline" &&
+      context === "top-level" &&
+      !state.spanBase.origin &&
+      node.nextSibling?.type !== "&"
+        ? foldedPipelineBreaks(node, source)
+        : undefined;
+    if (breaks?.length) {
+      output.shapes.add("sequence");
+      let origin = { index: node.startIndex, position: node.startPosition };
+      for (const end of [...breaks, node.endIndex]) {
+        const statement = source.slice(origin.index, end);
+        const tree = state.parse(statement);
+        try {
+          if (tree.rootNode.hasError) {
+            output.hasParseError = true;
+            output.spanSeparatorDetected = true;
+          }
+          const chunk = { ...state, spanBase: { origin } };
+          walk(statement, tree.rootNode, output, context, chunk);
+          state.assignmentContext = chunk.assignmentContext;
+        } finally {
+          tree.delete();
+        }
+        origin = { index: end + 1, position: advancePosition(origin.position, statement + "\n") };
+      }
+      continue;
+    }
     if (node.nextSibling?.type === "&") {
       const actions: FunctionAction[] = [];
       (loop ?? state.actions).push({ body: actions });
