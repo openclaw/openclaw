@@ -384,6 +384,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         batch.statements.push({
           operation: statementOperation(command),
           store: registeredStore ?? store,
+          backendPid,
           ...(namespace ? { namespace } : {}),
           startedAt: performance.timeOrigin + start,
           durationMs: end - start,
