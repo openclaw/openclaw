@@ -112,6 +112,18 @@ extension OpenClawChatViewModel {
         let openRow = self.currentSessionEntry()
         update()
         if self.currentSessionEntry() != openRow { self.openSessionRowRevision &+= 1 }
+        if self.observedLegacyAddressedNamesOverflowed || !self.observedLegacyAddressedNames.isEmpty {
+            let rows = self.unobservedLegacySessions
+            let namesChanged = self.observedLegacyAddressedNamesOverflowed ||
+                self.observedLegacyAddressedNames.contains { key, cached in
+                    ChatSessionSidebarModel.addressedChatName(for: key, in: rows) != cached
+                }
+            if namesChanged {
+                self.observedLegacyAddressedNames.removeAll(keepingCapacity: true)
+                self.observedLegacyAddressedNamesOverflowed = false
+                self.sessionDisplayNamesRevision &+= 1
+            }
+        }
     }
 
     func aliasIndex(for key: String, in index: ChatSessionRosterIndex) -> Int? {

@@ -34,6 +34,7 @@ class AndroidReleasePhoneTest {
         "initial" -> {
           onboard(ui, app)
           ui.requireObject(By.desc("Show Sidebar"), "Native sidebar was not available").click()
+          ui.clickText("More")
           ui.clickText("Overview")
           ui.requireObject(By.text("Online"), "Paired Gateway was not online in Overview")
           ui.capture("phone-initial-overview-online")

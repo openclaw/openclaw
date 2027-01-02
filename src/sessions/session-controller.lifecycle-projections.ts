@@ -43,7 +43,7 @@ export function resolveSessionEffectAdmission(
   state: SessionControllerLifecycle,
   current: OwnerContext | undefined,
   input?: SessionControllerInput,
-): { allowed: boolean; finishingCapturedTurn: boolean } {
+): { allowed: boolean; finishingCapturedTurn: boolean; pendingInputBarrier?: Promise<void> } {
   const { entry } = effect;
   const operation = effect.ref.operation;
   const finishingCapturedTurn = Boolean(
@@ -58,13 +58,29 @@ export function resolveSessionEffectAdmission(
     input.phase === "preparing" &&
     !input.retirementRequested &&
     !input.abortSignal.aborted &&
-    !state.mutations.length &&
     !state.closures.size,
   );
+  const mutation = state.mutations[0];
   return {
     finishingCapturedTurn,
+    pendingInputBarrier:
+      preparingSource &&
+      state.mutations.length === 1 &&
+      mutation?.pendingInputBarrier &&
+      mutation.targets.some(
+        (target) =>
+          target.incarnation &&
+          target.incarnation === effect.ref.target.incarnation &&
+          target.sessionKey === effect.ref.target.sessionKey &&
+          sessionTargetOwnersMatch(target, effect.ref.target),
+      )
+        ? mutation.pendingInputBarrier.promise
+        : undefined,
     allowed:
-      !state.blocksTurnAdmission || borrowsMutation || finishingCapturedTurn || preparingSource,
+      !state.blocksTurnAdmission ||
+      borrowsMutation ||
+      finishingCapturedTurn ||
+      (preparingSource && !mutation),
   };
 }
 

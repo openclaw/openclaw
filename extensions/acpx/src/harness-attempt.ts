@@ -830,7 +830,9 @@ export async function runAcpHarnessAttempt(params: {
     assertCurrent: () => void,
     prepareCurrent?: () => Promise<void>,
   ) => {
-    let result: { transcriptCommit: "unconfirmed"; errorMessage: string } | undefined;
+    let result:
+      | { transcriptCommit: "unconfirmed"; errorMessage: string; cause?: unknown }
+      | undefined;
     const deadline =
       options?.deliveryTimeoutMs !== undefined
         ? AbortSignal.timeout(Math.max(1, options.deliveryTimeoutMs))
@@ -907,7 +909,11 @@ export async function runAcpHarnessAttempt(params: {
             throw new Error("ACP steered input was not committed to its transcript");
           }
         } catch (error) {
-          result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
+          result = {
+            transcriptCommit: "unconfirmed",
+            errorMessage: formatErrorMessage(error),
+            cause: error,
+          };
         }
       }
     } finally {

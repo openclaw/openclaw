@@ -5,6 +5,7 @@ import {
   WITHDRAWN_STATE_SCHEMA_VERSION,
 } from "../../state/openclaw-schema-versions.js";
 import { racePromiseWithAbortSignal } from "../abort-signal.js";
+import { POSTGRES_APPLICATION_NAME_IF_EMPTY } from "../postgres-application-name.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import {
@@ -210,6 +211,7 @@ async function withConnection<T>(
   const { Client } = await import("pg");
   const { signal, onSingleConnection, deferControl, ...connectionOptions } = options ?? {};
   signal?.throwIfAborted();
+  const applicationName = `openclaw:cli:${process.pid}`;
   const client = new Client({
     connectionString: connection,
     ...connectionOptions,
@@ -259,8 +261,11 @@ async function withConnection<T>(
     let work: Backend | undefined;
     if (signal || onSingleConnection || deferControl) {
       const result = await client.query<Backend>(
-        "SELECT pid, backend_start::text AS started, set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false) FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+        `SELECT pid, backend_start::text AS started, ${POSTGRES_APPLICATION_NAME_IF_EMPTY}, ` +
+          "set_config('lock_timeout', $2, false), set_config('statement_timeout', $3, false) " +
+          "FROM pg_stat_activity WHERE pid = pg_backend_pid()",
         [
+          applicationName,
           `${POSTGRES_LOCK_TIMEOUT_MS}ms`,
           `${readerTimeoutMs ?? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms`,
         ],
@@ -270,6 +275,8 @@ async function withConnection<T>(
       if (!work) {
         throw new DatabasePortDataError("Cannot identify the PostgreSQL backend for cancellation.");
       }
+    } else {
+      await client.query(`SELECT ${POSTGRES_APPLICATION_NAME_IF_EMPTY}`, [applicationName]);
     }
     const reserveControl = async () => {
       if (!work || backend || singleConnection) {
@@ -293,7 +300,7 @@ async function withConnection<T>(
           if (readerTimeoutMs !== undefined) {
             await admitReadConnection(probe, readerTimeoutMs);
           } else {
-            await probe.query("SELECT 1");
+            await probe.query(`SELECT ${POSTGRES_APPLICATION_NAME_IF_EMPTY}`, [applicationName]);
           }
         }, signal);
         backend = work;

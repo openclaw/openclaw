@@ -1263,10 +1263,15 @@ extension OpenClawSnapshotUITests {
         let appearance = app.buttons["SettingsHub.Appearance"]
         XCTAssertTrue(appearance.waitForExistence(timeout: 5))
         appearance.tap()
-        app.buttons["Light"].tap()
-        XCTAssertTrue(app.buttons.matching(identifier: "SettingsHub.Appearance")
-            .matching(NSPredicate(format: "label == %@", "Appearance, Light"))
-            .firstMatch.waitForExistence(timeout: 5))
+        let light = app.buttons["Light"]
+        XCTAssertTrue(light.waitForExistence(timeout: 5))
+        light.tap()
+        XCTAssertTrue(light.isSelected)
+        // The theme belongs to the person's profile, so there is nothing to choose without a connection.
+        XCTAssertTrue(app.staticTexts["Appearance.Notice"].exists)
+        self.attachScreenshot(named: "native-settings-appearance-offline")
+        app.navigationBars["Appearance"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
         XCTAssertFalse(app.webViews.firstMatch.exists)
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
         self.attachScreenshot(named: "native-settings-light")
@@ -1291,8 +1296,8 @@ extension OpenClawSnapshotUITests {
         app.navigationBars["Permissions"].buttons.element(boundBy: 0).tap()
         // Relaunch without the screenshot appearance override to verify the saved preference.
         let relaunchedApp = try openOfflineSettings(appearance: nil)
-        XCTAssertTrue(relaunchedApp.buttons.matching(identifier: "SettingsHub.Appearance")
-            .matching(NSPredicate(format: "label == %@", "Appearance, Light"))
-            .firstMatch.waitForExistence(timeout: 5))
+        relaunchedApp.buttons["SettingsHub.Appearance"].tap()
+        XCTAssertTrue(relaunchedApp.buttons["Light"].waitForExistence(timeout: 5))
+        XCTAssertTrue(relaunchedApp.buttons["Light"].isSelected)
     }
 }

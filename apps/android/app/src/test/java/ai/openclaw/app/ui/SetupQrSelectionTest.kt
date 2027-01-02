@@ -847,7 +847,7 @@ class SetupQrSelectionTest {
     composeRule.onNodeWithTag("proxy-save").assertIsNotEnabled()
     composeRule.onNodeWithTag("proxy-password").performTextReplacement("replacement")
     composeRule.onNodeWithTag("proxy-save").performClick()
-    val draft = ChatDraft("Keep this draft", ChatDraftPlacement.Replace, ChatComposerOwner(endpoint.stableId, "main", "main"))
+    val draft = ChatDraft("Keep this draft", ChatDraftPlacement.AfterExisting, ChatComposerOwner(endpoint.stableId, "main", "main"))
     composeRule.runOnIdle { model.setChatDraft(draft) }
     composeRule.onNodeWithText("Connect").performClick()
     drainWithMainLooper { withTimeout(5_000) { model.gatewayConnectionDisplay.first { it.problem?.code == "PROXY_AUTH_SAVE_FAILED" } } }

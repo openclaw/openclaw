@@ -43,7 +43,6 @@ import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-int
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { formatStopRequest } from "../control-plane-audit.js";
 import { resolveSessionForRun } from "../server-session-key.js";
-import { isBrowserSessionStop } from "../session-method-policy.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -229,13 +228,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       ? []
       : await resolveExistingAgentSessionStoreTargetsAsync(cfg, targetAgentId);
     const stableTargetOwner = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
-    const pointRead =
-      configuredTarget && isBrowserSessionStop("sessions.abort", p, client) ? true : undefined;
     const loadedSession =
       configuredTarget || existingTargets.length > 0
         ? await withGatewaySessionEntry(
             key,
-            { agentId: targetAgentId, pointRead },
+            { agentId: targetAgentId, pointRead: configuredTarget ? true : undefined },
             (selected) => selected,
             cfg,
           )
@@ -352,11 +349,12 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       () => assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration),
     ]);
     const persistSessionAbort = createSessionAbortPersistence({
+      chatRunState: context.chatRunState,
+      stopRequested: true,
       sessionKey: canonicalKey,
       agentId: targetAgentId,
       lifecycleRevision,
       lifecycleGeneration,
-      startedAt: sessionEntry?.startedAt,
     });
     const stopHookContext = {
       sessionKey: canonicalKey,
@@ -669,7 +667,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
         ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
         onStopAuthorized: pauseQueued,
-        pointRead,
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,
         markPhase: (phase) => timing?.mark(phase),

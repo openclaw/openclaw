@@ -155,31 +155,30 @@ openclaw gateway call node.list --params "{}"
 
 ## Chat
 
-**Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
+**Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar shows **Home**, then **Sessions**, **Automations**, and **Usage**. Tap **More** to open any other page, or **Edit pages** to pin, unpin, and reorder them.
 
-- **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
-- **Offline queue**: sends go through a per-Gateway outbox in order. It holds 50 messages and 48 MB of attachments; unsent rows expire after 48 hours. If delivery is unclear, the app resends a message missing from the chat. Slash commands and older Gateways show **Retry** and **Delete** instead. **Delete** can't undo an accepted message.
+- During replies, **Send** (`chat.send`) follows [queue mode](/concepts/queue). Empty drafts show **Stop**. Hold **Send** for **Send now**, **Wait for reply**, or **Stop response**. Tap waiting messages above the field to edit or discard.
+- **Offline queue** saves locally, delivering in order on reconnect. Per Gateway: 50 messages, 48 MB of attachments. Unsent messages expire after 48 hours. **Not sent**? Hold to retry, edit, or discard. Missing messages resend automatically. **Delivery unconfirmed** (slash commands, older Gateways)? Hold and check before resending. **Discard** cannot undo delivery.
 - **Long replies**: tap **Show full message** on older previews (limit: 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
-- **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
-- **New chat** creates an independent chat for the selected agent without stopping the current response.
-- To delete a chat, archive it, open **Threads → Archived**, long-press it, and choose **Delete…**.
+- **Chat actions** (⋮): **New chat**, **Find in chat**, [**Side Chat**](/tools/btw), [**Dashboard**](/web/dashboards), **Browser**, **Pin**, **Rename**, **Move to folder**, **Archive**. **More**: **Context** usage, review, branch and worktree actions where available. **Chat not ready**? Recheck with **More → Refresh chat**.
+- **Find in chat** searches loaded messages. Tap a result or **Load earlier messages** to search further back.
+- **New chat** doesn't interrupt replies. Before sending, tap the selected agent’s name to switch, keeping drafts and attachments. Offline chats are created on reconnect.
+- To delete a chat, archive it, filter **Sessions** by **Archived**, long-press it, and choose **Delete**.
 - Mermaid code blocks render as zoomable diagrams, offline.
 - **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS.
 
 ### Attachments and dictation
 
-Tap the microphone to dictate. Switching apps stops dictation and keeps the preview in your draft. Long-press for **Record voice note**. Attach files via **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
+Tap the microphone to dictate; hold for **Record voice note**. Switching apps stops dictation but keeps the preview in your draft. Attach via **+** (Camera, Gallery, Files, Location) or Android Sharesheet.
 
-| Limit               | Value                                                                  |
-| ------------------- | ---------------------------------------------------------------------- |
-| Documents and audio | 8 MiB per file                                                         |
-| Video               | About 11.8 MiB (12,386,304 bytes) per file                             |
-| Per message         | 8 attachments; non-video attachments share 8 MiB; with video, 11.8 MiB |
-| Assistant images    | 12 MiB download                                                        |
-| Image previews      | 4 per message; **Next images** / **Previous images** reach the rest    |
+Tap a file to open it. Its download button saves a copy in **Downloads** without overwriting existing files. Hold a photo, video, or audio message for **Save to device** or **Share**. Downloads over 100 MiB are blocked.
 
-The offline queue budget does not raise these limits. A file within the limit must still be a supported type.
+- **Per file:** Documents and audio, 8 MiB; video, about 11.8 MiB (12,386,304 bytes).
+- **Per message:** 8 attachments; 8 MiB combined for non-video attachments, 11.8 MiB with video.
+- **Assistant images:** 12 MiB per download. Use **Next images** and **Previous images** beyond four previews per message.
+
+Offline queuing doesn't change limits or supported file types.
 
 ### Reactions
 
@@ -187,14 +186,15 @@ Long-press a message → **React**. Another emoji replaces yours. Tap reactions 
 
 ### Agent browser in chat
 
-When the Browser plugin returns an identifiable tab, Chat shows a preview under **Agent browser**. Tap the upward chevron to interact without leaving the conversation; the downward chevron or Back returns to the preview. The close icon hides the card without closing the remote tab; restore it with **Chat actions > Agent browser**.
+**Agent browser** previews identifiable Browser plugin tabs. Tap ↑ to interact, ↓ or Back to preview. Close hides the card, not the tab. Restore: **Chat actions → Browser**.
 
-This uses the Gateway's Browser panel and `operator.admin` browser permission. The Gateway must advertise browser-focus support and use its bundled Control UI; otherwise the card shows an unavailable notice.
+Gateway requirements: `operator.admin` browser permission, browser-focus support and bundled Control UI. Otherwise the preview shows an error.
 
 ### Sessions
 
-- **Threads → Automations** lists cron and system-created sessions, except the main chat, which stays in **Recent**. Active Memory helpers stay out of ordinary lists and Overview, even after interrupted recall; explicit searches still find them.
-- Long-press a thread and choose **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake session** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
+- Filter **Sessions** by **Active**, **Unread**, **Activity** (running or waiting for you), **Snoozed**, or **Archived**. Cron, system-created, and Active Memory sessions stay out of these lists; **Search** still finds them.
+- Long-press a session in the sidebar or **Sessions** to pin, rename, move, snooze, or archive it. In **Sessions**, swiping left opens the same menu.
+- **Snooze** offers **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
 - The sidebar marks sessions waiting for an answer or approval.
 
 ## Camera
@@ -208,7 +208,7 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
 - **Settings → Voice & Talk → Listen for wake words** enables on-device Voice Wake, including in the background. Say a wake word and your request together. OpenClaw shows **Voice command heard** and opens the reply chat after sending. If the app is in the background, the chat opens when you return.
 - Additional Android command families (availability depends on device, permissions, and user settings):
   - `device.status`, `device.info`, `device.permissions`, `device.health`
-  - `device.apps` only when **Settings → Phone Capabilities → Installed Apps** is enabled; it lists launcher-visible apps by default (pass `includeNonLaunchable` for the full list).
+  - `device.apps` only when **Settings → Phone permissions → Installed apps** is enabled; it lists launcher-visible apps by default (pass `includeNonLaunchable` for the full list).
   - `notifications.list`, `notifications.actions` (see [Notification forwarding](#notification-forwarding) below)
   - `photos.latest`
   - `contacts.search`, `contacts.add`
@@ -221,7 +221,7 @@ When the app connects or moves to the background, the Gateway records `lastSeenA
 
 ## Workspace files (read-only)
 
-Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. It browses the active agent's workspace, with text and image previews and export through the share sheet. The Gateway limits preview size.
+In the sidebar, tap **More → Files**. It browses the active agent's workspace, with text and image previews and export through the share sheet. The Gateway limits preview size.
 
 ## Settings
 

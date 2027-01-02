@@ -178,12 +178,20 @@ struct ChatSideChatLookup {
     let owner: ChatSideChatOwner
     private(set) var chats: [OpenClawChatSessionEntry]
 
+    static func makeSessionEventSubscription(gateway: GatewayNodeSession) async -> GatewayServerEventSubscription {
+        await gateway.makeServerEventSubscription(matching: { $0.event == "sessions.changed" })
+    }
+
     /// The loaded session list does not hold these rows, so an archive or delete has to reach them here.
-    mutating func apply(_ frame: EventFrame) {
-        guard case let .sessionsChanged(change) = OpenClawChatGatewayPayloadCodec.event(from: frame),
+    @discardableResult
+    mutating func apply(_ frame: EventFrame) -> Bool {
+        guard frame.event == "sessions.changed",
+              case let .sessionsChanged(change) = OpenClawChatGatewayPayloadCodec.event(from: frame),
               change.reason == "delete" || change.session?.archived == true,
-              let key = change.session?.key ?? change.sessionKey else { return }
+              let key = change.session?.key ?? change.sessionKey else { return false }
+        let before = self.chats.count
         self.remove(key)
+        return self.chats.count != before
     }
 
     mutating func remove(_ key: String) {
@@ -406,7 +414,6 @@ struct ChatSideChatSheet: View {
                 userAccent: self.userAccent,
                 displayOptions: self.options,
                 assistantName: self.assistantName,
-                showsAssistantAvatars: false,
                 composerChrome: .clean,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,

@@ -9,6 +9,7 @@ import {
 import { createNamedPostgresClient } from "../postgres-application-name.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
+import { currentSqliteOperationTiming, withSqliteReaderOwner } from "../sqlite-reader-lifecycle.js";
 import { readSqliteNativeMutationRevision as readRevision } from "../sqlite-schema-facts.js";
 import {
   runSqliteImmediateTransaction as prepared,
@@ -353,6 +354,29 @@ it("bounds a stalled reader without retiring the I/O service or publishing a wri
     expect(waits.map(({ timeout }) => timeout)).toEqual([40]);
     expect(Atomics.load(bridge.service, 1)).toBe(0);
     expect(readToken(anchor, "entry")).toBe(before);
+  });
+});
+
+it("counts traced query round trips, not wakeups or work between queries", () => {
+  const fixture = transportFixture("spurious");
+  withSqliteReaderOwner({ ownerKind: "worker", operation: "history-page" }, () => {
+    const transactions = currentSqliteOperationTiming()!.transactions;
+    fixture.db.exec("SELECT 1");
+    expect(fixture.sent.mock.calls[0]?.[0]).not.toHaveProperty("trace");
+    expect(transactions.postgres).toBeUndefined();
+    transactions.postgres = {
+      trace: {
+        traceparent: "00-11111111111111111111111111111111-2222222222222222-01",
+        comment: false,
+      },
+      batch: { statements: [], dropped: 0 },
+    };
+    fixture.db.exec("SELECT 2");
+    fixture.elapse(50);
+    fixture.rejectQuery({ name: "error", message: "division by zero", code: "22012" });
+    expect(() => fixture.db.exec("SELECT 1 / 0")).toThrow("division by zero");
+    fixture.db.close();
+    expect(transactions.postgres.batch).toMatchObject({ bridgeMs: 2, roundTrips: 2 });
   });
 });
 

@@ -51,6 +51,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -199,16 +200,16 @@ class ChatQuestionDraftLayoutTest {
   @Test
   fun unsentQuestionAnswerSurvivesReadingEarlierMessages() {
     val history = showPendingQuestion()
-    val answer = composeRule.onNode(hasSetTextAction() and hasText("Other answer"))
+    val answer = composeRule.onNode(hasSetTextAction() and hasText("Your answer"))
     answer.assertIsDisplayed().performTextReplacement("Mention the keyboard fix")
     answer.assertTextContains("Mention the keyboard fix")
     composeRule.onNodeWithText("Submit").assertIsEnabled()
-    composeRule.onNode(hasSetTextAction() and hasText("Other answer").not()).performClick()
+    composeRule.onNode(hasSetTextAction() and hasText("Your answer").not()).performClick()
     assertQuestionUnchanged()
 
     val worked = hasText("Worked", substring = true) and hasClickAction()
     history.performScrollToNode(worked)
-    composeRule.onNode(worked).performClick()
+    composeRule.onNode(worked).performSemanticsAction(SemanticsActions.OnClick)
     val firstNote = hasText("Earlier discussion 1:", substring = true)
     composeRule.onNode(firstNote).assertIsDisplayed()
     composeRule.onNodeWithText("0 steps").assertDoesNotExist()
@@ -253,7 +254,7 @@ class ChatQuestionDraftLayoutTest {
   private fun assertRetiredActionCannotResolveReloadedQuestion(label: String) {
     showPendingQuestion()
     composeRule
-      .onNode(hasSetTextAction() and hasText("Other answer"))
+      .onNode(hasSetTextAction() and hasText("Your answer"))
       .performTextReplacement("Mention the keyboard fix")
     val action = composeRule.onNode(hasText(label) and hasClickAction())
     action.assertIsDisplayed().assertIsEnabled()
@@ -275,7 +276,7 @@ class ChatQuestionDraftLayoutTest {
     assertEquals("Retired $label must not claim the reloaded prompt", replacement, controller.questions.value.single())
 
     composeRule
-      .onNode(hasSetTextAction() and hasText("Other answer"))
+      .onNode(hasSetTextAction() and hasText("Your answer"))
       .performTextReplacement("Use the current question")
     action.performScrollTo().assertIsEnabled().performClick()
     composeRule.waitUntil {
