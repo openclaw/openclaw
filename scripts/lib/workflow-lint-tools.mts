@@ -443,6 +443,10 @@ export function matchesVersion(...args: Parameters<typeof probeVersion>): boolea
 export function matchesCachedZizmor(platform: WheelPlatform, digest: string) {
   return (
     digest === wheels[platform].binary ||
+    // Pre-commit's Python and Node can run under different architectures on the same Mac.
+    // Only cached candidates may cross architectures. Both execution paths still probe --version.
+    (platform === "macosx_11_0_arm64" && digest === wheels.macosx_10_12_x86_64.binary) ||
+    (platform === "macosx_10_12_x86_64" && digest === wheels.macosx_11_0_arm64.binary) ||
     (platform === "win_amd64" && digest === wheels.win32.binary)
   );
 }
@@ -1178,7 +1182,10 @@ function privateZizmorFromPinnedBytes(file: string) {
     return undefined;
   }
   const bytes = readFileSync(file);
-  return matchesCachedZizmor(platform, sha256(bytes)) ? privateZizmor(file, bytes) : undefined;
+  const digest = sha256(bytes);
+  return matchesCachedZizmor(platform, digest)
+    ? { native: digest === wheels[platform].binary, run: privateZizmor(file, bytes) }
+    : undefined;
 }
 
 function privateZizmor(file: string, bytes: Buffer) {
@@ -1860,15 +1867,29 @@ function cachedEnvironment(bin: string, hook: HookCache) {
   return env;
 }
 
-export function resolveCachedHook(hook: HookCache, usable?: CheckHook, contents?: string) {
+export function resolveCachedHook(
+  hook: HookCache,
+  usable?: CheckHook,
+  contents?: string,
+): HookSelection | undefined {
   const external = readIndexedHook(hook, usable);
-  if (!contents || external?.command || external?.runPinnedZizmor || (!usable && external)) {
+  if (!contents || external?.command || (!usable && external)) {
     return external;
   }
-  const location = privateStockLocation(contents);
-  return location
-    ? (readIndexedHook({ ...hook, home: location.home }, usable) ?? external)
-    : external;
+  const readPrivate = () => {
+    const location = privateStockLocation(contents);
+    return location && readIndexedHook({ ...hook, home: location.home }, usable);
+  };
+  if (external?.runPinnedZizmor) {
+    const staged = external.runPinnedZizmor;
+    // We can only test a shared binary after staging. A failed launch must not
+    // hide a working private installation. Lint failures still propagate.
+    return {
+      ...external,
+      runPinnedZizmor: (lint) => staged(lint) || runCachedHook(readPrivate(), lint),
+    };
+  }
+  return readPrivate() ?? external;
 }
 
 function readIndexedHook(hook: HookCache, usable?: CheckHook) {
@@ -1984,6 +2005,7 @@ function readCachedHook(
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
   let hookPath: string | undefined;
   let runPinnedZizmor: HookSelection["runPinnedZizmor"];
+  let alternate: HookSelection["runPinnedZizmor"];
   for (const name of names) {
     const dir = join(checkout, name);
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
@@ -2009,8 +2031,14 @@ function readCachedHook(
           continue;
         }
       }
-      if (mode === "pinned-input") {
-        runPinnedZizmor ??= privateZizmorFromPinnedBytes(exe);
+      if (mode === "pinned-input" && !runPinnedZizmor) {
+        // Translation may be absent. Prefer a native copy over an untested alternate.
+        const staged = privateZizmorFromPinnedBytes(exe);
+        if (staged?.native) {
+          runPinnedZizmor = staged.run;
+        } else {
+          alternate ??= staged?.run;
+        }
       }
     } catch (error) {
       if (!unreadableCacheEntry(error)) {
@@ -2018,7 +2046,7 @@ function readCachedHook(
       }
     }
   }
-  return hookPath ? { hookPath, runPinnedZizmor } : undefined;
+  return hookPath ? { hookPath, runPinnedZizmor: runPinnedZizmor ?? alternate } : undefined;
 }
 
 export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: () => number) {

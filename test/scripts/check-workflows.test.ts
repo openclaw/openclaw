@@ -3441,6 +3441,24 @@ describe("check-workflows", () => {
     expect(hasPrekPackage("darwin", "x64")).toBe(true);
   });
 
+  it("recognizes both macOS pre-commit binaries when Node and Python use different architectures", () => {
+    const intel = "171595997a5d0542f787779cadc2ef7321f54fc50a2e3ed3261d07406cdf1525";
+    const arm = "6308a392298bd5161bc78ec6a8e5d54d20fb84284bd845088fa52eaa341fbe83";
+    for (const platform of ["macosx_11_0_arm64", "macosx_10_12_x86_64"] as const) {
+      expect(matchesCachedZizmor(platform, intel)).toBe(true);
+      expect(matchesCachedZizmor(platform, arm)).toBe(true);
+      expect(matchesCachedZizmor(platform, "0".repeat(64))).toBe(false);
+      expect(
+        matchesCachedZizmor(
+          platform,
+          "5c7ded5347e2f3c96046457668405dffbceda2ad065a26abd59717252c51686f",
+        ),
+      ).toBe(false);
+    }
+    expect(matchesCachedZizmor("manylinux_2_28_x86_64", intel)).toBe(false);
+    expect(matchesCachedZizmor("win_amd64", arm)).toBe(false);
+  });
+
   it("accepts the pinned x86 pre-commit executable on Windows x64", () => {
     const x86 = "053d4a86a733c088c24c2367ad2c5beeef31201feefd20ed87876b3f61cb467b";
     const x64 = "1c7de768b09fe70d7099049f37ed6eaae1416499d1987ff8292209ae17e466a3";

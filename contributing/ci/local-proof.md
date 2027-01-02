@@ -339,8 +339,12 @@ It prefers the environments from the v2026.12.26 workflow (`python3.14` for
 zizmor and `system` for actionlint), then tries other completed versions in
 descending natural order. On platforms with a pinned zizmor wheel, the
 checker verifies the cached executable's digest before probing its version.
-On Windows x64 it also accepts the pinned x86 executable from a 32-bit Python
-installation if the executable passes the same version check.
+On macOS, Node and the Python that populated the store can run under different
+architectures. Both pinned macOS binaries are eligible if they launch and pass
+the version check. Running an Intel binary on Apple silicon requires
+[Rosetta](https://support.apple.com/en-us/102527). Windows x64 can also use a
+pinned x86 executable from a 32-bit Python installation. New downloads always
+use the wheel selected for the current runtime.
 
 To skip one scanner, use `SKIP=actionlint pnpm check:workflows` or
 `SKIP=zizmor pnpm check:workflows`. The repository checks still run.
