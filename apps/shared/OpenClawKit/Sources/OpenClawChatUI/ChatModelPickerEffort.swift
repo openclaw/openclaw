@@ -7,11 +7,8 @@ struct ChatModelPickerEffort: View {
     @State private var preview = ChatEffortPreview()
 
     var body: some View {
-        let options = self.viewModel.showsThinkingPicker ? self.viewModel.thinkingLevelOptions : []
-        let selected = options.firstIndex {
-            OpenClawChatViewModel.normalizedThinkingLevel($0.id) == OpenClawChatViewModel
-                .normalizedThinkingLevel(self.viewModel.thinkingLevel)
-        }
+        let options = self.viewModel.phoneEffortOptions
+        let selected = self.viewModel.phoneEffortIndex(in: options)
         let index = self.preview.index(in: options) ?? selected
         let level = index.map { options[$0].displayLabel } ?? self.viewModel.phoneEffortLevel
         let lock = self.viewModel.composerPhoneEffortLockReason
@@ -64,7 +61,7 @@ struct ChatModelPickerEffort: View {
                             .accessibilityHidden(true)
                         }
                         .sensoryFeedback(.selection, trigger: self.preview.levelID) { _, new in new != nil }
-                        .disabled(lock != nil)
+                        .disabled(!self.viewModel.composerEffortMutationAvailable)
                 }
             } else {
                 self.speed.frame(maxWidth: .infinity, alignment: .trailing)
@@ -112,7 +109,7 @@ struct ChatModelPickerEffort: View {
             }
             .menuOrder(.fixed)
             .modifier(ChatModelSpeedStyle())
-            .disabled(self.viewModel.composerPhoneEffortLockReason != nil)
+            .disabled(!self.viewModel.composerEffortMutationAvailable)
             .accessibilityLabel(Text("Speed"))
             .accessibilityValue(Text(verbatim: ChatEffortBar.speedLabel(selection)))
             .accessibilityIdentifier("chat-model-picker-speed")
@@ -163,7 +160,6 @@ private struct ChatModelLevelSlider: UIViewRepresentable {
 
     func makeUIView(context _: Context) -> LevelSlider {
         let slider = LevelSlider()
-        slider.minimumTrackTintColor = OpenClawIOSBrand.accent
         slider.maximumTrackTintColor = .clear
         slider.accessibilityIdentifier = "chat-effort-bar-slider"
         slider.accessibilityLabel = String(localized: "Effort")
@@ -175,6 +171,7 @@ private struct ChatModelLevelSlider: UIViewRepresentable {
 
     func updateUIView(_ slider: LevelSlider, context: Context) {
         slider.control = self
+        slider.minimumTrackTintColor = OpenClawIOSBrand.accent
         slider.isEnabled = context.environment.isEnabled
         if !slider.isTracking {
             slider.value = Float(self.index ?? 0) / Float(self.count - 1)

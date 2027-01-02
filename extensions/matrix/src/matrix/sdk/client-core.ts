@@ -1,3 +1,4 @@
+import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events.js";
 import { EventType, MatrixError, MsgType, Preset } from "matrix-js-sdk/lib/matrix.js";
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { Direction } from "matrix-js-sdk/lib/models/event-timeline.js";
@@ -9,7 +10,12 @@ import { MatrixClientBase } from "./client-base.js";
 import { matrixEventToRaw, parseMxc } from "./event-helpers.js";
 import { noop } from "./logger.js";
 import type { MatrixMessageWireDispatch } from "./message-wire-dispatch.js";
-import { captureMatrixSendContext, withoutMatrixSendCurrentness } from "./send-currentness.js";
+import {
+  captureMatrixSendContext,
+  MatrixUnsentPlaintextError,
+  withMatrixSendCurrentness,
+  withoutMatrixSendCurrentness,
+} from "./send-currentness.js";
 import type { HttpMethod, QueryParams } from "./transport.js";
 import type { MatrixRawEvent, MatrixRelationsPage, MessageEventContent } from "./types.js";
 
@@ -199,9 +205,22 @@ export abstract class MatrixClientCore extends MatrixClientBase {
                 return existingId;
               }
               if (existing.status === EventStatus.NOT_SENT && room) {
-                const resent = await this.withPreparedRoom(roomId, existing.getContent(), () =>
-                  this.client.resendEvent(existing, room),
-                );
+                // Reuse the SDK's transaction and local echo. Only a refused first
+                // preparation may switch to a freshly encrypted attachment.
+                const replace = existing.error instanceof MatrixUnsentPlaintextError;
+                const payload: MessageEventContent = replace ? content : existing.getContent();
+                const resent = await this.withPreparedRoom(roomId, payload, () => {
+                  if (replace) {
+                    const clear = existing.getOriginalContent();
+                    const fresh = Object.getOwnPropertyDescriptors(content);
+                    for (const key of Object.keys(clear)) {
+                      delete clear[key];
+                    }
+                    existing.event.type = existing.getType();
+                    existing.event.content = Object.defineProperties(clear, fresh);
+                  }
+                  return this.client.resendEvent(existing, room);
+                });
                 return resent.event_id;
               }
               throw new Error(
@@ -210,7 +229,11 @@ export abstract class MatrixClientCore extends MatrixClientBase {
             }
           }
           const sent = await this.withPreparedRoom(roomId, content, () =>
-            this.client.sendMessage(roomId, content as never, wireTransactionId),
+            this.client.sendMessage(
+              roomId,
+              { ...content } as RoomMessageEventContent,
+              wireTransactionId,
+            ),
           );
           return sent.event_id;
         },
@@ -224,17 +247,42 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     send: () => Promise<T>,
   ): Promise<T> {
     const context = captureMatrixSendContext(this);
-    return (await this.prepareRoomForMessageSend(roomId, content)) === "m.room.encrypted"
-      ? await this.withLiveEncryptedRoom(roomId, send, context)
-      : await send();
+    if ((await this.prepareRoomForMessageSend(roomId, content)) === "m.room.encrypted") {
+      return await this.withLiveEncryptedRoom(roomId, send, context);
+    }
+    // SDK 45 chooses encryption at dequeue. A changed room needs fresh media
+    // and live sync preparation outside the SDK queue, even for unscoped sends.
+    const room = this.client.getRoom(roomId);
+    const crypto = this.client.getCrypto();
+    let encrypted = false;
+    return await withMatrixSendCurrentness(
+      this,
+      context?.assertCurrent ?? noop,
+      send,
+      context?.abortSignal,
+      {
+        // Sync updates the crypto store before it publishes the room state event.
+        refresh: async () => {
+          encrypted ||= await this.hasLocalRoomEncryption(roomId);
+        },
+        isCurrent: () =>
+          !encrypted &&
+          this.client.getRoom(roomId) === room &&
+          this.client.getCrypto() === crypto &&
+          !room?.hasEncryptionStateEvent(),
+      },
+    );
+  }
+
+  private async hasLocalRoomEncryption(roomId: string): Promise<boolean> {
+    return (
+      this.client.getRoom(roomId)?.hasEncryptionStateEvent() === true ||
+      (await this.client.getCrypto()?.isEncryptionEnabledInRoom(roomId)) === true
+    );
   }
 
   async getMessageWireEventType(roomId: string): Promise<"m.room.message" | "m.room.encrypted"> {
-    if (this.client.getRoom(roomId)?.hasEncryptionStateEvent() === true) {
-      return "m.room.encrypted";
-    }
-    const crypto = this.client.getCrypto();
-    if (crypto && (await crypto.isEncryptionEnabledInRoom(roomId))) {
+    if (await this.hasLocalRoomEncryption(roomId)) {
       return "m.room.encrypted";
     }
     try {

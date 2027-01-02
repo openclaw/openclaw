@@ -4,7 +4,13 @@ import { formatResourceBytes as bytes, formatTimeAgo } from "../../lib/format.ts
 import { t } from "../../lib/reactive/i18n.ts";
 import { SystemsChart } from "./systems-chart.tsx";
 import type { SystemsInventoryRow } from "./systems-data.ts";
-import { busyPercent, isMachine, lastSeenAt, systemAbilities } from "./systems-fleet.ts";
+import {
+  busyPercent,
+  formatFleetCores,
+  isMachine,
+  lastSeenAt,
+  systemAbilities,
+} from "./systems-fleet.ts";
 import { countLabel, formatBytes, formatLoad, rangeMs, sortMachines } from "./systems-format.ts";
 import { HistoryError } from "./systems-machine.tsx";
 import { isSshMachine, systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
@@ -18,10 +24,46 @@ import {
   type SeriesPoint,
 } from "./systems-telemetry.ts";
 
-export function FleetSkeleton() {
+const FLEET_SKELETON_STAT_WIDTHS = ["52px", "52px", "96px", "136px", "136px"] as const;
+const fleetSkeletonBar = (width: string) => ({
+  display: "block",
+  width,
+  "max-width": "100%",
+  height: "1lh",
+});
+
+export function FleetSkeleton(props: { controller: Systems; compact?: boolean }) {
   return (
     <div class="systems-fleet" aria-busy="true">
-      <div class="systems-band skeleton" aria-hidden="true" />
+      <Show
+        when={!props.compact}
+        fallback={<div class="systems-band skeleton" aria-hidden="true" />}
+      >
+        <div class="systems-band systems-band--skeleton">
+          <dl class="systems-band__stats" aria-hidden="true">
+            <For each={FLEET_SKELETON_STAT_WIDTHS}>
+              {(width) => (
+                <div>
+                  <dt>
+                    <span class="skeleton skeleton-line" style={fleetSkeletonBar("56px")} />
+                  </dt>
+                  <dd class="systems-num">
+                    <span class="skeleton skeleton-line" style={fleetSkeletonBar(width)} />
+                  </dd>
+                </div>
+              )}
+            </For>
+          </dl>
+          <div class="systems-band__chart">
+            <div class="systems-band__caption" aria-hidden="true">
+              <span class="skeleton skeleton-line" style={fleetSkeletonBar("240px")} />
+              <span class="skeleton skeleton-line" style={fleetSkeletonBar("110px")} />
+            </div>
+            <div class="systems-chart skeleton" style={{ height: "56px" }} aria-hidden="true" />
+            <HistoryError controller={props.controller} />
+          </div>
+        </div>
+      </Show>
       <div class="systems-cards">
         <For each={[0, 1, 2, 3]}>
           {() => <div class="systems-card systems-card--skeleton skeleton" aria-hidden="true" />}
@@ -81,7 +123,7 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
       (entry) => entry.diskTotalBytes !== undefined && entry.diskAvailableBytes !== undefined,
     );
     return {
-      cores: sum(stats.map((entry) => entry.cpuCount)),
+      cores: stats.length ? formatFleetCores(online().filter((row) => !isSshMachine(row))) : "—",
       loadCores: sum(loaded.map((entry) => entry.cpuCount)),
       load: sum(loaded.map((entry) => entry.loadAverage![0])),
       memoryUsed: sum(stats.map((entry) => entry.memoryTotalBytes - entry.memoryFreeBytes)),
@@ -117,7 +159,7 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
           </div>
           <div>
             <dt>{t("systems.cores")}</dt>
-            <dd class="systems-num">{totals().cores ?? "—"}</dd>
+            <dd class="systems-num">{totals().cores}</dd>
           </div>
           <div>
             <dt>{t("systems.busy")}</dt>

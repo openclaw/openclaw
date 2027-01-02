@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -222,20 +223,23 @@ function paths(from, to, validate = true) {
   return validate ? changed.map(safePath) : changed;
 }
 
-function tree(commit) {
-  return new Map(
-    decoder
-      .decode(git(["ls-tree", "-r", "-z", commit]))
-      .split("\0")
-      .filter(Boolean)
-      .map((line) => {
-        const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/u.exec(line);
-        if (!match) {
-          throw new Error("Invalid baseline tree entry.");
-        }
-        return [match[3], { mode: match[1], oid: match[2] }];
-      }),
-  );
+function tree(commit, selection) {
+  const entries = new Map();
+  for (const line of decoder.decode(git(["ls-tree", "-r", "-z", commit])).split("\0")) {
+    if (!line) {
+      continue;
+    }
+    const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/u.exec(line);
+    if (!match) {
+      throw new Error("Invalid baseline tree entry.");
+    }
+    const [, mode, oid, path] = match;
+    selection?.allPaths.add(path);
+    if (!selection || selection.changedPaths.has(path)) {
+      entries.set(path, { mode, oid });
+    }
+  }
+  return entries;
 }
 
 const same = (left, right) => left?.mode === right?.mode && left?.oid === right?.oid;
@@ -400,8 +404,11 @@ async function materialize(source, baseline, resolutions, manifestPath) {
   if (!changed.length) {
     throw new Error("Baseline refresh has no product delta.");
   }
-  const [baseTree, sourceTree, baselineTree] = [forkBase, source, baseline].map(tree);
-  const allPaths = new Set([...baseTree.keys(), ...sourceTree.keys(), ...baselineTree.keys()]);
+  const changedPaths = new Set(changed);
+  const allPaths = new Set();
+  const [baseTree, sourceTree, baselineTree] = [forkBase, source, baseline].map((commit) =>
+    tree(commit, { changedPaths, allPaths }),
+  );
   const overlaps = new Set();
   for (const path of allPaths) {
     for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) {
@@ -522,7 +529,7 @@ async function materialize(source, baseline, resolutions, manifestPath) {
     // Git consumes these records in order, including deletion before replacement.
     await gitWithInput(["update-index", "-z", "--index-info"], indexUpdates.join(""), { env });
     const resultTree = decoder.decode(indexGit(["write-tree"])).trim();
-    if (paths(baseline, resultTree).some((path) => !changed.includes(path))) {
+    if (paths(baseline, resultTree).some((path) => !changedPaths.has(path))) {
       throw new Error(
         "Baseline materialization changed an entry outside the complete product delta.",
       );
@@ -1642,6 +1649,61 @@ function baselineCoauthors(source, requested) {
   return coauthors;
 }
 
+function gitCommitUtf8(bytes) {
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i];
+    if (byte < 0x80) {
+      continue;
+    }
+    const width = byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+    const sequence = bytes.subarray(i, i + width);
+    if (isUtf8(sequence) && !/\p{Noncharacter_Code_Point}/u.test(sequence.toString())) {
+      i += width - 1;
+      continue;
+    }
+    parts.push(bytes.subarray(start, i), Buffer.from(String.fromCharCode(byte)));
+    start = i + 1;
+  }
+  return start === 0 ? bytes : Buffer.concat([...parts, bytes.subarray(start)]);
+}
+
+async function baselineSigningPayload(treeOid, source, baseline, message) {
+  if (text("cat-file", "-t", baseline) !== "commit") {
+    throw new Error("Baseline parent must be a commit object.");
+  }
+  const author = git(["var", "GIT_AUTHOR_IDENT"]);
+  const env = { ...process.env };
+  if (!env.GIT_AUTHOR_DATE && !env.GIT_COMMITTER_DATE) {
+    env.GIT_COMMITTER_DATE = author.subarray(author.lastIndexOf("> ") + 2, -1).toString("ascii");
+  }
+  const committer = git(["var", "GIT_COMMITTER_IDENT"], { env });
+  delete env.GIT_CONFIG;
+  const encoding = decoder
+    .decode(git(["config", "--default", "UTF-8", "--get", "i18n.commitEncoding"], { env }))
+    .slice(0, -1);
+  if (/[\r\n]/u.test(encoding)) {
+    throw new Error("Expected a single commit encoding header.");
+  }
+  const encodingHeader = /^utf-?8$/iu.test(encoding) ? "" : `encoding ${encoding}\n`;
+  const bytes = Buffer.concat([
+    Buffer.from(`tree ${treeOid}\nparent ${source}\nparent ${baseline}\nauthor `),
+    author,
+    Buffer.from("committer "),
+    committer,
+    Buffer.from(`${encodingHeader}\n${message}`),
+  ]);
+  const payload = encodingHeader ? bytes : gitCommitUtf8(bytes);
+  const oid = decoder
+    .decode(await gitWithInput(["hash-object", "-t", "commit", "--stdin"], payload))
+    .trim();
+  if (!oidPattern.test(oid)) {
+    throw new Error("Invalid unsigned baseline commit identity.");
+  }
+  return payload;
+}
+
 async function create(
   pr,
   source,
@@ -1745,25 +1807,18 @@ async function create(
     ...baselineCoauthors(source, coauthors),
     "",
   ].join("\n");
-  const anchor = decoder
-    .decode(
-      await gitWithInput(
-        ["commit-tree", signer ? "--no-gpg-sign" : "-S", replay.tree, "-p", source, "-p", baseline],
-        message,
-      ),
-    )
-    .trim();
   if (signer) {
     if (!/^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40,64})$/u.test(signer)) {
       throw new Error("Expected the signing key fingerprint, not a key path or signer label.");
     }
+    const payload = await baselineSigningPayload(replay.tree, source, baseline, message);
     process.stdout.write(
       JSON.stringify({
         version: 1,
         pr,
         signer,
         binding: bytes.toString("base64"),
-        unsignedCommit: git(["cat-file", "commit", anchor]).toString("base64"),
+        unsignedCommit: payload.toString("base64"),
         evidence: await proofInventory(
           sourceAdmission ? Object.keys(sourceAdmission.evidence) : [archive],
         ),
@@ -1773,6 +1828,11 @@ async function create(
     );
     return;
   }
+  const anchor = decoder
+    .decode(
+      await gitWithInput(["commit-tree", "-S", replay.tree, "-p", source, "-p", baseline], message),
+    )
+    .trim();
   await retainedAuthority({ ...(await bindingAt(anchor, bytes)), anchor });
   process.stdout.write(
     `${JSON.stringify({ target: anchor, binding: bytes.toString("base64"), resolutions: replay.resolutions })}\n`,

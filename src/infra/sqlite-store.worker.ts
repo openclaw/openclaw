@@ -1,6 +1,7 @@
+import { getPriority, setPriority } from "node:os";
 import { isPromise } from "node:util/types";
 import { deserialize, serialize } from "node:v8";
-import { parentPort } from "node:worker_threads";
+import { parentPort, workerData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { scheduleOpenClawCompileCacheFlush } from "../../node-compile-cache.mjs";
 import { routeLogsToStderr, setConsoleTimestampPrefix } from "../logging/console.js";
@@ -105,6 +106,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       }
     | undefined;
   type StagedInput = {
+    postgresTrace?: SqliteWorkerRequest["postgresTrace"];
     requestId: number;
     actor: number;
     receiver: ReturnType<typeof createSqliteWorkerTransferReceiver>;
@@ -204,6 +206,12 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       }
     }
     const transactions = currentSqliteOperationTiming()?.transactions;
+    const postgresTrace =
+      request.postgresTrace ??
+      (request.type === "execute-frame" ? pendingInput?.postgresTrace : undefined);
+    if (transactions && postgresTrace) {
+      transactions.postgres = { trace: postgresTrace, batch: { statements: [], dropped: 0 } };
+    }
     let loadedModules = false;
     let reply: SqliteWorkerReply;
     let walCheckpoint: SqliteWorkerWalCheckpoint | undefined;
@@ -437,6 +445,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
           throw new Error("SQLite worker received unexpected command staging");
         }
         const input: StagedInput = {
+          postgresTrace,
           requestId: request.id,
           actor: request.actor,
           timing,
@@ -667,6 +676,9 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     }
     if (timing) {
       timing.replied = readProcessTimeMs();
+      if (transactions?.postgresTiming) {
+        reply.postgresTiming = transactions.postgresTiming;
+      }
       if (transactions?.count) {
         timing.admissionWaitMs = transactions.admissionWaitMs;
         timing.lockWaitMs = transactions.lockWaitMs;
@@ -686,6 +698,9 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       reply.timing = timing;
     }
     reply.transactionCount = transactions?.count ?? 0;
+    if (transactions?.postgres?.used) {
+      reply.postgresStatements = transactions.postgres.batch;
+    }
     if (reply.ok) {
       if (complete && !reply.cleanupFailure && !nativeRuntimeAdmissionSent) {
         const admission = captureSqliteNativeRuntimeAdmission();
@@ -719,5 +734,10 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
 }
 
 if (!isSharedWorkerHostIsolate()) {
+  if (isRecord(workerData) && workerData.lowerPostgresWriterPriority === true) {
+    try {
+      setPriority(0, Math.min(19, getPriority(0) + 2));
+    } catch {}
+  }
   startHostedWorker();
 }

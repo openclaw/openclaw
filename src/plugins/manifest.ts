@@ -515,6 +515,9 @@ export function loadPluginManifest(
     providerUsageAuthEnvVars: capabilityNormalizers.normalizeStringListRecord(
       raw.providerUsageAuthEnvVars,
     ),
+    providerUsageProfileTypes: capabilityNormalizers.normalizeStringListRecord(
+      raw.providerUsageProfileTypes,
+    ),
     providerAuthAliases: capabilityNormalizers.normalizeManifestProviderAuthAliases(
       raw.providerAuthAliases,
     ),

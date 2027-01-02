@@ -4,14 +4,23 @@ import type { ApplicationContext } from "../app/context-types.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
-import { projectGateway, projectSidebarAttention } from "../lib/reactive/application.ts";
+import {
+  projectGateway,
+  projectSidebarAttention,
+  projectSidebarAttentionSeen,
+} from "../lib/reactive/application.ts";
 import { useApplication, useOptionalApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { showToast } from "../lib/toast.ts";
 import "../styles/sidebar-attention-floating.css";
-import { sidebarInboxTabCounts, type SidebarAttentionItem } from "./sidebar-attention-entries.ts";
+import {
+  isNewInboxEntry,
+  newInboxCount,
+  sidebarInboxTabCounts,
+  type SidebarAttentionItem,
+} from "./sidebar-attention-entries.ts";
 import type { SidebarAttentionPanelPosition } from "./sidebar-attention-panel.runtime.tsx";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -20,6 +29,7 @@ registerEnglishCatalog(registerSidebarAttentionEnglish);
 
 type SidebarAttentionProps = {
   cachedCount?: number;
+  cachedNewCount?: number;
   activeRouteId?: NavigationRouteId;
   onNavigate?: ApplicationContext["navigate"];
   watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
@@ -58,11 +68,35 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   let list: HTMLDivElement | null = null;
   let panelGeneration = 0;
   let disposed = false;
-  const count = createMemo(() => props.cachedCount ?? sidebarInboxTabCounts(attention.read()).all);
+  const seen = projectSidebarAttentionSeen(context.sidebarAttention);
+  const [visit, setVisit] = createSignal<ReadonlySet<string> | null | undefined>(undefined);
+  const held = createMemo((previous: { count?: number; newCount?: number } = {}) =>
+    props.cachedCount === undefined
+      ? previous
+      : { count: props.cachedCount, newCount: props.cachedNewCount },
+  );
+  const badge = createMemo(() => {
+    const entries = attention.read();
+    const total = sidebarInboxTabCounts(entries).all;
+    const ids = props.cachedCount === undefined ? seen.read() : undefined;
+    if (ids !== undefined) {
+      return { total, count: ids ? newInboxCount(entries, ids) : total, tracked: ids !== null };
+    }
+    const { count = total, newCount } = held();
+    return { total: count, count: newCount ?? count, tracked: newCount !== undefined };
+  });
+  const count = () => badge().count;
+  const outstanding = () => badge().total;
+  const tracked = () => badge().tracked;
+  const waiting = createMemo(() => tracked() && count() === 0 && outstanding() > 0);
   const label = createMemo(() =>
-    t(count() === 1 ? "attention.issueCount" : "attention.issueCountPlural", {
-      count: String(count()),
-    }),
+    tracked() && count() > 0
+      ? t(count() === 1 ? "attention.newCount" : "attention.newCountPlural", {
+          count: String(count()),
+        })
+      : t(outstanding() === 1 ? "attention.issueCount" : "attention.issueCountPlural", {
+          count: String(outstanding()),
+        }),
   );
 
   function isCurrentPanel(generation: number, scope: ReturnType<typeof routeScope>) {
@@ -75,6 +109,9 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     const generation = ++panelGeneration;
     const scope = routeScope();
     const trigger = restoreFocus && panelOpen() ? panelTrigger?.element : null;
+    if (panelOpen()) {
+      context.sidebarAttention.markSeen();
+    }
     setPanelOpen(false);
     panelTrigger = null;
     if (trigger) {
@@ -109,6 +146,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     }
     panelRuntime = runtime;
     setPanelPosition(runtime.sidebarAttentionPanelPosition(trigger));
+    setVisit(seen.read());
     setPanelOpen(true);
     queueMicrotask(() => {
       if (isCurrentPanel(generation, scope)) {
@@ -203,11 +241,18 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
             {count() > 9 ? "9+" : count()}
           </span>
         </Show>
+        <Show when={waiting()}>
+          <span class="sidebar-issues-button__waiting" aria-hidden="true" />
+        </Show>
       </button>
       <Show when={panelOpen()}>
         <Loading>
           <Panel
             entries={attention.read()}
+            isNew={(entry) => {
+              const ids = visit();
+              return ids ? isNewInboxEntry(entry, ids) : false;
+            }}
             onClose={() => closePanel(true)}
             onDismiss={(dismissal) => context.sidebarAttention.dismiss(dismissal)}
             onNavigate={(route, options) => {
@@ -232,6 +277,7 @@ export const SidebarAttention = defineSolidBridge<SidebarAttentionProps, Sidebar
   {
     properties: {
       cachedCount: { default: undefined, attribute: false },
+      cachedNewCount: { default: undefined, attribute: false },
       activeRouteId: { default: undefined, attribute: false },
       onNavigate: { default: undefined, attribute: false },
       watchUpdateProgress: { default: undefined, attribute: false },

@@ -5,7 +5,7 @@ import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { agentRoster as createAgentRoster } from "./agent-roster.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { configAuth } from "./model-catalog-fixtures.test-support.ts";
-import { expandProvider } from "./model-providers.test-support.ts";
+import { expandProvider, installProviderFromCatalog } from "./model-providers.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Model Provider operator outcomes mocked Gateway E2E",
@@ -180,7 +180,7 @@ suite.define(() => {
       await expect.poll(async () => openaiCard.locator('input[type="password"]').count()).toBe(0);
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
 
-      await page.locator('[data-models-catalog-provider="google"] button').click();
+      await installProviderFromCatalog(page, "google");
       const addSection = page.locator("[data-models-key-dialog]");
       await addSection.getByLabel("API key").fill("synthetic-writer-provider-key");
       await evaluateControlUiContext(page, (context) => {

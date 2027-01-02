@@ -1541,6 +1541,7 @@ describe("resolveTsdownBuildInvocation", () => {
         const sourceDependencies = await createSourcePluginDependenciesFixture(rootDir);
         sourceDependencies.assertResolution();
         const retainedFiles = [
+          "dist/assets/sandbox-node/node-v24.24.0-linux.tar.zst",
           "dist/control-ui/index.html",
           "dist/control-ui/assets/nested/styles-AbCd1234.css",
           `dist/control-ui.build-${process.pid}-fixture/assets/lazy.js`,
@@ -1557,6 +1558,8 @@ describe("resolveTsdownBuildInvocation", () => {
         ];
         const metadataFile = "dist/cli-startup-metadata.json";
         const staleFiles = [
+          "dist/assets/sandbox-node/node-v0.0.0-linux.tar.zst",
+          "dist/assets/sandbox-node/skills.json",
           "dist/entry.js",
           "dist/stale-AbCd1234.js",
           "dist/plugin-sdk/core.js",

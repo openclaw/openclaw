@@ -1,5 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
+import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { identityPreferences } from "./draft-worktree-preferences.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
 
@@ -216,4 +218,274 @@ it("keeps a private repository with person A instead of importing its browser mi
   const second = bob.make();
   await bob.ready(second);
   expect(bob.stored()).toEqual({ folder: "/repo" });
+});
+
+it.each([
+  ["a remembered model", { model: "openai/late", thinkingLevel: "high" }, undefined, "high"],
+  [
+    "a model other than the cached one",
+    { model: "openai/late", thinkingLevel: "high" },
+    "openai/cached",
+    "high",
+  ],
+  ["Default with Fast", { thinkingLevel: "high", fastMode: true }, undefined, "low"],
+  [
+    "the cached model with another runtime",
+    { model: "openai/cached", agentRuntime: "codex", thinkingLevel: "high" },
+    "openai/cached",
+    "high",
+  ],
+])(
+  "applies an Effort edit made before the profile arrives only when it holds the same model: %s",
+  async (_name, saved, cached, expected) => {
+    const model = (id: string) => ({
+      id,
+      name: id,
+      provider: "openai",
+      reasoning: true,
+      thinkingLevels: ["low", "high"].map((level) => ({ id: level, label: level })),
+    });
+    if (cached) {
+      replaceBrowserPreference("ws://gateway.example", "main", { model: cached });
+    }
+    const prefs = identityPreferences(
+      true,
+      async () => ({
+        models: [model("gpt-5.6-luna"), model("cached")],
+        pendingProviders: ["late"],
+      }),
+      { [migrationKey]: true, [mainKey]: saved },
+    );
+    const release = createDeferred();
+    prefs.beforeRead.mockImplementationOnce(() => release.promise);
+    const draft = prefs.make();
+    const control = draft.place.modelControl;
+    await vi.waitFor(() => expect(control.selected).toBe(cached ?? ""));
+    await vi.waitFor(() => expect(control.metadataRead).toBeDefined());
+    await control.metadataRead;
+    const props = control.renderProps({
+      context: draft.context,
+      agentId: "main",
+      sending: false,
+    });
+    props.onThinkingSelect?.("low", props.sessionKey);
+    expect(control.thinkingLevel).toBe("low");
+    release.resolve();
+    await prefs.ready(draft);
+    await draft.gateway.persistModelPreference("main", {});
+    expect(prefs.stored()).toEqual({ ...saved, thinkingLevel: expected });
+  },
+);
+
+describe("a preference write that waits while the catalog changes", () => {
+  const model = (ref: string, ...efforts: string[]) => {
+    const [provider, id] = ref.split("/");
+    const thinkingLevels = efforts.map((level) => ({ id: level, label: level }));
+    const agentRuntime = { id: "codex", source: "model" };
+    return {
+      id,
+      name: id,
+      provider,
+      reasoning: true,
+      supportsFastMode: true,
+      thinkingLevels,
+      agentRuntime,
+    };
+  };
+  type Reply = { models: ReturnType<typeof model>[]; pendingProviders?: string[] };
+  const fallback = "openai/gpt-5.6-luna";
+
+  async function open(saved: Record<string, unknown>, first: Reply) {
+    let reply: Reply | undefined = first;
+    const catalog = vi.fn(async () => {
+      if (!reply) {
+        throw new Error("refresh failed");
+      }
+      return reply;
+    });
+    const prefs = identityPreferences(true, catalog, { [migrationKey]: true, [mainKey]: saved });
+    const read = createDeferred();
+    const save = createDeferred();
+    prefs.beforeRead.mockImplementationOnce(() => read.promise);
+    prefs.beforeSave.mockImplementationOnce(() => save.promise);
+    const draft = prefs.make();
+    const control = draft.place.modelControl;
+    await vi.waitFor(() => expect(control.metadataRead).toBeDefined());
+    await control.metadataRead;
+    const props = () =>
+      control.renderProps({ context: draft.context, agentId: "main", sending: false });
+    return {
+      control,
+      prefs,
+      read,
+      saveElsewhere: (change: Record<string, unknown>) =>
+        setEntries(draft, { [mainKey]: { ...(prefs.stored() as object), ...change } }),
+      effort: (level: string) => props().onThinkingSelect?.(level, props().sessionKey),
+      speed: () => props().onFastModeSelect?.("on", props().sessionKey),
+      adopt: async () => {
+        read.resolve();
+        await prefs.ready(draft);
+        await vi.waitFor(() => expect(prefs.beforeSave).toHaveBeenCalledOnce());
+      },
+      leave: async () => {
+        draft.place.selectAgentId("work");
+        await vi.waitFor(() => expect(draft.place.agentId).toBe("work"));
+        await control.metadataRead?.catch(() => undefined);
+      },
+      publish: async (next?: Reply) => {
+        const calls = catalog.mock.calls.length;
+        reply = next;
+        invalidateChatMetadataStore(draft.context.gateway.snapshot.client!);
+        props().onModelPickerOpen?.();
+        await vi.waitFor(() => expect(catalog.mock.calls.length).toBeGreaterThan(calls));
+        await control.metadataRead?.catch(() => undefined);
+      },
+      setDefaultModel: (primary: string) => {
+        const roster = draft.context.agents.state.agentsList!;
+        roster.agents = roster.agents.map((agent) =>
+          agent.id === "main" ? Object.assign({}, agent, { model: { primary } }) : agent,
+        );
+      },
+      refreshElsewhere: async (next?: Reply) => {
+        const client = draft.context.gateway.snapshot.client!;
+        reply = next;
+        invalidateChatMetadataStore(client);
+        await loadModelCatalog(client, { agentId: "main" }).catch(() => undefined);
+      },
+      settle: async () => {
+        read.resolve();
+        save.resolve();
+        await prefs.ready(draft);
+        await draft.gateway.persistModelPreference("main", {});
+        return prefs.stored();
+      },
+    };
+  }
+
+  const listed = [model(fallback, "low", "high")];
+  const remembered = (ref = "remembered/a", ...efforts: string[]) => ({
+    models: [...listed, model(ref, ...(efforts.length ? efforts : ["low", "high"]))],
+  });
+  const savedHigh = { model: "remembered/a", thinkingLevel: "high" };
+
+  const pending = { pendingProviders: ["other"] };
+  const twoProviders = [...remembered().models, model("other/a", "low", "high")];
+
+  const openclaw = { agentRuntime: { id: "openclaw", source: "model" } };
+  const unavailable = { ...model("remembered/a", "low", "high"), available: false };
+
+  it.each<[change: string, reply: Reply | undefined, primary?: string]>([
+    ["a complete list", remembered()],
+    ["a complete list without the model", { models: listed }],
+    ["a complete list without the level", remembered("remembered/a", "high")],
+    ["a complete list with another provider's model", remembered("other/a")],
+    ["a complete list with two such models", { models: twoProviders }],
+    ["a partial list without the model", { models: listed, ...pending }],
+    ["a partial list with the model unavailable", { models: [...listed, unavailable], ...pending }],
+    [
+      "a list with other runtimes",
+      { models: remembered().models.map((row) => Object.assign({}, row, openclaw)) },
+    ],
+    ["another default model", { models: twoProviders }, "other/a"],
+    ["a rejected refresh", undefined],
+  ])("saves a queued Effort edit like an immediate one before %s", async (_, reply, primary) => {
+    for (const saved of [
+      {},
+      { model: "remembered/a" },
+      { model: "remembered/a", agentRuntime: "codex" },
+      { model: "a" },
+    ]) {
+      for (const save of ["immediate", "queued", "queued for the agent just left"]) {
+        const draft = await open({ ...saved, thinkingLevel: "high" }, remembered());
+        if (save === "immediate") {
+          await draft.settle();
+        }
+        draft.speed();
+        if (save !== "immediate") {
+          await draft.adopt();
+        }
+        draft.effort("low");
+        if (save === "immediate") {
+          await draft.settle();
+        }
+        if (save === "queued for the agent just left") {
+          await draft.leave();
+        }
+        if (primary) {
+          draft.setDefaultModel(primary);
+        }
+        await (save === "queued for the agent just left"
+          ? draft.refreshElsewhere(reply)
+          : draft.publish(reply));
+        expect({ saved, save, stored: await draft.settle() }).toEqual({
+          saved,
+          save,
+          stored: {
+            ...saved,
+            ...(saved.model === "a" ? { model: "remembered/a" } : {}),
+            thinkingLevel: "low",
+            fastMode: true,
+          },
+        });
+      }
+    }
+  });
+
+  it.each([
+    { name: "clears a removed model", elsewhere: {}, expected: {} },
+    {
+      name: "clears a removed model of the agent just left",
+      elsewhere: {},
+      left: true,
+      expected: {},
+    },
+    {
+      name: "clears a removed model whose Effort changed elsewhere",
+      elsewhere: { thinkingLevel: "low" },
+      expected: {},
+    },
+    {
+      name: "keeps another model picked elsewhere",
+      elsewhere: { model: fallback, thinkingLevel: "low" },
+      expected: { model: fallback, thinkingLevel: "low", fastMode: true },
+    },
+    {
+      name: "keeps a model that returned",
+      elsewhere: {},
+      returned: true,
+      expected: { ...savedHigh, fastMode: true },
+    },
+    {
+      name: "keeps a model that returned for the agent just left",
+      elsewhere: {},
+      left: true,
+      returned: true,
+      expected: { ...savedHigh, fastMode: true },
+    },
+  ])("$name while the repair waits", async ({ elsewhere, returned, left, expected }) => {
+    const draft = await open(savedHigh, { models: listed, pendingProviders: ["remembered"] });
+    draft.speed();
+    await draft.adopt();
+    await draft.publish({ models: listed });
+    await draft.saveElsewhere(elsewhere);
+    if (left) {
+      await draft.leave();
+    }
+    if (returned) {
+      await (left ? draft.refreshElsewhere : draft.publish)(remembered());
+    }
+    expect(await draft.settle()).toEqual(expected);
+  });
+
+  it("keeps the level of a short ID that now means another provider's model", async () => {
+    const saved = { model: "a", thinkingLevel: "high" };
+    const draft = await open(saved, remembered());
+    draft.speed();
+    await draft.adopt();
+    await draft.publish();
+    expect(draft.control.selected).toBe("a");
+    draft.effort("low");
+    await draft.publish(remembered("other/a"));
+    expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
+  });
 });

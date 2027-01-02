@@ -84,11 +84,13 @@ import {
   parseAgentCommandModelRef,
 } from "./model-ref.js";
 import { prepareCommandModelCatalog } from "./model-selection-catalog.js";
+import type { PreparedAgentCommandRuntimeContext } from "./prepare.js";
 import type { AgentCommandOpts, AgentRunContext } from "./types.js";
 
 export async function resolveEmbeddedModelSelection(params: {
   cfg: OpenClawConfig;
   opts: AgentCommandOpts;
+  commandRuntimeContext?: Pick<PreparedAgentCommandRuntimeContext, "nativeRecoveryModel">;
   sessionEntry?: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey?: string;
@@ -107,6 +109,7 @@ export async function resolveEmbeddedModelSelection(params: {
   suppressVisibleSessionEffects: boolean;
   runContext: AgentRunContext;
 }) {
+  const recoveryModel = params.commandRuntimeContext?.nativeRecoveryModel;
   const operatorAuthority = params.opts.operatorAuthority;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
@@ -161,6 +164,7 @@ export async function resolveEmbeddedModelSelection(params: {
     });
 
   if (
+    !recoveryModel &&
     (!hasExplicitRunOverride || !operatorAuthority?.modelPolicy) &&
     !isModelSelectionLocked(sessionEntry) &&
     sessionEntry &&
@@ -365,6 +369,7 @@ export async function resolveEmbeddedModelSelection(params: {
     }
   }
   const autoFallbackPrimaryProbe =
+    !recoveryModel &&
     !hasExplicitRunOverride &&
     !isModelSelectionLocked(sessionEntry) &&
     (!primaryModel ||
@@ -455,6 +460,11 @@ export async function resolveEmbeddedModelSelection(params: {
   model = operatorSelection.model;
   const operatorModelOverride =
     provider !== allowedInitialSelection.provider || model !== allowedInitialSelection.model;
+  if (recoveryModel && buildModelCatalogRef(provider, model) !== recoveryModel) {
+    throw new ModelSelectionLockedError(
+      "The child model changed. Check the task before continuing.",
+    );
+  }
   const providerForAuthProfileValidation = provider;
   let sessionEntryForAttempt = autoFallbackPrimaryProbeSessionEntry ?? sessionEntry;
   const initialAgentHarnessRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
@@ -633,21 +643,19 @@ export async function resolveEmbeddedModelSelection(params: {
     agentRuntime: thinkingRuntime,
     preparedModelProfile,
   });
-  if (!primaryThinking.supported) {
-    const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);
-    const isSubagentSpawnRun = params.isSubagentLane && isSubagentSessionKey(params.sessionKey);
-    const closestOnce =
-      params.opts.thinkingOnceClosest === true && params.thinkOnce && !params.thinkOverride;
-    if (
-      explicitThink &&
-      !isSubagentSpawnRun &&
-      params.opts.normalizeThinkingLevelOverride !== true &&
-      !closestOnce
-    ) {
-      throw new Error(
-        `Thinking level "${primaryThinking.requestedLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`,
-      );
-    }
+  const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);
+  const isSubagentSpawnRun = params.isSubagentLane && isSubagentSessionKey(params.sessionKey);
+  const closestOnce =
+    params.opts.thinkingOnceClosest === true && params.thinkOnce && !params.thinkOverride;
+  const strictPrimaryThinking =
+    explicitThink &&
+    !isSubagentSpawnRun &&
+    params.opts.normalizeThinkingLevelOverride !== true &&
+    !closestOnce;
+  if (!primaryThinking.supported && strictPrimaryThinking) {
+    throw new Error(
+      `Thinking level "${primaryThinking.requestedLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`,
+    );
   }
   if (params.thinkOverride && params.sessionKey && !params.suppressVisibleSessionEffects) {
     const now = Date.now();
@@ -705,6 +713,7 @@ export async function resolveEmbeddedModelSelection(params: {
     preparedModelProfile,
     ...(loadDeferredThinkingCatalog ? { loadDeferredThinkingCatalog } : {}),
     immutableThinkLevel,
+    ...(strictPrimaryThinking ? { strictPrimaryThinking: true as const } : {}),
     effectiveTurnThinkLevel: primaryThinking.requestedLevel,
     sessionFile,
   };

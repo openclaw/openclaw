@@ -50,10 +50,13 @@ export class PluginInvocationScope {
   private readonly bindings: Map<PluginInstanceHandle, PluginInvocationBinding>;
   private readonly consumers?: Map<PluginInstanceHandle, PluginInstanceConsumer>;
   private readonly work?: {
-    instances: ReadonlySet<PluginInstanceHandle>;
+    instances: Iterable<PluginInstanceHandle>;
+    prepared?: ReadonlySet<PluginInstanceHandle>;
     retain: (instance: PluginInstanceHandle) => void;
   };
   private readonly parent?: PluginInvocationContext;
+  private readonly ownTurn?: () => boolean;
+  private readonly turns = new Set<() => boolean>();
   private readonly registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
   private released = false;
 
@@ -64,6 +67,7 @@ export class PluginInvocationScope {
       retained?: boolean | ((instance: PluginInstanceHandle) => boolean);
       work?: PluginInvocationScope["work"];
       parent?: PluginInvocationContext;
+      canHandOver?: () => boolean;
       kind?: "work" | "custody";
       registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
     } = {},
@@ -72,6 +76,7 @@ export class PluginInvocationScope {
     this.consumers = options.retained ? new Map() : undefined;
     this.work = options.work;
     this.parent = options.parent ?? pluginInvocationContext.getStore();
+    this.ownTurn = options.canHandOver;
     this.registryByInstance = options.registryByInstance;
     const consumerKind = options.kind ?? "work";
     const invoke = <T>(run: () => T): T => this.run(run);
@@ -105,6 +110,32 @@ export class PluginInvocationScope {
       throw error;
     }
   }
+
+  readonly canYieldPreparedWork = (instance: PluginInstanceHandle): boolean =>
+    !this.released &&
+    (!this.ownTurn || this.ownTurn()) &&
+    this.work?.prepared?.has(instance) === true &&
+    !this.consumers?.has(instance) &&
+    (!this.parent?.retainedInstances?.includes(instance) ||
+      this.parent.canYieldPreparedWork?.(instance) === true);
+
+  readonly canHandOver = (): boolean =>
+    this.ownTurn
+      ? this.ownTurn()
+      : [...this.turns].some((canHandOver) => canHandOver()) ||
+        (!this.work && this.parent?.canHandOver?.() === true);
+
+  readonly admitTurn = (canHandOver: () => boolean): (() => void) | undefined => {
+    if (!this.ownTurn) {
+      this.turns.add(canHandOver);
+      const leaveParent = this.parent?.admitTurn?.(canHandOver);
+      return () => {
+        this.turns.delete(canHandOver);
+        leaveParent?.();
+      };
+    }
+    return undefined;
+  };
 
   get retainedInstances(): readonly PluginInstanceHandle[] {
     return this.released

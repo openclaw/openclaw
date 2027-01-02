@@ -37,6 +37,7 @@ export type AssistantAttachmentStatusCardProps = {
   onFindWorkspaceFile?: () => void;
   onAllow?: () => void;
   path?: string;
+  caption?: string;
 };
 
 export function AssistantAttachmentStatusCard(
@@ -157,6 +158,19 @@ export function AssistantAttachmentStatusCard(
           </button>
         </Show>
       </div>
+      <Show when={props.caption}>
+        {(caption) => (
+          <div class="chat-assistant-attachment-card__header">
+            <div
+              class="chat-voice-clip__caption"
+              dir="auto"
+              aria-label={t("chat.composer.voiceTranscript")}
+            >
+              {caption()}
+            </div>
+          </div>
+        )}
+      </Show>
       <Show when={props.onOpen && (props.onRetry || props.onAllow)}>
         <button
           type="button"

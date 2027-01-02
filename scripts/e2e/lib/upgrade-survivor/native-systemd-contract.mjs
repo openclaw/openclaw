@@ -13,6 +13,7 @@ import path from "node:path";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
 import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
 import { readDatabase } from "./observations.mjs";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 export function prepareNativeRuntimePath(runtime) {
   const node = path.join(runtime, "node");
@@ -96,8 +97,10 @@ export function inspectNativeSystemState({ state, uid, packageRoot }) {
     }
   }
   visit(state);
-  const expected = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8")).openclaw
-    .schemaVersions;
+  const expected = writtenSchemas(
+    JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8")).openclaw
+      .schemaVersions,
+  );
   const schemas = [
     ["state", path.join(state, "state/openclaw.sqlite")],
     ["agent", path.join(state, "agents/main/agent/openclaw-agent.sqlite")],

@@ -14,6 +14,7 @@ import {
   resolveSqliteSessionKey,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { transcriptWriteKeys } from "../config/sessions/session-actor-command.js";
 import {
   captureSessionActorStorageOwner,
   type SessionActorStorageBinding,
@@ -206,11 +207,18 @@ function buildSqliteTrajectoryRuntimeSink(
   if (!marker || marker.sessionId !== params.sessionId) {
     return null;
   }
+  const sessionKey =
+    "sessionKey" in marker ? resolveSqliteSessionKey(marker.sessionKey, marker.agentId) : undefined;
   const env = { ...params.env };
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
   const databaseOptions =
     preparedDatabase ?? toDatabaseOptions(resolveSqliteReadScope({ ...marker, env }));
   const postgres = getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres";
+  const chatKey = postgres ? (target?.sessionKey ?? requestedSessionKey) : undefined;
+  const chatKeys = chatKey ? transcriptWriteKeys(chatKey, marker.sessionId) : undefined;
+  const appendOptions = chatKeys
+    ? { ...databaseOptions, admissionScope: { chatKeys } }
+    : databaseOptions;
   if (!postgres && !preparedDatabase) {
     databaseOptions.path = resolveDatabasePathKey(resolveOpenClawAgentSqlitePath(databaseOptions));
   }
@@ -253,12 +261,26 @@ function buildSqliteTrajectoryRuntimeSink(
       discardPrevious = true;
     }
   };
+  // Several cleanup callers can wait on the same recorder. A later enqueue
+  // must not replace the stage of the batch that currently owns the log.
+  let logFlushes = 0;
+  let logStage: "queue" | "capture" | "append" | "release" = "queue";
+  const logHooks = {
+    onEnqueue() {
+      logFlushes++;
+    },
+    onSettle() {
+      logFlushes--;
+      logStage = "queue";
+    },
+  };
   const serialize = (task: () => Promise<void>) =>
     postgres
-      ? runOpenClawAgentWriteAdmission(databaseOptions, task, true)
+      ? runOpenClawAgentWriteAdmission(appendOptions, task, true)
       : trajectoryLogQueue.enqueue(
           trajectoryLogPath(resolveOpenClawAgentSqlitePath(databaseOptions), marker.sessionId),
           task,
+          logHooks,
         );
   const flushPending = async () => {
     if (unsettledAppend) {
@@ -288,6 +310,7 @@ function buildSqliteTrajectoryRuntimeSink(
           sessionId: marker.sessionId,
         };
         if (!postgres) {
+          logStage = "capture";
           const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
           try {
             using session = retainTrajectorySession(execution.path, input.sessionId, () => {
@@ -305,6 +328,7 @@ function buildSqliteTrajectoryRuntimeSink(
             const windowFacts = identity
               ? takeTrajectoryRuntimeWindowFacts(identity, input.sessionId)
               : undefined;
+            logStage = "append";
             const committed = await appendTrajectoryLog(
               databaseOptions,
               { ...input, windowFacts },
@@ -313,7 +337,7 @@ function buildSqliteTrajectoryRuntimeSink(
             );
             inFlight = undefined;
             if (identity) {
-              publishTrajectoryRuntimeWindowFacts(identity, input.sessionId, committed);
+              publishTrajectoryRuntimeWindowFacts(identity, input.sessionId, committed, sessionKey);
               void scheduleSqliteTrajectoryRuntimeRetention({
                 identity,
                 options: databaseOptions,
@@ -323,13 +347,15 @@ function buildSqliteTrajectoryRuntimeSink(
               });
             }
           } finally {
+            logStage = "release";
             await execution.release();
           }
           return;
         }
         await appendPostgresTrajectoryRuntimeEvents(
-          databaseOptions,
-          input,
+          appendOptions,
+          { ...input, postgresSessionKey: chatKeys },
+          sessionKey,
           params.assertCommitAllowed,
           (outcome) => {
             if (outcome === "committed") {
@@ -379,10 +405,16 @@ function buildSqliteTrajectoryRuntimeSink(
       });
   };
   return {
-    describeFlushState: () =>
-      pendingEvents.size > 0 || inFlight
-        ? `pendingRows=${pendingEvents.size + (inFlight?.events.size ?? 0)} queuedBytes=${queuedBytes + (inFlight?.bytes ?? 0)} activeOperation=${postgres ? "sqlite-append" : "log-append"}`
-        : undefined,
+    describeFlushState: () => {
+      if (!pendingEvents.size && !inFlight && !logFlushes) {
+        return undefined;
+      }
+      const rows = pendingEvents.size + (inFlight?.events.size ?? 0);
+      const bytes = queuedBytes + (inFlight?.bytes ?? 0);
+      const operation = postgres ? "sqlite-append" : "log-append";
+      const stage = logFlushes ? ` flushStage=${logStage}` : "";
+      return `pendingRows=${rows} queuedBytes=${bytes} activeOperation=${operation}${stage}`;
+    },
     flush: async () => {
       await backgroundFlush;
       backgroundFailed = false;
@@ -401,6 +433,7 @@ function buildSqliteTrajectoryRuntimeSink(
 async function appendPostgresTrajectoryRuntimeEvents(
   options: OpenClawAgentDatabaseOptions,
   input: SqliteTrajectoryRuntimeAppend,
+  sessionKey: string | undefined,
   assertCommitAllowed: (() => void) | undefined,
   settle: (outcome: "committed" | "unknown") => void,
 ): Promise<void> {
@@ -457,7 +490,12 @@ async function appendPostgresTrajectoryRuntimeEvents(
           }
         }
         if (fileIdentity) {
-          publishTrajectoryRuntimeWindowFacts(fileIdentity, input.sessionId, committedWindow);
+          publishTrajectoryRuntimeWindowFacts(
+            fileIdentity,
+            input.sessionId,
+            committedWindow,
+            sessionKey,
+          );
         }
         return true;
       });

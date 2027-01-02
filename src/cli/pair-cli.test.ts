@@ -60,6 +60,7 @@ describe("openclaw pair", () => {
   it("shows who is asking and approves only after the operator agrees", async () => {
     setTty(true);
     mocks.prompt.mockResolvedValue(true);
+    mocks.call.mockResolvedValueOnce(request).mockResolvedValue({ ...request, status: "approved" });
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     await run("work:abcd-efgh");
     vi.unstubAllEnvs();
@@ -82,8 +83,57 @@ describe("openclaw pair", () => {
   it("rejects the request when the operator answers no", async () => {
     setTty(true);
     mocks.prompt.mockResolvedValue(false);
+    mocks.call.mockResolvedValueOnce(request).mockResolvedValue({ ...request, status: "rejected" });
     await run("ABCD-EFGH");
     expect(decisions()).toEqual([undefined, "reject"]);
+  });
+
+  it.each([
+    null,
+    {},
+    { ...request, status: "approved" },
+    { ...request, code: "JKLMNPQR" },
+    { ...request, requestId: " " },
+    { ...request, deviceId: 1 },
+    { ...request, createdAtMs: -1 },
+    { ...request, origin: 7 },
+  ])("refuses an unreadable pending request before prompting or deciding (%j)", async (reply) => {
+    setTty(true);
+    mocks.call.mockResolvedValue(reply);
+    await expect(run("ABCD-EFGH")).rejects.toThrow("Couldn’t read the pairing request");
+    expect(decisions()).toEqual([undefined]);
+    expect(mocks.log).not.toHaveBeenCalled();
+    expect(mocks.prompt).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null,
+    {},
+    { ...request, status: "approved" },
+    { ...request, status: "rejected", requestId: "other" },
+    { ...request, status: "rejected", deviceId: "other" },
+    { ...request, status: "rejected", code: "JKLMNPQR" },
+  ])("refuses to report a decline unless the reply confirms this request (%j)", async (reply) => {
+    setTty(true);
+    mocks.prompt.mockResolvedValue(false);
+    mocks.call.mockResolvedValueOnce(request).mockResolvedValue(reply);
+    await expect(run("ABCD-EFGH")).rejects.toThrow("Couldn’t confirm the decline");
+    expect(output()).not.toContain("Declined.");
+    expect(decisions()).toEqual([undefined, "reject"]);
+  });
+
+  it.each([
+    null,
+    {},
+    { ...request, status: "rejected" },
+    { ...request, status: "approved", requestId: "other" },
+    { ...request, status: "approved", deviceId: "other" },
+    { ...request, status: "approved", code: "JKLMNPQR" },
+  ])("refuses to report approval unless the reply confirms this request (%j)", async (reply) => {
+    mocks.call.mockResolvedValueOnce(request).mockResolvedValue(reply);
+    await expect(run("ABCD-EFGH", "--yes")).rejects.toThrow("Couldn’t confirm approval");
+    expect(output()).not.toContain("Approved.");
+    expect(decisions()).toEqual([undefined, "approve"]);
   });
 
   it("approves nothing from a terminal that cannot answer", async () => {

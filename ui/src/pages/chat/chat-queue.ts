@@ -32,6 +32,8 @@ export type ChatQueueScopedSessionHost = ChatQueueSessionHost & SessionScopeHost
 export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
   if (item.serverQueued) {
     return (
+      !item.steering &&
+      !item.unconfirmed &&
       item.waitingFor !== "automation" &&
       Boolean(item.pendingRunId) &&
       !item.cancelled &&
@@ -47,7 +49,9 @@ export function steerableQueuedMessage(
 ): ChatQueueItem | undefined {
   return queue
     .toSorted(compareChatQueueOrder)
-    .find((item) => !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item));
+    .find(
+      (item) => !item.paused && !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item),
+    );
 }
 
 export function anyChatOutboxPaneMatches<T extends ChatQueueScopedSessionHost>(

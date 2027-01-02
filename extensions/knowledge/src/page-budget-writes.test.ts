@@ -32,14 +32,16 @@ async function fixture() {
     const r = await read(id);
     return { id, expectedRevision: r.revision, expectedHash: r.hash };
   };
+  const update = async (id: string, title: string, body: string) =>
+    call("save_page", { requestId: randomUUID(), ...(await fence(id)), title, body });
   const file = (relative: string) => readFile(path.join(root, "private", relative), "utf8");
-  const body = async (relative: string) =>
-    (await file(relative)).replace(/^---\n[\s\S]*?\n---\n/, "");
+  const frontmatter = /^---\n[\s\S]*?\n---\n/;
+  const body = async (relative: string) => (await file(relative)).replace(frontmatter, "");
   const inflate = async (relative: string, next: string) => {
     const raw = await file(relative);
     await writeFile(
       path.join(root, "private", relative),
-      raw.slice(0, raw.length - (await body(relative)).length) + next,
+      (raw.match(frontmatter)?.[0] ?? "") + next,
     );
   };
   const fences = { expectedVaultId: vaultId, expectedOntologyFingerprint: fingerprint };
@@ -90,7 +92,21 @@ async function fixture() {
       evidence: [cite],
       entities,
     });
-  return { call, save, read, fence, file, body, inflate, fences, edit, extract, cite, claim };
+  return {
+    call,
+    save,
+    update,
+    read,
+    fence,
+    file,
+    body,
+    inflate,
+    fences,
+    edit,
+    extract,
+    cite,
+    claim,
+  };
 }
 
 it("rejects page growth on every prose path, never gates claims, and lets oversized pages shrink", async () => {
@@ -132,12 +148,7 @@ it("rejects page growth on every prose path, never gates claims, and lets oversi
   const left = await f.save("Sam", "person", "s".repeat(13000)),
     right = await f.save("Samuel", "person", "m".repeat(13000));
   for (const result of [
-    await f.call("save_page", {
-      requestId: randomUUID(),
-      ...(await f.fence(atlas.id)),
-      title: "Atlas",
-      body: oversized + "more",
-    }),
+    await f.update(atlas.id, "Atlas", oversized + "more"),
     await f.save("Too big", "concept", big),
     await f.call("publish_batch", {
       requestId: randomUUID(),
@@ -191,12 +202,7 @@ it("extracts a section with its links, evidence, claim subjects and history, or 
   const search = await f.claim("Search engine", "Search uses FTS.", [atlas.id]);
   const billing = `### Billing\n\nBilling moved to Stripe [[${provider.id}|decision]]; Sam owns it [[${owner.id}|owner]]. Invoices live in [Ledger](ledger.md): "We chose option B."\n\n`;
   const text = `# Atlas\n\n## State\n\nAtlas is the platform; see [Ledger](ledger.md).\n\n${billing}### Search\n\nSearch uses FTS [[${search.id}|search]].\n`;
-  await f.call("save_page", {
-    requestId: randomUUID(),
-    ...(await f.fence(atlas.id)),
-    title: "Atlas",
-    body: text,
-  });
+  await f.update(atlas.id, "Atlas", text);
   const start = text.indexOf("### Billing"),
     bytes = await f.file(atlas.path),
     sourceBefore = await f.read(atlas.id);
@@ -273,12 +279,7 @@ it("moves only parsed links, checks them in both complete pages, and keeps a sho
   const local = await f.claim("Local inference", "AI uses local inference.", [ai.id]);
   const inference = `## Inference\n\nSee [Ledger](ledger.md) and [[${local.id}|claim]].\n\n\`\`\`md\n[Ledger](ledger.md)\n\`\`\`\n\nInline \`[Ledger](ledger.md)\` and \\[Ledger](ledger.md).\n\n`;
   const text = `# AI\n\nRuns on [[Runbook]].\n\n## Billing\n\nSee [Ledger][ledger].\n\n${inference}## Notes\n\n[ledger]: ledger.md\n`;
-  await f.call("save_page", {
-    requestId: randomUUID(),
-    ...(await f.fence(ai.id)),
-    title: "AI",
-    body: text,
-  });
+  await f.update(ai.id, "AI", text);
   const bytes = await f.file(ai.path);
   await expect(f.extract(ai.id, text.indexOf("## Billing"))).rejects.toThrow(/would not lead/);
   await expect(

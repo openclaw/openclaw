@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createQaBusState } from "./bus-state.js";
 import { createQaCrablineTransportAdapter } from "./crabline-transport.js";
 import {
@@ -17,6 +17,26 @@ import {
 } from "./crabline-transport.test-support.js";
 
 describe("crabline transport", () => {
+  it("returns a reply published in the final interval through the direct adapter", async () => {
+    await withTransport("telegram", async (transport) => {
+      vi.useFakeTimers();
+      try {
+        const pending = transport.waitForOutbound({ textIncludes: "Identity", timeoutMs: 70 });
+        await vi.advanceTimersByTimeAsync(69);
+        const reply = transport.state.addOutboundMessage({
+          accountId: transport.accountId,
+          to: "dm:alice",
+          text: "Identity",
+        });
+        const result = expect(pending).resolves.toEqual(reply);
+        await vi.advanceTimersByTimeAsync(1);
+        await result;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("configures OpenClaw's Telegram plugin against a Crabline local provider server", async () => {
     await withTransport("telegram", async (transport, outputDir) => {
       expect(transport.id).toBe("crabline");

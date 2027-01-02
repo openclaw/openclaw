@@ -8,6 +8,12 @@ import {
   type runSessionSideFork,
 } from "../../agents/session-side-fork.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
+import { applyMediaUnderstanding } from "../../media-understanding/apply.js";
+import {
+  prepareSessionParticipantInput,
+  sessionParticipantInput,
+  type SessionParticipantInputContext,
+} from "../../sessions/session-participant-input.js";
 import { mockFirstObjectArg } from "../../test-utils/mock-call-assertions.js";
 import { resolveAgentDirMock } from "./commands-agent-scope.test-support.js";
 import { buildCommandContextForTest } from "./commands-context.test-support.js";
@@ -103,18 +109,65 @@ describe("handleBtwCommand", () => {
     });
   });
 
-  it("forwards current undescribed images", async () => {
+  it("keeps the reply, extracted text and image together without changing the displayed question", async () => {
     const params = activeParams("/btw describe this");
     const dir = tempDirs.make("openclaw-btw-images-");
     const data =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
     const file = path.join(dir, "photo.png");
     await writeFile(file, Buffer.from(data, "base64"));
-    params.ctx.media = [{ path: file, contentType: "image/png", kind: "image", workspaceDir: dir }];
+    const note = path.join(dir, "note.txt");
+    await writeFile(note, "Room 42");
+    params.ctx.media = [
+      { path: file, contentType: "image/png", kind: "image", workspaceDir: dir },
+      { path: note, contentType: "text/plain", workspaceDir: dir },
+    ];
+    params.ctx.agentText = "/side describe this";
+    params.renderMediaBody = (
+      await applyMediaUnderstanding({
+        ctx: params.ctx,
+        cfg: params.cfg,
+        processingMode: "files-only",
+      })
+    ).renderMediaBody;
+    params.ctx.ReplyToBody = "Which room?";
+    params.ctx.ReplyToStructuredContext = [{ label: "Building", payload: { name: "Annex" } }];
     await run(params);
     const args = runnerArgs();
     expect(args.question).toBe("describe this");
+    expect(args.prompt).toEqual({
+      sideQuestion: expect.stringMatching(/Which room\?.*Annex.*describe this.*<file.*Room 42/s),
+    });
     expect(args.images).toEqual([{ type: "image", data, mimeType: "image/png" }]);
+  });
+
+  it("reads a document in a native reply without interpreting commands inside the question", async () => {
+    const params = activeParams("/btw What does /status show?");
+    const dir = tempDirs.make("openclaw-btw-reply-");
+    const note = path.join(dir, "note.txt");
+    await writeFile(note, "Room 42");
+    params.ctx.CommandSource = "native";
+    params.ctx.media = [
+      { path: note, source: "quote", contentType: "text/plain", workspaceDir: dir },
+    ];
+    await run(params);
+    expect(runnerArgs().prompt).toEqual({
+      sideQuestion: expect.stringMatching(/What does \/status show\?.*Room 42/s),
+    });
+  });
+
+  it("counts whoever asks from the command menu as being in the chat", async () => {
+    const params = {
+      ...activeParams(),
+      storePath: path.join(tempDirs.make("btw-"), "sessions.json"),
+    };
+    const ctx: SessionParticipantInputContext = params.ctx;
+    prepareSessionParticipantInput(ctx, { type: "profile", id: "ben" });
+    runSessionSideForkMock.mockImplementation(async () => {
+      expect(ctx[sessionParticipantInput]).toMatchObject([{ recorded: true }]);
+      return { text: "nothing important" };
+    });
+    expectReply(await run(params), "nothing important", "what changed?");
   });
 
   it("delegates to the side-question runner", async () => {

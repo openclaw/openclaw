@@ -15,6 +15,7 @@ import {
   captureChatOutboxAdmission,
   storageTargetForGateway,
 } from "../../lib/chat/outbox-store.ts";
+import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -220,6 +221,48 @@ describe("server-owned pending input display", () => {
     expect(admitted.filter((item) => item.kind === "notice")).toEqual([
       expect.objectContaining({ runError: expect.objectContaining({ runId: input.runId }) }),
     ]);
+  });
+
+  it.each([
+    ["revoked", "permission to deliver it here"],
+    ["policy-refused", "command notifications are off"],
+    ["restart-unrecoverable", undefined],
+    ["failed", undefined],
+    ["user-stop", undefined],
+  ] as const)("says why a command result was held back: %s", (endCause, reason) => {
+    const held = {
+      id: "held-result",
+      acceptedAt: 100,
+      state: "cancelled" as const,
+      endCause,
+      message: {
+        role: "user",
+        content: [],
+        provenance: { kind: "internal_system", sourceTool: "exec" },
+        timestamp: 100,
+        __openclaw: { id: "pending:held-result" },
+      },
+    };
+    for (const [showToolCalls, canResend] of [
+      [true, true],
+      [false, true],
+      [true, false],
+    ] as const) {
+      const items = buildPendingInputItems([held], { showToolCalls, canResend });
+      expect(items).toEqual(
+        reason
+          ? [
+              expect.objectContaining({
+                kind: "notice",
+                text: expect.stringMatching(
+                  new RegExp(`${reason}.*\\.${canResend ? " If you still need it, .+" : "$"}`),
+                ),
+                retiredPendingInput: { id: "held-result" },
+              }),
+            ]
+          : [],
+      );
+    }
   });
 
   it("keeps cached local submissions available after pane remount", async () => {
@@ -614,8 +657,42 @@ describe("server-owned pending input display", () => {
     },
   );
 
+  it("reads history once when the stop also clears the displayed run", async () => {
+    const row = {
+      ...activeSession,
+      kind: "direct" as const,
+      updatedAt: 100,
+      hasActiveRun: false,
+      lastRunId: "active-run",
+      status: "killed" as const,
+      abortedLastRun: true,
+    };
+    const host = makeChatPageHost({
+      ...pendingScope,
+      chatRunId: row.lastRunId,
+      sessionsResult: sessionListResult(100, [row]),
+      requestHandlers: {
+        "chat.history": historyPage([], page, { sessionInfo: row }),
+      },
+    });
+    handlePageGatewayEvent(
+      host,
+      {
+        type: "event",
+        event: "sessions.changed",
+        payload: { ...row, sessionKey, reason: "abort" },
+      },
+      () => true,
+      { applied: true, row },
+    );
+    await vi.waitFor(() => expect(getChatPendingInputs(host)?.page).toEqual(page));
+    expect(host.chatRunId).toBeNull();
+    expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
+  });
+
   it.each([
     "send",
+    "abort",
     "agent.run.started",
     "agent.input.queued",
     "agent.input.steering",

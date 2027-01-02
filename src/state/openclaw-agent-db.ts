@@ -31,8 +31,9 @@ import {
 import { prepareSqliteDatabaseDirectory } from "../infra/sqlite-wal-filesystem.js";
 import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
 import {
-  configureSqliteConnectionPragmas,
+  configureStateSqliteConnectionPragmas,
   configureSqlitePreSchemaPragmas,
+  setSqliteScratchStorage,
   type SqliteWalMaintenance,
 } from "../infra/sqlite-wal.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
@@ -69,6 +70,7 @@ import type {
 import { agentEngineInput, openAgentEngineStore } from "./openclaw-agent-db-engine.js";
 import {
   assertOpenClawAgentDatabaseIdentity,
+  readOpenClawAgentDatabaseIdentity,
   registerOpenClawAgentDatabaseIdentity,
 } from "./openclaw-agent-db-identity.js";
 import { readAgentDatabaseLeaseProvenance } from "./openclaw-agent-db-lease-provenance.js";
@@ -126,6 +128,7 @@ import {
 } from "./openclaw-agent-db-validation-cache.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { registerOpenClawAgentWalMaintenance } from "./openclaw-agent-db.wal.js";
+import { prepareTranscriptV2Storage } from "./openclaw-agent-transcript-v2-schema.js";
 import {
   clearOpenClawDatabaseQuarantine,
   readOpenClawDatabaseQuarantineFailure,
@@ -322,7 +325,7 @@ function* openOpenClawAgentDatabaseSteps(
     db.enableLoadExtension(false);
     enableNodeSqliteKyselyStatementCache(db);
     if (preparedLease) {
-      db.exec("PRAGMA temp_store = FILE");
+      setSqliteScratchStorage(db, "FILE");
     }
     finishPhase("open");
     const validationDatabase = { db, path: pathname, agentId };
@@ -345,18 +348,35 @@ function* openOpenClawAgentDatabaseSteps(
             },
           );
         }
-        selected = openAgentEngineStore(db, agentId, pathname, false, (connection, error) => {
-          selected = openedDb = connection;
-          throw error;
-        });
+        selected = openAgentEngineStore(
+          db,
+          agentId,
+          pathname,
+          false,
+          (connection, error) => {
+            selected = openedDb = connection;
+            throw error;
+          },
+          Boolean(preparedLease && !isMainThread),
+        );
         openedDb = selected;
+        prepareTranscriptV2Storage(selected);
         walMaintenance = {
           checkpoint: () => false,
           stop: async () => {},
           reclaimFreePages: createSqliteWalReclamationResult,
           close: () => true,
         };
-        setOpenClawAgentDatabaseValidation({ db: selected, path: pathname, agentId });
+        const postgresDatabase = { db: selected, path: pathname, agentId };
+        if (
+          !preparedLease?.validation ||
+          preparedLease.integrityRevoked ||
+          getOpenClawAgentDatabaseValidation(postgresDatabase)?.receiptId !==
+            preparedLease.validation.receiptId ||
+          !adoptOpenClawAgentDatabaseSchema(postgresDatabase)
+        ) {
+          setOpenClawAgentDatabaseValidation(postgresDatabase);
+        }
         isValidatedReopen = true;
         reusedSchema = true;
       } else {
@@ -430,14 +450,24 @@ function* openOpenClawAgentDatabaseSteps(
         configureSqlitePreSchemaPragmas(db, {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
         });
-        walMaintenance = configureSqliteConnectionPragmas(db, {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-          autoCheckpointPages: 0,
-          databaseLabel: `openclaw-agent:${agentId}`,
-          databasePath: pathname,
-          foreignKeys: true,
-          synchronous: "NORMAL",
-        });
+        const writer =
+          preparedLease && !isMainThread ? readOpenClawAgentDatabaseIdentity({ db }) : undefined;
+        walMaintenance = configureStateSqliteConnectionPragmas(
+          db,
+          {
+            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            autoCheckpointPages: 0,
+            databaseLabel: `openclaw-agent:${agentId}`,
+            databasePath: pathname,
+            foreignKeys: true,
+            synchronous: "NORMAL",
+          },
+          writer && {
+            canonicalPath: writer.canonicalPath,
+            key: `file:${writer.identity}`,
+            birthtime: writer.birthtime,
+          },
+        );
         openedWalMaintenance = walMaintenance;
         finishPhase("configuration");
         assertCurrent(validationDatabase);
@@ -456,6 +486,12 @@ function* openOpenClawAgentDatabaseSteps(
             false,
             integrityCheck,
           );
+        }
+        if (prepareTranscriptV2Storage(db)) {
+          reusedSchema = false;
+        }
+        if (preparedLease) {
+          setSqliteScratchStorage(db, "MEMORY");
         }
         finishPhase("schema");
         selected = openAgentEngineStore(db, agentId, pathname);
