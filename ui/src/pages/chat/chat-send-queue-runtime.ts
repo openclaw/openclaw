@@ -18,6 +18,7 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { refusedResets } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
@@ -64,10 +65,12 @@ export function settleQueuedChatSendFailure(
     finishSending,
     isVisible,
     presentationSessionKey,
+    confirmedReset,
   }: {
     finishSending: () => void;
     isVisible: () => boolean;
     presentationSessionKey: string;
+    confirmedReset?: ChatQueueItem;
   },
 ): QueuedChatSendResult {
   const id = prepared.id;
@@ -183,6 +186,20 @@ export function settleQueuedChatSendFailure(
         : setState("waiting-reconnect");
     if (!retained) {
       return storageFailed();
+    }
+    const target = options?.target;
+    if (
+      target &&
+      confirmedReset &&
+      err instanceof GatewayProtocolRequestTimeoutError &&
+      err.method === "chat.send" &&
+      !err.requestSent &&
+      retained.sendState === "waiting-reconnect"
+    ) {
+      refusedResets.set(host, {
+        item: { ...confirmedReset, sendState: retained.sendState },
+        target,
+      });
     }
     scheduleRetry(retryDelayMs ?? CHAT_OUTBOX_RETRY_DEFAULT_MS);
     return "pending";

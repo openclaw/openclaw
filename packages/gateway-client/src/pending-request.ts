@@ -165,6 +165,10 @@ export class GatewayPendingRequests {
     return this.#pending.size > 0;
   }
 
+  has(id: string): boolean {
+    return this.#pending.has(id);
+  }
+
   get hasUnboundedPending(): boolean {
     for (const pending of this.#pending.values()) {
       if (pending.unbounded) {

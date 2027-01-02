@@ -414,6 +414,7 @@ export async function sendPreparedChatQueueItem(
         );
         return retained ? "failed" : storageFailed();
       };
+      let confirmedReset: ChatQueueItem | undefined;
       try {
         if (options?.canDispatch && !options.canDispatch()) {
           if (!setState(queuedChatRejectionState(queued), INTERRUPTED_SETTINGS_WAIT_ERROR)) {
@@ -437,7 +438,7 @@ export async function sendPreparedChatQueueItem(
         const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
         const joinsSessionRun = (steering || waitingForInjection) && !host.chatRunId;
         const request = routingSessionKey === undefined ? requestStoredChatSend : requestChatSend;
-        const ack = await request(host, {
+        const params: Parameters<typeof request>[1] = {
           message,
           workContext: prepared.workContext,
           appContext: prepared.appContext,
@@ -468,7 +469,11 @@ export async function sendPreparedChatQueueItem(
               ? { expectedLeafEntryId: deliveryLeafEntryId }
               : {}),
           ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),
-        });
+        };
+        if (params.confirmedReset) {
+          confirmedReset = { ...sendingItem, expectedLeafEntryId: params.expectedLeafEntryId };
+        }
+        const ack = await request(host, params);
         if (!requestConnectionIsCurrent() || (ownsRetry && !ownsRetry())) {
           return "pending";
         }
@@ -731,7 +736,7 @@ export async function sendPreparedChatQueueItem(
               chatOutboxDrainDependencies,
               options?.retryGuard,
             ),
-          { finishSending, isVisible, presentationSessionKey },
+          { finishSending, isVisible, presentationSessionKey, confirmedReset },
         );
         if (failureResult === "failed") {
           if (isVisible()) {

@@ -254,6 +254,7 @@ export class GatewayBrowserClient {
   } = watchTime();
   #shownAt: WatchTime | undefined = this.#lastInboundActivityAt;
   #lastPart = this.#lastInboundActivityAt;
+  #lastTick = this.#lastInboundActivityAt;
   #silenceCheckedAt = watchTime();
   #silentSendAt: (WatchTime & { chatSent?: WatchTime; first?: true | WatchTime }) | null = null;
   #slow = false;
@@ -261,7 +262,7 @@ export class GatewayBrowserClient {
   readonly #awaitingReply = new Map<string, Pending>();
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
   readonly #historyChecks = new Map<string, Pending>();
-  #replyProbe?: (WatchTime & { timeoutMs: number }) | null;
+  #replyProbe?: { active?: WatchTime & { timeoutMs: number }; expired: Set<string> };
   #lastProbeRoundTripMs = 0;
   #maxInboundSilenceMs: number | null = null;
   #inboundSilenceTimer?: ReturnType<typeof setInterval>;
@@ -488,15 +489,24 @@ export class GatewayBrowserClient {
           this.#handlePairingResolution(event);
           return;
         }
+        if (event.event === "tick") {
+          this.#lastTick = this.#lastInboundActivityAt;
+        }
         this.#chatEvents.dispatch(event, this.#deliverEvent);
       },
       onGap: (info) => this.#opts.onGap?.(info),
-      onActivity: (responseId) => {
+      onActivity: (responseId, pending) => {
         this.#lastInboundActivityAt = watchTime();
         this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
-          this.#replyProbe = undefined;
+          if (
+            pending ||
+            this.#awaitingReply.has(responseId) ||
+            this.#replyProbe?.expired.has(responseId)
+          ) {
+            this.#replyProbe = undefined;
+          }
           this.#replyParts?.retire(responseId);
           this.#retireReplyDeadline(responseId);
         }
@@ -833,7 +843,7 @@ export class GatewayBrowserClient {
 
   #initializeInboundActivity(tickIntervalMs: number | undefined): void {
     this.#maxInboundSilenceMs = resolveMaxInboundSilenceMs(tickIntervalMs);
-    this.#lastInboundActivityAt = watchTime();
+    this.#lastTick = this.#lastInboundActivityAt = watchTime();
     this.#silenceCheckedAt = watchTime();
     this.#inboundSilenceTimer = setInterval(() => {
       this.checkInboundSilence(
@@ -897,6 +907,10 @@ export class GatewayBrowserClient {
     }
   }
 
+  #requireReplyProbe() {
+    return (this.#replyProbe ??= { expired: new Set<string>() });
+  }
+
   checkInboundSilence(wake?: boolean): void {
     if (!this.connected || this.#maxInboundSilenceMs === null) {
       return;
@@ -904,7 +918,7 @@ export class GatewayBrowserClient {
     this.#expireDirectHistory(this.#replyParts?.receivingId());
     if (typeof document !== "undefined" && document.visibilityState !== "visible") {
       this.#shownAt = undefined;
-      this.#replyProbe &&= null;
+      delete this.#replyProbe?.active;
       this.#clearInboundSilenceProbe();
       return;
     }
@@ -931,12 +945,10 @@ export class GatewayBrowserClient {
       (r.resetAck && !r.done && heartbeatFresh) ||
       ((r.chat || r.window) && (r.historyMs ?? r.waitMs ?? 0) > ageOf(r));
     const canReplace = () => ![...this.#awaitingReply.values()].some(protectedWait);
-    const missed =
-      this.#replyProbe && elapsedMs(this.#replyProbe, now) >= this.#replyProbe.timeoutMs;
-    if (missed && canReplace()) {
+    const active = this.#replyProbe?.active;
+    if (active && elapsedMs(active, now) >= active.timeoutMs && canReplace()) {
       return this.forceReconnect("gateway first reply timeout");
     }
-    let needsRoundTrip = this.#replyProbe === null;
     if (!this.#firstReplyTimer) {
       for (const [id, sent] of this.#awaitingReply) {
         const budget = Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2);
@@ -947,17 +959,24 @@ export class GatewayBrowserClient {
               elapsedMs(this.#lastPart, now) >= REPLY_PROBE_WINDOW_MS)) &&
           ageOf(sent) >= budget
         ) {
-          if (!this.#replyProbe && gapMs >= REPLY_PROBE_WINDOW_MS && canReplace()) {
+          if (
+            !this.#replyProbe &&
+            gapMs >= REPLY_PROBE_WINDOW_MS &&
+            elapsedMs(this.#lastTick, now) > this.#maxInboundSilenceMs / 2 &&
+            canReplace()
+          ) {
             return this.forceReconnect("gateway first reply timeout");
           }
           if (sent.resetAck && !sent.done) {
-            needsRoundTrip ||= sent.resetAck === "pending";
-            sent.resetAck = "probed";
+            if (sent.resetAck === "pending") {
+              this.#requireReplyProbe();
+              sent.resetAck = "probed";
+            }
             continue;
           }
+          this.#requireReplyProbe().expired.add(id);
           this.#retireReplyDeadline(id);
           sent.expire?.(budget);
-          needsRoundTrip = true;
         }
       }
     }
@@ -971,12 +990,14 @@ export class GatewayBrowserClient {
       }
       this.#historyChecks.delete(id);
       history.push(id);
-      needsRoundTrip ||= sent.done === true && !sent.statusPings;
+      if (sent.done && !sent.statusPings) {
+        this.#requireReplyProbe();
+      }
     }
-    if (history.length || (needsRoundTrip && !this.#replyProbe)) {
+    if (history.length || (this.#replyProbe && !active)) {
       const timeoutMs = chatTimeout(this.#opts.chatTimeouts?.replyProbeMs) ?? REPLY_PROBE_WINDOW_MS;
-      if (needsRoundTrip) {
-        this.#replyProbe ??= { ...now, timeoutMs };
+      if (this.#replyProbe) {
+        this.#replyProbe.active ??= { ...now, timeoutMs };
       }
       const hello = this.#connectionHello;
       void this.#client
@@ -1046,7 +1067,7 @@ export class GatewayBrowserClient {
       const idle = !wake && idleMs >= delay && (quiet || !this.#client.hasPendingRequests);
       if (
         !wake &&
-        gapMs < this.#maxInboundSilenceMs &&
+        heartbeatFresh &&
         (!idle || (rpc && this.#slowProbe)) &&
         (this.#silentSendAt === null ||
           elapsedMs(this.#silentSendAt, now) < UNANSWERED_REQUEST_SILENCE_MS)

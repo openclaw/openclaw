@@ -180,6 +180,7 @@ export async function requestChatSend(
           }
           if (
             expectedLeafEntryId !== undefined &&
+            !params.confirmedReset &&
             !params.expectedSessionId &&
             !(sent && sent.admissionPending)
           ) {

@@ -11,12 +11,13 @@ import { makeChatHost } from "./chat-host.test-support.ts";
 import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { startupAdmissionResponse } from "./chat-startup-response.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
 const createClient = useHandshakeHarness({ randomUUID });
 
-it.each(["silent", "late", "native", "normal ticks", "lost ping", "lost"])(
+it.each(["silent", "late", "native", "normal ticks", "lost ping", "lost", "refused", "new leaf"])(
   "settles one confirmed reset (%s)",
   async (scenario) => {
     const silent = scenario === "silent";
@@ -42,6 +43,11 @@ it.each(["silent", "late", "native", "normal ticks", "lost ping", "lost"])(
     if (regular) {
       await vi.advanceTimersByTimeAsync(16_000);
     }
+    const changedLeaf = scenario === "new leaf";
+    if (changedLeaf) {
+      host.currentSessionId = "existing-chat";
+      host.chatDisplayedLeafEntryId = "confirmed-branch";
+    }
     const sending = handleSendChat(host);
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
@@ -49,14 +55,40 @@ it.each(["silent", "late", "native", "normal ticks", "lost ping", "lost"])(
     const [{ id, params }] = sends();
     expect(params.message).toBe("/reset");
     const runId = params.idempotencyKey;
+    const refused = scenario === "refused";
+    if (refused || changedLeaf) {
+      const refusal = startupAdmissionResponse(sends()[0], false);
+      refusal.error!.retryAfterMs = GATEWAY_STARTUP_ADMISSION_WAIT_MS + 1_000;
+      ws.emitMessage(refusal);
+      if (changedLeaf) {
+        expect(params.expectedLeafEntryId).toBe("confirmed-branch");
+        host.chatDisplayedLeafEntryId = "another-branch";
+      }
+    }
     const wait =
-      scenario === "lost" ? GATEWAY_STARTUP_ADMISSION_WAIT_MS + 1_000 : silent ? 40_000 : 80_000;
+      scenario === "lost" || refused || changedLeaf
+        ? GATEWAY_STARTUP_ADMISSION_WAIT_MS + 1_000
+        : silent
+          ? 40_000
+          : 80_000;
     await vi.advanceTimersByTimeAsync(wait);
     clearInterval(timer);
     if (scenario === "lost ping" || scenario === "late") {
       expect(ws.sent.filter((s) => JSON.parse(s).method === "health.ping")).toHaveLength(1);
     }
-    if (scenario !== "lost") {
+    if (changedLeaf) {
+      expect(sends().map((frame) => frame.params.expectedLeafEntryId)).toEqual([
+        "confirmed-branch",
+      ]);
+      expect(host.chatQueue[0]).toMatchObject({ sendRunId: runId, sendState: "held" });
+    } else if (refused) {
+      expect(sends()).toHaveLength(2);
+      const retry = sends()[1];
+      expect(retry.id).not.toBe(id);
+      expect(retry.params).toEqual(params);
+      ws.emitMessage(gatewaySuccessFrame(retry.id, { runId, status: "started" }));
+      await vi.advanceTimersByTimeAsync(0);
+    } else if (scenario !== "lost") {
       ws.emitMessage(gatewaySuccessFrame(id, { runId, status: silent ? "ok" : "started" }));
     } else {
       expect(host.chatQueue[0]).toMatchObject({ sendRunId: runId, sendState: "held" });
@@ -65,9 +97,9 @@ it.each(["silent", "late", "native", "normal ticks", "lost ping", "lost"])(
       ]);
     }
     await sending;
-    expect(host.chatQueue).toHaveLength(0);
+    expect(host.chatQueue).toHaveLength(changedLeaf ? 1 : 0);
     expect(confirmConversationReset).toHaveBeenCalledOnce();
-    expect(sends()).toHaveLength(1);
+    expect(sends()).toHaveLength(refused ? 2 : 1);
     expect(wsInstances).toHaveLength(1);
   },
 );

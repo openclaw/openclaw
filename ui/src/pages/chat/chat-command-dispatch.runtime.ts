@@ -4,6 +4,7 @@ import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-co
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
+import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -22,6 +23,7 @@ import {
   captureChatCommandTarget,
   dispatchChatSlashCommand,
   readChatCommandTargetAccess,
+  refusedResets,
   currentSessionAccessSnapshot,
   isChatCommandConnectionCurrent,
   isChatCommandTargetCurrent,
@@ -45,6 +47,7 @@ import { chatOutboxConversationKey, readChatOutboxLane } from "./chat-outbox-sco
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   chatSendHoldReason,
   storedChatSendHoldReason,
@@ -316,6 +319,7 @@ export async function executeQueuedChatCommand(
   };
   const sendAsChatMessage = async (
     commandTarget: ChatCommandTarget,
+    expectedLeafEntryId?: string | null,
   ): Promise<"continue" | "stop" | "blocked"> => {
     const currentAccess = readChatCommandTargetAccess(host, commandTarget);
     if (!currentAccess.allowed) {
@@ -327,6 +331,7 @@ export async function executeQueuedChatCommand(
     }
     state.pendingOptions.set(item.id, {
       ...state.pendingOptions.get(item.id),
+      ...(expectedLeafEntryId !== undefined && { expectedLeafEntryId }),
       target: commandTarget,
     });
     const result = await sendQueuedChatMessage(
@@ -353,7 +358,22 @@ export async function executeQueuedChatCommand(
   }
   chatOutboxOwner(host).syncHost(host);
   if (commandName === "reset") {
+    const refused = refusedResets.get(host);
+    if (refused?.item.id === item.id) {
+      refusedResets.delete(host);
+    }
     if (item.sendAttempts && item.sendState === "waiting-reconnect") {
+      if (
+        refused &&
+        sameQueuedDeliveryVersion(item, refused.item) &&
+        item.localCommandArgs === refused.item.localCommandArgs &&
+        (host.currentSessionId ?? null) === (item.sessionId ?? null) &&
+        (resolveDisplayedLeafEntryId(host) ?? null) ===
+          (refused.item.expectedLeafEntryId ?? null) &&
+        isChatCommandTargetCurrent(host, refused.target)
+      ) {
+        return sendAsChatMessage(refused.target, refused.item.expectedLeafEntryId);
+      }
       const reason = "The reset may have completed. Check the conversation before retrying.";
       return setCommandState("held", reason) ? "blocked" : "stop";
     }
