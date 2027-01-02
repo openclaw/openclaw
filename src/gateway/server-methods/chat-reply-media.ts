@@ -4,6 +4,7 @@ import { isCloudWorkerPlacementState } from "../../../packages/gateway-protocol/
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { participationAllowsTool } from "../../agents/participation-ceiling.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionPermissionCoreToolPolicy } from "../../agents/session-permission-exec-mode.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../../agents/tool-fs-policy.js";
 import {
@@ -64,7 +65,9 @@ export type WebchatReplyMediaRequesterContext = Pick<
   | "Surface"
 > &
   Pick<Partial<AdmittedRunOperatorAuthority>, "participationCeiling"> & {
+    ownerOrigin?: RequesterOrigin;
     workerPermissions?: Pick<SessionEntry, "permissionMode">;
+    startConfig?: OpenClawConfig;
   };
 
 type WebchatReplyMediaScope = {
@@ -81,6 +84,8 @@ type WebchatReplyMediaScope = {
 
 function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterContext) {
   return {
+    requesterOrigin: requester?.ownerOrigin,
+    requesterIsOwner: requester?.ownerOrigin !== undefined,
     requesterSenderId: requester?.SenderId,
     requesterSenderName: requester?.SenderName,
     requesterSenderUsername: requester?.SenderUsername,
@@ -131,11 +136,12 @@ export function captureWebchatReplyMediaAuthority(
 }
 
 export async function captureWebchatReplyMediaScope(
-  params: Omit<WebchatReplyMediaScope, "sessionEntry"> & {
+  request: Omit<WebchatReplyMediaScope, "sessionEntry"> & {
     sessionKey: string;
     sessionLoadOptions?: Parameters<typeof loadIncognitoGatewaySessionEntryReadOnly>[1];
   },
 ) {
+  const params = { ...request, cfg: request.requesterContext?.startConfig ?? request.cfg };
   const workerPermissions = params.workerPermissions ?? params.requesterContext?.workerPermissions;
   const readPlacement = (entry: SessionEntry | undefined) =>
     entry?.sessionId && !entry.execNode && !entry.repositoryWorkspaceId
