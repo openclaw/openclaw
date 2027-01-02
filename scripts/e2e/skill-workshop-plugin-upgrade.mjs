@@ -17,10 +17,11 @@ try {
   const state = path.join(root, "state");
   const workspace = path.join(root, "workspace");
   const configPath = path.join(state, "openclaw.json");
-  const cli = path.join(prefix, "bin/openclaw");
+  const packageRoot = path.join(prefix, "lib/node_modules/openclaw");
+  const cli = path.join(packageRoot, "openclaw.mjs");
   const env = {
     HOME: root,
-    PATH: path.dirname(cli) + path.delimiter + process.env.PATH,
+    PATH: path.join(prefix, "bin") + path.delimiter + process.env.PATH,
     TMPDIR: process.env.TMPDIR,
     TMP: process.env.TMP,
     TEMP: process.env.TEMP,
@@ -31,7 +32,12 @@ try {
     npm_config_prefix: prefix,
   };
   const run = (bin, args, commandEnv = env) =>
-    execFileSync(bin, args, { cwd: root, env: commandEnv, encoding: "utf8", timeout: 900_000 });
+    execFileSync(bin, args, {
+      cwd: bin === cli ? packageRoot : root,
+      env: commandEnv,
+      encoding: "utf8",
+      timeout: 900_000,
+    });
   console.log("Installing baseline:", baseline);
   run("npm", ["install", "-g", "--no-audit", "--no-fund", "openclaw@" + baseline]);
   run(cli, ["config", "set", "gateway.mode", "local"]);
@@ -65,10 +71,10 @@ try {
     env,
     runtime: root,
     timeoutMs: 900_000,
-    extra: ["--no-restart"],
+    extra: ["--no-restart", "--timeout", "600"],
     run: (args, updateEnv) => run(cli, args, updateEnv),
   });
-  const installed = path.join(prefix, "lib/node_modules/openclaw", buildInfo);
+  const installed = path.join(packageRoot, buildInfo);
   assert.deepEqual(JSON.parse(fs.readFileSync(installed)), build);
   run(cli, ["config", "validate"]);
   const after = JSON.parse(fs.readFileSync(configPath, "utf8"));
