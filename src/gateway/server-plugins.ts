@@ -39,6 +39,11 @@ import type {
   PluginRuntime,
   RuntimeGatewayRequestOptions,
 } from "../plugins/runtime/types.js";
+import {
+  GatewayDrainingError,
+  retainGatewayRootWorkAdmissionContinuationScope,
+  tryBeginGatewayIndependentRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { captureEnvironmentKey } from "../shared/environment-key.js";
@@ -348,19 +353,58 @@ function createGatewayPluginRuntimeBindings(
     },
     runtime: {
       dispatchReplyFromConfig: async (params) => {
-        const { dispatchLowLevelChannelReplyFromConfig } =
-          await import("../auto-reply/reply/dispatch-from-config.js");
-        const sessionWorkerPlacementContext = getInProcessGatewayRequestContext(
-          resolveBoundGatewayContext,
-        );
-        const run = async () =>
-          await dispatchLowLevelChannelReplyFromConfig({
-            ...params,
-            ...(sessionWorkerPlacementContext ? { sessionWorkerPlacementContext } : {}),
-          });
-        return resolveBoundGatewayContext
-          ? await withPluginRuntimeGatewayContextResolver(resolveBoundGatewayContext, run)
-          : await run();
+        const rootScope = retainGatewayRootWorkAdmissionContinuationScope();
+        const dispatch = async () => {
+          signal.throwIfAborted();
+          const { dispatchLowLevelChannelReplyFromConfig } =
+            await import("../auto-reply/reply/dispatch-from-config.js");
+          signal.throwIfAborted();
+          const sessionWorkerPlacementContext = getInProcessGatewayRequestContext(
+            resolveBoundGatewayContext,
+          );
+          const run = async () =>
+            await dispatchLowLevelChannelReplyFromConfig({
+              ...params,
+              ...(sessionWorkerPlacementContext ? { sessionWorkerPlacementContext } : {}),
+            });
+          return resolveBoundGatewayContext
+            ? await withPluginRuntimeGatewayContextResolver(resolveBoundGatewayContext, run)
+            : await run();
+        };
+        if (rootScope) {
+          try {
+            return await rootScope.run(dispatch);
+          } finally {
+            rootScope.release();
+          }
+        }
+        signal.throwIfAborted();
+        const admission = tryBeginGatewayIndependentRootWorkAdmission("channel:plugin-reply");
+        if (!admission) {
+          const abortedSignal = params.replyOptions?.abortSignal?.aborted
+            ? params.replyOptions.abortSignal
+            : params.replyOptions?.turnAdoptionLifecycle?.abortSignal?.aborted
+              ? params.replyOptions.turnAdoptionLifecycle.abortSignal
+              : undefined;
+          if (abortedSignal) {
+            const abortModule: {
+              DispatchReplyOperationAbortedError: unknown;
+              throwIfDispatchInterrupted?: (reason: unknown) => void;
+            } = await import("../auto-reply/reply/dispatch-from-config.abort.js");
+            signal.throwIfAborted();
+            abortModule.throwIfDispatchInterrupted?.(abortedSignal.reason);
+            return {
+              queuedFinal: false,
+              counts: params.dispatcher?.getQueuedCounts() ?? { tool: 0, block: 0, final: 0 },
+            };
+          }
+          throw new GatewayDrainingError();
+        }
+        try {
+          return await admission.run(dispatch);
+        } finally {
+          admission.release();
+        }
       },
       gateway: {
         isAvailable: async () => hasInProcessGatewayContext(resolveBoundGatewayContext),
