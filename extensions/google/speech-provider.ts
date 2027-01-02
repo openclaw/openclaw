@@ -8,6 +8,7 @@ import type {
 } from "openclaw/plugin-sdk/speech-core";
 import {
   createSpeechDirectiveParser,
+  canUseSpeechModelApiKey,
   resolveSpeechModelApiKey,
   retryAsync,
 } from "openclaw/plugin-sdk/speech-provider";
@@ -557,6 +558,21 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
     models: GOOGLE_TTS_MODELS,
     voices: GOOGLE_PREBUILT_VOICES,
     resolveConfig: ({ rawConfig }) => normalizeGoogleTtsProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }, operation) =>
+      operation === "synthesis"
+        ? canUseSpeechModelApiKey({
+            cfg,
+            provider: "google",
+            baseUrl:
+              normalizeGoogleGenerativeAiBaseUrl(
+                readGoogleTtsProviderConfig(providerConfig).baseUrl,
+              ) ??
+              normalizeGoogleGenerativeAiBaseUrl(cfg?.models?.providers?.google?.baseUrl) ??
+              DEFAULT_GOOGLE_API_BASE_URL,
+            defaultBaseUrl: DEFAULT_GOOGLE_API_BASE_URL,
+            normalizeBaseUrl: normalizeGoogleGenerativeAiBaseUrl,
+          })
+        : undefined,
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeGoogleTtsProviderConfig(baseTtsConfig);

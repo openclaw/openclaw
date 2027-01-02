@@ -149,7 +149,7 @@ export async function resolveLocalCapabilityRuntimeConfig(params: {
     runtime: defaultRuntime,
     autoEnable: true,
   });
-  pinRuntimeConfigSnapshot(effectiveConfig);
+  setRuntimeConfigSnapshot(effectiveConfig, getRuntimeConfigSourceSnapshot() ?? undefined);
   return effectiveConfig;
 }
 
@@ -168,8 +168,4 @@ export async function resolveLocalCapabilityAgent(params: {
   const { prepareLocalCapabilityAccountSecrets } = await import("./local-account-secrets.js");
   await prepareLocalCapabilityAccountSecrets({ cfg, agentId });
   return { cfg, agentId, agentDir: resolveAgentDir(cfg, agentId) };
-}
-
-export function pinRuntimeConfigSnapshot(config: OpenClawConfig): void {
-  setRuntimeConfigSnapshot(config, getRuntimeConfigSourceSnapshot() ?? undefined);
 }

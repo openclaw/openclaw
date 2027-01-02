@@ -8,7 +8,7 @@ import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-i
 import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { createSpeechDirectiveParser } from "./directive-parser.js";
-import { resolveSpeechModelApiKey } from "./speech-model-api-key.js";
+import { canUseSpeechModelApiKey, resolveSpeechModelApiKey } from "./speech-model-api-key.js";
 import type { SpeechProviderConfig } from "./tts-runtime-types.js";
 
 type OpenAiCompatibleSpeechProviderBaseConfig = {
@@ -207,6 +207,18 @@ export function createOpenAiCompatibleSpeechProvider<
     models: [...options.models],
     voices: [...options.voices],
     resolveConfig: ({ rawConfig }) => normalizeConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }, operation) =>
+      operation === "synthesis"
+        ? canUseSpeechModelApiKey({
+            cfg,
+            provider: providerConfigKey,
+            baseUrl:
+              readProviderConfig(providerConfig).baseUrl ??
+              normalizeBaseUrl(readModelProviderConfig(cfg, providerConfigKey)?.baseUrl),
+            defaultBaseUrl: options.defaultBaseUrl,
+            normalizeBaseUrl,
+          })
+        : undefined,
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const next = normalizeConfig(baseTtsConfig);

@@ -18,6 +18,14 @@ Google and OpenRouter speech fallbacks resolve saved Models accounts when the
 speech and Models endpoints match. If the account cannot be resolved, the
 configured value is used unchanged. For a different speech endpoint, configure
 its key explicitly in `tts.providers.<provider>.apiKey`.
+The local TTS CLI uses a saved Models key only when the speech provider confirms
+that its destination matches the Models connection, including built-in defaults
+and channel or persona overrides. A refusal affects only that provider attempt,
+so a configured fallback can still run. Google’s built-in voice list remains
+available without a key.
+Explicit speech keys, environment keys and inline configuration keys keep their
+existing behavior. Plugins need destination support to inherit saved Models keys;
+their native authentication remains available.
 
 <Tabs>
   <Tab title="Azure Speech">

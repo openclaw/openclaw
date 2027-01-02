@@ -18,6 +18,7 @@ import {
   normalizeSpeechProviderId,
 } from "./provider-registry-core.js";
 import type {
+  SpeechProviderConfiguredContext,
   SpeechProviderPrepareSynthesisContext,
   SpeechSynthesisRequest,
 } from "./provider-types.js";
@@ -96,6 +97,14 @@ type TtsProviderReadyResolution =
       message: string;
       personaBinding?: "missing";
     };
+
+export type TtsProviderConfigPreparer = (
+  context: SpeechProviderConfiguredContext & {
+    provider: SpeechProviderPlugin;
+    personaProviderConfig?: SpeechProviderConfig;
+    signal?: AbortSignal;
+  },
+) => Promise<SpeechProviderConfig>;
 
 type TtsRequestSetupParams = {
   text: string;
@@ -257,6 +266,7 @@ type TtsProviderSuccess<TSynthesis> = {
 };
 
 export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
+  prepareProviderConfig?: TtsProviderConfigPreparer;
   chosenProvider?: TtsProvider;
   agentDir?: string;
   cfg: OpenClawConfig;
@@ -374,6 +384,14 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerConfig: merged.providerConfig,
           timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
         };
+        if (params.prepareProviderConfig) {
+          context.providerConfig = await params.prepareProviderConfig({
+            ...context,
+            provider: candidateProvider,
+            personaProviderConfig: merged.personaProviderConfig,
+            signal: params.signal,
+          });
+        }
         const configured = await (candidateProvider.isConfiguredAsync
           ? candidateProvider.isConfiguredAsync(context)
           : candidateProvider.isConfigured(context));
@@ -394,7 +412,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         return {
           kind: "ready",
           provider: candidateProvider,
-          providerConfig: merged.providerConfig,
+          providerConfig: context.providerConfig,
           personaProviderConfig: merged.personaProviderConfig,
           synthesisPersona:
             persona?.fallbackPolicy === "provider-defaults" && merged.personaBinding === "missing"

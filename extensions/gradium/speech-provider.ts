@@ -6,6 +6,7 @@ import type {
   SpeechTelephonySynthesisRequest,
 } from "openclaw/plugin-sdk/speech";
 import {
+  canUseSpeechModelApiKey,
   buildGradiumSpeechRequestBody,
   createSpeechDirectiveParser,
   DEFAULT_GRADIUM_VOICE_ID,
@@ -159,6 +160,16 @@ export function buildGradiumSpeechProvider(): SpeechProviderPlugin {
     autoSelectOrder: 30,
     voices: GRADIUM_VOICES.map((v) => v.id),
     resolveConfig: ({ rawConfig }) => normalizeGradiumProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }, operation) =>
+      operation === "synthesis"
+        ? canUseSpeechModelApiKey({
+            cfg,
+            provider: "gradium",
+            baseUrl: readGradiumProviderConfig(providerConfig).baseUrl,
+            defaultBaseUrl: DEFAULT_GRADIUM_BASE_URL,
+            normalizeBaseUrl: normalizeGradiumBaseUrl,
+          })
+        : undefined,
     parseDirectiveToken,
     listVoices: async () => GRADIUM_VOICES.map((v) => ({ id: v.id, name: v.name })),
     isConfigured,

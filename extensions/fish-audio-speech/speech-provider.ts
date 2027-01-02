@@ -7,6 +7,7 @@ import type {
   SpeechVoiceOption,
 } from "openclaw/plugin-sdk/speech";
 import {
+  canUseSpeechModelApiKey,
   MAX_AUDIO_BYTES,
   createSpeechDirectiveParser,
   resolveSpeechProviderApiKey,
@@ -328,6 +329,14 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
     defaultModel: DEFAULT_MODEL,
     models: FISH_AUDIO_MODELS,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }) =>
+      canUseSpeechModelApiKey({
+        cfg,
+        provider: "fish-audio",
+        baseUrl: readProviderConfig(providerConfig).baseUrl,
+        defaultBaseUrl: FISH_AUDIO_BASE_URL,
+        normalizeBaseUrl: normalizeFishAudioBaseUrl,
+      }),
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeProviderConfig(baseTtsConfig);

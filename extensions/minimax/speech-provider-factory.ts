@@ -8,6 +8,7 @@ import type {
   SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-core";
 import {
+  canUseSpeechModelApiKey,
   createSpeechDirectiveParser,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
@@ -18,6 +19,7 @@ import {
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { MINIMAX_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
+import { resolveMinimaxCatalogBaseUrl } from "./provider-catalog.js";
 
 const DEFAULT_MINIMAX_TTS_BASE_URL = "https://api.minimax.io";
 const MINIMAX_TTS_MODELS = [
@@ -191,6 +193,16 @@ export function buildMinimaxSpeechProvider({
     models: MINIMAX_TTS_MODELS,
     voices: MINIMAX_TTS_VOICES,
     resolveConfig: ({ rawConfig, cfg }) => normalizeMinimaxProviderConfig(rawConfig, cfg),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }, operation) =>
+      operation === "synthesis"
+        ? canUseSpeechModelApiKey({
+            cfg,
+            provider: "minimax",
+            baseUrl: readMinimaxProviderConfig(providerConfig, cfg).baseUrl,
+            defaultBaseUrl: resolveMinimaxCatalogBaseUrl(),
+            normalizeBaseUrl: normalizeMinimaxTtsBaseUrl,
+          })
+        : undefined,
     parseDirectiveToken,
     resolveTalkConfig: ({ cfg, baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeMinimaxProviderConfig(baseTtsConfig, cfg);

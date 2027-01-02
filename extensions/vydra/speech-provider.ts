@@ -1,6 +1,9 @@
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type { SpeechProviderConfig, SpeechProviderPlugin } from "openclaw/plugin-sdk/speech-core";
-import { resolveSpeechProviderApiKey } from "openclaw/plugin-sdk/speech-provider";
+import {
+  canUseSpeechModelApiKey,
+  resolveSpeechProviderApiKey,
+} from "openclaw/plugin-sdk/speech-provider";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -64,6 +67,16 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
     models: [DEFAULT_VYDRA_SPEECH_MODEL],
     voices: VYDRA_SPEECH_VOICES.map((voice) => voice.id),
     resolveConfig: ({ rawConfig }) => normalizeVydraSpeechConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }, operation) =>
+      operation === "synthesis"
+        ? canUseSpeechModelApiKey({
+            cfg,
+            provider: "vydra",
+            baseUrl: readVydraSpeechConfig(providerConfig).baseUrl,
+            defaultBaseUrl: DEFAULT_VYDRA_BASE_URL,
+            normalizeBaseUrl: normalizeVydraBaseUrl,
+          })
+        : undefined,
     listVoices: async () => VYDRA_SPEECH_VOICES.map((voice) => Object.assign({}, voice)),
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),

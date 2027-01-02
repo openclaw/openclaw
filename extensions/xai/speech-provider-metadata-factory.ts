@@ -6,7 +6,10 @@ import type {
   SpeechProviderPlugin,
   SpeechSynthesisTarget,
 } from "openclaw/plugin-sdk/speech";
-import { createSpeechDirectiveParser } from "openclaw/plugin-sdk/speech-provider";
+import {
+  canUseSpeechModelApiKey,
+  createSpeechDirectiveParser,
+} from "openclaw/plugin-sdk/speech-provider";
 import {
   asFiniteNumberInRange,
   asOptionalObjectRecord,
@@ -158,6 +161,14 @@ export function createXaiSpeechProviderMetadata(
     models: [],
     voices: XAI_TTS_FALLBACK_VOICES,
     resolveConfig: ({ rawConfig }) => normalizeXaiSpeechProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }) =>
+      canUseSpeechModelApiKey({
+        cfg,
+        provider: "xai",
+        baseUrl: readXaiSpeechProviderConfig(providerConfig).baseUrl,
+        defaultBaseUrl: XAI_BASE_URL,
+        normalizeBaseUrl: normalizeXaiTtsBaseUrl,
+      }),
     parseDirectiveToken: parseXaiSpeechDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeXaiSpeechProviderConfig(baseTtsConfig);

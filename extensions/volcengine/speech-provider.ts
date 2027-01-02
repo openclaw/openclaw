@@ -3,6 +3,7 @@ import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-i
 import type { SpeechProviderConfig, SpeechProviderPlugin } from "openclaw/plugin-sdk/speech-core";
 import {
   createSpeechDirectiveParser,
+  canUseSpeechModelApiKey,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
 import {
@@ -12,6 +13,7 @@ import {
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { VOLCENGINE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
+import { DOUBAO_BASE_URL } from "./models.js";
 
 const AUDIO_ENCODINGS = { mp3: "mp3", opus: "ogg_opus" } as const;
 const DEFAULT_CLUSTER = "volcano_tts";
@@ -186,6 +188,15 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
     aliases: ["bytedance", "doubao"],
     voices: VOLCENGINE_VOICES,
     resolveConfig: ({ rawConfig }) => normalizeVolcengineProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }, operation) =>
+      operation === "synthesis"
+        ? canUseSpeechModelApiKey({
+            cfg,
+            provider: "volcengine",
+            baseUrl: readProviderConfig(providerConfig).baseUrl ?? BYTEPLUS_SEED_TTS_URL,
+            defaultBaseUrl: DOUBAO_BASE_URL,
+          })
+        : undefined,
     parseDirectiveToken,
 
     listVoices: async () =>

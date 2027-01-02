@@ -6,16 +6,27 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
 import { isLoopbackHost } from "../../gateway/net.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveModelRefOverride } from "../../shared/model-ref-override.js";
-import { canonicalizeSpeechProviderId, listSpeechProviders } from "../../tts/provider-registry.js";
-import type { TtsResult } from "../../tts/tts-runtime-types.js";
+import {
+  canonicalizeSpeechProviderId,
+  getSpeechProvider,
+  listSpeechProviders,
+} from "../../tts/provider-registry.js";
+import { persistTtsAudioToMediaStore } from "../../tts/tts-audio-store.js";
+import {
+  getResolvedSpeechProviderConfig,
+  resolveSpeechProviderRawConfig,
+  resolveSpeechProviderTimeoutMs,
+} from "../../tts/tts-provider-resolution.js";
+import type { SpeechProviderConfig, TtsResult } from "../../tts/tts-runtime-types.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
 import { resolveTtsPersonaList } from "../../tts/tts-settings.js";
+import type { TtsProviderConfigPreparer } from "../../tts/tts-synthesis-support.js";
+import { textToSpeechCore } from "../../tts/tts-synthesis.js";
 import {
   getTtsProviderAsync,
   listTtsPersonas,
@@ -23,14 +34,12 @@ import {
   resolveExplicitTtsOverridesAsync,
   resolveTtsConfig,
   resolveTtsPrefsPathAsync,
-  textToSpeech,
 } from "../../tts/tts.js";
 import { getTtsCommandSecretTargetIds } from "../command-secret-targets.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { writeOutputAsset } from "../media-output.js";
 import type { CapabilityEnvelope, CapabilityTransport } from "./result-types.js";
 import {
-  pinRuntimeConfigSnapshot,
   providerHasGenericConfig,
   resolveCapabilityProviderAgentId,
   resolveLocalCapabilityRuntimeConfig,
@@ -80,30 +89,44 @@ export async function runTtsConvert(params: {
       params.provider ??
       resolveModelRefOverride(params.modelId).provider ??
       (await getTtsProviderAsync(ttsConfig, prefsPath));
-    const effectiveCfg = await injectTtsAuthProfileApiKey({
-      cfg,
-      provider: ttsProvider,
-      channelId: params.channel,
-    });
-    if (effectiveCfg !== cfg) {
-      pinRuntimeConfigSnapshot(effectiveCfg);
-    }
+    const selectedProvider = canonicalizeSpeechProviderId(ttsProvider, cfg) ?? ttsProvider;
     const overrides = await resolveExplicitTtsOverridesAsync({
-      cfg: effectiveCfg,
+      cfg,
       prefsPath,
       provider: params.provider,
       modelId: params.modelId,
       voiceId: params.voiceId,
       channelId: params.channel,
     });
-    const localResult = await textToSpeech({
-      text: params.text,
-      cfg: effectiveCfg,
-      prefsPath,
-      channel: params.channel,
-      overrides,
-      disableFallback: Boolean(overrides.provider),
-    });
+    const localResult = await textToSpeechCore(
+      {
+        text: params.text,
+        cfg,
+        prefsPath,
+        channel: params.channel,
+        overrides,
+        disableFallback: Boolean(overrides.provider),
+      },
+      persistTtsAudioToMediaStore,
+      async (context) => {
+        if (context.provider.id !== selectedProvider) {
+          return context.providerConfig;
+        }
+        return await prepareTtsProviderApiKey({
+          ...context,
+          rawProviderConfig: {
+            ...resolveSpeechProviderRawConfig({
+              rawConfig: { ...ttsConfig.rawConfig },
+              providerId: context.provider.id,
+              provider: context.provider,
+              cfg: context.cfg,
+            }).providerConfig,
+            ...context.personaProviderConfig,
+          },
+          operation: "synthesis",
+        });
+      },
+    );
     if (!localResult.success || !localResult.audioPath) {
       throw new Error(localResult.error ?? "TTS conversion failed");
     }
@@ -139,98 +162,59 @@ export async function runTtsConvert(params: {
   } satisfies CapabilityEnvelope;
 }
 
-async function injectTtsAuthProfileApiKey(params: {
-  cfg: OpenClawConfig;
-  provider?: string;
-  channelId?: string;
-}): Promise<OpenClawConfig> {
-  const { cfg } = params;
-  if (!params.provider) {
-    return cfg;
+async function prepareTtsProviderApiKey(
+  params: Parameters<TtsProviderConfigPreparer>[0] & {
+    rawProviderConfig: SpeechProviderConfig;
+    operation: "synthesis" | "voices";
+  },
+): Promise<SpeechProviderConfig> {
+  if (
+    Object.hasOwn(params.rawProviderConfig, "apiKey") ||
+    normalizeOptionalString(params.providerConfig.apiKey)
+  ) {
+    return params.providerConfig;
   }
-  const providerId =
-    canonicalizeSpeechProviderId(params.provider, cfg) ??
-    normalizeLowercaseStringOrEmpty(params.provider);
-  if (!providerId) {
-    return cfg;
-  }
-  const effectiveTtsConfig = resolveTtsConfig(cfg, { channelId: params.channelId });
-  if (ttsProviderConfigHasApiKey(effectiveTtsConfig.providerConfigs[providerId])) {
-    return cfg;
-  }
-
-  const channelId = normalizeOptionalString(params.channelId);
-  const channelKey =
-    isObjectRecord(cfg.channels) && channelId
-      ? Object.hasOwn(cfg.channels, channelId)
-        ? channelId
-        : Object.keys(cfg.channels).find(
-            (key) => normalizeLowercaseStringOrEmpty(key) === channelId.toLowerCase(),
-          )
-      : undefined;
-  let channel = channelKey ? cfg.channels?.[channelKey] : undefined;
-  const channelProvider = isObjectRecord(channel)
-    ? findTtsProviderConfig(channel.tts, providerId, cfg)
-    : undefined;
-  const existing = channelProvider ?? findTtsProviderConfig(cfg.tts, providerId, cfg);
-  if (ttsProviderConfigHasApiKey(existing?.value)) {
-    return cfg;
+  const checkDestination = () =>
+    params.provider.canUseSavedModelApiKey?.(
+      {
+        cfg: params.cfg,
+        agentDir: params.agentDir,
+        selectedExplicitly: params.selectedExplicitly,
+        providerConfig: params.providerConfig,
+        timeoutMs: params.timeoutMs,
+      },
+      params.operation,
+    );
+  let allowed: boolean | undefined;
+  if (params.operation === "voices" && params.provider.canUseSavedModelApiKey) {
+    allowed = await checkDestination();
+    if (allowed === undefined) {
+      return params.providerConfig;
+    }
   }
   const auth = await resolveApiKeyForProviderCore({
-    provider: providerId,
-    cfg,
+    provider: params.provider.id,
+    cfg: params.cfg,
+    agentDir: params.agentDir,
+    signal: params.signal,
   }).catch(() => undefined);
   if (!auth?.apiKey || auth.mode !== "api-key") {
-    return cfg;
+    return params.providerConfig;
   }
-
-  if (channelProvider && channelKey) {
-    channel = cfg.channels?.[channelKey];
-    if (!isObjectRecord(channel)) {
-      return cfg;
+  if (auth.profileId) {
+    if (params.operation === "synthesis") {
+      allowed = await checkDestination();
+    }
+    if (allowed === undefined) {
+      return params.providerConfig;
+    }
+    if (!allowed) {
+      throw new Error(
+        `The saved Models key for ${params.provider.id} cannot be used at this speech destination. Configure tts.providers.${params.provider.id}.apiKey for that URL.`,
+      );
     }
   }
-  const rawTts = channelProvider && isObjectRecord(channel) ? channel.tts : cfg.tts;
-  const tts = isObjectRecord(rawTts) ? { ...rawTts } : {};
-  const key = existing?.key ?? providerId;
-  const providerConfig = {
-    ...(isObjectRecord(existing?.value) ? existing.value : {}),
-    apiKey: auth.apiKey,
-  };
-  tts.providers = {
-    ...(isObjectRecord(tts.providers) ? tts.providers : {}),
-    [key]: providerConfig,
-  };
-  return channelProvider && channelKey && isObjectRecord(channel)
-    ? { ...cfg, channels: { ...cfg.channels, [channelKey]: { ...channel, tts } } }
-    : { ...cfg, tts };
-}
-
-function findTtsProviderConfig(
-  tts: unknown,
-  providerId: string,
-  cfg: OpenClawConfig,
-): { key: string; value: unknown } | undefined {
-  if (!isObjectRecord(tts)) {
-    return undefined;
-  }
-  const providers = isObjectRecord(tts.providers) ? tts.providers : undefined;
-  const exact = providers?.[providerId];
-  if (exact !== undefined) {
-    return { key: providerId, value: exact };
-  }
-  for (const [key, value] of Object.entries(providers ?? {})) {
-    if (
-      normalizeLowercaseStringOrEmpty(canonicalizeSpeechProviderId(key, cfg) ?? key) === providerId
-    ) {
-      return { key, value };
-    }
-  }
-  return undefined;
-}
-
-function ttsProviderConfigHasApiKey(value: unknown): boolean {
-  return isObjectRecord(value) && "apiKey" in value;
+  return { ...params.providerConfig, apiKey: auth.apiKey };
 }
 
 export async function runTtsProviders(transport: CapabilityTransport, rawAgentId?: string) {
@@ -320,14 +304,28 @@ export async function runTtsVoices(providerRaw?: string) {
   const prefsPath = await resolveTtsPrefsPathAsync(config);
   const provider =
     normalizeOptionalString(providerRaw) || (await getTtsProviderAsync(config, prefsPath));
-  const effectiveCfg = await injectTtsAuthProfileApiKey({ cfg, provider });
-  if (effectiveCfg !== cfg) {
-    pinRuntimeConfigSnapshot(effectiveCfg);
-  }
+  const selectedProvider = getSpeechProvider(provider, cfg);
+  const prepared = selectedProvider
+    ? await prepareTtsProviderApiKey({
+        cfg,
+        provider: selectedProvider,
+        providerConfig: getResolvedSpeechProviderConfig(config, selectedProvider.id, cfg),
+        rawProviderConfig: resolveSpeechProviderRawConfig({
+          rawConfig: { ...config.rawConfig },
+          providerId: selectedProvider.id,
+          provider: selectedProvider,
+          cfg,
+        }).providerConfig,
+        timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: selectedProvider }),
+        operation: "voices",
+        signal: getAsyncWorkSignal(),
+      })
+    : undefined;
   return await listSpeechVoices({
     provider,
-    cfg: effectiveCfg,
-    config: resolveTtsConfig(effectiveCfg),
+    cfg,
+    config,
+    apiKey: normalizeOptionalString(prepared?.apiKey),
   });
 }
 

@@ -16,6 +16,7 @@ import {
   executeTtsProviderAttempts,
   sanitizeTtsErrorForLog,
   withOwnedTtsRequest,
+  type TtsProviderConfigPreparer,
 } from "./tts-synthesis-support.js";
 
 export type TtsAudioPersistence = (params: {
@@ -29,8 +30,9 @@ export type TtsAudioPersistence = (params: {
 export async function textToSpeechCore(
   params: SpeechSynthesisParams,
   persistTtsAudio: TtsAudioPersistence,
+  prepareProviderConfig?: TtsProviderConfigPreparer,
 ): Promise<TtsResult> {
-  const synthesis = await synthesizeSpeech(params);
+  const synthesis = await synthesizeSpeechWithProviderConfig(params, prepareProviderConfig);
   params.signal?.throwIfAborted();
   if (!synthesis.success || !synthesis.audioBuffer || !synthesis.fileExtension) {
     return {
@@ -134,10 +136,23 @@ type SpeechSynthesisParams = {
   accountId?: string;
 };
 
-export async function synthesizeSpeech(params: SpeechSynthesisParams): Promise<TtsSynthesisResult> {
+export function synthesizeSpeech(params: SpeechSynthesisParams): Promise<TtsSynthesisResult> {
+  return synthesizeSpeechWithProviderConfig(params);
+}
+
+async function synthesizeSpeechWithProviderConfig(
+  params: SpeechSynthesisParams,
+  prepareProviderConfig?: TtsProviderConfigPreparer,
+): Promise<TtsSynthesisResult> {
   params.signal?.throwIfAborted();
   assertSpeechRuntimeAvailable();
-  return synthesizeSpeechInternal(params, params.text, normalizeSpeechText(params.text));
+  return synthesizeSpeechInternal(
+    params,
+    params.text,
+    normalizeSpeechText(params.text),
+    false,
+    prepareProviderConfig,
+  );
 }
 
 export async function synthesizeTalkSpeech(
@@ -160,6 +175,7 @@ async function synthesizeSpeechInternal(
   requestText: string,
   synthesisText: string,
   isTalk = false,
+  prepareProviderConfig?: TtsProviderConfigPreparer,
 ): Promise<TtsSynthesisResult> {
   return await withOwnedTtsRequest(
     {
@@ -182,6 +198,7 @@ async function synthesizeSpeechInternal(
       const run = (signal?: AbortSignal): Promise<TtsSynthesisResult> =>
         executeTtsProviderAttempts({
           ...setup,
+          prepareProviderConfig,
           isTalk,
           synthesisText,
           providerOverrides: params.overrides?.providerOverrides,
