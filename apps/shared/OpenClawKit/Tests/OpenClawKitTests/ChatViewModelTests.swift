@@ -14457,19 +14457,27 @@ struct ChatViewModelSessionManagementTests {
         }
     }
 
-    @Test @MainActor func `a late archive reply leaves the chat opened after it alone`() async {
+    @Test(arguments: [false, true])
+    @MainActor func `a late archive reply leaves the chat opened after it alone`(isSameAgent: Bool) async {
         var openedSessions: [String] = []
         var archivedCount = 0
         let model = OpenClawChatViewModel(
             sessionKey: "agent:main:side",
             transport: TestChatTransport(historyResponses: []),
             onSessionChanged: { openedSessions.append($0) })
+        defer { model.detachTransport() }
         model.onCurrentSessionArchived = { archivedCount += 1 }
         let side = sessionEntry(key: "agent:main:side", sessionId: "side-session")
         model.sessions = [side]
         let archive = model.setSessionArchived(side, archived: true)
-        model.detachTransport()
+        if isSameAgent {
+            model.pendingCachedSelection = ("agent:main:next", Task {})
+        } else {
+            model.detachTransport()
+        }
         #expect(await archive?.value == true)
+        #expect(model.sessionKey == side.key)
+        #expect(model.pendingCachedSelection?.key == (isSameAgent ? "agent:main:next" : nil))
         #expect(openedSessions.isEmpty)
         #expect(archivedCount == 0)
     }

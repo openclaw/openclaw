@@ -558,7 +558,7 @@ extension OpenClawChatViewModel {
     }
 
     private func leaveCurrentSession(archived: Bool) {
-        guard !self.isTransportDetached else { return }
+        guard !self.isTransportDetached, self.pendingCachedSelection == nil else { return }
         self.switchSession(to: self.resolvedMainSessionKey)
         if archived { self.onCurrentSessionArchived?() }
     }

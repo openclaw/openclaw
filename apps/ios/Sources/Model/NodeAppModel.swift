@@ -3999,6 +3999,7 @@ extension NodeAppModel {
     }
 
     func openChatWasArchived() {
+        guard self.chatPresentation.viewModel?.isAttachmentOwnerPinned != true else { return }
         self.archivedOpenChatCount &+= 1
     }
 
