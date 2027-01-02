@@ -104,6 +104,11 @@ async function renderPrompt(
   }
 }
 
+async function settleRenders<T>(renders: Promise<T>[]): Promise<T[]> {
+  await Promise.allSettled(renders);
+  return await Promise.all(renders);
+}
+
 async function verifyEfforts(
   connection: LlamaServerConnection,
   model: unknown,
@@ -128,7 +133,7 @@ async function verifyEfforts(
         ]),
   ];
   const renderTurns = (effort: string) =>
-    Promise.all(
+    settleRenders(
       turns.map((turn) => {
         const body: Record<string, unknown> = { model, ...turn, reasoning_effort: effort };
         if (effort === "none") {
@@ -138,7 +143,7 @@ async function verifyEfforts(
       }),
     );
   const candidates = listed.filter((effort) => effort !== "none");
-  const [unknown, off, ...rendered] = await Promise.all(
+  const [unknown, off, ...rendered] = await settleRenders(
     [UNKNOWN_EFFORT, "none", ...candidates].map(renderTurns),
   );
   const accepted = candidates.flatMap((effort, index) => {

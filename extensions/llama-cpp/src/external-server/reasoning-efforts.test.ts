@@ -2,7 +2,7 @@ import { json } from "node:stream/consumers";
 import type { ProviderPrepareDynamicModelContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { withServer } from "openclaw/plugin-sdk/test-env";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { llamaCppProviderDiscovery } from "../../provider-discovery.js";
 import { modelConfig } from "./external-server.test-support.js";
 import { prepareLlamaServerDynamicModel } from "./provider.js";
@@ -42,6 +42,7 @@ async function withModel(
     props: Record<string, unknown>;
     rows: Record<string, unknown>[];
     renders: RenderRequest[];
+    unanswered: Set<unknown>;
     baseUrl: string;
     efforts: (provider?: Partial<ModelProviderConfig>) => Promise<unknown>;
   }) => Promise<void>,
@@ -50,6 +51,7 @@ async function withModel(
   const props: Record<string, unknown> = { chat_template: "template", chat_template_caps: caps };
   const rows: Record<string, unknown>[] = [{ id: "model" }];
   const renders: RenderRequest[] = [];
+  const unanswered = new Set<unknown>();
   await withServer(
     (request, response) => {
       response.setHeader("Content-Type", "application/json");
@@ -62,6 +64,8 @@ async function withModel(
         renders.push({ url: request.url, authorization: request.headers.authorization, body });
         const prompt = render(body.reasoning_effort, readTurn(body), body.model);
         if (prompt === undefined) {
+          unanswered.add(response);
+          response.once("close", () => unanswered.delete(response));
           return;
         }
         response.statusCode = typeof prompt === "number" ? prompt : 200;
@@ -87,7 +91,7 @@ async function withModel(
         ]);
         return found.length === 1 ? found[0]?.[1] : found;
       };
-      await run({ props, rows, renders, baseUrl, efforts });
+      await run({ props, rows, renders, unanswered, baseUrl, efforts });
     },
   );
 }
@@ -250,6 +254,20 @@ it("stops waiting for a stalled template after the provider timeout", async () =
       ["stalled", undefined],
       ["healthy", ["none", "low", "high", "xhigh"]],
     ]);
+  });
+});
+
+it.each(["low", "high"])("closes a stalled %s render after a low render fails", async (stalled) => {
+  const render: Render = (effort, turn, model) => {
+    if (effort === "low" && turn === "chat") {
+      return 503;
+    }
+    return effort === stalled && turn === "tools" ? undefined : qwen(effort, turn, model);
+  };
+  await withModel(render, async ({ efforts, renders, unanswered }) => {
+    await expect(efforts({ timeoutSeconds: 1 })).resolves.toBeUndefined();
+    expect(renders).toHaveLength(15);
+    await vi.waitFor(() => expect(unanswered.size).toBe(0));
   });
 });
 
