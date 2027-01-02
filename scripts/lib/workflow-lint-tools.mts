@@ -1316,7 +1316,12 @@ function repositoryScript(
   if (!cachePathAllowed(path, root) || !lstatSync(path).isFile()) {
     return undefined;
   }
-  const resolved = realpathSync.native(path);
+  let resolved: string;
+  try {
+    resolved = realpathSync.native(path);
+  } catch {
+    return undefined;
+  }
   if (!resolved.startsWith(root + sep)) {
     return undefined;
   }
