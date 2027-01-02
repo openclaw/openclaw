@@ -31,8 +31,17 @@ type SyncedSkillSelection = Pick<SyncedSkillGeneration, "contextKey" | "identity
   destination: string | null;
 };
 
+export type SyncedGuestCopy = {
+  owner: string;
+  destination: string;
+  revision: string;
+  host: string;
+  retired?: true;
+};
+
 export type SyncedSkillRuntime = {
   generations: SyncedSkillGeneration[];
+  guestCopies?: SyncedGuestCopy[];
   selections?: SyncedSkillSelection[];
   legacyRetirements?: (SyncedSkillSelection & {
     destination: string;
@@ -62,6 +71,20 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
   if (
     !isRecord(value) ||
     !Array.isArray(value.generations) ||
+    (value.guestCopies !== undefined &&
+      (!Array.isArray(value.guestCopies) ||
+        value.guestCopies.some(
+          (copy) =>
+            !isRecord(copy) ||
+            !isSkillRuntimeDestination(copy.destination) ||
+            typeof copy.host !== "string" ||
+            !/^\d+:\d+:-?\d+$/u.test(copy.host) ||
+            (copy.retired !== undefined && copy.retired !== true) ||
+            typeof copy.owner !== "string" ||
+            !/^[a-f0-9]{64}$/u.test(copy.owner) ||
+            typeof copy.revision !== "string" ||
+            !/^[a-f0-9]{64}$/u.test(copy.revision),
+        ))) ||
     (value.selections !== undefined &&
       (!Array.isArray(value.selections) || !value.selections.every(validSelection))) ||
     (value.legacyRetirements !== undefined &&
@@ -121,6 +144,35 @@ export function skillRuntimeDestinations(runtime?: SyncedSkillRuntime): Set<stri
   return paths;
 }
 
+export function obsoleteSkillDestinations(
+  runtime: SyncedSkillRuntime,
+  retirement: SyncedSkillRuntime,
+  destinations: unknown,
+  published: Iterable<string> = [],
+) {
+  const obsolete = skillRuntimeDestinations(runtime);
+  for (const destination of published) {
+    obsolete.add(destination);
+  }
+  for (const copy of runtime.guestCopies ?? []) {
+    obsolete.add(copy.destination);
+  }
+  for (const copy of retirement.guestCopies ?? []) {
+    obsolete.delete(copy.destination);
+  }
+  for (const name of skillRuntimeDestinations(retirement)) {
+    obsolete.delete(name);
+  }
+  if (isRecord(destinations)) {
+    for (const name of Object.values(destinations)) {
+      if (typeof name === "string") {
+        obsolete.delete(name);
+      }
+    }
+  }
+  return obsolete;
+}
+
 export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {
   const latest = new Map<string, SyncedSkillGeneration>();
   const candidates = new Map<string, SyncedSkillGeneration>();
@@ -152,7 +204,7 @@ export async function planSkillRetirement(
   qualified: readonly SyncedSkillGeneration[],
   verifyNode: (arch: LinuxNodeRuntimeArch) => Promise<boolean>,
   registeredConsumers?: readonly string[],
-) {
+): Promise<SyncedSkillRuntime | undefined> {
   const live = new Map(qualified.map((row) => [generationSlot(row), row]));
   const selected = new Map(
     runtime.selections?.map((row) => [generationSlot(row), row.destination]),

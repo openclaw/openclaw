@@ -8,6 +8,7 @@ export const databaseWorkerExtensionTestRoots = [
 
 export const databaseWorkerExtensionTestFiles = [
   "extensions/file-transfer/src/workspace-service.test.ts",
+  "extensions/openshell/src/backend.exec-workdir.test.ts",
   "extensions/openshell/src/backend.memory-resource.test.ts",
   "extensions/google/research-gateway.test.ts",
   "extensions/deep-research/src/jobs.test.ts",

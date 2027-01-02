@@ -139,6 +139,9 @@ export const vitestDeclaredInputs = [
   ["test/scripts/ios-lifecycle-workflow.test.ts", "scripts/ios-access-restart-proof.mjs"],
   ["test/scripts/ios-lifecycle-workflow.test.ts", "test/scripts/fixtures/ios-access-restart.mjs"],
   ["test/scripts/mac-elevation-host.test.ts", "scripts/codesign-mac-app.sh"],
+  ["test/scripts/model-usage.test.ts", "skills/model-usage/scripts/model_usage.mjs"],
+  ["test/scripts/model-usage.test.ts", "skills/model-usage/SKILL.md"],
+  ["test/scripts/model-usage.test.ts", "scripts/prepare-skill-helpers.mjs"],
   [
     "test/scripts/openai-chat-tools-readiness.test.ts",
     "scripts/e2e/lib/openai-chat-tools/scenario.sh",

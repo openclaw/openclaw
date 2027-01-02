@@ -667,7 +667,13 @@ describe("openshell backend manager", () => {
       stdout: trustedOpenShellRuntimeOutput(),
       stderr: "",
     });
-    sandboxMocks.runSshSandboxCommand.mockResolvedValueOnce({
+    const sessions: { host: string }[] = [];
+    cliMocks.createOpenShellSshSession.mockImplementation(async () => {
+      const session = { host: `openshell-test-${sessions.length}` };
+      sessions.push(session);
+      return session;
+    });
+    sandboxMocks.runSshSandboxCommand.mockResolvedValue({
       stdout: Buffer.from("1\n"),
       stderr: Buffer.alloc(0),
       code: 0,
@@ -688,7 +694,15 @@ describe("openshell backend manager", () => {
       }),
     ).rejects.toThrow("synthetic staging failure");
 
-    expect(sandboxMocks.disposeSshSandboxSession).toHaveBeenCalledTimes(2);
+    expect(sandboxMocks.prepareSshSandboxExec).toHaveBeenCalledWith(
+      expect.objectContaining({ session: sessions.at(-1) }),
+    );
+    expect(sandboxMocks.disposeSshSandboxSession.mock.calls).toEqual(
+      sessions.map((session) => [session]),
+    );
+    expect(sandboxMocks.disposeSshSandboxSession.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      expectDefined(sandboxMocks.prepareSshSandboxExec.mock.invocationCallOrder[0], "exec staging"),
+    );
   });
 
   it("drops non-directory materialized sandbox skills from mirror downloads", async () => {

@@ -308,6 +308,35 @@ it.each(["wrong-platform", "writable", "covered", "unavailable"] as const)(
   },
 );
 
+it.each(["native", "released"] as const)(
+  "starts the %s deadline before acquiring the workspace",
+  async (kind) => {
+    const f = setup();
+    const deadline = new AbortController();
+    const expired = new Error("workspace wait timed out");
+    using timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const prepare = vi.fn(async (signal?: AbortSignal) => {
+      expect(timer).toHaveBeenCalledOnce();
+      expect(signal).toBe(deadline.signal);
+      deadline.abort(expired);
+    });
+    const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+    const backend = {
+      ...f.input.backend,
+      id: "openshell",
+      skillRuntimeTransport: { prepare, runCommand },
+    };
+    const result =
+      kind === "native"
+        ? admitSandboxSkillRuntime({ ...f.input, backend })
+        : canRunReleasedSkill(backend);
+    await expect(result).rejects.toBe(expired);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(f.stage).not.toHaveBeenCalled();
+  },
+);
+
 it("joins cancellation to the in-flight guest probe", async () => {
   const f = setup();
   const controller = new AbortController();
@@ -591,6 +620,7 @@ it.skipIf(process.platform !== "linux").for([
       `require("node:fs").appendFileSync(${JSON.stringify(attempts)}, (process.env.OPENCLAW_TEST_PROFILE ?? "absent") + "\\n");`,
     );
     await fs.writeFile(path.join(root, ".env"), "OPENCLAW_TEST_PROFILE=workspace\n");
+
     await fs.writeFile(
       wrapper,
       `#!/bin/sh\nexport OPENCLAW_WRAPPER_CONTROL=qualified\nexec ${shellEscape(executable)} --require ./observe.cjs "$@"\n`,
@@ -621,6 +651,10 @@ it.skipIf(process.platform !== "linux").for([
       return { code: result.status, stdout: result.stdout, stderr: result.stderr };
     });
     const input = { ...f.input, stage: undefined };
+    await fs.writeFile(
+      path.join(root, "bunfig.toml"),
+      'preload = ["./missing-workspace-preload.mjs"]\n',
+    );
     const admission = await admitSandboxSkillRuntime(input);
     const requiredRuntime = {
       kind: "installed" as const,
@@ -630,7 +664,13 @@ it.skipIf(process.platform !== "linux").for([
     if (family === "bun") {
       const control = spawnSync(
         executable,
-        ["--no-env-file", "--no-install", "-e", "console.log(process.env.OPENCLAW_TEST_PROFILE)"],
+        [
+          "--config=/dev/null",
+          "--no-env-file",
+          "--no-install",
+          "-e",
+          "console.log(process.env.OPENCLAW_TEST_PROFILE)",
+        ],
         { cwd: root, env: { PATH: bin }, encoding: "utf8" },
       );
       if (control.status !== 0 || control.stdout.trim() === "workspace") {
@@ -699,6 +739,20 @@ it.skipIf(process.platform !== "linux").for([
         env: { PATH: bin },
       });
       expect(stdout.trim()).toBe("absent");
+    }
+    if (family === "node") {
+      for (const [version, kind] of [
+        ["26.15.0", "pending"],
+        ["26.15.1", "installed"],
+        ["27.0.0-alpha.0.3.0", "pending"],
+        ["27.0.0-alpha.0.4.0", "installed"],
+      ]) {
+        await fs.writeFile(
+          path.join(root, "observe.cjs"),
+          `Object.defineProperty(process.versions, "node", { value: "${version}" });`,
+        );
+        expect((await admitSandboxSkillRuntime({ ...input, requiredRuntime })).kind).toBe(kind);
+      }
     }
     shadowCommand = true;
     expect((await admitSandboxSkillRuntime(input)).kind).toBe("pending");

@@ -204,6 +204,8 @@ describe("CI changed Node test plan", () => {
       "test/scripts/check-deadcode-exports.test.ts",
     ],
     ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
+    ["skills/model-usage/scripts/model_usage.mjs", "test/scripts/model-usage.test.ts"],
+    ["scripts/prepare-skill-helpers.mjs", "test/scripts/model-usage.test.ts"],
     [
       "scripts/perf/checkout-diff-index-measure.mjs",
       "test/scripts/checkout-diff-index-measure.test.ts",

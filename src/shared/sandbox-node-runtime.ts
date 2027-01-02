@@ -9,7 +9,7 @@ export const SANDBOX_NODE_REPAIR_REQUIRED = "SANDBOX_NODE_REPAIR_REQUIRED";
 export const SANDBOX_NODE_ASSETS = "dist/assets/sandbox-node";
 export const SANDBOX_NODE_ARCHIVE = `node-v${NODE_RUNTIME_VERSION}-linux.tar.zst`;
 export const SANDBOX_JS_EXEC = `/bin/sh -c 'unset NODE_OPTIONS NODE_PATH && exec "$@"' openclaw-skill`;
-export const SANDBOX_BUN_FLAGS = "--no-env-file --no-install";
+export const SANDBOX_BUN_FLAGS = "--config=/dev/null --no-env-file --no-install";
 
 export type VerifiedSandboxNode = {
   executable: string;

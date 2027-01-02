@@ -119,7 +119,7 @@ it.skipIf(process.platform === "win32")(
         workspaceRoot: path.join(state.root, "sandboxes"),
         docker: { user: "1000", network: "none" },
       },
-      { skills: { load: { watch: false } } },
+      { skills: { allowBundled: [], load: { watch: false } } },
     );
     setRuntimeConfigSnapshot(config);
     using owner = custody.acquireOwner(state.root);
@@ -208,7 +208,9 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
     workspaceRoot: path.join(state.root, "sandboxes"),
     workspaceAccess: "rw",
   } as const;
-  const config = custody.createConfig(sandbox, { skills: { load: { watch: false } } });
+  const config = custody.createConfig(sandbox, {
+    skills: { allowBundled: [], load: { watch: false } },
+  });
   const { skillsWorkspaceDir } = resolveSandboxWorkspaceLayoutPaths({
     cfg: { ...sandbox, scope: "session" },
     rawSessionKey: sessionKey,

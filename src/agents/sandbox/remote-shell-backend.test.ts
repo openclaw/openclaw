@@ -756,9 +756,13 @@ const sessionFor = (
     buildCommand: ({ remoteCommand }) => ({ argv: argv(remoteCommand), env, cwd: root }),
   });
 
-it.runIf(process.platform === "linux" || process.platform === "darwin").each([false, true])(
-  "checks SSH helpers in the seeded workspace without uploading skills (exec prefix=%s)",
-  async (configured) => {
+it.runIf(process.platform === "linux" || process.platform === "darwin").each([
+  { backendId: "ssh", configured: false, label: "SSH" },
+  { backendId: "ssh", configured: true, label: "SSH" },
+  { backendId: "crabbox", configured: true, label: "crabbox" },
+])(
+  "checks $backendId helpers in the seeded workspace without uploading skills (exec prefix=$configured)",
+  async ({ backendId, configured, label }) => {
     const root = await fs.realpath(tempDirs.make("remote-skill-probe-"));
     const workspace = path.join(root, "source");
     const skillsWorkspaceDir = path.join(root, "materialized");
@@ -782,7 +786,12 @@ it.runIf(process.platform === "linux" || process.platform === "darwin").each([fa
       .fn<() => Promise<RemoteShellSandboxSession>>()
       .mockResolvedValueOnce(bootstrap)
       .mockResolvedValue(session);
-    const backend = await createBackend(workspace, createSession, { cfg, skillsWorkspaceDir });
+    const backend = await createBackend(
+      workspace,
+      createSession,
+      { cfg, skillsWorkspaceDir },
+      { backendId },
+    );
     const stage = vi.fn();
     const params = {
       backend,
@@ -826,7 +835,7 @@ it.runIf(process.platform === "linux" || process.platform === "darwin").each([fa
     await fs.unlink(runtime);
     expect(await admitSandboxSkillRuntime(params)).toMatchObject({
       kind: "pending",
-      reason: expect.stringContaining("non-interactive SSH"),
+      reason: expect.stringContaining(`non-interactive ${label}`),
     });
     expect(await admitSandboxSkillRuntime({ ...params, requiredRuntime })).toMatchObject({
       kind: "pending",

@@ -429,6 +429,7 @@ describe("durable sandbox runtime generations", () => {
     const first = await resolve();
     workspaceDir = path.join(path.dirname(workspaceDir), "another-repository");
     const second = await resolve("agent:another:shared-reservation");
+    await expectRuntime("reserved-1", { workspaceDir: originalWorkspace, runtimeState: "ready" });
     expect(second).toMatchObject({
       runtimeId: first?.runtimeId,
       workspaceDir,
