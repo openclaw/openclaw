@@ -113,7 +113,7 @@ export function ApprovalsPage() {
   };
   const connecting = () => {
     const snapshot = view().gatewaySource?.snapshot;
-    return snapshot?.phase === "connecting" && !snapshot.offlineStable;
+    return snapshot?.phase === "connecting" && !snapshot.lastError;
   };
   const historyItems = createMemo(() => view().items);
   const formatResolvedAt = createMemo(

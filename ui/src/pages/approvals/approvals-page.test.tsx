@@ -292,12 +292,14 @@ it("keeps history and grants through a blip without allowing offline actions", a
   expect(p.page.textContent).not.toContain("Retained automation");
 });
 
-it("offers reconnection only once the initial connection has stalled", () => {
+it("offers reconnection after a failed first connection, not a slow one", () => {
   const p = createPage({ phase: "connecting" });
   expect(p.text(".standing-grants-empty")).toContain("Loading…");
-  expect(p.text(".settings-section:last-child")).toContain("Loading…");
+  expect(p.query("#approval-history-title")?.closest("section")?.textContent).toContain("Loading…");
   expect(p.page.textContent).not.toContain("Reconnect to load approval history.");
   p.updateGateway({ offlineStable: true });
+  expect(p.page.textContent).not.toContain("Reconnect to load approval history.");
+  p.updateGateway({ lastError: "Connection interrupted" });
   expect(p.page.textContent).toContain("Reconnect to load approval history.");
 });
 
