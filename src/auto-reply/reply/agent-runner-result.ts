@@ -8,6 +8,7 @@ import {
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { createAgentReplyDeliveryId } from "../../infra/outbound/agent-reply-delivery.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
@@ -351,16 +352,28 @@ export async function finalizeReplyAgentRun(
             : undefined;
           const pendingFinalDeliveryIntentId = crypto.randomUUID();
           const expectedSessionId = activeSessionEntry?.sessionId ?? followupRun.run.sessionId;
+          const deliverySource = {
+            agentId: followupRun.run.agentId,
+            sessionId: expectedSessionId,
+            sessionKey,
+          };
           const pendingFinalDeliveries = sendableFinalPayloads.map((payload) => {
-            const deliveryId = crypto.randomUUID();
+            const deliveryId =
+              sessionKey &&
+              sendableFinalPayloads.length === 1 &&
+              followupRun.run.inputProvenance?.sourceTool === "restart"
+                ? createAgentReplyDeliveryId(
+                    { ...deliverySource, sessionKey, runId: context.runId },
+                    sendableFinalPayloads,
+                    runResult,
+                  )
+                : crypto.randomUUID();
             setReplyPayloadMetadata(payload, {
               pendingFinalDeliveryCompletion: {
                 commandOwnerReference,
-                agentId: followupRun.run.agentId,
+                ...deliverySource,
                 deliveryId,
                 intentId: pendingFinalDeliveryIntentId,
-                sessionId: expectedSessionId,
-                sessionKey,
                 storePath,
               },
             });

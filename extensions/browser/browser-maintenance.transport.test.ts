@@ -1,15 +1,23 @@
 import type { AddressInfo } from "node:net";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { assert, expect, it, onTestFinished } from "vitest";
 import { closeTrackedBrowserTabsForSessions } from "./browser-maintenance.js";
 import { setupMaintenance } from "./browser-maintenance.test-support.js";
 import { resolveCdpTabOwnership } from "./src/browser/cdp.helpers.js";
 import { createCdpFixture, cdpResult } from "./src/browser/cdp.test-support.js";
+import {
+  createPageSession,
+  resetChromeMcpSessionsForTest,
+  setChromeMcpSessionFactoryForTest,
+  textResult,
+} from "./src/browser/chrome-mcp.test-support.js";
 import { resolveBrowserConfig } from "./src/browser/config.js";
 import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./src/browser/constants.js";
 import * as registry from "./src/browser/session-tab-registry.js";
+import { stopBrowserControlService } from "./src/control-service.js";
 
 it("closes owned tabs over their transports and rechecks claims after runtime lookup", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -155,4 +163,66 @@ it("retries sandbox closes until an unreachable tab reaches the retirement age",
   expect(attempts).toBe(3);
   await sweep(BROWSER_TAB_UNREACHABLE_RETIRE_MS + 1);
   expect(attempts).toBe(3);
+});
+
+it("retires an existing-session tab once its browser has refused attachment for a day", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config = {
+      browser: {
+        profiles: {
+          live: { driver: "existing-session" as const, attachOnly: true, userDataDir: state.root },
+        },
+      },
+    };
+    await state.writeConfig(config);
+    setRuntimeConfigSnapshot(config);
+    const refused =
+      "Could not connect to Chrome. Check if Chrome is running.\nCause: Unexpected server response: 403";
+    let failure = refused;
+    let attempts = 0;
+    setChromeMcpSessionFactoryForTest(() =>
+      createPageSession({
+        onTool: {
+          list_pages: () => {
+            attempts++;
+            return textResult(failure, true);
+          },
+        },
+      }),
+    );
+    const tab = {
+      sessionKey: "agent:main:refused",
+      targetId: "chrome-mcp:stale:1",
+      profile: "live",
+      route: { kind: "browser-control" as const },
+    };
+    const warnings: string[] = [];
+    const sweep = (now: number) =>
+      registry.sweepTrackedBrowserTabs({
+        now,
+        idleMs: 1,
+        onWarn: (message) => warnings.push(message),
+      });
+    try {
+      await registry.trackSessionBrowserTab({ ...tab, now: 0 });
+      await sweep(BROWSER_TAB_UNREACHABLE_RETIRE_MS - 1);
+      failure = "Unexpected server response: 403";
+      await sweep(BROWSER_TAB_UNREACHABLE_RETIRE_MS);
+      failure = refused;
+      await expect(sweep(BROWSER_TAB_UNREACHABLE_RETIRE_MS)).resolves.toBe(0);
+      await sweep(BROWSER_TAB_UNREACHABLE_RETIRE_MS + 1);
+      expect(attempts).toBe(3);
+      expect(warnings).toEqual([
+        expect.stringMatching(/^deferred tracked browser tab .*Unexpected server response: 403/s),
+        expect.stringMatching(/^failed to close tracked browser tab /),
+        expect.stringMatching(
+          /^retired unreachable tracked browser tab .*Unexpected server response: 403/s,
+        ),
+      ]);
+    } finally {
+      await registry.untrackSessionBrowserTab(tab);
+      await stopBrowserControlService();
+      await resetChromeMcpSessionsForTest();
+    }
+  });
 });

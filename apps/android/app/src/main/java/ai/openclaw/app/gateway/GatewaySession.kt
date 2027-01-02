@@ -2,6 +2,7 @@ package ai.openclaw.app.gateway
 
 import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.i18n.nativeString
@@ -244,6 +245,8 @@ data class GatewayHelloSummary(
   val bootId: String? = null,
   val recoveryScope: String? = null,
   val appliedConfigHash: String? = null,
+  /** More than one person signs in to this Gateway, so its chats can have an audience. */
+  val hasMultiplePeople: Boolean = false,
 )
 
 internal data class GatewaySessionRouting(
@@ -255,6 +258,7 @@ data class GatewayUpdateAvailableSummary(
   val currentVersion: String?,
   val latestVersion: String?,
   val channel: String?,
+  val commitsBehind: Long?,
 )
 
 internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpdateAvailableSummary? {
@@ -263,6 +267,7 @@ internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpda
     currentVersion = value["currentVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     latestVersion = value["latestVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     channel = value["channel"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
+    commitsBehind = value["commitsBehind"].asLongOrNull(),
   )
 }
 
@@ -862,18 +867,6 @@ class GatewaySession(
     return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
   }
 
-  internal suspend fun loadSourceFavicon(
-    expectedEndpointStableId: String,
-    config: GatewaySourcePreviewConfig,
-    hostname: String,
-    withEnqueue: (() -> Unit) -> Unit,
-  ): GatewayLoadedImage? {
-    if (!config.automaticallyFetchFavicons) return null
-    val conn = readyConnection(expectedEndpointStableId) ?: return null
-    val image = conn.loadSourceFavicon(config, hostname, guardRequestEnqueue(conn, withEnqueue))
-    return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
-  }
-
   suspend fun loadMediaArtifact(
     expectedEndpointStableId: String?,
     sessionKey: String,
@@ -1340,22 +1333,6 @@ class GatewaySession(
         retryPreparingPlayback = playbackRendition,
       )
     }
-
-    suspend fun loadSourceFavicon(
-      config: GatewaySourcePreviewConfig,
-      hostname: String,
-      withEnqueue: (() -> Unit) -> Unit,
-    ): GatewayLoadedImage? =
-      imageLoader.loadFavicon(
-        gatewayUrl = "${if (tlsConfig != null) "https" else "http"}://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}",
-        basePath = config.basePath,
-        hostname = hostname,
-        headers = mediaTransportHeaders(),
-        credentials = controlUiReadCredentials,
-        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
-        preserveProxyAuthorization = hasBasicProxyAuthorization,
-        withEnqueue = withEnqueue,
-      )
 
     suspend fun loadInboundImage(
       basePath: String?,
@@ -2201,6 +2178,7 @@ class GatewaySession(
             bootId = server?.get("bootId").asJsonStringOrNull(),
             recoveryScope = authObj?.get("recoveryScope").asJsonStringOrNull(),
             appliedConfigHash = snapshot?.get("appliedConfigHash").asJsonStringOrNull(),
+            hasMultiplePeople = obj["policy"].asObjectOrNull()?.get("hasMultipleSessionSharingIdentities").asBooleanOrNull() == true,
           ),
       )
     }

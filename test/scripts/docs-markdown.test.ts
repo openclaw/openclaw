@@ -44,6 +44,71 @@ describe("docs Markdown rendering", () => {
     expect(render(outline + "## 模式").document.ids).not.toContain("modes");
   });
 
+  it("keeps historical localized section links on their original routes after retranslation", () => {
+    const source = [
+      "---",
+      "x-i18n:",
+      '  source_headings: ["## Backups and migration"]',
+      "---",
+      '<a id="one-click-deploy" />',
+      "",
+      '<a id="add-a-volume" />',
+      "",
+      "## 备份与迁移",
+    ].join("\n");
+    const md = createDocsMarkdown();
+    const renderRoute = (pageRoute: string, markdown = source) => {
+      const document = parseDocsDocument(markdown, md, { pageRoute });
+      expect(document.collisions).toEqual([]);
+      return md.renderer.render(document.tokens, md.options, document.env);
+    };
+    const html = renderRoute("/zh-CN/install/railway");
+    expect(html).toContain('id="一键部署"');
+    expect(html).toContain('id="%E4%B8%80%E9%94%AE%E9%83%A8%E7%BD%B2"');
+    expect(html).toContain('id="%E6%B7%BB%E5%8A%A0%E5%8D%B7"');
+    expect(html).toMatch(/<h2 [^>]*>.*id="备份和迁移".*备份与迁移<\/h2>/);
+    expect(renderRoute("/zh-CN/platforms/railway")).toContain('id="一键部署"');
+    expect(renderRoute("/zh-CN/install/other")).not.toContain('id="一键部署"');
+    expect(renderRoute("/install/railway")).not.toContain('id="一键部署"');
+    const turkish = renderRoute(
+      "/tr/install/upstash",
+      '---\nx-i18n: {}\n---\n<a id="install-openclaw" />',
+    );
+    expect(turkish).toContain('id="openclaw-ı-yükleme"');
+    expect(turkish).not.toContain('id="openclawı-yükleme"');
+    expect(
+      renderRoute("/zh-CN/install/railway", source + '\n\n<a id="一键部署" />').match(
+        /id="一键部署"/g,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("accepts new handoff links on older translations without an English outline", () => {
+    const md = createDocsMarkdown();
+    const document = parseDocsDocument(
+      [
+        "---",
+        "x-i18n: {}",
+        "---",
+        "## 一键部署",
+        "",
+        "<Steps>",
+        '<Step title="连接">',
+        "设置",
+        "</Step>",
+        "</Steps>",
+      ].join("\n"),
+      md,
+      { pageRoute: "/zh-CN/install/railway" },
+    );
+    const html = md.renderer.render(document.tokens, md.options, document.env);
+    expect(html).toMatch(/<h2 [^>]*>.*id="one-click-deploy".*一键部署<\/h2>/);
+    expect(html).toMatch(
+      /<span id="connect"[^>]*><\/span>\s*<p>OPENCLAW_DOCS_MARKER:stepOpen:[^<]+<\/p>/,
+    );
+    expect(document.collisions).toEqual([]);
+  });
+
   it("preserves nested fence indentation with CRLF", () => {
     const body = '{\n  "features": {\n    "example": "<Tab title=\\"literal\\">"\n  }\n}';
     const yaml = "app:\n  scopes:\n    - chat:write\n  description: |\n    Nested content";
