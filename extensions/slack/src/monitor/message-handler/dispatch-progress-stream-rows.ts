@@ -121,20 +121,54 @@ export function planSlackRolloverCloseout(roll: {
   admittedTaskIds?: ReadonlySet<string>;
   title: string;
 }) {
-  const kept: AnyChunk[] = [{ type: "plan_update", title: roll.title }];
+  const realKept: AnyChunk[] = [{ type: "plan_update", title: roll.title }];
+  const closeoutKept: AnyChunk[] = [{ type: "plan_update", title: roll.title }];
   for (const chunk of roll.full ?? []) {
-    if (
-      chunk.type === "task_update" &&
-      (roll.previous.tasks.has(chunk.id) || roll.admittedTaskIds?.has(chunk.id))
-    ) {
-      kept.push(chunk.status === "in_progress" ? { ...chunk, status: "complete" } : chunk);
+    if (chunk.type !== "task_update") {
+      continue;
+    }
+    const alreadyShown = roll.previous.tasks.has(chunk.id);
+    const newlyAdmitted = !alreadyShown && Boolean(roll.admittedTaskIds?.has(chunk.id));
+    if (!alreadyShown && !newlyAdmitted) {
+      continue;
+    }
+    if (newlyAdmitted && chunk.status === "pending") {
+      continue;
+    }
+    const previousTask = roll.previous.tasks.get(chunk.id);
+    if (chunk.status === "pending" && previousTask) {
+      const keptRow: TaskUpdateChunk = {
+        type: "task_update",
+        id: chunk.id,
+        title: previousTask.title,
+        status: previousTask.status === "in_progress" ? "complete" : previousTask.status,
+        ...(previousTask.details?.source ? { details: previousTask.details.source } : {}),
+        ...(previousTask.output?.source ? { output: previousTask.output.source } : {}),
+      };
+      realKept.push(keptRow);
+      closeoutKept.push(
+        keptRow.status === "pending" ? { ...keptRow, status: "complete" } : keptRow,
+      );
+    } else {
+      realKept.push(chunk.status === "in_progress" ? { ...chunk, status: "complete" } : chunk);
+      closeoutKept.push(
+        chunk.status === "in_progress" || chunk.status === "pending"
+          ? { ...chunk, status: "complete" }
+          : chunk,
+      );
     }
   }
-  return reconcileSlackNativeTaskChunks({
+  const { snapshot } = reconcileSlackNativeTaskChunks({
     previous: roll.previous,
     finalStatus: "complete",
-    chunks: kept,
+    chunks: realKept,
   });
+  const { chunks } = reconcileSlackNativeTaskChunks({
+    previous: roll.previous,
+    finalStatus: "complete",
+    chunks: closeoutKept,
+  });
+  return { chunks, snapshot };
 }
 
 export function resolveSlackRollReason(

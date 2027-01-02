@@ -1463,6 +1463,29 @@ it.each(["final", "progress", "block"] as const)(
   },
 );
 
+it("rotates with acknowledged open rows after a msg_too_long completion append", async () => {
+  const { noteSlackDraftConversationMessage } = await import("../../draft-message-boundaries.js");
+  const sessions = recordNativeSessions();
+  appendSlackStreamMock.mockImplementationOnce(async () => {
+    noteSlackDraftConversationMessage(HUMAN_THREAD_REPLY);
+    throw new TooLongError("", "msg_too_long");
+  });
+  await dispatchNativeProgressScenario([approval("inspect")]);
+  const stopChunks = (mockRecord(stopSlackStreamMock, 0).chunks ?? []) as Array<
+    Record<string, unknown>
+  >;
+  expect(sessions[0]).toBeDefined();
+  expectMockCallArgFields(stopSlackStreamMock, 0, { session: sessions[0] });
+  expect(stopChunks).toEqual([
+    taskUpdate(
+      expect.stringMatching(/^openclaw-attention-/u),
+      expect.stringContaining("inspect"),
+      "complete",
+    ),
+  ]);
+  expectDeliverReplyCall(0, FINAL_REPLY_TEXT);
+});
+
 it.each([
   { chatType: "channel", channelType: "channel", rotates: false },
   { chatType: "direct", channelType: "im", rotates: true },

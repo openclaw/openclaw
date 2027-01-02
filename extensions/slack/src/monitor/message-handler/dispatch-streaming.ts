@@ -63,6 +63,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     streamSession: null as SlackStreamSession | null,
     streamRowLimit,
     streamLedger: new SlackStreamMessageLedger(streamRowLimit),
+    acknowledgedStreamLedger: new SlackStreamMessageLedger(streamRowLimit),
     ...boundaryState,
     streamInterrupted: false,
     nativeProgressStreamStartPromise: null as Promise<SlackStreamSession | null> | null,
@@ -108,6 +109,8 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       state.streamSession = session;
       state.streamLedger = new SlackStreamMessageLedger(streamRowLimit);
       state.streamLedger.record(params);
+      state.acknowledgedStreamLedger = new SlackStreamMessageLedger(streamRowLimit);
+      acknowledgeStreamChunks(session, params.chunks);
       state.interruptedThreadTs = undefined;
       if (session.streamer.ts) {
         boundary.setMessageTs(session.streamer.ts);
@@ -385,6 +388,19 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     return { landed, chunksRejected: Boolean(chunks?.length) && !landed };
   };
 
+  const acknowledgeStreamChunks = (session: SlackStreamSession, chunks?: readonly AnyChunk[]) => {
+    if (
+      !chunks?.length ||
+      state.streamSession !== session ||
+      session.stopped ||
+      session.stoppedBySlack ||
+      !session.delivered
+    ) {
+      return;
+    }
+    state.acknowledgedStreamLedger.record({ chunks });
+  };
+
   const sealStream = async (chunks?: AnyChunk[]) => {
     const threadTs = state.streamSession?.threadTs ?? state.nativeProgressStreamThreadTs;
     const finished = await finishStream(chunks, true);
@@ -392,6 +408,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       return undefined;
     }
     state.streamSession = null;
+    state.acknowledgedStreamLedger = new SlackStreamMessageLedger(streamRowLimit);
     state.interruptedThreadTs = threadTs;
     return { threadTs, chunksRejected: finished.chunksRejected };
   };
@@ -410,7 +427,8 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       state.streamBoundary = null;
       return undefined;
     }
-    return (await sealStream())?.threadTs;
+    const closeChunks = state.acknowledgedStreamLedger.openTaskCloseChunks();
+    return (await sealStream(closeChunks.length > 0 ? closeChunks : undefined))?.threadTs;
   };
 
   const deliverNormally = async (params: {
@@ -643,6 +661,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     isStreamingEligible(payload, { maxTextBytes: SLACK_EDIT_TEXT_MAX_BYTES });
 
   return Object.assign(state, {
+    acknowledgeStreamChunks,
     canFinishNativeFinal,
     recoverRejectedCompletion,
     sealStream,

@@ -614,18 +614,70 @@ it.each([
 
     const messages = expectStreamMessages();
     expect(messages.length).toBeGreaterThanOrEqual(3);
-    const stepOneTitles = messages.map((message) =>
-      taskRowsOf(message, /^plan_step_1$/u).map((chunk) => String(chunk.title)),
-    );
-    expect(stepOneTitles[0]).toEqual([steps[0]?.step]);
+    const stepOneRows = messages.map((message) => taskRowsOf(message, /^plan_step_1$/u));
+    const stepOneTitles = stepOneRows.map((rows) => rows.map((chunk) => String(chunk.title)));
+    expect(
+      stepOneRows[0]?.map((chunk) => ({ title: String(chunk.title), status: chunk.status })),
+    ).toEqual([
+      { title: steps[0]?.step, status: "pending" },
+      { title: steps[0]?.step, status: "complete" },
+    ]);
     const carrying = stepOneTitles.flatMap((titles, index) =>
       titles.includes(revised) ? [index] : [],
     );
     expect(carrying).toHaveLength(1);
     expect(carrying[0]).toBeGreaterThan(0);
     expect(stepOneTitles[carrying[0] ?? 0]?.at(-1)).toBe(revised);
-    expect(stepOneTitles.flat().filter((title) => title === steps[0]?.step)).toHaveLength(1);
+    expect(
+      stepOneTitles
+        .slice(1)
+        .flat()
+        .includes(steps[0]?.step ?? ""),
+    ).toBe(false);
     expect(carriesText(messages.at(-1) ?? [])).toBe(true);
     expect(deliverRepliesMock).not.toHaveBeenCalled();
   },
 );
+
+it("delivers a pending plan title revision made on the rollover update", async () => {
+  const paddingSteps = Array.from({ length: 19 }, (_, index) => ({
+    step: `${index + 2}`.padEnd(120, "漢"),
+    status: "pending" as const,
+  }));
+  const revised = "Deploy to staging";
+  await dispatchCardsScenario({
+    events: [
+      {
+        kind: "plan",
+        phase: "update",
+        explanation: "Plan",
+        steps: [{ step: "Deploy", status: "pending" as const }],
+      },
+      settle,
+      {
+        kind: "plan",
+        phase: "update",
+        explanation: "Plan",
+        steps: [{ step: revised, status: "pending" as const }, ...paddingSteps],
+      },
+      settle,
+    ],
+  });
+
+  const messages = expectStreamMessages();
+  expect(messages.length).toBeGreaterThanOrEqual(2);
+  const stepOneRows = messages.map((message) => taskRowsOf(message, /^plan_step_1$/u));
+  expect(
+    stepOneRows[0]?.map((chunk) => ({ title: String(chunk.title), status: chunk.status })),
+  ).toEqual([
+    { title: "Deploy", status: "pending" },
+    { title: "Deploy", status: "complete" },
+  ]);
+  const continuationPending = stepOneRows
+    .slice(1)
+    .flat()
+    .filter((chunk) => chunk.title === revised && chunk.status === "pending");
+  expect(continuationPending).toHaveLength(1);
+  expect(carriesText(messages.at(-1) ?? [])).toBe(true);
+  expect(deliverRepliesMock).not.toHaveBeenCalled();
+});
