@@ -16,11 +16,11 @@ describe("prompt updates for a section with few changed lines", () => {
   it("names only the lines that changed", () => {
     const hidden = promptDelta(prompt(tools), prompt(without("tool_7")));
     expect(hidden).toEqual([
-      `## Tooling\n(Partial update, not a replacement: only these lines changed. Keep the rest of this section.)\nRemoved: ${tools[7]}`,
+      `## Tooling\n(Partial update, not a replacement: only these lines changed. Keep the rest of this section.)\nRemoved: ${tools[7]}\n(End of changes.)`,
     ]);
     const shown = promptDelta(prompt(without("tool_7")), prompt(tools));
     expect(shown).toEqual([
-      `## Tooling\n(Partial update, not a replacement: only these lines changed. Keep the rest of this section.)\nAdded after: ${tools[6]}\n${tools[7]}`,
+      `## Tooling\n(Partial update, not a replacement: only these lines changed. Keep the rest of this section.)\nAdded after: ${tools[6]}\n${tools[7]}\n(End of changes.)`,
     ]);
     expect(hidden.join("").length).toBeLessThan(prompt(tools).length * 0.3);
   });

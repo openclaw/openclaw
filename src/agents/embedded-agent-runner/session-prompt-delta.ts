@@ -55,6 +55,7 @@ function promptSections(text: string) {
 
 const LINES_CHANGED =
   "(Partial update, not a replacement: only these lines changed. Keep the rest of this section.)";
+const CHANGES_END = "(End of changes.)";
 const REMOVED = "Removed: ";
 const ADDED_AFTER = "Added after: ";
 
@@ -68,7 +69,7 @@ const lineReference = (block: string) => {
 export function applyChangedLines(section: string, update: string): string | undefined {
   const [heading, marker, ...changes] = lineBlocks(update);
   const lines = lineBlocks(section);
-  if (marker !== LINES_CHANGED || lines[0] !== heading) {
+  if (marker !== LINES_CHANGED || changes.pop() !== CHANGES_END || lines[0] !== heading) {
     return undefined;
   }
   while (changes.length) {
@@ -100,6 +101,7 @@ function changedLines(previous: string, current: string): string | undefined {
     ...after.flatMap((line, index) =>
       before.has(line) ? [] : [ADDED_AFTER + lineReference(after[index - 1] ?? ""), line],
     ),
+    CHANGES_END,
   ].join("\n");
   return update.length * 2 < current.length &&
     !/^ {0,3}(`{3}|~{3})/m.test(`${previous}\n${current}`) &&
