@@ -473,6 +473,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           const childAuthority = resolveSubagentChildAuthority(
             preserveCompletedRun ? { ...source, childSessionIdentity } : (absorbed ?? source),
           );
+          const heldReply = getHeldSubagentReply(source);
           const next: SubagentRunRecord = normalizeSubagentRunState({
             ...source,
             runId: nextRunId,
@@ -533,10 +534,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             completion: {
               required: completionRequired,
               reviewedFinal: replaceParams.reviewedFinal || undefined,
-              ...(!preserveFrozenResultFallback && getHeldSubagentReply(source)
+              ...(!preserveFrozenResultFallback && heldReply
                 ? {
-                    resultText: source.completion?.resultText,
-                    capturedAt: source.completion?.capturedAt,
+                    resultText: heldReply,
+                    capturedAt: source.completion?.capturedAt ?? now,
                   }
                 : {}),
               fallbackResultText: preserveFrozenResultFallback

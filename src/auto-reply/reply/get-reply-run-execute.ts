@@ -483,6 +483,7 @@ export async function executePreparedReplyRun(
           channel: messageProvider,
           senderId: sessionCtx.SenderId,
           accountId: ctx.AccountId ?? sessionCtx.AccountId,
+          chatType: replyRoute.chatType,
         }
       : undefined;
   const createChannelCronAuthority =

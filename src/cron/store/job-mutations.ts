@@ -120,6 +120,7 @@ function commandDeclarationDefinition(job: CronStoredJob): unknown {
 }
 
 const PREVIOUS_OWNER_REFUSALS: ReadonlySet<string> = new Set([
+  "channel-access-ended",
   "requester-access-ended",
   "role-denies",
   "agent-not-in-role",

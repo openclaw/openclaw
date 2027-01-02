@@ -1,8 +1,8 @@
 import type { AgentProfileV2PromptSource, AgentProfileV2Resolved } from "agentprofiles";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderSystemPromptContributionContext } from "../plugins/provider-authentication.types.js";
-import { resolveGpt5PromptOverlayMode } from "./gpt5-prompt-overlay.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
+import { profileInteractionStyleEnabled } from "./model-profiles/openai-personality.js";
 import type {
   ProviderSystemPromptContribution,
   ProviderSystemPromptSectionId,
@@ -102,13 +102,15 @@ export function resolveModelProfilePrompt(
 ): ProviderSystemPromptContribution | undefined {
   const contribution = prompt?.contribution;
   if (
-    !contribution ||
-    prompt?.origins.sectionReplacements?.interaction_style !== "openclaw/gpt-5" ||
-    resolveGpt5PromptOverlayMode(config, undefined, { providerId }) !== "off"
+    contribution?.sectionOverrides?.interaction_style === undefined ||
+    profileInteractionStyleEnabled(
+      prompt?.origins.sectionReplacements?.interaction_style,
+      config,
+      providerId,
+    )
   ) {
     return contribution;
   }
-  const sectionOverrides = { ...contribution.sectionOverrides };
-  delete sectionOverrides.interaction_style;
+  const { interaction_style: _style, ...sectionOverrides } = contribution.sectionOverrides;
   return Object.freeze({ ...contribution, sectionOverrides: Object.freeze(sectionOverrides) });
 }

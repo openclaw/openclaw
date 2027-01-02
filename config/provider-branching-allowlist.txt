@@ -131,7 +131,6 @@ src/agents/execution-contract.ts	2
 src/agents/failover-error.ts	1
 src/agents/failover/user-copy.ts	4
 src/agents/fast-mode.ts	1
-src/agents/gpt5-prompt-overlay.ts	2
 src/agents/harness/compaction.ts	1
 src/agents/harness/native-hook-relay-bridge-record.ts	1
 src/agents/harness/runtime-plugin-load-plan.ts	1
@@ -149,6 +148,7 @@ src/agents/model-fallback-rate-limit.ts	1
 src/agents/model-fallback-runner.ts	2
 src/agents/model-fast-mode.ts	2
 src/agents/model-native-command-auth.ts	1
+src/agents/model-profiles/openai-personality.ts	2
 src/agents/model-runtime-policy.ts	1
 src/agents/model-scan.ts	1
 src/agents/models-config.merge.ts	1

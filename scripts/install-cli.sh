@@ -968,6 +968,15 @@ publish_node_archive() {
   done
 }
 
+download_node_file() {
+  local status
+  download_file "$1" "$2" || {
+    status=$?
+    installer_error "Could not download $1. Check your network or proxy settings, then rerun the installer. If it persists, try another --node-version."
+    exit "$status"
+  }
+}
+
 install_node() {
 
 
@@ -1036,13 +1045,13 @@ install_node() {
   detect_downloader
   require_bin tar
 
-  download_file "${base_url}/SHASUMS256.txt" "$tmp/SHASUMS256.txt"
+  download_node_file "${base_url}/SHASUMS256.txt" "$tmp/SHASUMS256.txt"
   expected_sha="$(grep "  ${tarball}$" "$tmp/SHASUMS256.txt" | awk '{print $1}' | head -n 1 || true)"
   if [[ -z "${expected_sha}" ]]; then
     fail "Failed to resolve Node shasum for ${tarball}; check your network or proxy settings, then rerun the installer. If it persists, try another --node-version or check the published checksums at ${base_url}/SHASUMS256.txt"
   fi
 
-  download_file "$url" "$tmp/node.tgz"
+  download_node_file "$url" "$tmp/node.tgz"
   actual_sha="$(sha256_file "$tmp/node.tgz")"
   if [[ "$actual_sha" != "$expected_sha" ]]; then
     fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha}); check your network or proxy settings, then rerun the installer. If it persists, try another --node-version or verify the tarball at ${url}"

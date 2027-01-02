@@ -294,12 +294,15 @@ message tool, or yield again with a short `acknowledgment`.
 ### Waiting for an external message
 
 A sub-agent can set `waitFor: "message"` to wait for a continuation about external
-work, such as a remote job. This does not schedule that message; an operator or
-integration must send it. Root sessions, collectors, and stopped tasks cannot use it,
-and it is ignored while the turn has pending child completions.
+work, such as a remote job. An operator or integration must send it. Root sessions,
+collectors, and stopped tasks cannot use it. Pending child completions override it.
+
+While background commands run, a sub-agent can put a question for its requester in
+`acknowledgment`. The answer or next command exit resumes it. An unread question comes
+with the final result. Scheduled runs and sub-agents cannot receive questions.
 
 The requester gets one notice per pause with the child's session key, run ID, label,
-and `acknowledgment` text. Resume the child with one of:
+and `acknowledgment`. Resume it with:
 
 - `sessions_send` to the child session. An ordinary message continues the original task; `mode: "followup"` starts a separate turn.
 - The `sessions.send` Gateway method.

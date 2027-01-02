@@ -93,6 +93,7 @@ export function cronLostAccess(
   switch (cause) {
     case "automation-owner-removed":
       return "removed";
+    case "channel-access-ended":
     case "requester-access-ended":
       return "access";
     case "role-denies":

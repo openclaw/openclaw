@@ -692,6 +692,7 @@ export async function runPreparedEmbeddedLoop(
               hasTerminalToolPresentation: Boolean(terminalToolPresentationText),
               createAttemptControls: input.laneController.createAttemptControls,
               abortSignal: input.laneController.abortSignal,
+              waitForModel: failoverRetryController.maybeRetryTransient,
             },
           }),
         );

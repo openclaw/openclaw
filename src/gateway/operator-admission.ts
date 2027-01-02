@@ -98,6 +98,7 @@ import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-sourc
 import { isOperatorScope } from "./operator-scopes.js";
 import { getGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
 import { restoreIngressPrincipalRecovery } from "./remote-ingress-principal-recovery.js";
+import { hasDirectSenderLostAccess } from "./scheduled-direct-sender.js";
 import type { ScheduledRequesterCeiling } from "./scheduled-requester-ceiling.types.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
@@ -1083,6 +1084,9 @@ export async function admitScheduledRequesterGrant(
         recoveryGrant,
       );
       if (linked.state === "unlinked") {
+        if (await hasDirectSenderLostAccess(config, requester.requester)) {
+          throw new OperatorRefusalError("channel-access-ended", { action: "run this automation" });
+        }
         return undefined;
       }
       if (linked.state === "denied") {
