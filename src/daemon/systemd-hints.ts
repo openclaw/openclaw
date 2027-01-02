@@ -7,6 +7,7 @@ import {
 
 type SystemdUnavailableHintOptions = {
   wsl?: boolean;
+  serviceNoun?: string;
   kind?: SystemdUnavailableKind | null;
   env?: Record<string, string | undefined>;
 };
@@ -25,14 +26,17 @@ export function renderSystemdUnavailableHints(
       "Verify: systemctl --user status",
     ];
   }
+  const node = options.serviceNoun === "Node";
+  const service = node ? "node host" : "gateway";
+  const command = node ? "openclaw node run" : "openclaw gateway run";
   return [
-    "systemd user services are unavailable; install/enable systemd or run the gateway under your supervisor.",
+    `systemd user services are unavailable; install/enable systemd or run the ${service} under your supervisor.`,
     ...(resolveDaemonContainerContext(options.env) || options.kind !== "user_bus_unavailable"
       ? []
       : [
           "On a headless server (SSH/no desktop session): run `sudo loginctl enable-linger $(whoami)` to persist your systemd user session across logins.",
           "Also check that XDG_RUNTIME_DIR is set: `export XDG_RUNTIME_DIR=/run/user/$(id -u)`, then retry.",
         ]),
-    `If you're in a container, run the gateway in the foreground instead of as a service: \`${formatRecoveryCommand("openclaw gateway run", options.env)}\`.`,
+    `If you're in a container, run the ${service} in the foreground instead of as a service: \`${formatRecoveryCommand(command, options.env)}\`.`,
   ];
 }

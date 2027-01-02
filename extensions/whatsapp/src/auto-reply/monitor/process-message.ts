@@ -329,15 +329,6 @@ export async function processMessage(params: {
     params.msg.event.isBatched === true,
   );
 
-  const conversationPrompts = conversationKind === "group" ? account.groups : account.direct;
-  const promptTargetId =
-    conversationKind === "group" ? conversationId : (dmRouteTarget ?? conversationId);
-  const selectedPrompt = promptTargetId
-    ? (conversationPrompts?.[promptTargetId]?.systemPrompt ??
-      conversationPrompts?.["*"]?.systemPrompt)
-    : undefined;
-  const conversationSystemPrompt = selectedPrompt?.trim() || undefined;
-
   const prepared = await prepareWhatsAppInboundContext({
     authDir: account.authDir,
     bodyForAgent: msgForAgent.payload.body,
@@ -350,7 +341,6 @@ export async function processMessage(params: {
     groupHistory: visibleGroupHistory,
     groupHistoryLimit: params.groupHistoryLimit,
     groupMemberRoster: params.groupMemberNames.get(params.groupHistoryKey),
-    groupSystemPrompt: conversationSystemPrompt,
     msg: params.msg,
     rawBody: commandBody,
     route: params.route,

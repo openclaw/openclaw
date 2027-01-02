@@ -1,14 +1,113 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isFollowUpQueueMode } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueDisplayItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
-import { readPendingSendStatus } from "./chat-thread-items.ts";
+import { queuedSendThreadMessage, readPendingSendStatus } from "./chat-thread-items.ts";
 
 type PendingInput = ChatPendingInputsPage["items"][number];
 export type UnreadSteer = PendingInput &
   Pick<ChatQueueDisplayItem, "waitingFor" | "steering" | "sendNow" | "unconfirmed">;
+export type PendingSteeringInput = {
+  id: string;
+  runId?: string;
+  message: unknown;
+  sendNow?: true;
+  unconfirmed?: true;
+};
+
+export function isActiveLocalSteeringItem(item: ChatQueueItem): boolean {
+  return (
+    item.waitingForInjection === true &&
+    !isFollowUpQueueMode(item.queueMode) &&
+    !item.sendError &&
+    !item.paused &&
+    item.sendState !== "failed" &&
+    item.sendState !== "held" &&
+    item.sendState !== "waiting-reconnect"
+  );
+}
+
+const nonEmptyString = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+
+const hasLocalImageContent = (message: unknown): boolean => {
+  const content = asNullableRecord(message)?.content;
+  return Array.isArray(content) && content.some((part) => asNullableRecord(part)?.type === "image");
+};
+
+export function buildPendingSteeringInput(
+  steer: UnreadSteer,
+  optimistic?: unknown,
+  targetRunId?: string | null,
+): PendingSteeringInput | null {
+  const base = asNullableRecord(steer.message);
+  if (!base) {
+    return null;
+  }
+  const optimisticRecord = asNullableRecord(optimistic);
+  const baseMeta = asNullableRecord(base["__openclaw"]) ?? {};
+  const optimisticMeta = asNullableRecord(optimisticRecord?.["__openclaw"]);
+  const idempotencyKey =
+    nonEmptyString(baseMeta.idempotencyKey) ??
+    nonEmptyString(optimisticMeta?.idempotencyKey) ??
+    (steer.runId ? `${steer.runId}:user` : undefined);
+  const resolvedTargetRunId =
+    nonEmptyString(baseMeta.steerTargetRunId) ??
+    nonEmptyString(optimisticMeta?.steerTargetRunId) ??
+    targetRunId ??
+    undefined;
+  const useOptimisticContent =
+    optimisticRecord && !hasLocalImageContent(base) && hasLocalImageContent(optimisticRecord);
+  return {
+    id: steer.id,
+    ...(steer.runId ? { runId: steer.runId } : {}),
+    ...(steer.sendNow ? { sendNow: true as const } : {}),
+    ...(steer.unconfirmed ? { unconfirmed: true as const } : {}),
+    message: {
+      ...base,
+      ...(useOptimisticContent ? { content: optimisticRecord.content } : {}),
+      __openclaw: {
+        ...optimisticMeta,
+        ...baseMeta,
+        kind: "pending-send",
+        state: "steering",
+        id: steer.runId ?? steer.id,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        ...(resolvedTargetRunId ? { steerTargetRunId: resolvedTargetRunId } : {}),
+        ...(steer.runId ? { steeringRunId: steer.runId } : {}),
+        sendNow: steer.sendNow ? true : undefined,
+      },
+    },
+  };
+}
+
+export function buildLocalSteeringInput(
+  item: ChatQueueItem,
+  targetRunId?: string | null,
+): PendingSteeringInput | null {
+  const message = queuedSendThreadMessage(item, "steering");
+  if (!message) {
+    return null;
+  }
+  const runId = item.sendRunId ?? item.pendingRunId;
+  const resolvedMessage = targetRunId
+    ? {
+        ...message,
+        __openclaw: {
+          ...message["__openclaw"],
+          steerTargetRunId: targetRunId,
+        },
+      }
+    : message;
+  return {
+    id: item.id,
+    ...(runId ? { runId } : {}),
+    unconfirmed: true,
+    message: resolvedMessage,
+  };
+}
 
 type ActiveRun = { runId?: string | null };
 type Split = { opener: string | null | undefined; read: unknown[]; unread: Map<string, unknown> };
@@ -47,6 +146,9 @@ export function localQueueRows(
   ];
 }
 
+const isFollowUpMessage = (message: unknown) =>
+  asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.followUp === true;
+
 export function collectUnreadSteers(
   unread: ReadonlyMap<string, unknown>,
   inputs: readonly PendingInput[],
@@ -60,15 +162,18 @@ export function collectUnreadSteers(
       isRealUserInput(input.message),
   );
   const opener = activeRunId ?? waiting.find((input) => !input.steerNow)?.runId;
-  const steers: UnreadSteer[] = waiting.filter(
-    (input) => input.runId !== opener || unread.has(input.runId ?? ""),
-  );
+  const steers: UnreadSteer[] = waiting
+    .filter((input) => input.runId !== opener || unread.has(input.runId ?? ""))
+    .map((input) =>
+      isFollowUpMessage(unread.get(input.runId ?? ""))
+        ? Object.assign({}, input, { queued: true as const })
+        : input,
+    );
   const accepted = new Set(inputs.map((input) => input.runId));
   let latestAcceptedAt = Math.max(0, ...inputs.map((input) => input.acceptedAt));
   for (const [runId, message] of unread) {
     if (!accepted.has(runId)) {
       const record = asNullableRecord(message);
-      const followUp = asNullableRecord(record?.["__openclaw"])?.followUp === true;
       if (typeof record?.timestamp === "number") {
         latestAcceptedAt = Math.max(latestAcceptedAt, record.timestamp);
       }
@@ -79,7 +184,7 @@ export function collectUnreadSteers(
         state: "queued",
         unconfirmed: true,
         message,
-        ...(followUp ? { queued: true as const } : {}),
+        ...(isFollowUpMessage(message) ? { queued: true as const } : {}),
       });
     }
   }

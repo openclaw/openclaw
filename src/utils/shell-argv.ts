@@ -113,7 +113,12 @@ function splitQuotedArgs(
     if (rejectShellSyntax && quote !== "'" && ch === "\\" && /[\r\n]/u.test(raw[i + 1] ?? "")) {
       return null;
     }
-    if (backslashEscapes && !quote && ch === "\\") {
+    if (
+      backslashEscapes &&
+      !quote &&
+      ch === "\\" &&
+      (syntax !== "prompt" || !/\w/u.test(raw[i + 1] ?? ""))
+    ) {
       escaped = true;
       wordStarted = true;
       continue;

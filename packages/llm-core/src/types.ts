@@ -642,6 +642,7 @@ export interface Model<TApi extends Api = Api> {
         : never;
   mediaInput?: ModelDataMediaInputConfig;
   imageTokenProfile?: "openai-astra-patches";
+  textTokenProfile?: "openai";
 }
 
 export interface ImagesModel<TApi extends ImagesApi = ImagesApi> extends Omit<

@@ -1143,7 +1143,7 @@ describe("agents_wait", () => {
     async ({ outcome, codeMode }) => {
       const parent = await startParentWait({ records, read: registryEvents.read, codeMode });
       await parent.read;
-      parent.advancePastQuietToolDeadline();
+      await parent.advancePastQuietToolDeadline();
       await expect(
         recoverStuckDiagnosticSession({
           operation: parent.operation,
@@ -1187,7 +1187,7 @@ describe("agents_wait", () => {
     async (cause) => {
       const parent = await startParentWait({ records, read: registryEvents.read });
       await parent.read;
-      parent.advancePastQuietToolDeadline();
+      await parent.advancePastQuietToolDeadline();
       expect(await parent.operation.watchdog.tick()).toEqual({
         action: "observe",
         reason: "runtime_owned",

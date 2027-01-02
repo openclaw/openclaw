@@ -84,6 +84,7 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   };
   inboundAudio?: boolean;
   fromChatWindow?: true;
+  mayJoinPeerRun?: true;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;
   personalToolParticipant?: ReplyTurnParticipantInput;
@@ -192,6 +193,7 @@ export type ReplyTurnParticipants = {
 export type ReplyBackendQueueMessageResult = {
   transcriptCommit: "unconfirmed";
   errorMessage: string;
+  cause?: unknown;
 };
 
 export type ReplyBackendMessageInjection = {

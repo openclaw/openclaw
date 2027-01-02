@@ -120,6 +120,7 @@ async function tap(params: {
     parent?: { name: string };
     guildId: string;
     name?: string;
+    type?: ChannelType;
   };
   update?: ReturnType<typeof vi.fn>;
   editReply?: ReturnType<typeof vi.fn>;
@@ -148,7 +149,7 @@ async function tap(params: {
       data: { custom_id: params.customId },
       message: { id: "msg-1", components: params.components },
     } as unknown as BaseComponentInteraction["rawData"],
-    channel: params.thread ? { ...params.thread, type: ChannelType.PublicThread } : undefined,
+    channel: params.thread ? { type: ChannelType.PublicThread, ...params.thread } : undefined,
     values: params.values ?? [],
     ...(params.fetchChannel ? { client: { fetchChannel: params.fetchChannel } } : {}),
     editReply: params.editReply,
@@ -341,6 +342,36 @@ it.each([
   },
 );
 
+it.each(["ops_room", "🔥"])("uses the tool rules of a button's channel named %s", async (name) => {
+  const guilds = { "145": { channels: { [`#${name}`]: { tools: { deny: ["exec"] } } } } };
+  const cfg: OpenClawConfig = { channels: { discord: { groupPolicy: "allowlist", guilds } } };
+  const components = sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]);
+  await tap({
+    components,
+    customId: controlIds(components)[0]!,
+    type: ComponentType.Button,
+    thread: { id: "357", guildId: "145", name, type: ChannelType.GuildText },
+    ctx: {
+      ...context(),
+      cfg,
+      discordConfig: cfg.channels?.discord,
+      guildEntries: {
+        "145": { id: "145", channels: { "*": {}, [`#${name}`]: { enabled: true } } },
+      },
+    },
+  });
+  const payload = dispatchReplyMock.mock.calls[0]![0].ctx;
+  expect(
+    discordPlugin.groups?.resolveToolPolicy?.({
+      cfg,
+      accountId: payload.AccountId,
+      groupId: "357",
+      groupChannel: payload.GroupPolicyChannel ?? payload.GroupChannel,
+      groupSpace: payload.GroupSpace,
+    }),
+  ).toEqual({ deny: ["exec"] });
+});
+
 const lobby = async () => ({ type: ChannelType.GuildText, name: "lobby" });
 
 async function tapInThread(params: {
@@ -390,7 +421,19 @@ async function tapInThread(params: {
         groupSpace: payload.GroupSpace,
         senderId: payload.SenderId,
       }));
-  return { ...result, payload, policy };
+  const prompt =
+    payload &&
+    discordPlugin.groups?.resolveSystemPrompt?.({
+      cfg,
+      chatType: "channel",
+      recorded: false,
+      accountId: payload.AccountId,
+      groupId: "357",
+      groupParentId: payload.ThreadParentId,
+      groupChannel: payload.GroupPolicyChannel,
+      groupSpace: payload.GroupSpace,
+    });
+  return { ...result, payload, policy, prompt };
 }
 
 const missing = async () => {
@@ -401,6 +444,7 @@ const tryAgain = "Could not load this thread's channel. Try this interaction aga
 const unauthorized = "You are not authorized to use this button.";
 const deny = { tools: { deny: ["exec"] } };
 const allow = { tools: { allow: ["*"] } };
+const bothLimits = { ...allow.tools, ...deny.tools };
 
 it.each([
   {
@@ -414,22 +458,29 @@ it.each([
     expected: allow.tools,
   },
   {
+    name: "the deny of a parent channel that loads on the second try",
+    guild: { ...allow, channels: { "*": {}, lobby: deny } },
+    fetchChannel: vi.fn(lobby).mockRejectedValueOnce(new Error("temporary network failure")),
+    expected: deny.tools,
+    requests: 2,
+  },
+  {
     name: "the deny of a parent channel with an accent in its name",
     guild: { ...allow, channels: { "*": {}, café: deny, caf: allow } },
     fetchChannel: cafe,
-    expected: deny.tools,
+    expected: bothLimits,
   },
   {
     name: "the deny of a parent channel listed by its short name",
     guild: { ...allow, channels: { "*": {}, caf: deny } },
     fetchChannel: cafe,
-    expected: deny.tools,
+    expected: bothLimits,
   },
   {
-    name: "the allow of a parent listed by its short name with the sender",
+    name: "the server's deny beside the allow of a parent listed by its short name",
     guild: { ...deny, channels: { "*": {}, caf: { ...allow, users: ["123456789"] } } },
     fetchChannel: cafe,
-    expected: allow.tools,
+    expected: bothLimits,
   },
   {
     name: "the allow of a parent channel with an accent that lists the sender",
@@ -441,12 +492,6 @@ it.each([
     expected: allow.tools,
   },
   {
-    name: "the allow of a parent channel with an accent beside a disabled channel",
-    guild: { ...deny, channels: { "*": {}, café: allow, caf: { enabled: false } } },
-    fetchChannel: cafe,
-    expected: allow.tools,
-  },
-  {
     name: "the deny of a parent channel named with digits",
     guild: { ...allow, channels: { "*": {}, "2024": deny } },
     fetchChannel: async () => ({ type: ChannelType.GuildText, name: "2024" }),
@@ -454,14 +499,10 @@ it.each([
   },
   {
     name: "the server's rules without channel names in the settings",
-    guild: { ...deny, channels: { "*": {}, "135000000000009999": allow } },
-    fetchChannel: missing,
-    expected: deny.tools,
-    requests: 0,
-  },
-  {
-    name: "the server's rules when every channel name has an ID",
-    guild: { ...deny, channels: { "*": {}, "135000000000000444": allow, garden: allow } },
+    guild: {
+      ...deny,
+      channels: { "*": {}, "135000000000009999": allow, "#135000000000008888": allow },
+    },
     fetchChannel: missing,
     expected: deny.tools,
     requests: 0,
@@ -491,22 +532,21 @@ it.each([
       ...deny,
       channels: { "135000000000000444": { ...allow, users: ["1"] }, garden: allow },
     },
-    expected: deny.tools,
+    expected: bothLimits,
     requests: 0,
   },
   {
-    name: "the server's rules in a second garden",
+    name: "the server's rules in a second garden that lists the sender",
     guild: {
       ...deny,
       channels: {
         "*": {},
-        "135000000000000444": { ...allow, users: ["1"] },
-        garden: { ...allow, users: ["1"] },
-        meadow: {},
+        "135000000000000444": { ...allow, users: ["123456789"] },
+        garden: { ...allow, users: ["123456789"] },
       },
     },
     fetchChannel: async () => ({ type: ChannelType.GuildText, name: "garden" }),
-    expected: deny.tools,
+    expected: bothLimits,
   },
   {
     name: "the server's rules beside another channel's ID",
@@ -563,6 +603,22 @@ it.each([
     channels: { "*": { users: ["1"] }, lobby: { users: ["123456789"] } },
     requests: 0,
   },
+  {
+    name: "a parent beside a disabled entry for its short name",
+    channels: { "*": {}, café: {}, caf: { enabled: false } },
+    fetchChannel: cafe,
+  },
+  {
+    name: "a parent beside an entry for its short name without the sender",
+    channels: { "*": {}, café: {}, caf: { users: ["1"] } },
+    fetchChannel: cafe,
+  },
+  {
+    name: "a named parent beside a disabled entry for its short name",
+    parent: { name: "café" },
+    channels: { "*": {}, café: {}, caf: { enabled: false } },
+    requests: 0,
+  },
   { name: "a disabled parent channel", channels: { "*": {}, lobby: { enabled: false } } },
   { name: "a parent channel without the sender", channels: { "*": {}, lobby: { users: ["1"] } } },
   { name: "a # parent without the sender", channels: { "*": {}, "#lobby": { users: ["1"] } } },
@@ -582,6 +638,11 @@ it.each([
     fetchChannel: cafe,
   },
   {
+    name: "a disabled parent beside an open entry for its short name",
+    channels: { "*": {}, café: { enabled: false }, caf: {} },
+    fetchChannel: cafe,
+  },
+  {
     name: "a named # parent without the sender",
     parent: { name: "café" },
     channels: { "*": {}, "#café": { users: ["1"] } },
@@ -594,10 +655,16 @@ it.each([
     requests: 0,
   },
   {
+    name: "a second garden without the sender",
+    channels: { "*": {}, "135000000000000444": { users: ["1"] }, garden: { users: ["1"] } },
+    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "garden" }),
+  },
+  {
     name: "a parent channel that can't be loaded",
     channels: { "*": {}, lobby: {} },
     fetchChannel: missing,
     notice: tryAgain,
+    requests: 2,
   },
   {
     name: "an unknown parent channel",
@@ -607,6 +674,9 @@ it.each([
     requests: 0,
   },
 ])("refuses a button in a thread with $name", async (row) => {
+  setDiscordPolicyBindings("default", [
+    { guildKey: "145", channelKey: "garden", channelId: "135000000000000444" },
+  ]);
   const fetchChannel = vi.fn(row.fetchChannel ?? lobby);
   const { reply, update } = await tapInThread({
     parentId: "parentId" in row ? row.parentId : "9001",
@@ -624,21 +694,27 @@ it.each([
   expect(fetchChannel).toHaveBeenCalledTimes(row.requests ?? 1);
 });
 
-it("keeps the wildcard entry's prompt and command rights for an accepted button", async () => {
-  const { payload } = await tapInThread({
-    parentId: "9001",
-    allowFrom: ["1"],
-    guild: {
-      channels: {
-        "*": { systemPrompt: "Wildcard" },
-        lobby: { systemPrompt: "Parent", users: ["123456789"] },
+it.each([undefined, { name: "lobby" }])(
+  "uses the parent entry's prompt and command rights for an accepted button: %o",
+  async (parent) => {
+    const { payload, prompt } = await tapInThread({
+      parentId: "9001",
+      parent,
+      allowFrom: ["1"],
+      guild: {
+        channels: {
+          "*": { systemPrompt: "Wildcard" },
+          lobby: { systemPrompt: "Parent", users: ["123456789"] },
+        },
       },
-    },
-    fetchChannel: lobby,
-  });
+      fetchChannel: lobby,
+    });
 
-  expect(payload).toMatchObject({ GroupSystemPrompt: "Wildcard", CommandAuthorized: false });
-});
+    expect(payload).toMatchObject({ CommandAuthorized: true });
+    expect(payload?.GroupSystemPrompt).toBeUndefined();
+    expect(prompt).toBe("Parent");
+  },
+);
 
 it("accepts the next click after the parent channel loaded too slowly", async () => {
   const load = createDeferred<unknown>();

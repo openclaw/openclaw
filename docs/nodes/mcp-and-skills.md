@@ -22,7 +22,7 @@ Gateway:
           command: "npx",
           args: ["-y", "@modelcontextprotocol/server-filesystem", "/srv/docs"],
           toolFilter: {
-            include: ["read_*", "search"],
+            include: ["read_*", "search_files"],
           },
         },
         internalApi: {

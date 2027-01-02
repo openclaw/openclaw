@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { gatewayCredentialScope } from "../../packages/gateway-client/src/gateway-origin-scope.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { ConfigMutationConflictError, replaceConfigFile } from "../config/config.js";
 import { readConfigFileSnapshot } from "../config/io.js";
 import { logConfigUpdated } from "../config/logging.js";
@@ -170,6 +170,10 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
     } else {
       runtime.log(`Remote gateway: ${remoteUrl}`);
       runtime.log(`Auth: ${payload.auth}`);
+      runtime.log("Remote settings saved. Connection not checked.");
+      runtime.log(
+        `Run \`${formatRecoveryCommand("openclaw gateway probe")}\`. Check "Remote (configured)" for a direct connection or "Remote over SSH" for an SSH tunnel.`,
+      );
       runtime.log(
         `Tip: run \`${formatCliCommand("openclaw configure --section web")}\` to store your Brave API key for web_search. Docs: https://docs.openclaw.ai/tools/web`,
       );

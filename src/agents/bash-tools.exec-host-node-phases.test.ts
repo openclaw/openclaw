@@ -14,6 +14,7 @@ import {
   invokeNodeSystemRun,
 } from "./bash-tools.exec-host-node-failure.js";
 import {
+  analyzeNodeApprovalRequirement,
   dispatchNodeSystemRun,
   prepareNodeSystemRun,
   resolveNodeExecutionTarget,
@@ -359,6 +360,102 @@ function createDirectNodeRun(signal?: AbortSignal): DirectNodeRun {
     },
   };
 }
+
+it.each(["darwin", "linux"])(
+  "reviews the prepared %s shell argument verbatim",
+  async (platform) => {
+    const { request, target } = createDirectNodeRun();
+    const command = "cat report\u00a0";
+    const argv = ["/bin/sh", platform === "darwin" ? "-c" : "-lc", command];
+    const commandText = argv.slice(0, 2).join(" ") + ' "' + command + '"';
+    const result = await analyzeNodeApprovalRequirement({
+      request: { ...request, command },
+      target: { ...target, platform, argv },
+      prepared: {
+        argv,
+        rawCommand: commandText,
+        cwd: request.workdir,
+        agentId: undefined,
+        sessionKey: undefined,
+        plan: { argv, commandText, cwd: request.workdir ?? null, agentId: null, sessionKey: null },
+      },
+      hostSecurity: "full",
+      hostAsk: "off",
+    });
+    expect(result.autoReviewArgv).toEqual(["cat", "report\u00a0"]);
+  },
+);
+
+it.each([
+  { args: ["./named.sh"], commandText: '/bin/sh -lc "./named.sh"', allowed: true },
+  { args: ["./named.sh\u00a0"], commandText: '/bin/sh -lc "./named.sh\u00a0"', allowed: false },
+  { args: ["./named.sh", ""], commandText: '/bin/sh -lc ./named.sh ""', allowed: false },
+])(
+  "checks the complete prepared invocation $commandText",
+  async ({ args, commandText, allowed }) => {
+    const { request, target } = createDirectNodeRun();
+    const command = "./named.sh";
+    const argv = ["/bin/sh", "-lc", ...args];
+    callGatewayToolMock.mockResolvedValueOnce({
+      file: { version: 1, agents: { main: { allowlist: [{ pattern: "/tmp/work/named.sh" }] } } },
+    });
+    const result = await analyzeNodeApprovalRequirement({
+      request: { ...request, command },
+      target: { ...target, platform: "linux", argv: ["/bin/sh", "-lc", command] },
+      prepared: {
+        argv,
+        rawCommand: commandText,
+        cwd: request.workdir,
+        agentId: "main",
+        sessionKey: undefined,
+        plan: {
+          argv,
+          commandText,
+          commandPreview: command,
+          cwd: request.workdir ?? null,
+          agentId: "main",
+          sessionKey: null,
+        },
+      },
+      hostSecurity: "allowlist",
+      hostAsk: "on-miss",
+    });
+    expect(result.allowlistSatisfied).toBe(allowed);
+  },
+);
+
+it.each(["pwsh.exe", "powershell.exe", "bash.exe"])(
+  "inspects the prepared Windows %s payload before requesting approval",
+  async (shell) => {
+    const { request, target } = createDirectNodeRun();
+    const direct = shell === "bash.exe";
+    const script = "printf 'part*'\nnode -p 278";
+    const command = direct ? script : "bash.exe -c '" + script.replaceAll("'", "''") + "'";
+    const argv = [shell, direct ? "-c" : "-Command", command];
+    const result = await analyzeNodeApprovalRequirement({
+      request: { ...request, command, strictInlineEval: true },
+      target: { ...target, platform: "win32", argv },
+      prepared: {
+        argv,
+        rawCommand: command,
+        cwd: request.workdir,
+        agentId: undefined,
+        sessionKey: undefined,
+        plan: {
+          argv,
+          commandText: command,
+          cwd: request.workdir ?? null,
+          agentId: null,
+          sessionKey: null,
+        },
+      },
+      hostSecurity: "full",
+      hostAsk: "off",
+    });
+    expect(result.inlineEvalHit?.argv).toEqual(["node", "-p", "278"]);
+    expect(result.allowlistSatisfied).toBe(false);
+  },
+);
 
 describe("direct node run", () => {
   beforeEach(() => {

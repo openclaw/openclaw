@@ -49,8 +49,19 @@ authority permits inspection and findings, not edits.
 
 ## Local review before a PR
 
-Choose one local review route before asking for review. Complete the change and
-its focused validation first, then address actionable review findings together.
+During development, review your own diff and run focused checks as you go.
+Choose the local review route by what the complete change can affect:
+
+- **Mechanical edits:** Self-review and focused checks are enough for a typo
+  or formatting fix if the entire diff preserves meaning and behavior. Check
+  the rendered text or affected links, for example. A change to what a command
+  does or who can approve a PR is substantive, even in documentation.
+- **Substantive changes or uncertain impact:** Plan one independent local
+  review of the final committed range after focused checks pass. The table
+  below shows when it's required. Address actionable findings together.
+- **Security, permissions, persistence, or migrations:** Treat these changes
+  as substantive. Include the relevant failure cases in the same review, such
+  as unauthorized access, unreadable older data, or an interrupted upgrade.
 
 | Author      | Review route                                                                                                                                                     |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -62,8 +73,9 @@ repository `maintain` or `admin` access. Organization membership or repository
 `write` access alone does not qualify.
 
 A completed local ClawSweeper review does not require routine autoreview or a
-duplicate hosted review. This route does not replace required independent
-review, CI, security approval, release review, or the native maintainer workflow.
+duplicate hosted review. No local route, including self-review, replaces
+separately required independent review, CI, security approval, release review,
+or the native maintainer workflow.
 Maintainers may request missing review or validation evidence before reviewing
 a contributor PR.
 
@@ -106,11 +118,17 @@ Local summaries are self-reported evidence. A hash or version does not attest
 that a review ran or replace separately required hosted checks.
 Keep credentials, private paths, and unrelated report contents out of public PRs.
 
-Check for a queued or running review of the current range before requesting one.
-Batch fixes, tests, and PR-body updates before requesting another
-review. A small edit alone is not a reason to start another hosted run.
-When the reviewed code or base changes, check what the existing result still
-covers and refresh the applicable review before claiming it covers the new range.
+After a repair or base change, check what the previous review still covers.
+Refresh the review for the affected behavior and its callers. Repeat the full
+local review if the scope or risk changes, you can't isolate the impact, or a
+rule requires it.
+Report the range each review actually covered.
+
+If findings recur or a proposed fix expands the PR, revisit the original goal
+before another patch. Separate unrelated work and agree on any wider scope.
+Batch fixes, tests, and PR description updates before requesting another hosted
+review. Check for a queued or running review first. A small edit alone isn't a
+reason to request another run.
 
 ## Barnacle
 

@@ -102,7 +102,7 @@ test("failed readiness retains only structural diagnostics after credential clea
   const privateState = path.join(root, "private-state");
   f.credential.testerUserId = "87654321098765";
   fs.mkdirSync(privateState);
-  const raw = `python: realpath: ${privateState}/uv-cache/bin: Operation not permitted ${f.credential.sutToken} ${f.credential.testerUserId} unknown-private-value`;
+  const raw = `node: realpath: ${privateState}/runtime/bin: Operation not permitted ${f.credential.sutToken} ${f.credential.testerUserId} unknown-private-value`;
   f.options.runCommandImpl = async () => ({
     status: 1,
     timedOut: false,
@@ -214,7 +214,7 @@ test("scenario provisions a fresh group when the stored group is unusable and re
       result: { status: groupExists && request.chat_id === "-2042" ? "member" : "left" },
     });
   };
-  const release = f.credential.release;
+  const release = f.credential.release.bind(f.credential);
   f.credential.release = async () => {
     assert.equal(groupExists, false, "group must be deleted before releasing its credential");
     events.push("released");
@@ -283,7 +283,7 @@ test("a run-owned forum receives the scenario's topic sends and is deleted befor
         getChatMember: { status: "member" },
       }[new URL(url).pathname.split("/").at(-1)],
     });
-  const release = f.credential.release;
+  const release = f.credential.release.bind(f.credential);
   f.credential.release = async () => {
     assert.equal(forumExists, false, "forum must be deleted before releasing its credential");
     events.push("released");
@@ -345,7 +345,7 @@ test("a DM topic uses the existing lease and restores mode before release despit
       ok: true,
       result: { id: 42, username: "sut_bot", has_topics_enabled: false },
     });
-  const release = f.credential.release;
+  const release = f.credential.release.bind(f.credential);
   f.credential.release = async () => {
     assert.equal(threaded, false);
     events.push("released");
@@ -660,7 +660,7 @@ for (const inaccessible of [true, false]) {
       }
       return await fetch(url, init);
     };
-    const release = f.credential.release;
+    const release = f.credential.release.bind(f.credential);
     f.credential.release = async () => {
       assert.equal(member, false);
       events.push("released");
@@ -932,13 +932,25 @@ test("SIGTERM during CLI readiness settles its check before the sole lease relea
 test("scenario cancellation aborts a pending request in the real drive path", async (context) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "telegram-drive-cancel-"));
   context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.writeFileSync(
-    path.join(root, "uv"),
-    `#!${process.execPath}\nconsole.log(JSON.stringify({ok:true,user:{id:123}}));\n`,
-    { mode: 0o755 },
-  );
+  const { default: children } = await import("node:child_process");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const originalSpawn = children.spawn;
+  const stub = context.mock.method(children, "spawn", (command, args, options) => {
+    assert.equal(command, process.execPath);
+    assert.equal(path.basename(args[0]), "user-driver.mjs");
+    assert.deepEqual(args.slice(1), ["status", "--json"]);
+    return originalSpawn(
+      command,
+      ["-e", "console.log(JSON.stringify({ok:true,user:{id:123}}))"],
+      options,
+    );
+  });
+  syncBuiltinESMExports();
+  context.after(() => {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  });
   const f = fixture();
-  f.credential.driverEnv.PATH = root + path.delimiter + process.env.PATH;
   const controller = new AbortController();
   const requested = Promise.withResolvers();
   const response = Promise.withResolvers();
@@ -955,7 +967,7 @@ test("scenario cancellation aborts a pending request in the real drive path", as
     acquireCredential: async () => f.credential,
     checkCredential: async () => ({ ok: true }),
   });
-  const rejected = run.catch((error) => error);
+  const rejected = assert.rejects(run, /cancelled drive/u);
   try {
     const requestSignal = await requested.promise;
     controller.abort(new Error("cancelled drive"));
@@ -967,7 +979,7 @@ test("scenario cancellation aborts a pending request in the real drive path", as
       true,
       "active drive request must be aborted before lease release",
     );
-    assert.match(String(await rejected), /cancelled drive/u);
+    await rejected;
   } finally {
     response.reject(new Error("test teardown"));
     await rejected;
@@ -1020,7 +1032,7 @@ for (const event of ["caller cancellation", "lease loss"]) {
     const releasing = Promise.withResolvers();
     const finish = Promise.withResolvers();
     const controller = new AbortController();
-    const release = f.credential.release;
+    const release = f.credential.release.bind(f.credential);
     f.credential.release = async () => {
       releasing.resolve();
       await finish.promise;

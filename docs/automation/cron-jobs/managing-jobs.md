@@ -9,11 +9,11 @@ title: "Manage automations"
 sidebarTitle: "Manage jobs"
 ---
 
-CLI examples, management commands, run history, and the `cron.*` configuration keys. Part of the [Automations](/automation/cron-jobs) guide.
+Part of the [Automations](/automation/cron-jobs) guide.
 
 <a id="control-ui-automations-page" />
 
-**Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**. **Not delivered** means delivery failed. **Start now** runs immediately, **Activity history** lists runs, and **Delete** removes the job permanently. Editing requires admin access or an owner with automation access.
+**Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**. **Start now** runs immediately, **Activity history** lists runs, and **Delete** removes the job permanently. Editing requires admin access or an owner with automation access.
 
 - **Owner left.** A job whose owner was deleted does not run. An administrator signs in with their own profile, opens the job on **Automations** and chooses **Take over**. It then runs with their access. The job keeps its ID, and a paused job stays paused. A personal model pin does not transfer. App automations and streams that run in a sandbox cannot be taken over; create them again from your own chat. You cannot assign a job to someone else. Verify with `openclaw automations run <jobId> --wait`.
 - **Upgrading.** Before upgrading, run `openclaw cron list --all --json` and note the `id` of each job whose owner has left (`openclaw users list` resolves `ownerProfileId`). After upgrading, run `openclaw doctor --fix` to record the creator profile on older jobs. Doctor backs up the store first. If it cannot prove who created a job, an administrator must recover it.
@@ -86,15 +86,15 @@ In the Automations editor, **Prompt preview** renders the draft's Markdown. New 
 
 ### Conversational management
 
-Ask the agent to list, inspect, update, run, or remove automations. What it can change depends on who is asking:
+Ask the agent to list, inspect, update, run, or remove automations. What it can change depends on your access:
 
-| You are                                                       | You can                                                                                             |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| The Gateway owner or an administrator (`operator.admin`)      | Manage any automation on the Gateway                                                                |
-| A verified channel sender listed in `commands.ownerAllowFrom` | Manage any automation on the Gateway                                                                |
-| A user with `operator.cron` or `operator.write`               | Create personal automations in chats you own or created, and edit automations you own from any chat |
-| A user with `operator.write`                                  | Also run your own non-command, non-stream jobs and check their history                              |
-| Any other channel sender linked to a personal profile         | Whatever that profile allows                                                                        |
+| You are                                                       | You can                                                                                                                                |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| The Gateway owner or an administrator (`operator.admin`)      | Manage any automation                                                                                                                  |
+| A verified channel sender listed in `commands.ownerAllowFrom` | Manage any automation                                                                                                                  |
+| A user with `operator.cron` or `operator.write`               | Create personal automations in Control UI chats you can write in and channel chats you own or created, and edit your own from any chat |
+| A user with `operator.write`                                  | Also run your own non-command, non-stream jobs and check their history                                                                 |
+| Any other channel sender linked to a personal profile         | Whatever that profile allows                                                                                                           |
 
 - When `tools.gatewayPolicy.automations.scope` is `"caller"`, agent turns stay limited to the caller's own jobs, even for administrators. `allowCommandJobs: false` also blocks agent changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 - Create command jobs through the CLI or Gateway API, not in chat.
@@ -108,7 +108,7 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - **You change your mind.** Say so in any private chat. The agent looks up the full job and updates it or turns it off in the same reply. OpenClaw posts a note there naming the automation that changed, turned off or was deleted.
 - **Shared chats.** Group chats never get this list. A private chat stops getting it for good once a second person has written in it. A side question from someone else is answered without it. By default all direct messages share one chat, so set [`session.dmScope`](/concepts/session) if several people message your bot.
 - **Several people on one OpenClaw.** Each person's private chats know only their own automations. Automations with no recorded owner show up only for the shared owner, not for people who sign in by name. If you sign in by name, [connect your chat accounts](/concepts/user-model#connect-your-own-channel-account) so that OpenClaw knows they are you.
-- **The goal is met.** The automation turns itself off after that run and tells you. Its last run in **Automations** says why. Ongoing work, such as a daily brief, keeps running. A quiet check does not count as finished.
+- **The goal is met.** The automation turns itself off after that run and tells you. Its last run in **Automations** says why. If the run itself messages its chat, the agent can remove it there. Ongoing work, such as a daily brief, keeps running. A quiet check does not count as finished.
 - **Turn it back on.** Ask the agent, or use **Automations**.
 
 The list is part of the chat's instructions. After sending it once, OpenClaw sends only the automations that changed. It sends the whole list again after a compaction or a model change. Chats that run on Codex, Claude CLI, Copilot, or Gemini CLI do not get the list. Chats with a restricted tool list do not get it either.
@@ -174,9 +174,9 @@ Before archiving, review linked jobs in the conversation's [**Details**](/web/co
 
 ### Run timing and one-shots
 
-- One-time (`at`) answers are not suppressed just because the run starts more than three hours late, including after downtime. Scheduled runs still respect active hours.
-- Recurring announcements normally use a three-hour late-start limit, counted from the scheduled time or retry deadline. **Run now** counts from your request. Restart catch-up can still deliver recurring reports missed more than three hours ago. Set `cron.skipMissedJobs: true` to skip recurring slots missed while offline instead.
-- A manual run does not change the job's schedule. Running a paused future one-shot leaves it paused.
+- One-time (`at`) answers are sent even when the run starts over three hours late. Scheduled runs still respect active hours.
+- Recurring announcements normally use a three-hour late-start limit, counted from the scheduled time or retry deadline. **Run now** counts from your request. Restart catch-up can still deliver older recurring reports. Set `cron.skipMissedJobs: true` to skip recurring slots missed while offline instead.
+- A manual run keeps the job's schedule and leaves a paused future one-shot paused. A successful **Run now** completes an overdue one-shot that is waiting for its owner's access.
 - After a timed one-shot fails with no retries left, fix the cause and run `openclaw automations enable <jobId>` for one fresh attempt. If only delivery failed, enabling runs the job again. Enabling a completed one-shot does not rerun it; use **Run now** or set a new time.
 - Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients using a `declarationKey` can do the same with explicit `enabled: true`.
 
@@ -197,7 +197,9 @@ Search matches summaries, task names, and errors. **Retry** on a failed history 
 
 A scheduled run can read its own history with the automations tool: `action: "runs"`, its own `jobId`, and optional `limit`, `offset`, or `runId`. Results include `deliveryStatus`, the channel and target, and `delivery.receipts` message IDs. The current run's own delivery is visible only to later runs.
 
-Gateway clients read a run's conversation with `cron.history`, a job `id`, and an exact `runId` or `runAtMs`; the response has `messages`, optional `activity`, and `nextCursor`. Isolated runs have their own conversation; custom sessions share history across runs.
+`automations runs` returns records, not conversations. Temporary `sessionKey` lookups can fail. Removing `:run:…` can open a newer conversation.
+
+Gateway `cron.history` (job `id` plus recorded `runId` or `runAtMs`) returns `messages`, optional `activity`, and `nextCursor`. Access and retention apply. Custom sessions share history.
 
 The agent `automations` tool's `list` returns compact summaries (`id`, `name`, `enabled`, `effectiveAgentId`, `nextRunAt`, `nextRunAtMs`, `scheduleKind`, `lastRunAt`, `lastRunStatus`), plus `schedule` for time-based jobs. Use `automations(action: "get", jobId: "...")` for a full definition. Direct callers can pass `compact: true` to `cron.list`. `cron.add` returns a delivery preview with the resolved route or rejection reason.
 

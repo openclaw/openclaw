@@ -15,14 +15,17 @@ export async function activateAddedKey(params: {
   agentId: string;
   profileId: string;
   provider: string;
+  verify?: () => Promise<SystemAgentSetupActivateResult>;
 }): Promise<{ message: ModelProviderRowMessage; model?: AddedChatModel }> {
   let result: SystemAgentSetupActivateResult;
   try {
-    result = await params.client.request<SystemAgentSetupActivateResult>(
-      "openclaw.setup.activate",
-      { kind: `saved-auth:${params.profileId}`, agentId: params.agentId },
-      { timeoutMs: null },
-    );
+    result = params.verify
+      ? await params.verify()
+      : await params.client.request<SystemAgentSetupActivateResult>(
+          "openclaw.setup.activate",
+          { kind: `saved-auth:${params.profileId}`, agentId: params.agentId },
+          { timeoutMs: null },
+        );
   } catch (error) {
     return {
       message: {

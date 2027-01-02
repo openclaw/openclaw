@@ -7,6 +7,7 @@ import { readPersonalCronGrant } from "../agents/cron-creator-authority-context.
 import { participationAllowsTool } from "../agents/participation-ceiling.js";
 import {
   isInternalOwnerRequester,
+  isOwnerWebChatTurn,
   resolveRequesterToolPolicies,
 } from "../agents/requester-tool-policy.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
@@ -21,6 +22,7 @@ import {
   readScheduledToolOptions,
   readScheduledToolTargets,
 } from "../cron/execution-context-registry.js";
+import { readCronReport } from "../infra/agent-run-registry.automation.js";
 import {
   DEFAULT_GATEWAY_HTTP_TOOL_DENY,
   resolveGatewayOwnerOnlyToolDenylist,
@@ -98,6 +100,7 @@ export async function resolveGatewayRequesterToolPolicies(
             ? "never"
             : "always"
           : "when-sender-id",
+      requesterIsOwner: isOwnerWebChatTurn(params),
       scheduledOwnerSender: params.scheduledToolPolicy?.ownerSender,
       groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
       requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",
@@ -168,7 +171,11 @@ function resolveGatewayScheduledToolAccess(
     surface === "loopback"
       ? readScheduledOccurrenceAutomationsScope(params.admittedRunContext)
       : undefined;
-  const selfJobId = readScheduledAutomationsSelfJobId(scope);
+  const selfJobId = scope
+    ? readScheduledAutomationsSelfJobId(scope)
+    : surface === "loopback"
+      ? readCronReport(params.admittedRunContext?.operationalRunInstance.runId)?.jobId
+      : undefined;
   const automationsDenied = scope !== undefined && !selfJobId;
   const scheduledOwner =
     readScheduledToolTargets(params.admittedRunContext)?.verifiedJobOwner === true;

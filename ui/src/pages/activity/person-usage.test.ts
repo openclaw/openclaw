@@ -42,8 +42,14 @@ describe("person usage", () => {
       endDate: dates.at(-1),
       aggregates: { byCreator: [creator([], [], "profile-maya"), priya] },
     } as unknown as SessionsUsageResult;
-    expect(findPersonUsage(result, "profile-priya", dates)?.creator).toBe(priya);
-    expect(findPersonUsage(result, "profile-jonas", dates)).toEqual({ creator: undefined });
+    expect(findPersonUsage(result, "profile-priya", dates)).toMatchObject({
+      creator: priya,
+      incomplete: false,
+    });
+    expect(findPersonUsage(result, "profile-jonas", dates)).toMatchObject({
+      creator: undefined,
+      incomplete: false,
+    });
     expect(
       findPersonUsage({ ...result, endDate: "2026-12-09" }, "profile-priya", dates),
     ).toBeNull();
@@ -56,14 +62,21 @@ describe("person usage", () => {
     ).toBeNull();
     expect(
       findPersonUsage(
-        {
-          ...result,
-          cacheStatus: { status: "refreshing", cachedFiles: 0, staleFiles: 1, pendingFiles: 1 },
-        },
-        "profile-jonas",
+        { ...result, partial: { reason: "time-budget", message: "Budget" } },
+        "profile-priya",
         dates,
       ),
-    ).toBeNull();
+    ).toMatchObject({ creator: priya, incomplete: false });
+    expect(
+      findPersonUsage(
+        {
+          ...result,
+          cacheStatus: { status: "refreshing", cachedFiles: 1, staleFiles: 0, pendingFiles: 1 },
+        },
+        "profile-priya",
+        dates,
+      ),
+    ).toMatchObject({ creator: priya, incomplete: true });
   });
 
   it("sums the period, counts each session once, and keeps empty days on the baseline", () => {

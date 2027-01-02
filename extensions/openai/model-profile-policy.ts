@@ -2,17 +2,21 @@ import type {
   ProviderModelProfileClassesContext,
   ProviderModelProfileExtraParamsContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { OPENAI_GPT_6_MODEL_IDS, OPENAI_GPT_56_SOL_MODEL_ID } from "./model-route-contract.js";
+import {
+  OPENAI_GPT_6_ASTRA_MODEL_IDS,
+  OPENAI_GPT_6_ASTRA_PROFILE_CLASS,
+  OPENAI_SOL_PROFILE_ROUTES,
+} from "./model-route-contract.js";
 
 const GPT5_PROMPT_CLASS = "openclaw:gpt-5-prompt";
 const OPENAI_GPT5_CLASS = "openclaw:openai-gpt-5";
 const OPENAI_CLASS = "openclaw:openai";
-const GPT6_FLAGSHIP_CLASSES = new Map(
-  OPENAI_GPT_6_MODEL_IDS.filter((id) => id.endsWith("-astra") || id.endsWith("-sol")).map((id) => [
-    id,
-    id.endsWith("-astra") ? "openclaw:openai-gpt-6-astra" : "openclaw:openai-gpt-6-sol",
-  ]),
-);
+const OPENAI_FLAGSHIP_CLASSES = new Map<string, string>([
+  ...OPENAI_GPT_6_ASTRA_MODEL_IDS.map((id) => [id, OPENAI_GPT_6_ASTRA_PROFILE_CLASS] as const),
+  ...Object.values(OPENAI_SOL_PROFILE_ROUTES).flatMap(({ catalogModelIds, classId }) =>
+    catalogModelIds.map((id) => [id, classId] as const),
+  ),
+]);
 
 export function resolveModelProfileClasses(ctx: ProviderModelProfileClassesContext) {
   const major = ctx.provider === "openai" && /^gpt-(\d+)(?:[.-]|$)/i.exec(ctx.modelId)?.[1];
@@ -21,11 +25,7 @@ export function resolveModelProfileClasses(ctx: ProviderModelProfileClassesConte
   }
   const modelId = ctx.modelId.toLowerCase();
   const generalClass = major === "5" ? OPENAI_GPT5_CLASS : OPENAI_CLASS;
-  const flagshipClass =
-    modelId === OPENAI_GPT_56_SOL_MODEL_ID
-      ? "openclaw:openai-gpt-5-6-sol"
-      : GPT6_FLAGSHIP_CLASSES.get(modelId);
-  const selectedClass = flagshipClass ?? generalClass;
+  const selectedClass = OPENAI_FLAGSHIP_CLASSES.get(modelId) ?? generalClass;
   return [
     ...ctx.classes.filter(
       (value) => value !== GPT5_PROMPT_CLASS && value !== generalClass && value !== selectedClass,

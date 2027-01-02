@@ -1,5 +1,7 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
+import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { adoptClosedTabOutboxes } from "../../lib/chat/outbox-adoption.ts";
@@ -19,6 +21,7 @@ import {
 import {
   outboxPayloadMatchesOwner,
   outboxStorageScope,
+  outboxStorageScopeKey,
   type StoredChatOutboxScope as Scope,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
@@ -35,16 +38,9 @@ import { ChatOutboxAdmissions } from "./chat-outbox-admissions.ts";
 import {
   chatOutboxItemMatchesPane,
   projectChatOutboxItem,
-  isActiveLocal,
-  hasActiveChatOutboxProjection,
-  hasWaitingModelProjection,
-  reconcileChatOutboxProjection,
-  retainedOutboxAttachmentIds,
-  locateLocalOutboxItem,
   positionChatOutboxItem,
   type ChatOutboxLiveProjection,
   type ChatOutboxHost as Host,
-  type ChatOutboxHostProjection as HostProjection,
 } from "./chat-outbox-owner.projection.ts";
 import { publishChatOutboxQueue, replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import {
@@ -69,6 +65,8 @@ export const projectedPrompts = new WeakMap<object, PromptReceipt>();
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
 type LiveProjection = ChatOutboxLiveProjection<Host> & { onSubmissionReleased?: () => void };
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
+type PaneRow = { scope: Scope; item: ChatQueueItem; unsaved: boolean };
+type PaneRows = Map<string, PaneRow>;
 type PendingSend = {
   host: Host;
   client: Host["client"];
@@ -127,12 +125,12 @@ class ChatOutboxGatewayOwner {
   readonly admissions = new ChatOutboxAdmissions(() => this.prune());
   readonly savedInputs = new Map<string, PromptReceipt>();
   attentionRevision = 0;
-  private readonly hosts = new Map<Host, HostProjection>();
+  private readonly hosts = new Map<Host, PaneRows>();
+  private readonly seen = new Set<string>();
   private readonly panes = new Set<Host>();
   private readonly pendingSends = new Set<PendingSend>();
   private readonly live = new Map<string, Map<string, LiveProjection>>();
   private readonly volatile = new Map<string, VolatileInput>();
-  private readonly staged = new WeakMap<ChatQueueItem, { active: boolean }>();
   private readonly hydrating = new Set<string>();
   private unsubscribe: (() => void) | null = null;
   readonly reloadRecovery = protectChatOutboxFromReload({
@@ -143,8 +141,8 @@ class ChatOutboxGatewayOwner {
     retainedAttachmentIds: () => {
       const ids = new Set<string>();
       for (const owner of owners.values()) {
-        for (const id of retainedOutboxAttachmentIds(owner.hosts, owner.live, owner.volatile)) {
-          ids.add(id);
+        for (const item of owner.heldItems()) {
+          item.attachments?.forEach(({ id }) => ids.add(id));
         }
       }
       return ids;
@@ -156,7 +154,25 @@ class ChatOutboxGatewayOwner {
     this.attentionRevision += 1;
     notifyChatOutboxAttentionChanges(this.ownerGatewayKey);
   }
-  private state(host: Host): HostProjection {
+  private *heldItems() {
+    for (const [host, rows] of this.hosts) {
+      yield* host.chatQueue;
+      for (const { item } of rows.values()) {
+        yield item;
+      }
+    }
+    for (const entries of [...this.live.values(), this.volatile]) {
+      for (const { item } of entries.values()) {
+        yield item;
+      }
+    }
+  }
+  private isActive(item: ChatQueueItem): boolean {
+    return Boolean(
+      item.pendingRunId || item.sendState === "waiting-model" || !this.seen.has(item.id),
+    );
+  }
+  private state(host: Host): PaneRows {
     const previous = hostOwners.get(host);
     if (previous && previous !== this) {
       previous.retireHost(host);
@@ -168,15 +184,14 @@ class ChatOutboxGatewayOwner {
     }
     host.chatQueue = host.chatQueue.filter((item) => outboxPayloadMatchesOwner(host, item));
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
-    const durableSeen = new Set(read(host, scope)?.queue.map((item) => item.id));
-    const created: HostProjection = { byScope: new Map(), durableSeen };
-    if (!previous && host.chatQueue.length) {
-      created.byScope.set(storedChatOutboxScopeKey(scope), {
-        scope,
-        queue: host.chatQueue.filter(
-          (item) => !this.volatile.has(item.id) && outboxPayloadMatchesOwner(host, item),
-        ),
-      });
+    read(host, scope)?.queue.forEach((item) => this.seen.add(item.id));
+    const created: PaneRows = new Map();
+    if (!previous) {
+      for (const item of host.chatQueue) {
+        if (!this.volatile.has(item.id)) {
+          created.set(item.id, { scope, item, unsaved: false });
+        }
+      }
     }
     this.hosts.set(host, created);
     return created;
@@ -214,9 +229,7 @@ class ChatOutboxGatewayOwner {
     const result = listStoredChatOutboxesResult(host);
     if (result.status === "unavailable") {
       const local = this.locateFromOutbox(host, id);
-      // Only explicit volatile or uncommitted staged custody can change without
-      // reading storage. A projected durable row is not evidence of absence.
-      return local && (this.volatile.has(id) || this.staged.get(local.item)?.active)
+      return local && (this.volatile.has(id) || this.state(host).get(id)?.unsaved)
         ? local
         : ("storage-failed" as const);
     }
@@ -227,8 +240,7 @@ class ChatOutboxGatewayOwner {
     );
   }
   private locateFromOutbox(host: Host, id: string, outbox?: StoredChatOutbox) {
-    const captured =
-      outbox ?? this.volatile.get(id)?.scope ?? locateLocalOutboxItem(this.state(host), id)?.scope;
+    const captured = outbox ?? this.volatile.get(id)?.scope ?? this.state(host).get(id)?.scope;
     if (!captured) {
       return undefined;
     }
@@ -264,16 +276,16 @@ class ChatOutboxGatewayOwner {
     }
   }
   private observeDurable(id: string): void {
-    const volatile = this.volatile.get(id);
-    if (volatile) {
-      this.replaceStage(volatile.item);
-    }
+    this.seen.add(id);
     this.admissions.release(id);
-    if (this.volatile.delete(id)) {
-      for (const [pane, projection] of this.hosts) {
-        projection.durableSeen.add(id);
-        const custody = locateLocalOutboxItem(projection, id);
-        custody?.queue.splice(custody.index, 1);
+    const wasVolatile = this.volatile.delete(id);
+    for (const [pane, rows] of this.hosts) {
+      const row = rows.get(id);
+      if (row) {
+        row.unsaved = false;
+      }
+      if (wasVolatile) {
+        rows.delete(id);
         if (hostOwners.get(pane) !== this) {
           this.prune(pane);
         }
@@ -282,15 +294,11 @@ class ChatOutboxGatewayOwner {
   }
   snapshot(host: Host, scope: Scope, durable = read(host, scope)?.queue ?? []): ChatQueueItem[] {
     const key = storedChatOutboxScopeKey(scope);
-    const state = this.state(host);
-    const local = state.byScope.get(key)?.queue ?? [];
+    const local = [...this.state(host).values()]
+      .filter((row) => storedChatOutboxScopeKey(row.scope) === key)
+      .map((row) => row.item);
     const visible = durable.map((item) => {
       const pending = local.find((entry) => entry.id === item.id);
-      const stage = pending && this.staged.get(pending);
-      if (stage) {
-        stage.active = false;
-      }
-      state.durableSeen.add(item.id);
       this.observeDurable(item.id);
       const live = this.readLive(key, item.id, item)?.item;
       return pending?.pendingRunId || pending?.sendState === "waiting-model"
@@ -302,7 +310,7 @@ class ChatOutboxGatewayOwner {
             : item;
     });
     const durableIds = new Set(durable.map((item) => item.id));
-    visible.push(...local.filter((item) => !durableIds.has(item.id) && isActiveLocal(state, item)));
+    visible.push(...local.filter((item) => !durableIds.has(item.id) && this.isActive(item)));
     for (const entry of this.volatile.values()) {
       if (storedChatOutboxScopeKey(entry.scope) === key && !durableIds.has(entry.item.id)) {
         visible.push(entry.item);
@@ -314,6 +322,9 @@ class ChatOutboxGatewayOwner {
       .toSorted(compareChatQueueOrder);
   }
   syncHost(host: Host, options: { notify?: boolean } = {}): void {
+    if (retainsRecoveringQueue(host)) {
+      return;
+    }
     if (this.ownerGatewayKey !== outboxOwnerKey(host)) {
       chatOutboxOwner(host).syncHost(host, options);
       return;
@@ -402,7 +413,7 @@ class ChatOutboxGatewayOwner {
     }
     const adopted: Host[] = [];
     for (const pane of previous.panes) {
-      if (outboxOwnerKey(pane) !== this.ownerGatewayKey) {
+      if (outboxOwnerKey(pane) !== this.ownerGatewayKey || retainsRecoveringQueue(pane)) {
         continue;
       }
       const subscription = subscriptions.get(pane)!;
@@ -430,6 +441,9 @@ class ChatOutboxGatewayOwner {
     this.admissions.cancelRequests(host);
     this.resetSending(host);
     this.panes.delete(host);
+    if (host.chatQueuedEdit) {
+      this.publishEditEligibility(host);
+    }
     if (!this.panes.size) {
       this.unsubscribe?.();
       this.unsubscribe = null;
@@ -458,26 +472,26 @@ class ChatOutboxGatewayOwner {
       }
     }
   }
-  private reconcile(host: Host, state: HostProjection): void {
-    const outboxes = listOutboxes(host);
-    const durableIds = new Set(outboxes.flatMap((outbox) => outbox.queue.map((item) => item.id)));
-    for (const { queue } of state.byScope.values()) {
-      for (const item of queue) {
-        const stage = this.staged.get(item);
-        if (stage && durableIds.has(item.id)) {
-          stage.active = false;
-        }
+  private reconcile(host: Host, rows: PaneRows): void {
+    const durableIds = new Set(
+      listOutboxes(host).flatMap((outbox) => outbox.queue.map((item) => item.id)),
+    );
+    durableIds.forEach((id) => this.observeDurable(id));
+    for (const [id, { item }] of rows) {
+      if (!durableIds.has(id) && !this.isActive(item)) {
+        rows.delete(id);
       }
     }
-    reconcileChatOutboxProjection(state, durableIds, (id) => this.observeDurable(id));
   }
   retirePendingRun(host: Host, runId: string): ChatQueueItem[] {
     const removed = host.chatQueue.filter((item) => item.pendingRunId === runId);
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
-    const state = this.state(host);
-    const local = state.byScope.get(storedChatOutboxScopeKey(scope));
-    if (local) {
-      local.queue = local.queue.filter((item) => item.pendingRunId !== runId);
+    const key = storedChatOutboxScopeKey(scope);
+    const rows = this.state(host);
+    for (const [id, row] of rows) {
+      if (row.item.pendingRunId === runId && storedChatOutboxScopeKey(row.scope) === key) {
+        rows.delete(id);
+      }
     }
     for (const item of removed) {
       this.volatile.delete(item.id);
@@ -486,74 +500,44 @@ class ChatOutboxGatewayOwner {
     return removed;
   }
   stage(host: Host, scope: Scope, item: ChatQueueItem): ChatQueueItem {
-    const state = this.state(host);
-    const local = locateLocalOutboxItem(state, item.id);
-    const stage = this.staged.get(item) ??
-      (local && this.staged.get(local.queue[local.index]!)) ?? {
-        active: !state.durableSeen.has(item.id),
-      };
-    // Mark before publishing the projection so synchronous observers see its
-    // real custody. Weak tokens follow copies without retaining finished input.
-    this.staged.set(item, stage);
-    return this.keep(host, scope, item);
-  }
-  private replaceStage(previous: ChatQueueItem, next?: ChatQueueItem): void {
-    const stage = this.staged.get(previous);
-    if (!stage) {
-      return;
-    }
-    if (next) {
-      this.staged.set(next, stage);
-    } else {
-      stage.active = false;
-    }
+    return this.keep(host, scope, item, false, !this.seen.has(item.id));
   }
   keep(
     host: Host,
     { sessionKey, agentId }: Scope,
     item: ChatQueueItem,
     retryable = false,
+    unsaved = false,
   ): ChatQueueItem {
     const scope = { sessionKey, agentId };
-    const state = this.state(host);
+    const rows = this.state(host);
     const key = storedChatOutboxScopeKey(scope);
     const retained = [
       ...(read(host, scope)?.queue ?? []),
-      ...[...this.volatile.values()]
-        .filter((entry) => storedChatOutboxScopeKey(entry.scope) === key)
-        .map((entry) => entry.item),
-      ...[...this.hosts.values()].flatMap(
-        (projection) =>
-          projection.byScope.get(key)?.queue.filter((entry) => isActiveLocal(projection, entry)) ??
-          [],
-      ),
+      ...[
+        ...this.volatile.values(),
+        ...[...this.hosts.values()].flatMap((pane) =>
+          [...pane.values()].filter((row) => this.isActive(row.item)),
+        ),
+      ]
+        .filter((row) => storedChatOutboxScopeKey(row.scope) === key)
+        .map((row) => row.item),
     ];
     const positioned = positionChatOutboxItem(host, scope, item, retained);
-    const stage =
-      this.staged.get(item) ??
-      this.staged.get(retained.find((entry) => entry.id === item.id) ?? item);
-    if (stage) {
-      this.staged.set(positioned, stage);
-    }
     if (!outboxPayloadMatchesOwner(host, positioned)) {
       return positioned;
     }
     if (retryable || this.volatile.has(item.id)) {
-      const local = locateLocalOutboxItem(state, item.id);
-      local?.queue.splice(local.index, 1);
+      rows.delete(item.id);
       this.volatile.set(item.id, { scope, item: positioned, owner: host });
       this.publish(host);
       return positioned;
     }
-    const queue = [...(state.byScope.get(key)?.queue ?? [])];
-    const index = queue.findIndex((entry) => entry.id === item.id);
-    if (index < 0) {
-      queue.push(positioned);
-    } else {
-      queue[index] = positioned;
-    }
-    queue.sort(compareChatQueueOrder);
-    state.byScope.set(key, { scope, queue });
+    rows.set(item.id, {
+      scope,
+      item: positioned,
+      unsaved: rows.get(item.id)?.unsaved ?? unsaved,
+    });
     this.syncHost(host);
     return positioned;
   }
@@ -568,10 +552,8 @@ class ChatOutboxGatewayOwner {
       const current = volatile.item;
       if (update) {
         volatile.item = update(current);
-        this.replaceStage(current, volatile.item);
         volatile.owner = host;
       } else {
-        this.replaceStage(current);
         this.volatile.delete(id);
       }
       this.publishAttention();
@@ -579,30 +561,28 @@ class ChatOutboxGatewayOwner {
       this.prune();
       return update ? volatile.item : current;
     }
-    const state = this.state(host);
-    const match = locateLocalOutboxItem(state, id);
-    if (!match) {
+    const rows = this.state(host);
+    const row = rows.get(id);
+    if (!row) {
       this.prune(host);
       return null;
     }
-    const current = match.queue[match.index]!;
+    const current = row.item;
     if (update) {
       const next = update(current);
-      this.replaceStage(current, next);
       if (retryable) {
-        return this.keep(host, match.scope, next, true);
+        return this.keep(host, row.scope, next, true);
       }
-      match.queue[match.index] = next;
+      row.item = next;
       this.syncHost(host);
       return next;
     }
     const stored = this.durable(host, id)?.queue.find((item) => item.id === id);
     if (stored) {
-      state.durableSeen.add(id);
-      match.queue[match.index] = projectChatOutboxItem(stored, current);
+      this.seen.add(id);
+      row.item = projectChatOutboxItem(stored, current);
     } else {
-      this.replaceStage(current);
-      match.queue.splice(match.index, 1);
+      rows.delete(id);
     }
     this.syncHost(host);
     return current;
@@ -730,11 +710,9 @@ class ChatOutboxGatewayOwner {
       positioned,
       replaces,
       () => {
-        // All copies share this token. A committed or observed durable row revokes
-        // rollback even when readback fails or the caller still holds an older copy.
-        const stage = this.staged.get(positioned);
-        if (stage) {
-          stage.active = false;
+        const row = this.state(host).get(item.id);
+        if (row) {
+          row.unsaved = false;
         }
       },
     );
@@ -845,6 +823,28 @@ class ChatOutboxGatewayOwner {
   anyPane(matches: (host: Host) => boolean): boolean {
     return [...this.panes].some(matches);
   }
+  publishEditEligibility(editor: Host, previousId?: string): void {
+    const currentId = editor.chatQueuedEdit?.id;
+    for (const pane of this.panes) {
+      if (
+        pane !== editor &&
+        pane.chatQueue.some(({ id }) => id === currentId || id === previousId)
+      ) {
+        publishChatOutboxQueue(pane);
+      }
+    }
+  }
+  publishEligibility(client: Host["client"], key: string): void {
+    for (const pane of this.panes) {
+      if (pane.client !== client || !pane.chatQueue.length) {
+        continue;
+      }
+      const scope = resolveStoredUiConversationIdentity(pane, pane.sessionKey);
+      if (storedChatOutboxScopeKey(scope) === key) {
+        publishChatOutboxQueue(pane);
+      }
+    }
+  }
   syncSending(host: Host): void {
     if (typeof host.chatSending !== "boolean" || outboxOwnerKey(host) !== this.ownerGatewayKey) {
       return;
@@ -929,7 +929,12 @@ class ChatOutboxGatewayOwner {
     const key = storedChatOutboxScopeKey(scope);
     return (
       !this.readLive(key, item.id, item) &&
-      !hasWaitingModelProjection(this.hosts.values(), key, item.id) &&
+      ![...this.hosts.values()].some((rows) => {
+        const row = rows.get(item.id);
+        return (
+          row?.item.sendState === "waiting-model" && storedChatOutboxScopeKey(row.scope) === key
+        );
+      }) &&
       storedChatOutboxItemNeedsReview(item)
     );
   }
@@ -989,15 +994,12 @@ class ChatOutboxGatewayOwner {
   retainedQueueIds(host: Composer, scope: Scope): ReadonlySet<string> {
     const key = storedChatOutboxScopeKey(scope);
     const ids = new Set(read(host, scope)?.queue.map((item) => item.id));
-    for (const state of this.hosts.values()) {
-      state.byScope.get(key)?.queue.forEach((item) => ids.add(item.id));
-    }
-    for (const id of this.live.get(key)?.keys() ?? []) {
-      ids.add(id);
-    }
-    for (const entry of this.volatile.values()) {
-      if (storedChatOutboxScopeKey(entry.scope) === key) {
-        ids.add(entry.item.id);
+    this.live.get(key)?.forEach((_, id) => ids.add(id));
+    for (const rows of [...this.hosts.values(), this.volatile]) {
+      for (const [id, row] of rows) {
+        if (storedChatOutboxScopeKey(row.scope) === key) {
+          ids.add(id);
+        }
       }
     }
     return ids;
@@ -1006,18 +1008,24 @@ class ChatOutboxGatewayOwner {
     const durable = listOutboxes(host).flatMap((outbox) =>
       this.snapshot(host, outbox, outbox.queue),
     );
-    const local = [...this.state(host).byScope.values()].flatMap(({ queue }) => queue);
+    const held = (rows: ReadonlyMap<string, { item: ChatQueueItem }>) =>
+      [...rows.values()].map((row) => row.item);
     const items = new Map(
-      [...local, ...durable, ...[...this.volatile.values()].map((entry) => entry.item)].map(
-        (item) => [item.id, item],
-      ),
+      [...held(this.state(host)), ...durable, ...held(this.volatile)].map((item) => [
+        item.id,
+        item,
+      ]),
     );
     this.prune(host);
     return [...items.values()].filter((item) => outboxPayloadMatchesOwner(host, item));
   }
   private prune(host?: Host): void {
-    const state = host ? this.hosts.get(host) : undefined;
-    if (host && state && !this.panes.has(host) && !hasActiveChatOutboxProjection(state)) {
+    const rows = host && this.hosts.get(host);
+    if (
+      rows &&
+      !this.panes.has(host) &&
+      ![...rows.values()].some((row) => this.isActive(row.item))
+    ) {
       this.hosts.delete(host);
     }
     const empty = () =>
@@ -1058,4 +1066,25 @@ export function chatOutboxOwner(host: Composer): ChatOutboxGatewayOwner {
   owner.reloadRecovery.bind(host.outboxRecovery);
   owner.adoptSubscriptions(host);
   return owner;
+}
+
+function retainsRecoveringQueue(host: Host & { hello?: Partial<GatewayHelloOk> | null }): boolean {
+  const auth = host.hello?.auth;
+  if (
+    host.connected &&
+    host.client?.recoveryScopeReady === false &&
+    !host.client.offlineRecoveryRetired &&
+    auth?.recoveryScope &&
+    auth.recoveryScope === host.client.recoveryScope &&
+    hasOperatorSelfReadAccess(auth) &&
+    host.chatQueue.length
+  ) {
+    const scope = outboxStorageScopeKey(host, auth.recoveryScope);
+    return host.chatQueue.every((item) => item.storageScope === scope);
+  }
+  return false;
+}
+
+export function chatOutboxOwnerForSync(host: Host) {
+  return retainsRecoveringQueue(host) ? undefined : chatOutboxOwner(host);
 }

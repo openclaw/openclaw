@@ -917,7 +917,6 @@ async function summarizeIdleSession(params: {
   signal: AbortSignal;
   owner?: string;
   nearHistoryGuard?: boolean;
-  lastingFacts?: boolean;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (cut?: SummaryCut) => void;
   onProgress?: () => void;
@@ -989,7 +988,12 @@ async function summarizeIdleSession(params: {
       undefined,
       preparation.latestUnresolvedUserRequest,
     ),
-    lastingFacts: params.lastingFacts,
+    lastingFacts: savesMemoryNotes({
+      cfg,
+      contextWindowTokens: compaction.contextWindow,
+      sessionKey: source.sessionKey,
+      writable: true,
+    }),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
       if (estimateVariableRequestTokens([], instruction) > compaction.instructionTokens) {
         const error = "the history, instruction and summary exceed the context window";
@@ -1395,14 +1399,6 @@ async function processCandidate(
         requester,
         workspaceDir,
         compaction: summarize,
-        lastingFacts:
-          notesNeedOwner &&
-          savesMemoryNotes({
-            cfg,
-            contextWindowTokens: summarize.contextWindow,
-            sessionKey: candidate.sessionKey,
-            writable: true,
-          }),
         series,
         expiresAt,
         signal: writing?.signal ?? signal,
@@ -1469,7 +1465,7 @@ async function processCandidate(
       ...preparation.prefix,
       route: model,
       ...summary,
-      notesDue: summarize && notesNeedOwner ? "return" : true,
+      notesDue: true,
       row: {
         agentId: candidate.agentId,
         sessionKey: candidate.sessionKey,
@@ -1478,9 +1474,10 @@ async function processCandidate(
     };
     if (current === candidate) {
       preparation.hold(idle);
-      if (idle.notesDue === "return") {
+      if (summarize) {
         await persistIdleSummary(idle);
-      } else if (summarize && state.held.get(key, target) === idle) {
+      }
+      if (summarize && !notesNeedOwner && state.held.get(key, target) === idle) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
           requester,
@@ -1825,7 +1822,11 @@ export async function startEarlySummary(
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+  if (isIdleSummaryDisabled(cfg)) {
+    return undefined;
+  }
+  if (!turn && !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+    state.nearHistoryGuard.delete(key);
     return undefined;
   }
   for (const [paused, until] of state.earlyPausedUntil) {
@@ -1951,7 +1952,7 @@ export async function takeCompactionSummary(params: {
   const cfg = getRuntimeConfig();
   const candidate = { ...params.candidate, dueAtMs: 0 };
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+  if (isIdleSummaryDisabled(cfg)) {
     return undefined;
   }
   let promptTokens = 0;

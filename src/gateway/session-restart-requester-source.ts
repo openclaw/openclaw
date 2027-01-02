@@ -17,7 +17,7 @@ function captureSessionRestartOperatorSource(
   }
   try {
     // A run started by a restricted session resumes under that session's ceiling.
-    const permissionCeiling = readReplyOperationPermissionCeiling(operation);
+    const permissionCeiling = readReplyOperationPermissionCeiling(operation, { forRestart: true });
     const capture = (authority: Parameters<typeof captureOrdinaryOperatorRecoverySource>[0]) => {
       const source: QueuedOperatorRecoverySource = captureOrdinaryOperatorRecoverySource(
         authority,
@@ -50,7 +50,10 @@ function captureSessionRestartOperatorSource(
 export function captureSessionRestartSourcePolicy(operation: ReplyOperation) {
   try {
     const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-    return claim?.operation === operation && claim.sources.length
+    if (claim?.operation !== operation) {
+      return undefined;
+    }
+    const policy = claim.sources.length
       ? claim.sources.map(captureRunSourcePolicy).reduce((left, right) => ({
           toolsAllow: intersectSessionEventToolsAllow(left.toolsAllow, right.toolsAllow),
           settings: narrowSessionEventSettings(left.settings, right.settings),
@@ -61,6 +64,11 @@ export function captureSessionRestartSourcePolicy(operation: ReplyOperation) {
               : undefined,
         }))
       : undefined;
+    const toolsAllow = intersectSessionEventToolsAllow(
+      policy?.toolsAllow,
+      ...claim.inputs.map((input) => input.sourceAdapter?.toolsAllow),
+    );
+    return toolsAllow ? { ...policy, toolsAllow } : policy;
   } catch {
     return { toolsAllow: [] };
   }

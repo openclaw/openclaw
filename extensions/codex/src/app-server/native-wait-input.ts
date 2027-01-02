@@ -79,7 +79,7 @@ export async function openNativeWaitInputWindow(params: {
   rolloutPath: string;
 }) {
   const { appServer, agentDir, actualHome, threadId, rolloutPath } = params;
-  const home = resolveCodexAppServerVerifiedLocalHomeDir(appServer, agentDir, actualHome);
+  const home = await resolveCodexAppServerVerifiedLocalHomeDir(appServer, agentDir, actualHome);
   if (
     !home ||
     !path.isAbsolute(rolloutPath) ||

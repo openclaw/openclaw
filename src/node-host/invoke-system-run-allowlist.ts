@@ -362,7 +362,7 @@ export function replacePosixShellInlineCommand(params: {
   if (payload?.command !== params.oldCommand) {
     return null;
   }
-  const token = params.argv[payload.index]?.trimEnd();
+  const token = params.argv[payload.index];
   if (!token?.endsWith(params.oldCommand)) {
     return null;
   }

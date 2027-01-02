@@ -25,7 +25,10 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
-import { captureOrdinaryOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
+import {
+  captureOrdinaryOperatorRecoverySource,
+  captureOwnerRelaySource,
+} from "../../gateway/operator-run-recovery-source.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
@@ -546,9 +549,18 @@ export async function trySessionsSendActiveRunDelivery(
           config: params.cfg,
         },
       });
+      const ordinarySource = captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
       const recoverySource = access
         ? undefined
-        : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
+        : params.workerMessageOwner && caller
+          ? captureOwnerRelaySource(params.workerMessageAuthority, {
+              ...caller,
+              workerMessageOwner: params.workerMessageOwner,
+              senderPermissionMode: params.senderPermissionMode,
+            })
+          : ordinarySource && params.senderPermissionMode
+            ? { ...ordinarySource, permissionCeiling: params.senderPermissionMode }
+            : ordinarySource;
       const stored = createDeferredCore<boolean>();
       if (!childReport) {
         recorder.prepareQueuedMessage = async (signal) => {
@@ -607,13 +619,18 @@ export async function trySessionsSendActiveRunDelivery(
                     }
                   }
                   await noticeUndeliveredSend(context, receiver, {
-                    provenance: access
-                      ? {
-                          kind: "inter_session",
-                          sourceSessionKey: caller?.sessionKey,
-                          sourceTool: "sessions_send",
-                        }
-                      : inputProvenance,
+                    provenance:
+                      access || inputProvenance.kind === "external_user"
+                        ? {
+                            kind: "inter_session",
+                            sourceSessionKey: caller?.sessionKey,
+                            sourceTool: "sessions_send",
+                          }
+                        : inputProvenance,
+                    ...(params.workerMessageOwner &&
+                      caller && {
+                        ownerRelay: { agentId: caller.agentId, sessionKey: caller.sessionKey },
+                      }),
                     turnStopped: !restarted,
                     unconfirmed,
                     sourceAgentId: caller?.agentId,
@@ -796,6 +813,7 @@ export async function startSessionsSendAgentRun(
 ): Promise<SessionsSendStart> {
   const { fallbackSessionKey } = params;
   const caller = getGatewayToolCallerIdentity();
+  let unchecked = false;
   let fallback:
     | Awaited<ReturnType<NonNullable<SessionsSendDeliveryParams["prepareFallback"]>>>
     | undefined;
@@ -867,7 +885,11 @@ export async function startSessionsSendAgentRun(
       try {
         return await (accepted ? Promise.race([accepted.promise, pending]) : pending);
       } catch (error) {
-        if (await hasReceivedMessage(params, fallbackSessionKey)) {
+        const received = await hasReceivedMessage(params, fallbackSessionKey).catch(
+          () => undefined,
+        );
+        unchecked = received === undefined;
+        if (received) {
           return { runId: params.runId, admissionPending: false };
         }
         throw error;
@@ -894,14 +916,18 @@ export async function startSessionsSendAgentRun(
       ...(fallbackSessionKey ? { a2aSessionKey: fallbackSessionKey } : {}),
     };
   } catch (err) {
-    const failure = deliveryFailure(params, err);
+    const failure = deliveryFailure(
+      params,
+      err,
+      !fallbackSessionKey && !unchecked && !isGatewayTransportError(err),
+    );
     return fallbackSessionKey ? { ok: false, result: failure.result } : failure;
   } finally {
     fallback?.close();
   }
 }
 
-function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
+function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown, notSent = false) {
   const sessionKey = params.requestedSessionKey ?? params.sessionKey;
   const message =
     error instanceof Error ? error.message : typeof error === "string" ? error : "error";
@@ -916,6 +942,7 @@ function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
           ? message
           : message.replaceAll(params.sessionKey, () => sessionKey),
       sessionKey,
+      ...(notSent ? { notSent } : {}),
     }),
   };
 }

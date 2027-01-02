@@ -208,6 +208,7 @@ export function createChannelCapability(gateway: {
     whatsappLoginConnected: null,
     whatsappBusy: false,
   };
+  let pairingRead: Promise<void> | undefined;
   let pairingGeneration = 0;
   let reviewGeneration = 0;
 
@@ -315,7 +316,7 @@ export function createChannelCapability(gateway: {
       }
       invalidatePairingRefresh();
       await loadChannelPairing({ duringMutation: true });
-      return isCurrent() ? { result } : null;
+      return { result };
     } catch (error) {
       if (isCurrent()) {
         state.pairingError = formatUiError(error);
@@ -582,7 +583,12 @@ export function createChannelCapability(gateway: {
       drafts.replace(channelId);
     },
     refreshPairing: (options?: { background: boolean }): Promise<void> =>
-      run(() => loadChannelPairing(options)),
+      run(() => {
+        if (!state.pairingLoading || !pairingRead) {
+          pairingRead = loadChannelPairing(options);
+        }
+        return pairingRead;
+      }),
     decideReefReview: async (id: string, approved: boolean) => {
       const client = state.client;
       const generation = pairingGeneration;

@@ -5,7 +5,7 @@ import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js
 import { isTerminalDiscardedSubagentRun } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_KILLED,
-  subagentWorkerOutcomeStatus,
+  subagentCompletionStatus,
 } from "./subagent-lifecycle-events.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
@@ -340,7 +340,7 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
 export function settledCompletions(rows: readonly SubagentRunRecord[]) {
   return rows.map((entry) => {
     const child = { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label };
-    const status = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
+    const status = subagentCompletionStatus(entry.endedReason, entry.execution.outcome);
     return (
       subagentCompletionForOutcome(child, status) ?? {
         ...child,

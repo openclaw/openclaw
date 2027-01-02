@@ -284,6 +284,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         activeContextEngine
           ? await assembleHarnessContextEngine({
               contextEngine: activeContextEngine,
+              abortSignal: connection.runAbortController.signal,
               sessionId: runtimeParams.sessionId,
               sessionKey: contextSessionKey,
               messages: historyState.messages,

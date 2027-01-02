@@ -437,7 +437,7 @@ export async function buildTelegramInboundContextPayload(
     : baseVisiblePromptContext;
   const groupHistoryPromptEntries = telegramPromptContextHistory(visiblePromptContext);
 
-  const { skillFilter, groupSystemPrompt } = resolveTelegramGroupPromptSettings({
+  const { skillFilter } = resolveTelegramGroupPromptSettings({
     groupConfig,
     topicConfig,
   });
@@ -617,7 +617,6 @@ export async function buildTelegramInboundContextPayload(
             senderAllowed: true,
           }
         : undefined,
-      groupSystemPrompt: isGroup || (!isGroup && groupConfig) ? groupSystemPrompt : undefined,
       channelStructuredContext: visiblePromptContext.length > 0 ? visiblePromptContext : undefined,
     },
     contextVisibility: contextVisibilityMode,

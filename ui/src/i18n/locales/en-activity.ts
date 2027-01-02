@@ -19,6 +19,7 @@ const enActivity = {
       usageInPeriod: "{tokens} and {sessions} in the last {days} days",
       usageSince: "{tokens} and {sessions} since {date}",
       usageUnavailable: "Usage unavailable",
+      usageUpdating: "Updating…",
       noSessions: "No sessions",
       joined: "Joined {date}",
       joinedAxis: "{date} (joined)",

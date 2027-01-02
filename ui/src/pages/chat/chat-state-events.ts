@@ -15,7 +15,9 @@ import type { SessionChangedRowResult } from "../../lib/sessions/session-row-rec
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { invalidateChatBranches, refreshChatBranches } from "./chat-history-branches.ts";
 import {
+  chatHistoryRequests,
   getAcceptedChatHistorySession,
+  getAcceptedPaneHistory,
   getChatHistoryLoadState,
   invalidateChatInputHistory,
 } from "./chat-history-state.ts";
@@ -40,6 +42,7 @@ import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.t
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import {
   advanceProjectedInputLeaf,
+  getChatRunOwner,
   pendingHistoryReads,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
@@ -59,6 +62,7 @@ import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
 const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "reset", "new"]);
 const PENDING_INPUT_REASONS = new Set([
   "send",
+  "abort",
   "agent.run.started",
   "agent.input.queued",
   "agent.input.steering",
@@ -338,6 +342,38 @@ function handleSessionMessageEvent(
   return matchesChat;
 }
 
+function deferActiveReplyHistory(
+  state: ChatPageHost,
+  event: NonNullable<ReturnType<typeof readSessionChangedEvent>>,
+): boolean {
+  if (event.reason !== "send" && event.reason !== "agent.run.started") {
+    return false;
+  }
+  const history = getAcceptedPaneHistory(state);
+  const runId =
+    state.chatRunId ??
+    (state.chatSending &&
+      state.chatQueue.find(
+        (item) => item.sendState === "sending" && !item.queueMode && !item.waitingForInjection,
+      )?.sendRunId);
+  if (
+    !runId ||
+    (state.chatRunId && getChatRunOwner(state) !== runId) ||
+    !state.connected ||
+    !history ||
+    history.sessionId !== state.currentSessionId ||
+    (event.sessionId && event.sessionId !== history.sessionId) ||
+    event.hasActiveRun === false ||
+    (event.clientRunId && event.clientRunId !== runId) ||
+    (event.runId && event.runId !== runId) ||
+    event.activeRunIds?.some((id) => id !== runId)
+  ) {
+    return false;
+  }
+  history.deferredReply = { runId, version: chatHistoryRequests(state).historyVersion };
+  return true;
+}
+
 function handleSessionsChangedEvent(
   state: ChatPageHost,
   payload: unknown,
@@ -438,7 +474,9 @@ function handleSessionsChangedEvent(
     typeof source?.reason === "string" &&
     !(source.reason === "agent.input.settled" && settled) &&
     PENDING_INPUT_REASONS.has(source.reason) &&
-    !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event))
+    !(source.reason === "abort" && runIdBeforeApply && !state.chatRunId) &&
+    !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event)) &&
+    !(event && deferActiveReplyHistory(state, event))
   ) {
     refreshChatEventHistory(state, presented, true);
   }

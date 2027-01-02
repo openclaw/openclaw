@@ -1,10 +1,10 @@
-import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 @MainActor
 struct RootTabsPresentationTests {
@@ -30,6 +30,13 @@ struct RootTabsPresentationTests {
         var retried = failed
         retried.registrationSubmitted = true
         #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: retried) == .ready)
+        retried.appleFailure = AppleRegistrationFailure(NSError(domain: NSCocoaErrorDomain, code: 3000))
+        let unavailable = NotificationDeliveryState.resolve(choiceOn: true, inputs: retried)
+        #expect(unavailable == .unavailable)
+        #expect(!unavailable.switchOn)
+        retried.appleFailure = AppleRegistrationFailure(NSError(domain: NSURLErrorDomain, code: 3000))
+        #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: retried) == .notReady)
+        #expect(NotificationDeliveryState.notReady.switchOn)
         #expect(NotificationDeliveryState.resolve(choiceOn: false, inputs: failed) == .off)
         #expect(NotificationDeliveryState.resolve(
             choiceOn: true,
@@ -92,6 +99,23 @@ struct RootTabsPresentationTests {
         appModel.requestNewChat()
         #expect(!appModel.consumeNewChatRequest(firstRequestID))
         #expect(appModel.consumeNewChatRequest(appModel.newChatRequestID))
+    }
+
+    @Test func `archiving keeps the chat on screen while its composer holds an attachment`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
+        let appModel = NodeAppModel()
+        appModel.chatPresentation.sync(appModel: appModel)
+        let chat = try #require(appModel.chatPresentation.viewModel)
+        defer { chat.detachTransport() }
+
+        chat.attachmentStagingCount = 1
+        chat.onCurrentSessionArchived?()
+        #expect(appModel.archivedOpenChatCount == 0)
+
+        chat.attachmentStagingCount = 0
+        chat.onCurrentSessionArchived?()
+        #expect(appModel.archivedOpenChatCount == 1)
     }
 
     @Test func `session roster loads every gateway page beyond the former thousand-row ceiling`() async throws {

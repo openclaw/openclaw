@@ -6,8 +6,10 @@ struct ChatRunFailure: Hashable {
     struct Attempt: Hashable {
         let runID: String
         let summary: String
+        let title: String?
         let provider: String?
         let reason: String?
+        let recoveries: [String]
 
         init?(_ message: OpenClawChatMessage) {
             guard message.role == "custom", message.customType == "run-failed-before-reply",
@@ -17,14 +19,39 @@ struct ChatRunFailure: Hashable {
             else { return nil }
             self.runID = runID
             self.summary = summary
+            let presentation = notice["presentation"]?.dictionaryValue
+            let isTitle = notice["summaryAsTitle"]?.boolValue == true
+            self.title = Self.title(presentation?["title"]?.stringValue ?? (isTitle ? summary : nil))
             let cause = notice["cause"]?.dictionaryValue
             self.provider = ChatPayloadDecoding.trimmedNonEmptyString(cause?["provider"]?.stringValue)
             self.reason = self.provider == nil ? nil : cause?["failoverReason"]?.stringValue
+            let named = presentation?["recoveries"]?.arrayValue?.compactMap(\.stringValue)
+            self.recoveries = switch self.reason {
+            case _ where isTitle && named != nil: named ?? []
+            case "billing", "rate_limit", "model_not_found", "route_unavailable": ["choose_model"]
+            case "auth", "auth_permanent", "context_overflow", "session_expired", "tls_certificate": []
+            default:
+                named ?? (cause != nil || presentation == nil && !isTitle ? ["retry"] : [])
+            }
+        }
+
+        private static func title(_ text: String?) -> String? {
+            guard let text = text?
+                .trimmingCharacters(in: CharacterSet(charactersIn: "⚠️").union(.whitespacesAndNewlines))
+            else { return nil }
+            var sentence: String?
+            text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { first, _, _, stop in
+                sentence = first?.trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespacesAndNewlines))
+                stop = true
+            }
+            return sentence.flatMap { $0.isEmpty || $0.count > 120 ? nil : $0 }
         }
     }
 
     static let stripID = "reply-failure"
     static let receiptStripID = "reply-failure-receipt"
+    static let continuationRequest =
+        "Continue from where you stopped. Check which actions already completed before retrying anything."
     let latest: Attempt
     let summaries: [String]
 
@@ -59,7 +86,7 @@ struct ChatRunFailure: Hashable {
             if self.summaries.count > 1 {
                 return String(format: String(localized: "%lld replies failed"), self.summaries.count)
             }
-            return String(localized: "Couldn’t finish this reply")
+            return self.latest.title ?? String(localized: "Couldn’t finish this reply")
         }
     }
 }
@@ -69,6 +96,19 @@ extension OpenClawChatViewModel {
         guard let failure = ChatRunFailure(self.messages), failure.latest.runID != self.resolvedFailureRunID
         else { return nil }
         return failure
+    }
+
+    func canRetry(_ failure: ChatRunFailure) -> Bool {
+        failure.summaries.count == 1 && failure.latest.recoveries.contains("retry") &&
+            self.healthOK && !self.hasBlockingRunActivity && self.canSendSeparately
+    }
+
+    func retryFailedReply(runID: String) async {
+        guard let failure = self.replyFailure, failure.latest.runID == runID, self.canRetry(failure) else { return }
+        _ = await self.sendSeparately(
+            nil,
+            text: ChatRunFailure.continuationRequest,
+            in: self.currentSessionSnapshot())
     }
 
     func resolveSignInFailure(provider: String) {

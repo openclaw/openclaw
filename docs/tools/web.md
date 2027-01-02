@@ -62,6 +62,7 @@ Each guide covers authentication and options.
 
 | Provider                                         | Results and access                                                                     |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| [Ateve](/tools/ateve)                            | Search without an account. Filter by freshness.                                        |
 | [Brave Search](/tools/brave-search)              | Structured results; `llm-context` mode, country and language filters. Free tier.       |
 | [Codex Hosted Search](/plugins/codex-harness)    | AI-synthesized answers through your Codex account.                                     |
 | [DeepSeek](/providers/deepseek#web-search)       | Structured results with model-oriented summaries.                                      |
@@ -255,9 +256,11 @@ no managed provider is selected. Configure hosted search with
 | `contextSize`    | Search context size hint: `"low"`, `"medium"`, or `"high"`.                                                                                                                |
 | `userLocation`   | Approximate `country`, `region`, `city`, and `timezone`.                                                                                                                   |
 
-Set `tools.web.search.provider: "codex"` to use Codex Hosted Search from any parent model. This enables the
-`codex` plugin; authenticate first with `openclaw models auth login --provider openai`. Each call runs
-a short Codex turn and fails if Codex does not perform a hosted search.
+To use Codex Hosted Search from any parent model, install the official Codex plugin with
+`openclaw plugins install @openclaw/codex`, or enable an existing install with
+`openclaw plugins enable codex`. Sign in with `openclaw models auth login --provider openai`, then set
+`tools.web.search.provider: "codex"`. Each call runs a short Codex turn and fails if Codex does not
+perform a hosted search.
 
 ```json5
 {

@@ -251,7 +251,7 @@ If a job is skipped because it has no owner, run `openclaw doctor --fix`, set `a
 - A repeated job that fails waits longer before each new try: 30s, 1m, 5m, 15m, then 60m. After a success it returns to its schedule. Temporary provider errors are first retried after 30s, 1m, and 5m, without an alert.
 - An `--at` job is deleted after it succeeds. Use `--keep-after-run` to keep it. If the run or a required delivery fails, it stays disabled.
 - An `--on-exit` job is not retried after an error.
-- If a local model server is not reachable, the run is skipped. Start the server and run the job.
+- If a supported local provider is unreachable, [preflight](/automation/cron-jobs/payloads#local-endpoint-preflight) considers configured fallbacks before skipping the run. Start the server and run the job.
 
 Run history is kept for 7 days, up to 2,000 runs per job. Sessions of isolated runs are deleted after `cron.sessionRetention` (default `24h`; `false` keeps them).
 
