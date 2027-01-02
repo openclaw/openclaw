@@ -37,7 +37,7 @@ Values used below. Shell variables do not persist between separate commands, so 
      { echo "boot failed" >&2; [ -n "$emulator_pid" ] && kill "$emulator_pid"; false; }
    ```
 
-   The wait makes 60 tries, 2 s apart, and cuts off each `adb` probe after 5 s, so it ends within about seven minutes and normally well under one; it also stops as soon as the emulator process exits. A failed boot prints `boot failed`, stops the emulator this attempt started, and exits non-zero. The emulator's own log is in `${TMPDIR:-/tmp}/android-e2e-emu-$port.log`. If the checks block the launch, set `port` to the next even number (5582, 5584, …) and repeat. Nothing else may run against `$serial` until the chain prints `owned`.
+   The wait makes 60 tries, 2 s apart, and cuts off each `adb` probe after 5 s, so it ends within about seven minutes and normally well under one; it also stops as soon as the emulator process exits. A failed boot prints `boot failed`, stops the emulator this attempt started, and exits non-zero. The emulator's own log is in `${TMPDIR:-/tmp}/android-e2e-emu-$port.log`. If `adb devices` fails or times out, check ADB before retrying. Try the next even `port` (5582, 5584, …) only if either port or the serial is taken. Nothing else may run against `$serial` until the chain prints `owned`.
 
    Turn off animations for stable screenshots: `"$adb" -s "$serial" shell settings put global window_animation_scale 0`, then the same for `transition_animation_scale` and `animator_duration_scale`.
 
@@ -52,7 +52,7 @@ Values used below. Shell variables do not persist between separate commands, so 
      "$adb" -s "$serial" shell am start -W -n "$pkg/ai.openclaw.app.MainActivity"
    ```
 
-   The app launches only if the build succeeds, the glob matches exactly one APK, `install -r` succeeds and `pm clear` prints exactly `Success`; `tr` strips the carriage return adb can add. `install -r` keeps existing app data. A reused AVD can already hold a paired debug app from earlier work, possibly pointing at another Gateway. Run `pm clear` before every proof so the app opens on **Welcome to OpenClaw**. Do not read the old data. `pm clear` removes the app's credentials, but a Gateway the app paired with earlier keeps its paired-device record.
+   The app launches only if the build succeeds, the glob matches exactly one APK, `install -r` succeeds and `pm clear` prints exactly `Success`; `tr` strips the carriage return adb can add. `install -r` keeps existing app data. A reused AVD can already hold a paired debug app from earlier work, possibly pointing at another Gateway. Run `pm clear` before every proof so the app opens on the **OpenClaw** welcome screen with **Continue**. Do not read the old data. `pm clear` removes the app's credentials, but a Gateway the app paired with earlier keeps its paired-device record.
 
 ## Drive the UI
 
@@ -107,11 +107,11 @@ grep -h -o '<testsuite [^>]*>' apps/android/app/build/test-results/testPlayDebug
 3. Let the emulator reach the loopback Gateway: `"$adb" -s "$serial" reverse tcp:19035 tcp:19035`; `"$adb" -s "$serial" reverse --list` shows it.
 4. Pair through the real onboarding UI with a setup code:
    1. Run `oc devices list` and note the device IDs already listed.
-   2. In the app: **Continue** → **Scan QR or setup code** → **Enter setup code**, tap the field. Then generate and type the short-lived code in one command, without printing it: `( set +x; [ "$OPENCLAW_STATE_DIR" = "$HOME/.openclaw-android-emu" ] && [ -n "$serial" ] && code=$(node openclaw.mjs --profile android-emu qr --url ws://127.0.0.1:19035 --setup-code-only) && [ -n "$code" ] && "$adb" -s "$serial" shell input text "$code" )`. Run it in the shell prepared by [Setup](#setup) step 3, and not in a recorded terminal session. The field masks the code on screen, so use screenshots to read positions; take no UI dump while the field holds the code, and keep screenshots of the populated field out of PR evidence. Tap **Use setup code**.
-   3. The trust prompt must show `http://127.0.0.1:19035`; read it from a screenshot, not a dump. Leave proxy authentication on **None** and tap **Connect**.
-   4. **Gateway paired** appears without a manual approval (the setup code's bootstrap token approves it). Run `oc devices list` again: the new row is the device ID that was not in the first list, and it must show `node, operator` roles.
-   5. **Continue**, then **Continue** on Permissions without allowing anything. Overview shows **Online**, agent `main` and Nodes **1 online** (**1 of N online** when the profile holds earlier pairings).
-5. Chat round trip: open **Chat**, tap the `Message main` field, `input text UXSTREAM%schunks=5%sinterval=50`, tap the send button (read its position from a screenshot), wait a few seconds, then dump. The mock streams a short markdown reply ending in `UX-STREAM-END`; require that marker in the dump and the screenshot.
+   2. Tap **Continue** → **Enter setup code**, then tap the **Text below the QR code** field. Generate and type the short-lived code in one command, without printing it: `( set +x; [ "$OPENCLAW_STATE_DIR" = "$HOME/.openclaw-android-emu" ] && [ -n "$serial" ] && code=$(node openclaw.mjs --profile android-emu qr --url ws://127.0.0.1:19035 --setup-code-only) && [ -n "$code" ] && "$adb" -s "$serial" shell input text "$code" )`. Run it in the shell prepared by [Setup](#setup) step 3, and not in a recorded terminal session. The field masks the code on screen, so use screenshots to read positions; take no UI dump while the field holds the code, and keep screenshots of the populated field out of PR evidence. Tap **Continue**.
+   3. The trust prompt must show `http://127.0.0.1:19035`; read it from a screenshot, not a dump. Leave **Proxy login** on **None** if shown and tap **Connect**.
+   4. On **Connected to…**, tap **Open chat**. If **Node access** appears instead, tap **Continue to chat** without granting optional permissions.
+   5. Run `oc devices list` again. Look for a paired device ID absent from the first list and verify it has the `operator` role.
+5. Chat round trip: tap the `Message main` field, `input text UXSTREAM%schunks=5%sinterval=50`, tap the send button (read its position from a screenshot), wait a few seconds, then dump. The mock streams a short markdown reply ending in `UX-STREAM-END`; require that marker in the dump and the screenshot.
 6. Compare builds: the same steps on `main` and on the change, each after `pm clear`, with matching screenshots. For PR evidence follow the [PR visual-proof standard](../openclaw-pr-maintainer/references/media.md#pr-visual-proof). Do not change `android:screenshots` or the store screenshot output.
 7. Clean up:
    1. `"$adb" -s "$serial" reverse --remove tcp:19035`.
