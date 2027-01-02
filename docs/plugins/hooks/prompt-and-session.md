@@ -329,10 +329,12 @@ type BeforeAgentFinalizeRetry = {
 ```
 
 `instruction` is appended to the revision reason. `idempotencyKey` counts retries
-across equivalent decisions; without it, the host hashes the instruction. Use a
-plugin-specific key so you do not share a budget with another plugin. `maxAttempts`
-defaults to one extra pass for that key. A harness can apply a tighter overall limit;
-the embedded runner allows at most three.
+across equivalent decisions; without it, the host hashes the instruction. Use
+plugin-specific keys. `maxAttempts` defaults to one extra pass per key. The embedded
+runner allows at most three overall.
+
+A revision keeps tool results and can call the same tools. After side effects, `revise` is
+ignored while an earlier message's reply is unsent.
 
 #### Presentation on an accepted final
 

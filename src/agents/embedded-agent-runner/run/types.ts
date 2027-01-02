@@ -36,7 +36,6 @@ import type { AgentMessage } from "../../runtime/index.js";
 import type { resolveSandboxRuntimeStatus } from "../../sandbox/runtime-status.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { AuthStorage, ModelRegistry } from "../../sessions/index.js";
-import type { ToolEffectReceipt } from "../../tool-effect-receipt.js";
 import type { ToolErrorSummary } from "../../tool-error-summary.js";
 import type { ToolOutcomeObserver } from "../../tool-outcome-observation.js";
 import type { NormalizedUsage } from "../../usage.js";
@@ -47,6 +46,7 @@ import type {
   EmbeddedAttemptDeferredLifecycleOwner,
 } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import type { RevisedAttemptState, ToolTerminalObserver } from "./revised-attempt-state.types.js";
 
 export type StreamRunState = {
   aborted: boolean;
@@ -117,6 +117,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   };
   replayCurrentTranscript?: true | "with_tool_failure_instruction";
   afterRepetition?: true;
+  afterRevisionRewind?: RevisedAttemptState;
   inputAlreadyDelivered?: true;
   transportConfig?: RunEmbeddedAgentParams["config"];
   modelCallSequence?: { value: number };
@@ -173,30 +174,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   captureRuntimeArtifact?: boolean;
   expectedRuntimeArtifact?: AgentHarnessRuntimeArtifactBinding;
   runtimePlan?: AgentRuntimePlan;
-  observeToolTerminal?: (observation: {
-    toolCallId?: string;
-    toolName: string;
-    arguments?: unknown;
-    result?: unknown;
-    meta?: string;
-    executionStarted?: boolean;
-    replaySafe?: boolean;
-    outcome: "success" | "failure";
-    failure?: Omit<ToolErrorSummary, "toolName" | "meta" | "mutatingAction">;
-    nativeMutation?: {
-      mutatingAction: boolean;
-      replaySafe: boolean;
-    };
-    ownerMutation?: {
-      ownerKey: string;
-    };
-  }) => {
-    lastToolError?: ToolErrorSummary;
-    executionStarted: boolean;
-    executedArguments?: Record<string, unknown>;
-    sideEffectEvidence: boolean;
-    effectReceipt: ToolEffectReceipt;
-  };
+  observeToolTerminal?: ToolTerminalObserver;
   agentHarnessCompletionScope?: AgentHarnessCompletionScope;
   inputAttachmentMedia?: RunEmbeddedAgentParams["media"];
   trajectoryRecorder?: EmbeddedRunAttemptTrajectoryRecorder | null;

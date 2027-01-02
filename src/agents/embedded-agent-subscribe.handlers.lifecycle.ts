@@ -1,5 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -283,6 +285,30 @@ function emitLifecycleAgentEvent(
   });
 }
 
+function hasEarlierUnsentReply({
+  answerSegments,
+  deferredBlockReplies,
+}: EmbeddedAgentSubscribeContext["state"]) {
+  const earlierEnd = answerSegments.at(-1)?.messageEnd ?? -1;
+  return (
+    answerSegments.some((segment) => {
+      const answer = segment.keptAnswer?.assistant ?? segment.lastAssistant;
+      const text = answer && resolveFinalAssistantVisibleText(answer);
+      return (
+        !segment.replyRetained &&
+        segment.sourceReplyDeliveryState !== "delivered" &&
+        !isSilentReplyText(text) &&
+        hasAssistantVisibleReply({ text })
+      );
+    }) ||
+    deferredBlockReplies.some(
+      (payload) =>
+        payload.mediaUrls?.length &&
+        (getReplyPayloadMetadata(payload)?.assistantMessageIndex ?? Infinity) <= earlierEnd,
+    )
+  );
+}
+
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
   ctx.state.deferBlockReplyDelivery =
     typeof ctx.params.onBeforeTerminalDelivery === "function" &&
@@ -297,6 +323,7 @@ export function handleAgentEnd(
   ctx.state.liveEditDiffStateById.clear();
   type BeforeTerminalDeliveryDecision = void | {
     suppressTerminalDelivery?: boolean;
+    revisingDraft?: boolean;
     continueCurrentTurn?: boolean;
   };
   const lastAssistant = ctx.state.lastAssistant;
@@ -516,9 +543,9 @@ export function handleAgentEnd(
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
     if (decision?.suppressTerminalDelivery === true) {
       ctx.clearAssistantStream();
-      ctx.clearDeferredBlockReplies();
+      const released = ctx.clearDeferredBlockReplies({ keepToolMedia: decision.revisingDraft });
       finalizeAgentEnd();
-      return undefined;
+      return released;
     }
     if (decision?.continueCurrentTurn === true) {
       ctx.releaseDeferredReplies();
@@ -558,6 +585,7 @@ export function handleAgentEnd(
         isError,
         incompleteTerminalAssistant,
         hadDeterministicSideEffect: hadBeforeFinalizeSideEffect,
+        hasEarlierUnsentReply: hasEarlierUnsentReply(ctx.state),
         hasPendingContinuation:
           ctx.state.yielded ||
           ctx.state.deterministicApprovalPromptPending ||

@@ -39,6 +39,7 @@ import {
 } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../tool-outcome-instructions.js";
 import { acceptCompactionSuccessor } from "./compaction-successor.js";
+import { copyAttemptDeliveryState } from "./run/attempt-delivery-state.js";
 import type { PreparedEmbeddedRunInput } from "./run/execution-context.js";
 import { claimAgentSessionWriter } from "./run/session-bootstrap.js";
 import { createEmbeddedRunSessionPromptState } from "./run/session-prompt-state.js";
@@ -484,16 +485,23 @@ describe("embedded run session prompt state", () => {
         assistantTexts: ["Visible draft."],
         beforeAgentFinalizeRevisionReason: "Tighten the final wording.",
       };
+      const revision = {
+        attempts: 0,
+        delivered: copyAttemptDeliveryState(attempt),
+        successfulToolNames: [],
+      };
 
       await expect(
         terminal(state, {
           attempt,
+          revision,
           attemptAssistant: assistant,
           payloadsWithToolMedia: [{ text: "Visible draft." }],
           finalAssistantVisibleText: "Visible draft.",
         }),
       ).resolves.toEqual({ action: "retry" });
 
+      expect(revision.attempts).toBe(1);
       expect(state.activePrompt.override).toContain("Tighten the final wording.");
       expect(state.activePrompt.override).not.toContain("continue after compaction");
       let resumed = false;

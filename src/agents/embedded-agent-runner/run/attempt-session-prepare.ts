@@ -365,7 +365,8 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           preserveUnansweredUser ||
           resumeChildResult ||
           foreignOrphan ||
-          savedMail
+          savedMail ||
+          attempt.afterRevisionRewind
         ) {
           return undefined;
         }

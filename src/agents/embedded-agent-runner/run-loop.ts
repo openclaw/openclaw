@@ -364,6 +364,7 @@ export async function runPreparedEmbeddedLoop(
               permissionChange: permissionChanges.forAttempt(),
               summaryFallback: contextRecoveryState.takeSummaryFallback(),
               rejectedPrompt: contextRecoveryState.rejectedPrompt,
+              revision: work.revision,
               runInput: attemptRunInput,
               preparedRuntime,
               contextEngine,
@@ -494,6 +495,17 @@ export async function runPreparedEmbeddedLoop(
         }
         const rawAttempt = refresh.applyDeliveryState(dispatchedAttempt.rawAttempt);
         attemptCarryover.apply(rawAttempt);
+        if (work.revision || rawAttempt.beforeAgentFinalizeRevisionReason) {
+          work.revision = {
+            attempts: 0,
+            ...work.revision,
+            lastToolError: rawAttempt.lastToolError,
+            observeToolTerminal: dispatchedAttempt.preparedAttempt.observeToolTerminal,
+            pendingToolMedia: undefined,
+            toolAutoDeliveryMediaUrls: undefined,
+            ...rawAttempt.heldToolMedia,
+          };
+        }
         rawAttempt.sourceReplyDeliveryState = resolveSourceReplyDelivery(
           rawAttempt,
           params.replyOperation?.sourceReplyDelivered ? "delivered" : "missing",
@@ -614,6 +626,7 @@ export async function runPreparedEmbeddedLoop(
         }
         if (recovery.action === "retry") {
           if (
+            work.revision ||
             unconsumedUserInput?.length ||
             (attempt.requestBoundaryCompacted && attempt.answerSegments?.length)
           ) {
@@ -661,7 +674,7 @@ export async function runPreparedEmbeddedLoop(
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
-          if (recovery.settledToolContinuation === "same_model") {
+          if (work.revision || recovery.settledToolContinuation === "same_model") {
             refresh.retainAttempt(attempt);
           }
           continue;
@@ -734,6 +747,7 @@ export async function runPreparedEmbeddedLoop(
           ...finalizedTerminal,
           runParams: params,
           retryState: terminalRetryState,
+          revision: work.revision,
           activeErrorContext,
           modelApi: effectiveModel.api,
           executionContract,
@@ -764,6 +778,9 @@ export async function runPreparedEmbeddedLoop(
           contextRecoveryState,
         });
         if (terminalResolution.action === "retry") {
+          if (work.revision) {
+            refresh.retainAttempt(attempt);
+          }
           continue;
         }
         const { result } = terminalResolution;

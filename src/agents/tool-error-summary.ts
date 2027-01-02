@@ -3,7 +3,6 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { EmbeddedRunFailureSignal } from "./embedded-agent-runner/result.types.js";
-import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 
 export type ProcessTerminalDiagnostic = {
   kind: "process";
@@ -61,7 +60,11 @@ export function isSuccessfulExecExit(
 }
 
 export function observeCronExecRecovery(
-  work: RunModelWorkState,
+  work: {
+    pendingCronExecDenial?: EmbeddedRunFailureSignal;
+    trackCronExecExit?: (id: string) => { readonly succeeded: boolean } | undefined;
+    cronExecRecoveryReceipts?: Set<{ readonly succeeded: boolean }>;
+  },
   toolName: string,
   details: Record<string, unknown> | undefined,
 ): void {

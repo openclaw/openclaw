@@ -22,7 +22,6 @@ export type EmbeddedRunTerminalRetryState = {
   pendingTextToolCallName?: string;
   missingAssistantAttempts: number;
   compactionContinuationAttempts: number;
-  beforeFinalizeRevisionAttempts: number;
 };
 
 export function createEmbeddedRunTerminalRetryState(
@@ -40,6 +39,5 @@ export function createEmbeddedRunTerminalRetryState(
     textToolCallAttempts: 0,
     missingAssistantAttempts: 0,
     compactionContinuationAttempts: 0,
-    beforeFinalizeRevisionAttempts: 0,
   };
 }

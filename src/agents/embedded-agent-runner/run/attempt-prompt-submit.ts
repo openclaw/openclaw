@@ -21,6 +21,7 @@ import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
 import { agentSessionQueuePromptContext } from "../../sessions/agent-session-prompting.js";
+import { extractTextContent } from "../../sessions/agent-session-utils.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -90,6 +91,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
     | "afterRepetition"
+    | "afterRevisionRewind"
     | "suppressNextUserMessagePersistence"
     | "replyOperation"
     | "userTurnTranscriptRecorder"
@@ -170,11 +172,21 @@ export async function submitEmbeddedAttemptPrompt(input: {
     ? TRANSCRIPT_CONTINUATION_PROMPT
     : input.transcriptPrompt;
 
+  const revision = attempt.afterRevisionRewind?.instruction;
   const promptContextMessages = [
     ...(input.runtimeContextMessage ? [input.runtimeContextMessage] : []),
     ...(attempt.replayCurrentTranscript === "with_tool_failure_instruction" &&
     !turnHoldsToolFailureInstruction(activeSession.messages, currentUserIdempotencyKey)
       ? [buildSystemUpdateMessage(TOOL_FAILURE_INSTRUCTION, "runtime-context", true, "append")]
+      : []),
+    ...(revision &&
+    !input.modelPrompt.includes(revision) &&
+    !activeSession.messages.some(
+      (message) =>
+        (message.role === "user" || message.role === "custom") &&
+        extractTextContent(message.content) === revision,
+    )
+      ? [buildSystemUpdateMessage(revision, "runtime-context", true, "append")]
       : []),
     ...(attempt.afterRepetition && attempt.skipPreparedUserTurnMessage
       ? [buildRepetitionRecoveryReminder()]

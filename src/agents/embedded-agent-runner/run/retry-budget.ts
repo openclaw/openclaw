@@ -1,6 +1,7 @@
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import type { PrepareAgentRuntimeAuthPlanParams } from "../../runtime-plan/prepare-auth.types.js";
 import type { EmbeddedRunFailureSignal } from "../result.types.js";
+import type { RevisedAttemptState } from "./revised-attempt-state.types.js";
 
 export type RunRetryKind = "progress_continuation" | "recovery";
 
@@ -36,6 +37,7 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
 type CronExecExitReceipt = { readonly succeeded: boolean };
 
 export type RunModelWorkState = {
+  revision?: RevisedAttemptState & { attempts: number };
   toolRepeatRecovery?: { recoveriesUsed: number };
   conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;

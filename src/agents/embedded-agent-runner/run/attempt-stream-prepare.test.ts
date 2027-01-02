@@ -254,6 +254,7 @@ describe("prepareEmbeddedAttemptStream", () => {
       sessionId: "stream-projection-session",
       lifecycleGeneration: undefined,
       initialReplayState: undefined,
+      afterRevisionRewind: undefined,
       assistantErrorTranscript: undefined,
       verboseLevel: "full" as const,
       toolResultFormat: "markdown" as const,
@@ -633,7 +634,7 @@ describe("prepareEmbeddedAttemptStream", () => {
   );
 
   it.each([false, true])(
-    "keeps finalization closed after revision or unsubscribe (unsubscribe: %s)",
+    "keeps finalization closed after a revision following side effects or unsubscribe (unsubscribe: %s)",
     async (unsubscribeDuringHook) => {
       let resolveHook:
         | ((value: { action: "revise"; reason: string } | { action: "continue" }) => void)
@@ -675,7 +676,10 @@ describe("prepareEmbeddedAttemptStream", () => {
       const subscriptionInput = mocks.subscribe.mock.calls.at(-1)?.[0] as {
         onBeforeTerminalDelivery?: (event: unknown) => Promise<unknown>;
       };
-      const decision = subscriptionInput.onBeforeTerminalDelivery?.(createBeforeFinalizeEvent());
+      const decision = subscriptionInput.onBeforeTerminalDelivery?.({
+        ...createBeforeFinalizeEvent(),
+        hadDeterministicSideEffect: true,
+      });
 
       try {
         await enteredHook.promise;
@@ -697,14 +701,48 @@ describe("prepareEmbeddedAttemptStream", () => {
           expect(prepared.getBeforeAgentFinalizeRevisionEntryId()).toBeUndefined();
         } else {
           resolveHook?.({ action: "revise", reason: "Tighten the answer" });
-          await expect(decision).resolves.toEqual({ suppressTerminalDelivery: true });
+          await expect(decision).resolves.toEqual({
+            suppressTerminalDelivery: true,
+            revisingDraft: true,
+          });
           expect(prepared.getBeforeAgentFinalizeRevisionEntryId()).toBe("canonical-entry-id");
+          expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe("Tighten the answer");
         }
         expect(hookMessages).toHaveLength(1);
         expect(prepared.queueHandle.isStopped?.()).toBe(true);
       } finally {
         resolveHook?.({ action: "continue" });
         await decision;
+        prepared.subscription.unsubscribe();
+      }
+    },
+  );
+
+  it.each([
+    { hadDeterministicSideEffect: false, hasEarlierUnsentReply: false, rewinds: true },
+    { hadDeterministicSideEffect: true, hasEarlierUnsentReply: false, rewinds: true },
+    { hadDeterministicSideEffect: false, hasEarlierUnsentReply: true, rewinds: true },
+    { hadDeterministicSideEffect: true, hasEarlierUnsentReply: true, rewinds: false },
+  ])(
+    "keeps the stop only for a side-effecting turn with an earlier steered reply ($hadDeterministicSideEffect, $hasEarlierUnsentReply)",
+    async ({ hadDeterministicSideEffect, hasEarlierUnsentReply, rewinds }) => {
+      mocks.runBeforeFinalizeHook.mockResolvedValue({ action: "revise", reason: "Shorten it" });
+      const prepared = prepareCatalogExecutor({
+        hookRunner: { hasHooks: (name: string) => name === "before_agent_finalize" } as never,
+      });
+      const subscription = mocks.subscribe.mock.calls.at(-1)?.[0] as {
+        onBeforeTerminalDelivery: (event: unknown) => Promise<unknown>;
+      };
+      try {
+        const decision = await subscription.onBeforeTerminalDelivery({
+          ...createBeforeFinalizeEvent(),
+          hadDeterministicSideEffect,
+          hasEarlierUnsentReply,
+        });
+        expect(decision).toEqual(
+          rewinds ? { suppressTerminalDelivery: true, revisingDraft: true } : undefined,
+        );
+      } finally {
         prepared.subscription.unsubscribe();
       }
     },

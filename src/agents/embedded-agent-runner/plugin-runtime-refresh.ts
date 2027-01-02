@@ -338,8 +338,8 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       successfulToolNames.add(name);
     }
     if (
-      !attempt.answerSegments?.length ||
-      callbacks.sourceReplyDeliveryMode === "message_tool_only"
+      !attempt.heldToolMedia &&
+      (!attempt.answerSegments?.length || callbacks.sourceReplyDeliveryMode === "message_tool_only")
     ) {
       pendingToolMedia.capture(attempt);
     }
