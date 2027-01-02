@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   getGatewayServiceInstallation,
   withGatewayServiceInstallation,
@@ -13,19 +14,11 @@ export class GatewayConnectionWork extends AsyncWorkScope {
   private readonly spawnBroker = getSpawnBroker();
   private readonly installationContext = { installation: getGatewayServiceInstallation() };
   private readonly runWithReadOnlyWorkers = captureSqliteReadOnlyWorkerScope();
-  private readonly connections = new Set<() => void>();
-  private readonly received = new Set<Promise<unknown>>();
+  private readonly connections = new Map<() => void, string | undefined>();
+  private readonly requests = new Map<Promise<unknown>, string>();
   private failure: { error: unknown } | undefined;
 
   override track<T>(run: () => T | Promise<T>): Promise<T> {
-    const operation = this.trackOwned(run);
-    this.received.add(operation);
-    const settled = () => this.received.delete(operation);
-    void operation.then(settled, settled);
-    return operation;
-  }
-
-  private trackOwned<T>(run: () => T | Promise<T>): Promise<T> {
     return runWithSpawnBroker(this.spawnBroker, () =>
       super.track(() =>
         this.runWithReadOnlyWorkers(() =>
@@ -33,6 +26,14 @@ export class GatewayConnectionWork extends AsyncWorkScope {
         ),
       ),
     );
+  }
+
+  trackRequest<T>(connId: string, run: () => T | Promise<T>): Promise<T> {
+    const request = this.track(run);
+    const settled = () => this.requests.delete(request);
+    this.requests.set(request, connId);
+    void request.then(settled, settled);
+    return request;
   }
 
   trackCleanup(run: () => Promise<void>): Promise<void> {
@@ -46,10 +47,10 @@ export class GatewayConnectionWork extends AsyncWorkScope {
     });
   }
 
-  registerConnection(close: () => void): () => void {
+  registerConnection(close: () => void, connId?: string): () => void {
     const closed = createDeferredCore();
-    this.connections.add(close);
-    void this.trackOwned(() => closed.promise);
+    this.connections.set(close, connId);
+    void this.track(() => closed.promise);
     return () => {
       this.connections.delete(close);
       closed.resolve();
@@ -58,17 +59,26 @@ export class GatewayConnectionWork extends AsyncWorkScope {
 
   override async drain(): Promise<void> {
     this.beginClose();
-    if (this.received.size > 0) {
-      await settlesWithin(Promise.allSettled(this.received), WEBSOCKET_CLOSE_GRACE_MS);
-    }
-    for (const close of this.connections) {
-      this.connections.delete(close);
-      try {
-        close();
-      } catch (error) {
-        this.failure ??= { error };
-      }
-    }
+    const replyWaitMs = resolveTimeoutMs("gateway.restart-reply-wait", WEBSOCKET_CLOSE_GRACE_MS);
+    await Promise.all(
+      [...this.connections].map(async ([close, connId]) => {
+        const requests = [...this.requests].filter(([, id]) => id === connId);
+        if (requests.length > 0) {
+          await settlesWithin(
+            Promise.allSettled(requests.map(([request]) => request)),
+            replyWaitMs,
+          );
+        }
+        if (!this.connections.delete(close)) {
+          return;
+        }
+        try {
+          close();
+        } catch (error) {
+          this.failure ??= { error };
+        }
+      }),
+    );
     await super.drain();
     if (this.failure) {
       throw new Error("Gateway connection work failed to close cleanly", {
