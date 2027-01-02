@@ -169,6 +169,56 @@ it("isolates staged sources and requires pruning without allowing a provider tra
   expect(check(1)).toContain("[profile-leaf-count-ratchet]");
 });
 
+it("transfers one exact local move before staging but never a copy or edited file", () => {
+  const { write, read, check, commit, git, file } = repo();
+  const after = "extensions/demo/model-profiles/renamed.yml";
+  const text = "spec: {}\n";
+  write(family, text);
+  write(baseline, `no-empty-profile-spec ${family}\t1\n`);
+  commit();
+  write(after, text);
+  expect(check(1, "--prune")).toContain(`${after}: 1 > 0`);
+  fs.rmSync(file(family));
+  write(after, text + "\n");
+  expect(check(1, "--prune")).toContain(`${after}: 1 > 0`);
+  write(after, text);
+  check(0, "--prune");
+  expect(read(baseline)).toContain(`${after}\t1`);
+  check(0);
+  git("add", ".");
+  check(0, "--staged");
+});
+
+it("excludes only matching compiler-private layers from chat budgets in the selected snapshot", () => {
+  const { write, check, commit, git } = repo();
+  const file = "extensions/demo/model-profiles/layer.yml";
+  const generated = "src/agents/model-profiles/plugin-bindings.generated.ts";
+  const layer = {
+    metadata: { namespace: "demo", name: "layer" },
+    extends: "demo/family",
+    spec: { common: { behavior: { chat: { defaults: { generation: { verbosity: "medium" } } } } } },
+  };
+  write(family, `metadata: {namespace: demo, name: family}\n${chat}${behavior}`);
+  write(baseline, "profile-leaf-count-ratchet extensions/demo/model-profiles\t1\n");
+  commit();
+  write(file, JSON.stringify(layer));
+  const output = check(1);
+  expect(output).toContain("[profile-leaf-count-ratchet]");
+  expect(output).toContain("[no-scalar-leaf-wrapper]");
+  write(
+    generated,
+    `const LAYER_MODEL_PROFILE = JSON.parse('${JSON.stringify(layer)}') as AgentProfileV2Resource;\nexport const PLUGIN_MODEL_PROFILE_ANCESTORS: readonly AgentProfileV2Resource[] = [LAYER_MODEL_PROFILE];`,
+  );
+  check(0);
+  git("add", ".");
+  write(generated, "export const PLUGIN_MODEL_PROFILE_ANCESTORS = [];");
+  expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
+  check(0, "--staged");
+  git("checkout", "--", generated);
+  write(file, JSON.stringify({ ...layer, spec: { other: true } }));
+  expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
+});
+
 it("preserves sparse debt on prune but counts real working-tree deletions", () => {
   const { write, read, check, git, commit, file } = repo();
   const allowance = "profile-leaf-count-ratchet extensions/demo/model-profiles\t1\n";

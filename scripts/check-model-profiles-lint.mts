@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse } from "@babel/parser";
 import { traverseFast, type Node } from "@babel/types";
 import { parse as parseYaml } from "yaml";
@@ -109,6 +110,67 @@ function generatedSourceLists(source: string) {
 
 type Profile = Record<string, unknown>;
 
+function compiledAncestors(sources: Map<string, string>, registry: Map<string, Profile>) {
+  const source = sources.get("src/agents/model-profiles/plugin-bindings.generated.ts");
+  const ancestors = new Set<Profile>();
+  if (!source?.includes("PLUGIN_MODEL_PROFILE_ANCESTORS")) {
+    return ancestors;
+  }
+  const symbols = new Map<string, Profile>();
+  const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
+  for (const statement of ast.program.body) {
+    const declaration =
+      statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if (declaration?.type !== "VariableDeclaration") {
+      continue;
+    }
+    for (const { id, init } of declaration.declarations) {
+      if (id.type !== "Identifier" || !init) {
+        continue;
+      }
+      if (id.name === "PLUGIN_MODEL_PROFILE_ANCESTORS" && init.type === "ArrayExpression") {
+        for (const item of init.elements) {
+          const profile = item?.type === "Identifier" && symbols.get(item.name);
+          if (profile) {
+            ancestors.add(profile);
+          }
+        }
+        continue;
+      }
+      const call = init.type === "TSAsExpression" ? init.expression : init;
+      if (
+        call.type !== "CallExpression" ||
+        call.callee.type !== "MemberExpression" ||
+        call.callee.object.type !== "Identifier" ||
+        call.callee.object.name !== "JSON" ||
+        call.callee.property.type !== "Identifier" ||
+        call.callee.property.name !== "parse" ||
+        call.arguments[0]?.type !== "StringLiteral"
+      ) {
+        continue;
+      }
+      const resource: unknown = JSON.parse(call.arguments[0].value);
+      if (!record(resource) || !record(resource.metadata)) {
+        continue;
+      }
+      const { namespace, name } = resource.metadata;
+      if (typeof namespace !== "string" || typeof name !== "string") {
+        continue;
+      }
+      const profile = registry.get(`${namespace}/${name}`);
+      if (
+        profile &&
+        !profile.appliesTo &&
+        profile.extends === resource.extends &&
+        isDeepStrictEqual(profile.spec, resource.spec)
+      ) {
+        symbols.set(id.name, profile);
+      }
+    }
+  }
+  return ancestors;
+}
+
 function hasChatScope(profile: Profile, registry: Map<string, Profile>) {
   const visited = new Set<Profile>();
   const scopes: string[][] = [];
@@ -169,6 +231,7 @@ function collect(sources: Map<string, string>) {
       }
     }
   }
+  const ancestors = compiledAncestors(sources, registry);
   const counts = new Map<string, number>();
   for (const [file, source] of sources) {
     const add = (rule: Rule, count = 1, owner = file) => {
@@ -192,7 +255,7 @@ function collect(sources: Map<string, string>) {
     if (!size) {
       add("no-empty-profile-spec");
     }
-    const chat = hasChatScope(profile, registry);
+    const chat = hasChatScope(profile, registry) && !ancestors.has(profile);
     if (chat) {
       add("profile-leaf-count-ratchet", 1, path.posix.dirname(file));
     }

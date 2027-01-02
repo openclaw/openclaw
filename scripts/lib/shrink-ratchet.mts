@@ -231,18 +231,54 @@ export function listRatchetRenames(
     .toString("utf8")
     .split("\0");
   const renames: { from: string; to: string }[] = [];
+  const deleted = new Set<string>();
   for (let index = 0; index < fields.length;) {
     const status = fields[index++];
     if (!status) {
       break;
     }
     const from = fields[index++];
+    if (from && status === "D" && !staged && match === "exact") {
+      deleted.add(from);
+    }
     if (!status.startsWith("R") && !status.startsWith("C")) {
       continue;
     }
     const to = fields[index++];
     if (status.startsWith("R") && from && to) {
       renames.push({ from, to });
+    }
+  }
+  if (deleted.size) {
+    const untracked = execFileSync(
+      "git",
+      ["ls-files", "--others", "--exclude-standard", "-z", "--", ...sourceRoots],
+      { cwd: root, maxBuffer: GIT_MAX_BUFFER },
+    )
+      .toString("utf8")
+      .split("\0");
+    for (const to of untracked) {
+      if (!to || deleted.has(to) || !fs.lstatSync(path.join(root, to)).isFile()) {
+        continue;
+      }
+      const bytes = fs.readFileSync(path.join(root, to));
+      for (const from of deleted) {
+        if (
+          path.posix.dirname(from) !== path.posix.dirname(to) ||
+          fs.existsSync(path.join(root, from))
+        ) {
+          continue;
+        }
+        const before = execFileSync("git", ["cat-file", "blob", `${baseRef}:${from}`], {
+          cwd: root,
+          maxBuffer: GIT_MAX_BUFFER,
+        });
+        if (bytes.equals(before)) {
+          renames.push({ from, to });
+          deleted.delete(from);
+          break;
+        }
+      }
     }
   }
   return renames;
