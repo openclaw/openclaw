@@ -510,6 +510,10 @@ If you support `toolsBySender`, pass the complete `ChannelGroupContext` to the s
 
 `access.toolPolicy` and `MsgContext.ConversationToolPolicy` are deprecated. Move to these hooks; see the [compatibility lifetime](/plugins/sdk-migration/compatibility-policy#channel-prepared-tool-policy).
 
+### Configured chat prompts
+
+Return per-chat prompt config from `groups.resolveSystemPrompt(context)`, not `GroupSystemPrompt`, so background turns get it too. In direct chats, `groupId` is the peer. `recorded` means no message started the turn and names come from the session. Never return chat text.
+
 <a id="native-plugin-command-ownership"></a>
 
 ### Native plugin commands

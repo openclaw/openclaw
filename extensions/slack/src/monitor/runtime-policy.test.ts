@@ -5,7 +5,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveSlackGroupToolPolicy } from "../group-policy.js";
+import { resolveSlackGroupSystemPrompt, resolveSlackGroupToolPolicy } from "../group-policy.js";
 import { resolveSlackChannelConfig } from "./channel-config.js";
 import { createMonitorTestContext } from "./monitor-context.test-support.js";
 
@@ -20,8 +20,11 @@ const block = { deny: ["exec"] };
 async function setup(
   names: Record<string, string>,
   channels: Record<string, object> = { "#ops": { tools: block }, C0123456789: {} },
+  slack: { dangerouslyAllowNameMatching?: boolean } = {},
 ) {
-  const cfg = { channels: { slack: { groupPolicy: "allowlist", channels } } } as OpenClawConfig;
+  const cfg = {
+    channels: { slack: { groupPolicy: "allowlist", channels, ...slack } },
+  } as OpenClawConfig;
   const log = vi.fn();
   const info = async ({ channel }: { channel: string }) => ({
     ok: true,
@@ -38,6 +41,27 @@ async function setup(
     cacheName: (channelId: string) => base.resolveChannelName(channelId),
     seenName: async (channelId: string) =>
       (await (await base.readRuntimeContext()).resolveChannelName(channelId)).name,
+    prompts: async (channelId: string) => {
+      const ctx = await base.readRuntimeContext();
+      const { name: channelName } = await ctx.resolveChannelName(channelId);
+      const hook = (recorded: boolean) =>
+        resolveSlackGroupSystemPrompt({
+          cfg,
+          accountId: "default",
+          chatType: "channel",
+          groupId: channelId,
+          groupChannel: channelName ? `#${channelName}` : undefined,
+          recorded,
+        });
+      const monitor = resolveSlackChannelConfig({
+        channelId,
+        channelName,
+        channels: ctx.channelsConfig,
+        channelKeys: ctx.channelsConfigKeys,
+        allowNameMatching: slack.dangerouslyAllowNameMatching,
+      })?.systemPrompt;
+      return { monitor, message: hook(false), wake: hook(true) };
+    },
     see: async (channelId: string) => {
       const ctx = await base.readRuntimeContext();
       const { name: channelName } = await ctx.resolveChannelName(channelId);
@@ -116,6 +140,56 @@ describe("Slack channel settings by name", () => {
     expect(await seenName("C0AAAAAAAAA")).toBe("ops");
     expect(await see("C0AAAAAAAAA")).toEqual({ allowed: false, tools: undefined });
   });
+
+  const named = { "#ops": { systemPrompt: "Name rule" }, "*": { systemPrompt: "Default rule" } };
+  const byId = (key: string) => ({ ...named, [key]: { systemPrompt: "ID rule" } });
+  it.each([
+    ["unconfirmed name", false, named, {}, "Default rule", "Name rule"],
+    ["confirmed name", true, named, {}, "Name rule", "Name rule"],
+    [
+      "unconfirmed name with name matching on",
+      false,
+      named,
+      { dangerouslyAllowNameMatching: true },
+      "Name rule",
+      "Name rule",
+    ],
+    ...["C0AAAAAAAAA", "c0aaaaaaaaa", "channel:C0AAAAAAAAA", "channel:c0aaaaaaaaa"].flatMap((key) =>
+      [false, true].map(
+        (confirmed) =>
+          [
+            `${key} next to ${confirmed ? "a confirmed" : "an unconfirmed"} name`,
+            confirmed,
+            byId(key),
+            {},
+            "ID rule",
+            "ID rule",
+          ] as const,
+      ),
+    ),
+  ] as const)(
+    "give a message the monitor's prompt: %s",
+    async (_label, confirmed, channels, slack, message, wake) => {
+      lookup.mockImplementation(() => Promise.reject(new Error("internal_error")));
+      const read = vi.fn<() => string>().mockReturnValueOnce("ops");
+      read.mockImplementation(() => {
+        if (confirmed) {
+          return "ops";
+        }
+        throw new Error("ratelimited");
+      });
+      const { prompts } = await setup(
+        {
+          get C0AAAAAAAAA() {
+            return read();
+          },
+        },
+        channels,
+        slack,
+      );
+      expect(await prompts("C0AAAAAAAAA")).toEqual({ monitor: message, message, wake });
+    },
+  );
 
   it("don't apply to a request that was waiting for Slack when the entry was removed", async () => {
     lookup.mockImplementation(() => Promise.reject(new Error("internal_error")));

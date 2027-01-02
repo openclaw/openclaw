@@ -6,7 +6,10 @@ import {
   resolveGroupRequireMention,
 } from "../../auto-reply/reply/groups.js";
 import { buildInboundMetaSystemPrompt } from "../../auto-reply/reply/inbound-meta.js";
-import { prepareReplyConversation } from "../../auto-reply/reply/prompt-session-context.js";
+import {
+  prepareReplyConversation,
+  resolveConversationSystemPrompt,
+} from "../../auto-reply/reply/prompt-session-context.js";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
 import {
   normalizeVerboseLevel,
@@ -275,6 +278,7 @@ export async function prepareEmbeddedSessionState(params: {
       allowBootstrap: true,
     });
   let conversationPrompt: string | undefined;
+  let configuredPrompt: string | undefined;
   if (sessionEntry && conversationTurn) {
     const currentRoute = storedRoute ? undefined : runContext;
     const conversation = prepareReplyConversation({
@@ -303,6 +307,7 @@ export async function prepareEmbeddedSessionState(params: {
       }),
     });
     if (sourceContext) {
+      configuredPrompt = resolveConversationSystemPrompt({ cfg, conversation, recorded: true });
       const metadata = buildInboundMetaSystemPrompt(ctx, cfg, { includeFormattingHints: false });
       conversationPrompt = [
         deliveryFormat ? `${metadata}\n${deliveryFormat}` : metadata,
@@ -327,7 +332,7 @@ export async function prepareEmbeddedSessionState(params: {
     opts.inputProvenance.sourceTool === "subagent_announce";
   let preparedOpts = opts;
   if (conversationPrompt || deliveryFormat || returnedResultPrompt) {
-    const extraSystemPrompt = [
+    const turnPrompt = [
       conversationPrompt,
       opts.extraSystemPrompt,
       !conversationPrompt && deliveryFormat,
@@ -336,14 +341,14 @@ export async function prepareEmbeddedSessionState(params: {
       .join("\n\n");
     preparedOpts = {
       ...opts,
-      extraSystemPrompt,
+      extraSystemPrompt: [turnPrompt, configuredPrompt].filter(Boolean).join("\n\n"),
       ...(conversationPrompt ? { silentReplyPromptMode: "none" as const } : {}),
       extraSystemPromptTurnContext: {
         start:
           returnedResultPrompt || conversationPrompt || !opts.extraSystemPrompt
             ? 0
             : opts.extraSystemPrompt.length + 2,
-        text: returnedResultPrompt ? extraSystemPrompt : conversationPrompt || deliveryFormat || "",
+        text: returnedResultPrompt ? turnPrompt : conversationPrompt || deliveryFormat || "",
       },
     };
   }
