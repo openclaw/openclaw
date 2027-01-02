@@ -38,6 +38,7 @@ class TelegramHttpState {
   requestHold?: {
     arrived: ReturnType<typeof createDeferred<void>>;
     release: ReturnType<typeof createDeferred<void>>;
+    closed?: ReturnType<typeof createDeferred<void>>;
   };
   sockets = new Set<Socket>();
   requestSockets = new Map<string, Socket>();
@@ -121,6 +122,14 @@ export function useTelegramHttpFixture() {
         const held = state.requestHold;
         state.requestHold = undefined;
         if (held) {
+          if (held.closed) {
+            const markClosed = () => held.closed?.resolve();
+            if (response.destroyed || request.socket.destroyed) {
+              markClosed();
+            } else {
+              response.once("close", markClosed);
+            }
+          }
           held.arrived.resolve();
           await held.release.promise;
         }
