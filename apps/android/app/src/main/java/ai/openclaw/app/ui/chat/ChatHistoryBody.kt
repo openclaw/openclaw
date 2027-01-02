@@ -11,6 +11,7 @@ import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatHistoryPart
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatMessageReply
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPeer
@@ -18,6 +19,7 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSubagent
 import ai.openclaw.app.chat.ChatWidgetResource
@@ -38,6 +40,7 @@ import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.EaseOut
@@ -71,6 +74,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -94,6 +98,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -190,8 +195,11 @@ internal fun ChatMessageList(
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
+  modifier: Modifier = Modifier,
   onStarterPrompt: (String) -> Unit,
-  onReplyMessage: (String) -> Unit,
+  onReplyMessage: (ChatReplyTarget) -> Unit,
+  onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
+  originalRequest: ChatOriginalRequest? = null,
   onQuoteText: (String) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
@@ -205,7 +213,6 @@ internal fun ChatMessageList(
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
-  modifier: Modifier = Modifier,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
@@ -251,7 +258,6 @@ internal fun ChatMessageList(
     }
   val findMatches = remember(timeline.items, messages, findQuery) { findQuery?.takeIf(String::isNotBlank)?.let { findInChat(timeline.items, messages, it) } }
   var reveal by remember(fullMessageOwner, selectionGeneration) { mutableStateOf<String?>(null) }
-  val findScope = rememberCoroutineScope()
   val readerScroll =
     rememberChatReaderScrollController(
       sessionKey = readerKey,
@@ -310,6 +316,23 @@ internal fun ChatMessageList(
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = { dockGap, headerInset ->
       SideEffect { anchors.readingTop = { with(density) { headerInset().toPx() } } }
+      val context = LocalContext.current
+      val scope = rememberCoroutineScope()
+      var original by remember(fullMessageOwner) { mutableStateOf<String?>(null) }
+      val openOriginal: (String) -> Unit = { entryId ->
+        val index = timeline.items.indexOfFirst { it.holds(entryId) }
+        if (index < 0) {
+          Toast.makeText(context, nativeString("Original message unavailable"), Toast.LENGTH_SHORT).show()
+        } else {
+          original = entryId
+          readerScroll.navigation.launch(scope) { readerScroll.listState.animateScrollToItem(index + if (historyPaging.hasNewer) 1 else 0) }
+        }
+      }
+      val outboxReference = @Composable { item: ChatOutboxItem ->
+        item.delivery.replyToId?.let { ChatReplyReference(ChatMessageReply(it).withOriginal(messages, peers), agentName, openOriginal) }
+        Unit
+      }
+      LaunchedEffect(originalRequest) { originalRequest?.let { openOriginal(it.entryId) } }
       val readers = remember(fullMessageOwner, readerScroll.navigation) { ChatReaders(onQuoteText, readerScroll.navigation::pause) }
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
         readers.Sheet()
@@ -319,6 +342,12 @@ internal fun ChatMessageList(
           selectionGeneration = selectionGeneration,
           catalogRevision = gatewayCatalogRevision,
           prepareRead = prepareFullMessageRead,
+          quotes = { message ->
+            ChatPassageQuotes(
+              here = { onReplyMessage(ChatReplyTarget(agentName, it, message.entryId, excerpt = true)) },
+              newChat = onReplyInNewChat?.let { open -> { open(ChatReplyTarget(agentName, it, excerpt = true)) } },
+            )
+          },
         ) { openFullMessage, loadedMessage ->
           // Only replies already behind the newest one at opening fold, so nothing collapses while it is being read.
           val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
@@ -332,6 +361,11 @@ internal fun ChatMessageList(
                 live = false,
                 content = item.message.content.filter { it.toolActivity == null },
                 agentName = agentName,
+                onReplyInNewChat = onReplyInNewChat,
+                repliesTo = item.message.replyTo?.withOriginal(messages, peers),
+                onOpenOriginal = openOriginal,
+                found = original != null && item.message.entryId == original,
+                onFoundShown = { original = null },
                 details = chatMessageDetails(item.message),
                 interrupted = item.message.interrupted,
                 delivery = messageDelivery(item.message),
@@ -459,7 +493,7 @@ internal fun ChatMessageList(
                             ChatBubbleContainer(
                               user = false,
                               speaker = label,
-                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, content = body) },
+                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, author = agentName, content = body) },
                             ) {
                               Text(label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
                               ChatMarkdown(text = answer, textColor = ClawTheme.colors.text)
@@ -471,7 +505,7 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.IncomingMessages -> {
                       key(fullMessageOwner, selectionGeneration) {
-                        ChatIncomingMessages(item, origins, { returnPoint(item) }, messageBubble, reveal) { reveal = null }
+                        ChatIncomingMessages(item, origins, { returnPoint(item) }, found = original?.let(item::holds) == true, messageBubble, reveal) { reveal = null }
                       }
                     }
 
@@ -479,6 +513,9 @@ internal fun ChatMessageList(
                       ChatFailedMessage(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
+                        reference =
+                          item.item.delivery.replyToId
+                            ?.let { { outboxReference(item.item) } },
                         onRetry = { text -> onRetryOutbox(item.item.id, text) },
                         onDiscard = { onDeleteOutbox(item.item.id) },
                         onOpenDelivery = { onOpenDelivery(item.item) },
@@ -489,6 +526,7 @@ internal fun ChatMessageList(
                       ChatOutboxBubble(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
+                        reference = { outboxReference(item.item) },
                         retryEnabled = false,
                         onRetry = { onRetryOutbox(item.item.id, null) },
                         onDelete = { onDeleteOutbox(item.item.id) },
@@ -630,7 +668,7 @@ internal fun ChatMessageList(
                     val index = timeline.items.indexOfFirst { chatTimelineItemKey(it) == match.rowKey }
                     if (index >= 0) {
                       reveal = match.message.id.takeIf { timeline.items[index] is ChatTimelineItem.IncomingMessages }
-                      readerScroll.navigation.launch(findScope) { listState.scrollToItem(index + if (historyPaging.hasNewer) 1 else 0) }
+                      readerScroll.navigation.launch(scope) { listState.scrollToItem(index + if (historyPaging.hasNewer) 1 else 0) }
                     }
                   }
                 },

@@ -72,6 +72,7 @@ private enum class FailedMessagePage { Actions, Edit, Discard }
 internal fun ChatFailedMessage(
   item: ChatOutboxItem,
   loadImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
+  reference: (@Composable () -> Unit)? = null,
   onRetry: (text: String?) -> Unit,
   onDiscard: () -> Unit,
   onOpenDelivery: () -> Unit,
@@ -104,8 +105,9 @@ internal fun ChatFailedMessage(
     }
     val text = item.authoredText
     val files = item.attachments - photos.toSet()
-    if (text.isNotBlank() || files.isNotEmpty()) {
+    if (reference != null || text.isNotBlank() || files.isNotEmpty()) {
       ChatMessageTextSurface(user = true) {
+        reference?.invoke()
         files.forEach { Text(it.fileName.takeIf { _ -> files.size == 1 && it.durationMs == null } ?: item.attachmentLabel(), style = ClawTheme.type.caption, color = ClawTheme.colors.selectedTextMuted) }
         if (text.isNotBlank()) ChatMarkdown(text = text, textColor = ClawTheme.colors.selectedText)
       }

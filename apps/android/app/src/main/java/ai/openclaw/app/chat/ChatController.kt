@@ -4229,7 +4229,7 @@ class ChatController internal constructor(
     val projection =
       PendingRunProjection(
         owner = capturedOwner,
-        optimisticMessage = optimisticUserMessage(runId = runId, text = text, attachments = attachments),
+        optimisticMessage = optimisticUserMessage(journaled, attachments),
         outboxItem = journaled.copy(status = ChatOutboxStatus.Sending, sentSessionId = sentSessionId),
       )
     pendingRunProjectionsByRunId[runId] = projection
@@ -4564,13 +4564,12 @@ class ChatController internal constructor(
   }
 
   private fun optimisticUserMessage(
-    runId: String,
-    text: String,
+    item: ChatOutboxItem,
     attachments: List<OutgoingAttachment>,
   ): ChatMessage {
     val userContent =
       buildList {
-        add(ChatMessageContent(type = "text", text = text))
+        add(ChatMessageContent(type = "text", text = item.text))
         for (att in attachments) {
           add(
             ChatMessageContent(
@@ -4588,9 +4587,10 @@ class ChatController internal constructor(
       role = "user",
       content = userContent,
       timestampMs = System.currentTimeMillis(),
-      idempotencyKey = "$runId:user",
-      runId = runId,
+      idempotencyKey = "${item.id}:user",
+      runId = item.id,
       sender = ChatMessageSender(local = true),
+      replyTo = item.delivery.replyToId?.let { ChatMessageReply(it) },
     )
   }
 
@@ -7662,7 +7662,7 @@ class ChatController internal constructor(
     val projection =
       PendingRunProjection(
         owner = ChatComposerOwner(flushScope.gatewayId, ownerAgentId, normalizeRequestedSessionKey(item.sessionKey)),
-        optimisticMessage = optimisticUserMessage(item.id, item.text, attachments),
+        optimisticMessage = optimisticUserMessage(item, attachments),
         outboxItem = item,
       )
     dispatchingFlushProjection = projection
@@ -8035,7 +8035,7 @@ class ChatController internal constructor(
     if (row.status != ChatOutboxStatus.Failed || row.lastError != OUTBOX_DELIVERY_UNCONFIRMED_ERROR) return null
     if (row.gatedEpoch != scope.connectionGeneration || row.branchEpoch != row.scopeBranchEpoch) return null
     val owner = ChatComposerOwner(scope.gatewayId, row.ownerAgentId ?: return null, normalizeRequestedSessionKey(row.sessionKey))
-    return PendingRunProjection(owner, optimisticUserMessage(runId, row.text, emptyList()).copy(id = row.id, timestampMs = row.createdAtMs), row)
+    return PendingRunProjection(owner, optimisticUserMessage(row, emptyList()).copy(id = row.id, timestampMs = row.createdAtMs), row)
   }
 
   private fun handleSideResult(payloadJson: String) {
@@ -10077,6 +10077,11 @@ class ChatController internal constructor(
           } else {
             normalizeChatRunId(obj["runId"]) ?: normalizeChatRunId(obj["openclawStreamFallback"].asObjectOrNull()?.get("runId"))
           },
+      replyTo =
+        metadata?.nonBlankString("replyToId")?.let { id ->
+          val preview = metadata["replyToPreview"].asObjectOrNull()
+          ChatMessageReply(id, preview?.nonBlankString("senderLabel"), preview?.nonBlankString("text"))
+        },
       steerTargetRunId =
         metadata
           ?.get("steerTargetRunId")

@@ -37,6 +37,7 @@ import org.commonmark.node.Heading
 @Composable
 internal fun ChatFullMessageReader(
   state: ChatFullMessageState,
+  quotes: ChatPassageQuotes,
   onRetry: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -113,7 +114,7 @@ internal fun ChatFullMessageReader(
     }
   }
   readers.Sheet()
-  if (selecting && text != null) ChatSelectTextSheet(remember(text) { chatMarkdownReadableText(text) }, onBack = { selecting = false }, onDismiss = onDismiss)
+  if (selecting && text != null) ChatSelectTextSheet(remember(text) { chatMarkdownReadableText(text) }, quotes, onBack = { selecting = false }, onDismiss = onDismiss)
 }
 
 /** Shorter replies always show in full. */

@@ -71,6 +71,7 @@ data class ChatMessage(
   val phase: String? = null,
   val isError: Boolean = false,
   val interrupted: Boolean = false,
+  val replyTo: ChatMessageReply? = null,
   /** An external session kept only part of this text. Nothing more can be requested. */
   val catalogTruncated: Boolean = false,
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
