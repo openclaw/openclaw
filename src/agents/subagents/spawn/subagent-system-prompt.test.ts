@@ -22,6 +22,9 @@ it("tells the requester how to collect and keeps the child's collector contract 
   expect(message).toContain("collector wait capability");
   expect(message).not.toContain("agents_wait");
   expect(acceptedNote).toMatch(/agents_wait, passing this receipt's runId in ids/);
+  expect(acceptedNote).toMatch(
+    /If this receipt is JSON text, parse it first and use JSON\.parse\(receipt\)\.runId/,
+  );
   expect(systemPrompt).toContain(
     "- When the task is done, your final reply is the task result. If you are blocked on a fact or decision you cannot get from available information or permitted tools, finish independent work, then stop and say exactly what you need.",
   );
