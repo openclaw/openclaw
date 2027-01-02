@@ -48,6 +48,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { normalizeOpenAIStrictCompatSchema } from "openclaw/plugin-sdk/provider-tools";
+import type { SessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
@@ -93,6 +94,7 @@ function serializeFunctionOutput(content: readonly unknown[], withText = true): 
 
 export async function buildAgentsApiToolSurface(
   params: AgentHarnessAttemptParamsV2,
+  history: SessionTurnHistory,
   signal: AbortSignal,
   assertCurrent: () => void,
   registerCleanup: (cleanup: (reason: string) => Promise<void>) => void,
@@ -615,6 +617,7 @@ export async function buildAgentsApiToolSurface(
       });
       await recordAgentsApiToolTranscript(
         params,
+        history,
         call,
         transcriptResult,
         !nativeResult.success,

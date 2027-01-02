@@ -9,8 +9,6 @@ import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types
 
 export const MAX_COLD_ARCHIVE_BYTES = 64 * 1024 * 1024;
 
-export class SessionColdArchiveError extends Error {}
-
 type SessionColdFile = Pick<
   SessionColdArchive,
   "archive_name" | "archive_sha256" | "archive_bytes" | "storage" | "archive_blob"
@@ -21,7 +19,7 @@ function verifySessionColdArchiveBytes(bytes: Buffer, archive: SessionColdFile):
     bytes.length !== archive.archive_bytes ||
     createHash("sha256").update(bytes).digest("hex") !== archive.archive_sha256
   ) {
-    throw new SessionColdArchiveError(
+    throw new Error(
       `Cold transcript archive ${archive.archive_name} failed verification. Restore it from a verified backup.`,
     );
   }
@@ -29,7 +27,7 @@ function verifySessionColdArchiveBytes(bytes: Buffer, archive: SessionColdFile):
 }
 
 function missingSessionColdArchive(archiveName: string, cause: unknown): Error {
-  return new SessionColdArchiveError(
+  return new Error(
     `Cold transcript archive ${archiveName} is missing or unreadable. Restore it from a backup; its transcript has not been replaced with empty history.`,
     { cause },
   );

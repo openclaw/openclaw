@@ -32,22 +32,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.content.FileProvider
 import androidx.lifecycle.SavedStateHandle
@@ -59,7 +55,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -183,142 +178,103 @@ class ChatFileAttachmentLayoutTest {
     }
     composeRule.onNodeWithText(PDF_NAME, useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText(CSV_NAME, useUnmergedTree = true).assertIsDisplayed()
-    assertTrue("Rendering history must not download its attachments", gateway.downloads.isEmpty())
+    assertEquals("Rendering history must not download its files", emptyList<String>(), gateway.fileDownloadIds())
     assertNull(shadowOf(activity).nextStartedActivity)
   }
 
   @Test
-  fun renderedDocumentsDownloadOnDemandAndOpenOrShareExactBytes() {
-    // Capture before the first new-action assertion so the unchanged baseline retains its image.
+  fun textIsReadInTheChatAndEveryFileOpensOrSharesItsExactBytes() {
     capture("ready")
-    gateway.holdNext.set(true)
-    composeRule
-      .onNodeWithContentDescription("Open $PDF_NAME")
-      .assertIsDisplayed()
-      .assertIsEnabled()
-      .performClick()
-    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { gateway.hasHeldDownload() }
-    composeRule.onNodeWithText("Downloading…").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Open $PDF_NAME").assertIsNotEnabled()
-    composeRule.onNodeWithContentDescription("Share $PDF_NAME").assertIsNotEnabled()
-    assertNull(shadowOf(activity).nextStartedActivity)
-    capture("loading")
-    gateway.releaseDownload()
-    val opened = awaitLaunch()
-    assertEquals(Intent.ACTION_VIEW, opened.action)
-    val pdfUri = checkExport(opened, checkNotNull(opened.data), "application/pdf", gateway.pdfBytes)
-    capture("downloaded")
-
-    composeRule.onNodeWithContentDescription("Share $PDF_NAME").assertIsEnabled().performClick()
-    val sharedPdf = shareIntent(awaitLaunch())
-    assertEquals(pdfUri, checkExport(sharedPdf, stream(sharedPdf), "application/pdf", gateway.pdfBytes))
-    assertEquals("Sharing a downloaded file reuses its immutable bytes", listOf("report"), gateway.downloadIds())
-
-    composeRule.onNodeWithContentDescription("Share $CSV_NAME").assertIsEnabled().performClick()
+    composeRule.onNodeWithText(CSV_NAME, useUnmergedTree = true).performClick()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { composeRule.onAllNodesWithText("build,passed", substring = true).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithContentDescription("Share $CSV_NAME").performClick()
     val sharedCsv = shareIntent(awaitLaunch())
     checkExport(sharedCsv, stream(sharedCsv), "text/csv", CSV_BYTES)
-    assertEquals(listOf("report", "metrics"), gateway.downloadIds())
-    assertTrue(gateway.downloads.all { it["sessionKey"]?.jsonPrimitive?.content == FILE_CHAT && it["agentId"]?.jsonPrimitive?.content == "main" })
-    composeRule.onNodeWithText("The PDF summarizes the checks; the CSV contains the results.", useUnmergedTree = true).assertIsDisplayed()
-    capture("both-downloaded")
-  }
+    assertEquals("Sharing a file that was read does not download it again", listOf("metrics"), gateway.fileDownloadIds())
+    composeRule.onNodeWithContentDescription("Close").performClick()
 
-  @Test
-  fun failedDownloadRetriesAndMissingViewerStillAllowsSharing() {
-    gateway.failNext.set(true)
-    composeRule.onNodeWithContentDescription("Open $CSV_NAME").assertIsDisplayed().performClick()
-    awaitText(DOWNLOAD_FAILURE)
-    assertNull(shadowOf(activity).nextStartedActivity)
-    capture("download-error")
-    composeRule.onNodeWithText("Retry").assertIsEnabled().performClick()
-    val csv = awaitLaunch()
-    checkExport(csv, checkNotNull(csv.data), "text/csv", CSV_BYTES)
-    assertEquals(listOf("metrics", "metrics"), gateway.downloadIds())
-
-    missingViewer = true
-    composeRule.onNodeWithContentDescription("Open $PDF_NAME").assertIsEnabled().performClick()
-    awaitText(VIEWER_FAILURE)
-    assertNull(shadowOf(activity).nextStartedActivity)
-    composeRule.onNodeWithContentDescription("Share $PDF_NAME").assertIsEnabled()
-    capture("missing-viewer")
-    composeRule.onNodeWithContentDescription("Share $PDF_NAME").performClick()
-    val shared = shareIntent(awaitLaunch())
-    checkExport(shared, stream(shared), "application/pdf", gateway.pdfBytes)
-    assertEquals("Viewer failure does not discard a successful download", listOf("metrics", "metrics", "report"), gateway.downloadIds())
-    composeRule.onNodeWithText(VIEWER_FAILURE).assertDoesNotExist()
-    capture("recovered")
-  }
-
-  @Test
-  fun savingADocumentWritesTheOriginalBytesToDownloadsAndOffersToOpenIt() {
-    gateway.holdNext.set(true)
-    composeRule.onNodeWithContentDescription("Save $PDF_NAME to device").assertIsDisplayed().performClick()
-    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { gateway.hasHeldDownload() }
-    composeRule.onNodeWithText("Saving…").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Cancel download of $PDF_NAME").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Save $PDF_NAME to device").assertIsNotEnabled()
-    gateway.releaseDownload()
-    awaitText("Saved to Downloads · $PDF_NAME")
-
-    val item = downloads.items.values.single()
-    assertEquals(PDF_NAME, item.name)
-    assertEquals("application/pdf", item.mimeType)
-    assertEquals("Download/", item.relativePath)
-    assertTrue(!item.pending)
-    assertArrayEquals(gateway.pdfBytes, item.file.readBytes())
-    composeRule.onNodeWithContentDescription("Open $PDF_NAME").performClick()
+    composeRule.onNodeWithText(PDF_NAME, useUnmergedTree = true).performClick()
+    composeRule.onNodeWithText("Open").performClick()
     val opened = awaitLaunch()
     assertEquals(Intent.ACTION_VIEW, opened.action)
-    assertEquals("application/pdf", opened.type)
-    assertTrue(opened.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
-
-    composeRule.onNodeWithContentDescription("Save $CSV_NAME to device").performClick()
-    awaitText("Saved to Downloads · $CSV_NAME")
-    assertEquals(
-      setOf(PDF_NAME, CSV_NAME),
-      downloads.items.values
-        .map { it.name }
-        .toSet(),
-    )
+    checkExport(opened, checkNotNull(opened.data), "application/pdf", gateway.pdfBytes)
+    missingViewer = true
+    composeRule.onNodeWithText("Open").performClick()
+    // The card behind the sheet says so too.
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { composeRule.onAllNodesWithText(VIEWER_FAILURE).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithContentDescription("Share $PDF_NAME").assertIsDisplayed()
   }
 
   @Test
-  fun cancellingASaveLeavesNothingInDownloads() {
-    gateway.holdNext.set(true)
-    composeRule.onNodeWithContentDescription("Save $CSV_NAME to device").performClick()
-    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { gateway.hasHeldDownload() }
-    composeRule.onNodeWithContentDescription("Cancel download of $CSV_NAME").performClick()
-    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
-      composeRule
-        .onAllNodesWithContentDescription("Save $CSV_NAME to device")
-        .fetchSemanticsNodes()
-        .any { it.config.getOrNull(SemanticsProperties.Disabled) == null }
+  fun aFileNamedInTheTextIsReadInTheChat() {
+    composeRule.onNodeWithText("The PDF summarizes", substring = true).performFirstLinkClick()
+    awaitText("Doors open at noon.")
+    capture("linked-file")
+    composeRule.onNodeWithContentDescription("Close").performClick()
+    assertEquals("A linked file is not an attachment", emptyList<String>(), gateway.fileDownloadIds())
+  }
+
+  @Test
+  fun aFileIsSavedToDownloadsAfterCancelAndRetry() {
+    fun save() {
+      composeRule.onNodeWithContentDescription("Download $PDF_NAME").performClick()
+      composeRule.onNodeWithText("Downloads").assertIsDisplayed()
+      composeRule.onNodeWithText("Save").performClick()
     }
+    gateway.holdNext.set(true)
+    save()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { gateway.hasHeldDownload() }
+    awaitText("Saving…")
+    capture("saving")
+    composeRule.onNodeWithText("Cancel").performClick()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { composeRule.onAllNodesWithText("Saving…").fetchSemanticsNodes().isEmpty() }
     gateway.releaseDownload()
     assertTrue(downloads.items.isEmpty())
+
+    gateway.failNext.set(true)
+    save()
+    awaitText(DOWNLOAD_FAILURE)
+    capture("download-error")
+    composeRule.onNodeWithText("Retry").performClick()
+    awaitText("Saved to Downloads")
+    capture("saved")
+    composeRule.onNodeWithContentDescription("$PDF_NAME in Downloads").assertIsDisplayed()
+    val item = downloads.items.values.single()
+    assertEquals(PDF_NAME, item.name)
+    assertTrue(!item.pending)
+    assertArrayEquals(gateway.pdfBytes, item.file.readBytes())
+    composeRule.onNodeWithText("Open").performClick()
+    assertEquals(Intent.ACTION_VIEW, awaitLaunch().action)
   }
 
   @Test
-  fun aMediaOnlyMessageSavesItsVideoFromTheLongPressMenuAndFromItsOwnRow() {
-    composeRule.onNodeWithContentDescription("Save $CLIP_NAME to device").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Share $CLIP_NAME").assertIsDisplayed()
+  fun holdingAVideoSavesOrSharesIt() {
     openVideoMessageMenu()
-    composeRule.onNodeWithText("Share attachment").assertIsDisplayed()
-    composeRule.onNode(hasText("Save to device") and hasAnyAncestor(isPopup())).assertIsDisplayed().performClick()
-    awaitText("Saved to Downloads · $CLIP_NAME")
-
+    capture("video-menu")
+    composeRule.onNodeWithText("Save to device").performClick()
+    awaitText("Saved to Downloads")
     val item = downloads.items.values.single()
     assertEquals("video/mp4", item.mimeType)
     assertArrayEquals(CLIP_BYTES, item.file.readBytes())
-    assertEquals("Saving a video does not fetch the documents", listOf("clip"), gateway.downloadIds())
+
+    openVideoMessageMenu()
+    composeRule.onNodeWithText("Share").performClick()
+    val shared = shareIntent(awaitLaunch())
+    checkExport(shared, stream(shared), "video/mp4", CLIP_BYTES)
   }
 
   @Test
-  fun sharingFromTheMenuOfAMediaOnlyMessageOpensTheSharesheetWithTheVideo() {
-    openVideoMessageMenu()
-    composeRule.onNodeWithText("Share attachment").performClick()
-    val shared = shareIntent(awaitLaunch())
-    checkExport(shared, stream(shared), "video/mp4", CLIP_BYTES)
+  fun retryingAFailedShareSendsEveryFileInOrder() {
+    gateway.failNext.set(true)
+    composeRule.onNodeWithText("The PDF summarizes", substring = true).performTouchInput { longClick(Offset(4f, 4f)) }
+    composeRule.onNodeWithText("Share").performClick()
+    awaitText(DOWNLOAD_FAILURE)
+    assertNull(shadowOf(activity).nextStartedActivity)
+    composeRule.onNodeWithText("Retry").performClick()
+    val send = checkNotNull(awaitLaunch().getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+    assertEquals(Intent.ACTION_SEND_MULTIPLE, send.action)
+    val streams = checkNotNull(send.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java))
+    assertEquals(listOf(PDF_NAME, CSV_NAME), streams.map { it.lastPathSegment })
   }
 
   /** The video-only message is the topmost assistant bubble; long-press its padding, not the player. */
@@ -432,7 +388,8 @@ private class FileAttachmentGateway : AutoCloseable {
 
   fun releaseDownload() = checkNotNull(heldDownload.getAndSet(null)).invoke()
 
-  fun downloadIds(): List<String> = downloads.map { it.getValue("artifactId").jsonPrimitive.content }
+  /** Leaves out the video, which draws its preview picture as soon as it appears. */
+  fun fileDownloadIds(): List<String> = downloads.map { it.getValue("artifactId").jsonPrimitive.content }.filterNot { it == "clip" }
 
   private fun response(request: GatewayWireRequest): suspend () -> Unit {
     val method = request.method
@@ -527,12 +484,18 @@ private class FileAttachmentGateway : AutoCloseable {
           {"type":"text","text":"Here are the release files."},
           {"type":"file","artifactId":"report","fileName":"$PDF_NAME","mimeType":"application/pdf"},
           {"type":"file","artifactId":"metrics","fileName":"$CSV_NAME","mimeType":"text/csv"},
-          {"type":"text","text":"The PDF summarizes the checks; the CSV contains the results."}
+          {"type":"text","text":"The PDF summarizes the checks; the CSV contains the results. See [Launch notes.md](notes/launch.md)."}
         ],"__openclaw":{"id":"file-answer"}}
       ]""",
               ) as JsonArray,
             )
           }
+        }
+
+        "sessions.files.get" -> {
+          Json
+            .parseToJsonElement("""{"sessionKey":"$FILE_CHAT","file":{"path":"notes/launch.md","name":"launch.md","kind":"read","missing":false,"content":"Doors open at noon.","contentEncoding":"utf8","mimeType":"text/markdown"}}""")
+            .takeIf { params["sessionKey"]?.jsonPrimitive?.content == FILE_CHAT && params["path"]?.jsonPrimitive?.content == "notes/launch.md" }
         }
 
         "chat.metadata" -> {

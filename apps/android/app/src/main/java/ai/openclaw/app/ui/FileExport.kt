@@ -6,7 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 
 /** A file in the app cache that another app may read through the FileProvider. */
 internal data class ExportedFile(
@@ -15,6 +19,23 @@ internal data class ExportedFile(
 )
 
 private fun Context.exportedFileUri(file: File): Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+
+/** Writes bytes already in memory to their own cache directory, so a later export never replaces a file another app is reading. */
+internal suspend fun Context.stageExport(
+  bytes: ByteArray,
+  fileName: String,
+  mimeType: String,
+): ExportedFile =
+  withContext(Dispatchers.IO) {
+    val directory = File(cacheDir, "chat-files/${UUID.randomUUID()}")
+    try {
+      check(directory.mkdirs()) { "Could not create the export directory" }
+      ExportedFile(File(directory, fileName).apply { writeBytes(bytes) }, mimeType)
+    } catch (failure: IOException) {
+      directory.deleteRecursively()
+      throw failure
+    }
+  }
 
 /** Opens the system share sheet for one or more cached files. */
 internal fun Context.shareExportedFiles(

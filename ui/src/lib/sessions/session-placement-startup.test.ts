@@ -297,6 +297,29 @@ describe("session placement startup", () => {
     );
   });
 
+  it("starts the worker once when recovery finds that none was requested", async () => {
+    fakeTimers();
+    let dispatched = false;
+    const request = vi.fn(async (method: string) => {
+      if (method === "sessions.dispatch") {
+        dispatched = true;
+        throw new Error("answer lost");
+      }
+      if (method === "sessions.describe") {
+        return { session: dispatched ? placement("requested") : {} };
+      }
+      return { status: "started" };
+    });
+    const outcome = start(request, { mode: "recover" });
+    await vi.runAllTimersAsync();
+    await expect(outcome).resolves.toMatchObject({ status: "started" });
+    expect(
+      request.mock.calls
+        .map(([method]) => method)
+        .filter((method) => method !== "sessions.describe"),
+    ).toEqual(["sessions.dispatch", "chat.send"]);
+  });
+
   it("continues provisioning after a Gateway restart without reclaiming the worker", async () => {
     fakeTimers();
     let unavailableReads = 0;

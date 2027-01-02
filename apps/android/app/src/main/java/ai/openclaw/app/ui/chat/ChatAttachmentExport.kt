@@ -16,19 +16,23 @@ import kotlinx.coroutines.flow.update
 import java.io.IOException
 import java.util.Locale
 
-internal sealed interface ChatAttachmentSource {
+internal sealed interface ChatExportSource {
   data class Artifact(
     val artifactId: String,
     val kind: GatewayMediaKind,
-  ) : ChatAttachmentSource
+  ) : ChatExportSource
 
   data class Image(
     val loadKey: String,
-  ) : ChatAttachmentSource
+  ) : ChatExportSource
 
   data class Inline(
     val base64: String,
-  ) : ChatAttachmentSource
+  ) : ChatExportSource
+
+  data class SessionFile(
+    val path: String,
+  ) : ChatExportSource
 }
 
 /** One chat attachment the app can fetch, with the name and type its file will carry. */
@@ -36,7 +40,7 @@ internal data class ChatAttachmentDescriptor(
   val key: String,
   val fileName: String,
   val mimeType: String,
-  val source: ChatAttachmentSource,
+  val source: ChatExportSource,
 )
 
 internal const val CHAT_ATTACHMENT_FILE_NAME_MAX_BYTES = 180
@@ -44,19 +48,19 @@ internal const val CHAT_ATTACHMENT_FALLBACK_MIME_TYPE = "application/octet-strea
 
 /** Parts without a Gateway artifact or inline bytes cannot be fetched and offer no actions. */
 internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescriptor? {
-  val source: ChatAttachmentSource
+  val source: ChatExportSource
   val key: String
   val stem: String
   when {
     type == "image" && !base64.isNullOrBlank() -> {
-      source = ChatAttachmentSource.Inline(base64)
+      source = ChatExportSource.Inline(base64)
       key = "inline:${base64.length}:${base64.hashCode()}"
       stem = "image"
     }
 
     type == "image" -> {
       val loadKey = imageLoadKey() ?: return null
-      source = ChatAttachmentSource.Image(loadKey)
+      source = ChatExportSource.Image(loadKey)
       key = "image:$loadKey"
       stem = "image"
     }
@@ -69,7 +73,7 @@ internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescript
           isVideoAttachment() -> GatewayMediaKind.Video
           else -> GatewayMediaKind.File
         }
-      source = ChatAttachmentSource.Artifact(artifact, kind)
+      source = ChatExportSource.Artifact(artifact, kind)
       key = "artifact:$artifact"
       stem =
         when (kind) {
@@ -94,7 +98,7 @@ internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescript
 }
 
 /** The Gateway sends the file name of a photo from the agent as its description. */
-private fun ChatMessageContent.attachmentName(): String? =
+internal fun ChatMessageContent.attachmentName(): String? =
   fileName?.takeIf(String::isNotBlank)
     ?: alt?.takeIf { type == "image" && fileExtension(it)?.let(MIME_TYPE_BY_EXTENSION::get)?.startsWith("image/") == true }
 
@@ -312,6 +316,7 @@ internal sealed interface ChatAttachmentTransfer {
   data class Failed(
     val action: ChatAttachmentAction,
     val failure: ChatAttachmentFailure,
+    val shareKeys: List<String> = emptyList(),
   ) : ChatAttachmentTransfer
 }
 
@@ -356,7 +361,8 @@ internal class ChatAttachmentTransfers {
     key: String,
     action: ChatAttachmentAction,
     failure: ChatAttachmentFailure,
-  ) = state.update { it + (key to ChatAttachmentTransfer.Failed(action, failure)) }
+    shareKeys: List<String> = emptyList(),
+  ) = state.update { it + (key to ChatAttachmentTransfer.Failed(action, failure, shareKeys)) }
 
   /** A cancelled transfer leaves nothing behind except a previously staged copy, which stays usable. */
   fun cancelled(
@@ -371,10 +377,4 @@ internal class ChatAttachmentTransfers {
       current - key
     }
   }
-
-  /** Clears a finished message; an active transfer or a staged copy is not a message and stays. */
-  fun dismiss(key: String) =
-    state.update { current ->
-      if (current[key] is ChatAttachmentTransfer.Saved || current[key] is ChatAttachmentTransfer.Failed) current - key else current
-    }
 }

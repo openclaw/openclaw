@@ -328,6 +328,7 @@ export function detectChangedScope(changedPaths, workflowEventName = "") {
     if (
       IOS_BUILD_RE.test(path) ||
       path === "scripts/ci-xcodebuild.mjs" ||
+      path === "scripts/ios-access-restart-proof.mjs" ||
       isAppleBuildInput ||
       hasNativeProtocolInput
     ) {

@@ -25,7 +25,6 @@ type SessionAutomationTarget = {
 };
 
 type BoundAutomationNotice = {
-  action: "archive" | "delete";
   message: string;
   jobs?: readonly CronCompactJob[];
   automationCount: number;
@@ -37,7 +36,6 @@ function hasBoundAutomation(sessions: readonly SessionAutomationTarget[]): boole
 }
 
 type BoundAutomationRequest = {
-  action: "archive" | "delete";
   sessions: readonly SessionAutomationTarget[];
   gateway: { snapshot: ApplicationGatewaySnapshot };
   selectedAgentId?: string;
@@ -53,9 +51,10 @@ export function confirmWithBoundAutomations<T>(
     return present(null);
   }
   return readBoundAutomationNotice(request).then(async (notice) => {
-    logBoundAutomationConfirm(notice, "shown");
+    const logContext = { action: "archive" as const, automationCount: notice.automationCount };
+    logBoundAutomationConfirm(logContext, "shown");
     const result = await present(notice);
-    logBoundAutomationConfirm(notice, confirmed(result) ? "confirmed" : "cancelled");
+    logBoundAutomationConfirm(logContext, confirmed(result) ? "confirmed" : "cancelled");
     return result;
   });
 }
@@ -70,42 +69,31 @@ async function readBoundAutomationNotice(
     params,
   );
   const single = params.sessions.length === 1 ? params.sessions[0] : undefined;
-  const mixed =
-    params.action === "archive" &&
-    (incomplete || total > LISTED_AUTOMATION_LIMIT || jobs.some(endsOnArchive));
-  const showEffects =
-    params.action === "archive" && readGatewayOperatorAccess(params.gateway.snapshot).canAdmin;
+  const mixed = incomplete || total > LISTED_AUTOMATION_LIMIT || jobs.some(endsOnArchive);
+  const showEffects = readGatewayOperatorAccess(params.gateway.snapshot).canAdmin;
   const retention = jobs.find(endsOnArchive)?.retirementRetentionMs;
-  const message =
-    params.action === "archive" && !showEffects
-      ? t("sessionsView.archiveAdminOnly")
-      : mixed
-        ? retention
-          ? t("sessionsView.automationArchiveRetention", { period: recoveryPeriod(retention) })
-          : t("sessionsView.automationArchiveEffects")
-        : t(
-            params.action === "archive"
-              ? single
-                ? "sessionsView.automationPauseArchiveOne"
-                : "sessionsView.automationPauseArchiveOther"
-              : single
-                ? "sessionsView.automationDeleteWarningOne"
-                : "sessionsView.automationDeleteWarningOther",
-            { session: single?.label ?? single?.key ?? "", count: String(targets.length) },
-          );
+  const message = !showEffects
+    ? t("sessionsView.archiveAdminOnly")
+    : mixed
+      ? retention
+        ? t("sessionsView.automationArchiveRetention", { period: recoveryPeriod(retention) })
+        : t("sessionsView.automationArchiveEffects")
+      : t(
+          single
+            ? "sessionsView.automationPauseArchiveOne"
+            : "sessionsView.automationPauseArchiveOther",
+          { session: single?.label ?? single?.key ?? "", count: String(targets.length) },
+        );
   if (jobs.length === 0) {
     return {
-      action: params.action,
       message: message + "\n\n" + t("sessionsView.automationPauseUnlisted"),
       automationCount: targets.length,
     };
   }
   return {
-    action: params.action,
-    message:
-      incomplete && params.action === "archive"
-        ? message + "\n\n" + t("sessionsView.automationArchiveIncomplete")
-        : message,
+    message: incomplete
+      ? message + "\n\n" + t("sessionsView.automationArchiveIncomplete")
+      : message,
     jobs: jobs.slice(0, LISTED_AUTOMATION_LIMIT),
     showEffects: showEffects && mixed,
     automationCount: total,
@@ -119,7 +107,7 @@ function endsOnArchive(job: CronCompactJob) {
 async function listBoundAutomations(
   snapshot: ApplicationGatewaySnapshot,
   targets: readonly SessionAutomationTarget[],
-  params: { action: "archive" | "delete"; selectedAgentId?: string; signal?: AbortSignal },
+  params: { selectedAgentId?: string; signal?: AbortSignal },
 ): Promise<{ jobs: CronCompactJob[]; total: number; incomplete: boolean }> {
   const client = snapshot.client;
   if (
@@ -140,13 +128,10 @@ async function listBoundAutomations(
           "cron.list",
           {
             sessionKey: identity.sessionKey,
-            ...(params.action === "archive" && target.sessionId
-              ? { sessionId: target.sessionId }
-              : {}),
+            ...(target.sessionId ? { sessionId: target.sessionId } : {}),
             ...(identity.agentId ? { sessionAgentId: identity.agentId } : {}),
-            ...(params.action === "archive"
-              ? { archiveEffects: true, includeDisabled: true }
-              : { enabled: "enabled" }),
+            archiveEffects: true,
+            includeDisabled: true,
             compact: true,
             includeDeliveryPreviews: false,
             sortBy: "name",
@@ -197,9 +182,7 @@ export function withBoundAutomationNotice<T extends ConfirmDialogOptions>(
           ),
         }
       : {}),
-    confirmLabel: t(
-      notice.action === "archive" ? "sessionsView.archiveAnyway" : "sessionsView.deleteAnyway",
-    ),
+    confirmLabel: t("sessionsView.archiveAnyway"),
   };
 }
 
@@ -316,7 +299,7 @@ function BoundAutomationCards(props: {
 }
 
 export function logBoundAutomationConfirm(
-  notice: Pick<BoundAutomationNotice, "action" | "automationCount">,
+  notice: { action: "archive" | "delete"; automationCount: number },
   outcome: "shown" | "confirmed" | "cancelled",
 ) {
   console.info("[session-automation-confirm] " + notice.action + " " + outcome, {

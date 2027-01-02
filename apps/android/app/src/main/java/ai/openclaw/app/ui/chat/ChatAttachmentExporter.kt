@@ -109,22 +109,24 @@ internal class ChatAttachmentExporter(
     }
   }
 
-  /** Stages a batch for one owner; empty when the user switches away before every file is requested. */
   suspend fun stageAll(
     descriptors: List<ChatAttachmentDescriptor>,
     action: ChatAttachmentAction,
   ): List<StagedChatAttachment> {
     val startedBy = owner()
-    return descriptors.mapNotNull { descriptor ->
-      if (owner() != startedBy) return emptyList()
-      stage(descriptor, action)
-    }
+    val files =
+      descriptors.map { descriptor ->
+        if (owner() != startedBy) return emptyList()
+        stage(descriptor, action, descriptors) ?: return emptyList()
+      }
+    return if (owner() == startedBy) files else emptyList()
   }
 
   /** Returns null when another transfer owns the attachment or the fetch failed; [transfers] says why. */
   suspend fun stage(
     descriptor: ChatAttachmentDescriptor,
     action: ChatAttachmentAction,
+    batch: List<ChatAttachmentDescriptor> = emptyList(),
   ): StagedChatAttachment? {
     val startedBy = owner()
     forgetOtherOwners(startedBy)
@@ -162,7 +164,8 @@ internal class ChatAttachmentExporter(
       throw cancelled
     } catch (failure: Exception) {
       directory.deleteRecursively()
-      publish(descriptor.key, startedBy) { state.failed(descriptor.key, action, chatAttachmentFailure(failure)) }
+      val shareKeys = if (action == ChatAttachmentAction.Share && batch.size > 1) batch.map { it.key } else emptyList()
+      publish(descriptor.key, startedBy) { state.failed(descriptor.key, action, chatAttachmentFailure(failure), shareKeys) }
       return null
     } finally {
       jobs.remove(descriptor.key)
@@ -172,8 +175,6 @@ internal class ChatAttachmentExporter(
   fun cancel(key: String) {
     jobs[key]?.cancel()
   }
-
-  fun dismiss(key: String) = state.dismiss(key)
 
   /** Records a failure that happens after the bytes arrived, such as no installed app to open them. */
   fun failed(
@@ -226,7 +227,8 @@ internal class ChatAttachmentExporter(
       val published = checkNotNull(item)
       val saved = checkNotNull(identity)
       withContext(Dispatchers.IO) {
-        resolver.update(published, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        val updated = resolver.update(published, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        if (updated == 0) throw ChatAttachmentStorageException("Could not publish the download")
       }
       return ChatAttachmentTransfer.Saved(published.toString(), displayNameOf(published) ?: saved.fileName, saved.mimeType)
     } catch (failure: Throwable) {

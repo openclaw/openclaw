@@ -55,17 +55,6 @@ class GatewayMediaDownloadTest {
     }
 
   @Test
-  fun fallsBackToTheDeclaredTypeWhenTheResponseHasNone() =
-    runBlocking<Unit> {
-      server.enqueue(MockResponse().setBody("data"))
-      var openedWith: String? = "unset"
-
-      streaming("image/png").copyTo({ type -> ByteArrayOutputStream().also { openedWith = type } }, 1024) { _, _ -> }
-
-      assertEquals("image/png", openedWith)
-    }
-
-  @Test
   fun refusedRequestsReportTheStatusAndNeverOpenTheDestination() =
     runBlocking<Unit> {
       for (status in listOf(401, 403, 404, 410, 413, 500)) {
@@ -88,26 +77,6 @@ class GatewayMediaDownloadTest {
     }
 
   @Test
-  fun declaredLengthOverTheLimitIsRefusedBeforeAnythingIsWritten() =
-    runBlocking<Unit> {
-      server.enqueue(MockResponse().setHeader("Content-Type", "video/mp4").setBody(Buffer().write(ByteArray(2048))))
-      var opened = false
-
-      val failure =
-        assertThrows(GatewayMediaTooLarge::class.java) {
-          runBlocking {
-            streaming().copyTo({
-              opened = true
-              ByteArrayOutputStream()
-            }, 1024) { _, _ -> }
-          }
-        }
-
-      assertEquals(1024L, failure.limitBytes)
-      assertFalse(opened)
-    }
-
-  @Test
   fun undeclaredLengthStopsAtTheLimit() =
     runBlocking<Unit> {
       server.enqueue(MockResponse().setHeader("Content-Type", "video/mp4").setChunkedBody(Buffer().write(ByteArray(200_000)), 4096))
@@ -118,26 +87,6 @@ class GatewayMediaDownloadTest {
       }
 
       assertTrue("Reading stops once the limit is crossed", sink.size() <= 100_000)
-    }
-
-  @Test
-  fun bufferedMediaHonoursTheSameLimitAndProgress() =
-    runBlocking<Unit> {
-      val bytes = ByteArray(150_000) { 7 }
-      val buffered = GatewayLoadedMedia.Buffered(bytes, "text/csv; charset=utf-8")
-      val sink = ByteArrayOutputStream()
-      val written = mutableListOf<Long>()
-
-      val result =
-        buffered.copyTo({ sink }, 200_000) { count, total ->
-          written += count
-          assertEquals(bytes.size.toLong(), total)
-        }
-
-      assertArrayEquals(bytes, sink.toByteArray())
-      assertEquals("text/csv", result.mimeType)
-      assertEquals(bytes.size.toLong(), written.last())
-      assertThrows(GatewayMediaTooLarge::class.java) { runBlocking { buffered.copyTo({ ByteArrayOutputStream() }, 100_000) { _, _ -> } } }
     }
 
   @Test

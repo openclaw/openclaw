@@ -1,5 +1,8 @@
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { CronStoredJob } from "../types.js";
+import { hashCronJobDefinition } from "../definition-hash.js";
+import { deliveryToJson } from "../store/delivery-codec.js";
+import type { CronDelivery, CronStoredJob } from "../types.js";
 
 const CRON_DECLARATIVE_LABEL_MAX_LENGTH = 200;
 
@@ -20,6 +23,27 @@ export function normalizeDeclarativeLabel(
   return normalized;
 }
 
+export function declaredDeliveryFields(delivery: CronDelivery | undefined) {
+  return delivery && deliveryToJson(omitUndefinedFields({ ...delivery }));
+}
+
+export function failureDeliveryIntent(job: CronStoredJob, declared: CronDelivery) {
+  return hashCronJobDefinition({
+    declarationKey: job.declarationKey,
+    declared: declaredDeliveryFields(declared),
+    selected: declaredDeliveryFields(job.delivery),
+  });
+}
+
+export function replaysFailureDelivery(job: CronStoredJob, declared: CronDelivery | undefined) {
+  return Boolean(
+    job.failureDeliveryIntent &&
+    job.declarationKey &&
+    declared &&
+    job.failureDeliveryIntent === failureDeliveryIntent(job, declared),
+  );
+}
+
 export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
   return {
     pluginCommand: job.pluginCommand,
@@ -38,6 +62,7 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     runtimeAuthority: job.runtimeAuthority,
     runtimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired,
     delivery: job.delivery,
+    failureDeliveryIntent: job.failureDeliveryIntent,
     displayName: job.displayName,
     ...(includeEnabled
       ? {

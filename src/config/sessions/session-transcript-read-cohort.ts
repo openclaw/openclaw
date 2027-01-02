@@ -14,6 +14,7 @@ import {
   runOpenClawAgentPreparedWriteAdmission,
 } from "../../state/openclaw-agent-write-admission.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contract.js";
+import { transcriptOrderKey } from "./session-actor-command.js";
 import { SessionEntryChangedDuringReadError } from "./session-entry-read-errors.js";
 import { captureSessionEntryNativeMutationWitness } from "./session-entry-read-ordered.js";
 import type { PreparedSessionEntryWorkerRead } from "./session-entry-read-runtime.types.js";
@@ -31,10 +32,8 @@ export async function readSessionTranscriptCohort<T, R>(
   caller: "history.hydration" | "history.model-context",
   readBeforeWriteSettlement = false,
 ): Promise<R> {
-  const writeScopes = [
-    ...(scope.sessionKey ? collectSessionEntryLookupKeys(scope.sessionKey) : []),
-    sqliteSessionIdWriteScope(scope.sessionId),
-  ];
+  const chatKeys = scope.sessionKey ? collectSessionEntryLookupKeys(scope.sessionKey) : [];
+  const writeScopes = [...chatKeys, sqliteSessionIdWriteScope(scope.sessionId)];
   const assertActive = () => {
     signal?.throwIfAborted();
     assertCurrent();
@@ -67,14 +66,20 @@ export async function readSessionTranscriptCohort<T, R>(
         return value;
       },
       true,
-      { signal, caller },
+      {
+        signal,
+        caller,
+        admissionScope: {
+          chatKeys: chatKeys.length ? [...chatKeys, transcriptOrderKey(scope.sessionId)] : chatKeys,
+        },
+      },
     );
   const captureMutationWitness = (identity: DatabasePathIdentity, requireToken = false) => {
     const token = readWriteToken(database.path, writeScopes, identity);
     if (requireToken && token === undefined) {
       throw new SessionEntryChangedDuringReadError();
     }
-    const assertNative = captureSessionEntryNativeMutationWitness([database]);
+    const assertNative = captureSessionEntryNativeMutationWitness([database], writeScopes);
     return (currentIdentity: DatabasePathIdentity) => {
       if (readWriteToken(database.path, writeScopes, currentIdentity) !== token) {
         throw new SessionEntryChangedDuringReadError();

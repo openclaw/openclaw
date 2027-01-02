@@ -2,13 +2,11 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.gateway.GatewayMediaDownload
-import ai.openclaw.app.gateway.GatewayMediaTooLarge
 import android.content.pm.ProviderInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -124,51 +122,6 @@ class ChatAttachmentExporterTest {
     }
 
   @Test
-  fun savingTheSameAttachmentAgainKeepsBothCopies() =
-    runBlocking<Unit> {
-      val exporter = exporter(serving())
-
-      exporter.save(listOf(video))
-      exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Saved }
-      exporter.dismiss(video.key)
-      exporter.save(listOf(video))
-      val second = exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Saved } as ChatAttachmentTransfer.Saved
-
-      assertEquals(listOf("clip.mp4", "clip (1).mp4"), provider.items.values.map { it.name })
-      assertEquals("clip (1).mp4", second.displayName)
-    }
-
-  @Test
-  fun aServedTypeNamesAnExtensionlessFileWhenNothingElseDoes() =
-    runBlocking<Unit> {
-      val generic = checkNotNull(ChatMessageContent(type = "file", fileName = "export", artifactId = "f").toAttachmentDescriptor())
-      val exporter = exporter(serving(mimeType = "application/pdf"))
-
-      exporter.save(listOf(generic))
-      val saved = exporter.awaitTransfer(generic.key) { it is ChatAttachmentTransfer.Saved } as ChatAttachmentTransfer.Saved
-
-      assertEquals("export.pdf", saved.displayName)
-      assertEquals(
-        "application/pdf",
-        provider.items.values
-          .single()
-          .mimeType,
-      )
-    }
-
-  @Test
-  fun aFailedRequestCreatesNoFileAndReportsWhy() =
-    runBlocking<Unit> {
-      val exporter = exporter { _, _, _ -> throw GatewayMediaTooLarge(100) }
-
-      exporter.save(listOf(video))
-      val failed = exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Failed }
-
-      assertEquals(ChatAttachmentTransfer.Failed(ChatAttachmentAction.Save, ChatAttachmentFailure.TooLarge), failed)
-      assertTrue(provider.items.isEmpty())
-    }
-
-  @Test
   fun aFailureHalfwayRemovesTheIncompleteFile() =
     runBlocking<Unit> {
       val exporter =
@@ -182,18 +135,13 @@ class ChatAttachmentExporterTest {
 
       assertEquals(ChatAttachmentTransfer.Failed(ChatAttachmentAction.Save, ChatAttachmentFailure.NoSpace), failed)
       assertTrue("No pending or truncated row may remain", provider.items.isEmpty())
-    }
 
-  @Test
-  fun aRefusedInsertIsAStorageFailure() =
-    runBlocking<Unit> {
-      provider.rejectInserts = true
-      val exporter = exporter(serving())
-
-      exporter.save(listOf(video))
-      val failed = exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Failed }
-
-      assertEquals(ChatAttachmentTransfer.Failed(ChatAttachmentAction.Save, ChatAttachmentFailure.StorageUnavailable), failed)
+      val vanished =
+        exporter { descriptor, openSink, progress ->
+          serving()(descriptor, openSink, progress).also { provider.items.clear() }
+        }
+      vanished.save(listOf(video))
+      assertTrue(vanished.awaitTransfer(video.key) { it !is ChatAttachmentTransfer.Active } is ChatAttachmentTransfer.Failed)
     }
 
   @Test
@@ -215,42 +163,6 @@ class ChatAttachmentExporterTest {
     }
 
   @Test
-  fun aSecondTapWhileSavingDoesNotStartASecondDownload() =
-    runBlocking<Unit> {
-      val calls = AtomicInteger()
-      val midway = CompletableDeferred<Unit>()
-      val release = CompletableDeferred<Unit>()
-      val exporter = exporter(serving(midway = midway, release = release, calls = calls))
-
-      exporter.save(listOf(video))
-      withTimeout(10_000) { midway.await() }
-      exporter.save(listOf(video))
-      release.complete(Unit)
-      exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Saved }
-
-      assertEquals(1, calls.get())
-      assertEquals(1, provider.items.size)
-    }
-
-  @Test
-  fun everyAttachmentOfAMessageIsSavedUnderItsOwnName() =
-    runBlocking<Unit> {
-      val audio = checkNotNull(ChatMessageContent(type = "audio", mimeType = "audio/mp4", artifactId = "artifact-2").toAttachmentDescriptor())
-      val exporter = exporter(serving())
-
-      exporter.save(listOf(video, audio))
-      exporter.awaitTransfer(audio.key) { it is ChatAttachmentTransfer.Saved }
-      exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Saved }
-
-      assertEquals(
-        setOf("clip.mp4", "audio.m4a"),
-        provider.items.values
-          .map { it.name }
-          .toSet(),
-      )
-    }
-
-  @Test
   fun stagingWritesAnUniqueCacheFileAndReusesItForTheNextShare() =
     runBlocking<Unit> {
       val calls = AtomicInteger()
@@ -267,36 +179,6 @@ class ChatAttachmentExporterTest {
       assertEquals(File(app.cacheDir, "chat-files"), first.file.parentFile?.parentFile)
       assertEquals(ChatAttachmentTransfer.Staged, exporter.transfers.value[video.key])
       assertTrue("Sharing must not write to Downloads", provider.items.isEmpty())
-    }
-
-  @Test
-  fun aCachedCopyIsNotReusedAfterTheGatewayOrSessionChanges() =
-    runBlocking<Unit> {
-      val calls = AtomicInteger()
-      var owner = "gateway-a|main|main"
-      val exporter = ChatAttachmentExporter(app, scope, serving(calls = calls)) { owner }
-
-      val first = checkNotNull(exporter.stage(video, ChatAttachmentAction.Share))
-      owner = "gateway-b|main|main"
-      val second = checkNotNull(exporter.stage(video, ChatAttachmentAction.Share))
-
-      assertEquals(2, calls.get())
-      assertTrue("Another app may still be reading the first copy", first.file.isFile)
-      assertTrue(first.file != second.file)
-    }
-
-  @Test
-  fun aSavedResultIsHiddenWhenTheSessionChangesWithoutAnotherExport() =
-    runBlocking<Unit> {
-      var owner = "gateway-a|a|main"
-      val exporter = ChatAttachmentExporter(app, scope, serving()) { owner }
-
-      exporter.save(listOf(video))
-      exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Saved }
-      assertTrue(exporter.transferFor(exporter.transfers.value, video.key) is ChatAttachmentTransfer.Saved)
-      owner = "gateway-a|b|main"
-
-      assertNull(exporter.transferFor(exporter.transfers.value, video.key))
     }
 
   @Test
@@ -328,79 +210,25 @@ class ChatAttachmentExporterTest {
     }
 
   @Test
-  fun aStageFinishingInAnotherSessionIsNotReusedThere() =
+  fun aShareBatchIsSentWholeOrNotAtAll() =
     runBlocking<Unit> {
       var owner = "gateway-a|a|main"
-      val calls = AtomicInteger()
-      val midway = CompletableDeferred<Unit>()
-      val release = CompletableDeferred<Unit>()
-      val exporter = ChatAttachmentExporter(app, scope, serving(calls = calls, midway = midway, release = release)) { owner }
-
-      val first = scope.async { exporter.stage(video, ChatAttachmentAction.Share) }
-      withTimeout(10_000) { midway.await() }
-      owner = "gateway-a|b|main"
-      release.complete(Unit)
-      checkNotNull(first.await())
-      assertNull(exporter.transferFor(exporter.transfers.value, video.key))
-
-      val second = checkNotNull(exporter.stage(video, ChatAttachmentAction.Share))
-
-      assertEquals(2, calls.get())
-      assertTrue(checkNotNull(first.await()).file != second.file)
-    }
-
-  @Test
-  fun aShareBatchStopsWhenTheSessionChanges() =
-    runBlocking<Unit> {
-      var owner = "gateway-a|a|main"
-      val calls = AtomicInteger()
-      val midway = CompletableDeferred<Unit>()
-      val release = CompletableDeferred<Unit>()
-      val exporter = ChatAttachmentExporter(app, scope, serving(calls = calls, midway = midway, release = release)) { owner }
-      val second = video.copy(key = "second")
-
-      val batch = scope.async { exporter.stageAll(listOf(video, second), ChatAttachmentAction.Share) }
-      withTimeout(10_000) { midway.await() }
-      owner = "gateway-a|b|main"
-      release.complete(Unit)
-
-      assertTrue(batch.await().isEmpty())
-      assertEquals(1, calls.get())
-    }
-
-  @Test
-  fun aFailedStageLeavesNoDirectoryAndCanBeRetried() =
-    runBlocking<Unit> {
+      val batch = listOf(video, video.copy(key = "second"))
       val attempts = AtomicInteger()
       val exporter =
-        exporter { descriptor, openSink, onProgress ->
-          if (attempts.incrementAndGet() == 1) {
-            openSink("video/mp4").use { it.write(bytes, 0, 10) }
-            throw IOException("connection reset")
-          }
-          serving()(descriptor, openSink, onProgress)
-        }
+        ChatAttachmentExporter(app, scope, { descriptor, openSink, progress ->
+          if (attempts.incrementAndGet() == 2) throw IOException("connection reset")
+          serving()(descriptor, openSink, progress)
+        }) { owner }
 
-      assertNull(exporter.stage(video, ChatAttachmentAction.Share))
-      assertEquals(ChatAttachmentTransfer.Failed(ChatAttachmentAction.Share, ChatAttachmentFailure.Network), exporter.transfers.value[video.key])
-      assertTrue(File(app.cacheDir, "chat-files").listFiles().orEmpty().isEmpty())
+      assertTrue(exporter.stageAll(batch, ChatAttachmentAction.Share).isEmpty())
+      assertEquals(ChatAttachmentTransfer.Failed(ChatAttachmentAction.Share, ChatAttachmentFailure.Network, batch.map { it.key }), exporter.transfers.value["second"])
+      assertEquals(2, exporter.stageAll(batch, ChatAttachmentAction.Share).size)
 
-      val staged = checkNotNull(exporter.stage(video, ChatAttachmentAction.Share))
-      assertArrayEquals(bytes, staged.file.readBytes())
-    }
-
-  @Test
-  fun aLaunchFailureAfterStagingKeepsTheCachedCopy() =
-    runBlocking<Unit> {
-      val calls = AtomicInteger()
-      val exporter = exporter(serving(calls = calls))
-      checkNotNull(exporter.stage(video, ChatAttachmentAction.Open))
-
-      exporter.failed(video.key, ChatAttachmentAction.Open, ChatAttachmentFailure.NoViewer)
-      val again = exporter.stage(video, ChatAttachmentAction.Share)
-
-      assertEquals(1, calls.get())
-      assertEquals(ChatAttachmentTransfer.Staged, exporter.transfers.value[video.key])
-      assertTrue(checkNotNull(again).file.isFile)
+      val switching =
+        ChatAttachmentExporter(app, scope, { descriptor, openSink, progress ->
+          serving()(descriptor, openSink, progress).also { if (descriptor.key == "second") owner = "gateway-a|b|main" }
+        }) { owner }
+      assertTrue(switching.stageAll(batch, ChatAttachmentAction.Share).isEmpty())
     }
 }

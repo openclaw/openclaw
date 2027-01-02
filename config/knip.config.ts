@@ -50,9 +50,12 @@ const repositoryScriptEntries = [
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/ci-xcodebuild.mjs!",
+  "scripts/aot-artifact/verify-output.mjs!",
+  "test/scripts/aot-artifact.node.mjs!",
   "scripts/swift-build-cache-metadata.mjs!",
   "apps/android/scripts/capture-session-snooze.mjs!",
   "apps/android/scripts/verify-snooze-emulator-exit.mjs!",
+  "apps/macos/scripts/audit-async-sleep-frames.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
@@ -78,6 +81,7 @@ const repositoryScriptEntries = [
   // Performance drivers and their preloads are invoked directly from documented commands.
   "scripts/perf/**/*.{js,mjs,cjs,ts,mts,cts}!",
   "scripts/check-agent-selection-retention.mjs!",
+  "test/scripts/fixtures/ios-access-restart.mjs!",
   // Spawned directly by native-allocation-profile.test.ts.
   "test/scripts/fixtures/native-profile-census.mjs!",
   // Spawned directly by mantis-telegram-failure.test.ts.
@@ -484,6 +488,7 @@ const repositoryScriptEntries = [
   "scripts/lib/gateway-heap-rig-soak-preload.mjs!",
   // The diagnostics guide invokes this offline snapshot comparison CLI by path.
   "scripts/heap-snapshot-diff.mjs!",
+  "scripts/ios-access-restart-proof.mjs!",
   // CI executes screenshot evidence from the workflow-owned harness copy.
   "scripts/ios-screenshot-evidence.mjs!",
   "scripts/ios-release-cut.ts!",
@@ -656,6 +661,15 @@ function compileWorkflowConsumers(source: string, filePath: string): string {
     ]
       .filter((match) => match[2] === stagedToolingRoot)
       .map((match) => `import {${match[1]}} from ${JSON.stringify(`../../${match[3]}`)};`)
+      .join("\n");
+  }
+  if (path.resolve(filePath) === path.resolve(".github/workflows/ci-planner-benchmark.yml")) {
+    return [
+      ...source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*["']\.\/(scripts\/[^"'\r\n]+)["']/gu),
+    ]
+      .map(
+        ([, names, specifier]) => `import {${names}} from ${JSON.stringify(`../../${specifier}`)};`,
+      )
       .join("\n");
   }
   if (path.resolve(filePath) === path.resolve(".github/workflows/labeler.yml")) {
