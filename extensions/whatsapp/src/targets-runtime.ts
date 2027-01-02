@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { normalizeE164 } from "openclaw/plugin-sdk/account-resolution";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
+import { decodeHtmlEntities } from "openclaw/plugin-sdk/html-entity-runtime";
 import { chunkMarkdownTextWithMode, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -279,6 +280,7 @@ export function markdownToWhatsAppChunks(
     return chunkMarkdownTextWithMode(text, limit, chunkMode);
   }
   const guardedIndent = /^[\t ]/u.test(text);
+  const decodedText = decodeHtmlEntities(text.replaceAll("\\", ""));
   const placeholders: string[] = [];
   for (const [start, end] of [
     [0xe000, 0xf8ff],
@@ -290,7 +292,7 @@ export function markdownToWhatsAppChunks(
       codePoint += 1
     ) {
       const candidate = String.fromCodePoint(codePoint);
-      if (!text.includes(candidate)) {
+      if (!decodedText.includes(candidate) && !decodedText.includes(encodeURI(candidate))) {
         placeholders.push(candidate);
       }
     }
@@ -299,6 +301,7 @@ export function markdownToWhatsAppChunks(
     throw new Error("Unable to reserve WhatsApp formatting placeholders");
   }
   const escapedMarkers = WHATSAPP_MARKERS.map((marker, index) => ({
+    marker,
     source: `\\${marker}`,
     placeholder: placeholders[index] ?? "",
   }));
@@ -318,6 +321,11 @@ export function markdownToWhatsAppChunks(
     tableMode: tableMode === "block" ? "code" : tableMode,
     preserveSourceBlockSpacing: true,
   });
+  for (const link of parsedIr.links) {
+    for (const { marker, placeholder } of escapedMarkers) {
+      link.href = link.href.replaceAll(encodeURI(placeholder), encodeURI(marker));
+    }
+  }
   let ir = parsedIr;
   if (guardedIndent && ir.text.startsWith(WHATSAPP_INDENT_GUARD)) {
     ir = sliceMarkdownIR(ir, WHATSAPP_INDENT_GUARD.length, ir.text.length);
