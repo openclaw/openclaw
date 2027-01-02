@@ -52,6 +52,7 @@ export async function startGatewaySidecars(params: {
   defaultWorkspaceDir: string;
   getCronService?: () => PluginServiceCronHost | null | undefined;
   onPluginServices?: (services: PluginServicesHandle | null) => void;
+  onPluginServicesStarted?: () => void;
   shouldStartPluginServices?: () => boolean;
   broadcastPluginEvent?: GatewayPluginEventBroadcastFn;
   startupTrace?: GatewayStartupTrace;
@@ -212,6 +213,7 @@ export async function startGatewaySidecars(params: {
         scheduler: params.scheduler,
         onHandle: params.onPluginServices,
       });
+      params.onPluginServicesStarted?.();
     } catch (err) {
       params.log.warn(`plugin services failed to start: ${String(err)}`);
     }

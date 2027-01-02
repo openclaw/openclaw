@@ -576,6 +576,7 @@ export async function reloadGatewayPlugins(
                 activationErrors.push(error);
               }
               attached.afterCommit();
+              void runtime.pluginNotifications.announceNotices();
             },
           });
         } catch (error) {

@@ -1,6 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
 import {
   clearPluginNotifications,
   dismissPluginNotification,
@@ -25,6 +27,7 @@ const entry = (overrides: Partial<PluginNotificationWrite> = {}): PluginNotifica
 beforeEach(() => {
   db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
+  db.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "config_machine_state"));
   for (const table of [
     "plugin_notifications",
     "plugin_notification_dismissals",

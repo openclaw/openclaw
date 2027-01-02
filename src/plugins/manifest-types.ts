@@ -14,6 +14,7 @@ import type {
   PLUGIN_MANIFEST_CONTRACT_KEYS,
   TRANSCRIPT_SOURCE_LOCATOR_FIELDS,
 } from "./manifest-contract-keys.js";
+import type { PluginManifestNotices } from "./manifest-notices.js";
 import type { PluginKind } from "./plugin-kind.types.js";
 
 export type PluginConfigUiHint = Pick<
@@ -399,6 +400,7 @@ export type PluginManifest = {
   name?: string;
   description?: string;
   recommendedPrompts?: string[];
+  notices?: PluginManifestNotices;
   catalog?: PluginManifestCatalog;
   version?: string;
   uiHints?: Record<string, PluginConfigUiHint>;

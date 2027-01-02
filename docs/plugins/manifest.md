@@ -255,6 +255,7 @@ Only `id` and `configSchema` are required.
 | `privacyPolicyUrl`                   | `string`                     | Privacy policy covering data the plugin sends to the service.                                                                                                                                                       |
 | `termsOfServiceUrl`                  | `string`                     | Terms of service for that service.                                                                                                                                                                                  |
 | `recommendedPrompts`                 | `string[]`                   | Up to three starter prompts. See [Recommended prompts](#recommended-prompts).                                                                                                                                       |
+| `notices`                            | `object`                     | [Setup and update notes](/plugins/sdk-runtime/notifications#setup-and-update-notes).                                                                                                                                |
 | `recipes`                            | `object[]`                   | Static [recipes](#recipes) for other plugins.                                                                                                                                                                       |
 | `configGroups`                       | `object[]`                   | Settings sections. See [configGroups](/plugins/manifest/setup-and-auth#configgroups-reference).                                                                                                                     |
 | `uiHints`                            | `Record<string, object>`     | Labels, placeholders, and sensitivity hints for config fields.                                                                                                                                                      |
@@ -307,9 +308,9 @@ Channels and other exclusive resources are still replaced one after the other. S
 }
 ```
 
-- Declare at most **three** non-empty strings, each at most **128 Unicode code points** after trimming and collapsing whitespace (including line breaks) to single spaces.
+- Declare at most **three** non-empty strings, each at most **128 Unicode code points** after collapsing whitespace.
 - Write the actual user request, not a button label. Do not mention the plugin; the host adds that.
-- If any prompt is invalid or too long, the whole declaration is ignored with a manifest warning. The plugin still loads.
+- If any prompt is invalid, the whole declaration is ignored with a manifest warning. The plugin still loads.
 - Prompts never install, enable, run, or trust a plugin.
 
 Before installation, prompts appear only if the registry publishes `recommendedPrompts` in its `pluginManifestSummary`. For Codex-compatible input, see [Plugin bundles](/plugins/bundles#recommended-prompts).

@@ -39,6 +39,34 @@ Titles can have up to 120 characters and `body` up to 280. A plugin can have
 100 items, and publishing another one fails until you clear one. People can
 mute a plugin. Disabling the plugin hides its items.
 
+## Setup and update notes
+
+Declare `notices` in `openclaw.plugin.json` to show admins a note without running any code:
+
+```json
+{
+  "notices": {
+    "setup": {
+      "title": "Choose where to save your notes",
+      "page": { "id": "notes", "params": { "view": "settings" } }
+    },
+    "whatsNew": [
+      {
+        "version": "1.2.0",
+        "title": "Search your notes",
+        "body": "Find a note by any word in it.",
+        "page": { "id": "notes" }
+      }
+    ]
+  }
+}
+```
+
+- **`setup`** appears once, when the plugin is first enabled after it is installed. It stays until the admin dismisses it or your plugin calls `clearNotification({ key: "setup" })`. Clear it each time your plugin starts and is already set up.
+- **`whatsNew`** appears after an update. Only the newest note between the old and the new version is shown, and it expires after 14 days. People who install the plugin for the first time don't see it. OpenClaw ignores `whatsNew` in bundled plugins.
+
+Plugins that were already installed when OpenClaw gained this feature don't show a setup note. If `notices` is invalid, OpenClaw ignores all of it and logs a manifest warning.
+
 ## Related
 
 - [Receive plugin alerts](/web/notifications#receive-plugin-alerts)

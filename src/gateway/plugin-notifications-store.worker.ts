@@ -1,9 +1,11 @@
+import { isStringRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { writeConfigMachineStateInDatabase } from "../state/config-machine-state-write.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { createOpenClawStateSchemaEnsurer } from "../state/openclaw-state-feature-schema-ensure.js";
@@ -34,6 +36,77 @@ export type PluginNotificationWrite = {
   alert: boolean;
 };
 
+export type PluginAnnouncement = {
+  pluginId: string;
+  version: string;
+  previous?: string;
+  notification?: PluginNotificationWrite;
+};
+
+const ANNOUNCED_VERSIONS_KEY = "plugins.announcedVersions";
+
+function readAnnouncedVersions(db: EngineConnection): Record<string, string> | null | undefined {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    getNodeSqliteKysely<Pick<DB, "config_machine_state">>(db)
+      .selectFrom("config_machine_state")
+      .select("value_json")
+      .where("state_key", "=", ANNOUNCED_VERSIONS_KEY),
+  );
+  if (!row) {
+    return undefined;
+  }
+  try {
+    const value: unknown = JSON.parse(row.value_json);
+    return isStringRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function recordInstalledPlugins(
+  db: EngineConnection,
+  versions: Readonly<Record<string, string>>,
+): void {
+  if (!readAnnouncedVersions(db)) {
+    writeConfigMachineStateInDatabase(db, ANNOUNCED_VERSIONS_KEY, versions);
+  }
+}
+
+export function announcePluginVersion(
+  db: EngineConnection,
+  input: PluginAnnouncement,
+  now: number,
+): PluginNotificationPublishResult | { status: "recorded" } | { status: "stale" } {
+  const announced = readAnnouncedVersions(db);
+  const current =
+    announced && Object.hasOwn(announced, input.pluginId) ? announced[input.pluginId] : undefined;
+  if (!announced || current !== input.previous) {
+    return { status: "stale" };
+  }
+  const result = input.notification && publishPluginNotification(db, input.notification, now);
+  if (result?.status === "full") {
+    return result;
+  }
+  writeConfigMachineStateInDatabase(db, ANNOUNCED_VERSIONS_KEY, {
+    ...announced,
+    [input.pluginId]: input.version,
+  });
+  return result ?? { status: "recorded" };
+}
+
+export function forgetPlugin(db: EngineConnection, pluginId: string): void {
+  clearPluginNotifications(db, pluginId);
+  const announced = readAnnouncedVersions(db);
+  if (announced && Object.hasOwn(announced, pluginId)) {
+    writeConfigMachineStateInDatabase(
+      db,
+      ANNOUNCED_VERSIONS_KEY,
+      Object.fromEntries(Object.entries(announced).filter(([id]) => id !== pluginId)),
+    );
+  }
+}
+
 export type PluginNotificationPublishResult =
   | { status: "published"; alerted: boolean; alertedAt: number }
   | { status: "full"; limit: number };
@@ -41,10 +114,12 @@ export type PluginNotificationPublishResult =
 const query = (db: EngineConnection) => getNodeSqliteKysely<PluginNotificationDatabase>(db);
 
 export function readPluginNotificationRows(db: EngineConnection, now: number) {
+  const announced = readAnnouncedVersions(db);
   if (!tableExists(db, "plugin_notifications")) {
-    return { notifications: [], dismissals: [], mutes: [] };
+    return { notifications: [], dismissals: [], mutes: [], announced };
   }
   return {
+    announced,
     notifications: executeSqliteQuerySync(
       db,
       query(db)

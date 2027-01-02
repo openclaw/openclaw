@@ -22,6 +22,7 @@ import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-
 import { mentionPluginPage } from "./mention-inbox-store.js";
 import { ADMIN_SCOPE, isOperatorScope, READ_SCOPE, type OperatorScope } from "./operator-scopes.js";
 import type {
+  announcePluginVersion,
   PluginNotificationPublishResult,
   readPluginNotificationRows,
 } from "./plugin-notifications-store.worker.js";
@@ -171,13 +172,35 @@ export async function clearRemovedPluginNotifications(
   for (const pluginId of pluginIds) {
     await runNotificationWrite<void>(
       context,
-      (scope) => scope.execute({ type: "pluginNotifications.clear", input: { pluginId } }),
+      (scope) => scope.execute({ type: "pluginNotifications.forget", input: { pluginId } }),
       state.assertCurrent,
     );
   }
 }
 
+export const PLUGIN_SETUP_NOTICE_KEY = "setup";
+
+function prepareNotification(pluginId: string, input: PluginNotificationInput) {
+  const parsed = pluginNotificationInput.parse(input);
+  const page = mentionPluginPage.parse({ ...parsed.page, pluginId });
+  return {
+    parsed,
+    page,
+    notification: {
+      pluginId,
+      key: parsed.key,
+      kind: parsed.kind,
+      audienceJson: JSON.stringify(parsed.audience),
+      title: parsed.title,
+      body: parsed.body,
+      pageJson: JSON.stringify(page),
+      alert: parsed.alert === true,
+    },
+  };
+}
+
 export function createPluginNotifications(options: PluginNotificationsOptions) {
+  const clearedSetup = new Set<string>();
   const now = options.now ?? Date.now;
   const context = captureOpenClawStateWorkerContext();
   const views = new WeakMap<GatewayClient, string>();
@@ -212,7 +235,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
             key: row.entry_key,
           })),
         }
-      : { notifications: [], dismissals: [], mutes: [], storedKeys: [] };
+      : { notifications: [], dismissals: [], mutes: [], storedKeys: [], announced: undefined };
   }
 
   async function write<T>(
@@ -395,92 +418,129 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     input: PluginNotificationInput,
     assertCurrent?: () => void,
   ): Promise<{ alerted: boolean }> {
-    const parsed = pluginNotificationInput.parse(input);
-    const page = mentionPluginPage.parse({ ...parsed.page, pluginId });
+    const prepared = prepareNotification(pluginId, input);
     return await enqueue(async () => {
       const result = await write<PluginNotificationPublishResult>(
         (scope) =>
           scope.execute({
             type: "pluginNotifications.publish",
-            input: {
-              now: now(),
-              notification: {
-                pluginId,
-                key: parsed.key,
-                kind: parsed.kind,
-                audienceJson: JSON.stringify(parsed.audience),
-                title: parsed.title,
-                body: parsed.body,
-                pageJson: JSON.stringify(page),
-                alert: parsed.alert === true,
-              },
-            },
+            input: { now: now(), notification: prepared.notification },
           }),
         assertCurrent,
       );
-      if (result.status === "full") {
-        throw new Error(
-          `This plugin already has ${result.limit} notifications. Clear one before adding another.`,
-        );
-      }
-      publishViews();
-      const pluginName = options.readPluginName(pluginId);
-      if (result.alerted && parsed.kind === "action" && pluginName && options.onAlert) {
-        const row = rows?.notifications.find(
-          (entry) => entry.pluginId === pluginId && entry.key === parsed.key,
-        );
-        if (row) {
-          const agentId =
-            "sessionKey" in parsed.audience ? options.resolveAgentId(parsed.audience) : undefined;
-          options.onAlert({
-            requiredScopes: audienceScopes(parsed.audience),
-            item: {
-              id: row.id,
-              pluginName,
-              kind: "action",
-              title: parsed.title,
-              ...(parsed.body ? { body: parsed.body } : {}),
-              page,
-              ...("sessionKey" in parsed.audience
-                ? {
-                    sessionKey: parsed.audience.sessionKey,
-                    ...(agentId ? { agentId } : {}),
-                  }
-                : {}),
-              alertedAt: result.alertedAt,
-            },
-            canReceive: (client) => {
-              const viewer = readViewer(client);
-              return Boolean(
-                !closed &&
-                rows &&
-                viewer &&
-                visible(rows, viewer).some(
-                  (entry) => entry.row.id === row.id && entry.row.audienceJson === row.audienceJson,
-                ),
-              );
-            },
-          });
-        }
-      }
-      return { alerted: result.alerted };
+      return settlePublished(pluginId, prepared, result);
     });
   }
 
-  async function clear(pluginId: string, key?: string, assertCurrent?: () => void): Promise<void> {
-    await enqueue(async () => {
-      rows ??= await load();
-      const stored = rows.storedKeys.some(
-        (row) => row.pluginId === pluginId && (key === undefined || row.key === key),
+  function settlePublished(
+    pluginId: string,
+    { parsed, page }: ReturnType<typeof prepareNotification>,
+    result: PluginNotificationPublishResult,
+  ): { alerted: boolean } {
+    if (result.status === "full") {
+      throw new Error(
+        `This plugin already has ${result.limit} notifications. Clear one before adding another.`,
       );
+    }
+    publishViews();
+    const pluginName = options.readPluginName(pluginId);
+    if (result.alerted && parsed.kind === "action" && pluginName && options.onAlert) {
+      const row = rows?.notifications.find(
+        (entry) => entry.pluginId === pluginId && entry.key === parsed.key,
+      );
+      if (row) {
+        const agentId =
+          "sessionKey" in parsed.audience ? options.resolveAgentId(parsed.audience) : undefined;
+        options.onAlert({
+          requiredScopes: audienceScopes(parsed.audience),
+          item: {
+            id: row.id,
+            pluginName,
+            kind: "action",
+            title: parsed.title,
+            ...(parsed.body ? { body: parsed.body } : {}),
+            page,
+            ...("sessionKey" in parsed.audience
+              ? {
+                  sessionKey: parsed.audience.sessionKey,
+                  ...(agentId ? { agentId } : {}),
+                }
+              : {}),
+            alertedAt: result.alertedAt,
+          },
+          canReceive: (client) => {
+            const viewer = readViewer(client);
+            return Boolean(
+              !closed &&
+              rows &&
+              viewer &&
+              visible(rows, viewer).some(
+                (entry) => entry.row.id === row.id && entry.row.audienceJson === row.audienceJson,
+              ),
+            );
+          },
+        });
+      }
+    }
+    return { alerted: result.alerted };
+  }
+
+  async function readAnnounced() {
+    return await enqueue(async () => (rows = await load()).announced);
+  }
+
+  async function recordInstalled(versions: Readonly<Record<string, string>>): Promise<void> {
+    await enqueue(async () => {
+      await write<void>((scope) =>
+        scope.execute({ type: "pluginNotifications.recordInstalled", input: { versions } }),
+      );
+      clearedSetup.clear();
+    });
+  }
+
+  async function announce(
+    target: { pluginId: string; version: string; previous?: string },
+    notice?: PluginNotificationInput,
+  ): Promise<void> {
+    const prepared = notice && prepareNotification(target.pluginId, notice);
+    await enqueue(async () => {
+      const due =
+        target.previous === undefined && clearedSetup.has(target.pluginId) ? undefined : prepared;
+      const result = await write<ReturnType<typeof announcePluginVersion>>((scope) =>
+        scope.execute({
+          type: "pluginNotifications.announce",
+          input: { now: now(), announcement: { ...target, notification: due?.notification } },
+        }),
+      );
+      if (result.status === "stale") {
+        return;
+      }
+      if (result.status !== "full") {
+        clearedSetup.delete(target.pluginId);
+      }
+      if (due && result.status !== "recorded") {
+        settlePublished(target.pluginId, due, result);
+      }
+    });
+  }
+
+  async function clear(pluginId: string, key: string, assertCurrent?: () => void): Promise<void> {
+    await enqueue(async () => {
+      if (!rows || key === PLUGIN_SETUP_NOTICE_KEY) {
+        rows = await load();
+      }
+      const stored = rows.storedKeys.some((row) => row.pluginId === pluginId && row.key === key);
       if (!stored) {
+        if (key === PLUGIN_SETUP_NOTICE_KEY && !rows.announced?.[pluginId]) {
+          clearedSetup.add(pluginId);
+        }
         return;
       }
       await write<void>(
         (scope) =>
           scope.execute({
             type: "pluginNotifications.clear",
-            input: key === undefined ? { pluginId } : { pluginId, key },
+            input: { pluginId, key },
           }),
         assertCurrent,
       );
@@ -546,6 +606,9 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     list,
     dismiss,
     mute,
+    readAnnounced,
+    recordInstalled,
+    announce,
     refreshViews: publishViews,
     refreshSessionViews,
     async dispose() {

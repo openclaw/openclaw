@@ -846,6 +846,8 @@ describe("startGatewayPostAttachRuntime", () => {
     hoisted.startPluginServices.mockImplementationOnce(async (params) => {
       events.push("plugin-services");
       params.onHandle?.(pluginServices);
+      await nextEventLoopTurn();
+      events.push("plugin-services-started");
       return pluginServices;
     });
     hoisted.activateSubagentRegistry.mockImplementationOnce(async () => {
@@ -866,6 +868,7 @@ describe("startGatewayPostAttachRuntime", () => {
           accountStartsReleased.resolve();
         },
         onPluginServices,
+        onPluginServicesStarted: () => events.push("plugin-notices"),
         onSidecarsReady,
       }),
     );
@@ -876,7 +879,13 @@ describe("startGatewayPostAttachRuntime", () => {
       await runtime.startupSettled;
       await recoveryStarted.promise;
       await accountStartsReleased.promise;
-      expect(events).toEqual(["channels-start", "plugin-services", "channels-started"]);
+      expect(events).toEqual([
+        "channels-start",
+        "plugin-services",
+        "plugin-services-started",
+        "plugin-notices",
+        "channels-started",
+      ]);
       expect(onPluginServices).toHaveBeenCalledOnce();
       expect(onPluginServices).toHaveBeenLastCalledWith(pluginServices);
 
@@ -1179,12 +1188,14 @@ describe("startGatewayPostAttachRuntime", () => {
         setServices: () => {},
       });
       const onPluginServices = vi.fn<(handle: PluginServicesHandle | null) => void>();
+      const onPluginServicesStarted = vi.fn();
       const trace = createStartupTraceRecorder();
       const runtime = await startWithMockedRuntime({
         scheduler,
         sidecarStartup: "defer",
         pluginRegistry: registry,
         onPluginServices,
+        onPluginServicesStarted,
         isClosing: () => closing,
         shouldStartPluginServices: () => generation.getReloadStatus() === undefined,
         startupTrace: {
@@ -1207,6 +1218,7 @@ describe("startGatewayPostAttachRuntime", () => {
         expect(service.start).not.toHaveBeenCalled();
         expect(hoisted.startPluginServices).not.toHaveBeenCalled();
         expect(onPluginServices).not.toHaveBeenCalled();
+        expect(onPluginServicesStarted).not.toHaveBeenCalled();
       } finally {
         await runtime.startupSettled;
         for (const [handle] of onPluginServices.mock.calls) {
