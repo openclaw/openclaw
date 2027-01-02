@@ -35,12 +35,8 @@ import {
   prepareSkillLibrarySelection,
   readSelectedSkillLibraryFiles,
 } from "../library/selection.js";
-import {
-  bumpSkillsSnapshotVersion,
-  getSkillsSnapshotVersion,
-  getSkillsResourceVersion,
-} from "../runtime/refresh-state.js";
-import { syncSkillsFilesystem } from "../runtime/refresh.js";
+import { getSkillsSnapshotVersion, getSkillsResourceVersion } from "../runtime/refresh-state.js";
+import { invalidateSyncedSkillSources, syncSkillsFilesystem } from "../runtime/refresh.js";
 import { resolveSkillSnapshotExecutionFileHost } from "../runtime/skill-snapshot-provenance.js";
 import { fingerprintSkillSnapshotConfig } from "../runtime/snapshot-config-fingerprint.js";
 import { resolveSkillKey } from "../skill-key.js";
@@ -604,7 +600,7 @@ export async function syncWorkspaceSkills(params: {
         await filesystem({ operation: "manifest", target, manifest, durable: true });
         syncedSkillsUsageCache.delete(targetSkillsDir);
         cachedUsage = undefined;
-        bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
+        invalidateSyncedSkillSources(targetDir);
       }
     }
     const discovery = params.sandboxRuntime
@@ -1767,7 +1763,7 @@ export async function syncWorkspaceSkills(params: {
       }
     }
     if (params.sandboxRuntime && runtimeSelectionChanged) {
-      bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
+      invalidateSyncedSkillSources(targetDir);
     }
     if (
       !copyFailed ||

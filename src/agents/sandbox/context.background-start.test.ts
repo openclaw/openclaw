@@ -11,6 +11,7 @@ import {
 } from "../../skills/loading/bundled-sandbox-runtime.js";
 import { hydratePromptMediaMessages } from "../embedded-agent-runner/run/images.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
+import { prepareEmbeddedSkills } from "../embedded-agent-runner/skill-runtime.js";
 import { resolveRuntimeSkillsPrompt } from "../embedded-agent-runner/skills-prompt.js";
 import { prepareCronStreamExecPolicy } from "../tools/cron-tool-write.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
@@ -249,6 +250,16 @@ it.each(["docker", "podman"] as const)(
       const directory = path.basename(path.dirname(sandbox.skillUsagePaths![0]!.readPath));
       expect(readyTurn.prompt).toContain("/skills/" + directory + "/SKILL.md");
       expect(readyTurn.prompt).not.toContain(root);
+      const embedded = await prepareEmbeddedSkills({
+        attempt: { config },
+        effectiveWorkspace: workspaceDir,
+        sandbox,
+        sessionAgentId: "main",
+        includeCodeModeSkills: false,
+        resolveSkillEnvironment: false,
+      });
+      expect(embedded.skillsPrompt).toContain("/skills/" + directory + "/SKILL.md");
+      expect(embedded.skillsPrompt).not.toContain(root);
       expect(packageRoot).toHaveBeenCalled();
       expect(admission).toHaveBeenCalledTimes(2);
     } finally {
