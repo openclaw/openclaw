@@ -12,7 +12,7 @@ import {
   resetStaleAutoSaveStatus,
   serializeFormForSubmit,
 } from "./config-draft-model.ts";
-import { configIncludesDraftEdits } from "./config-draft-replay.ts";
+import { configContentConflicts, configIncludesDraftEdits } from "./config-draft-replay.ts";
 import {
   teardownFlushConfigDraft,
   type ConfigSubmission,
@@ -130,7 +130,11 @@ export function createConfigWriteReconciliation({
           canSave() &&
           snapshot.valid !== false &&
           snapshot.hash !== state.configDraftBaseHash &&
-          serializeFormForSubmit(state) === submitted.raw &&
+          (serializeFormForSubmit(state) === submitted.raw ||
+            (state.configFormMode === "form" &&
+              submitted.form &&
+              state.configForm &&
+              !configContentConflicts(submitted.form, state.configForm, config, "form"))) &&
           configIncludesDraftEdits(state.configFormOriginal, submitted.form, config)))
     ) {
       const ack = { config, hash: snapshot.hash };
@@ -288,7 +292,7 @@ export function createConfigWriteReconciliation({
             unchanged &&
             interrupted?.operation === "save" &&
             interrupted.form &&
-            interrupted.client === state.client &&
+            matchesGateway(interrupted, state.client) &&
             state.configFormDirty &&
             state.configFormMode === "form" &&
             state.configSnapshot?.hash === state.configDraftBaseHash
