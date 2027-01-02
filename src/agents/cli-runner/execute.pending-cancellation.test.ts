@@ -413,6 +413,14 @@ describe("CLI execution cancellation", () => {
     ["plain", [delta(" Looking. ")]],
     ["tagged", [delta("<think>hidden</think>Looking.")]],
     ["split tags", [delta("<thi"), delta("nk>hidden</think>"), delta("Looking.")]],
+    [
+      "new text block",
+      [
+        delta("<think>hidden</think>"),
+        claudeBlockStart({ type: "text", text: "" }, 1),
+        delta("Looking."),
+      ],
+    ],
   ] as const)("retains both answer fragments around %s commentary", async (_, commentary) => {
     context.params.emitCommentaryText = true;
     const rows = await interrupt([

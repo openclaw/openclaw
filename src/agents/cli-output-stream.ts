@@ -129,10 +129,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (kind === "commentary" && classifyClaudeCommentary) {
       pendingNativeText = pendingNativeText?.slice(0, pendingRawStart);
     }
-    pendingRawStart = undefined;
     if (!pendingClaudeText) {
       return;
     }
+    pendingRawStart = undefined;
     const text = kind === "commentary" ? pendingClaudeText.trim() : pendingClaudeText;
     pendingClaudeText = "";
     if (kind === "assistant") {
