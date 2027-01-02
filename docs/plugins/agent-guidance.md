@@ -103,10 +103,11 @@ If any file cannot be loaded, the plugin adds nothing, and OpenClaw can continue
 guidance. Do not use it as a security policy: it does not control tool access or guarantee that a
 model obeys.
 
-After a bad edit, the reload fails and names the position of the failing file. If the reload restarts
-no channel, the loaded instructions stay active until the Gateway restarts. If it does restart one,
-they may not stay active. Keep a known-good copy. Restore valid files, reload, and check the plugin
-before you continue. When you upgrade from a release without this protection, it starts after the
-Gateway restarts on the new release.
+After a bad edit, the reload fails. If a file cannot be loaded, the error identifies its position. If
+the files together exceed 64 KiB including separators, the error reports the combined limit. If the
+reload restarts no channel, the loaded instructions stay active until the Gateway restarts. If it does
+restart one, they may not stay active. Keep a known-good copy. Restore valid files, reload, and check
+the plugin before you continue. When you upgrade from a release without this protection, it starts
+after the Gateway restarts on the new release.
 
 See [Managing plugins](/plugins/manage-plugins).
