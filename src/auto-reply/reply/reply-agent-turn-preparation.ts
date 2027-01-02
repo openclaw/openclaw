@@ -28,6 +28,7 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
+import { admitQueuedAudio } from "./admit-native-audio.js";
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
 import { buildPreflightCompactionFailureText } from "./agent-runner-failure-reply.js";
 import { resolveQueuedReplyExecutionConfig } from "./agent-runner-utils.js";
@@ -490,6 +491,11 @@ export async function prepareReplyAgentTurn<TConfigured>(
           turn.queued.transcriptPrompt = edit.transcriptPrompt;
         }
       }
+      admitQueuedAudio(turn.queued, config, {
+        Surface: turn.queued.originatingChannel ?? run.messageProvider,
+        ChatType: turn.queued.originatingChatType ?? run.chatType,
+        SessionKey: replySessionKey,
+      });
       const releaseInput = await prepareReplySourceAdmission({
         operation,
         followupRun: turn.queued,

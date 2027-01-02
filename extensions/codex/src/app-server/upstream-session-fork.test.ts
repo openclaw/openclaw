@@ -328,6 +328,18 @@ describe("forkCodexUpstreamSession", () => {
     },
   );
 
+  it("does not fork retained audio history into another session", async () => {
+    vi.spyOn(bindingStore, "readAsync").mockResolvedValue(
+      sourceBinding({ nativeAudioPolicyFingerprint: "another-source" }),
+    );
+    await expect(run(forkParams())).resolves.toMatchObject({
+      status: "failed",
+      code: "upstream-unavailable",
+      message: expect.stringContaining("audio history"),
+    });
+    expect(controls.forkThread).not.toHaveBeenCalled();
+  });
+
   it.each(["unknown home", "private connection drift", "private source drift"])(
     "fails closed on %s before reading or forking native history",
     async (scenario) => {

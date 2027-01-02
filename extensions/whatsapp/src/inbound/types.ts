@@ -83,7 +83,10 @@ export type WebInboundCallbackMessage = {
       fileName?: string;
       url?: string;
       kind?: ChannelInboundMediaInput["kind"];
+      quoted?: true;
     };
+    /** Quoted voice note of a message that has media of its own. */
+    quotedAudio?: { path: string; type?: string; fileName?: string };
     albumMedia?: HistoryMediaEntry[];
     location?: NormalizedLocation;
     channelStructuredContext?: {

@@ -127,6 +127,7 @@ import {
   buildSideRunAttemptParams,
   resolveSideQuestionNativeModelSelection,
 } from "./side-question-run-params.js";
+import { canReuseNativeAudioHistory } from "./thread-fingerprints.js";
 import {
   CODEX_NATIVE_PERSONALITY_NONE,
   resolveCodexAppServerThreadModelSelection,
@@ -206,6 +207,18 @@ export async function runCodexAppServerSideQuestion(
     config: params.cfg,
     agentId: sessionAgentId,
   });
+  const assertAudioHistoryAllowed = (fingerprint: string | undefined) => {
+    if (!canReuseNativeAudioHistory(fingerprint, { ...params, config: params.cfg })) {
+      throw new CodexSideQuestionUnavailableError(
+        "Codex /btw cannot reuse audio history under the current policy.",
+        {
+          userMessage:
+            "Codex can't answer side questions here yet, because its thread contains recordings that this chat may not reuse. Send a normal message first.",
+        },
+      );
+    }
+  };
+  assertAudioHistoryAllowed(binding.nativeAudioPolicyFingerprint);
   const usesSupervisionConnection = binding.connectionScope === "supervision";
   const nativeModelSelection = resolveSideQuestionNativeModelSelection(binding);
   const preparedRuntimeAuth = params.preparedRuntimeAuth;
@@ -716,6 +729,7 @@ export async function runCodexAppServerSideQuestion(
               };
               assertCurrentBinding();
               const current = options.bindingStore.read(bindingIdentity);
+              assertAudioHistoryAllowed(current?.nativeAudioPolicyFingerprint);
               if (
                 !(denyToolCalls
                   ? isSameCodexAppServerThreadOwner(current, binding)

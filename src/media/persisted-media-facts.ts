@@ -6,7 +6,10 @@ import {
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 
+export const ORIGINAL_AUDIO_FACT = Symbol.for("openclaw.originalAudioFact");
+
 export type MediaFact = {
+  [ORIGINAL_AUDIO_FACT]?: MediaFact;
   path?: string;
   url?: string;
   contentType?: string;
@@ -19,10 +22,14 @@ export type MediaFact = {
   height?: number;
   nativeAudio?: true;
   audioUpload?: true;
+  audioTurnOnly?: true;
+  /** Upload preflight selected the batch already, even if this file has no text. */
+  audioSelectionComplete?: true;
   audioCaption?: string;
   transcribed?: boolean;
   messageId?: string;
   source?: "quote";
+  replyTarget?: boolean;
   workspaceDir?: string;
   staged?: boolean;
   hydrationSuppressed?: boolean;
@@ -88,12 +95,16 @@ export function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(height ? { height } : {}),
     ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
     ...(input.audioUpload === true ? { audioUpload: true as const } : {}),
+    ...(input[ORIGINAL_AUDIO_FACT] ? { [ORIGINAL_AUDIO_FACT]: input[ORIGINAL_AUDIO_FACT] } : {}),
+    ...(input.audioSelectionComplete === true ? { audioSelectionComplete: true as const } : {}),
+    ...(input.audioTurnOnly === true ? { audioTurnOnly: true as const } : {}),
     ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),
     transcribed:
       input.transcribed === true ||
       (entry !== undefined && defaults.transcribed?.(entry, index) === true),
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
     ...(input.source === "quote" ? { source: "quote" } : {}),
+    ...(typeof input.replyTarget === "boolean" ? { replyTarget: input.replyTarget } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(input.staged === true ? { staged: true } : {}),
     ...(input.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),

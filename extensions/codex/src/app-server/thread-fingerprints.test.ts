@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { JsonObject } from "./protocol.js";
 import {
+  canReuseNativeAudioHistory,
+  fingerprintNativeAudioPolicy,
   codexDynamicToolsFingerprint,
   codexLegacyDynamicToolsFingerprint,
   fingerprintCodexThreadConfig,
@@ -9,6 +11,32 @@ import {
   fingerprintUserMcpServersConfigPatch,
   readActiveCodexTurnIdsFromResume,
 } from "./thread-fingerprints.js";
+
+it("recognizes the Telegram side question without sharing a recording across sources", () => {
+  const turn = {
+    config: { tools: { media: { audio: { native: "all" as const } } } },
+    sessionKey: "agent:main:main",
+    messageChannel: "telegram",
+    messageProvider: "telegram",
+    currentChannelId: "telegram:123",
+    chatId: "123",
+    senderId: "42",
+  };
+  const fingerprint = fingerprintNativeAudioPolicy(turn);
+  const btw = { ...turn, currentChannelId: "123" };
+  expect(canReuseNativeAudioHistory(fingerprint, btw)).toBe(true);
+  for (const change of [
+    { messageThreadId: "7" },
+    { agentAccountId: "other" },
+    { currentChannelId: "124" },
+    { currentChannelId: "telegram:123:topic:7" },
+    { chatId: "124" },
+    { senderId: "43" },
+    { messageChannel: "whatsapp", messageProvider: "whatsapp" },
+  ]) {
+    expect(canReuseNativeAudioHistory(fingerprint, { ...btw, ...change })).toBe(false);
+  }
+});
 
 it("preserves legacy JSON bytes, including literal prototype keys and escaped descriptions", () => {
   const tools = [

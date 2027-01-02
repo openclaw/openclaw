@@ -8,6 +8,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import {
+  ORIGINAL_AUDIO_FACT,
   isMediaKind,
   readPersistedMediaFacts,
   type MediaFact,
@@ -82,6 +83,7 @@ function normalizeStructuredMediaEntryForTranscript(
     ...(height ? { height } : {}),
     ...(media.nativeAudio === true ? { nativeAudio: true } : {}),
     ...(media.audioUpload === true ? { audioUpload: true } : {}),
+    ...(media.audioTurnOnly === true ? { audioTurnOnly: true } : {}),
     ...(media.audioCaption ? { audioCaption: media.audioCaption } : {}),
     ...(media.transcribed === true ? { transcribed: true } : {}),
     ...(messageId ? { messageId } : {}),
@@ -120,7 +122,9 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set("fileName", fact.fileName);
     set("nativeAudio", fact.nativeAudio);
     set("audioUpload", fact.audioUpload);
+    set("audioTurnOnly", fact.audioTurnOnly);
     set("audioCaption", fact.audioCaption);
+    set("transcribed", fact.transcribed);
     set("origin", fact.origin);
     set("sizeBytes", fact.sizeBytes);
     set("durationMs", fact.durationMs);
@@ -249,7 +253,9 @@ export function projectRecordedModelPrompt(
 }
 
 export function buildPersistedUserTurnMessage(params: UserTurnInput): PersistedUserTurnMessage {
-  const normalizedMedia = (params.media ?? []).map(normalizeStructuredMediaEntryForTranscript);
+  const normalizedMedia = (params.media ?? []).map((media) =>
+    normalizeStructuredMediaEntryForTranscript(media[ORIGINAL_AUDIO_FACT] ?? media),
+  );
   const text = params.text ?? "";
   const openClawMeta = buildPersistedUserTurnMetadata(params, normalizedMedia);
   const message: PersistedUserTurnMessage = {

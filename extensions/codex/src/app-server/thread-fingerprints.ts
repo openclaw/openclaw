@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
   resolveCodexThreadFingerprintConfig,
@@ -69,6 +70,61 @@ function fingerprintUserMcpServersAuthorizationHeader(value: unknown): string {
 
 export function fingerprintJsonObject(value: JsonObject): string {
   return JSON.stringify(stabilizeJsonValue(value));
+}
+
+type NativeAudioPolicyContext = Pick<
+  AgentHarnessSessionRuntimeParamsV1,
+  | "config"
+  | "sessionKey"
+  | "messageChannel"
+  | "messageProvider"
+  | "chatType"
+  | "agentAccountId"
+  | "currentChannelId"
+  | "chatId"
+  | "messageThreadId"
+  | "senderId"
+>;
+
+export function canReuseNativeAudioHistory(
+  fingerprint: string | undefined,
+  params: NativeAudioPolicyContext,
+): boolean {
+  return (
+    fingerprint === undefined ||
+    (Boolean(params.messageChannel || params.messageProvider) &&
+      fingerprint === fingerprintNativeAudioPolicy(params))
+  );
+}
+
+export function fingerprintNativeAudioPolicy(params: NativeAudioPolicyContext): string {
+  const audio = params.config?.tools?.media?.audio;
+  const channelId =
+    params.messageChannel === "telegram" &&
+    params.messageProvider === "telegram" &&
+    params.chatId &&
+    /^-?\d+$/.test(params.chatId) &&
+    params.currentChannelId === params.chatId
+      ? `telegram:${params.chatId}`
+      : params.currentChannelId;
+  return crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify([
+        audio?.native ?? "off",
+        audio?.scope ?? null,
+        params.sessionKey,
+        params.messageChannel,
+        params.messageProvider,
+        params.chatType,
+        params.agentAccountId,
+        channelId,
+        params.chatId,
+        params.messageThreadId,
+        params.senderId,
+      ]),
+    )
+    .digest("hex");
 }
 
 export function fingerprintCodexThreadConfig(

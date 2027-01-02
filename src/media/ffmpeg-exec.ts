@@ -7,7 +7,7 @@ import {
   MEDIA_FFPROBE_TIMEOUT_MS,
 } from "./ffmpeg-limits.js";
 
-type MediaExecOptions = Pick<RunExecOptions, "stdinFile" | "stdinFileDescriptor"> & {
+type MediaExecOptions = Pick<RunExecOptions, "signal" | "stdinFile" | "stdinFileDescriptor"> & {
   timeoutMs?: number;
   maxBufferBytes?: number;
   input?: Buffer | string;
@@ -21,6 +21,7 @@ function resolveExecOptions(
     input: options?.input,
     stdinFile: options?.stdinFile,
     stdinFileDescriptor: options?.stdinFileDescriptor,
+    signal: options?.signal,
     logOutput: false,
     maxBuffer: options?.maxBufferBytes ?? MEDIA_FFMPEG_MAX_BUFFER_BYTES,
     timeoutMs: options?.timeoutMs ?? defaultTimeoutMs,

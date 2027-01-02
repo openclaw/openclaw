@@ -217,9 +217,15 @@ export async function prepareWhatsAppInboundContext(params: {
         })
       : undefined;
 
-  const media = await toInboundMediaFactsWithMetadata(inboundMedia(params.msg.payload), {
-    transcribed: (_entry, index) => params.mediaTranscribedIndexes?.includes(index) === true,
-  });
+  const payload = params.msg.payload;
+  const attachments = inboundMedia(payload);
+  const quotedAudio = payload.quotedAudio;
+  const media = await toInboundMediaFactsWithMetadata(
+    !payload.albumMedia && payload.media?.quoted
+      ? attachments?.map((entry) => ({ ...entry, replyTarget: Boolean(params.visibleReplyTo) }))
+      : attachments,
+    { transcribed: (_entry, index) => params.mediaTranscribedIndexes?.includes(index) === true },
+  );
   const mentions =
     wasMentioned !== undefined
       ? {
@@ -247,6 +253,18 @@ export async function prepareWhatsAppInboundContext(params: {
             id: params.visibleReplyTo.id,
             body: params.visibleReplyTo.body,
             sender: params.visibleReplyTo.sender?.label ?? undefined,
+            // Quote media keeps its origin, so it never counts as the sender's own words.
+            media: quotedAudio
+              ? [
+                  {
+                    path: quotedAudio.path,
+                    url: quotedAudio.path,
+                    contentType: quotedAudio.type,
+                    kind: "audio" as const,
+                    replyTarget: true,
+                  },
+                ]
+              : undefined,
             structuredContext: quotedContact
               ? [
                   {

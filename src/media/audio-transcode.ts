@@ -102,6 +102,131 @@ export async function transcodeAudioBufferToOpus(params: {
   );
 }
 
+const MODEL_AUDIO_MAX_DURATION_SECS = 3 * 60 * 60;
+
+function detectModelAudioFormat(buffer: Buffer): string | undefined {
+  const ascii = (start: number, end: number) => buffer.toString("latin1", start, end);
+  const head = ascii(0, 4);
+  if (head === "OggS") {
+    return "ogg";
+  }
+  if (ascii(4, 8) === "ftyp") {
+    return "mov";
+  }
+  if (head === "fLaC") {
+    return "flac";
+  }
+  if (head === "RIFF" && ascii(8, 12) === "WAVE") {
+    return "wav";
+  }
+  if (head === "caff") {
+    return "caf";
+  }
+  if (head === "FORM" && /^AIF[FC]$/.test(ascii(8, 12))) {
+    return "aiff";
+  }
+  if (ascii(0, 5) === "#!AMR") {
+    return "amr";
+  }
+  if (buffer.length >= 4 && buffer.readUInt32BE(0) === 0x1a45dfa3) {
+    return "matroska";
+  }
+  if (head.startsWith("ID3")) {
+    return "mp3";
+  }
+  if (buffer[0] === 0xff && ((buffer[1] ?? 0) & 0xe0) === 0xe0) {
+    return ((buffer[1] ?? 0) & 0x06) === 0 ? "aac" : "mp3";
+  }
+  return undefined;
+}
+
+export async function transcodeAudioBufferForModel(params: {
+  audioBuffer: Buffer;
+  maxBytes: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<{ buffer: Buffer; contentType: "audio/mpeg" | "audio/wav" }> {
+  const { audioBuffer, maxBytes, signal } = params;
+  const inputFormat = detectModelAudioFormat(audioBuffer);
+  if (!inputFormat) {
+    throw new Error("unsupported audio container");
+  }
+  return await withTempWorkspace(
+    { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "audio-model-" },
+    async (workspace) => {
+      const inputPath = await workspace.store.write("input.audio", audioBuffer, {
+        durable: false,
+      });
+      const encode = async (outputFileName: string, codec: string[]) => {
+        signal?.throwIfAborted();
+        await writeExternalFileWithinRoot({
+          rootDir: workspace.dir,
+          path: outputFileName,
+          write: async (outputPath) => {
+            await runFfmpeg(
+              [
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                inputFormat,
+                "-i",
+                inputPath,
+                "-map",
+                "0:a:0",
+                "-map_metadata",
+                "-1",
+                "-t",
+                String(MODEL_AUDIO_MAX_DURATION_SECS),
+                "-ac",
+                "1",
+                ...codec,
+                "-fs",
+                String(maxBytes + 1),
+                outputPath,
+              ],
+              { timeoutMs: params.timeoutMs, signal },
+            );
+          },
+        });
+        signal?.throwIfAborted();
+        const encoded = await workspace.read(outputFileName);
+        if (encoded.length >= maxBytes) {
+          throw new Error("converted audio exceeds the size limit");
+        }
+        return encoded;
+      };
+      try {
+        const buffer = await encode("audio.mp3", [
+          "-ar",
+          "24000",
+          "-c:a",
+          "libmp3lame",
+          "-b:a",
+          "64k",
+          "-f",
+          "mp3",
+        ]);
+        return { buffer, contentType: "audio/mpeg" };
+      } catch {
+        signal?.throwIfAborted();
+        const buffer = await encode("audio.wav", [
+          "-ar",
+          "16000",
+          "-c:a",
+          "pcm_s16le",
+          "-f",
+          "wav",
+        ]);
+        return { buffer, contentType: "audio/wav" };
+      }
+    },
+  );
+}
+
 type AudioContainerTranscodeOutcome =
   | { ok: true; buffer: Buffer }
   | {

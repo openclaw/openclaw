@@ -712,4 +712,65 @@ describe("WhatsApp main route", () => {
     ).toBe("+15550002222");
     expect(resolveWhatsAppDmRouteTarget({ msg, normalizeE164: () => null })).toBe("+15550003333");
   });
+
+  it.each([
+    { name: "visible", visibleReplyTo: { id: "voice-1", body: "voice" }, quoted: 1 },
+    { name: "hidden", visibleReplyTo: undefined, quoted: 0 },
+  ])("keeps both recordings when a voice note quotes a $name one", async (testCase) => {
+    const prepared = await prepare({
+      msg: message({
+        payload: {
+          body: "",
+          media: { path: "/tmp/own.ogg", type: "audio/ogg", kind: "audio" },
+          quotedAudio: { path: "/tmp/quoted.ogg", type: "audio/ogg" },
+        },
+      }),
+      bodyForAgent: "",
+      combinedBody: "",
+      route: route({}),
+      sender: { id: "+15550001111", name: "Alice", e164: "+15550001111" },
+      visibleReplyTo: testCase.visibleReplyTo,
+    });
+    const media = prepared.ctxPayload.media ?? [];
+    expect(media[0]).toMatchObject({ path: "/tmp/own.ogg" });
+    expect(media[0]?.replyTarget).toBeUndefined();
+    expect(media.slice(1)).toEqual(
+      testCase.quoted
+        ? [
+            expect.objectContaining({
+              path: "/tmp/quoted.ogg",
+              kind: "audio",
+              source: "quote",
+              replyTarget: true,
+            }),
+          ]
+        : [],
+    );
+  });
+
+  it.each([
+    { name: "visible", visibleReplyTo: { id: "voice-1", body: "voice" }, replyTarget: true },
+    { name: "hidden", visibleReplyTo: undefined, replyTarget: false },
+  ])(
+    "marks a $name quoted voice note for native audio",
+    async ({ visibleReplyTo, replyTarget }) => {
+      const prepared = await prepare({
+        msg: message({
+          payload: {
+            body: "how does this sound?",
+            media: { path: "/tmp/voice.ogg", type: "audio/ogg", kind: "audio", quoted: true },
+          },
+        }),
+        bodyForAgent: "how does this sound?",
+        combinedBody: "how does this sound?",
+        route: route({}),
+        sender: { id: "+15550001111", name: "Alice", e164: "+15550001111" },
+        visibleReplyTo,
+      });
+      expect(prepared.ctxPayload.media).toEqual([
+        expect.objectContaining({ path: "/tmp/voice.ogg", kind: "audio", replyTarget }),
+      ]);
+      expect(prepared.ctxPayload.media?.[0]?.source).toBeUndefined();
+    },
+  );
 });

@@ -13,7 +13,7 @@ import {
 import { MediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import { resolveStateDir } from "../config/paths.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
-import { isAbortError } from "../infra/abort-signal.js";
+import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { FsSafeError, openLocalFileSafely, type OpenResult } from "../infra/fs-safe.js";
 import type { SsrFPolicy } from "../infra/net/ssrf.js";
@@ -164,7 +164,11 @@ export class MediaAttachmentCache {
     timeoutMs: number;
     signal?: AbortSignal;
   }): Promise<MediaBufferResult> {
-    const entry = await this.ensureEntry(params.attachmentIndex);
+    const entry = await racePromiseWithAbortSignal(
+      () => this.ensureEntry(params.attachmentIndex),
+      params.signal,
+      (signal) => signal.reason,
+    );
     params.signal?.throwIfAborted();
     const url = remoteFetchUrl(entry.attachment.url);
     if (entry.bufferResult) {
@@ -174,7 +178,13 @@ export class MediaAttachmentCache {
       return entry.bufferResult;
     }
 
-    const local = await this.withLocalFile(entry, () => this.readEntryLocalBuffer(entry, params));
+    const local = await this.withLocalFile(entry, () =>
+      racePromiseWithAbortSignal(
+        () => this.readEntryLocalBuffer(entry, params),
+        params.signal,
+        (signal) => signal.reason,
+      ),
+    );
     params.signal?.throwIfAborted();
     if (local) {
       return local;
@@ -231,7 +241,7 @@ export class MediaAttachmentCache {
 
   private async readEntryLocalBuffer(
     entry: AttachmentCacheEntry,
-    params: { attachmentIndex: number; maxBytes: number },
+    params: { attachmentIndex: number; maxBytes: number; signal?: AbortSignal },
   ): Promise<MediaBufferResult | undefined> {
     let opened = await this.prepareLocalFile(entry);
     let buffer: Buffer;
@@ -253,8 +263,11 @@ export class MediaAttachmentCache {
           `Attachment ${params.attachmentIndex + 1} path is outside allowed roots.`,
         );
       }
+      params.signal?.throwIfAborted();
       buffer = await readFileHandleBounded(opened.handle, params.maxBytes);
+      params.signal?.throwIfAborted();
     } catch (err) {
+      params.signal?.throwIfAborted();
       if (err instanceof FsSafeError) {
         if (err.code === "too-large") {
           throw maxBytesError(params);
@@ -272,6 +285,7 @@ export class MediaAttachmentCache {
       name: filePath,
       declaredMime: concreteMime(entry.attachment.mime),
     });
+    params.signal?.throwIfAborted();
     entry.bufferResult = {
       buffer,
       classification,

@@ -17,6 +17,7 @@ import {
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
+import { readNativeSkillIsolation } from "./session-binding-record-codec.js";
 import {
   assertCodexBindingMayBeReplaced,
   bindingStoreKey,
@@ -35,6 +36,7 @@ import {
   areCodexDynamicToolFingerprintsCompatible,
   areUserMcpServersFingerprintsCompatible,
   fingerprintJsonObject,
+  canReuseNativeAudioHistory,
   shouldStartTransientNoToolThread,
 } from "./thread-fingerprints.js";
 import {
@@ -367,7 +369,13 @@ export async function startOrResumeThread(
           matchCodexRemoteResumeRuntimeFingerprint(params, binding) ??
           params.appServerRuntimeFingerprint;
       }
-      if (binding.nativeSkillIsolationFingerprint !== nativeSkillIsolationFingerprint) {
+      if (!canReuseNativeAudioHistory(binding.nativeAudioPolicyFingerprint, params.params)) {
+        embeddedAgentLog.debug(
+          "codex app-server native audio policy changed; starting a new thread",
+          { threadId: binding.threadId },
+        );
+        stageBindingReplacement("rotating a thread that holds recordings after a policy change");
+      } else if (readNativeSkillIsolation(binding) !== nativeSkillIsolationFingerprint) {
         embeddedAgentLog.debug(
           "codex app-server native skill isolation changed; starting a new thread",
           { threadId: binding.threadId },

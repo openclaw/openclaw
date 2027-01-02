@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -43,7 +44,11 @@ import { runAgentHarnessBeforeMessageWriteHook } from "./hook-helpers.js";
 import { createAgentHarnessHostCapabilities } from "./host-capability.js";
 import { resolveHarnessRecordingReader } from "./host-private-capabilities.js";
 import * as harnessLifecycle from "./lifecycle.js";
-import { clearAgentHarnesses, registerAgentHarness } from "./registry.js";
+import {
+  clearAgentHarnesses,
+  listRegisteredAgentHarnesses,
+  registerAgentHarness,
+} from "./registry.js";
 import { runAgentHarnessAttempt } from "./selection.js";
 import { createHarnessAttemptParams } from "./selection.test-support.js";
 import type { AgentHarness } from "./types.js";
@@ -345,6 +350,41 @@ it("hands Codex a validated recording only on the approved model and profile", a
   }
   nativeStart.mockClear();
   await runAgentHarnessAttempt(selected);
+  const channelRecorder = createUserTurnTranscriptRecorder({
+    target: () => undefined,
+    message: {
+      role: "user",
+      content: "listen",
+      timestamp: 1,
+      idempotencyKey: "channel-voice",
+      __openclaw: { media: [{ url: media[0]?.url, contentType: "audio/wav" }] },
+    },
+  });
+  await runAgentHarnessAttempt({
+    ...selected,
+    media: media.map((fact) => Object.assign({}, fact, { audioUpload: true as const })),
+    userTurnTranscriptRecorder: channelRecorder,
+  });
+  // A supervised session cannot replace its thread, so channel recordings reach it as text only.
+  const supervised = listRegisteredAgentHarnesses().find(({ harness }) => harness.id === "codex");
+  nativeStart.mockImplementationOnce(async (request) => {
+    expect(request.hostCapabilities?.prepareInputAudio).toBeUndefined();
+    return makeEmbeddedRunnerAttempt({ agentHarnessId: "codex" });
+  });
+  await runAgentHarnessAttempt(
+    {
+      ...selected,
+      media: media.map((fact) =>
+        Object.assign({}, fact, { audioUpload: true as const, audioTurnOnly: true as const }),
+      ),
+      userTurnTranscriptRecorder: channelRecorder,
+    },
+    {
+      harness: expectDefined(supervised, "codex harness").harness,
+      auth: "native",
+      assertCurrent: async () => {},
+    },
+  );
   await runAgentHarnessAttempt({ ...selected, skipPreparedUserTurnMessage: false });
   recorder.markSentToProvider?.();
   await expect(
@@ -373,7 +413,7 @@ it("hands Codex a validated recording only on the approved model and profile", a
     prompt: "continue from transcript",
     skipPreparedUserTurnMessage: true,
   });
-  expect(nativeStart).toHaveBeenCalledTimes(3);
+  expect(nativeStart).toHaveBeenCalledTimes(5);
 });
 
 it.each(["media", "inputAttachmentMedia", "recorder"])(

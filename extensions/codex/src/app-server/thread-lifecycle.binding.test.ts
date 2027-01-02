@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import {
   AgentHarnessPreflightError,
   type AgentHarnessAttemptParamsV2,
@@ -43,6 +44,10 @@ import {
   threadStartResult,
 } from "./run-attempt-test-harness.js";
 import {
+  readNativeSkillIsolation,
+  validateBindingForWrite,
+} from "./session-binding-record-codec.js";
+import {
   createCodexTestBindingStore,
   readCodexAppServerBinding,
   registerCodexTestSessionIdentity,
@@ -57,7 +62,10 @@ import {
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
 import { createClientHarness } from "./test-support.js";
-import { fingerprintEnvironmentSelection } from "./thread-fingerprints.js";
+import {
+  fingerprintEnvironmentSelection,
+  fingerprintNativeAudioPolicy,
+} from "./thread-fingerprints.js";
 import { registerManagedFeaturePinTests } from "./thread-lifecycle-managed-feature-pins.test-support.js";
 import {
   createUnobservedThreadClient,
@@ -2685,6 +2693,88 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding.threadId).toBe("thread-new");
     expect(binding.modelProvider).toBe("lmstudio");
   });
+
+  it.each([
+    { name: "keeps", native: "all" as const, threadId: "thread-existing" },
+    { name: "replaces", native: "off" as const, threadId: "thread-new" },
+  ])("$name a thread holding recordings when native audio is $native", async (testCase) => {
+    const { sessionFile, workspaceDir } = createPaths();
+    const params = createParams(sessionFile, workspaceDir);
+    params.messageChannel = "telegram";
+    const audio = (native: "all" | "off") => ({ tools: { media: { audio: { native } } } });
+    params.config = audio("all");
+    await writeCodexAppServerBinding(sessionFile, {
+      threadId: "thread-existing",
+      cwd: workspaceDir,
+      nativeAudioPolicyFingerprint: fingerprintNativeAudioPolicy(params),
+    });
+    params.config = { ...params.config, ...audio(testCase.native) };
+    const { client } = await createBoundThreadHarness("thread-new");
+    const binding = await startOrResumeThread({ client, params, dynamicTools: [] });
+    expect(binding.threadId).toBe(testCase.threadId);
+  });
+
+  it.each([undefined, '{"version":1,"disabledUserSkillPaths":[]}'])(
+    "makes older releases replace a thread that holds recordings (skill isolation %s)",
+    async (isolation) => {
+      const { sessionFile, workspaceDir } = createPaths();
+      const write = (nativeAudioPolicyFingerprint?: string) =>
+        writeCodexAppServerBinding(sessionFile, {
+          threadId: "thread-existing",
+          cwd: workspaceDir,
+          nativeSkillIsolationFingerprint: isolation,
+          nativeAudioPolicyFingerprint,
+        });
+      await write();
+      expect((await readCodexAppServerBinding(sessionFile))?.nativeSkillIsolationFingerprint).toBe(
+        isolation,
+      );
+      await write("audio-policy");
+      const marked = expectDefined(await readCodexAppServerBinding(sessionFile), "binding");
+      // Older releases compare the stored value directly and start a new thread when it differs.
+      expect(marked.nativeSkillIsolationFingerprint).not.toBe(isolation);
+      expect(readNativeSkillIsolation(marked)).toBe(isolation);
+      expect(readNativeSkillIsolation(validateBindingForWrite(marked))).toBe(isolation);
+    },
+  );
+
+  it.each([
+    { channel: "telegram", expected: "thread-existing" },
+    { channel: "whatsapp", expected: "thread-new" },
+    { channel: undefined, expected: "thread-new" },
+  ])(
+    "isolates retained Telegram audio on shared DM route $channel",
+    async ({ channel, expected }) => {
+      const { sessionFile, workspaceDir } = createPaths();
+      const params = createParams(sessionFile, workspaceDir);
+      params.config = {
+        tools: {
+          media: {
+            audio: {
+              native: "all",
+              scope: {
+                default: "deny",
+                rules: [{ action: "allow", match: { channel: "telegram" } }],
+              },
+            },
+          },
+        },
+      };
+      params.messageChannel = "telegram";
+      params.messageProvider = "telegram";
+      params.chatType = "direct";
+      await writeCodexAppServerBinding(sessionFile, {
+        threadId: "thread-existing",
+        cwd: workspaceDir,
+        nativeAudioPolicyFingerprint: fingerprintNativeAudioPolicy(params),
+      });
+      params.messageChannel = channel;
+      params.messageProvider = channel;
+      const { client } = await createBoundThreadHarness("thread-new");
+      const binding = await startOrResumeThread({ client, params, dynamicTools: [] });
+      expect(binding.threadId).toBe(expected);
+    },
+  );
 
   it("keeps the bound local provider when the bound model id contains a slash", async () => {
     const { sessionFile, workspaceDir } = createPaths();

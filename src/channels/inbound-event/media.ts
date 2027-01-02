@@ -15,6 +15,7 @@ const INBOUND_MEDIA_PROBE_BUDGET_MS = 3000;
 
 export type ChannelInboundMediaInput = {
   path?: string | null;
+  replyTarget?: boolean;
   url?: string | null;
   contentType?: string | null;
   fileName?: string | null;

@@ -1,6 +1,7 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as nextTick } from "node:timers/promises";
 import { afterEach, expect, it as baseIt, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { MsgContext } from "../auto-reply/templating.js";
@@ -9,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.js";
 import * as fsSafe from "../infra/fs-safe.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import * as logger from "../logger.js";
+import * as mediaReference from "../media/media-reference.js";
 import { saveMediaBuffer } from "../media/store.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -468,6 +470,70 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.mocked(resolvePreferredOpenClawTmpDir).mockReset();
   readRemoteMediaBufferMock.mockReset();
+});
+
+it("rejects cancellation while an attachment reference is still being resolved", async ({
+  base,
+}) => {
+  const file = await mediaFile(base, "resolving.png");
+  const started = createDeferred();
+  const finish = createDeferred<null>();
+  vi.spyOn(mediaReference, "resolveInboundMediaReference").mockImplementationOnce(async () => {
+    started.resolve();
+    return await finish.promise;
+  });
+  const controller = new AbortController();
+  const reason = new Error("deadline");
+  const cache = localCache(file, base);
+  const result = cache
+    .getBuffer({ ...request, signal: controller.signal })
+    .catch((error: unknown) => error);
+  await started.promise;
+  controller.abort(reason);
+  expect(await Promise.race([result, nextTick()])).toBe(reason);
+  finish.resolve(null);
+  await expect(cache.getBuffer(request)).resolves.toMatchObject({ localPath: expect.any(String) });
+});
+
+it("rejects cancellation before a pending local read settles and closes once afterwards", async ({
+  base,
+}) => {
+  const file = await mediaFile(base, "pending.png");
+  const started = createDeferred();
+  const finish = createDeferred();
+  const closed = createDeferred();
+  const open = fs.open.bind(fs);
+  let closes = 0;
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    const close = handle.close.bind(handle);
+    vi.spyOn(handle, "close").mockImplementation(async () => {
+      closes++;
+      await close();
+      closed.resolve();
+    });
+    vi.spyOn(handle, "read").mockImplementation(async () => {
+      started.resolve();
+      await finish.promise;
+      throw new Error("late read failure");
+    });
+    return handle;
+  });
+  const controller = new AbortController();
+  const reason = new Error("cancelled");
+  const result = localCache(file, base)
+    .getBuffer({ ...request, signal: controller.signal })
+    .catch((error: unknown) => error);
+  try {
+    await started.promise;
+    controller.abort(reason);
+    expect(await Promise.race([result, nextTick()])).toBe(reason);
+    expect(closes).toBe(0);
+  } finally {
+    finish.resolve();
+    await closed.promise;
+  }
+  expect(closes).toBe(1);
 });
 
 it.for(["growing", "read-failure"] as const)(

@@ -15,6 +15,28 @@ When audio understanding is on, OpenClaw transcribes the first audio attachment.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`, keyed by attachment index. The value is `"completed"`, even when the transcript is empty, or `"omitted"`.
 
+## Let the reply model hear the recording
+
+A transcript drops tone, music and other sounds. To also send the original recording to reply models that accept audio, set `tools.media.audio.native`:
+
+```json5
+{
+  tools: { media: { audio: { native: "all" } } },
+}
+```
+
+- `"all"` sends every inbound voice note or audio file.
+- `"quoted"` sends only a recording you reply to, on channels that supply the quoted media.
+- `"off"` is the default.
+
+This covers normal agent replies. A conversation bound to a Codex thread with `/codex` does not receive the recordings.
+
+In chat apps such as Telegram and WhatsApp, the transcript stays in the message for commands, search and history. To send audio without transcribing first, also set `enabled: false`; models that cannot accept audio then see only the attachment. `tools.media.audio.scope` applies to both.
+
+In the OpenClaw apps and the Control UI, `"all"` sends the recording when the selected model accepts audio. Set `echoTranscript: true` to keep the transcript in the conversation too, for example to switch to a text-only model later. If the model does not accept audio, the recording is transcribed as usual.
+
+OpenClaw converts formats such as OGG/Opus and M4A with `ffmpeg`. Without `ffmpeg`, or when the recordings in a message exceed 12 MiB after conversion, OpenClaw handles those recordings as if the option were off. A converted recording, and any recording from a chat app, is sent only with the message it belongs to. To ask about it later in a chat app, reply to it. Your original upload stays unchanged. A Codex thread keeps recordings in its own history, so Codex can use such a recording again while the thread stays open. When you change `native` or the audio `scope`, OpenClaw starts a new Codex thread on the next message, without those recordings. In the OpenClaw apps and the Control UI, WAV and MP3 uploads and microphone clips stay in the conversation as before and can be sent again on later turns. The provider of the reply model receives the audio.
+
 ## Auto-detection (default)
 
 If you have not configured models and `tools.media.audio.enabled` is not `false`, OpenClaw uses the first option that works:

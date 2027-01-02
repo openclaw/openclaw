@@ -428,6 +428,8 @@ async function resolveReplyFromConfig(
           activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
           selfServeLocalPaths: false,
           restrictToConfiguredAudio: utilityModelSelectionLocked,
+          attachNativeAudio: true,
+          signal: optsWithSkillFilter?.abortSignal,
         }),
       );
     }

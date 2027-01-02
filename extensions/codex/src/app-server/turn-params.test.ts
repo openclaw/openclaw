@@ -192,6 +192,26 @@ it.each(["", "Listen to this"])(
   },
 );
 
+it.each([
+  { source: "channel", turnOnly: true as const, calls: 1 },
+  { source: "app", turnOnly: undefined, calls: 0 },
+])("reports a $source recording as turn-only $calls time(s)", async ({ turnOnly, calls }) => {
+  const params = paramsForTurn(undefined, { prompt: "listen" });
+  const onTurnOnlyAudio = vi.fn();
+  const prepareInputAudio = async () => [
+    { mimeType: "audio/wav", data: "UklGRgQAAABXQVZF", ...(turnOnly ? { turnOnly } : {}) },
+  ];
+  const turn = await buildTurnStartParams(
+    { ...params, hostCapabilities: { ...params.hostCapabilities, prepareInputAudio } },
+    { ...turnOptions(), onTurnOnlyAudio },
+  );
+  expect(turn.input).toContainEqual({
+    type: "audio",
+    url: "data:audio/wav;base64,UklGRgQAAABXQVZF",
+  });
+  expect(onTurnOnlyAudio).toHaveBeenCalledTimes(calls);
+});
+
 it("carries explicit current policy without changing native turn input", async () => {
   const params = paramsForTurn(undefined, {
     prompt: "unchanged current request",

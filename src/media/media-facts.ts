@@ -20,6 +20,7 @@ import {
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
 
 export {
+  ORIGINAL_AUDIO_FACT,
   isRecordedAudioFact,
   type MediaFact,
   type MediaFactInput,
@@ -216,6 +217,7 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.height ? { height: fact.height } : {}),
       ...(fact.nativeAudio ? { nativeAudio: true } : {}),
       ...(fact.audioUpload ? { audioUpload: true } : {}),
+      ...(fact.audioTurnOnly ? { audioTurnOnly: true } : {}),
       ...(fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),
       ...(fact.messageId ? { messageId: fact.messageId } : {}),
@@ -314,7 +316,13 @@ type MediaFactSource = MediaFactLegacyProjection & {
 
 export function asOrdinaryAudioUpload(fact: MediaFact): MediaFact {
   return fact.audioUpload
-    ? { ...fact, nativeAudio: undefined, audioUpload: undefined, audioCaption: undefined }
+    ? {
+        ...fact,
+        nativeAudio: undefined,
+        audioUpload: undefined,
+        audioTurnOnly: undefined,
+        audioCaption: undefined,
+      }
     : fact;
 }
 

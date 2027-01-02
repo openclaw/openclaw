@@ -62,6 +62,8 @@ export async function enrichWhatsAppInboundMessage(params: {
   sock: WASocket;
   mediaMaxMb?: number;
   authDir?: string;
+  /** Also load a quoted voice note when the message has media of its own. */
+  loadQuotedAudio?: boolean;
 }) {
   const { msg, sock, authDir } = params;
   const messageProjection = projectWhatsAppInboundMessage(msg.message ?? undefined);
@@ -97,6 +99,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   const nativeMedia = mediaKind ? { contentType: mediaType, kind: mediaKind } : undefined;
   let mediaFileName: string | undefined;
   let savedContentType: string | undefined;
+  let mediaQuoted = false;
   const maxBytes = resolveWhatsAppMediaMaxBytes(params);
   const saveInboundMedia = (inboundMedia: Awaited<ReturnType<typeof downloadInboundMedia>>) => {
     if (!inboundMedia) {
@@ -134,6 +137,7 @@ export async function enrichWhatsAppInboundMessage(params: {
       saveInboundMedia(
         await downloadQuotedInboundMedia(msg as proto.IWebMessageInfo, sock, maxBytes),
       );
+      mediaQuoted = mediaPath !== undefined;
       mediaKind = replyContext.media.kind ?? undefined;
       mediaType = mediaType ?? replyContext.media.contentType ?? undefined;
     } catch (error) {
@@ -147,6 +151,32 @@ export async function enrichWhatsAppInboundMessage(params: {
       body = formatInboundMediaUnavailableText({
         body,
         notice: "[whatsapp quoted attachment unavailable]",
+      });
+    }
+  }
+
+  let quotedAudio: { path: string; type?: string; fileName?: string } | undefined;
+  if (
+    params.loadQuotedAudio &&
+    !header &&
+    !mediaQuoted &&
+    nativeMedia &&
+    replyContext?.media?.kind === "audio"
+  ) {
+    try {
+      const quoted = await downloadQuotedInboundMedia(msg as proto.IWebMessageInfo, sock, maxBytes);
+      quotedAudio = quoted && {
+        path: quoted.saved.path,
+        type: quoted.mimetype ?? replyContext.media.contentType ?? undefined,
+        fileName: quoted.fileName,
+      };
+    } catch (error) {
+      logMediaMaterializationFailure({
+        messageId: msg.key?.id,
+        mediaKind: "audio",
+        mimeType: replyContext.media.contentType ?? undefined,
+        failureStage: "quoted",
+        error,
       });
     }
   }
@@ -167,6 +197,8 @@ export async function enrichWhatsAppInboundMessage(params: {
     mediaType,
     mediaFileName,
     mediaKind,
+    mediaQuoted,
+    quotedAudio,
     nativeMedia,
     album: link?.album,
     albumIndex: link?.index,

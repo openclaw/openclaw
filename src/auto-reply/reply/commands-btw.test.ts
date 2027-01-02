@@ -170,6 +170,25 @@ describe("handleBtwCommand", () => {
     expectReply(await run(params), "nothing important", "what changed?");
   });
 
+  it("passes the bare Telegram chat ID and topic through to side questions", async () => {
+    const params = activeParams();
+    params.command.channel = "telegram";
+    params.ctx.Provider = "telegram";
+    params.ctx.OriginatingTo = "telegram:-123";
+    params.ctx.NativeChannelId = "-123";
+    params.ctx.MessageThreadId = "7";
+    params.ctx.SenderId = "42";
+    await run(params);
+    expect(runnerArgs()).toMatchObject({
+      messageChannel: "telegram",
+      messageProvider: "telegram",
+      currentChannelId: "-123",
+      chatId: "-123",
+      messageThreadId: "7",
+      senderId: "42",
+    });
+  });
+
   it("delegates to the side-question runner", async () => {
     const params = activeParams();
     const typing = createMockTypingController();

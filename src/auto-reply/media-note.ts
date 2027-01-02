@@ -11,7 +11,7 @@ function stripDarwinPrivatePrefix(value: string): string {
   return value.startsWith("/private/var/") ? value.slice("/private".length) : value;
 }
 
-function normalizeManagedInboundMediaRef(value: string): string {
+export function normalizeManagedInboundMediaRef(value: string): string {
   if (!path.isAbsolute(value)) {
     return value;
   }

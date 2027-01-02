@@ -113,4 +113,73 @@ describe("enrichWhatsAppInboundMessage document media kind", () => {
       server.close();
     }
   }, 30_000);
+
+  it("marks a voice note the message replies to as quoted", async () => {
+    downloadMediaMessage.mockImplementation(() => Readable.from([Buffer.from("OggS")]));
+    const enriched = await enrichWhatsAppInboundMessage({
+      msg: {
+        key: { id: "reply-1", remoteJid: "15550001111@s.whatsapp.net", fromMe: false },
+        message: {
+          extendedTextMessage: {
+            text: "how does this sound?",
+            contextInfo: {
+              stanzaId: "voice-1",
+              participant: "15550002222@s.whatsapp.net",
+              quotedMessage: { audioMessage: { mimetype: "audio/ogg; codecs=opus", ptt: true } },
+            },
+          },
+        },
+      } as WAMessage,
+      sock: { updateMediaMessage: vi.fn(), logger: {} } as never,
+    });
+    expect(enriched).toMatchObject({
+      body: "how does this sound?",
+      mediaKind: "audio",
+      mediaQuoted: true,
+    });
+    expect(enriched?.mediaPath).toBeTruthy();
+  });
+});
+
+describe("enrichWhatsAppInboundMessage quoted voice notes", () => {
+  const voice = { mimetype: "audio/ogg; codecs=opus", ptt: true };
+  const reply = (loadQuotedAudio: boolean) =>
+    enrichWhatsAppInboundMessage({
+      msg: {
+        key: { id: "voice-2", remoteJid: "15550001111@s.whatsapp.net", fromMe: false },
+        message: {
+          audioMessage: {
+            ...voice,
+            contextInfo: { stanzaId: "voice-1", quotedMessage: { audioMessage: voice } },
+          },
+        },
+      } as WAMessage,
+      sock: { updateMediaMessage: vi.fn(), logger: {} } as never,
+      loadQuotedAudio,
+    });
+
+  beforeEach(() => {
+    downloadMediaMessage.mockReset();
+    warn.mockReset();
+  });
+
+  it.each([true, false])("loads the quoted recording next to the new one: %s", async (enabled) => {
+    downloadMediaMessage.mockImplementation(() => Readable.from([Buffer.from("OggS voice")]));
+    const enriched = await reply(enabled);
+    expect(downloadMediaMessage).toHaveBeenCalledTimes(enabled ? 2 : 1);
+    expect(enriched).toMatchObject({ mediaKind: "audio", mediaQuoted: false });
+    expect(enriched?.mediaPath).toBeTruthy();
+    expect(Boolean(enriched?.quotedAudio?.path)).toBe(enabled);
+    expect(enriched?.quotedAudio?.path).not.toBe(enriched?.mediaPath);
+  });
+
+  it("keeps the new recording when the quoted one is unavailable", async () => {
+    downloadMediaMessage
+      .mockImplementationOnce(() => Readable.from([Buffer.from("OggS voice")]))
+      .mockRejectedValueOnce(new Error("expired"));
+    const enriched = await reply(true);
+    expect(enriched?.mediaPath).toBeTruthy();
+    expect(enriched?.quotedAudio).toBeUndefined();
+    expect(warn).toHaveBeenCalledOnce();
+  });
 });

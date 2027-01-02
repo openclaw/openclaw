@@ -7,7 +7,7 @@ import type { ExternalReplyReference } from "../chat/external-reply.js";
 import type { MessageClientSource } from "../chat/message-client-source.js";
 import type { TranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { AttachedChatWorkContext } from "../chat/work-context.js";
-import type { MediaFactInput } from "../media/media-facts.js";
+import type { MediaFactInput, ORIGINAL_AUDIO_FACT } from "../media/media-facts.js";
 import type { SubagentCompletion } from "../shared/subagent-completion.js";
 import type { InputProvenance } from "./input-provenance.js";
 import type { ReplyRecipient } from "./reply-recipient.js";
@@ -17,6 +17,7 @@ export type PersistedUserTurnMediaInput = Pick<
   | "audioCaption"
   | "nativeAudio"
   | "audioUpload"
+  | "audioTurnOnly"
   | "contentType"
   | "durationMs"
   | "fileName"
@@ -71,7 +72,10 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   humanAddressed?: true;
   replyRecipient?: ReplyRecipient;
   suggestedBy?: { id: string; name?: string };
-  media?: readonly PersistedUserTurnMediaInput[] | null;
+  media?:
+    | readonly (PersistedUserTurnMediaInput &
+        Pick<MediaFactInput, "audioSelectionComplete" | typeof ORIGINAL_AUDIO_FACT>)[]
+    | null;
   mediaImageLayout?: {
     slots: readonly {
       kind: "inline" | "offloaded";

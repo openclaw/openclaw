@@ -124,6 +124,12 @@ const ctx = runtime.channel.reply.finalizeInboundContext({ Body: caption, media 
 Call `finalizeInboundContext` through the injected runtime, as shown; this subpath does not
 export it. Keep the array order: position identifies the attachment.
 
+Set the optional `replyTarget` only on media that came from a message the current one replies
+to: `true` for the message directly replied to when its quote is visible to the agent, `false`
+for hidden quotes and messages further up the chain. It decides whether
+[original recordings](/nodes/audio#let-the-reply-model-hear-the-recording) of replied-to
+messages may reach the reply model. Without it, media counts as part of the current message.
+
 Each fact can carry `transcribed`, `messageId`, and `workspaceDir`. These older fields and
 `buildChannelInboundMediaPayload(...)` were deprecated on 2026-07-24 with a `removeAfter` date
 of 2026-10-01 (see the [removal timeline](/plugins/sdk-migration/removal-timeline)). Do not
