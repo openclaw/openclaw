@@ -111,7 +111,7 @@ export function applySessionPatchLifecycleFlags(params: {
     next.$sidebarParentKey = parent;
     delete next.sidebarRoot;
     if (patch.reportsToParent) {
-      next.$reportsToParent = true;
+      next.$reportsToParent = parent;
       delete next.category;
     } else {
       delete next.$reportsToParent;

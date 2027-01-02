@@ -396,7 +396,10 @@ it.each([
               spawnedBy: "agent:main:dashboard:creator",
             }
           : kind === "handed-over"
-            ? { $sidebarParentKey: "agent:main:dashboard:creator", $reportsToParent: true as const }
+            ? {
+                $sidebarParentKey: "agent:main:dashboard:creator",
+                $reportsToParent: "agent:main:dashboard:creator",
+              }
             : {}),
       });
       if (rowRun === "earlier") {
@@ -511,7 +514,7 @@ it("keeps the result owner of an interrupted task and of each message waiting be
       sessionId: "handed-over",
       updatedAt: 110,
       $sidebarParentKey: supervisor,
-      $reportsToParent: true,
+      $reportsToParent: supervisor,
     });
     const waiting = ["working", "send-first", "send-second"];
     for (const [index, runId] of waiting.entries()) {

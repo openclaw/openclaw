@@ -173,18 +173,27 @@ describe("gateway agent handler", () => {
       supervisor: "agent:main:other",
       joinable: true,
     },
+    {
+      source: "agent:main:peer",
+      owned: true,
+      oneWay: true,
+      supervisor: "agent:main:other",
+      parent: "agent:main:peer",
+      joinable: true,
+    },
     { source: "agent:main:main", owned: false },
   ])("records who a sessions_send run answers: %o", async (testCase) => {
     const { source, owned, oneWay, joinable = false, posts, spawnedBy, supervisor } = testCase;
+    const parent = testCase.parent ?? supervisor;
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
     if (spawnedBy) {
       mockMainSessionEntry({ spawnedBy });
     }
     if (supervisor) {
-      mockMainSessionEntry({ $sidebarParentKey: supervisor, $reportsToParent: true });
+      mockMainSessionEntry({ $sidebarParentKey: parent, $reportsToParent: supervisor });
     }
     mocks.registerAgentRunContext.mockClear();
-    const runId = `test-peer-delivery-${owned}-${oneWay}-${posts}-${spawnedBy}-${supervisor}`;
+    const runId = `test-peer-delivery-${owned}-${oneWay}-${posts}-${spawnedBy}-${supervisor}-${parent}`;
     await withSessionSendDelivery(
       {
         delivery: {

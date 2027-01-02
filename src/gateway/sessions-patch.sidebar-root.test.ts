@@ -56,7 +56,7 @@ describe("persistent sidebar roots", () => {
       expect(handed).toMatchObject({
         ...lineage,
         $sidebarParentKey: supervisor,
-        $reportsToParent: true,
+        $reportsToParent: supervisor,
       });
       expect(handed).not.toHaveProperty("category");
       expect(expectPatchOk(await patch(end))).not.toHaveProperty("$reportsToParent");

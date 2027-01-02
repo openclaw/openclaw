@@ -20,6 +20,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
+import { readHandoverSupervisor } from "../config/sessions/session-entry-lineage.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import {
   readQueuedWriterInputForYieldedSession,
@@ -691,7 +692,7 @@ async function resumeRestartStore(
       };
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
       const assignedRunId =
-        snapshotEntry.$reportsToParent ||
+        readHandoverSupervisor(snapshotEntry) ||
         restartResumeSkipReason(sessionKey, snapshotEntry) !== "subagent"
           ? snapshotEntry.lifecycleRunId
           : undefined;

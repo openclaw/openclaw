@@ -6,6 +6,7 @@ import { readAcpSessionMetaForEntryAsync } from "../../acp/runtime/session-meta-
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
+import { readHandoverSupervisor } from "../../config/sessions/session-entry-lineage.js";
 import {
   sessionEntryMatchesScopedAccess,
   sessionEntryViewPrecondition,
@@ -632,8 +633,7 @@ export async function executeSessionsSend(
           targetAcpMeta,
         );
         const reportsHere =
-          targetSessionEntry?.$reportsToParent === true &&
-          targetSessionEntry.$sidebarParentKey === requesterSession.canonicalKey;
+          readHandoverSupervisor(targetSessionEntry) === requesterSession.canonicalKey;
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         const nativeChild = targetIsSubagent && !targetAcpMeta;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.

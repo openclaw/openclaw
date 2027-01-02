@@ -209,7 +209,7 @@ it.each([
   withQuestionFixture(async (f) => {
     const requester = { agentId: "main", sessionKey: route.sessionKey };
     if (route.handedOver) {
-      await f.write({ $sidebarParentKey: route.sessionKey, $reportsToParent: true });
+      await f.write({ $sidebarParentKey: route.sessionKey, $reportsToParent: route.sessionKey });
     }
     const requesterMember = roleClient("view", "requester-member");
     requesterMember.connect.scopes = ["operator.write", "operator.questions"];
@@ -347,6 +347,48 @@ it.each([
     expect(await call("question.list", {}, joinedChat.ws)).toEqual([
       true,
       { questions: expect.arrayContaining([{ ...original, requesterSessionKey: peerKey }, next]) },
+      undefined,
+    ]);
+  }),
+);
+
+it.each([
+  { placement: "still under its supervisor", parent: "agent:main:supervisor", routed: true },
+  { placement: "moved without the handover", parent: "agent:main:other", routed: false },
+])("routes questions of a handed-over chat $placement", ({ parent, routed }) =>
+  withQuestionFixture(async (f) => {
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: parent },
+      { ...f.entry, sessionId: "parent-chat" },
+    );
+    await f.write({ $sidebarParentKey: parent, $reportsToParent: "agent:main:supervisor" });
+    const projection = await createSessionRowProjection({ cfg: f.cfg });
+    sourceReleases.add(() => projection.dispose());
+    await projection.ensureMaterialized();
+    await registerActiveRpcSourceForTest(
+      requestParams.runId,
+      { operationalRunInstance: requesterAuthority.operationalRunInstance },
+      { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
+    );
+    const viewer = questionPeer(
+      {
+        ...f.owner,
+        connect: {
+          ...f.owner.connect,
+          caps: [GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION],
+        },
+      },
+      "handover-viewer",
+    );
+    useBroadcaster([viewer]);
+    const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>
+      callQuestionRpc(method, params, { client, cfg: f.cfg, registered: true, projection });
+    const id = "placement-question";
+    expect((await call("question.request", { ...requestParams, id }, f.producer))[0]).toBe(true);
+    const original = manager.get(id)!;
+    expect(await call("question.get", { id }, viewer.ws)).toEqual([
+      true,
+      { question: routed ? { ...original, requesterSessionKey: parent } : original },
       undefined,
     ]);
   }),
