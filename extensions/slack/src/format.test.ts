@@ -556,6 +556,22 @@ describe("Slack Markdown message lists", () => {
     },
   );
 
+  it.each([
+    ["https://例え.テスト/path", { type: "link", url: "https://例え.テスト/path" }],
+    [
+      "www.bücher.example",
+      { type: "link", url: "http://www.bücher.example", text: "www.bücher.example" },
+    ],
+    ["www.例え.テスト", { type: "link", url: "http://www.例え.テスト", text: "www.例え.テスト" }],
+  ])("links the bare address %s in a list and in the text before it", (address, link) => {
+    const [message] = markdownToSlackMessages(`See ${address}\n\n- Visit ${address}`, 4000);
+    const [prose, native] = message?.blocks ?? [];
+    expect(prose).toMatchObject({ text: { text: `See <${link.url}|${address}>` } });
+    expect(native).toMatchObject({
+      elements: [{ elements: [{ elements: [{ type: "text", text: "Visit " }, link] }] }],
+    });
+  });
+
   it("links a bare URL that follows a colon", () => {
     expect(readMarkedBlocks(markdownToSlackMessages("- Docs:https://a.com", 4000)[0])).toEqual([
       {

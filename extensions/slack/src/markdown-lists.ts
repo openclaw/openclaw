@@ -59,10 +59,12 @@ function trimBareLink(raw: string): string {
 
 function bareLinkElement(link: string, style?: RichTextElement["style"]): RichTextLink | undefined {
   if (/^https?:\/\//iu.test(link)) {
-    return /^https?:\/\/[^/?#]*\w/iu.test(link) ? { type: "link", url: link, style } : undefined;
+    return /^https?:\/\/[^/?#]*[\p{L}\p{N}]/iu.test(link)
+      ? { type: "link", url: link, style }
+      : undefined;
   }
   if (/^www\./iu.test(link)) {
-    return /^www\.[\w-]+\.\w/iu.test(link)
+    return /^www\.[\p{L}\p{N}_-]+\.[\p{L}\p{N}]/iu.test(link)
       ? { type: "link", url: `http://${link}`, text: link, style }
       : undefined;
   }
