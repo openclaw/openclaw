@@ -53,6 +53,7 @@ export type CodeModeBridgeDispatchState = {
   started: boolean;
   catalogCalls?: number;
   workerId?: string;
+  yieldedShellSessionIds?: Set<string>;
 };
 
 export type PendingBridgeState = PendingBridgeRequest & {
@@ -559,6 +560,9 @@ export function createPendingBridgeStates(
       onUpdate: params.onUpdate,
       onDeadline: (deadlineAtMs: number) =>
         liveness.run(() => recordDiagnosticToolExecutionDeadline(deadlineAtMs)),
+      onShellYield: (sessionId: string) => {
+        (params.bridgeDispatch.yieldedShellSessionIds ??= new Set()).add(sessionId);
+      },
     };
     const liveness = createDiagnosticToolExecutionLiveness(signal, undefined, (view) => {
       state.liveness = view;
