@@ -352,15 +352,18 @@ use `replicas: 1` and the `Recreate` strategy, as the
 
 **If the Gateway keeps restarting or exits with code `78`**, it could not migrate the state
 safely. Stop the Gateway and wait until its container or pod is gone. Then run Doctor with
-the same image and mounts:
+the same image, mounts, and environment:
 
 ```bash
 docker run --rm -v <openclaw-state>:/home/node/.openclaw <image> openclaw doctor --fix
 podman run --rm -v <openclaw-state>:/home/node/.openclaw <image> openclaw doctor --fix
 ```
 
-In Kubernetes, run it in a one-off Job that mounts the same PVC. When Doctor finishes,
-start one Gateway again.
+If your container sets `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH`, pass the same values with
+`-e` and use the same mount paths. Otherwise Doctor can use the wrong state directory or config.
+
+In Kubernetes, run it in a one-off Job that mounts the same PVC and sets the same environment.
+When Doctor finishes, start one Gateway again.
 
 - If the old container stopped abruptly, a new one can wait up to 90 seconds before it [takes over](/gateway/gateway-lock#container-restarts-and-replacements).
 - Do not delete state, lock, or backup files to clear an error.

@@ -323,6 +323,7 @@ export type FinalizedMsgContext = Omit<MsgContext, "CommandAuthorized"> & {
 
 export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey> & {
   TypedInChatWindow?: true;
+  MayJoinPeerRun?: true;
 };
 
 export type FinalizedRuntimeMsgContext = Omit<
