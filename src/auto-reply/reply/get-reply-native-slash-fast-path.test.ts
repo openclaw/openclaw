@@ -911,6 +911,28 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     expect(loadExactSessionEntry(scope)).toBeUndefined();
   });
 
+  it("doesn't move a command bound to one chat into its replacement", async () => {
+    const storePath = path.join(tempDirs.make("openclaw-native-slash-bound-"), "sessions.json");
+    const scope = { sessionKey: "agent:main:main", storePath };
+    await replaceSessionEntry(scope, { sessionId: "bound", updatedAt: 1 });
+    beforePersist.mockImplementationOnce(async () => {
+      await replaceSessionEntry(scope, { sessionId: "replacement", updatedAt: 1 });
+    });
+
+    const result = await runTestNativeSlashFastReply({
+      ctx: buildNativeCommandCtx("/compact", { CommandTargetSessionKey: scope.sessionKey }),
+      cfg: markCompleteReplyConfig({ session: { store: storePath } } as OpenClawConfig),
+      opts: { expectedExistingSessionId: "bound" },
+    });
+
+    expect(result).toMatchObject({ reply: { text: expect.stringContaining("session replaced") } });
+    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expect(loadExactSessionEntry(scope)?.entry).toMatchObject({
+      sessionId: "replacement",
+      updatedAt: 1,
+    });
+  });
+
   it("persists fast-path session initialization before command mutation", async () => {
     const storePath = path.join(tempDirs.make("openclaw-native-slash-init-"), "sessions.json");
     const sessionKey = "agent:main:main";
