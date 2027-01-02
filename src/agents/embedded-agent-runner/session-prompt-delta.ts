@@ -134,7 +134,7 @@ export function promptDelta(previous: string, current: string): string[] {
     } else {
       const earlier = before.sections.get(heading) ?? [];
       if (earlier.join("") !== section) {
-        const single = heading && earlier.length + group.length === 2;
+        const single = heading && earlier.length === 1 && group.length === 1;
         sections.push((single && changedLines(earlier[0]!, section)) || section);
       }
     }

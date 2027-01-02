@@ -67,6 +67,13 @@ describe("prompt updates for a section with few changed lines", () => {
     }
   });
 
+  it("sends new sections that share a heading in full", () => {
+    const notices = "\n## Notices\nFirst.\n## Notices\nSecond.";
+    const update = promptDelta(prompt(tools), prompt(tools) + notices).join("\n");
+    expect(update).toContain("## Notices\nFirst.");
+    expect(update).toContain("## Notices\nSecond.");
+  });
+
   it("gives the same section when an update is applied again", () => {
     const current = prompt([...without("tool_7"), tool("extra")]);
     const update = updateOf(prompt(tools), current);

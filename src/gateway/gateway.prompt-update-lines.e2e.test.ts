@@ -70,6 +70,7 @@ it("sends one changed rule without the rest, also after a restart and a compacti
   for (const rules of [[NIGHT], [DAY], [DAY, NIGHT], [], [NIGHT]]) {
     await editRules(...rules);
     expect(await ask(`Now ${rules.length}`)).toEqual({ rules, fullCopies: 1 });
+    expect(chat.requests.at(-1)).toContain("Keep the rest of this section.");
   }
 
   await chat.restart();
