@@ -48,6 +48,18 @@ enum ShareSendAdmissionError: LocalizedError, Equatable {
     }
 }
 
+/// Sending the same text to the same chat again is a retry, so the Gateway takes it once.
+struct ShareSendIdentity {
+    private var last: (message: String, sessionKey: String, key: String)?
+
+    mutating func key(message: String, sessionKey: String) -> String {
+        if let last, last.message == message, last.sessionKey == sessionKey { return last.key }
+        let key = UUID().uuidString
+        self.last = (message, sessionKey, key)
+        return key
+    }
+}
+
 /// Lifecycle of the share compose card. Failure carries the already-localized
 /// message so the footer can surface it verbatim.
 enum ShareComposeStatus: Equatable {

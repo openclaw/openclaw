@@ -393,6 +393,7 @@ async function handlePreparedNodeEvent(
         receipt?: boolean;
         timeoutSeconds?: number | null;
         key?: string | null;
+        idempotencyKey?: string | null;
       };
 
       let link: AgentDeepLink | null;
@@ -564,7 +565,8 @@ async function handlePreparedNodeEvent(
         input: nodeAgentInput,
         isConnectionCurrent: opts?.isConnectionCurrent,
         pending: source?.pending,
-        onRejected: () => cleanupNodeEventMedia(persistedTranscriptMedia.entries, ctx),
+        idempotencyKey: normalizeOptionalString(link?.idempotencyKey),
+        discardMedia: () => cleanupNodeEventMedia(persistedTranscriptMedia.entries, ctx),
       });
     }
     case "notifications.changed":

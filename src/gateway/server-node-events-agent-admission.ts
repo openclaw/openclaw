@@ -11,19 +11,29 @@ import type {
 import { formatForLog } from "./ws-log.js";
 
 export async function admitNodeAgentRequest(params: {
-  ctx: Pick<NodeEventContext, "deps" | "logGateway">;
+  ctx: Pick<NodeEventContext, "deps" | "logGateway" | "dedupe">;
   nodeId: string;
   input: Parameters<typeof agentCommandFromGatewayIngress>[0];
   isConnectionCurrent?: NodeEventHandlerOptions["isConnectionCurrent"];
   pending?: Promise<unknown>[];
-  onRejected: () => Promise<void>;
+  idempotencyKey?: string;
+  discardMedia: () => Promise<void>;
 }): Promise<NodeEventHandleResult> {
   const admission = createDeferredCore<boolean>();
   const work = runWithGatewayIndependentRootWorkContinuation(async () => {
     if (params.isConnectionCurrent && !(await params.isConnectionCurrent())) {
       admission.resolve(false);
-      await params.onRejected();
+      await params.discardMedia();
       return;
+    }
+    if (params.idempotencyKey) {
+      const requestKey = `node-agent:${params.nodeId}:${params.idempotencyKey}`;
+      if (params.ctx.dedupe.has(requestKey)) {
+        admission.resolve(true);
+        await params.discardMedia();
+        return;
+      }
+      params.ctx.dedupe.set(requestKey, { ts: Date.now(), ok: true });
     }
     const agentWork = agentCommandFromGatewayIngress(params.input, defaultRuntime, params.ctx.deps);
     admission.resolve(true);
