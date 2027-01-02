@@ -786,7 +786,7 @@ export const en = {
       tokenKeepPrompt: "Discord token already configured. Keep it?",
     },
     googlechat: {
-      allowFromPrompt: "Google Chat allowFrom (users/<id> or raw email; avoid users/<email>)",
+      allowFromPrompt: "Google Chat allowFrom (users/<id>; avoid users/<email>)",
       appUrl: "App URL",
       appUrlRecommended: "App URL (recommended)",
       authMethod: "Google Chat auth method",
@@ -993,8 +993,8 @@ export const en = {
       setupTitle: "Nostr setup",
     },
     irc: {
-      allowFromInvalid: "Use an IRC nick or nick!user@host entry.",
-      allowFromPrompt: "IRC allowFrom (nick or nick!user@host)",
+      allowFromInvalid: "Use an IRC nick!user@host entry.",
+      allowFromPrompt: "IRC allowFrom (nick!user@host)",
       allowlistIntro: "Allowlist IRC DMs by sender.",
       allowlistTitle: "IRC allowlist",
       autoJoinPrompt: "Auto-join IRC channels (optional, comma-separated)",
