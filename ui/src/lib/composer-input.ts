@@ -16,6 +16,7 @@ type ComposerEditorBridge = {
 };
 type ComposerActivation = {
   request: () => void;
+  capturePick?: (next: string) => void;
   prepare: () => Promise<() => boolean>;
 };
 const activations = new WeakMap<HTMLTextAreaElement, ComposerActivation>();
@@ -36,6 +37,11 @@ export function readComposerEditor(input: HTMLTextAreaElement) {
 }
 export function prepareComposerInput(input: HTMLTextAreaElement) {
   return activations.get(input)?.prepare();
+}
+export function captureComposerPick(input: HTMLTextAreaElement | null | undefined, next: string) {
+  if (input && !editors.has(input)) {
+    activations.get(input)?.capturePick?.(next);
+  }
 }
 export function composerInputElement(input: HTMLElement): HTMLElement {
   return input instanceof HTMLTextAreaElement ? (editors.get(input)?.element ?? input) : input;

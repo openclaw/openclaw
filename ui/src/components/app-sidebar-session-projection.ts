@@ -28,6 +28,7 @@ import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import {
   sidebarPinnedSessionRows,
   sidebarSessionPagination,
+  summarizeTeamSessionSlots,
   isListedInPinnedSection,
   type SidebarPinZone,
   visibleSessionChildren,
@@ -42,7 +43,6 @@ import type { SessionDataOwner } from "./session-data.ts";
 import { showsSessionActivity } from "./session-leading-indicator.ts";
 import { resolveSidebarSessionSubtitle } from "./session-row-subtitle.ts";
 import { SidebarProjectionMemo, sameSidebarPresentation } from "./sidebar-projection-cache.ts";
-import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
 
 const SIDEBAR_CREATED_ORDER_CAP = 1_000;
 const windowKeys = [

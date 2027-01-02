@@ -4,7 +4,7 @@ import type { PreparedSessionSourceAssertion } from "../../../config/sessions/se
 import type { SessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { ConversationEntry } from "../../../gateway/agent-prompt.js";
-import type { Model } from "../../../llm/types.js";
+import type { HistoryUsage, Model } from "../../../llm/types.js";
 import type { ReplyMessageJoinObservation } from "../../../sessions/session-controller.message-join-observation.js";
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
@@ -13,6 +13,7 @@ import type { FailoverError } from "../../failover/error.js";
 import type { ModelFallbackRouteResolution } from "../../model-fallback.types.js";
 import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import type { PreparedModelRuntimePluginGeneration } from "../../prepared-model-runtime.types.js";
+import type { ServedAccount } from "../../prompt-cache-keep-warm-candidates.js";
 import type { ReplyDeliveryFactsObserver } from "../../reply-completion.js";
 import type { BoundAgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -22,10 +23,17 @@ import type { SystemAgentToolOptions } from "../../tools/system-agent-tool.js";
 import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
 import type { prepareEmbeddedThinking } from "../utils.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
+import type { MemoryCheckpointContext } from "./memory-checkpoint.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { RunModelWorkState } from "./retry-budget.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
-import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
+import type {
+  EmbeddedRunAttemptParams,
+  EmbeddedRunAttemptResult,
+  NativeAwareEmbeddedRunAttemptParams,
+} from "./types.js";
+
+export type RejectedPrompt = { tokens: number; contextWindow: number };
 
 export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
@@ -57,24 +65,22 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  cleanupMemoryOnRunEnd?: boolean;
+  selectedCliBackend?: string;
   clientConversation?: ConversationEntry[];
   modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;
-  beforeRecoveryCompaction?: (context: {
-    sessionId: string;
-    provider: string;
-    model: string;
-    authProfileId?: string;
-    authProfileIdSource: "auto" | "user";
-    contextTokenBudget: number;
-    signal?: AbortSignal;
-  }) => Promise<string>;
+  beforeRecoveryCompaction?: (context: MemoryCheckpointContext) => Promise<string>;
   disableCompactionRecovery?: true;
+  reuseChatPrompt?: boolean;
+  onlyAccount?: ServedAccount;
   onMemoryFlushModelProgress?: () => void;
+  onReplyUsage?: (usage: HistoryUsage) => void;
   joinObservation?: ReplyMessageJoinObservation;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
   requestedThinkLevel?: RunEmbeddedAgentParams["thinkLevel"];
+  thinkingTurnExplicit?: boolean;
   preparedTtsPreferences?: PreparedTtsPreferences;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;
@@ -116,6 +122,11 @@ export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
 export type SummaryHandOff = { retrying: true } | { failed: FailoverError };
 export type SummaryFallback = { handOff?: SummaryHandOff };
 
+export type CompactedTurnRetry = {
+  contextTokenBudget: number;
+  toolMetas: EmbeddedRunAttemptResult["toolMetas"];
+};
+
 export type EmbeddedRunAttemptInternalParams<
   TAttempt extends NativeAwareEmbeddedRunAttemptParams = EmbeddedRunAttemptParams,
 > = TAttempt &
@@ -127,12 +138,15 @@ export type EmbeddedRunAttemptInternalParams<
     | "runCleanupSettlement"
     | "joinObservation"
     | "onMemoryFlushModelProgress"
+    | "onReplyUsage"
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
+    toolRepeatRecovery?: RunModelWorkState["toolRepeatRecovery"];
     fullAccessConsentSessionId?: string;
-    preserveActiveTurn?: true;
+    preserveActiveTurn?: true | CompactedTurnRetry;
     summaryFallback?: SummaryFallback;
+    rejectedPrompt?: RejectedPrompt;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;
@@ -144,6 +158,8 @@ export type EmbeddedRunAttemptInternalParams<
     compactionCountOwner?: "subscription" | "caller";
     completionCheck?: EmbeddedRunCompletionCheck;
     prepareContinuationRetryCount?: (workspace: { cwd: string }) => void;
+    allowThinkLevelClamp?: boolean;
+    exchangedKeyHash?: string;
   };
 
 export type RunEmbeddedAgentParamsWithSessionFile = RunEmbeddedAgentInternalParams & {

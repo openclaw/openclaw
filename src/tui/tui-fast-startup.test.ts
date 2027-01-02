@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as toolsManager from "../agents/utils/tools-manager.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -118,12 +119,12 @@ function createControlledBackend(overrides: Partial<TuiBackend> = {}) {
 
   return {
     backend,
-    resolveAgents() {
+    resolveAgents(name?: string) {
       agentsGate.resolve({
         defaultId: "main",
         mainKey: "main",
         scope: "per-sender",
-        agents: [{ id: "main" }],
+        agents: [{ id: "main", name }],
       });
     },
     resolveMainHistory() {
@@ -215,6 +216,72 @@ describe("runTui progressive non-blocking startup", () => {
     term.emitInput("\u0004");
     await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
     expect(term.stopped).toBe(true);
+  });
+
+  it("shows a renamed agent live and restores the replacement chat during reconnect", async () => {
+    const { ctrl, runPromise, term } = await startTui("agent:main:main");
+    vi.mocked(ctrl.backend.loadHistory).mockImplementation(async ({ sessionKey }) => ({
+      messages: [],
+      sessionInfo: { key: sessionKey },
+    }));
+    const subscription = createDeferredCore();
+    vi.mocked(ctrl.backend.subscribeSessionEvents!).mockReturnValueOnce(subscription.promise);
+    ctrl.backend.onConnected?.();
+    ctrl.resolveAgents("Molty");
+    try {
+      for (const [field, main, other] of [
+        ["main", "Clawtrice", "Robin"],
+        ["main.identity.name", "Nova", "Robin"],
+        ["other.identity", "Nova", "Pip"],
+        ["other", "Nova", undefined],
+      ] as const) {
+        if (!other) {
+          ctrl.backend.onDisconnected?.("transport lost");
+          vi.mocked(ctrl.backend.loadHistory)
+            .mockClear()
+            .mockReturnValueOnce(ctrl.historyGate.promise);
+          ctrl.backend.onConnected?.();
+          await vi.waitFor(() => expect(ctrl.backend.loadHistory).toHaveBeenCalled());
+          term.writes.length = 0;
+        }
+        vi.mocked(ctrl.backend.listAgents).mockResolvedValue({
+          defaultId: "main",
+          mainKey: "main",
+          scope: "per-sender",
+          agents: [{ id: "main", name: main }, ...(other ? [{ id: "other", name: other }] : [])],
+        });
+        if (!other) {
+          vi.mocked(ctrl.backend.loadHistory).mockResolvedValue({
+            messages: [{ role: "assistant", content: [{ type: "text", text: "back in main" }] }],
+            sessionInfo: { key: "agent:main:main" },
+          });
+        }
+        ctrl.backend.onEvent?.({
+          event: "config.changed",
+          payload: { changedPaths: [`agents.entries.${field}`] },
+        });
+        const switching = field.startsWith("other.");
+        if (switching) {
+          term.emitInput("/agent other");
+          term.emitInput("\r");
+        }
+        const agent = switching ? `other (${other})` : `main (${main})`;
+        await vi.waitFor(() =>
+          expect(term.renderedText()).toContain(`agent ${agent} | session main`),
+        );
+        if (field === "main") {
+          subscription.resolve();
+          await vi.waitFor(() => expect(term.renderedText()).toContain("local ready"));
+          expect(term.renderedText()).not.toContain("agent main (Molty)");
+        } else if (!other) {
+          ctrl.historyGate.resolve({ messages: [] });
+          await vi.waitFor(() => expect(term.renderedText()).toContain("back in main"));
+        }
+      }
+    } finally {
+      term.emitInput("\u0004");
+      await runPromise;
+    }
   });
 
   it("queues a prompt submitted while connecting/hydrating and sends it once after history loads", async () => {
@@ -341,6 +408,22 @@ describe("runTui progressive non-blocking startup", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("cancels an unfinished tool download on exit", async () => {
+    const ensureTool = vi.spyOn(toolsManager, "ensureTool").mockImplementation(
+      async (_tool, signal) =>
+        await new Promise((resolve) => {
+          signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+        }),
+    );
+    const { runPromise, term } = await startTui("agent:main:main");
+    await vi.waitFor(() => expect(ensureTool).toHaveBeenCalledOnce());
+    term.emitInput("\u0003");
+    term.emitInput("\u0003");
+    await runPromise;
+    expect(ensureTool.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(term.stopped).toBe(true);
   });
 
   it("stays responsive and sends messages when background metadata RPCs fail", async () => {

@@ -18,4 +18,13 @@ extension OpenClawChatSQLiteTranscriptCache {
             OpenClawChatSessionSettingsExpectation.self,
             from: Data(raw.utf8))
     }
+
+    nonisolated static func encodeMentions(_ mentions: [OpenClawChatHumanMention]) -> String? {
+        guard !mentions.isEmpty, let data = try? JSONEncoder().encode(mentions) else { return nil }
+        return String(bytes: data, encoding: .utf8)
+    }
+
+    nonisolated static func decodeMentions(_ raw: String?) -> [OpenClawChatHumanMention] {
+        raw.flatMap { try? JSONDecoder().decode([OpenClawChatHumanMention].self, from: Data($0.utf8)) } ?? []
+    }
 }

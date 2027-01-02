@@ -1,10 +1,14 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
+import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
+import { createHostWorkspaceEditTool } from "../agents/agent-tools.read.js";
+import { createApplyPatchTool } from "../agents/apply-patch.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { prepareReplyWorkspace } from "../auto-reply/reply/reply-workspace.js";
 import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
@@ -12,8 +16,10 @@ import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/sessi
 import { appendExactAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { MOLTY_IDENTITY } from "../shared/first-run-welcome.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import * as chatSend from "./server-methods/chat-send-handler.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
+import { writeGatewayConfig } from "./test-helpers.config-runtime.js";
 import {
   dispatchInboundMessageMock,
   gatewayReplyMock,
@@ -33,22 +39,24 @@ let stopApplyingConfig: (() => void) | undefined;
 beforeEach(async () => {
   await getHarness().server.startupSettled;
   stopApplyingConfig = registerRuntimeConfigWriteListener((event) => {
-    getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
+    const recovery = event.sourceConfig.agents?.entries?.main?.identity?.name === "Nova";
+    getRuntimeConfigWriteApplication(event)
+      ?.claim()
+      ?.settle(recovery ? "applied-restart-required" : "applied");
   });
 });
 afterEach(() => {
   stopApplyingConfig?.();
-  testState.agentConfig = undefined;
   testState.agentsConfig = undefined;
 });
 
-test("fresh setup opens a saved welcome without completing workspace bootstrap", async ({
+test("fresh setup keeps bootstrap pending and saves explicit workspace renames", async ({
   signal,
 }) => {
   const { dir } = await createSessionStoreDir();
-  const workspace = path.join(dir, "welcome-workspace");
+  const workspace = path.join(dir, "workspace");
   const defaults = { workspace };
-  testState.agentConfig = defaults;
+  await writeGatewayConfig({ agents: { defaults } });
   const welcomeSessionKey = "agent:main:dashboard:welcome";
   const prepare = () =>
     prepareReplyWorkspace({
@@ -102,9 +110,135 @@ test("fresh setup opens a saved welcome without completing workspace bootstrap",
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     expect((await prepare()).bootstrapPending).toBe(true);
     expect(await fs.readFile(identityPath, "utf8")).toBe(stockIdentity);
+
+    const file = identityPath;
+    await fs.writeFile(file, "- Name: Molty\n- Vibe: Friendly\n");
+    const notices = {
+      saved: "OpenClaw saved the new name in agent settings.",
+      recovery: expect.stringContaining("saved and live. Restart the Gateway to recover"),
+      superseded: expect.stringContaining("couldn’t confirm"),
+      managed: expect.stringContaining("settings are managed externally"),
+    };
+    for (const [chat, before, name, outcome] of [
+      [sessionKey, "Molty", "Clawtrice", "saved"],
+      ["agent:main:main", "Clawtrice", "Nova", "recovery"],
+      ["agent:main:main", "Nova", "River", "superseded"],
+      ["agent:main:main", "Pip  Fox", "Sage", "managed"],
+    ] as const) {
+      const superseded = outcome === "superseded";
+      let receipt: unknown;
+      gatewayReplyMock.mockImplementationOnce(async (ctx, opts) => {
+        const tool = createHostWorkspaceEditTool(workspace);
+        if (superseded) {
+          const execute = tool.execute;
+          tool.execute = async (...args) => {
+            const result = await execute(...args);
+            await fs.writeFile(file, "- Name: Pip Fox\n- Vibe: Friendly\n");
+            return result;
+          };
+        }
+        const [edit, patch] = finalizeAgentTools({
+          tools: [tool, createApplyPatchTool({ cwd: workspace })],
+          wrapBeforeToolCallHook: chat === sessionKey,
+          hookContext: {
+            agentId: "main",
+            trigger: "user",
+            workspaceDir: workspace,
+            requester: { senderIsOwner: ctx.TurnGrant?.owner },
+          },
+        });
+        assert.isDefined(edit);
+        const result = await withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: chat,
+            operatorAuthority: opts?.operatorAuthority,
+            receiptAuthority: () => signal.throwIfAborted(),
+          },
+          async () => {
+            const rename = () =>
+              edit.execute(`edit-${name}`, {
+                path: name === "Nova" ? `${workspace}/./IDENTITY.md` : "IDENTITY.md",
+                edits: [{ oldText: `- Name: ${before}`, newText: `- Name: ${name}` }],
+              });
+            if (outcome === "managed") {
+              return withEnvAsync({ OPENCLAW_CONFIG_READONLY: "1" }, rename);
+            }
+            const edited = await rename();
+            if (superseded) {
+              assert.isDefined(patch);
+              await patch.execute("reformat", {
+                input: [
+                  "*** Begin Patch",
+                  "*** Delete File: IDENTITY.md",
+                  "*** Add File: IDENTITY.md",
+                  "+# Identity",
+                  "+- Name: Pip  Fox",
+                  "+- Vibe: Friendly",
+                  "*** End Patch",
+                ].join("\n"),
+              });
+            }
+            return edited;
+          },
+        );
+        receipt = result.content;
+        return { text: "Done." };
+      });
+      const runId = `welcome-rename-${name}`;
+      expect(
+        await rpcReq(ws, "chat.send", {
+          sessionKey: chat,
+          idempotencyKey: runId,
+          message: `I'd like to call you ${name}.`,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await rpcReq(ws, "agent.wait", { runId }, signal)).toMatchObject({
+        ok: true,
+        payload: { status: "ok" },
+      });
+      const saved = await fs.readFile(file, "utf8");
+      expect(saved).toContain(superseded ? "# Identity\n- Name: Pip  Fox" : `- Name: ${name}`);
+      expect(saved).toContain("- Vibe: Friendly");
+      expect.soft(receipt).toContainEqual({ type: "text", text: notices[outcome] });
+      if (outcome === "managed") {
+        expect(receipt).toContainEqual({
+          type: "text",
+          text: expect.stringContaining("Successfully replaced"),
+        });
+      }
+      const expected = superseded || outcome === "managed" ? "Nova" : name;
+      expect.soft(await rpcReq(ws, "agents.list", {})).toMatchObject({
+        payload: { agents: [{ id: "main", name: expected, identity: { name: expected } }] },
+      });
+      expect.soft(await rpcReq(ws, "agent.identity.get", { agentId: "main" })).toMatchObject({
+        payload: { name: expected, avatar: MOLTY_IDENTITY.avatar },
+      });
+    }
   } finally {
     await closeGatewayTestWebSocket(ws);
   }
+});
+
+test("an identical rename warns when a different name will load after restart", async () => {
+  const { saveAgentIdentityEdit } = await import("./server-methods/agents-config-mutations.js");
+  const { dir: workspace } = await createSessionStoreDir();
+  const config = (name: string) => ({
+    agents: { entries: { main: { workspace, identity: { name } } } },
+  });
+  const live = config("Slate");
+  const content = "- Name: Slate";
+  const edit = (saved: string, after = content) =>
+    saveAgentIdentityEdit(
+      live,
+      { getRuntimeConfig: () => live, getAcceptedConfigSource: () => config(saved) },
+      "main",
+      { filePath: path.join(workspace, "IDENTITY.md"), before: content, content: after },
+      vi.fn(),
+    );
+  expect(await edit("Iris")).toContain("Update the name there to keep it after a restart");
+  expect(await edit("Slate")).toBeUndefined();
+  expect(await edit("Iris", `${content}\n- Vibe: Friendly`)).toBeUndefined();
 });
 
 test("a name chosen during setup is kept and the welcome speaks as that agent", async () => {
@@ -127,7 +261,6 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
     expect(start.ok).toBe(false);
     expect(prompt).toContain("Hey, I’m Ada, your OpenClaw agent.");
     expect(prompt).not.toContain("Molty");
-    // Bootstrap routing keys on this to keep BOOTSTRAP.md out of the welcome turn.
     expect(provenance).toMatchObject({ kind: "internal_system", sourceTool: "first_run_welcome" });
     const history = await rpcReq<{ messages: Array<{ role: string }> }>(ws, "chat.history", {
       sessionKey,

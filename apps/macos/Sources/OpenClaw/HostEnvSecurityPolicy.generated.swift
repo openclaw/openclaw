@@ -469,6 +469,7 @@ enum HostEnvSecurityPolicy {
         "PYTHONUSERBASE",
         "REDIS_URL",
         "REQUESTS_CA_BUNDLE",
+        "RSYNC_RSH",
         "RUSTC_WRAPPER",
         "RUSTFLAGS",
         "RUSTUP_DIST_ROOT",

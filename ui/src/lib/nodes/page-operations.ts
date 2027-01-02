@@ -125,18 +125,20 @@ function isCurrentNodesRequest(
   return state.connected && state.client === client && state.requestGeneration === generation;
 }
 
-export function loadNodes(state: InventoryState, opts?: { quiet?: boolean }) {
+type InventoryReadOptions = { quiet?: boolean; onSettled?: () => void };
+
+export function loadNodes(state: InventoryState, opts?: InventoryReadOptions) {
   return loadInventory(state, "nodes", opts);
 }
 
-export function loadDevices(state: InventoryState, opts?: { quiet?: boolean }) {
+export function loadDevices(state: InventoryState, opts?: InventoryReadOptions) {
   return loadInventory(state, "devices", opts);
 }
 
 async function loadInventory(
   state: InventoryState,
   kind: "nodes" | "devices",
-  opts?: { quiet?: boolean },
+  opts?: InventoryReadOptions,
 ) {
   const client = state.client;
   if (!client || !state.connected) {
@@ -179,6 +181,7 @@ async function loadInventory(
       state[loading] = false;
       const queued = state[queuedRefresh];
       state[queuedRefresh] = "none";
+      opts?.onSettled?.();
       if (queued !== "none") {
         await loadInventory(state, kind, { quiet: queued === "quiet" });
       }

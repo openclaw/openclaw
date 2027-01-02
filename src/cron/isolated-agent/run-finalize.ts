@@ -1,6 +1,9 @@
 import { asPositiveFiniteNumber as resolvePositiveContextTokens } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { hasOwedSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import {
+  hasAcceptedSessionSpawn,
+  hasOwedSessionSpawn,
+} from "../../agents/accepted-session-spawn.js";
 import { listChatRunningSessions } from "../../agents/bash-tools.exec-notify.js";
 import {
   formatMcpCatalogMissMessage,
@@ -90,7 +93,20 @@ export async function finalizeCronRun(params: {
   recoveryError?: string;
 }): Promise<RunCronAgentTurnResult> {
   const { prepared, execution, recoveryClassification, recoveryError } = params;
+  const onResultReady = () =>
+    prepared.input.onExecutionPhase?.({ jobId: prepared.input.job.id, phase: "result_ready" });
+  if (
+    prepared.deliveryRequested &&
+    !hasAcceptedSessionSpawn(execution.runResult.acceptedSessionSpawns)
+  ) {
+    onResultReady();
+  }
   const finalRunResult = execution.runResult;
+  // A denial from another attempt belongs in diagnostics, not ahead of the selected failure.
+  const failureSignal = finalRunResult.meta?.failureSignal ?? execution.carriedExecDenial;
+  const diagnosticResult = execution.carriedExecDenial
+    ? { ...finalRunResult, meta: { ...finalRunResult.meta, failureSignal } }
+    : finalRunResult;
   const replyDisposition = finalRunResult.meta?.terminalReply?.disposition ?? "empty";
   const pendingContinuation = hasPendingAutomationContinuation(finalRunResult.meta);
   const includeReasoning = prepared.agentPayload?.includeReasoning === true;
@@ -235,7 +251,7 @@ export async function finalizeCronRun(params: {
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
-        createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
+        createCronRunDiagnosticsFromAgentResult(diagnosticResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("cron-setup", params.abortReason()),
       ),
       ...telemetry,
@@ -246,7 +262,10 @@ export async function finalizeCronRun(params: {
     notices,
     terminalReplyDisposition: replyDisposition,
     runLevelError: finalRunResult.meta?.error,
-    failureSignal: finalRunResult.meta?.failureSignal,
+    failureSignal:
+      finalRunResult.meta?.error || finalRunResult.meta?.aborted
+        ? finalRunResult.meta.failureSignal
+        : failureSignal,
     finalAssistantVisibleText:
       replyDisposition === "visible" ? finalRunResult.meta?.finalAssistantVisibleText : undefined,
     preferFinalAssistantVisibleText: (
@@ -270,7 +289,7 @@ export async function finalizeCronRun(params: {
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
-        createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
+        createCronRunDiagnosticsFromAgentResult(diagnosticResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("agent-run", error),
       ),
       ...telemetry,
@@ -310,7 +329,7 @@ export async function finalizeCronRun(params: {
       deliveryPayloads = [{ text: error }];
     }
   }
-  const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
+  const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(diagnosticResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",
   });
   const runningCommandIds = listChatRunningSessions({
@@ -465,7 +484,9 @@ export async function finalizeCronRun(params: {
     deps: prepared.input.deps,
     job: prepared.input.job,
     deliveryAttemptFence: prepared.input.deliveryAttemptFence,
+    onResultReady,
     agentId: prepared.agentId,
+    workspaceDir: prepared.workspaceDir,
     agentSessionKey: prepared.agentSessionKey,
     sourceSessionKey: prepared.sourceSessionKey,
     sourceSessionGeneration: prepared.sourceSessionGeneration,

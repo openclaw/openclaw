@@ -60,7 +60,7 @@ export class GatewaySpeechPlayback {
       return this.audio;
     }
     const audio = new Audio(
-      "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==",
+      "data:audio/wav;base64,UklGRjQAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA",
     );
     this.audio = audio;
     const priming = audio.play();

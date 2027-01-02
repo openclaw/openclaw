@@ -7,6 +7,7 @@ import {
   type UserMessage,
 } from "../../../llm/types.js";
 import {
+  appendCurrentInboundContext,
   isOpenClawSystemUpdateMessage,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   STEERING_RUNTIME_CONTEXT,
@@ -41,36 +42,6 @@ export type RuntimeContextCustomMessage = {
       };
   timestamp: number;
 };
-
-export function appendCurrentInboundContext(
-  context: CurrentInboundPromptContext | undefined,
-  fragments: RuntimeContextFragment[],
-  legacyText = fragments.map((fragment) => fragment.text).join("\n\n"),
-): CurrentInboundPromptContext {
-  const inline = context?.promptJoiner === " ";
-  const append = (text?: string) =>
-    (inline ? [legacyText, text] : [text, legacyText]).filter(Boolean).join("\n\n");
-  return {
-    ...context,
-    text: append(context?.text),
-    ...(context?.participationAssessed
-      ? {
-          participationAssessed: {
-            text: append(context.participationAssessed.text),
-            fragments: [...context.participationAssessed.fragments, ...fragments],
-          },
-        }
-      : {}),
-    ...(context?.resumableText !== undefined
-      ? { resumableText: append(context.resumableText) }
-      : {}),
-    fragments: [
-      ...(context?.fragments ??
-        (context?.text ? [{ kind: "conversation-data" as const, text: context.text }] : [])),
-      ...fragments,
-    ],
-  };
-}
 
 export function buildCurrentInboundPrompt(params: {
   context: CurrentInboundPromptContext | undefined;

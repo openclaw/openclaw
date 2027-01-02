@@ -26,10 +26,10 @@ import type { SessionEntry } from "../../../config/sessions/types.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { forceKillAdmittedSession } from "../../../gateway/session-force-kill.js";
 import {
   admittedSessionSnapshot,
   forceKillTestContext,
+  forceKillWithSnapshot,
   startForceKillTestCommand,
 } from "../../../gateway/session-force-kill.test-support.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
@@ -1460,6 +1460,67 @@ describe("killSubagentRunAdmin", () => {
     },
   );
 
+  it.each(["active", "newer attempt"] as const)(
+    "handles a rolled-back completion after readback when the run is %s",
+    async (nextState) => {
+      const { run } = await storedRun(`reply-readback-${nextState}`, {
+        expectsCompletionMessage: true,
+        startedAt: 100,
+      });
+      const failure = new SqliteWorkerError("completion write interrupted", "outcome-unknown");
+      onPersistenceWrite(
+        vi.fn().mockImplementationOnce(() => {
+          throw failure;
+        }),
+      );
+      const terminalReply = { disposition: "visible", text: "Research complete." } as const;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await expect(
+          subagentRegistry.completeSubagentRunWithRecovery(
+            {
+              runId: run.runId,
+              startedAt: 100,
+              endedAt: 150,
+              outcome: { status: "ok" },
+              reason: SUBAGENT_ENDED_REASON_COMPLETE,
+              terminalReply,
+              triggerCleanup: false,
+              suppressSessionEffects: true,
+            },
+            "subagent-wait",
+          ),
+        ).rejects.toMatchObject({ cause: failure, outcome: "unknown" });
+        await expect(fixture.settle()).rejects.toSatisfy(
+          (error: AggregateError) =>
+            error.errors.length > 0 && error.errors.every((item) => item.cause === failure),
+        );
+        await registryPersistence.restoreUncertainSubagentWrites(subagentRuns);
+        if (nextState === "newer attempt") {
+          await publishRun(run.runId, (current) => ({
+            ...current,
+            execution: { ...current.execution, status: "running", startedAt: 200 },
+          }));
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+        await fixture.settle();
+        if (nextState === "active") {
+          expect(subagentRuns.get(run.runId)).toMatchObject({
+            execution: { status: "terminal", outcome: { status: "ok" } },
+            completion: { terminalReply },
+          });
+        } else {
+          expect(subagentRuns.get(run.runId)?.execution).toMatchObject({
+            status: "running",
+            startedAt: 200,
+          });
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["unknown", "unpublished"] as const)(
     "automatically reconciles a generic %s registry write",
     async (fault) => {
@@ -2446,7 +2507,7 @@ describe("killSubagentRunAdmin", () => {
   function forceKillParent(run: SubagentRunRecord, storePath?: string) {
     const cfg = cfgWithSessionStore(storePath);
     const sessionKey = run.requesterSessionKey;
-    return forceKillAdmittedSession({
+    return forceKillWithSnapshot({
       context: forceKillTestContext(cfg),
       sessionKey,
       snapshot: admittedSessionSnapshot({
@@ -2487,7 +2548,9 @@ describe("killSubagentRunAdmin", () => {
       }),
     );
 
-    await forceKillParent(run, storePath).cleanup;
+    await (
+      await forceKillParent(run, storePath)
+    ).cleanup;
 
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
@@ -2508,7 +2571,7 @@ describe("killSubagentRunAdmin", () => {
       storePath,
     );
     const request = new AsyncWorkScope();
-    const { cleanup } = request.run(() => forceKillParent(run, storePath));
+    const { cleanup } = await request.run(() => forceKillParent(run, storePath));
     await request.drain();
     await cleanup;
 
@@ -2550,7 +2613,7 @@ describe("killSubagentRunAdmin", () => {
     onTestFinished(() => retireSessionControllerInput(replacement));
 
     using scans = vi.spyOn(systemEvents, "peekExecRequestSystemEventEntries");
-    const { receipt, cleanup } = forceKillParent(run);
+    const { receipt, cleanup } = await forceKillParent(run);
     const immediateScans = scans.mock.calls.length;
     expect(commands.every((command) => command.signal.aborted)).toBe(true);
     await cleanup;

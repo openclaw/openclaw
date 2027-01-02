@@ -15,6 +15,7 @@ type SessionSendDelivery = {
   target: SessionSendDeliveryEndpoint;
   sandboxed: boolean;
   message: string;
+  oneWay?: boolean;
 };
 
 type Admission = { delivery: SessionSendDelivery };
@@ -30,6 +31,10 @@ export function withSessionSendDelivery<T>(value: Admission, run: () => T): T {
 export function bindSessionSendDeliveryContext<T>(run: () => T): () => T {
   const value = admission.getStore();
   return () => admission.run(value, run);
+}
+
+export function sessionSendReplyBelongsToPeer({ source, target }: Admission["delivery"]): boolean {
+  return source.sessionKey !== target.sessionKey || source.agentId !== target.agentId;
 }
 
 export function readSessionSendDeliveryAdmission(params: {

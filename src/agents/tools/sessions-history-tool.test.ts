@@ -632,8 +632,20 @@ it("omits Claude CLI tool blocks and signature-only thinking only for conversati
     const { messages } = readHistoryDetails(
       await tool.execute("claude-import", { sessionKey: "main", ...params }),
     );
+    const shownReasoning = { type: "thinking", thinking: "Check the result" };
     expect(messages).toEqual([
-      params.conversationOnly ? { ...imported, content: [reasoning, answer] } : imported,
+      {
+        ...imported,
+        content: params.conversationOnly
+          ? [shownReasoning, answer]
+          : [
+              { type: "thinking", thinking: "" },
+              { type: "redacted_thinking" },
+              ...imported.content.slice(2, 4),
+              shownReasoning,
+              answer,
+            ],
+      },
     ]);
   }
 });

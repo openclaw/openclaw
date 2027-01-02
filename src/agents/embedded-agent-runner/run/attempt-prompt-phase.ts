@@ -1,6 +1,7 @@
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { savesMemoryNotes } from "../../../auto-reply/reply/memory-flush-plan.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
@@ -16,6 +17,11 @@ import {
   runBeforeAgentRunGate,
 } from "../../harness/before-agent-run.js";
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
+import {
+  noteServedRoute,
+  promptCacheKeepWarmCandidateKey,
+} from "../../prompt-cache-keep-warm-candidates.js";
+import { scheduleOwedNotes } from "../../session-maintenance/owed-notes.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import {
@@ -24,9 +30,11 @@ import {
 } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { buildAssistantMessage } from "../../stream-message-shared.js";
+import { createUtilityCheckpointWriter } from "../../utility-checkpoint.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
+import { readAttemptAccount } from "../session-fork-request.js";
 import {
   persistToolResultProjections,
   persistSessionSystemPrompt,
@@ -50,11 +58,13 @@ import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcr
 import { captureOverflowSystemPrompt } from "./context-recovery-state.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
 import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
+import { reportOmittedHistory } from "./omitted-history-notice.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
 import {
   estimateLlmBoundaryTokenPressure,
   resolvePersistedRequestAnchor,
 } from "./preemptive-compaction.js";
+import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
@@ -128,7 +138,7 @@ export async function runEmbeddedAttemptPromptPhase(
   let requestBoundaryCompacted = false;
   let engineCompactionRequested = false;
   const useRequestBoundary =
-    compactionEnabled &&
+    (compactionEnabled || attempt.rejectedPrompt !== undefined) &&
     attempt.operation !== "settled-tool-finalization" &&
     attempt.trigger !== "memory";
 
@@ -390,6 +400,8 @@ export async function runEmbeddedAttemptPromptPhase(
           authStorage: attempt.authStorage,
         }),
         extraParams: effectiveExtraParams,
+        resolveCachePreference: (target) =>
+          attempt.runtimePlan?.transport?.resolveCachePreference?.(target),
         model: attempt.model,
         modelId: attempt.modelId,
         provider: attempt.provider,
@@ -554,15 +566,23 @@ export async function runEmbeddedAttemptPromptPhase(
     publishDispatchState(state);
 
     if (!state.skipPromptSubmission) {
+      const readCurrentSpeed = () =>
+        typeof attempt.fastMode === "function" ? attempt.fastMode() : attempt.fastMode;
+      let lastRequestSpeed: ReturnType<typeof readCurrentSpeed>;
+      const readRequestSpeed = () => lastRequestSpeed ?? readCurrentSpeed();
       const beforeBoundaryCompaction = useRequestBoundary
         ? buildAttemptMemoryCheckpoint(
             attempt,
             promptContext.contextTokenBudget,
             runAbortController.signal,
+            readRequestSpeed,
           )
         : undefined;
       await submitEmbeddedAttemptPrompt({
         beforePrompt: prepareNotice,
+        onForegroundRequest: () => {
+          lastRequestSpeed = readCurrentSpeed();
+        },
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),
         attempt,
         registration: preparedStreamRuntime.stream.registration,
@@ -589,8 +609,37 @@ export async function runEmbeddedAttemptPromptPhase(
                 resolveOutputTokens: sessionRuntime.transport.resolveOutputTokens,
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
+                imageSessionKey: promptImageSessionKey(attempt),
                 projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
+                modelSwitch: preparedStreamRuntime.history.modelSwitch,
+                shortenedHistory:
+                  forkHistoryBounded ||
+                  preparedStreamRuntime.history.windowedHistory === true ||
+                  preparedStreamRuntime.history.historyShortened === true,
+                discardsHistory: attempt.sessionForkRequest !== undefined,
+                savesNotesAfterTurn: !attempt.sessionForkRequest && !attempt.oneShotCliRun,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
+                turnSignal: attempt.abortSignal,
+                savesNotes: () =>
+                  savesMemoryNotes({
+                    cfg: attempt.config,
+                    contextWindowTokens: promptContext.contextTokenBudget,
+                    sessionKey: attempt.sessionKey,
+                    writable: !sandbox?.enabled || sandbox.workspaceAccess === "rw",
+                  }),
+                createLateSummaryWriter: () =>
+                  createUtilityCheckpointWriter({
+                    config: attempt.config,
+                    agentId: sessionAgentId,
+                    route: {
+                      provider: attempt.provider,
+                      model: attempt.modelId,
+                      authProfileId: attempt.authProfileId,
+                    },
+                    timeoutMs: input.sessionLock.compactionTimeoutMs,
+                    operatorAuthority: readRunOperatorAuthority(attempt),
+                    assertCurrent: promptAssembly.assertHostActive,
+                  }),
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
                 ...(beforeBoundaryCompaction ? { beforeBoundaryCompaction } : {}),
                 ...(attempt.sessionKey
@@ -636,6 +685,20 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
+                holdCompactionReadiness: () => {
+                  const operation = attempt.replyOperation;
+                  if (operation?.phase !== "running") {
+                    return undefined;
+                  }
+                  const releaseReadiness = operation.holdBackendReadiness();
+                  return () => {
+                    if (!requestBoundaryCompacted) {
+                      releaseReadiness();
+                    }
+                  };
+                },
+                onHistoryOmitted: () => reportOmittedHistory(attempt),
+                rejectedPrompt: attempt.rejectedPrompt,
                 ...(attempt.summaryFallback
                   ? {
                       onFallbackRequested: (failure: FailoverError) => {
@@ -726,6 +789,18 @@ export async function runEmbeddedAttemptPromptPhase(
         toolResultPromptProjectionState,
         trajectoryRecorder,
       });
+      if (useRequestBoundary && attempt.sessionKey && !attempt.sessionForkRequest) {
+        noteServedRoute(
+          promptCacheKeepWarmCandidateKey(sessionAgentId, attempt.sessionKey),
+          {
+            provider: attempt.provider,
+            model: attempt.modelId,
+            fastMode: readRequestSpeed(),
+            ...readAttemptAccount(attempt),
+          },
+          Date.now(),
+        );
+      }
     }
     publishDispatchState(state);
   } catch (error) {
@@ -757,6 +832,9 @@ export async function runEmbeddedAttemptPromptPhase(
     }
   } finally {
     stopAcceptingSteerMessages();
+    if (useRequestBoundary && !attempt.sessionForkRequest) {
+      void scheduleOwedNotes({ agentId: sessionAgentId, agentDir: input.agentDir }, attempt);
+    }
   }
 
   if (requestBoundaryCompacted) {

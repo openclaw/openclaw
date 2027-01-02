@@ -45,3 +45,19 @@ it("formats chat labels and context accessibility text with the UI locale", () =
     view.unmount();
   }
 });
+
+it("advances a relative time in place", async () => {
+  const now = Date.UTC(2026, 9, 26, 12);
+  vi.useFakeTimers({ now });
+  const view = mountSolid(() => <ChatTimestamp timestamp={now - 60_000} />);
+  try {
+    const time = view.container.querySelector("time");
+    expect(time?.textContent).toBe("1m ago");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(view.container.querySelector("time")).toBe(time);
+    expect(time?.textContent).toBe("2m ago");
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});

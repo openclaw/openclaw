@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TranscriptNotContinuableError } from "../../packages/agent-core/src/errors.js";
 import { FailoverError } from "../agents/failover/error.js";
+import { TranscriptContinuationUnsupportedError } from "../agents/model-fallback-transcript-continuation.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -22,6 +24,49 @@ beforeEach(() => {
   resetCommandQueueStateForTest();
 });
 afterEach(resetCommandQueueStateForTest);
+
+it.each([
+  {
+    reason: "a skipped backup",
+    error: new TranscriptContinuationUnsupportedError("CLI"),
+    modelFallbackCandidate: true,
+    reports: 0,
+  },
+  {
+    reason: "an unsupported runtime outside fallback",
+    error: new TranscriptContinuationUnsupportedError("CLI"),
+    modelFallbackCandidate: false,
+    reports: 1,
+  },
+  {
+    reason: "a terminal transcript error with the same code",
+    error: new TranscriptNotContinuableError("assistant"),
+    modelFallbackCandidate: true,
+    reports: 1,
+  },
+  {
+    reason: "an unrelated error with the same name",
+    error: Object.assign(new Error("task failed"), {
+      name: "TranscriptContinuationUnsupportedError",
+    }),
+    modelFallbackCandidate: true,
+    reports: 1,
+  },
+])(
+  "reports $reports lane errors for $reason",
+  async ({ error, modelFallbackCandidate, reports }) => {
+    await expect(
+      enqueueCommandInLane(
+        "nested",
+        async () => {
+          throw error;
+        },
+        { taskIdentity: { taskKind: "turn", modelFallbackCandidate } },
+      ),
+    ).rejects.toBe(error);
+    expect(laneErrorLines()).toHaveLength(reports);
+  },
+);
 
 it("does not report a session authority refusal as a model fallback candidate", async () => {
   const error = new Error("Session target preparation outlived its attempt", {

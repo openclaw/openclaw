@@ -20,7 +20,10 @@ import {
 import type { AcceptedCompactionSuccessor } from "../compaction-successor.js";
 import { log } from "../logger.js";
 import { buildOutputLimitNoticeText } from "./incomplete-turn-recovery.js";
-import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
+import type {
+  CompactedTurnRetry,
+  RunEmbeddedAgentParamsWithSessionFile,
+} from "./internal-params.js";
 import {
   buildContextEngineCompactionSessionTarget,
   prepareInitialSessionWriter,
@@ -34,7 +37,7 @@ type ActivePrompt = {
   internal: boolean;
   replayCurrentTranscript?: EmbeddedRunAttemptParams["replayCurrentTranscript"];
   includeToolFailureInstruction?: true;
-  preserveActiveTurn?: true;
+  preserveActiveTurn?: true | CompactedTurnRetry;
   afterRepetition?: true;
 };
 
@@ -192,10 +195,12 @@ export async function createEmbeddedRunSessionPromptState(input: {
       });
     recorder.markRuntimePersistencePending(observedPersistence);
   };
-  const canReplayCurrentUserTurn = () => {
+  const canReplayCurrentUserTurn = (tailSettled: boolean) => {
     const recorder = params.userTurnTranscriptRecorder;
     return (
-      !activePrompt.internal && activePrompt.persisted && Boolean(persistedUserTurnKey(recorder))
+      (tailSettled || !activePrompt.internal) &&
+      activePrompt.persisted &&
+      Boolean(persistedUserTurnKey(recorder))
     );
   };
   const continueTranscript = (options?: {
@@ -214,7 +219,12 @@ export async function createEmbeddedRunSessionPromptState(input: {
     const restoreClientPrompt =
       question !== undefined &&
       params.userTurnTranscriptRecorder?.getPersistedMessage?.()?.content === question;
-    if (!restoreClientPrompt && !options?.unsettledTail && canReplayCurrentUserTurn()) {
+    if (
+      !restoreClientPrompt &&
+      !options?.unsettledTail &&
+      canReplayCurrentUserTurn(options?.unsettledTail === false)
+    ) {
+      activePrompt.internal = false;
       activePrompt.replayCurrentTranscript = activePrompt.includeToolFailureInstruction
         ? "with_tool_failure_instruction"
         : true;
@@ -348,8 +358,11 @@ export async function createEmbeddedRunSessionPromptState(input: {
     activateInternalPrompt,
     activateCompactionContinuation,
     clearCompactionContinuation,
-    markOwnedTranscriptRetry: () => {
+    markOwnedTranscriptRetry: (retry?: CompactedTurnRetry) => {
       settleOwnedTranscriptProjection = true;
+      if (retry && activePrompt.preserveActiveTurn) {
+        activePrompt.preserveActiveTurn = retry;
+      }
     },
     settleOwnedTranscriptProjection: async (
       target: AgentRunSessionTarget | undefined,

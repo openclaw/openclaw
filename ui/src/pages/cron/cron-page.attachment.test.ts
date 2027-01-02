@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { waitForElement } from "./cron-assertions.test-support.ts";
 import {
   createContext,
   createGateway,
@@ -37,7 +38,7 @@ describe("CronPage lifecycle", () => {
     try {
       expect(request).not.toHaveBeenCalled();
       document.body.append(page);
-      page.querySelector<HTMLButtonElement>('[data-test-id="cron-new-task"]')!.click();
+      (await waitForElement(page, '[data-test-id="cron-new-task"]')).click();
       await waitForCronPage(() =>
         expect(page.querySelector('[data-chat-model-select="true"]')).not.toBeNull(),
       );

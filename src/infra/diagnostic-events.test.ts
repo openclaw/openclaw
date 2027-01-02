@@ -17,6 +17,7 @@ import {
   emitTrustedSkillUsedDiagnosticEvent as emitSkill,
   emitTrustedSecurityEvent as emitSecurity,
   emitWorkerRequestDiagnosticEvent,
+  getCompletedSubagentRunTrace,
   hasPendingInternalDiagnosticEvent as hasPending,
   isInternalDiagnosticEventMetadata as isInternal,
   isDiagnosticsEnabled as isEnabled,
@@ -25,6 +26,9 @@ import {
   onTrustedInternalDiagnosticEvent as onTrusted,
   onTrustedToolExecutionEvent as onTool,
   resetDiagnosticEventsForTest as resetEvents,
+  runWithMessageTraceScope,
+  runWithPreparedMessageTrace,
+  runWithSubagentDiagnostics,
   setDiagnosticsEnabledForProcess as setEnabled,
   waitForDiagnosticEventsDrained as drain,
   type DiagnosticEventMetadata as Metadata,
@@ -37,10 +41,13 @@ import { markTrustedOtelDiagnosticListener } from "./diagnostic-otel-listener-pr
 import { markHostPluginUsageDiagnosticEvent } from "./diagnostic-plugin-usage-provenance.js";
 import { resolveCoreSemanticRunProgressDiagnosticMetadata } from "./diagnostic-semantic-run-progress.js";
 import {
+  createChildDiagnosticTraceContext,
   createDiagnosticTraceContext as createTrace,
   formatDiagnosticTraceparent as formatTraceparent,
+  getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext as withTrace,
 } from "./diagnostic-trace-context.js";
+import { diagnosticTraceHandoff } from "./diagnostic-trace-origin.js";
 import {
   type DiagnosticTracePropagationBridge as PropagationBridge,
   formatPropagatedDiagnosticTraceparent as propagatedTraceparent,
@@ -100,6 +107,48 @@ afterEach(() => {
 });
 
 describe("diagnostic-events", () => {
+  it("keeps the verified upstream turn when preparing a new group participant", async () => {
+    onInternal(() => {}, { include: ["message.queued"] });
+    const turn = createTrace();
+    const group = createChildDiagnosticTraceContext(turn);
+    const upstream = diagnosticTraceHandoff(turn)!.span;
+    const prepared = await withTrace(group, () =>
+      runWithMessageTraceScope({ onGroupEnd: () => {} }, () =>
+        runWithPreparedMessageTrace(async () => getActiveDiagnosticTraceContext()!),
+      ),
+    );
+    expect(prepared.spanId).not.toBe(group.spanId);
+    expect(prepared.parentSpanId).toBe(turn.spanId);
+    const handoff = diagnosticTraceHandoff(prepared);
+    expect(handoff?.span).not.toBe(diagnosticTraceHandoff(group)?.span);
+    expect(handoff?.parent).toBe(upstream);
+  });
+
+  it("keeps the owned child trace for a harness-only listener until replacement", async () => {
+    const listener = vi.fn();
+    onTrusted(listener, { include: ["harness.run.started"] });
+    const trace = createTrace();
+    const owner = {};
+    const runs = new Map([["child", owner]]);
+    runWithSubagentDiagnostics(
+      (id) => runs.get(id) === owner,
+      () => {
+        emitTrusted({
+          type: "run.completed",
+          runId: "child",
+          outcome: "completed",
+          durationMs: 1,
+          trace,
+        });
+        expect(getCompletedSubagentRunTrace("child")).toEqual(trace);
+        runs.set("child", {});
+        expect(getCompletedSubagentRunTrace("child")).toBeUndefined();
+      },
+    );
+    await drain();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it("does not read or queue payloads until a consumer accepts their trust and type", async () => {
     const clone = vi.spyOn(globalThis, "structuredClone");
     let payloadReads = 0;
@@ -894,6 +943,9 @@ describe("queued runtime diagnostic phases", () => {
     const copy = vi.fn(() => "SELECT");
     const overflow = {
       ...full,
+      bridgeMs: 1200.5,
+      roundTrips: 1025,
+      statementMs: 1027,
       statements: Array.from({ length: 1024 }, () => ({
         ...statement,
         get operation() {
@@ -916,6 +968,9 @@ describe("queued runtime diagnostic phases", () => {
       expect(batch).toMatchObject({
         omitted: true,
         dropped: 1027,
+        bridgeMs: 1200.5,
+        roundTrips: 1025,
+        statementMs: 1027,
         failed: true,
         traceparent: full.traceparent,
       });

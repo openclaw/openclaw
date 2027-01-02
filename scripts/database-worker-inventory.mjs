@@ -358,7 +358,7 @@ const reviewed = new Map([
     {
       priority: 99,
       evidence:
-        "prepareTranscriptRewriteSync serves session-manager-maintenance.worker.ts and deprecated SessionManager.prepareTranscriptRewrite, exported by plugin-sdk/agent-sessions and shipped in v2026.10.4. The synchronous SDK method remains supported through 2026-12-31; this shared kernel is not worker-only.",
+        "prepareTranscriptRewriteSync serves session-manager-maintenance.worker.ts and deprecated SessionManager.prepareTranscriptRewrite, exported by plugin-sdk/agent-sessions and shipped in v2026.10.4. The synchronous SDK method remains supported while its removal is pending; this shared kernel is not worker-only.",
     },
   ],
   [
@@ -431,6 +431,119 @@ const reviewed = new Map([
 ]);
 
 const reviewedOperations = new Map([
+  [
+    "src/config/sessions/transcript-v2-read.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["isTranscriptV2", "storesWholeTranscript", "assertTranscriptV2Coverage"],
+        evidence:
+          "Each function calls mayShareTranscript before its first query. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/transcript-v2-ranges.ts",
+    [
+      {
+        tier: "T3",
+        operations: [
+          "readRanges",
+          "copyEventRows",
+          "copyProjectionRows",
+          "readActiveEdge",
+          "copySearchRows",
+          "moveSearchRows",
+          "replaceRanges",
+          "readGaps",
+          "shareTranscriptRuns",
+          "dropTranscriptGaps",
+          "handOffTranscriptRows",
+          "transcriptRowOwner",
+        ],
+        evidence:
+          "Private helpers are reached only through the exported range operations, which call mayShareTranscript first. shareTranscriptRuns is reached only from publishSharedTranscript, after prepareSharedSessionFork, commitSharedSessionFork or forkSharedSessionAtMessage made the same check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/transcript-v2.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["initializeTranscriptStorage"],
+        evidence:
+          "The insert follows an isGatewayMainThread refusal in the same function, so a V2 chat can be created only in workers, Doctor and CLI one-shots.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-shared-fork-plan.ts",
+    [
+      {
+        tier: "T3",
+        operations: [
+          "isCurrentForkSource",
+          "readActiveForkTail",
+          "readForkMarkers",
+          "readForkRowsFrom",
+          "readForkEventType",
+          "readTranscriptRewriteTime",
+        ],
+        evidence:
+          "prepareSharedSessionFork and commitSharedSessionFork call mayShareTranscript before any query, and forkSharedSessionAtMessage does so through isTranscriptV2. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-shared-fork.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSharedForkPreview", "commitSharedSessionFork"],
+        evidence:
+          "prepareSharedSessionFork and commitSharedSessionFork call mayShareTranscript before any query, and forkSharedSessionAtMessage does so through isTranscriptV2. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-fork-path.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readActiveForkPosition", "readSharedForkPath"],
+        evidence:
+          "Called only by session-shared-fork-plan.ts, session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-fork-projection-copy.ts",
+    [
+      {
+        tier: "T3",
+        operations: [
+          "canCopySessionForkProjection",
+          "hasHeaderOnlyProjection",
+          "copySessionForkProjection",
+        ],
+        evidence:
+          "Called only by session-shared-fork-plan.ts, session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-accessor.sqlite-transcript-suffix.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["replaceSqliteTranscriptSuffixInTransaction"],
+        guard: "mayRewriteSharedRows",
+        evidence:
+          "Only the query that separates borrowed rows before moving idempotency keys. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
   [
     "src/cron/store/save.kernel.ts",
     [
@@ -576,7 +689,7 @@ const reviewedOperations = new Map([
       {
         tier: "W",
         operations: [
-          "readDisplayableActiveEventById",
+          "readDisplayableActiveEventsById",
           "readDisplayableActiveEventMetadataById",
           "countHistoricalDisplayEvents",
           "readHistoricalDisplayEventRange",
@@ -1613,9 +1726,9 @@ const reviewedOperations = new Map([
     [
       {
         tier: "T3",
-        operations: ["readActivePathNavigationMovedFromProjection"],
+        operations: ["readActivePathNavigationMovedFromProjection", "isClearedAfterInProjection"],
         evidence:
-          "Only session-transcript-anchor-read.kernel.ts reads this fact, beside the active-path relation it already resolves there; that kernel is reached by entry-read, entry-cohort, hydration-read and history-read-operation workers, plus openclaw-agent-execution-operations.ts registered in execution.worker.ts. chat-send admission consumes the prepared boolean, never this query, and the incognito route resolves it in the memory actor before SQLite opens.",
+          "Only session-transcript-anchor-read.kernel.ts reads these facts, beside the active-path relation it already resolves there; that kernel is reached by entry-read, entry-cohort, hydration-read and history-read-operation workers, plus openclaw-agent-execution-operations.ts registered in execution.worker.ts. chat-send admission consumes the prepared boolean, never this query, and the incognito route resolves it in the memory actor before SQLite opens.",
       },
       {
         tier: "T3",
@@ -1688,6 +1801,19 @@ const reviewedOperations = new Map([
   [
     "src/config/sessions/session-transcript-index.ts",
     [
+      {
+        tier: "T3",
+        operations: ["replaceSessionTranscriptIndexSuffixInTransaction"],
+        guard: "isTranscriptV2(db, sessionId)",
+        evidence:
+          "Only the lookup for the first removed row of a V2 chat. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+      {
+        tier: "T3",
+        operations: ["replaceTranscriptSearchTextInTransaction"],
+        evidence:
+          "Called only by rewriteSqliteTranscriptEventRowsInTransaction when isTranscriptV2 is true. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
       {
         tier: "T3",
         operations: [
@@ -2222,9 +2348,9 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["readActiveCronRunReceiptsInDatabase"],
+        operations: ["readActiveCronRunReceiptsInDatabase", "readCronRunWindowsInDatabase"],
         evidence:
-          "read-command.ts currentReceipt and run-recovery.read.ts route through openclaw-state-read.worker.ts; remaining direct callers are run-admission.worker.ts and runtime-maintenance.worker.ts",
+          "read-command.ts currentReceipt, cron.runWindows and run-recovery.read.ts route through openclaw-state-read.worker.ts; remaining direct callers are run-admission.worker.ts and runtime-maintenance.worker.ts",
       },
     ],
   ],
@@ -2241,9 +2367,11 @@ const reviewedOperations = new Map([
           "deleteCronJobRowInDatabase",
           "revokeCronJobStandingGrants",
           "readMaximumRetainedGrantDefinitionGeneration",
+          "rebindRunReceipts",
+          "rebindStandingGrants",
         ],
         evidence:
-          "Cron worker kernels or Doctor legacy-repair.ts:395 transactionHooks / store-repair.ts:178 / doctor-heartbeat-task-migration.ts:261,308. Retained grant generations are read by worker upsert or resolveCronJobGrantDefinitionGenerationFloor for commands/doctor/cron/store-repair.ts only.",
+          "rebindStandingGrants runs only inside upsertCronJobRow; rebindRunReceipts runs there, in run-recovery.worker.ts:31 and in run-receipt-delivery.ts, reached through delivery-queue.worker.ts. Cron worker kernels or Doctor legacy-repair.ts:395 transactionHooks / store-repair.ts:178 / doctor-heartbeat-task-migration.ts:261,308. Retained grant generations are read by worker upsert or resolveCronJobGrantDefinitionGenerationFloor for commands/doctor/cron/store-repair.ts only.",
       },
       {
         tier: "W",
@@ -3761,6 +3889,7 @@ const workerModules = new Set([
   "src/config/sessions/session-message-cut-in-place.kernel.ts",
   "src/config/sessions/session-transcript-active-path-repoint.ts",
   "src/config/sessions/session-transcript-replay.kernel.ts",
+  "src/config/sessions/session-transcript-maintenance-read.ts",
   "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
   "src/config/sessions/session-accessor.sqlite-compaction.ts",
   "src/config/sessions/session-accessor.sqlite-parent-fork-read.ts",

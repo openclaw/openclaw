@@ -19,6 +19,12 @@ import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-p
 
 const flashes = [
   {
+    modelId: "gemini-3.5-flash",
+    profileId: "openclaw/google-gemini-3-5-flash",
+    alias: undefined,
+    offLevel: "minimal",
+  },
+  {
     modelId: "gemini-3.8-flash",
     profileId: "openclaw/google-gemini-3-8-flash",
     alias: "gemini-flash",
@@ -108,7 +114,60 @@ it.each(flashes)("selects the exact embedded Google $modelId leaf", (flash) => {
     packIdentity: "openclaw/built-in",
     inherited: false,
   });
+
+  const baseDefault: OpenClawConfig = {
+    agents: { defaults: { modelProfile: "openclaw/base" } },
+  };
+  const naming = [
+    [{ agents: { defaults: { modelProfile: profileId } } }, undefined, "defaults-explicit"],
+    [
+      { agents: { ...baseDefault.agents, entries: { fixture: { modelProfile: profileId } } } },
+      "fixture",
+      "agent-explicit",
+    ],
+    [
+      { agents: { ...baseDefault.agents, entries: { fixture: { modelProfile: "auto" } } } },
+      "fixture",
+      "model",
+    ],
+  ] as const;
+  for (const [config, agentId, source] of naming) {
+    const selected = prepareCandidateModelProfile({ ...candidate, config, agentId });
+    expect(selected.modelProfile.resolved).toMatchObject({ profileId, selection: { source } });
+  }
+  const named = { agents: { defaults: { modelProfile: profileId } } };
+  const preview = {
+    ...candidate,
+    modelId: modelId + "-preview",
+    wireModelId: modelId + "-preview",
+  };
+  expect(
+    prepareCandidateModelProfile({ ...preview, config: named }).modelProfile.resolved.profileId,
+  ).toBe(profileId);
+  expect(() =>
+    prepareCandidateModelProfile({
+      ...candidate,
+      provider: "google-vertex",
+      config: named,
+    }),
+  ).toThrow("Explicit profile does not apply");
+  const native = { ...candidate, runtime: "codex" };
+  expect(
+    prepareCandidateModelProfile({ ...native, config: named }).modelProfile.resolved,
+  ).toMatchObject({
+    profileId: "openclaw/base",
+    diagnostics: expect.arrayContaining([{ profileId, reason: profileId + ":mismatch:runtime" }]),
+  });
+  expect(() =>
+    prepareCandidateModelProfile({
+      ...native,
+      config: { agents: { entries: { fixture: { modelProfile: profileId } } } },
+      agentId: "fixture",
+    }),
+  ).toThrow("Explicit profile does not apply");
   for (const other of [
+    { ...candidate, runtime: "codex" },
+    { ...candidate, modelId: "gemini-3.5-flash-lite", wireModelId: "gemini-3.5-flash-lite" },
     { ...candidate, modelId: `${modelId}-preview` },
     { ...candidate, modelId: "gemini-3.6-flash-001", wireModelId: "gemini-3.6-flash-001" },
     { ...candidate, provider: "google-vertex" },
@@ -120,14 +179,26 @@ it.each(flashes)("selects the exact embedded Google $modelId leaf", (flash) => {
   }
 });
 
-it.each(flashes)("declines stale or unsupported defaults and honors $modelId policy", (entry) => {
+it.each(flashes)("honors supported $modelId defaults and preserves fallbacks", (entry) => {
   const { query, model, candidate } = prepareFlash(entry);
   const preparedModelProfile = prepareThinkingProfileFixture({
     ...candidate,
     runtime: "embedded",
     level: "high",
   });
-  expect(resolveThinkingSelection({ ...query, catalog: [model], preparedModelProfile })).toEqual({
+  const input = { ...query, catalog: [model], preparedModelProfile };
+  expect(resolveThinkingSelection(input)).toEqual({
+    level: "high",
+    requestedLevel: "high",
+    supported: true,
+    requestedProfileDefault: true,
+  });
+  expect(
+    resolveThinkingSelection({
+      ...input,
+      catalog: [{ ...model, thinkingLevelMap: { ...model.thinkingLevelMap, high: null } }],
+    }),
+  ).toEqual({
     level: "medium",
     requestedLevel: "medium",
     supported: true,

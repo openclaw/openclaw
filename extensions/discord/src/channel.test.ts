@@ -330,6 +330,19 @@ describe("discordPlugin outbound", () => {
     expect(resolve(reply)).toBeNull();
   });
 
+  it.each(["456", undefined])("reports the current thread %s to tools", (thread) => {
+    const context = discordPlugin.threading?.buildToolContext?.({
+      cfg: {},
+      context: {
+        To: `channel:${thread ?? "123"}`,
+        ChatType: "channel",
+        NativeChannelId: thread ?? "123",
+        MessageThreadId: thread,
+      },
+    });
+    expect(context?.currentThreadTs).toBe(thread);
+  });
+
   it("resolves the conversation selected by an attached thread", () => {
     const resolve = discordPlugin.threading?.resolveCurrentChannelId;
     assert(resolve);

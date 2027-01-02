@@ -58,6 +58,7 @@ export type CliOutput = {
   streamedTextParts?: string[];
   answerTextParts?: number[];
   pendingNativeText?: string;
+  endsAtTool?: true;
   coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;
   rawFinalText?: string;
@@ -139,6 +140,14 @@ export type CliToolUseStartDelta = {
 
 export type CliToolInputDelta = LiveEditDiffProgress;
 
+export type CliNativeToolResultCheckpoint = {
+  sessionId: string;
+  assistantId: string;
+  resultId: string;
+  toolCallId: string;
+  resultType: string;
+};
+
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
   nativeCheckpoint?: { resultId: string; assistantId?: string };
   webSearchResults?: Array<{ url: string; title: string }>;
@@ -149,7 +158,13 @@ export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name
 export type CliNativeReplyCallbacks = {
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
-  onNativeReplyPhase?: (externalIds: readonly string[], phase: "commentary") => void;
+  onNativeReplyPhase?: (
+    externalIds: readonly string[],
+    phase: "commentary",
+    toolUses: readonly Record<string, unknown>[],
+  ) => void;
+  onNativeRepliesSettled?: (heldIds?: readonly string[]) => void;
+  saveUserMessage?: (persist: () => Promise<unknown>) => Promise<void>;
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
@@ -162,7 +177,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   turnTaint?: { observed: boolean };
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
-  onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;
+  onNativeReplyStreamed?: (id: string, cliSessionId: string, end: number, start: number) => void;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;
@@ -170,6 +185,9 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onToolInputDelta?: (delta: CliToolInputDelta) => void;
   onToolResult?: (delta: CliToolResultDelta) => void;
+  onNativeToolResultCheckpoint?: (
+    checkpoint: Omit<CliNativeToolResultCheckpoint, "sessionId">,
+  ) => void;
   onDisplayToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onDisplayToolResult?: (delta: CliToolResultDelta) => void;
   onCommentaryText?: (text: string) => void;

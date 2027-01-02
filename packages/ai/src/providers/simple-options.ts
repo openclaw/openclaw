@@ -1,4 +1,9 @@
-import { providerToolResultObserver, reasoningTagTextPolicy } from "../provider-options.js";
+import {
+  providerRequestObservation,
+  providerSnapshotText,
+  providerToolResultObserver,
+  reasoningTagTextPolicy,
+} from "../provider-options.js";
 import {
   PROVIDER_CONTEXT_HANDOFF,
   PROVIDER_DEFERRED_TOOL_NAMES,
@@ -57,10 +62,18 @@ export function buildBaseOptions(
     metadata: options?.metadata,
   };
   providerToolResultObserver.copy(options, baseOptions);
+  providerSnapshotText.copy(options, baseOptions);
+  providerRequestObservation.attach(baseOptions, providerRequestObservation.get(options));
   reasoningTagTextPolicy.copy(options, baseOptions);
   responsesServiceTierObserver.copy(options, baseOptions);
   modelRequestBodyState(baseOptions, options);
   return copyProviderAcceptanceObserver(options, baseOptions);
+}
+
+export function resolvePositiveModelMaxTokens(maxTokens: number | undefined): number | undefined {
+  return typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0
+    ? maxTokens
+    : undefined;
 }
 
 export function clampMaxTokensToModel(model: Model, requestedMaxTokens: number): number;
@@ -72,9 +85,12 @@ export function clampMaxTokensToModel(
   model: Model,
   requestedMaxTokens: number | undefined,
 ): number | undefined {
-  return requestedMaxTokens === undefined
-    ? undefined
-    : Math.max(1, Math.min(requestedMaxTokens, model.maxTokens ?? requestedMaxTokens));
+  if (requestedMaxTokens === undefined) {
+    return undefined;
+  }
+  const effectiveModelMaxTokens =
+    resolvePositiveModelMaxTokens(model.maxTokens) ?? requestedMaxTokens;
+  return Math.max(1, Math.min(requestedMaxTokens, effectiveModelMaxTokens));
 }
 
 export function clampReasoning(effort: ThinkingLevel): Exclude<ThinkingLevel, "xhigh">;

@@ -48,7 +48,6 @@ export async function resolveWorkspaceBootstrapRouting(params: {
   const bootstrapMode = resolveBootstrapMode({
     bootstrapPending: workspaceBootstrapPending,
     runKind: params.bootstrapContextRunKind ?? "default",
-    // The scripted welcome is the first reply, so BOOTSTRAP.md waits for the user's own message.
     isInteractiveUserFacing:
       (params.trigger === "user" || params.trigger === "manual") &&
       !isFirstRunWelcomeInputProvenance(params.inputProvenance),

@@ -53,21 +53,20 @@ export function DevicesView(props: DevicesProps) {
   );
   return (
     <SettingsPage wide={true}>
-      {}
+      {props.connected && (!props.canManagePairing || !props.canAdmin) ? (
+        <InlineAlert tone="info" role="note">
+          {t(
+            props.roleAllowsAdmin === true
+              ? "devices.readOnly.browserPairingRequired"
+              : !props.canManagePairing && !props.canAdmin
+                ? "devices.readOnly.pairingAndAdminRequired"
+                : !props.canManagePairing
+                  ? "devices.readOnly.pairingRequired"
+                  : "devices.readOnly.adminRequired",
+          )}
+        </InlineAlert>
+      ) : undefined}
       <Show when={props.initialInventoryReady} fallback={<SettingsLoadingSkeleton />}>
-        {props.connected && (!props.canManagePairing || !props.canAdmin) ? (
-          <InlineAlert tone="info" role="note">
-            {t(
-              props.roleAllowsAdmin === true
-                ? "devices.readOnly.browserPairingRequired"
-                : !props.canManagePairing && !props.canAdmin
-                  ? "devices.readOnly.pairingAndAdminRequired"
-                  : !props.canManagePairing
-                    ? "devices.readOnly.pairingRequired"
-                    : "devices.readOnly.adminRequired",
-            )}
-          </InlineAlert>
-        ) : undefined}
         <For
           each={[
             props.devicesError,
@@ -152,7 +151,7 @@ function resolveBindingsState(input: DevicesProps) {
     ...resolveAgentBindings(input.configForm),
     ready: Boolean(input.configForm),
     disabled:
-      !input.canAdmin ||
+      !input.canEditBindings ||
       input.configLoading ||
       input.configSaving ||
       input.configFormMode === "raw",

@@ -17,6 +17,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { TypingMode } from "../../config/types.js";
 import { logVerbose } from "../../globals.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import {
@@ -65,6 +66,8 @@ import type { ReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
 import { resolveSourceReplyVisibilityPolicy } from "./source-reply-delivery-mode.js";
 import type { TypingController } from "./typing.js";
+
+const replyFailureLog = createSubsystemLogger("auto-reply/reply-failure");
 export const BLOCK_REPLY_SEND_TIMEOUT_MS = 15_000;
 
 export function scheduleFollowupDrainAfterReplyOperationClear(params: {
@@ -170,13 +173,15 @@ export function resolveReplyRunDeliveryContext(
   ) {
     return undefined;
   }
+  const replyRoute = resolveEffectiveReplyRoute({
+    ctx: params.sessionCtx,
+    entry: params.sessionEntry,
+  });
   return normalizeDeliveryContext({
-    ...resolveEffectiveReplyRoute({
-      ctx: params.sessionCtx,
-      entry: params.sessionEntry,
-    }),
+    ...replyRoute,
     threadId: resolveRoutedDeliveryThreadId({
       ctx: params.sessionCtx,
+      replyChannel: replyRoute.channel,
       sessionKey: params.sessionCtx.SessionKey ?? params.sessionKey,
     }),
   });
@@ -341,6 +346,7 @@ export async function handleReplyAgentRunError(
     resolveVisibleReplyDelivery: () => Promise<boolean>;
     replyExpectation: ReplyExpectation;
     userTurnAccepted?: boolean;
+    onObservedReplyDelivery?: () => Promise<void> | void;
     replyOperation: ReplyOperation;
     resolvedVerboseLevel: VerboseLevel;
     returnWithQueuedFollowupDrain: <T>(value: T) => T;
@@ -374,6 +380,20 @@ export async function handleReplyAgentRunError(
       text: buildRestartLifecycleReplyText(),
       isError: true,
     });
+  }
+  if (
+    replyOperation.sourceReplyDelivered &&
+    !replyOperation.result &&
+    !replyOperation.abortSignal.aborted
+  ) {
+    replyOperation.fail("run_failed", error);
+    replyFailureLog.warn("an error after the delivered answer was not shown in the chat");
+    try {
+      await context.onObservedReplyDelivery?.();
+    } catch (observerError) {
+      logVerbose(`observed reply delivery callback failed: ${String(observerError)}`);
+    }
+    return returnWithQueuedFollowupDrain(undefined);
   }
   const knownFailurePayload = buildKnownAgentRunFailureReplyPayload({
     err: error,

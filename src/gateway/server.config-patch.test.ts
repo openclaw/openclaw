@@ -21,7 +21,9 @@ import {
   writeUnresolvedAuthProfileTokenRef,
 } from "../../test/helpers/gateway/config-rpc-gateway.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
+import { mcpStdioTraceTarget } from "../agents/mcp-trace-target.test-support.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { applyLoggingConfig } from "../logging/logger.js";
 import {
@@ -164,6 +166,26 @@ describe("gateway config methods", () => {
   installSharedConfigWriteGatewayHooks({
     watchConfigFiles: false,
     fixturePaths: ["logging.json5"],
+  });
+
+  it("returns complete recovery advice when config.apply would remove the gateway mode", async () => {
+    const original = await getCurrentConfigObject();
+    await writeJsonFile(original.path, {
+      ...original.config,
+      gateway: { mode: "local", reload: { mode: "off" } },
+    });
+    invalidateConfigGetResponseCache();
+    const current = await getCurrentConfigObject();
+    const before = await fs.readFile(current.path, "utf8");
+
+    const result = await sendConfigApply(
+      configRawPayload({ logging: { level: "info" } }, current.hash),
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.error?.message).toContain("openclaw doctor --fix first.");
+    expect(result.error?.message).not.toContain(current.path);
+    expect(await fs.readFile(current.path, "utf8")).toBe(before);
   });
 
   it.each(["config.patch", "config.set", "config.apply"])(
@@ -1010,6 +1032,57 @@ describe("gateway config methods", () => {
       await restoreConfigFileForTest(original);
     }
   });
+
+  it.each(["replace", "remove"] as const)(
+    "preserves unchanged stdio consent on full save and revokes it on Control UI %s",
+    async (change) => {
+      const original = await getCurrentConfigObject();
+      const grant = mcpStdioTraceTarget("local", {
+        command: process.execPath,
+        args: ["first.mjs"],
+      });
+      if (!grant) {
+        throw new Error("Expected a stdio launch target");
+      }
+      const seed = {
+        ...original.config,
+        env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
+        mcp: {
+          servers: { local: { command: process.execPath, args: ["${MCP_SERVER_SCRIPT}"] } },
+          traceContextTargets: { local: grant },
+        },
+      };
+      const saved = async () => JSON.parse(await fs.readFile(original.path, "utf8"));
+      try {
+        await writeJsonFile(original.path, seed);
+        invalidateConfigGetResponseCache();
+        const set = await rpcReq(
+          requireClient(),
+          "config.set",
+          configRawPayload({ ...seed, logging: { level: "debug" } }, await getConfigHash()),
+        );
+        expect(set.ok, set.error?.message).toBe(true);
+        const persisted = await saved();
+        expect(persisted.mcp.traceContextTargets).toEqual({ local: grant });
+        expect(persisted.mcp.servers.local.args).toEqual(seed.mcp.servers.local.args);
+        const resolved = resolveConfigEnvVars(persisted.mcp.servers.local, persisted.env.vars);
+        expect(mcpStdioTraceTarget("local", resolved)).toBe(grant);
+        const replacement = { command: process.execPath, args: ["replacement.mjs"] };
+        for (const local of change === "remove" ? [null, replacement] : [replacement]) {
+          const patch = await rpcReq(requireClient(), "config.patch", {
+            ...configRawPayload({ mcp: { servers: { local } } }, await getConfigHash()),
+            replacePaths: ["mcp.servers.local.args"],
+          });
+          expect(patch.ok, patch.error?.message).toBe(true);
+          expect((await saved()).mcp?.traceContextTargets?.local).toBeUndefined();
+        }
+        expect((await saved()).mcp.servers.local.args).toEqual(["replacement.mjs"]);
+      } finally {
+        await restoreConfigFileForTest(original);
+        invalidateConfigGetResponseCache();
+      }
+    },
+  );
 
   it("rejects concurrent config.patch writes that share a stale base hash", async () => {
     const original = await getCurrentConfigObject();

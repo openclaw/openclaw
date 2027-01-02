@@ -33,6 +33,12 @@ it("wraps malformed file-upload JSON with the request error prefix", async () =>
   await expect(upload()).rejects.toThrow("file upload failed: malformed JSON response");
 });
 
+it.each([null, { id: 123 }])("rejects an invalid file-upload response %j", async (payload) => {
+  respond(Response.json(payload));
+
+  await expect(upload()).rejects.toThrow(/^file upload failed: missing file id$/);
+});
+
 it.each([
   {
     name: "non-ok snippets",

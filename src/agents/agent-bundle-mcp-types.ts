@@ -50,7 +50,7 @@ export type PreparedNativeMcpPolicy = {
 export type McpFollowedTask<Result = CallToolResult> = {
   settle: (options?: {
     signal?: AbortSignal;
-    onStatus?: (message: string) => void;
+    onStatus?: (message: string, status?: string) => void;
   }) => Promise<Result>;
   cancel: () => Promise<Result | undefined>;
 };
@@ -99,7 +99,7 @@ export type SessionMcpRuntime = {
   activeLeases?: number;
   acquireLease?: () => () => void;
   readonly retiredCatalog?: McpToolCatalog;
-  getCatalog: () => Promise<McpToolCatalog>;
+  getCatalog: (options?: { awaitStartupRetry?: boolean }) => Promise<McpToolCatalog>;
   peekCatalog: () => McpToolCatalog | null;
   getServerRequestTimeoutMs?: (serverName: string) => number | undefined;
   markUsed: () => void;

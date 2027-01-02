@@ -1,5 +1,7 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import {
   ErrorCodes,
   errorShape,
@@ -54,10 +56,18 @@ import { sessionsListHandler } from "./sessions-list.js";
 import { sessionMaintenanceHandlers } from "./sessions-maintenance.js";
 import { sessionByKeyReadHandlers } from "./sessions-read-by-key.js";
 import { searchProjectedSessionTranscripts } from "./sessions-search-projected.js";
-import { searchRecallSessionTranscripts } from "./sessions-search-recall.js";
+import {
+  mergeSessionTranscriptSearchPages,
+  searchRecallSessionTranscripts,
+} from "./sessions-search-recall.js";
 import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+const windowSearches = new Map<
+  string,
+  { query: string; controller: AbortController; running: number }
+>();
 
 function sessionSearchError(error: unknown) {
   if (error instanceof SessionMutationAuthorizationChangedError) {
@@ -120,6 +130,16 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      const windowKey = client?.connId && stableStringify([client.connId, params.scope]);
+      let search = windowKey ? windowSearches.get(windowKey) : undefined;
+      if (windowKey && search?.query !== query) {
+        search?.controller.abort(new WorkerTaskQueueAbortError("Replaced by a newer search"));
+        search = { query, controller: new AbortController(), running: 0 };
+        windowSearches.set(windowKey, search);
+      }
+      if (search) {
+        search.running += 1;
+      }
       try {
         const pins = prepareSessionPinRead(options);
         if (!pins.canFilter && params.scope.pinned !== undefined) {
@@ -138,6 +158,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           scope: params.scope,
           context,
           client: client ?? null,
+          superseded: search?.controller.signal,
           onPhase: timing?.mark,
           onResult: (result) => {
             timing?.mark("response");
@@ -148,6 +169,15 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         });
       } catch (error) {
         respond(false, undefined, sessionSearchError(error));
+      } finally {
+        if (
+          windowKey &&
+          search &&
+          --search.running === 0 &&
+          windowSearches.get(windowKey) === search
+        ) {
+          windowSearches.delete(windowKey);
+        }
       }
       return;
     }
@@ -332,38 +362,16 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         if (JSON.stringify(current) !== JSON.stringify(requests)) {
           continue;
         }
-        const archivedTranscriptsExcluded = targetResults.reduce(
-          (count, result) => count + (result.archivedTranscriptsExcluded ?? 0),
-          0,
-        );
-        const limit = params.limit ?? 10;
-        const sortedHits = targetResults
-          .flatMap((result) => result.hits)
-          // oxlint-disable-next-line unicorn/no-array-sort -- flatMap returns a fresh, private array.
-          .sort(
-            (left, right) =>
-              right.score - left.score ||
-              right.timestamp - left.timestamp ||
-              left.messageId.localeCompare(right.messageId),
-          );
-        const seenHits = new Set<string>();
-        const hits = sortedHits.filter((hit) => {
-          const identity = `${hit.sessionKey}\u0000${hit.sessionId}\u0000${hit.messageId}`;
-          if (seenHits.has(identity)) {
-            return false;
-          }
-          seenHits.add(identity);
-          return true;
+        const result = mergeSessionTranscriptSearchPages(targetResults, params.limit ?? 10, {
+          getPage: (page) => page,
+          compare: (left, right) =>
+            right.score - left.score ||
+            right.timestamp - left.timestamp ||
+            left.messageId.localeCompare(right.messageId),
+          identity: (hit) => `${hit.sessionKey}\u0000${hit.sessionId}\u0000${hit.messageId}`,
         });
         sessionMutationAuthorization?.assertCurrent();
-        respond(true, {
-          results: hits.slice(0, limit),
-          ...(archivedTranscriptsExcluded ? { archivedTranscriptsExcluded } : {}),
-          ...(targetResults.some((result) => result.indexing) ? { indexing: true } : {}),
-          ...(targetResults.some((result) => result.truncated) || hits.length > limit
-            ? { truncated: true }
-            : {}),
-        });
+        respond(true, result);
         return;
       }
       throw new Error("Session search scope changed while reading; retry the request");

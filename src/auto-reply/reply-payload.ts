@@ -240,6 +240,12 @@ export type ReplyInputLane = {
   adoptionFailure?: { error: unknown };
 };
 
+export type AcpSourceRange = {
+  content: string;
+  start: number;
+  separator?: string;
+};
+
 export type ReplyPayloadMetadata = {
   providerNoticeSentence?: string;
   providerNoticeRendered?: true;
@@ -249,12 +255,14 @@ export type ReplyPayloadMetadata = {
   assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
   assistantMessageStartIndex?: number;
   precedingInputAnswer?: true;
+  beforeFirstInput?: true;
   deferredFromFirstInput?: true;
   precedingInputSends?: {
     messagingToolSentTargets: MessagingToolSend[];
     sentTexts: string[];
     sentMediaUrls?: string[];
   };
+  currentInputMediaSends?: MessagingToolSend[];
   carriedMediaSends?: readonly {
     sources: readonly string[];
     messagingToolSentTargets: MessagingToolSend[];
@@ -264,13 +272,16 @@ export type ReplyPayloadMetadata = {
   blockSourceText?: string;
   blockSourceRange?: readonly [start: number, end: number];
   streamedSourceBoundary?: true;
+  acpSourceRange?: AcpSourceRange;
   blockReplySources?: readonly BlockReplySource[];
+  blockReplyTimeout?: true;
   tts?: AssistantDeliveryTtsFacts;
   ttsDirectivesParsed?: true;
   ttsExplicit?: true;
   ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
+  toolCreatedMediaUrls?: readonly string[];
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   replyMediaSelectionChanged?: true;
   assistantMediaFailures?: ReplyMediaFailure[];
@@ -330,6 +341,7 @@ export type ReplyPayloadMetadata = {
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
+    code?: string;
     rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;
   };
@@ -500,12 +512,17 @@ export function selectAutomationReplyPayloads(
   payloads: ReplyPayload[],
   noChange: boolean,
   quiet: boolean,
+  joinedAnswerOnly = false,
 ): ReplyPayload[] {
-  return noChange
-    ? payloads.filter((payload) => payload.isError)
-    : quiet
-      ? retainSilentFinalPayloads(payloads)
-      : payloads;
+  if (noChange) {
+    return payloads.filter((payload) => payload.isError);
+  }
+  const selected = joinedAnswerOnly
+    ? payloads.filter(
+        (payload) => payload.isError || !getReplyPayloadMetadata(payload)?.beforeFirstInput,
+      )
+    : payloads;
+  return quiet ? retainSilentFinalPayloads(selected) : selected;
 }
 
 /** Queue status shown while the input waits; never part of the later answer. */

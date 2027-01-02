@@ -404,7 +404,7 @@ struct RootSidebar: View {
 
     private func visibleSessionSections(categories: [String]) -> [ChatSessionSidebarModel.Section] {
         self.model.sections(.init(
-            sessions: self.model.sessions,
+            sessions: self.model.listedSessions,
             query: "",
             currentSessionKey: self.appModel.chatSessionKey,
             mainSessionKey: self.appModel.mainSessionKey,
@@ -660,7 +660,7 @@ struct RootSidebar: View {
             do {
                 let key = try await self.appModel.makeChatTransport().forkSession(
                     parentKey: session.key,
-                    fromLastCompleted: session.hasActiveRun == true)
+                    fromLastCompleted: session.hasOwnActiveRun)
                 self.appModel.openChat(sessionKey: key)
                 self.selectSidebarDestination(.chat)
                 await self.model.refreshSessions(appModel: self.appModel)

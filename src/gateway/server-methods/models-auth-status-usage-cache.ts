@@ -21,7 +21,14 @@ const DEFAULT_USAGE_CACHE_TTL_MS = 60_000;
 
 export type ProviderUsageStatus = Pick<
   ProviderUsageSnapshot,
-  "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId" | "usageSource"
+  | "windows"
+  | "summary"
+  | "plan"
+  | "billing"
+  | "accountEmail"
+  | "authProfileId"
+  | "usageSource"
+  | "updatedAt"
 >;
 
 type ProviderUsageCacheIdentity = {
@@ -87,6 +94,7 @@ function mapProviderUsage(usage: UsageSummary, previous?: Map<string, ProviderUs
     }
     const usageSource = snap.authProfileId ? "profile" : snap.usageSource;
     usageByProvider.set(snap.provider, {
+      ...(snap.updatedAt ? { updatedAt: snap.updatedAt } : {}),
       windows: snap.windows,
       ...(snap.summary ? { summary: snap.summary } : {}),
       ...(snap.plan ? { plan: snap.plan } : {}),

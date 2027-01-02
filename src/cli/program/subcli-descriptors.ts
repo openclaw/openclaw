@@ -154,6 +154,7 @@ const registrations = {
       (await import("../worktrees-cli.js")).registerWorktreesCli(program),
   },
   attach: {
+    machineOutput: ({ argv }) => hasMachineOutputOption(argv, "--print-config"),
     register: async (program) => (await import("../attach-cli.js")).registerAttachCli(program),
   },
   tui: { register: registerTui },

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
   makeExecutable,
@@ -13,6 +14,7 @@ import {
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
 } from "./exec-approvals.js";
+import { getTrustedSafeBinDirs } from "./exec-safe-bin-trust.js";
 
 function evaluate(
   command: string,
@@ -27,7 +29,194 @@ function evaluate(
   });
 }
 
+it.each(["pwsh.exe", "powershell.exe", "bash.exe"])(
+  "keeps inline code visible without granting a Windows Bash command through %s",
+  async (shell) => {
+    const direct = shell === "bash.exe";
+    const inspect = (script: string, padded = false) => {
+      const command = direct ? script : "bash.exe -c '" + script.replaceAll("'", "''") + "'";
+      return evaluate(
+        padded && !direct ? " \t" + command.replaceAll("\n", "\r\n") + " " : command,
+        {
+          platform: "win32",
+          shellArgv: direct ? [shell, "-c", script] : [shell, "-Command"],
+          allowlist: [{ pattern: "*" }],
+        },
+      );
+    };
+    const prefix = "printf 'part*'\n";
+    for (const middle of ["", "cat - <<EOF\n\\\\\nordinary\nEOF\n"]) {
+      const result = await inspect(prefix + middle + "node -e 'console.log(278)'", !middle);
+      expect(result).toMatchObject({
+        analysisOk: false,
+        allowlistSatisfied: false,
+        allowlistMatches: [],
+      });
+      expect(
+        await resolveAllowAlwaysPersistenceDecision({
+          platform: "win32",
+          segments: result.segments,
+          authorizationPlan: result.authorizationPlan,
+        }),
+      ).toMatchObject({ kind: "one-shot" });
+      expect(detectInlineEvalInSegments(result.segments)?.argv).toEqual([
+        "node",
+        "-e",
+        "console.log(278)",
+      ]);
+    }
+    const nested = await inspect("bash -c 'node -p 278' 'part*'");
+    expect(nested.analysisOk).toBe(true);
+    expect(nested.segments).toHaveLength(1);
+    expect(nested.segments[0]?.argv[0]).toBe(direct ? "bash" : "bash.exe");
+    expect(detectInlineEvalInSegments(nested.segments)?.argv).toEqual(["node", "-p", "278"]);
+    for (const data of [
+      prefix + "node reviewed.cjs 'part*'",
+      prefix + "cat - <<'EOF'\n$(node -e 'console.log(278)')\nEOF",
+    ]) {
+      const result = await inspect(data);
+      expect(detectInlineEvalInSegments(result.segments)).toBeNull();
+    }
+  },
+);
+
 describe.skipIf(process.platform === "win32")("authorization-backed exec allowlist", () => {
+  it("requires each dispatch rule with its own arguments, including for a safe bin", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    const outer = { pattern: makeExecutable(cwd, "env") };
+    const lock = { pattern: makeExecutable(cwd, "flock"), argPattern: "^-n guard wc -l$" };
+    const child = { pattern: makeExecutable(cwd, "wc"), argPattern: "^-l$" };
+    const command = "env flock -n guard wc -l";
+    const safe = {
+      safeBins: new Set(["wc"]),
+      trustedSafeBinDirs: await getTrustedSafeBinDirs({ extraDirs: [cwd] }),
+    };
+    for (const allowlist of [
+      [outer, lock],
+      [outer, child],
+      [lock, child],
+    ]) {
+      expect((await evaluate(command, { cwd, env, allowlist })).allowlistSatisfied).toBe(false);
+    }
+    const options = { cwd, env, allowlist: [outer, lock, child] };
+    expect((await evaluate(command, options)).allowlistMatches.map((m) => m.pattern)).toEqual([
+      outer.pattern,
+      lock.pattern,
+      child.pattern,
+    ]);
+    expect((await evaluate("env flock -n other wc -l", options)).allowlistSatisfied).toBe(false);
+    expect((await evaluate(command, { cwd, env, ...safe })).allowlistSatisfied).toBe(false);
+    const granted = await evaluate(command, { cwd, env, ...safe, allowlist: [outer, lock] });
+    expect(granted.segmentSatisfiedBy).toEqual(["safeBins"]);
+    expect(granted.allowlistMatches.map((m) => m.pattern)).toEqual([outer.pattern, lock.pattern]);
+    expect(
+      (await evaluate("/usr/bin/env -- wc -l", { cwd, env, ...safe })).allowlistSatisfied,
+    ).toBe(true);
+  });
+
+  it("checks the working directory of intermediate launchers after cd", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const launcher = makeExecutable(cwd, "nice");
+    const child = makeExecutable(cwd, "report");
+    const options = { cwd, allowlist: [{ pattern: launcher }, { pattern: child }] };
+    const chain = (prefix: string) =>
+      evaluate(`cd sub && /usr/bin/env ${prefix} ${child}`, options);
+    expect((await chain("./nice")).allowlistSatisfied).toBe(false);
+    expect((await chain(launcher)).allowlistSatisfied).toBe(true);
+  });
+
+  it.each([
+    'sh -c $$";node -e 0"',
+    'sh -c "true "$$"#; other"',
+    "sh -c true' '$$'#; other'",
+    "sh -c 'true'\\$x'; other'",
+    "sh -c 'true \"'$\"(other)\"'\"'",
+    "[ a || sh -c other ]",
+    "[ x =\nsh -c other ]",
+    "[ a | sh -c other ]",
+    "[ a > output ]",
+    "[ a = ${HOME}# > output ]",
+    "sh -c '[ a > output ]'",
+  ])("does not borrow builtin authority for %s", async (command) => {
+    const result = await evaluate(command);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(result.authorizationPlan).toMatchObject({ ok: false, inspection: "incomplete" });
+  });
+
+  it("distinguishes a script from inline shell code", async () => {
+    const literal = await evaluate("sh $ -c true");
+    expect(literal).toMatchObject({
+      analysisOk: true,
+      allowlistSatisfied: false,
+      segments: [{ argv: ["sh", "$", "-c", "true"] }],
+    });
+    expect(await evaluate("sh {1..1} -c true")).toMatchObject({
+      analysisOk: false,
+      allowlistSatisfied: false,
+    });
+  });
+
+  it("authorizes cut on stdin without hiding a file behind its delimiter", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    makeExecutable(cwd, "cut");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      safeBins: new Set(["cut"]),
+      trustedSafeBinDirs: await getTrustedSafeBinDirs({ extraDirs: [cwd] }),
+    };
+    expect((await evaluate("cut -f1 -d $", options)).segmentSatisfiedBy).toEqual(["safeBins"]);
+    expect((await evaluate("cut -f1 -d $ data", options)).allowlistSatisfied).toBe(false);
+  });
+
+  it("retains literal words in both argument rules and new grants", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "tool");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern, argPattern: "^input$" }],
+    };
+    expect((await evaluate("tool input", options)).allowlistSatisfied).toBe(true);
+    for (const word of ["$", "tail$", "==", "=~"]) {
+      const command = "tool " + word + " input";
+      const result = await evaluate(command, options);
+      expect(result.allowlistSatisfied, command).toBe(false);
+      const decision = await resolveAllowAlwaysPersistenceDecision({
+        ...options,
+        segments: result.segments,
+        authorizationPlan: result.authorizationPlan,
+        commandText: command,
+      });
+      expect(decision, command).toMatchObject({
+        kind: "patterns",
+        patterns: [
+          { pattern, argPattern: buildCwdBoundHashedArgPattern(["tool", word, "input"], cwd) },
+        ],
+      });
+    }
+  });
+
+  it("matches joined quoted brace data against the real literal argument", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: makeExecutable(cwd, "tool"), argPattern: "^v\\{1\\.\\.3\\}x$" }],
+    };
+    expect(await evaluate("tool 'v{1..3}'x", options)).toMatchObject({
+      allowlistSatisfied: true,
+      segments: [{ argv: ["tool", "v{1..3}x"] }],
+    });
+    for (const command of ["tool v{1..3}x", "tool v{a..z}x"]) {
+      expect(await evaluate(command, options)).toMatchObject({
+        analysisOk: false,
+        allowlistSatisfied: false,
+      });
+    }
+  });
+
   it.each([
     "bash -norc script.sh true",
     "sh -norc script.sh true",
@@ -477,6 +666,27 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ]);
   });
 
+  it("keeps locale-dependent output out of saved argument rules", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: makeExecutable(cwd, "printf"), argPattern: "^%s text$" }],
+    };
+    expect((await evaluate('printf %s "text"', options)).allowlistSatisfied).toBe(true);
+    const command = 'printf %s $"text"';
+    const result = await evaluate(command, options);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(
+      await resolveAllowAlwaysPersistenceDecision({
+        segments: result.segments,
+        authorizationPlan: result.authorizationPlan,
+        commandText: command,
+        cwd,
+      }),
+    ).toMatchObject({ kind: "one-shot" });
+  });
+
   it("keeps glued allowlisted inline-eval commands one-shot in strict mode", async () => {
     const dir = makeExecApprovalsTempDir();
     const pythonPath = makeExecutable(dir, "python3");
@@ -530,6 +740,30 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       });
     },
   );
+
+  it.each(["direct", "wrapped"])("checks the next command after a %s pipeline", async (form) => {
+    const cwd = makeExecApprovalsTempDir();
+    const allowlist = ["emit", "filter", "show"].map((name) => ({
+      pattern: makeExecutable(cwd, name),
+    }));
+    const check = (name: string) => {
+      const command = "emit one | filter | show\n" + name + " && emit ok";
+      return evaluate(form === "direct" ? command : "sh -c '" + command + "'", {
+        cwd,
+        env: makePathEnv(cwd),
+        allowlist,
+      });
+    };
+    const covered = await check("show");
+    expect(covered).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+    expect(covered.authorizationPlan?.groups.map((group) => group.candidates.length)).toEqual([
+      3, 1, 1,
+    ]);
+    const missing = await check("other");
+    expect(missing).toMatchObject({ analysisOk: true, allowlistSatisfied: false });
+    expect(missing.segments.map((segment) => segment.argv)).toContainEqual(["other"]);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...missing })).toBe(true);
+  });
 
   it("keeps ordinary separators and comments eligible for the allowlist", async () => {
     const dir = makeExecApprovalsTempDir();

@@ -1,6 +1,10 @@
 import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeEach, vi } from "vitest";
+import { getSqliteRuntimeCapabilities } from "../src/infra/bun-sqlite-library.js";
 import { isPostgresSqlConnection } from "../src/infra/sql-connection.js";
+import type { SqliteWorkerBroker } from "../src/infra/sqlite-worker-broker.js";
 import type { StateDatabaseLifecycle } from "../src/state/openclaw-state-db-cache.types.js";
 import { sqliteTestAgentResources } from "./sqlite-test-close-diagnostic.js";
 import type { TestEnvHandle } from "./test-env.js";
@@ -9,6 +13,7 @@ const AGENT_LIFECYCLE = Symbol.for("openclaw.agentDatabaseLifecycle");
 const STATE_LIFECYCLE = Symbol.for("openclaw.stateDatabaseLifecycle");
 const SQLITE_WORKER_BROKER = Symbol.for("openclaw.sqliteWorkerBroker");
 const RUNNER_DRAINS_DATABASES = Symbol.for("openclaw.testRunnerDrainsDatabases");
+const KEEPALIVE_URL = new URL("./helpers/sqlite-worker-keepalive.mjs", import.meta.url);
 
 type DatabaseCache = ReadonlyMap<unknown, { db: object; path: string }>;
 type AgentLifecycle = Pick<
@@ -113,6 +118,56 @@ async function closeRemovedTestDatabases(): Promise<void> {
 }
 
 let runningTests = 0;
+let warmDir: string | undefined;
+let warmOpening: Promise<void> | undefined;
+let warmStores: { slot: string; store: { close(): Promise<void> } }[] = [];
+let warmSeq = 0;
+async function warmSqliteWorkers(sharedState: boolean): Promise<void> {
+  const s = globalThis as Record<PropertyKey, unknown>;
+  const broker = s[SQLITE_WORKER_BROKER] as SqliteWorkerBroker | undefined;
+  warmStores = broker ? warmStores.filter(({ store }) => broker.isAvailable(store)) : [];
+  const ok = !vi.isFakeTimers() && broker && Object.hasOwn(s, AGENT_LIFECYCLE);
+  const cap = getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources;
+  if (!ok || !cap) {
+    return;
+  }
+  warmDir ??= fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), "openclaw-sqlite-keepalive-"));
+  const slots = sharedState ? ["first", "second", "shared-state"] : ["first", "second"];
+  for (const slot of slots) {
+    if (warmStores.some((entry) => entry.slot === slot)) {
+      continue;
+    }
+    const databasePath = join(warmDir, `slot-${++warmSeq}.sqlite`);
+    fs.writeFileSync(databasePath, "");
+    const req = { moduleUrl: KEEPALIVE_URL, databasePath, input: undefined };
+    const store = await broker.open(req, undefined, undefined, {
+      databaseEngine: "sqlite",
+      carrierClass: slot === "shared-state" ? slot : undefined,
+    });
+    if (store) {
+      warmStores.push({ slot, store });
+    }
+  }
+}
+export async function releaseSqliteWorkerKeepalive(): Promise<void> {
+  await warmOpening?.catch(() => undefined);
+  const stores = warmStores;
+  const closes = await Promise.allSettled(stores.map(({ store }) => store.close()));
+  warmStores = stores.filter((_, index) => closes[index]?.status === "rejected");
+  const errors = closes.flatMap((close) => (close.status === "rejected" ? [close.reason] : []));
+  if (errors.length > 0) {
+    throw new AggregateError(errors, `Warm SQLite workers did not close, kept ${warmDir}`);
+  }
+  if (warmDir) {
+    fs.rmSync(warmDir, { recursive: true, force: true });
+    warmDir = undefined;
+  }
+}
+export function keepSqliteWorkersWarm({ sharedState = false } = {}): void {
+  const clear = () => void (warmOpening = undefined);
+  beforeEach(() => (warmOpening ??= warmSqliteWorkers(sharedState).finally(clear)));
+  afterAll(releaseSqliteWorkerKeepalive);
+}
 
 export function useRemovedDatabaseCleanup(): void {
   beforeEach(({ onTestFinished }) => {
@@ -131,6 +186,18 @@ export function markTestRunnerDrainsDatabases(): void {
 }
 
 export async function drainTestDatabases(
+  event: "close" | "shared-state",
+  onDrained?: () => void,
+): Promise<void> {
+  const failures: unknown[] = [];
+  await releaseSqliteWorkerKeepalive().catch((error: unknown) => failures.push(error));
+  await drainOpenTestDatabases(event, onDrained).catch((error: unknown) => failures.push(error));
+  if (failures.length > 0) {
+    throw failures.length === 1 ? failures[0] : new AggregateError(failures, "Test cleanup failed");
+  }
+}
+
+async function drainOpenTestDatabases(
   event: "close" | "shared-state",
   onDrained?: () => void,
 ): Promise<void> {

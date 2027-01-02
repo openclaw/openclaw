@@ -280,6 +280,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       roster.subagentParentKey,
       roster.subagentSessions,
       questions,
+      this.context.sessions.state.result?.sessions,
     );
   }
 
@@ -424,6 +425,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         state.guardianNotices = [];
         state.pendingHistoryNotice = null;
         state.chatContextHandoff = null;
+        state.chatRunContinuation = null;
         state.providerPolicyNotice = null;
         this.resetSessionPullRequests();
         this.resetOlderMessagesViewport();

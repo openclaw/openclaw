@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Applies drawer and scene visibility to the model. It reads `openClawChatIsObscured` itself, so
+/// Applies drawer and scene visibility to the model. It reads `OpenClawChatObscured` itself, so
 /// opening or closing the sidebar drawer updates stream pacing and composer presentation without
 /// re-running the transcript.
 struct ChatPresentationActivity: ViewModifier {
@@ -8,7 +8,7 @@ struct ChatPresentationActivity: ViewModifier {
     let isOnScreen: Bool
     var speech: OpenClawChatSpeechController?
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openClawChatIsObscured) private var isObscured
+    @OpenClawChatObscured private var isObscured
     #if os(macOS)
     @Environment(\.appearsActive) private var appearsActive
     #endif

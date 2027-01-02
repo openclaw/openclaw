@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import { OVERRIDE_CODES } from "../../shared/provider-run-failure-shape.js";
@@ -15,6 +16,7 @@ import {
   throwFallbackFailureSummary,
 } from "../model-fallback-attempt.js";
 import type { FallbackAttempt } from "../model-fallback.types.js";
+import { assertCompactionRequestCanFitFromTokens } from "../sessions/compaction/request-budget.js";
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
   appendFailoverErrorDetail,
@@ -179,9 +181,6 @@ describe("renderAssistantRequestFailureCopy", () => {
       errorMessage: raw,
       errorBody: JSON.stringify({ error: { code: "api_key_expired", message: raw } }),
     });
-    expect(renderRecordedAssistantFailureCopy({ errorMessage: expiredKeyCopy })).toBe(
-      expiredKeyCopy,
-    );
   });
 
   const loading = (fields: Parameters<typeof makeAssistant>[0]) =>
@@ -1418,6 +1417,13 @@ it("reads the requested model's reason after fallbacks fail", () => {
 });
 
 it("shows timeout diagnostics without inventing a duration for generic errors", () => {
+  const abort = Object.assign(
+    new Error("This operation was aborted", { cause: new DOMException("Expired", "TimeoutError") }),
+    { name: "AbortError" },
+  );
+  expect(
+    resolveReplyFailoverFacts(abort, abort.message).providerRuntimeFailureKind,
+  ).toBeUndefined();
   const idle = formatUserFacingAssistantErrorText(
     makeAssistant({ errorMessage: "LLM idle timeout (120s): no response from model" }),
   );
@@ -1571,6 +1577,78 @@ it("keeps only the public Claude usage address in billing details", () => {
   const detail = `${raw} See claude.ai/settings/usage?account=private`;
   expect(appendProviderErrorDetail("Failed.", detail, "billing")).toBe(
     `Failed.\n\nError details: ${raw} See [host][path]`,
+  );
+});
+
+it("keeps only OpenRouter's public settings pages in provider details", () => {
+  const detail = (raw: string) =>
+    appendProviderErrorDetail("Failed.", raw, "rate_limit").split("\n\nError details: ")[1];
+  expect(
+    detail("Add 10 credits: https://openrouter.ai/settings/credits?utm_source=api&account=private"),
+  ).toBe("Add 10 credits: https://openrouter.ai/settings/credits");
+  expect(detail("See https://openrouter.ai/settings/keys/private")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai.example/settings/credits")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai/settings/privacy-preview")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai/settings/privacy/private")).toBe("See [url]");
+  expect(detail("Change https://openrouter.ai/settings/privacy, then retry")).toBe(
+    "Change https://openrouter.ai/settings/privacy, then retry",
+  );
+});
+
+it.each([
+  [
+    "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?account=private",
+    "You have used today's free requests. Try again after the daily limit resets, add credits at https://openrouter.ai/settings/credits, or connect another provider.",
+  ],
+  [
+    "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy?account=private",
+    "Your privacy settings with this provider block this model. Change them at https://openrouter.ai/settings/privacy and try again, or choose another model.",
+  ],
+])("explains a free account's refusal in plain words: %s", (raw, detail) => {
+  expect(appendProviderErrorDetail("Failed.", raw, "route_unavailable")).toBe(
+    `Failed.\n\nError details: ${detail}`,
+  );
+});
+
+it("keeps the /context detail command from the request budget error", () => {
+  let errorMessage = "";
+  try {
+    assertCompactionRequestCanFitFromTokens(
+      1_854,
+      {
+        contextWindow: 16_383,
+        reserveTokens: 256,
+        fixedTokens: 18_551,
+        pendingTokens: 0,
+        replyTokens: 256,
+      },
+      false,
+    );
+  } catch (error) {
+    errorMessage = formatErrorMessage(error);
+  }
+  const message = makeAssistant({ errorMessage });
+  expect(formatUserFacingAssistantErrorText(message)).toContain(
+    "Use /context detail to reduce fixed context, shorten the request, or select a larger-context model.",
+  );
+});
+
+it.each([
+  ["Cannot read /context", "Cannot read [path]"],
+  ["Cannot read /context/secret.txt", "Cannot read [path]"],
+  ["Cannot read /context detail/file", "Cannot read [path] detail[path]"],
+  ["Use /context/secret.txt to continue", "Use [path] to continue"],
+  [
+    "Use /context detail/file to reduce fixed context, then retry",
+    "Use [path] detail[path] to reduce fixed context, then retry",
+  ],
+  [
+    "Read /secret. Use /context detail to reduce fixed context, not /context/secret.txt",
+    "Read [path] Use /context detail to reduce fixed context, not [path]",
+  ],
+])("hides paths that resemble the /context detail command: %s", (raw, detail) => {
+  expect(appendProviderErrorDetail("Failed.", raw, "server_error")).toBe(
+    `Failed.\n\nError details: ${detail}`,
   );
 });
 

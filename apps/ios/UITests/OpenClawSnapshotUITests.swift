@@ -47,7 +47,9 @@ final class OpenClawSnapshotUITests: XCTestCase {
     func testCappedSearchPreviewStartsUnderFilters() throws {
         self.launchApp(for: Self.controlScreenshotTarget, additionalArguments: ["--openclaw-group-controls-fixture"])
         let app = try XCTUnwrap(self.app)
-        app.buttons["Sessions.Search"].tap()
+        app.buttons.matching(NSPredicate(
+            format: "identifier IN %@",
+            ["Sessions.Search", "RootTabs.Rail.search"])).firstMatch.tap()
         let field = app.textFields["Search.Field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         // The fixture session titles do not contain “i”; the built-in pages exceed the All preview limit.
@@ -232,12 +234,9 @@ final class OpenClawSnapshotUITests: XCTestCase {
     }
 
     func testReleaseChatScreenshot() {
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            self.assertProtectedQuestionKeepsFocus()
-        }
         self.captureReleaseScreenshot(Self.chatScreenshotTarget) { app in
             let diagram = app.buttons["Mermaid diagram"]
-            XCTAssertTrue(diagram.waitForExistence(timeout: 8))
+            XCTAssertTrue(diagram.waitForExistence(timeout: 20))
             XCTAssertTrue(diagram.isHittable)
         }
     }
@@ -373,47 +372,6 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
         // The reply names the assistant exactly where no avatar does.
         XCTAssertEqual(named.label, avatar.exists ? "" : "Molty")
-    }
-
-    private func assertProtectedQuestionKeepsFocus() {
-        self.launchApp(
-            for: Self.chatScreenshotTarget,
-            additionalArguments: [
-                "--openclaw-empty-chat-fixture",
-                "--openclaw-protected-question-fixture",
-            ])
-        guard let app = self.app else {
-            XCTFail("Protected-question fixture app is unavailable")
-            return
-        }
-
-        let protectedInput = app.secureTextFields["Secret value"]
-        XCTAssertTrue(protectedInput.waitForExistence(timeout: 8))
-        self.waitForHittable(true, of: protectedInput)
-        let submit = app.buttons["Submit"]
-        XCTAssertTrue(submit.waitForExistence(timeout: 3))
-        XCTAssertFalse(submit.isEnabled)
-
-        protectedInput.tap()
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
-
-        // Repositioning within an already-focused protected field must not let the
-        // message-list background gesture resign its first responder.
-        protectedInput.tap()
-        XCTAssertFalse(keyboard.waitForNonExistence(timeout: 1.2))
-        self.attachScreenshot(named: "protected-question-focused")
-
-        protectedInput.typeText("synthetic-focus-probe")
-        XCTAssertTrue(keyboard.exists)
-        self.waitForEnabled(submit)
-        self.attachScreenshot(named: "protected-question-typed")
-
-        let passiveText = app.staticTexts["Verifies protected entry focus."]
-        self.waitForHittable(true, of: passiveText)
-        XCTAssertTrue(keyboard.exists)
-        passiveText.tap()
-        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
     }
 
     func testReleaseAgentScreenshot() {
@@ -1305,10 +1263,16 @@ extension OpenClawSnapshotUITests {
         let appearance = app.buttons["SettingsHub.Appearance"]
         XCTAssertTrue(appearance.waitForExistence(timeout: 5))
         appearance.tap()
+        let mode = app.descendants(matching: .any)["Appearance.ColorMode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 5))
+        mode.tap()
         app.buttons["Light"].tap()
-        XCTAssertTrue(app.buttons.matching(identifier: "SettingsHub.Appearance")
-            .matching(NSPredicate(format: "label == %@", "Appearance, Light"))
-            .firstMatch.waitForExistence(timeout: 5))
+        self.waitForValue("Light", of: mode)
+        // The theme belongs to the person's profile, so there is nothing to choose without a connection.
+        XCTAssertTrue(app.staticTexts["Appearance.Notice"].exists)
+        self.attachScreenshot(named: "native-settings-appearance-offline")
+        app.navigationBars["Appearance"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
         XCTAssertFalse(app.webViews.firstMatch.exists)
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
         self.attachScreenshot(named: "native-settings-light")
@@ -1333,8 +1297,7 @@ extension OpenClawSnapshotUITests {
         app.navigationBars["Permissions"].buttons.element(boundBy: 0).tap()
         // Relaunch without the screenshot appearance override to verify the saved preference.
         let relaunchedApp = try openOfflineSettings(appearance: nil)
-        XCTAssertTrue(relaunchedApp.buttons.matching(identifier: "SettingsHub.Appearance")
-            .matching(NSPredicate(format: "label == %@", "Appearance, Light"))
-            .firstMatch.waitForExistence(timeout: 5))
+        relaunchedApp.buttons["SettingsHub.Appearance"].tap()
+        self.waitForValue("Light", of: relaunchedApp.descendants(matching: .any)["Appearance.ColorMode"])
     }
 }

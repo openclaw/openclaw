@@ -42,6 +42,7 @@ import {
 } from "./resolve.js";
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
 import { isNonEmptyString, isRecord, parseEnvValue } from "./shared.js";
+import { inspectSingleValueSecretFiles } from "./single-value-file.js";
 import { listSecretsDotEnvPaths } from "./storage-paths.js";
 import { listAgentModelsJsonPaths } from "./storage-scan.js";
 import { discoverConfigSecretTargets } from "./target-registry.js";
@@ -52,7 +53,8 @@ type SecretsAuditCode =
   | "PLACEHOLDER_VALUE"
   | "REF_SHADOWED"
   | "STORE_PLAINTEXT_RESIDUE"
-  | "LEGACY_RESIDUE";
+  | "LEGACY_RESIDUE"
+  | "SECRET_FILE_READABLE";
 
 type SecretsAuditSeverity = "info" | "warn" | "error"; // pragma: allowlist secret
 
@@ -567,6 +569,17 @@ export async function runSecretsAudit(
       skippedExecRefs: unresolvedRefResult.skippedExecRefs,
       resolvabilityComplete: unresolvedRefResult.skippedExecRefs === 0,
     };
+    for (const issue of await inspectSingleValueSecretFiles(config)) {
+      if (issue.readable) {
+        collector.findings.push({
+          code: "SECRET_FILE_READABLE",
+          severity: "warn",
+          file: configPath,
+          jsonPath: `secrets.providers.${issue.provider}.path`,
+          message: issue.message,
+        });
+      }
+    }
     collectShadowingFindings(collector);
     collector.findings.push(
       ...(await findSecretStorePlaintextResidueFindings({

@@ -16,6 +16,9 @@ import {
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
+import { isDiskFull } from "../config/sessions/storage-wait.js";
+import { withdrawCronReport } from "../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -199,11 +202,19 @@ export function captureReplyMessageInjectionTarget(
 }
 
 /** Sender ceiling of the agent run this operation serves, recorded on its source adapter. */
-export function readReplyOperationPermissionCeiling(operation: ReplyOperation) {
+export function readReplyOperationPermissionCeiling(
+  operation: ReplyOperation,
+  options?: { forRestart: true },
+) {
   const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
   return claim?.operation === operation
-    ? claim.inputs.find((input) => input.sourceAdapter?.permissionCeiling)?.sourceAdapter
-        ?.permissionCeiling
+    ? claim.inputs
+        .map(
+          ({ sourceAdapter }) =>
+            sourceAdapter?.permissionCeiling ??
+            (options?.forRestart && sourceAdapter?.senderPermissionMode),
+        )
+        .find((mode) => mode !== undefined)
     : undefined;
 }
 
@@ -586,6 +597,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     return { targetRunId: target.runId, acceptance, outcome };
   }
   const targetRunId = normalizeOptionalString(resolved.backend.runId);
+  withdrawCronReport(targetRunId);
   const userTurnTranscriptRecorder = queueOptions?.userTurnTranscriptRecorder;
   const idempotencyKey = userTurnTranscriptRecorder?.message?.idempotencyKey;
   let admissions = idempotencyKey
@@ -690,7 +702,8 @@ async function beginPreparedReplyMessageInjectionTarget(
       accepted: queueAccepted,
     }) ?? { status: "rejected", reason: "runtime_rejected", errorMessage: String(error) };
     if (
-      options?.steeringTiming === "after-tool" &&
+      (options?.steeringTiming === "after-tool" ||
+        (options?.steeringTiming === "after-step" && options.isInboundUserMessage)) &&
       !queueAccepted &&
       outcome.status === "failed" &&
       outcome.error instanceof MessageInjectionAuthorityError
@@ -715,9 +728,17 @@ async function beginPreparedReplyMessageInjectionTarget(
         recordParticipant();
         settleAcceptance(true);
         if (result?.transcriptCommit === "unconfirmed") {
-          return { status: "indeterminate", errorMessage: result.errorMessage };
+          return {
+            status: "indeterminate",
+            errorMessage: result.errorMessage,
+            diskFull: isDiskFull(result.cause) || undefined,
+          };
         }
         if (targetRunId) {
+          const run = getAgentRunContext(targetRunId);
+          if (run?.peerRunJoinable && options?.mayJoinPeerRun) {
+            run.peerRunJoined = true;
+          }
           await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(
             targetRunId,
             nativeInputIdentity,

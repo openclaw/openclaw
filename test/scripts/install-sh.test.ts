@@ -241,6 +241,7 @@ describe("install.sh", () => {
           require_sudo() { :; }
           install_build_tools_linux() { return 0; }
           is_root() { return 0; }
+          is_opensuse() { return 1; }
           command() {
             if [[ "\${1:-}" == "-v" ]]; then
               case "\${2:-}" in
@@ -298,6 +299,7 @@ describe("install.sh", () => {
           is_root() { [[ "$ROOT_MODE" == "root" ]]; }
           is_arch_linux() { return 1; }
           is_alpine_linux() { return 1; }
+          is_opensuse() { return 1; }
           command() {
             if [[ "\${1:-}" == "-v" ]]; then
               case "\${2:-}" in
@@ -650,6 +652,7 @@ NODE
       install_build_tools_linux() { return 0; }
       is_root() { return ${root ? 0 : 1}; }
       is_alpine_linux() { return 0; }
+      is_opensuse() { return 1; }
       ui_info() { printf 'info:%s\\n' "$*"; }
       ui_success() { printf 'success:%s\\n' "$*"; }
       run_quiet_step() { printf 'step:%s|%s\\n' "$1" "\${*:2}"; }
@@ -675,7 +678,31 @@ NODE
     expect(result.stdout).not.toContain("Installing Node.js via NodeSource");
   });
 
-  it("ignores an unrelated pacman command on Debian", () => {
+  it("uses managed Node and native Git on openSUSE with zypper", () => {
+    const result = runSuccessfulInstall(`${strictInstaller}
+      PATH="$HOME"
+      OS=linux
+      is_root() { return 1; }
+      require_sudo() { :; }
+      is_opensuse() { return 0; }
+      zypper() { :; }
+      install_node_with_user_prefix() { echo managed-node; }
+      run_quiet_step() { echo "\${*:2}"; }
+      install_node
+      install_build_tools_linux
+      install_git
+    `);
+    expect(result.stdout).toContain("managed-node");
+    expect(result.stdout).toContain(
+      "sudo zypper --non-interactive install --no-recommends git-core",
+    );
+    expect(result.stdout).toContain(
+      "sudo zypper --non-interactive install --no-recommends gcc-c++ make cmake python3",
+    );
+    expect(result.stdout).not.toContain("NodeSource");
+  });
+
+  it("ignores unrelated pacman and zypper commands on Debian", () => {
     const result = runSuccessfulInstall(`${strictInstaller}
       OS=linux
       require_sudo() { :; }
@@ -683,6 +710,8 @@ NODE
       is_root() { return 0; }
       is_arch_linux() { return 1; }
       is_alpine_linux() { return 1; }
+      is_opensuse() { return 1; }
+      zypper() { return 99; }
       pacman() { printf 'pacman:%s\\n' "$*"; }
       apt-get() { :; }
       download_validated_script() { :; }
@@ -737,6 +766,7 @@ NODE
       install_build_tools_linux() { return 0; }
       is_root() { return 0; }
       is_alpine_linux() { return 0; }
+      is_opensuse() { return 1; }
       ui_info() { printf 'info:%s\\n' "$*"; }
       ui_success() { printf 'success:%s\\n' "$*"; }
       ui_warn() { printf 'warn:%s\\n' "$*"; }
@@ -874,6 +904,7 @@ NODE
       install_build_tools_linux() { return 0; }
       is_root() { return 0; }
       is_alpine_linux() { return 1; }
+      is_opensuse() { return 1; }
       apt-get() { :; }
       download_validated_script() { return 0; }
       ui_info() { printf 'info:%s\\n' "$*"; }
@@ -908,7 +939,7 @@ NODE
     expect(result.stdout).not.toContain("install_node returned success");
   });
 
-  it.each([true, false])("selects Git packages for Alpine=%s", (alpine) => {
+  it.each(["alpine", "apt", "none"] as const)("handles Git package selection for %s", (manager) => {
     const tmp = tempDirs.make("openclaw-install-git-native-");
     const bin = join(tmp, "bin");
     const apkLog = join(tmp, "apk-args.txt");
@@ -916,28 +947,30 @@ NODE
     const fakeApk = join(bin, "apk");
     const fakeApt = join(bin, "apt-get");
     writeFileSync(apkLog, "");
-    writeFileSync(
-      fakeApk,
-      [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        `printf '%s\\n' "$*" >> ${JSON.stringify(apkLog)}`,
-        "",
-      ].join("\n"),
-    );
-    chmodSync(fakeApk, 0o755);
-    if (!alpine) {
+    if (manager !== "none") {
+      writeFileSync(
+        fakeApk,
+        [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          `printf '%s\\n' "$*" >> ${JSON.stringify(apkLog)}`,
+          "",
+        ].join("\n"),
+      );
+      chmodSync(fakeApk, 0o755);
+    }
+    if (manager === "apt") {
       writeFileSync(fakeApt, "#!/usr/bin/env bash\nexit 0\n");
       chmodSync(fakeApt, 0o755);
     }
 
-    const result = runSuccessfulInstall(`${strictInstaller}
-      PATH=${JSON.stringify(`${bin}:/bin`)}
+    const result = runInstallShell(`${strictInstaller}
+      PATH=${JSON.stringify(manager === "none" ? bin : `${bin}:/bin`)}
       OS=linux
       require_sudo() { :; }
       is_root() { return 0; }
-      is_alpine_linux() { return ${alpine ? 0 : 1}; }
-      if [[ ${alpine} == false ]]; then
+      is_alpine_linux() { return ${manager === "alpine" ? 0 : 1}; }
+      if [[ ${manager === "apt"} == true ]]; then
         apt_get_update() { printf 'apt-update\\n'; }
         apt_get_install() { printf 'apt-install:%s\\n' "$*"; }
       fi
@@ -949,16 +982,22 @@ NODE
       }
       install_git
     `);
-    if (alpine) {
+    expect(result.status, result.stdout + result.stderr).toBe(manager === "none" ? 1 : 0);
+    if (manager === "alpine") {
       expect(result.stdout).toContain("step:Installing Git|apk add --no-cache git");
       expect(result.stdout).toContain("success:Git installed");
       expect(readFileSync(apkLog, "utf8").trim()).toBe("add --no-cache git");
-    } else {
+    } else if (manager === "apt") {
       expect(result.stdout).toContain("step:Updating package index|apt_get_update");
       expect(result.stdout).toContain("apt-update");
       expect(result.stdout).toContain("step:Installing Git|apt_get_install git");
       expect(result.stdout).toContain("apt-install:git");
       expect(readFileSync(apkLog, "utf8")).toBe("");
+    } else {
+      expect(result.stdout).toContain("error:Could not detect package manager for Git");
+      expect(result.stdout).toContain(
+        "Install git with your system package manager, then rerun the installer.",
+      );
     }
   });
 
@@ -4665,6 +4704,41 @@ SH
   });
 
   defineInstallerPnpmContract(installerContract);
+
+  it.each([
+    [
+      "fail",
+      "Fix the npm error above, then rerun the installer. If npm printed nothing, rerun with npm_config_loglevel=error to see the error.",
+    ],
+    [
+      "silent",
+      "Fix the npm error above, then rerun the installer. If npm printed nothing, rerun with npm_config_loglevel=error to see the error.",
+    ],
+    [
+      "success",
+      "npm finished without a usable pnpm; rerun the installer, and if it still fails, share the pnpm version and a short description of the failure at https://community.openclaw.ai/",
+    ],
+  ])("prints the pnpm provisioning remedy when npm install returns %s", (outcome, remedy) => {
+    const tmp = tempDirs.make("openclaw-pnpm-remedy-");
+    const bin = join(tmp, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(tmp, "package.json"), '{"packageManager":"pnpm@12.0.0"}');
+    writeFileSync(join(bin, "corepack"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+    writeNpmInstallRetryFixture(join(bin, "npm"));
+    linkNodeExecutable(bin);
+    const result = runInstallShell(`${strictInstaller}\nensure_pnpm ${JSON.stringify(tmp)}`, {
+      PATH: `${bin}:/usr/bin:/bin`,
+      TMPDIR: tmp,
+      HOME: tmp,
+      NPM_FAKE_OUTCOME: outcome,
+      NPM_FAKE_ERROR: "npm ERR! code EACCES",
+      NPM_FAKE_CALLS: join(tmp, "calls"),
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stdout).toContain("Could not provision pnpm 12.0.0");
+    expect(result.stdout).toContain("Support: https://community.openclaw.ai/");
+    expect(result.stdout).toContain(remedy);
+  });
 
   it("does not treat /dev/tty permissions as a controlling terminal", () => {
     const result = runSuccessfulInstall(`${strictInstaller}

@@ -128,6 +128,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.type === "control_request" && message.request.subtype === "initialize") {
     send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { commands: [], models: [] } } });
+  } else if (message.type === "control_request" && message.request.subtype === "mcp_status") {
+    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id,
+      response: { mcpServers: [{ name: "openclaw", status: "connected" }] } } });
   } else if (message.type === "user") {
     turns++;
     const index = process.argv.includes("--resume") ? process.argv.indexOf("--resume") : process.argv.indexOf("--session-id");

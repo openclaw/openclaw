@@ -16,17 +16,19 @@ function tempRoot() {
 }
 
 function writeDriver(setup: string[], commands: string[], root = tempRoot()) {
-  const scriptPath = path.join(root, "user-driver.py");
+  const scriptPath = path.join(root, "user-driver.mjs");
   fs.writeFileSync(
     scriptPath,
     [
-      "import json",
-      "import sys",
+      'import { createInterface } from "node:readline";',
+      'import assert from "node:assert/strict";',
+      "const emit = (event) => console.log(JSON.stringify(event));",
       ...setup,
-      "print(json.dumps({'type':'ready','chatId':-1001,'user':{'id':100}}), flush=True)",
-      "for line in sys.stdin:",
-      "    request = json.loads(line)",
+      "emit({ type: 'ready', chatId: -1001, user: { id: 100 } });",
+      "for await (const line of createInterface({ input: process.stdin })) {",
+      "  const request = JSON.parse(line);",
       ...commands,
+      "}",
     ].join("\n"),
   );
   return scriptPath;
@@ -66,9 +68,6 @@ function message(overrides: Partial<TelegramUserbotUpdate> = {}): TelegramUserbo
   };
 }
 
-const pythonJson = (name: string, value: unknown) =>
-  `${name} = json.loads(${JSON.stringify(JSON.stringify(value))})`;
-
 afterEach(async () => {
   vi.unstubAllEnvs();
   await Promise.all(drivers.splice(0).map((driver) => driver.close())).finally(() => {
@@ -105,20 +104,31 @@ it("keeps one process for commands and streamed formatting edits", async () => {
   ];
   const result = message({ entities, contentType: "messageText", forumTopicId: 42 });
   const scriptPath = writeDriver(
-    [pythonJson("updates", expected), pythonJson("result", result), "result.pop('kind')"],
     [
-      "    assert request['chatId'] == '-2002' and request['forumTopicId'] == 42",
-      "    assert request['text'] == result['text']",
-      "    for update in updates:",
-      "        if update['contentType'] == 'messageText':",
-      "            update = {**update, 'richMessage':None}",
-      "        print(json.dumps({'type':'update','update':update}), flush=True)",
-      "    print(json.dumps({'type':'response','id':request['id'],'result':result}), flush=True)",
+      `const updates = ${JSON.stringify(expected)};`,
+      `const result = ${JSON.stringify(result)};`,
+      "delete result.kind;",
+      "assert.deepEqual(process.argv.slice(2), ['serve', '--chat', '-1001', '--observe-chat', '-2002']);",
+      "assert.equal(process.env.QA_BROKER_TEST_SECRET, undefined);",
+      "assert.equal(process.env.TELEGRAM_USER_DRIVER_SUT_ID, '200');",
+    ],
+    [
+      "  assert.equal(request.chatId, '-2002');",
+      "  assert.equal(request.forumTopicId, 42);",
+      "  assert.equal(request.text, result.text);",
+      "  for (const update of updates) {",
+      "    if (update.contentType === 'messageText') update.richMessage = null;",
+      "    emit({ type: 'update', update });",
+      "  }",
+      "  emit({ type: 'response', id: request.id, result });",
     ],
   );
+  vi.stubEnv("QA_BROKER_TEST_SECRET", "not-for-the-driver");
   const updates: TelegramUserbotUpdate[] = [];
   const driver = await startDriver(scriptPath, {
     expectedUserId: "100",
+    observeChatIds: ["-2002"],
+    driverEnv: { TELEGRAM_USER_DRIVER_SUT_ID: "200" },
     onUpdate(update) {
       updates.push(update);
     },
@@ -144,12 +154,15 @@ it.each<[string, unknown, boolean?]>([
 ])("rejects %s at the child protocol boundary", async (_name, entities, streamed = false) => {
   const invalid = { ...message(), entities };
   const scriptPath = writeDriver(
-    [pythonJson("result", invalid), "result.pop('kind')"],
+    [`const result = ${JSON.stringify(invalid)};`, "delete result.kind;"],
     [
-      `    if ${streamed ? "True" : "False"}:`,
-      "        print(json.dumps({'type':'update','update':{**result, 'kind':'message'}}), flush=True)",
-      "        result = {**result, 'entities':[]}",
-      "    print(json.dumps({'type':'response','id':request['id'],'result':result}), flush=True)",
+      ...(streamed
+        ? [
+            "  emit({ type: 'update', update: { ...result, kind: 'message' } });",
+            "  result.entities = [];",
+          ]
+        : []),
+      "  emit({ type: 'response', id: request.id, result });",
     ],
   );
   const onUpdate = vi.fn();
@@ -158,12 +171,36 @@ it.each<[string, unknown, boolean?]>([
   expect(onUpdate).not.toHaveBeenCalled();
 });
 
+it("drains an admitted receipt after stdin closes and rejects new commands", async () => {
+  const expected = message();
+  const driver = await startDriver(
+    writeDriver(
+      [`const result = ${JSON.stringify(expected)};`, "delete result.kind;"],
+      ["  process.once('beforeExit', () => emit({ type: 'response', id: request.id, result }));"],
+    ),
+  );
+  const admitted = expect(driver.send({ text: expected.text })).resolves.toEqual(expected);
+  const closing = driver.close();
+  expect(driver.close()).toBe(closing);
+  await expect(driver.send({ text: "too late" })).rejects.toThrow(/closed/u);
+  await Promise.all([admitted, closing]);
+});
+
+it("settles outstanding commands and joins concurrent shutdowns", async () => {
+  const driver = await startDriver(writeDriver([], []));
+  const sent = expect(driver.send({ text: "no reply" })).rejects.toThrow(/closed/u);
+  const closing = driver.close();
+  expect(driver.close()).toBe(closing);
+  await Promise.all([sent, closing]);
+  await expect(driver.send({ text: "after close" })).rejects.toThrow(/closed/u);
+});
+
 it("stops a delayed TDLib send before its final effect after lease loss", async () => {
   const root = tempRoot();
   const markerPath = path.join(root, "sent.txt");
   const scriptPath = writeDriver(
-    ["import pathlib", "import time"],
-    ["    time.sleep(1)", `    pathlib.Path(${JSON.stringify(markerPath)}).write_text('sent')`],
+    ['import fs from "node:fs";', 'import { setTimeout as delay } from "node:timers/promises";'],
+    ["  await delay(1000);", `  fs.writeFileSync(${JSON.stringify(markerPath)}, 'sent');`],
     root,
   );
   const { promise: whenUnhealthy, resolve: revoke } = Promise.withResolvers<Error>();
@@ -194,6 +231,22 @@ it("keeps the missing upstream status distinct from the proxy's own 502", async 
     expect(upstream).toHaveBeenCalledOnce();
     expect(result.status).toBe(502);
     expect(proxy.messageWriteStatuses()).toEqual(["sendMessage:unrecorded"]);
+    expect(proxy.pollingCounts()).toEqual({
+      empty: 0,
+      nonempty: 0,
+      updates: 0,
+      http409: 0,
+      rateLimited: 0,
+      other4xx: 0,
+      http5xx: 0,
+      invalid: 0,
+      fetchFailed: 0,
+    });
+    const poll = await request(`${proxy.apiRoot}/botfixture/getUpdates`);
+    await poll.text();
+    expect(poll.status).toBe(502);
+    expect(proxy.pollingCounts()?.fetchFailed).toBe(1);
+    expect(proxy.pollingCounts()?.http5xx).toBe(0);
   } finally {
     await proxy.close();
   }
@@ -205,12 +258,20 @@ it("loads the selected repository skill from a different working directory", asy
   for (const relative of [skillPath, "extensions/qa-lab/src/qa-credentials-bootstrap.ts"]) {
     const destination = path.join(repoRoot, relative);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.cpSync(path.join(process.cwd(), relative), destination, { recursive: true });
+    fs.cpSync(path.join(process.cwd(), relative), destination, {
+      recursive: true,
+      filter: (file) => path.basename(file) !== "node_modules",
+    });
   }
   vi.stubEnv("TELEGRAM_E2E_SKILL_DIR", undefined);
+  fs.writeFileSync(
+    path.join(repoRoot, skillPath, "scripts/telegram-tdlib.mjs"),
+    'console.log(JSON.stringify({path: process.execPath, version: "fixture"}));',
+  );
   const runtime = await loadTelegramUserbotSkillRuntime({ repoRoot });
+  await runtime.prepareRuntime();
 
-  expect(runtime.userDriverPath).toBe(path.join(repoRoot, skillPath, "scripts/user-driver.py"));
+  expect(runtime.userDriverPath).toBe(path.join(repoRoot, skillPath, "scripts/user-driver.mjs"));
   expect(() => runtime.parseCredential({})).toThrow("unsupported schema or environment");
   const stateRoot = runtime.createStateRoot();
   expect(fs.statSync(stateRoot).isDirectory()).toBe(true);
