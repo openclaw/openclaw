@@ -73,8 +73,6 @@ export type StoredChatOutboxReadiness =
   | {
       status: "send";
       item: ChatQueueItem;
-      backgroundRetryLeaf?: string | null;
-      backgroundRevision?: string | null;
     };
 
 export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-failed";
@@ -89,8 +87,6 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   retryGuard?: RetryGuard;
   offlineAdmission?: { isCurrent: () => boolean };
   expectedLeafEntryId?: string | null;
-  backgroundRevision?: string | null;
-  verifyBackgroundRetry?: (item: ChatQueueItem) => Promise<StoredChatOutboxReadiness>;
   pendingSettings?: Promise<boolean>;
   restoreOnTerminalFailure?: boolean;
   routingSessionKey?: string;
@@ -152,7 +148,6 @@ async function reconcileStoredChatOutboxHead(
   dependencies: ChatOutboxDrainDependencies,
   reconcileActiveRun = false,
   ownsOfflineDelivery?: () => boolean,
-  verifyRetry = false,
 ): Promise<StoredChatOutboxReadiness> {
   const client = host.client;
   const connectionEpoch = host.connectionEpoch;
@@ -197,7 +192,7 @@ async function reconcileStoredChatOutboxHead(
     return "blocked";
   }
   const requiresIdle = chatOutboxRequiresIdle(item);
-  if (!requiresIdle && !verifyRetry && !item.sendError && !recordingTarget(item.attachments)) {
+  if (!requiresIdle && !item.sendError && !recordingTarget(item.attachments)) {
     return { status: "send", item };
   }
   if (requiresIdle && !reconcileActiveRun) {
@@ -231,7 +226,6 @@ async function reconcileStoredChatOutboxHead(
     isCurrent,
     (delayMs: number) => scheduleStoredChatOutboxRetry(host, outbox, delayMs, dependencies),
     ownsOfflineDelivery,
-    verifyRetry,
   );
 }
 
@@ -421,7 +415,7 @@ async function drainStoredChatOutbox(
       continue;
     }
     const routingSessionKey = item.routingSessionKey;
-    const { route, reviewedRetry, matches } = chatOutboxDeliveryTarget(outbox, item);
+    const { route, matches } = chatOutboxDeliveryTarget(outbox, item);
     const blockRoute = () => {
       blockedRoutes.add(routeKey);
     };
@@ -610,17 +604,13 @@ async function drainStoredChatOutbox(
       return stop();
     }
     let acceptedItem = item;
-    let backgroundRevision: string | null | undefined;
     let idleConfirmed = false;
     let offlineAdmission: QueuedChatSendOptions["offlineAdmission"];
-    const backgroundRetry = !visible && reviewedRetry;
-    const retryPane =
-      visible && reviewedRetry ? (pendingOptions?.routingSessionKey ?? host.sessionKey) : undefined;
     const reconcileActiveRun = lane.reconcileActiveRun;
     if (!freshAdmission || !visible) {
       lane.reconcileActiveRun = false;
     }
-    if (!backgroundRetry && (!freshAdmission || !visible)) {
+    if (!freshAdmission || !visible) {
       const reconciled = await reconcileStoredChatOutboxHead(
         host,
         outbox,
@@ -643,7 +633,6 @@ async function drainStoredChatOutbox(
         continue;
       }
       acceptedItem = reconciled.item;
-      backgroundRevision = reconciled.backgroundRevision;
       idleConfirmed = true;
       if (offline) {
         offlineAdmission = { isCurrent: offline.isCurrent };
@@ -668,34 +657,16 @@ async function drainStoredChatOutbox(
     const sendOwnerIsCurrent = captureChatConnectionOwner(host);
     const sendOwnerKey = outboxOwnerKey(host);
     const sendingClient = host.client;
-    const verifyBackgroundRetry = backgroundRetry
-      ? (current: ChatQueueItem) =>
-          sendOwnerIsCurrent() && outboxOwnerKey(host) === sendOwnerKey
-            ? reconcileStoredChatOutboxHead(
-                host,
-                outbox,
-                current,
-                dependencies,
-                reconcileActiveRun,
-                offline?.isCurrent,
-                true,
-              )
-            : Promise.resolve("stop" as const)
-      : undefined;
     const retryGuard: RetryGuard = {};
     const result = await dependencies.sendQueuedChatMessage(
       host,
       item.id,
       {
         ...pendingOptions,
-        backgroundRevision,
         idleConfirmed,
         retryGuard,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
-        ...(retryPane ? { routingSessionKey: retryPane } : {}),
-        ...(!visible
-          ? { routingSessionKey: backgroundRetry ? route : undefined, verifyBackgroundRetry }
-          : {}),
+        ...(!visible ? { routingSessionKey: undefined } : {}),
         ...(chatOutboxOwner(host).hasVolatile(host, item.id) ? { storageMode: "memory" } : {}),
       },
       outbox.sessionKey,

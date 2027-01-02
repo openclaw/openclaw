@@ -116,7 +116,14 @@ describe("transient outbox delivery recovery", () => {
         failStorage();
       }
       const send = vi
-        .fn((params: unknown) => ({ runId: started(params).runId, status: "ok" }))
+        .fn((params: unknown) => {
+          if (mode === "same ID reset") {
+            throw gatewayRequestError("INVALID_REQUEST", "active-leaf-changed", {
+              details: { reason: "active-leaf-changed" },
+            });
+          }
+          return { runId: started(params).runId, status: "ok" };
+        })
         .mockRejectedValueOnce(
           cause === "timeout" ? requestTimeout("chat.send") : pendingAdmission(),
         );
@@ -164,11 +171,11 @@ describe("transient outbox delivery recovery", () => {
       expect(send).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
       if (mode === "same ID reset" || mode === "reset") {
-        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(mode === "reset" ? 1 : 2);
         expect(host.chatQueue[0]).toMatchObject(
           mode === "reset"
-            ? { sendState: "failed" }
-            : { sendState: "held", retryLifecycleRevision: "first" },
+            ? { sendState: "held" }
+            : { sendState: "held", offlineTarget: "captured", expectedLeafEntryId: "original" },
         );
         return;
       }
@@ -181,7 +188,11 @@ describe("transient outbox delivery recovery", () => {
         expect(send).toHaveBeenCalledTimes(2);
         expect(host.chatQueue).toEqual([]);
       });
-      expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+      expect(send.mock.calls[1]?.[0]).toEqual({
+        ...requireRecord(send.mock.calls[0]?.[0], "first send"),
+        ...(cause === "admission" ? { expectedSessionId: sessionId } : {}),
+        ...(cause === "admission" && !volatile ? { queueMode: "followup" } : {}),
+      });
     },
   );
 
@@ -211,6 +222,11 @@ describe("transient outbox delivery recovery", () => {
             host.connected = false;
             throw cause === "timeout" ? requestTimeout("chat.send") : pendingAdmission();
           }
+          if (cause === "reset" || cause === "replacement") {
+            throw gatewayRequestError("INVALID_REQUEST", "active-leaf-changed", {
+              details: { reason: "active-leaf-changed" },
+            });
+          }
           if (cause === "admission") {
             throw gatewayRequestError("INVALID_REQUEST", "Conflict", {
               details: { reason: "chat-request-conflict" },
@@ -237,7 +253,8 @@ describe("transient outbox delivery recovery", () => {
     host.connectionEpoch += 1;
     await resumeStoredChatOutboxes(host);
     if (cause === "reset" || cause === "replacement") {
-      expect(attempts).toHaveLength(1);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toMatchObject({ expectedSessionId: sessionId });
       expect(listStoredChatOutboxes(host)[0]?.queue[0]?.sendState).toBe("held");
       return;
     }
@@ -251,7 +268,7 @@ describe("transient outbox delivery recovery", () => {
       return;
     }
     expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
-      sendState: "failed",
+      sendState: "held",
       sendError: "Session changed",
     });
   });
