@@ -374,7 +374,7 @@ export async function createVoiceCallRuntime(params: {
           const sessionCreation =
             readCallSessionCreation(call) ??
             (scope === "per-phone" ? { sandbox: "required" as const } : undefined);
-          const pinnedKey = scope === "main" && sessionCreation ? sessionKey : configuredKey;
+          const pinnedKey = scope === "main" ? sessionKey : configuredKey;
           const parentKey = scope || pinnedKey ? undefined : requesterSessionKey;
           const assertCallCurrent = () => {
             handlerContext.abortSignal?.throwIfAborted();

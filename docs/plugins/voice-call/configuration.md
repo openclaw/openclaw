@@ -245,8 +245,17 @@ history across everyone who matches it. Caller ID is not authentication.
 Mapped calls skip fast context and standard workspace bootstrap files.
 Mapped per-phone sessions require a sandbox from the first call so a later
 sandboxed call can use the same history safely. Mapped per-phone and per-call sessions start with separate
-history; existing phone chats stay intact. A mapped `main` route refuses a
-global session. Sandboxed calls require an existing sandboxed Main.
+history; existing phone chats stay intact. Mapped `main` and named destinations
+require an existing chat on the routed agent. The consult targets that session
+even past its idle reset threshold. A missing, archived, or replaced target
+cannot start a guest turn. A mapped `main` route refuses a global session.
+Sandboxed calls require an existing sandboxed Main.
+
+Mapped consults require the embedded runtime or bundled Codex with an
+agent-managed private local app-server home. User-scoped homes, remote
+servers and proxies are not eligible. If isolation cannot be confirmed,
+the consult stops without trying a fallback model.
+
 Choose Main or a pin only if every matching caller may hear
 its history and add phone turns. Mapped Main and named chats allow only
 the bound hang-up tool, not memory search or other agent tools. A `none` call keeps the voice profile and custom instructions,

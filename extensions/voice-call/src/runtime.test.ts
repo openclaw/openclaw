@@ -582,6 +582,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
   it("routes by remote party and direction without changing the call session", async () => {
     const key = "agent:main:desk";
     const runAgentTurn = answeringAgent("Answer.");
+    const store: Record<string, unknown> = { [key]: { sessionId: "desk-id", updatedAt: 1 } };
     const handler = await startConsult(
       createRealtimeConfig({
         consultSessions: {
@@ -591,7 +592,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
           "+15550008888": { inbound: "main", outbound: "main" },
         },
       }),
-      createConsultRuntime(runAgentTurn, { [key]: { sessionId: "desk-id", updatedAt: 1 } }),
+      createConsultRuntime(runAgentTurn, store),
     );
     const ask = (direction: "inbound" | "outbound", phone: string, metadata = {}) => {
       setConsultCall({
@@ -616,7 +617,22 @@ describe("createVoiceCallRuntime lifecycle", () => {
         sessionCreation: { sandbox: "required" },
       }),
     ).resolves.toMatchObject({ error: expect.stringContaining("no longer exists") });
+    await expect(ask("inbound", "+15550008888")).resolves.toMatchObject({
+      error: expect.stringContaining("no longer exists"),
+    });
+    expect(store["agent:main:main"]).toBeUndefined();
+    store["agent:main:main"] = {
+      sessionId: "idle-main-id",
+      updatedAt: 1,
+      lifecycleRevision: "prior-generation",
+    };
     await ask("inbound", "+15550008888");
+    expect(runAgentTurn.mock.calls.at(-1)?.[0].sessionId).toBe("idle-main-id");
+    expect(store["agent:main:main"]).toEqual({
+      sessionId: "idle-main-id",
+      updatedAt: 1,
+      lifecycleRevision: "prior-generation",
+    });
     expect(runAgentTurn.mock.calls.at(-1)?.[0].toolsAllow).toEqual(["voice_call"]);
     expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();
     await ask("inbound", "+15550001234", { callbackOfCallId: "prior" });
