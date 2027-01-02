@@ -224,6 +224,7 @@ export class EmbeddedAgentSubscribeState {
   pendingToolAudioAsVoice = false;
   pendingToolVoiceUrls?: Set<string>;
   pendingToolMediaDeliveryFailed = false;
+  pendingToolMediaFailedUrls?: Set<string>;
   hasToolMediaBlockReply = false;
   visibleBlockReplyCount = 0;
   pendingAssistantReplyDirectives?: Pick<

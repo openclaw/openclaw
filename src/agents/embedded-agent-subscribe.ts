@@ -294,6 +294,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     state.pendingToolAudioAsVoice = false;
     state.pendingToolVoiceUrls?.clear();
     state.pendingToolMediaDeliveryFailed = false;
+    state.pendingToolMediaFailedUrls?.clear();
     state.visibleBlockReplyCount = 0;
     state.deferBlockReplyDelivery =
       typeof params.onBeforeTerminalDelivery === "function" &&

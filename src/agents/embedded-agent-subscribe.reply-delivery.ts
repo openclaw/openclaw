@@ -420,7 +420,10 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         if (!payload.isReasoning && hasAssistantVisibleReply(payload)) {
           state.visibleBlockReplyCount += 1;
           if (options?.pendingToolMedia) {
-            state.pendingToolMediaDeliveryFailed = false;
+            for (const url of options.pendingToolMedia.mediaUrls ?? []) {
+              state.pendingToolMediaFailedUrls?.delete(url);
+            }
+            state.pendingToolMediaDeliveryFailed = Boolean(state.pendingToolMediaFailedUrls?.size);
             state.hasToolMediaBlockReply = true;
           }
           for (const url of options?.autoDeliveryMediaUrls ?? []) {
@@ -431,6 +434,9 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       onError: () => {
         if (options?.pendingToolMedia) {
           restorePendingToolMediaReply(state, options.pendingToolMedia, reservedToolMediaOrder);
+          for (const url of options.pendingToolMedia.mediaUrls ?? []) {
+            (state.pendingToolMediaFailedUrls ??= new Set()).add(url);
+          }
           reservedToolMedia.delete(options.pendingToolMedia);
         }
       },

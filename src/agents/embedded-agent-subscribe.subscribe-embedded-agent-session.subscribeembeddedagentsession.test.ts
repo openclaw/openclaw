@@ -1023,3 +1023,44 @@ it("keeps the batch order when two pre-tool sends reject in turn", async () => {
     ),
   ).toEqual([["/tmp/a.png"], ["/tmp/b.png"], ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"]]);
 });
+
+it("keeps a rejected pre-tool file out of the orphan flush after another pre-tool send succeeds", async () => {
+  const { emit, subscription, onBlockReply } = createDeliveryHarness({
+    blockReplyBreak: "message_end",
+    internalEvents: [completion("subagent", "/tmp/a.png"), completion("subagent", "/tmp/b.png")],
+    isYieldDetected: () => false,
+  });
+  const sends: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  const held = () =>
+    new Promise<void>((resolve, reject) => {
+      sends.push({ resolve, reject });
+    });
+  onBlockReply.mockImplementationOnce(held).mockImplementationOnce(held);
+  for (const name of ["a", "b"]) {
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({
+      type: "message_end",
+      message: {
+        ...textAssistant(`Here is ${name}.\nMEDIA:/tmp/${name}.png`),
+        stopReason: "toolUse",
+      },
+    });
+  }
+  await vi.waitFor(() => expect(sends).toHaveLength(2));
+  sends[0]!.reject(new Error("send failed"));
+  await vi.waitFor(() =>
+    expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(["/tmp/a.png"]),
+  );
+  sends[1]!.resolve();
+  await subscription.waitForPendingEvents();
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({ type: "message_end", message: { ...textAssistant(""), stopReason: "stop" } });
+  emit({ type: "agent_end" });
+  await subscription.waitForPendingEvents();
+  expect(
+    onBlockReply.mock.calls.flatMap(([payload]) =>
+      payload.mediaUrls?.length ? [payload.mediaUrls] : [],
+    ),
+  ).toEqual([["/tmp/a.png"], ["/tmp/b.png"]]);
+  expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(["/tmp/a.png"]);
+});
