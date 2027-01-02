@@ -1964,6 +1964,55 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun commandWaitHidesWhileOfflineAndReturnsWhenReady() {
+    val viewModel = showChat(viewportHeight = { 640.dp })
+    val waiting = composeRule.onNodeWithText(nativeString("Waiting for a background command"))
+
+    fun sessionChanged(fields: String) =
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"reason":"send","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}",$fields}}""",
+        )
+      }
+    sessionChanged(""""yieldWaitReasons":["background-command"]""")
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+      )
+    }
+    sessionChanged(""""status":"done","hasActiveRun":false,"activeRunIds":[]""")
+    waiting.assertIsDisplayed()
+
+    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
+    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
+    composeRule.runOnIdle { onDisconnected("Offline") }
+    composeRule.runOnIdle {
+      assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
+      assertEquals(
+        listOf("background-command"),
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .yieldWaitReasons,
+      )
+    }
+    waiting.assertDoesNotExist()
+
+    composeRule.runOnIdle {
+      ReflectionHelpers.callInstanceMethod<Unit>(runtime, "completeOperatorConnection")
+      assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
+      assertFalse(viewModel.chatHealthOk.value)
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle { controllerFlow<Boolean>("_healthOk").value = true }
+    waiting.assertIsDisplayed()
+    sessionChanged(""""yieldWaitReasons":null""")
+    waiting.assertDoesNotExist()
+  }
+
+  @Test
   fun dictationFollowsTheDraftAndCanBeDiscardedKeptOrSent() {
     val permission = Manifest.permission.RECORD_AUDIO
     val permissionWasGranted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED

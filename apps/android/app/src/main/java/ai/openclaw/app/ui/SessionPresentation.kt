@@ -4,12 +4,16 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.isSessionRunActive
+import ai.openclaw.app.chat.isWaitingForBackgroundCommand
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -19,8 +23,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.res.vectorResource
@@ -37,8 +44,13 @@ internal enum class SessionSignal {
   Failed,
   Queued,
   Working,
+  WaitingForCommand,
+  WaitingForCommandUnread,
   Unread,
 }
+
+internal val SessionSignal?.showsUnread: Boolean
+  get() = this == SessionSignal.Unread || this == SessionSignal.WaitingForCommandUnread
 
 private val failedRunStatuses = setOf("failed", "timeout", "killed", "error")
 
@@ -49,6 +61,7 @@ internal fun sessionSignal(
   unread: Boolean,
   continuing: Boolean = false,
   needsDecision: Boolean = false,
+  waitingForCommand: Boolean = false,
 ): SessionSignal? {
   val runStatus = status?.trim()?.lowercase()
   val active = isSessionRunActive(hasActiveRun, runStatus)
@@ -57,6 +70,8 @@ internal fun sessionSignal(
     !lastRunError.isNullOrBlank() || runStatus in failedRunStatuses -> SessionSignal.Failed
     runStatus == "queued" && active -> SessionSignal.Queued
     continuing || active -> SessionSignal.Working
+    waitingForCommand && unread -> SessionSignal.WaitingForCommandUnread
+    waitingForCommand -> SessionSignal.WaitingForCommand
     unread -> SessionSignal.Unread
     else -> null
   }
@@ -69,15 +84,38 @@ internal fun ChatSessionEntry.signal(needsDecision: Boolean = false): SessionSig
     hasActiveRun = hasActiveRun,
     unread = unread == true,
     needsDecision = needsDecision,
+    waitingForCommand = isWaitingForBackgroundCommand(),
   )
 
 internal fun sessionSignalLabel(signal: SessionSignal): String =
   when (signal) {
-    SessionSignal.Decision -> nativeString("Needs attention")
-    SessionSignal.Failed -> nativeString("Run failed")
-    SessionSignal.Queued -> nativeString("Queued")
-    SessionSignal.Working -> nativeString("Working")
-    SessionSignal.Unread -> nativeString("Unread")
+    SessionSignal.Decision -> {
+      nativeString("Needs attention")
+    }
+
+    SessionSignal.Failed -> {
+      nativeString("Run failed")
+    }
+
+    SessionSignal.Queued -> {
+      nativeString("Queued")
+    }
+
+    SessionSignal.Working -> {
+      nativeString("Working")
+    }
+
+    SessionSignal.WaitingForCommand -> {
+      nativeString("Waiting for a background command")
+    }
+
+    SessionSignal.WaitingForCommandUnread -> {
+      listOf(SessionSignal.WaitingForCommand, SessionSignal.Unread).joinToString(", ", transform = ::sessionSignalLabel)
+    }
+
+    SessionSignal.Unread -> {
+      nativeString("Unread")
+    }
   }
 
 @Composable
@@ -107,10 +145,26 @@ internal fun SessionSignalMark(
       }
     }
 
+    SessionSignal.WaitingForCommand, SessionSignal.WaitingForCommandUnread -> {
+      val color = ClawTheme.colors.textMuted
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size(15.dp)) {
+          val dashes = PathEffect.dashPathEffect(floatArrayOf(2.8.dp.toPx(), 2.3.dp.toPx()))
+          drawCircle(color, radius = 6.5.dp.toPx(), style = Stroke(2.dp.toPx(), pathEffect = dashes))
+        }
+        if (signal.showsUnread) UnreadSignalDot(dotSize)
+      }
+    }
+
     SessionSignal.Unread -> {
-      Box(Modifier.size(dotSize).background(ClawTheme.colors.accent, CircleShape))
+      UnreadSignalDot(dotSize)
     }
   }
+}
+
+@Composable
+private fun UnreadSignalDot(dotSize: Dp) {
+  Box(Modifier.size(dotSize).background(ClawTheme.colors.accent, CircleShape))
 }
 
 @Composable

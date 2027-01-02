@@ -602,6 +602,7 @@ data class ChatSessionEntry(
   val forkedFromParent: Boolean? = null,
   val spawnedBy: String? = null,
   val hasActiveSubagentRun: Boolean? = null,
+  val yieldWaitReasons: List<String>? = null,
   val placement: ChatPlacement? = null,
   val hasPlacementMetadata: Boolean = placement != null,
   val goal: ChatGoal? = null,
@@ -639,6 +640,11 @@ internal fun isSessionRunActive(
     "queued", "running" -> hasActiveRun ?: true
     else -> false
   }
+
+internal fun ChatSessionEntry.isWaitingForBackgroundCommand(): Boolean {
+  val reasons = yieldWaitReasons.orEmpty()
+  return "background-command" in reasons && "children" !in reasons && hasActiveSubagentRun != true && !isSessionRunActive(hasActiveRun, status)
+}
 
 internal data class ChatSessionPatch(
   val key: String,

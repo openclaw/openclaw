@@ -200,6 +200,25 @@ class SidebarNavigationAccessibilityTest {
   }
 
   @Test
+  fun parentAndChildAnnounceCommandWaitTogetherWithUnread() {
+    val parent = ChatSessionEntry(key = "agent:main:dashboard:release", displayName = "Release planning", updatedAtMs = 50)
+    val child =
+      ChatSessionEntry(
+        key = "agent:main:subagent:changelog",
+        displayName = "Draft changelog",
+        updatedAtMs = 90,
+        parentSessionKey = parent.key,
+        unread = true,
+        yieldWaitReasons = listOf("background-command"),
+      )
+    showSidebar(sessions = listOf(parent, child))
+    val both = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Waiting for a background command, Unread")
+    composeRule.onNodeWithText("Release planning").assert(both)
+    composeRule.onNodeWithTag("sidebar-session-children-toggle").performClick()
+    composeRule.onNodeWithText("Draft changelog").assert(both)
+  }
+
+  @Test
   fun anOpenChildSessionKeepsItsParentExpanded() {
     val parent = ChatSessionEntry(key = "agent:main:dashboard:release", displayName = "Release planning", updatedAtMs = 50, lastActivityAt = 50)
     val child =

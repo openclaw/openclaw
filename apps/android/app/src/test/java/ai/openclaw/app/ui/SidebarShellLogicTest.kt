@@ -397,6 +397,12 @@ class SidebarShellLogicTest {
     assertEquals(SessionSignal.Unread, activityFor(idle.copy(unread = true)))
     val queued = session("agent:main:subagent:queued", 30).copy(status = "queued", hasActiveRun = true)
     assertEquals(SessionSignal.Queued, activityFor(idle.copy(unread = true), queued))
+    val waiting = idle.copy(yieldWaitReasons = listOf("background-command"))
+    val unread = session("agent:main:subagent:unread", 20).copy(unread = true)
+    assertEquals(SessionSignal.WaitingForCommand, activityFor(waiting))
+    assertEquals(SessionSignal.WaitingForCommandUnread, activityFor(waiting.copy(unread = true)))
+    assertEquals(SessionSignal.WaitingForCommandUnread, activityFor(unread, waiting))
+    assertEquals(SessionSignal.Queued, activityFor(queued, unread, waiting))
     assertEquals(
       SessionSignal.Working,
       activityFor(queued, session("agent:main:subagent:busy", 20).copy(status = "running")),

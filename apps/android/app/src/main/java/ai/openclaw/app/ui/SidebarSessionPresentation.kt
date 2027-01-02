@@ -79,7 +79,15 @@ internal fun SidebarSessionPresentation.hiddenSectionSignal(roots: List<ChatSess
 private fun hiddenSignal(descendants: List<ChatSessionEntry>): SessionSignal? {
   // Classify each child as its own row would; a failed child keeps its failure on that row.
   val signals = descendants.mapNotNullTo(mutableSetOf()) { it.signal() }
-  return listOf(SessionSignal.Working, SessionSignal.Queued, SessionSignal.Unread).firstOrNull { it in signals }
+  return when {
+    SessionSignal.Working in signals -> SessionSignal.Working
+    SessionSignal.Queued in signals -> SessionSignal.Queued
+    SessionSignal.WaitingForCommandUnread in signals -> SessionSignal.WaitingForCommandUnread
+    SessionSignal.WaitingForCommand in signals && SessionSignal.Unread in signals -> SessionSignal.WaitingForCommandUnread
+    SessionSignal.WaitingForCommand in signals -> SessionSignal.WaitingForCommand
+    SessionSignal.Unread in signals -> SessionSignal.Unread
+    else -> null
+  }
 }
 
 /**

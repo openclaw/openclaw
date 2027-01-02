@@ -339,6 +339,23 @@ class SessionObserverDigestTest {
   }
 
   @Test
+  fun unreadFinalHeadlineComesBeforeACommandWait() {
+    val waiting =
+      ChatSessionEntry(
+        key = "work",
+        updatedAtMs = 500,
+        lastReadAt = 100,
+        observerDigest = digest(runId = "run-1", revision = 1, updatedAt = 200, headline = "Build failed", health = "failed"),
+        hasActiveRun = false,
+        status = "done",
+        yieldWaitReasons = listOf("background-command"),
+      )
+
+    assertEquals("Build failed", sessionListSubtitle(waiting, fallback = "Work", nowMs = 1_000))
+    assertEquals("Waiting for a background command", sessionListSubtitle(waiting.copy(lastReadAt = 300), fallback = "Work", nowMs = 1_000))
+  }
+
+  @Test
   fun subtitleHonorsLiveRunPrecedenceWithoutLosingQueuedOrFinalText() {
     for ((status, flag, expected) in listOf(
       Triple("running", false, "Thread"),

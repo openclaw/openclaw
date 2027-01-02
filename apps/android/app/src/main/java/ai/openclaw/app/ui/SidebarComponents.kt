@@ -216,7 +216,7 @@ internal fun SidebarSessionRow(
     SidebarRowTitle(
       title = sessionPresentationTitle(session) { session.key },
       selected = selected,
-      strong = signal == SessionSignal.Unread,
+      strong = signal.showsUnread,
     )
     signal?.let { SessionSignalMark(it, request) }
     children?.let { SidebarSessionChildrenToggle(it) }

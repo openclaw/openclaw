@@ -195,7 +195,7 @@ Gateway requirements: `operator.admin` browser permission, browser-focus support
 - Filter **Sessions** by **Active**, **Unread**, **Activity** (running or waiting for you), **Snoozed**, or **Archived**. Cron, system-created, and Active Memory sessions stay out of these lists; **Search** still finds them.
 - Long-press a session in the sidebar or **Sessions** to pin, rename, move, snooze, or archive it. In **Sessions**, swiping left opens the same menu.
 - **Snooze** offers **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
-- The sidebar marks sessions waiting for an answer or approval.
+- The sidebar marks sessions waiting for an answer, approval, or background command.
 
 ## Camera
 

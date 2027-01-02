@@ -29,11 +29,17 @@ class ChatWorkedSummaryTest {
     )
 
   @Test fun completedWorkStartsCollapsedButFinalAnswerAndPromptStayVisible() {
-    val timeline = prepareChatHistory(messages, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
+    val history = prepareChatHistory(messages, "agent:main:dashboard:test", "agent:main:main")
+    val timeline = history.buildTimeline(0, emptyList(), null)
     assertEquals(listOf("message:final", "worked:final", "message:user"), timeline.items.map(::chatTimelineItemKey))
     assertEquals(2, timeline.readAnchorIndex)
     val summary = timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().single()
     assertEquals("Worked for 2m 19s", workedSummaryLabel(summary.durationMs))
+
+    val waiting = history.buildTimeline(0, emptyList(), null, commandWaiting = true)
+    assertEquals(ChatTimelineItem.ResultWait(forSubagents = false), waiting.items.first())
+    assertEquals(timeline.items, waiting.items.drop(1))
+    assertEquals(3, waiting.readAnchorIndex)
   }
 
   @Test fun mainConversationCollapsesCompletedWork() {

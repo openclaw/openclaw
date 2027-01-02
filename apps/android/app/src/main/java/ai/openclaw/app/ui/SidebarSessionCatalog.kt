@@ -5,6 +5,7 @@ import ai.openclaw.app.SessionCatalog
 import ai.openclaw.app.SessionCatalogEntry
 import ai.openclaw.app.SessionCatalogState
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.isWaitingForBackgroundCommand
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawRowValue
@@ -264,6 +265,7 @@ private fun SidebarCatalogSessionRow(
       unread = liveSession?.unread == true,
       continuing = continuing,
       needsDecision = request != null,
+      waitingForCommand = liveSession?.isWaitingForBackgroundCommand() == true,
     )
   SidebarRow(
     selected = selected,
@@ -276,7 +278,7 @@ private fun SidebarCatalogSessionRow(
     SidebarRowTitle(
       title = liveSession?.let { sessionPresentationTitle(it) { nativeTitle } } ?: nativeTitle,
       selected = selected,
-      strong = signal == SessionSignal.Unread,
+      strong = signal.showsUnread,
       enabled = enabled,
       detail = listOfNotNull(nativeString("Pinned").takeIf { liveSession?.pinned == true }, session.gitBranch).joinToString(" \u00b7 "),
     )

@@ -153,7 +153,9 @@ internal sealed class ChatTimelineItem {
 
   object Thinking : ChatTimelineItem()
 
-  object SubagentWait : ChatTimelineItem()
+  data class ResultWait(
+    val forSubagents: Boolean,
+  ) : ChatTimelineItem()
 }
 
 internal enum class SystemDividerKind {
@@ -282,11 +284,18 @@ internal fun PreparedChatHistory.buildTimeline(
   approvals: List<GatewayExecApprovalRecord> = emptyList(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
+  commandWaiting: Boolean = false,
   display: ChatDisplayOptions = ChatDisplayOptions(),
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
-  val waitingForSubagents = subagentRunning && !latestTurnLive
+  val resultWait =
+    when {
+      latestTurnLive -> null
+      subagentRunning -> ChatTimelineItem.ResultWait(forSubagents = true)
+      commandWaiting -> ChatTimelineItem.ResultWait(forSubagents = false)
+      else -> null
+    }
   val (active, finished) =
     questions.partition {
       when (it.status()) {
@@ -304,7 +313,7 @@ internal fun PreparedChatHistory.buildTimeline(
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
       if (stream != null) add(ChatTimelineItem.StreamingAssistant(stream))
       if (pendingRunCount > 0 && stream == null) add(ChatTimelineItem.Thinking)
-      if (waitingForSubagents) add(ChatTimelineItem.SubagentWait)
+      resultWait?.let { add(it) }
       var rowIndex = rows.lastIndex
       var spanIndex = workSpans.lastIndex
       while (rowIndex >= 0) {
@@ -373,7 +382,7 @@ internal fun PreparedChatHistory.buildTimeline(
           stream,
           outboxItems + recoveryOutboxItems,
           questions,
-          waitingForSubagents,
+          resultWait != null,
         ) + (items.first() as? ChatTimelineItem.CommandReceipt)?.let { ":decision=${it.receipt.key}" }.orEmpty()
       },
   )
@@ -761,7 +770,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.StreamingAssistant -> "stream"
     ChatTimelineItem.HistoryGap -> "history-gap"
     ChatTimelineItem.Thinking -> "thinking"
-    ChatTimelineItem.SubagentWait -> "subagent-wait"
+    is ChatTimelineItem.ResultWait -> "subagent-wait"
   }
 
 private fun classifyTranscriptMessage(

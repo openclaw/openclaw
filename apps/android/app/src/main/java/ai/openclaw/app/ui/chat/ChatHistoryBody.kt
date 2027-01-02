@@ -26,6 +26,7 @@ import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.isUnsavedLocalChat
+import ai.openclaw.app.chat.isWaitingForBackgroundCommand
 import ai.openclaw.app.chat.pendingConnectorSignIns
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -232,13 +233,15 @@ internal fun ChatMessageList(
       anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
     }
   val streamingAssistantText = reply?.text
-  val subagentRunning = session?.hasActiveSubagentRun == true
+  val gatewayReady = !gatewayOffline && healthOk
+  val subagentRunning = gatewayReady && session?.hasActiveSubagentRun == true
+  val commandWaiting = gatewayReady && session?.isWaitingForBackgroundCommand() == true
   val toolBridge = remember(fullMessageOwner, selectionGeneration) { LiveToolActivityBridge() }
   val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
   var openActivity by rememberSaveable(fullMessageOwner, selectionGeneration) { mutableStateOf<String?>(null) }
   val connectorSignIns = remember(messages) { pendingConnectorSignIns(messages) }
   val timeline =
-    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, approvals, streamingAssistantText, outboxItems, recoveryOutboxItems, display) {
+    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, commandWaiting, presentedTools, questions, approvals, streamingAssistantText, outboxItems, recoveryOutboxItems, display) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -250,7 +253,8 @@ internal fun ChatMessageList(
           connectorSignIns = connectorSignIns,
           approvals = approvals,
           activeRunId = activeRunId,
-          subagentRunning = subagentRunning && !gatewayOffline && healthOk,
+          subagentRunning = subagentRunning,
+          commandWaiting = commandWaiting,
           display = display,
         )
     }
@@ -636,8 +640,17 @@ internal fun ChatMessageList(
                       ChatDelegationReceipt(item, subagents, onOpenSubagent)
                     }
 
-                    ChatTimelineItem.SubagentWait -> {
-                      ChatSubagentWaitLine(subagents, onOpenSubagent)
+                    is ChatTimelineItem.ResultWait -> {
+                      if (item.forSubagents) {
+                        ChatSubagentWaitLine(subagents, onOpenSubagent)
+                      } else {
+                        Text(
+                          text = nativeString("Waiting for a background command"),
+                          modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                          style = ClawTheme.type.caption,
+                          color = ClawTheme.colors.textMuted,
+                        )
+                      }
                     }
 
                     ChatTimelineItem.Thinking -> {

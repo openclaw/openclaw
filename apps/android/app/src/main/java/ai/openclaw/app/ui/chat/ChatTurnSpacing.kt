@@ -26,7 +26,7 @@ private val ChatTimelineItem.rowRole: ChatRowRole
       is ChatTimelineItem.StreamingAssistant -> ChatRowRole.Answer
       is ChatTimelineItem.OutboxCommand, is ChatTimelineItem.RecoveryOutboxCommand -> ChatRowRole.Request
       is ChatTimelineItem.ToolActivity, is ChatTimelineItem.WorkedSummary, ChatTimelineItem.Thinking -> ChatRowRole.Activity
-      is ChatTimelineItem.SubagentWait -> ChatRowRole.Activity
+      is ChatTimelineItem.ResultWait -> ChatRowRole.Activity
       is ChatTimelineItem.DelegationReceipt, is ChatTimelineItem.IncomingMessages -> ChatRowRole.Incoming
       is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice, is ChatTimelineItem.CatalogLimit -> ChatRowRole.Event
       else -> ChatRowRole.Other

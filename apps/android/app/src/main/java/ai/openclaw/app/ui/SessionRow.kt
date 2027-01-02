@@ -5,6 +5,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
+import ai.openclaw.app.chat.isWaitingForBackgroundCommand
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -397,7 +398,8 @@ internal fun sessionListSubtitle(
   val observer = digest?.headline?.takeIf { (running && digestMatchesActiveRun) || (!running && finalDigestUnread) }
   // Stored queued status can outlive its reservation; this copy describes current waiting.
   val queued = nativeString("Waiting for a concurrency slot").takeIf { running && runStatus == "queued" }
-  return declaredAttention ?: failedAttention ?: agentStatus?.note ?: queued ?: observer ?: activeRunLabel?.takeIf { running } ?: fallback
+  val waiting = nativeString("Waiting for a background command").takeIf { session.isWaitingForBackgroundCommand() }
+  return declaredAttention ?: failedAttention ?: agentStatus?.note ?: queued ?: observer ?: waiting ?: activeRunLabel?.takeIf { running } ?: fallback
 }
 
 internal fun relativeSessionTime(
