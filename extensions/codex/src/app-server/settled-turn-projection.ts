@@ -25,7 +25,7 @@ function responseItemBytes(item: JsonValue): number {
 
 function requireCallId(value: unknown): string {
   const callId = normalizeOptionalString(value);
-  if (!callId || callId.length > 256) {
+  if (!callId) {
     throw new CodexHistoryRejection("invalid_content");
   }
   return callId;
