@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +8,7 @@ import { resolvePreparedExecEnvironment } from "../agents/bash-tools.exec-reques
 import { createExecTool } from "../agents/bash-tools.js";
 import { resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { resetGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { captureEnv, withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
@@ -38,6 +40,123 @@ function readExecText(result: Awaited<ReturnType<ReturnType<typeof createExecToo
 function execConfig(pathPrepend?: string[]) {
   return resolveExecToolConfig({ cfg: { tools: { exec: { pathPrepend } } } });
 }
+
+async function preparedInstanceLauncher(stateDir: string, name: string) {
+  const instancesDir = path.join(stateDir, "tmp", "agent-cli", "instances");
+  const instances = await fs.readdir(instancesDir);
+  expect(instances).toHaveLength(1);
+  const instance = instances[0];
+  if (!instance) {
+    throw new Error("Gateway CLI instance directory is missing");
+  }
+  return path.join(instancesDir, instance, name);
+}
+
+describe("Gateway agent CLI launcher cleanup", () => {
+  it.skipIf(process.platform === "win32")(
+    "removes its own credential-bearing launcher on normal singleton shutdown",
+    () =>
+      withTempDir("openclaw-agent-cli-cleanup-", async (root) => {
+        const stateDir = path.join(root, "state");
+        vi.spyOn(cliInvocation, "resolveCurrentOpenClawCliInvocation").mockReturnValue({
+          command: "/bin/sh",
+          args: ["-c", "true", "openclaw"],
+          cwd: root,
+        });
+        await withEnvAsync(
+          { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_GATEWAY_TOKEN: "synthetic-cleanup-token" },
+          prepareGatewayAgentCliShim,
+        );
+        const launcher = await preparedInstanceLauncher(stateDir, "openclaw");
+        const wrapper = path.join(stateDir, "tmp", "agent-cli", "openclaw");
+        expect(await fs.readFile(launcher, "utf8")).toContain("synthetic-cleanup-token");
+        expect(await fs.readFile(wrapper, "utf8")).not.toContain("synthetic-cleanup-token");
+        await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.gatewayAgentCliShim"));
+        await expect(fs.stat(launcher)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(wrapper, "utf8")).not.toContain("synthetic-cleanup-token");
+      }),
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not delete a successor wrapper when the old Gateway clears",
+    () =>
+      withTempDir("openclaw-agent-cli-successor-", async (root) => {
+        const stateDir = path.join(root, "state");
+        vi.spyOn(cliInvocation, "resolveCurrentOpenClawCliInvocation").mockReturnValue({
+          command: "/bin/sh",
+          args: ["-c", "true", "openclaw"],
+          cwd: root,
+        });
+        await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, prepareGatewayAgentCliShim);
+        const launcher = await preparedInstanceLauncher(stateDir, "openclaw");
+        const wrapper = path.join(stateDir, "tmp", "agent-cli", "openclaw");
+        await fs.writeFile(wrapper, "#!/bin/sh\n# successor wrapper\n");
+        clearGatewayAgentCliShim();
+        await expect(fs.stat(launcher)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(wrapper, "utf8")).toContain("successor wrapper");
+      }),
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "removes the previous instance when preparation repeats",
+    () =>
+      withTempDir("openclaw-agent-cli-repeat-", async (root) => {
+        const stateDir = path.join(root, "state");
+        vi.spyOn(cliInvocation, "resolveCurrentOpenClawCliInvocation").mockReturnValue({
+          command: "/bin/sh",
+          args: ["-c", "true", "openclaw"],
+          cwd: root,
+        });
+        await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, prepareGatewayAgentCliShim);
+        const first = await preparedInstanceLauncher(stateDir, "openclaw");
+        await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, prepareGatewayAgentCliShim);
+        const second = await preparedInstanceLauncher(stateDir, "openclaw");
+        expect(second).not.toBe(first);
+        await expect(fs.stat(first)).rejects.toMatchObject({ code: "ENOENT" });
+      }),
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retains its cleanup target after a transient unlink failure",
+    () =>
+      withTempDir("openclaw-agent-cli-retry-", async (root) => {
+        const stateDir = path.join(root, "state");
+        vi.spyOn(cliInvocation, "resolveCurrentOpenClawCliInvocation").mockReturnValue({
+          command: "/bin/sh",
+          args: ["-c", "true", "openclaw"],
+          cwd: root,
+        });
+        await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, prepareGatewayAgentCliShim);
+        const launcher = await preparedInstanceLauncher(stateDir, "openclaw");
+        const unlink = vi.spyOn(fsSync, "unlinkSync").mockImplementationOnce(() => {
+          throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        });
+        expect(() => clearGatewayAgentCliShim()).toThrow("busy");
+        expect(await fs.stat(launcher)).toBeDefined();
+        unlink.mockRestore();
+        clearGatewayAgentCliShim();
+        await expect(fs.stat(launcher)).rejects.toMatchObject({ code: "ENOENT" });
+      }),
+  );
+
+  it("removes the generated Windows instance without requiring POSIX permissions", () =>
+    withTempDir("openclaw-agent-cli-cleanup-win-", async (root) => {
+      vi.spyOn(cliInvocation, "resolveCurrentOpenClawCliInvocation").mockReturnValue({
+        command: "C:\\Program Files\\nodejs\\node.exe",
+        args: ["C:\\OpenClaw\\dist\\index.js"],
+        cwd: "C:\\OpenClaw",
+      });
+      await withMockedWindowsPlatform(() =>
+        withEnvAsync({ OPENCLAW_STATE_DIR: root }, prepareGatewayAgentCliShim),
+      );
+      const launcher = await preparedInstanceLauncher(root, "openclaw.cmd");
+      clearGatewayAgentCliShim();
+      await expect(fs.stat(launcher)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(
+        await fs.readFile(path.join(root, "tmp", "agent-cli", "openclaw.cmd"), "utf8"),
+      ).toContain("@echo off");
+    }));
+});
 
 describe.skipIf(process.platform === "win32")("Gateway agent CLI shim", () => {
   it("runs the source CLI version command outside the checkout", () =>
@@ -176,7 +295,7 @@ describe.skipIf(process.platform === "win32")("Gateway agent CLI shim", () => {
         prepareGatewayAgentCliShim,
       );
 
-      const shim = await fs.readFile(path.join(stateDir, "tmp", "agent-cli", "openclaw"), "utf8");
+      const shim = await fs.readFile(await preparedInstanceLauncher(stateDir, "openclaw"), "utf8");
       expect(shim).toContain(`exec ${quoteCliArg(stableNode)} `);
       expect(shim).not.toContain("Cellar");
     }));
@@ -198,7 +317,7 @@ describe.skipIf(process.platform === "win32")("Gateway agent CLI shim", () => {
         prepareGatewayAgentCliShim,
       );
 
-      const shim = await fs.readFile(path.join(stateDir, "tmp", "agent-cli", "openclaw"), "utf8");
+      const shim = await fs.readFile(await preparedInstanceLauncher(stateDir, "openclaw"), "utf8");
       expect(shim).toContain(`exec ${quoteCliArg(cellarNode)} `);
     }));
 });
@@ -243,7 +362,7 @@ it("renders a Windows PATH launcher for the running CLI", () =>
         prepareGatewayAgentCliShim,
       ),
     );
-    expect(await fs.readFile(path.join(root, "tmp", "agent-cli", "openclaw.cmd"), "utf8")).toBe(
+    expect(await fs.readFile(await preparedInstanceLauncher(root, "openclaw.cmd"), "utf8")).toBe(
       '@echo off\r\nsetlocal DisableDelayedExpansion\r\n"C:\\Program Files\\nodejs\\node.exe" C:\\OpenClaw\\dist\\index.js --profile work %*\r\n',
     );
   }));

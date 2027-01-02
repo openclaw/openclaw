@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
@@ -29,15 +31,18 @@ const GATEWAY_IDENTITY_ENV_KEYS = [
 const GATEWAY_AGENT_CLI_STATE_KEY = Symbol.for("openclaw.gatewayAgentCliShim");
 const gatewayAgentCliState = resolveGlobalSingleton(
   GATEWAY_AGENT_CLI_STATE_KEY,
-  (): { binDir?: string; gitBinDir?: string; githubBinDir?: string } => ({}),
-  (state) => {
-    state.binDir = undefined;
-    state.gitBinDir = undefined;
-    state.githubBinDir = undefined;
-  },
+  (): {
+    binDir?: string;
+    gitBinDir?: string;
+    githubBinDir?: string;
+    launcherPath?: string;
+    launcherDir?: string;
+  } => ({}),
+  () => clearGatewayAgentCliShim(),
 );
 
 export async function prepareGatewayAgentCliShim(): Promise<void> {
+  clearGatewayAgentCliShim();
   const env = process.env;
   const platform = process.platform;
   const invocation = resolveCurrentOpenClawCliInvocation([]);
@@ -45,6 +50,8 @@ export async function prepareGatewayAgentCliShim(): Promise<void> {
   const profile = normalizeProfileName(env.OPENCLAW_PROFILE);
   const binDir = path.join(resolveStateDir(env), AGENT_CLI_BIN_DIR);
   const executablePath = path.join(binDir, platform === "win32" ? "openclaw.cmd" : "openclaw");
+  const instanceDir = path.join(binDir, "instances", randomUUID());
+  const instancePath = path.join(instanceDir, path.basename(executablePath));
   const args = [...invocation.args, ...(profile ? ["--profile", profile] : [])];
   const context = { delayedExpansion: false };
   const render = (entries: [string, string][]) =>
@@ -98,13 +105,26 @@ ${[
 exec ${[command, ...args].map(quoteCliArg).join(" ")} "$@"
 `;
 
-  await fs.mkdir(binDir, { recursive: true, mode: 0o700 });
+  await fs.mkdir(instanceDir, { recursive: true, mode: 0o700 });
   await fs.chmod(binDir, 0o700).catch(() => undefined);
-  await writeTextAtomic(executablePath, content, {
+  await fs.chmod(instanceDir, 0o700).catch(() => undefined);
+  await writeTextAtomic(instancePath, content, {
     mode: 0o700,
     dirMode: 0o700,
     durable: false,
     tempPrefix: "openclaw-agent-cli",
+  });
+  gatewayAgentCliState.launcherPath = instancePath;
+  gatewayAgentCliState.launcherDir = instanceDir;
+  const wrapper =
+    platform === "win32"
+      ? `@echo off\r\nsetlocal DisableDelayedExpansion\r\n${quoteCmdScriptArg(instancePath, { delayedExpansion: false })} %*\r\n`
+      : `#!/bin/sh\nset -eu\nexec ${quoteCliArg(instancePath)} "$@"\n`;
+  await writeTextAtomic(executablePath, wrapper, {
+    mode: 0o700,
+    dirMode: 0o700,
+    durable: false,
+    tempPrefix: "openclaw-agent-cli-wrapper",
   });
   gatewayAgentCliState.binDir = binDir;
   if (platform !== "win32") {
@@ -146,9 +166,35 @@ export const getGatewayAgentGitBinDir = () => gatewayAgentCliState.gitBinDir;
 export const getGatewayAgentGitHubBinDir = () => gatewayAgentCliState.githubBinDir;
 
 export function clearGatewayAgentCliShim(): void {
+  const launcherPath = gatewayAgentCliState.launcherPath;
+  const launcherDir = gatewayAgentCliState.launcherDir;
+  if (!launcherPath || !launcherDir) {
+    gatewayAgentCliState.binDir = undefined;
+    gatewayAgentCliState.gitBinDir = undefined;
+    gatewayAgentCliState.githubBinDir = undefined;
+    return;
+  }
+  try {
+    fsSync.unlinkSync(launcherPath);
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    if (code !== "ENOENT") {
+      throw error;
+    }
+  }
+  try {
+    fsSync.rmdirSync(launcherDir);
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    if (code !== "ENOENT" && code !== "ENOTEMPTY") {
+      throw error;
+    }
+  }
   gatewayAgentCliState.binDir = undefined;
   gatewayAgentCliState.gitBinDir = undefined;
   gatewayAgentCliState.githubBinDir = undefined;
+  gatewayAgentCliState.launcherPath = undefined;
+  gatewayAgentCliState.launcherDir = undefined;
 }
 
 export function mergeGatewayAgentCliPath(configured?: string[]): string[] | undefined {
