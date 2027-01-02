@@ -141,18 +141,12 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       error: "Descendant completion can no longer continue this yielded requester.",
     };
   }
-  if (supersededBy?.execution.outcome?.status === "ok") {
+  if (supersededBy) {
     if (getHeldSubagentReply(entry) === undefined) {
       return settleAnsweredWait(params);
     }
     await completeSilently(params, "sweeper-superseded-wait");
     return true;
-  }
-  if (supersededBy) {
-    continuation = {
-      state: "unreachable",
-      error: "The subagent couldn't finish this task. Check its last result before retrying.",
-    };
   }
   const childAgentId = resolveSubagentChildAgentId(entry);
   if (
