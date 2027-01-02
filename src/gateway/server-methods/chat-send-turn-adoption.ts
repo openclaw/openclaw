@@ -218,8 +218,9 @@ export function createChatSendTurnAdoptionLifecycle(params: {
       ? { originatingLeafEntryId: params.originatingLeafEntryId }
       : {}),
     ownerKey: params.ownerKey,
-    onAdopted: (startGrant) => {
+    onAdopted: () => {
       params.sourceRef.input.abortSignal.throwIfAborted();
+      const startGrant = params.sourceRef.input.source?.operatorAuthority?.grant;
       if (startGrant) {
         params.onStartGrant?.(startGrant);
       }

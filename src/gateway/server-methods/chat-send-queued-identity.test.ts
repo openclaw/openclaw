@@ -187,10 +187,11 @@ it.each([
   const onStartGrant = vi.fn();
   const { run } = fixture().enqueue("queued-rights", "old", 10, onStartGrant);
   expect(onStartGrant).not.toHaveBeenCalled();
-  await admitFollowupRunLifecycle({
-    ...run,
-    operatorAuthority: createTestOperatorAuthority({ profileId: "person", scopes: [row.scope] }),
-  });
+  await admitFollowupRunLifecycle(
+    Object.assign(run, {
+      operatorAuthority: createTestOperatorAuthority({ profileId: "person", scopes: [row.scope] }),
+    }),
+  );
   expect(onStartGrant.mock.calls).toEqual([[expect.objectContaining({ owner: row.owner })]]);
 });
 

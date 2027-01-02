@@ -300,7 +300,7 @@ export async function admitFollowupRunLifecycle(
     throw new Error("Input completed before source adoption");
   }
   const admission = Promise.resolve().then(async () => {
-    await run.turnAdoptionLifecycle?.onAdopted(run.operatorAuthority?.grant);
+    await run.turnAdoptionLifecycle?.onAdopted();
     state.adopted = true;
     state.failure = undefined;
     state.stopHeartbeat?.();

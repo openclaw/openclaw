@@ -1,5 +1,4 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
-import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.js";
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import type { OutboundReplyFacts } from "../channels/message/types.js";
@@ -133,7 +132,7 @@ export type TurnAdoptionLifecycle = {
     read: (signal: AbortSignal) => Promise<string | undefined>;
   };
   originatingLeafEntryId?: string | null;
-  onAdopted: (startGrant?: TurnGrant) => void | Promise<void>;
+  onAdopted: () => void | Promise<void>;
   onDeferred?: () => boolean | void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
