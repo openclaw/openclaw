@@ -77,6 +77,7 @@ An unsupported action returns a refusal that lists the available ones. Recording
 
 - Screen coordinates are non-negative integer pixels in the most recent screenshot and must include its `frameId`; an explicit `screenIndex` must match that frame. A display change blocks the action. Take a new screenshot whenever the scene may have changed.
 - Window coordinates follow `details.coordinateSpace`: `image-pixels` for CUA, `global-logical-points` for Peekaboo. Prefer `elementRef` for accessibility elements, whose bounds are in native screen coordinates.
+- `details.truncated` means that `get_window_state` did not read every element of the window. `details.truncationReason` says why, for example `timeout`. A control that is missing from the list can still be on the image.
 - Browser coordinates are viewport CSS pixels.
 
 **Windows and browsers**

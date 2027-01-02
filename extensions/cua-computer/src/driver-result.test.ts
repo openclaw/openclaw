@@ -37,3 +37,21 @@ describe.each(observations)("CUA $kind observation images", ({ kind, mimeType, f
     expect(() => project(kind, result)).toThrow("COMPUTER_DRIVER_ERROR");
   });
 });
+
+describe("CUA window observation details", () => {
+  const fields = CUA_DRIVER_CONTRACT_FIXTURES.windowState;
+
+  it("says when the driver stopped before it read every element", () => {
+    const result = cuaToolResult({ ...fields, truncated: true, truncation_reason: "timeout" });
+    expect(project("window", result).details).toMatchObject({
+      truncated: true,
+      truncationReason: "timeout",
+    });
+  });
+
+  it("adds nothing when the driver read every element", () => {
+    const { details } = project("window", cuaToolResult({ ...fields, truncated: false }));
+    expect(details).not.toHaveProperty("truncated");
+    expect(details).not.toHaveProperty("truncationReason");
+  });
+});
