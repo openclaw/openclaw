@@ -484,6 +484,85 @@ it.each([
     }),
 );
 
+it("keeps each waiting message's own result owner when it is sent again after a restart", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const worker = { agentId: "main", sessionKey: "agent:main:dashboard:handed-over" };
+    const supervisor = "agent:main:dashboard:supervisor";
+    replaceSessionEntrySync(worker, {
+      sessionId: "handed-over",
+      updatedAt: 110,
+      $sidebarParentKey: supervisor,
+      $reportsToParent: true,
+    });
+    const waiting = ["send-first", "send-second"];
+    for (const [index, runId] of waiting.entries()) {
+      subagentRuns.set(
+        runId,
+        createSubagentRunRecord({
+          runId,
+          createdAt: 100 + index,
+          childSessionKey: worker.sessionKey,
+          childAgentId: "main",
+          childSessionIdentity: { sessionId: "handed-over" },
+          controllerSessionKey: worker.sessionKey,
+          requesterSessionKey: supervisor,
+          requesterAgentId: "main",
+          requesterOperatorSource: recordedRestartSource,
+        }),
+      );
+    }
+    const resend = async (messageSid: string, runId: string) => {
+      const inputProvenance = {
+        kind: "inter_session" as const,
+        sourceTool: "sessions_send",
+        sourceSessionKey: supervisor,
+      };
+      await prepareReplySubagentContinuation(
+        {
+          followupRun: createTestFollowupRun({
+            ...worker,
+            config: cfg,
+            sessionId: "handed-over",
+            inputProvenance,
+          }),
+          sessionCtx: { MessageSid: messageSid, InputProvenance: inputProvenance },
+          sessionKey: worker.sessionKey,
+          getActiveSessionEntry: () => loadExactSessionEntry(worker)?.entry,
+        },
+        runId,
+        cfg,
+        prepareAgentRunAdmission({
+          cfg,
+          operationalRunInstance: createOperationalRunInstanceRef(runId),
+          facts: {
+            runId,
+            agentId: "main",
+            ingress: { kind: "system", boundary: "test", state: "present" },
+          },
+        }),
+      );
+    };
+    const owners = () =>
+      [...subagentRuns.values()]
+        .filter((run) => run.childSessionKey === worker.sessionKey)
+        .map((run) => run.runId)
+        .toSorted();
+    try {
+      await resend("send-unknown", "rerun-unknown");
+      expect(owners()).toEqual(["send-first", "send-second"]);
+      await resend("send-first", "rerun-first");
+      expect(owners()).toEqual(["rerun-first", "send-second"]);
+      await resend("send-second", "rerun-second");
+      expect(owners()).toEqual(["rerun-first", "rerun-second"]);
+    } finally {
+      for (const runId of [...waiting, "rerun-first", "rerun-second"]) {
+        subagentRuns.delete(runId);
+      }
+    }
+  }));
+
 const answered = {
   originatingChannel: "slack",
   originatingReplyToMode: "first",

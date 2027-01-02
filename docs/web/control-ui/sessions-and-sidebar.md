@@ -196,7 +196,8 @@ to another chat…**. Its questions and approvals then also appear in the superv
 work the supervisor sends with `sessions_send` reports back there, unless it joins a reply the
 chat is already writing. Work you start in the handed-over chat yourself sends no result to
 the supervisor. Handing over removes the chat from its
-group. Choose **Take back** to make it independent again.
+group. Choose **Take back** to make it independent again. If you archive the supervisor with
+**Archive all (N)**, the chats handed to it are archived too.
 
 Subagent runs are not rows: open **Subagents** on the parent, or use
 [the subagent commands](/tools/subagents/slash-command).
