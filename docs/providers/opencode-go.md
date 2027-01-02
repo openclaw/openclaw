@@ -47,7 +47,7 @@ plugin is bundled with OpenClaw.
       <Step title="Pass the key directly">
         ```bash
         openclaw onboard --non-interactive --accept-risk --skip-health \
-          --opencode-go-api-key "$OPENCODE_API_KEY"
+          --auth-choice opencode-go --opencode-go-api-key "$OPENCODE_API_KEY"
         ```
       </Step>
       <Step title="Verify models are available">
