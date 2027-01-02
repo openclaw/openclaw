@@ -161,6 +161,12 @@ describe("check-workflows", () => {
     { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
     { store: "installed-no-links", expected: ["probe", "no-link", "offline"], status: 7 },
     { store: "npm-no-links", expected: ["no-link", "probe", "checkout", "offline"], status: 7 },
+    { store: "installed-same-no-links", expected: ["probe", "no-link", "offline"], status: 7 },
+    {
+      store: "npm-same-no-links",
+      expected: ["no-link", "probe", "checkout", "offline"],
+      status: 7,
+    },
     { store: "misplaced", expected: ["probe", "checkout", "fallback"], status: 0 },
     { store: "unverified", expected: ["probe", "checkout", "fallback"], status: 0 },
     { store: "missing-runner", expected: ["probe", "fallback"], status: 0 },
@@ -184,7 +190,9 @@ describe("check-workflows", () => {
       const { temp, config } = workflowFixture();
       const base = realpathSync(temp);
       const bin = path.join(base, "bin");
-      const home = path.join(base, "prek");
+      const home = store.includes("-same-")
+        ? path.join(base, ".cache", "openclaw", "check-workflows", "prek")
+        : path.join(base, "prek");
       const repo = "https://github.com/rhysd/actionlint";
       const rev = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
       if (store !== "no-repos") {
@@ -226,7 +234,8 @@ describe("check-workflows", () => {
         "  exit 0",
         "fi",
         'if [ "$4" = validate-config ]; then',
-        '  test "$PREK_HOME" = "$HOME/prek" && test "$PREK_QUIET" = 0 && test "$#" = 5 && test -f "$5" || exit 25',
+        '  test "$PREK_HOME" = "$EXPECTED_STORE" && test "$PREK_QUIET" = 0 && test "$#" = 5 && test -f "$5" || exit 25',
+        '  echo "$5" > validated',
         "  echo checkout >> calls",
         '  test -f "$PREK_HOME/repos/990497df645efd94/.prek-repo.json" || echo "warning: Skipped hooks from 1 uncached repository" >&2',
         store === "unverified" ? "  exit 0" : "  echo 'success: All configs are valid' >&2",
@@ -234,7 +243,9 @@ describe("check-workflows", () => {
         "fi",
         'test "$4 $5" = "run --config" && test -f "$6" || exit 22',
         'test "$7 $8 $9" = "actionlint --files0-from -" || exit 23',
-        'test "$PREK_HOME" = "$HOME/prek" || exit 24',
+        'test "$PREK_HOME" = "$EXPECTED_STORE" || exit 24',
+        'if [ -f validated ]; then test "$6" = "$(/bin/cat validated)" || exit 26; fi',
+        'echo "$6" > checked',
         "echo offline >> calls",
         "/bin/cat > selected",
         "exit 7",
@@ -275,7 +286,7 @@ describe("check-workflows", () => {
         } finally {
           vi.unstubAllEnvs();
         }
-        if (store === "installed-no-links") {
+        if (store.startsWith("installed-")) {
           writeCommand(bin, "prek", ['exec pnpm --offline dlx @j178/prek@0.6.2 "$@"']);
         }
         const inject = path.join(base, "unsupported-links.mjs");
@@ -296,13 +307,22 @@ describe("check-workflows", () => {
       const result = spawnSync(testNodeExecPath, args, {
         cwd: base,
         encoding: "utf8",
-        env: { PATH: bin, HOME: base, PREK_HOME: home, PREK_QUIET: "1", SKIP: "zizmor" },
+        env: {
+          PATH: bin,
+          HOME: base,
+          EXPECTED_STORE: home,
+          PREK_HOME: home,
+          PREK_QUIET: "1",
+          SKIP: "zizmor",
+        },
       });
       expect(result.status, result.stderr).toBe(status);
       expect(readFileSync(path.join(base, "calls"), "utf8").trimEnd().split("\n")).toEqual(
         expected,
       );
       if (expected.includes("offline")) {
+        const checked = readFileSync(path.join(base, "checked"), "utf8").trimEnd();
+        expect(readFileSync(checked, "utf8")).toContain(repo);
         expect(readFileSync(path.join(base, "selected"), "utf8")).toBe(
           ".github/workflows/a.yaml\0",
         );
@@ -2050,6 +2070,34 @@ describe("check-workflows", () => {
           const executable = path.join(folder, "python");
           launcher(folder === spaced ? `"${executable}"` : executable);
           expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
+        }
+        const copies = path.join(temp, "copied environment");
+        mkdirSync(copies);
+        for (const name of ["python", "python3"]) {
+          const copy = path.join(copies, name);
+          launcher(`"${copy}"`);
+          const probe = path.join(temp, "probe-version");
+          const copied = (reply: string) =>
+            writeCommand(copies, name, [
+              'if [ "$*" = "-I -S --version" ]; then',
+              "  echo probe >> probe-version",
+              "  " + reply,
+              "  exit 0",
+              "fi",
+              "shift",
+              saved,
+            ]);
+          copied("echo Python 3.14.4");
+          expect(run()).toBe("warmed " + realpathSync(home));
+          expect(existsSync(probe)).toBe(false);
+          expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
+          expect(readFileSync(probe, "utf8")).toBe("probe\n");
+          chmodSync(dir, 0o770);
+          expect(run(dependencies, "default")).toMatch(/^private /u);
+          chmodSync(dir, 0o700);
+          copied("exit 1");
+          expect(run(dependencies, "default")).toMatch(/^private /u);
+          rmSync(probe);
         }
         const pattern = path.join(long, "glob?");
         symlinkSync(literal, pattern);

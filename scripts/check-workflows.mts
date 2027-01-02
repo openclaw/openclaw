@@ -42,6 +42,7 @@ import {
   withPreCommitStage,
   withPrekUmask,
   workflowHookEnv,
+  probePythonMinor,
   windowsPreCommitPython,
   cachedPrekConfig,
   preparePrekConfig,
@@ -623,12 +624,17 @@ function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
   }
   try {
     const resolved = basename(realpathSync(executable));
-    const version = /^((python\d+)\.\d+)t?$/u.exec(resolved);
-    if (!version) {
+    const launcher = basename(executable);
+    const version = /^python(\d+\.\d+)t?$/u.exec(resolved)?.[1];
+    const copy = /^python(?:\d+)?t?$/u;
+    const minor =
+      version ??
+      (copy.test(launcher) && copy.test(resolved) ? probePythonMinor(executable, env) : undefined);
+    if (!minor) {
       return undefined;
     }
     return (
-      [...version.slice(1), basename(executable), resolved].find(
+      ["python" + minor, "python" + minor.split(".")[0], launcher, resolved].find(
         (name) => name !== "python" && locate(name),
       ) ?? "default"
     );

@@ -946,14 +946,26 @@ function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
   });
 }
 
+export function probePythonMinor(executable: string, env: NodeJS.ProcessEnv) {
+  const version = spawnSync(executable, ["-I", "-S", "--version"], {
+    encoding: "utf8",
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 5000,
+    killSignal: "SIGKILL",
+    maxBuffer: 4096,
+  });
+  return version.status === 0 && !version.error
+    ? /^Python (\d+\.\d+)\.\d+(?:(?:a|b|rc)\d+)?\+?$/u.exec(version.stdout.trim())?.[1]
+    : undefined;
+}
+
 export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
   const executable = windowsPreCommitInterpreter(command, env);
   if (!executable) {
     return undefined;
   }
-  const version = spawnSync(executable, ["-I", "-S", "--version"], { encoding: "utf8", env });
-  const minor =
-    version.status === 0 ? /^Python (\d+\.\d+)\./u.exec(version.stdout)?.[1] : undefined;
+  const minor = probePythonMinor(executable, env);
   if (!minor) {
     return undefined;
   }
@@ -1671,8 +1683,12 @@ function selectPrekConfig(contents: string, hook: GoHook, cachedOnly: boolean) {
     if (store && file) {
       return { home: warmHome ?? store.home, file };
     }
-    if (store?.warm && file === null) {
-      warmHome ??= store.home;
+    if (store?.warm && !warmHome && file === null) {
+      warmHome = store.home;
+      const separate = tryToolInstall(() => writeHookConfig(privateHookHome(), bytes));
+      if (separate) {
+        return { home: warmHome, file: separate };
+      }
     }
     verificationFailed ||= file === undefined;
   }
