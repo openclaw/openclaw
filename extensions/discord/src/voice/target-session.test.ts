@@ -1,3 +1,6 @@
+import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import { onTestFinished } from "vitest";
+import { createDiscordLivePolicyReader } from "../monitor/live-policy.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
 defineDiscordVoiceTests((h) => {
@@ -51,7 +54,26 @@ defineDiscordVoiceTests((h) => {
       target === "none" ? {} : { agentSession: { mode: "target", target } },
       { groupPolicy: "open", allowFrom: ["*"], guilds, ...params.discord },
     );
-    const manager = h.createManager(discord, client, { channels: { discord } });
+    const cfg = { channels: { discord }, plugins: { enabled: false } };
+    const manager = new h.managerModule.DiscordVoiceManager({
+      scheduler: createTestPluginServiceScheduler(),
+      client: client as never,
+      readConfig: () => cfg,
+      discordConfig: discord,
+      accountId: "default",
+      runtime: h.createRuntime(),
+      readPolicy: createDiscordLivePolicyReader({
+        cfg,
+        readConfig: () => cfg,
+        accountId: "default",
+        discordConfig: discord,
+        resolvedAllowlist: {
+          guildEntries: discord.guilds,
+          allowFrom: discord.allowFrom?.map(String),
+        },
+      }),
+    });
+    onTestFinished(() => manager.destroy());
     expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(true);
     const entry = h.getSessionEntry(manager);
     const resolve = (userId: string) =>
@@ -61,7 +83,6 @@ defineDiscordVoiceTests((h) => {
       manager,
       roles,
       unavailable,
-      guilds,
       entry,
       resolve,
       chat: async (userId: string) => (await resolve(userId))?.session.route.sessionKey,

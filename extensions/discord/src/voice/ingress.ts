@@ -28,7 +28,6 @@ const logger = createSubsystemLogger("discord/voice");
 
 export type DiscordVoiceIngressContext = VoiceRealtimeSpeakerContext & {
   isCurrent?: () => boolean;
-  session: Pick<VoiceSessionEntry, "route" | "agentSessionContext">;
 };
 
 type DiscordVoiceAgentTurnResult = Awaited<
@@ -63,7 +62,7 @@ async function canWriteInTarget(
   if (!groupSpace) {
     return (
       policy?.dmEnabled === true &&
-      entry.targetUserIds?.includes(userId) === true &&
+      entry.targetUserId === userId &&
       (
         await resolveDiscordDmCommandAccess({
           ...policy,

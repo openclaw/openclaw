@@ -50,6 +50,7 @@ export type VoiceRealtimeSpeakerContext = {
   senderName?: string;
   senderUsername?: string;
   speakerLabel: string;
+  session: Pick<VoiceSessionEntry, "route" | "agentSessionContext">;
 };
 
 export type VoiceAgentSessionContext = {
@@ -97,8 +98,8 @@ export type VoiceGuildLifecycle =
   | { status: "stopped"; generation: number; reason: string };
 
 export type VoiceSessionEntry = {
-  voiceSession?: Pick<VoiceSessionEntry, "route" | "agentSessionContext">;
-  targetUserIds?: string[];
+  voiceSession?: VoiceRealtimeSpeakerContext["session"];
+  targetUserId?: string;
   generation: number;
   captureOnly: boolean;
   autoJoinWhenOccupied: boolean;

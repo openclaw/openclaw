@@ -382,16 +382,15 @@ vi.mock("./participant-context.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./participant-context.js")>();
   return {
     ...actual,
-    resolveDiscordVoiceIngressContextWithParticipants: (
+    resolveDiscordVoiceIngressContextWithParticipants: async (
       ...args: Parameters<typeof actual.resolveDiscordVoiceIngressContextWithParticipants>
     ) => {
       if (mocks.resolveVoiceIngressWithParticipantsMock.getMockImplementation()) {
-        return mocks.resolveVoiceIngressWithParticipantsMock(...args);
+        const admitted = await mocks.resolveVoiceIngressWithParticipantsMock(...args);
+        return admitted ? { session: args[0].entry, ...admitted } : admitted;
       }
       const context = mocks.syntheticVoiceAdmissions.get(args[0].entry)?.get(args[0].userId);
-      return context
-        ? Promise.resolve({ session: args[0].entry, ...context })
-        : actual.resolveDiscordVoiceIngressContextWithParticipants(...args);
+      return context ? context : actual.resolveDiscordVoiceIngressContextWithParticipants(...args);
     },
   };
 });

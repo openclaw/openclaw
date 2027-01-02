@@ -24,6 +24,10 @@ defineDiscordVoiceTests((h) => {
     parentId: string | undefined = PARENT,
     access: object = {},
   ) {
+    const names = new Map([
+      [PARENT, "lobby"],
+      ["1001", "lobby"],
+    ]);
     const unavailable = new Set<string>();
     const client = h.createClient();
     client.fetchChannel.mockImplementation(async (id) => {
@@ -36,8 +40,8 @@ defineDiscordVoiceTests((h) => {
         ...(id === THREAD
           ? { type: h.ChannelType.PublicThread, name: "topic", ...(parentId ? { parentId } : {}) }
           : id === PARENT
-            ? { type: h.ChannelType.GuildText, name: "lobby" }
-            : { type: h.ChannelType.GuildVoice, name: "lobby" }),
+            ? { type: h.ChannelType.GuildText, name: names.get(id) }
+            : { type: h.ChannelType.GuildVoice, name: names.get(id) }),
       } as never;
     });
     const discord = h.makeVoiceConfig(target ? { agentSession: { mode: "target", target } } : {}, {
@@ -50,6 +54,7 @@ defineDiscordVoiceTests((h) => {
     });
     const { DiscordVoiceGuildCreateListener, DiscordVoiceRenameListener } = h.listenersModule;
     return {
+      names,
       unavailable,
       renamed: async (changes: Array<{ id: string; name: string }>) => {
         for (const change of changes) {
@@ -69,7 +74,11 @@ defineDiscordVoiceTests((h) => {
           entry,
           "100000000000000011",
         );
-        return { admitted: context !== null, ...entry.agentSessionContext };
+        return {
+          admitted: context !== null,
+          inTarget: context?.session === entry,
+          ...entry.agentSessionContext,
+        };
       },
     };
   }
@@ -134,10 +143,10 @@ defineDiscordVoiceTests((h) => {
     { rule: "tools", lobby: deny },
     { rule: "tools by sender", lobby: { toolsBySender: { "*": deny.tools } } },
   ])(
-    "asks to try again while a parent name with $rule is unknown, then recovers",
+    "asks to try again while a channel name with $rule is unknown, then recovers",
     async ({ lobby }) => {
-      const voice = await join(`channel:${THREAD}`, { lobby });
-      voice.unavailable.add(PARENT);
+      const voice = await join(undefined, { lobby });
+      voice.names.delete("1001");
       expect((await voice.connect()).ok).toBe(true);
       expect((await voice.speak()).admitted).toBe(false);
       expect(sendMessageDiscord).toHaveBeenCalledExactlyOnceWith(
@@ -145,11 +154,21 @@ defineDiscordVoiceTests((h) => {
         expect.stringContaining("I can’t reach Discord right now. Please try again in a moment."),
         expect.anything(),
       );
-      voice.unavailable.clear();
+      voice.names.set("1001", "lobby");
       expect(await voice.speak()).toMatchObject({ admitted: true, groupChannel: "lobby" });
       expect(sendMessageDiscord).toHaveBeenCalledOnce();
     },
   );
+
+  it("leaves a target thread while its parent's name is unknown, then returns", async () => {
+    const voice = await join(`channel:${THREAD}`, { lobby: deny });
+    voice.unavailable.add(PARENT);
+    expect((await voice.connect()).ok).toBe(true);
+    expect(await voice.speak()).toMatchObject({ admitted: true, inTarget: false });
+    voice.unavailable.clear();
+    expect(await voice.speak()).toMatchObject({ inTarget: true, groupChannel: "lobby" });
+    expect(sendMessageDiscord).not.toHaveBeenCalled();
+  });
 
   it.each<{
     name: string;
@@ -178,7 +197,7 @@ defineDiscordVoiceTests((h) => {
     const voice = await join(`channel:${THREAD}`, { topic: deny }, "");
     expect((await voice.connect()).ok).toBe(true);
     const spoken = await voice.speak();
-    expect(spoken.admitted).toBe(false);
+    expect(spoken.inTarget).toBe(false);
     expect(spoken.groupChannel).toBeUndefined();
   });
 
@@ -192,7 +211,7 @@ defineDiscordVoiceTests((h) => {
     const voice = await join(`channel:${THREAD}`, channels);
     voice.unavailable.add(PARENT);
     expect((await voice.connect()).ok).toBe(true);
-    expect(await voice.speak()).toMatchObject({ admitted: true, groupParentId: PARENT });
+    expect(await voice.speak()).toMatchObject({ inTarget: true, groupParentId: PARENT });
     expect(sendMessageDiscord).not.toHaveBeenCalled();
   });
 
@@ -200,7 +219,7 @@ defineDiscordVoiceTests((h) => {
     const voice = await join("user:2002", { lobby: deny });
     expect((await voice.connect()).ok).toBe(true);
     voice.unavailable.add("1001");
-    expect(await voice.speak()).toEqual({ admitted: true });
+    expect(await voice.speak()).toEqual({ admitted: true, inTarget: false });
     expect(sendMessageDiscord).not.toHaveBeenCalled();
   });
 });
