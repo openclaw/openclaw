@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.entry.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as sqliteQueries from "../infra/kysely-sync.js";
@@ -21,6 +22,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
+import { getPendingOpenClawAgentDatabasePreparation } from "../state/openclaw-agent-execution.js";
 import * as writeAdmissions from "../state/openclaw-agent-write-admission.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
@@ -181,6 +183,31 @@ describe("SQLite-backed plugin model catalogs", () => {
         await closeOpenClawAgentDatabasesAsync();
         owner.release();
       }
+    });
+  });
+
+  it("lets the first session start while the first catalog save creates the database", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      agentDir = state.agentDir();
+      const catalog = catalogContents("zai");
+      const storePath = resolveAuthProfileDatabasePath(agentDir);
+      const saving = replaceCatalogs({ zai: catalog });
+      await vi.waitFor(
+        () => expect(getPendingOpenClawAgentDatabasePreparation(storePath)).toBeDefined(),
+        { interval: 1 },
+      );
+      const [session] = await Promise.allSettled([
+        upsertSessionEntryCore(
+          { agentId: "main", env: state.env, storePath, sessionKey: "agent:main:first" },
+          { sessionId: "first-session", updatedAt: 1 },
+        ),
+        saving,
+      ]);
+      expect(session).toMatchObject({
+        status: "fulfilled",
+        value: { sessionId: "first-session" },
+      });
+      expectCatalogs({ zai: catalog });
     });
   });
 
