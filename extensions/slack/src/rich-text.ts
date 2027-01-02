@@ -98,36 +98,54 @@ const INLINE_STYLES = [
   ["code", "`"],
 ] as const;
 
-function renderSlackInlineMrkdwn(elements: readonly unknown[], depth = 0): string {
-  const [style, mark] = INLINE_STYLES[depth] ?? [];
-  if (!style) {
-    return elements
-      .map((raw) => {
-        const element = asOptionalRecord(raw);
-        const url = element?.type === "link" && readNonBlankString(element.url);
-        if (!url) {
-          return renderSlackRichText([raw], "native-reference");
-        }
-        const label = escapeSlackMrkdwn(readNonBlankString(element.text) ?? "");
-        const mark = asOptionalRecord(element.style)?.code === true ? "`" : "";
-        return `<${escapeSlackMrkdwn(url)}${label ? `|${mark}${label}${mark}` : ""}>`;
-      })
-      .join("");
+function hasInlineStyle(raw: unknown, style: string): boolean {
+  const element = asOptionalRecord(raw);
+  return (
+    asOptionalRecord(element?.style)?.[style] === true &&
+    !(style === "code" && element?.type === "link")
+  );
+}
+
+function renderSlackInlineElement(raw: unknown): string {
+  const element = asOptionalRecord(raw);
+  const url = element?.type === "link" && readNonBlankString(element.url);
+  if (!url) {
+    return renderSlackRichText([raw], "native-reference");
   }
-  const isStyled = (raw: unknown) => {
-    const element = asOptionalRecord(raw);
-    return (
-      asOptionalRecord(element?.style)?.[style] === true &&
-      !(style === "code" && element?.type === "link")
-    );
-  };
+  const label = escapeSlackMrkdwn(readNonBlankString(element.text) ?? "");
+  const code = asOptionalRecord(element.style)?.code === true ? "`" : "";
+  return `<${escapeSlackMrkdwn(url)}${label ? `|${code}${label}${code}` : ""}>`;
+}
+
+function renderSlackInlineMrkdwn(
+  elements: readonly unknown[],
+  styles: ReadonlyArray<(typeof INLINE_STYLES)[number]> = INLINE_STYLES,
+): string {
   let text = "";
-  for (let start = 0; start < elements.length;) {
-    const styled = isStyled(elements[start]);
-    const next = elements.findIndex((raw, index) => index > start && isStyled(raw) !== styled);
-    const end = next < 0 ? elements.length : next;
-    const run = renderSlackInlineMrkdwn(elements.slice(start, end), depth + 1);
-    text += styled ? `${mark}${run}${mark}` : run;
+  let start = 0;
+  while (start < elements.length) {
+    let end = start;
+    let outer: (typeof INLINE_STYLES)[number] | undefined;
+    for (const entry of styles) {
+      let runEnd = start;
+      while (runEnd < elements.length && hasInlineStyle(elements[runEnd], entry[0])) {
+        runEnd += 1;
+      }
+      if (runEnd > end) {
+        end = runEnd;
+        outer = entry;
+      }
+    }
+    if (!outer) {
+      text += renderSlackInlineElement(elements[start]);
+      start += 1;
+      continue;
+    }
+    const run = renderSlackInlineMrkdwn(
+      elements.slice(start, end),
+      styles.filter((entry) => entry !== outer),
+    );
+    text += `${outer[1]}${run}${outer[1]}`;
     start = end;
   }
   return text;

@@ -178,6 +178,7 @@ describe("reads lists back no worse than before native lists", () => {
     "styled items": "1. **Stage** `prod` :eyes: <@U123>\n2. [Deploy](https://example.com/deploy)",
     "mixed styles and links":
       "- **Stage _now_ [docs](https://example.com/d?a=1&b=2)** ~~old~~\n  - [`README`](https://example.com/r) or https://example.com/s",
+    "bold inside other styles": "- _Stage **now**_ and ~~**old** plan `x`~~\n- Deploy",
     "numbers under a bullet": "- Stage\n  1. Check\n  2. Logs",
   };
   const surroundings = {
@@ -285,9 +286,9 @@ describe("reads lists back no worse than before native lists", () => {
     expect(resolveSlackMessageText(message)).toBe(
       `${prose}\n\n7. :one: Stage\n  • Check logs\n8. ${item}`,
     );
-    const [section, lists] = message.blocks;
+    const [intro, steps] = message.blocks;
     expect(
-      resolveSlackMessageText({ ...message, blocks: [{ ...section, block_id: "slack0" }, lists] }),
+      resolveSlackMessageText({ ...message, blocks: [{ ...intro, block_id: "slack0" }, steps] }),
     ).toBe(`${prose}\n:one: Stage\nCheck logs\n${item}`);
   });
 

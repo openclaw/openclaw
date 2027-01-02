@@ -178,9 +178,7 @@ describe("Slack edits", () => {
       return result.messages[0]?.text;
     };
     await expect(read(sent?.blocks)).resolves.toBe("7. Stage\n  • Check\n8. Deploy");
-    await expect(
-      read(sent?.blocks?.map((block) => ({ ...block, block_id: "slack1" }))),
-    ).resolves.toBe(flattened);
+    await expect(read([{ ...sent?.blocks?.[0], block_id: "slack1" }])).resolves.toBe(flattened);
   });
 
   it("sends native list blocks for a Markdown message-tool edit", async () => {
