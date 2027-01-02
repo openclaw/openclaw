@@ -94,12 +94,14 @@ function projectSessionTranscriptCorpusEntries(
   const retainedInstances = options.includeRetainedSqlite
     ? listSessionTranscriptInstances(instanceScope, {}, continuation)
     : [];
-  const retainedInstanceIds = new Set(retainedInstances.map((instance) => instance.sessionId));
+  const transcriptRevisions = new Map(
+    retainedInstances.map((instance) => [instance.sessionId, instance.updatedAtMs]),
+  );
   const activeSessionIdsToRead = [
     ...new Set(
       sessionEntries.flatMap(({ entry }) => {
         const sessionId = entry.sessionId?.trim();
-        return sessionId && !retainedInstanceIds.has(sessionId) ? [sessionId] : [];
+        return sessionId && !transcriptRevisions.has(sessionId) ? [sessionId] : [];
       }),
     ),
   ];
@@ -142,6 +144,7 @@ function projectSessionTranscriptCorpusEntries(
     const classification = classifySessionEntry(sessionKey, entry, cronGeneratedSessionKeys);
     const transcriptKey = artifactKind === "active-session" ? sessionKey.trim() : sessionKey;
     const pluginOwnerId = pluginOwnersBySessionId.get(sessionId);
+    const transcriptUpdatedAtMs = transcriptRevisions.get(sessionId);
     const contentRevision = includeContentRevision
       ? sqliteContentRevision({
           agentId,
@@ -160,6 +163,7 @@ function projectSessionTranscriptCorpusEntries(
       transcriptSource: "sqlite",
       storePath,
       ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
+      ...(transcriptUpdatedAtMs !== undefined ? { transcriptUpdatedAtMs } : {}),
       ...(transcriptKey ? { sessionKey: transcriptKey } : {}),
       ...(pluginOwnerId ? { pluginOwnerId } : {}),
       ...(classification.generatedByDreamingNarrative

@@ -26,6 +26,7 @@ import { readMemoryTranscriptStatsInWorker } from "./manager-cpu-worker-runtime.
 import {
   isMemorySessionIndexable,
   resolveMemorySessionStartupState,
+  resolveUnchangedSessionState,
   selectRetainedChatWindows,
   type MemorySessionStartupFileState,
 } from "./manager-session-sync-state.js";
@@ -235,12 +236,20 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (stopped()) {
       return [];
     }
-    const indexedPaths = new Set(existingRows.map((row) => row.path));
-    const sqliteCorpusEntries = corpusEntries.filter(
-      (entry) =>
-        entry.transcriptSource === "sqlite" &&
-        (inspectSources || indexedPaths.has(this.sessionPathForCorpusEntry(entry))),
-    );
+    const indexedRows = new Map(existingRows.map((row) => [row.path, row]));
+    const unchangedStates = new Map<SessionTranscriptCorpusEntry, MemorySessionStartupFileState>();
+    const sqliteCorpusEntries = corpusEntries.filter((entry) => {
+      if (entry.transcriptSource !== "sqlite") {
+        return false;
+      }
+      const indexed = indexedRows.get(this.sessionPathForCorpusEntry(entry));
+      const unchanged = resolveUnchangedSessionState(entry, indexed);
+      if (unchanged) {
+        unchangedStates.set(entry, unchanged);
+        return false;
+      }
+      return inspectSources || indexed !== undefined;
+    });
     const transcriptStats = await readMemoryTranscriptStatsInWorker(
       sqliteCorpusEntries.map((entry) => ({
         agentId: entry.agentId,
@@ -259,7 +268,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (inspectSources) {
       const signal = this.cliSignal;
       const unindexed = corpusEntries.filter(
-        (entry) => !indexedPaths.has(this.sessionPathForCorpusEntry(entry)),
+        (entry) => !indexedRows.has(this.sessionPathForCorpusEntry(entry)),
       );
       for (let start = 0; start < unindexed.length; start += SESSION_INSPECTION_BATCH_SIZE) {
         if (stopped()) {
@@ -291,6 +300,10 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
               return null;
             }
             if (corpusEntry.transcriptSource === "sqlite") {
+              const unchanged = unchangedStates.get(corpusEntry);
+              if (unchanged) {
+                return unchanged;
+              }
               if (!statsByEntry.has(corpusEntry)) {
                 return {
                   absPath: corpusEntry.sessionFile,
