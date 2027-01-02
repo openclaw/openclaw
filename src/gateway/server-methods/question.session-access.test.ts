@@ -195,9 +195,15 @@ function withQuestionFixture(
   });
 }
 
-it("discloses the peer assignment only to an answerer who can participate in its chat", () =>
+it.each([
+  { source: "peer assignment", sessionKey: "global", handedOver: false },
+  { source: "handover", sessionKey: "agent:main:supervisor", handedOver: true },
+])("discloses the $source only to an answerer who can participate in its chat", (route) =>
   withQuestionFixture(async (f) => {
-    const requester = { agentId: "main", sessionKey: "global" };
+    const requester = { agentId: "main", sessionKey: route.sessionKey };
+    if (route.handedOver) {
+      await f.write({ $sidebarParentKey: route.sessionKey, $reportsToParent: true });
+    }
     const requesterMember = roleClient("view", "requester-member");
     requesterMember.connect.scopes = ["operator.write", "operator.questions"];
     await upsertSessionEntryCore(requester, { ...f.entry, sessionId: "requesting-chat" });
@@ -215,7 +221,9 @@ it("discloses the peer assignment only to an answerer who can participate in its
       runId: requestParams.runId,
       operationalRunInstance: requesterAuthority.operationalRunInstance,
     });
-    registration.entry.adapter.questionRequester = requester;
+    if (!route.handedOver) {
+      registration.entry.adapter.questionRequester = requester;
+    }
     const peer = (client: GatewayClient, name: string, modern = true) =>
       questionPeer(
         {
@@ -231,7 +239,7 @@ it("discloses the peer assignment only to an answerer who can participate in its
         name,
       );
     const peers = [
-      [peer(f.owner, "both"), "agent:main:global"],
+      [peer(f.owner, "both"), route.handedOver ? route.sessionKey : "agent:main:global"],
       [peer(broadQuestionClient(f.owner), "answer-but-no-chat-send"), null],
       [peer(requesterMember, "chat-send-but-no-worker-answer"), null],
       [peer(f.owner, "old-client", false), undefined],
@@ -258,7 +266,8 @@ it("discloses the peer assignment only to an answerer who can participate in its
         undefined,
       ]);
     }
-  }));
+  }),
+);
 
 it("keeps a trusted narrow question on worker-backed RPCs and fanout through label changes and completion", () =>
   withQuestionFixture(async (f) => {
