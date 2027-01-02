@@ -8,7 +8,8 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { buildRuntimeFactsContext } from "../../runtime-facts-prompt.js";
+import { buildRuntimeContextCustomMessage } from "../../embedded-agent-runner/run/runtime-context-prompt.js";
+import { buildRuntimeFactsContext, omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import type { SubagentRunRecordOverrides } from "../../subagent-test-fixtures.test-helpers.js";
 import { buildActiveSubagentRuntimeContext } from "./subagent-active-context.js";
 import {
@@ -19,9 +20,16 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const parent = "agent:main:main";
 const retryAt = 1_800_000_000_000;
-const promptFor = (
+const promptFor = async (
   overrides: Partial<Parameters<typeof buildActiveSubagentRuntimeContext>[0]> = {},
-) => buildActiveSubagentRuntimeContext({ cfg: {}, controllerSessionKey: parent, ...overrides });
+) => {
+  const context = await buildActiveSubagentRuntimeContext({
+    cfg: {},
+    controllerSessionKey: parent,
+    ...overrides,
+  });
+  return context && [context.lists, context.results].filter(Boolean).join("\n\n");
+};
 function seed(overrides: SubagentRunRecordOverrides) {
   seedSubagentRunForReadTest({
     childSessionKey: `agent:main:subagent:${overrides.runId}`,
@@ -190,6 +198,39 @@ it("labels a recent private consumption as delivery=consumed_privately", async (
     delivery: { status: "delivered", consumedPrivately: true },
   });
   expect(await promptFor()).toContain("delivery=consumed_privately;");
+});
+
+it("resends waiting results only when they change, not when the subagent lists do", async () => {
+  const facts = () =>
+    buildRuntimeFactsContext({
+      cfg: {},
+      sessionKey: parent,
+      agentId: "main",
+      executionHost: false,
+      capabilityToolNames: new Set(["sessions_spawn"]),
+    });
+  const carry = (fragments: Awaited<ReturnType<typeof facts>>) =>
+    buildRuntimeContextCustomMessage("ignored", fragments);
+  const headings = (fragments: Awaited<ReturnType<typeof facts>>) =>
+    fragments.map((fragment) => fragment.text.split("\n", 1)[0]);
+
+  seedResult({ runId: "waiting" });
+  const first = await facts();
+  seed({ runId: "helper", execution: { status: "running", startedAt: Date.now() } });
+  const second = await facts();
+  const changed = omitCarriedSnapshots([carry(first)])(second);
+  expect(headings(changed)).toEqual(["## Active Subagents"]);
+
+  const afterCompaction = omitCarriedSnapshots([])(second);
+  expect(afterCompaction).toEqual(second);
+  expect(headings(afterCompaction)).toContain("## Child results awaiting delivery");
+
+  await resetSubagentRegistryForTests({ persist: false });
+  const cleared = omitCarriedSnapshots([carry(first), carry(changed)])(await facts());
+  expect(cleared.map((fragment) => fragment.text)).toEqual([
+    "## Active Subagents\nnone",
+    "## Child results awaiting delivery\nnone",
+  ]);
 });
 
 it("labels a private consumption consumed_privately while its requester wake remains", async () => {

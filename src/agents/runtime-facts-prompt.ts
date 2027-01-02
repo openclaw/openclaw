@@ -24,6 +24,7 @@ import {
 } from "./runtime-execution-facts.js";
 import {
   buildActiveSubagentRuntimeContext,
+  PENDING_RESULTS_HEADING,
   SUBAGENT_SNAPSHOT_HEADINGS,
 } from "./subagents/registry/subagent-active-context.js";
 import { TURN_ENVIRONMENT_HEADING } from "./system-prompt-runtime.js";
@@ -74,6 +75,7 @@ const SNAPSHOTS: readonly Snapshot[] = [
   data(APPROVED_EXECUTABLES_HEADING),
   data(EXEC_SESSIONS_HEADING),
   data(...SUBAGENT_SNAPSHOT_HEADINGS),
+  data(PENDING_RESULTS_HEADING),
   data(MEDIA_TASKS_HEADING),
   data(TEMPORAL_CONTEXT_HEADING),
   data(WATCHED_SESSIONS_HEADING),
@@ -143,11 +145,13 @@ export async function buildRuntimeFactsContext(
     runId: params.runId,
     includeSpawnContext: canSpawn,
   });
-  if (subagentContext || canSpawn) {
-    facts.push({
-      kind: "conversation-data",
-      text: subagentContext ?? `${SUBAGENT_SNAPSHOT_HEADINGS[0]}\nnone`,
-    });
+  for (const [text, heading] of [
+    [subagentContext?.lists, SUBAGENT_SNAPSHOT_HEADINGS[0]],
+    [subagentContext?.results, PENDING_RESULTS_HEADING],
+  ]) {
+    if (text || canSpawn) {
+      facts.push({ kind: "conversation-data", text: text ?? `${heading}\nnone` });
+    }
   }
   const media = await buildMediaTaskRuntimeContext({ ...params, includeEmptySnapshots: true });
   if (media) {
