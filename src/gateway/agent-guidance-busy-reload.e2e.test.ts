@@ -66,14 +66,16 @@ it(
           const busy = await fixture.client.request<{ key: string }>("sessions.create", {
             agentId: "main",
           });
-          const running = await fixture.client.request<{ runId: string }>("chat.send", {
-            sessionKey: busy.key,
-            message: "long task",
-            deliver: false,
-            idempotencyKey: randomUUID(),
-          });
-          await held.promise;
+          let runId = "";
           try {
+            const running = await fixture.client.request<{ runId: string }>("chat.send", {
+              sessionKey: busy.key,
+              message: "long task",
+              deliver: false,
+              idempotencyKey: randomUUID(),
+            });
+            runId = running.runId;
+            await withinTest(held.promise, signal);
             await fs.writeFile(file, "GUIDANCE-V2");
             const reload = await settle(
               fixture.client.request("plugins.reload", {
@@ -107,7 +109,7 @@ it(
           }
           const done = await fixture.client.request<{ status: string }>(
             "agent.wait",
-            { runId: running.runId, timeoutMs: 30_000 },
+            { runId, timeoutMs: 30_000 },
             { timeoutMs: 35_000 },
           );
           expect(done.status).toBe("ok");
