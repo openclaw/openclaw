@@ -4,7 +4,11 @@ import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../utils.js";
 import { resolvePluginActivationSourceConfig } from "./activation-source-config.js";
-import { normalizePluginsConfig, resolveMemorySlotDecision } from "./config-state.js";
+import {
+  normalizePluginsConfig,
+  resolveEffectivePluginActivationState,
+  resolveMemorySlotDecision,
+} from "./config-state.js";
 import { loadGatewayStartupPluginPlan } from "./gateway-startup-plugin-loader.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
@@ -31,13 +35,20 @@ export function collectStandaloneStartupDiagnostics(params: {
     return [];
   }
   const activationSourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
-  const { config } = applyPluginAutoEnable({ config: params.config, env, manifestRegistry });
+  const gatewayDefaults = { env, ambientEnvTriggers: "suppress" as const };
+  const { config } = applyPluginAutoEnable({
+    config: params.config,
+    manifestRegistry,
+    ...gatewayDefaults,
+  });
+  const loaderPolicy = normalizePluginsConfig(config.plugins);
   const planStartup = (plugins: PluginManifestRecord[]) =>
     new Set(
       loadGatewayStartupPluginPlan({
         config,
         activationSourceConfig,
-        env,
+        ...gatewayDefaults,
+        preparedAuthProviderIds: new Set(),
         workspaceDir,
         metadataSnapshot: { ...metadata, manifestRegistry: { ...manifestRegistry, plugins } },
       }).pluginIds,
@@ -53,13 +64,24 @@ export function collectStandaloneStartupDiagnostics(params: {
     ),
   );
   return candidates
-    .filter(({ id }) => !started.has(id) && startedWithIntent.has(id))
+    .filter(
+      ({ id, origin, channels }) =>
+        !started.has(id) &&
+        startedWithIntent.has(id) &&
+        resolveEffectivePluginActivationState({
+          id,
+          origin,
+          channelIds: channels,
+          config: loaderPolicy,
+          rootConfig: config,
+        }).enabled,
+    )
     .map(({ id, manifestPath }) => ({
       level: "warn",
       code: "implicit-startup-lost",
       fixHint: `Edit ${sanitizeForLog(manifestPath)}, then restart the Gateway. See https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference`,
       pluginId: sanitizeForLog(id),
       source: sanitizeForLog(manifestPath),
-      message: `Plugin file "${sanitizeForLog(id)}" does not start with the Gateway because its manifest leaves out activation.onStartup. Without a manifest, an enabled plugin file starts on its own. Set activation.onStartup to true to start it with the Gateway, or to false if it should not start.`,
+      message: `Plugin file "${sanitizeForLog(id)}" may not start with the Gateway: its manifest leaves out activation.onStartup, and the config has no other setting that is sure to start it. Without a manifest, an enabled plugin file starts on its own. Set activation.onStartup to true to start it with the Gateway, or to false to rely on other triggers.`,
     }));
 }

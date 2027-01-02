@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { refreshPluginRegistry } from "./plugin-registry-refresh.js";
 import { buildPluginRegistrySnapshotReport } from "./status-snapshot.js";
+import { buildPluginCompatibilityNotices } from "./status.js";
 import { createColdPluginHermeticEnv } from "./test-helpers/cold-plugin-fixtures.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -14,14 +15,14 @@ afterEach(clearPluginMetadataLifecycleCaches);
 const id = "tool-policy";
 const enabled = { entries: { [id]: { enabled: true } } };
 
-function createFixture(manifest: Record<string, unknown> | undefined) {
+function createFixture(manifest: Record<string, unknown> | undefined, pluginId = id) {
   const root = tempDirs.make("openclaw-standalone-startup-diagnostic-");
-  const source = path.join(root, `${id}.cjs`);
-  writeFileSync(source, `module.exports = { id: "${id}", register() {} };`);
+  const source = path.join(root, `${pluginId}.cjs`);
+  writeFileSync(source, `module.exports = { id: "${pluginId}", register() {} };`);
   if (manifest) {
     writeFileSync(
       path.join(root, "openclaw.plugin.json"),
-      JSON.stringify({ id, configSchema: { type: "object" }, ...manifest }),
+      JSON.stringify({ id: pluginId, configSchema: { type: "object" }, ...manifest }),
     );
   }
   const env = {
@@ -45,6 +46,7 @@ describe("standalone plugin file startup warning", () => {
     plugins?: OpenClawConfig["plugins"];
     config?: OpenClawConfig;
     directory?: boolean;
+    envVars?: Record<string, string>;
     warns: boolean;
   }>([
     { name: "an enabled entry", manifest: {}, warns: true },
@@ -65,6 +67,38 @@ describe("standalone plugin file startup warning", () => {
         },
       },
       warns: true,
+    },
+    {
+      name: "a declared tool whose stored sign-in is unknown",
+      manifest: {
+        contracts: { tools: ["policy_check"] },
+        toolMetadata: { policy_check: { authProviders: ["policy-auth"] } },
+      },
+      warns: true,
+    },
+    {
+      name: "a declared tool whose sign-in is in the config",
+      manifest: {
+        contracts: { tools: ["policy_check"] },
+        toolMetadata: { policy_check: { authProviders: ["policy-auth"] } },
+      },
+      config: {
+        auth: { profiles: { "policy-auth:default": { provider: "policy-auth", mode: "api_key" } } },
+      },
+      warns: false,
+    },
+    {
+      name: "a channel set up only through the environment",
+      manifest: { channels: ["clickclack"] },
+      plugins: { allow: [id] },
+      envVars: { CLICKCLACK_BOT_TOKEN: "synthetic" },
+      warns: true,
+    },
+    {
+      name: "only a legacy ID allowlisted, which the loader rejects",
+      manifest: { legacyPluginIds: ["old-tool-policy"] },
+      plugins: { allow: ["old-tool-policy"] },
+      warns: false,
     },
     { name: "no manifest", warns: false },
     { name: "onStartup true", manifest: { activation: { onStartup: true } }, warns: false },
@@ -117,7 +151,7 @@ describe("standalone plugin file startup warning", () => {
       plugins: { ...enabled, slots: { contextEngine: "policy-engine" } },
       warns: false,
     },
-  ])("with $name: $warns", ({ manifest, plugins = enabled, config, directory, warns }) => {
+  ])("with $name: $warns", ({ manifest, plugins = enabled, config, directory, envVars, warns }) => {
     const { root, source, env } = createFixture(manifest);
     const warnings = startupWarnings(
       {
@@ -128,7 +162,7 @@ describe("standalone plugin file startup warning", () => {
           load: { paths: [directory ? root : source] },
         },
       },
-      env,
+      { ...env, ...envVars },
     );
     expect(warnings).toEqual(
       warns
@@ -141,6 +175,23 @@ describe("standalone plugin file startup warning", () => {
           ]
         : [],
     );
+  });
+
+  it("is not read as use of a removed API when the plugin ID contains its name", () => {
+    const pluginId = "sessionFile";
+    const { source, env } = createFixture({}, pluginId);
+    const config = {
+      plugins: {
+        entries: { [pluginId]: { enabled: true } },
+        slots: { memory: "none" },
+        load: { paths: [source] },
+      },
+    };
+    const report = buildPluginRegistrySnapshotReport({ config, env });
+    expect(report.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "implicit-startup-lost", pluginId }),
+    );
+    expect(buildPluginCompatibilityNotices({ report, config, env })).toEqual([]);
   });
 
   it("clears after the file leaves the config while the saved registry and files remain", async () => {

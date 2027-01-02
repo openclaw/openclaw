@@ -159,7 +159,9 @@ function usesRemovedSessionTranscriptFileApi(
   }
   const messages = [
     inspect.plugin.error,
-    ...inspect.diagnostics.map((diagnostic) => diagnostic.message),
+    ...inspect.diagnostics
+      .filter((diagnostic) => diagnostic.code !== "implicit-startup-lost")
+      .map((diagnostic) => diagnostic.message),
   ].filter((message): message is string => typeof message === "string" && message.length > 0);
   return messages.some((message) =>
     removedSessionTranscriptFileApiMarkers.some((marker) => message.includes(marker)),

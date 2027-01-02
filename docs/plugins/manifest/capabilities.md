@@ -271,7 +271,7 @@ All fields are optional. Except `onStartup`, each is a `string[]`.
 | `onConfigPaths`    | Root-relative config paths, when present and not explicitly disabled.                                                                                      |
 | `onCapabilities`   | Broad hints: `"provider"`, `"channel"`, `"tool"`, `"hook"`. Prefer narrower fields.                                                                        |
 
-An enabled standalone file in `plugins.load.paths` behaves like `onStartup: true` only while it has no manifest. If you add one, set `onStartup` in it. Otherwise the Gateway may stop starting the plugin, so its hooks no longer run. `openclaw plugins inspect`, `openclaw plugins doctor`, and `openclaw doctor` warn when that happens.
+An enabled standalone file in `plugins.load.paths` behaves like `onStartup: true` only while it has no manifest. If you add one, set `onStartup` in it. Otherwise the Gateway may stop starting the plugin, so its hooks no longer run. `openclaw plugins inspect`, `openclaw plugins doctor`, and `openclaw doctor` warn when `onStartup` is missing and the config has no other setting that is sure to start the plugin.
 
 Without explicit activation metadata, OpenClaw uses `providers[]` and `cliBackends[]`, `channels[]`, and `commandAliases[].cliCommand` or `commandAliases[].name`. For diagnostic reason labels, see the [load pipeline](/plugins/architecture-internals/load-pipeline).
 
