@@ -345,8 +345,8 @@ The standard actionlint hook runs with `SKIP`, `PREK_SKIP` and `PREK_BINARY`
 cleared after selection. If prek 0.6.2 is missing, pnpm runs the pinned
 package on platforms where it supplies a binary.
 
-If you change a hook, repeat its ID or add global settings, install prek
-0.6.2 or pre-commit. The checker passes that scanner's hooks together in
+If you change a hook, repeat its ID or add global settings, the checker
+uses a hook runner. It passes that scanner's hooks together in
 configuration order, with the global settings, original `SKIP` and all
 candidate workflow paths. The runner handles filename expressions, file
 types, stages, aliases, `always_run`, `pass_filenames` and `fail_fast`.
@@ -399,10 +399,14 @@ as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
 can then use the package's Node entry point directly. A lint failure stops
 the command.
 
-For customized hooks the checker tries `pre-commit`, an already installed
-`python3 -m pre_commit` module, then prek 0.6.2. It never creates a Python
-environment to install pre-commit. The first available runner handles the
-entire scanner configuration even on a cold cache. For pre-commit, the checker
+For customized hooks the checker tries `pre-commit`, an installed
+`python3 -m pre_commit` module, then prek 0.6.2. If none is installed and
+`python3` is 3.10 or newer with `venv` support, it installs pre-commit 4.7.0
+in a private temporary environment. This can require a package download.
+The checker removes the environment on success or failure. A hook failure
+stops the check. The standard configuration needs no Python installation.
+
+For pre-commit, the checker
 reuses a protected, completed environment in `PRE_COMMIT_HOME` before it needs
 a writable general cache. This lets a primed
 `entry: zizmor --offline` run without downloading another copy. Both the

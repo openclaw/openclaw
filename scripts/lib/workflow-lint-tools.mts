@@ -791,10 +791,7 @@ function protectedGitMetadata(checkout: string) {
   return protectedCacheTree(dir);
 }
 
-function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
-  if (command === "python3") {
-    return command;
-  }
+export function withPreCommitStage<T>(use: (stage: string) => T) {
   const stage = tryToolInstall(() => toolStage(tmpdir(), "pre-commit"));
   if (!stage) {
     return undefined;
@@ -803,6 +800,20 @@ function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
     if (!cachePathAllowed(stage, stage)) {
       return undefined;
     }
+    return use(stage);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
+  if (
+    command === "python3" ||
+    (win32.isAbsolute(command) && win32.basename(command).toLowerCase() === "python.exe")
+  ) {
+    return command;
+  }
+  return withPreCommitStage((stage) => {
     const template = spawnSync(command, ["init-templatedir", "-t", "pre-commit", stage], {
       env: { ...env, PRE_COMMIT_HOME: stage, PYTHONUTF8: "1" },
       stdio: "ignore",
@@ -819,10 +830,8 @@ function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
     if (path && win32.isAbsolute(path) && /^python[\d.]*t?\.exe$/iu.test(win32.basename(path))) {
       return path;
     }
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
-  return undefined;
+    return undefined;
+  });
 }
 
 export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) {

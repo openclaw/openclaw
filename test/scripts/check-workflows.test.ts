@@ -1741,6 +1741,67 @@ describe("check-workflows", () => {
   });
 
   it.skipIf(process.platform === "win32").each([
+    { phase: "old", status: 1, calls: [] },
+    { phase: "venv", status: 12, calls: ["venv"] },
+    { phase: "pip", status: 14, calls: ["venv", "pip"] },
+    { phase: "hook", status: 13, calls: ["venv", "pip", "hook"] },
+    { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
+  ])("cleans up the configured pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
+    const { temp, config, configPath } = workflowFixture();
+    const stage = path.join(temp, "temporary files");
+    mkdirSync(stage, { mode: 0o700 });
+    writeFileSync(
+      configPath,
+      config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline"),
+    );
+    writeCommand(temp, "node", ["echo post >> post"]);
+    writeCommand(temp, "python3", [
+      'if [ "$*" = "-m pre_commit --version" ]; then exit 1; fi',
+      'if [ "$1" = --version ]; then echo "Python $VERSION" >&2; exit 0; fi',
+      'if [ "$1 $2" = "-m venv" ]; then',
+      "  echo venv >> calls",
+      '  if [ "$PHASE" = venv ]; then exit 12; fi',
+      '  /bin/mkdir "$3/bin" && /bin/cp "$0" "$3/bin/python"',
+      "  exit $?",
+      "fi",
+      'if [ "$*" = "-m pip install --disable-pip-version-check pre-commit==4.7.0" ]; then',
+      "  echo pip >> calls",
+      '  if [ "$PHASE" = pip ]; then exit 14; fi',
+      "  exit 0",
+      "fi",
+      'test "$1 $2 $3 $4" = "-m pre_commit run --config" && test -f "$5" || exit 20',
+      'test "$6 $7 $8" = "zizmor --files .github/workflows/a.yaml" || exit 21',
+      'test -d "$PRE_COMMIT_HOME" && test "$SKIP" = actionlint && test -z "$PREK_BINARY" || exit 22',
+      'command -p grep -q "zizmor --offline" "$5" || exit 23',
+      "echo hook >> calls",
+      'if [ "$PHASE" = hook ]; then exit 13; fi',
+      "exit 0",
+    ]);
+    const marker = path.join(temp, "calls");
+    writeFileSync(marker, "");
+    const result = spawnSync(testNodeExecPath, [scriptPath], {
+      cwd: temp,
+      encoding: "utf8",
+      env: {
+        HOME: temp,
+        PATH: temp,
+        TMPDIR: stage,
+        SKIP: "actionlint",
+        PREK_BINARY: "ignored",
+        PHASE: phase,
+        VERSION: phase === "old" ? "3.9.20" : "3.10.0",
+      },
+    });
+    expect(result.status, result.stderr).toBe(status);
+    expect(readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)).toEqual(calls);
+    if (phase === "old" || phase === "venv") {
+      expect(result.stderr).toContain("Python 3.10+ with venv support");
+    }
+    expect(readdirSync(stage)).toEqual([]);
+    expect(existsSync(path.join(temp, "post"))).toBe(status === 0);
+  });
+
+  it.skipIf(process.platform === "win32").each([
     ["pre-commit", 0],
     ["python3", 7],
     ["prek", 0],

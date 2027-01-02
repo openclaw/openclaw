@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
   isAlias,
@@ -33,6 +33,7 @@ import {
   PREK_VERSION,
   stageZizmor,
   withConfiguredHook,
+  withPreCommitStage,
   workflowHookEnv,
   windowsPreCommitPython,
   preparePrekConfig,
@@ -491,7 +492,10 @@ function runActionlint(
   runManagedHook(plan, regular);
 }
 
-function installedPreCommit(env: NodeJS.ProcessEnv) {
+const PRE_COMMIT_VERSION = "4.7.0";
+type PreCommitRunner = { command: string; args: string[] };
+
+function installedPreCommit(env: NodeJS.ProcessEnv): PreCommitRunner | undefined {
   return [
     { command: "pre-commit", args: [] },
     { command: "python3", args: ["-m", "pre_commit"] },
@@ -510,12 +514,12 @@ function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
   }
   const locate = (name: string) =>
     findExecutableOnPath(name, env.PATH, process.platform, env, process.cwd());
-  const runner = locate(command);
+  const runner = isAbsolute(command) ? command : locate(command);
   if (!runner) {
     return undefined;
   }
   const executable =
-    command === "python3"
+    command !== "pre-commit"
       ? runner
       : /^#![ \t]*(\/\S*\/python[\d.]*)[ \t]*$/u.exec(readExecutableFirstLine(runner))?.[1];
   if (!executable) {
@@ -533,50 +537,95 @@ function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
   }
 }
 
-function runManagedHook(plan: WorkflowPlan, files: string[]) {
-  const { tool, configText } = plan;
-  const env = workflowHookEnv(process.env, plan.kind);
-  const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
-  if (plan.kind === "configured") {
-    const runner = installedPreCommit(env);
-    const local = runner ? undefined : installedPrek(env);
-    if (!runner && !local) {
-      throw new Error(
-        `Configured ${tool} hooks need installed prek ${PREK_VERSION} or pre-commit.`,
-      );
+function bootstrapPreCommit(
+  tool: HookCache["tool"],
+  env: NodeJS.ProcessEnv,
+  invoke: (runner: PreCommitRunner) => void,
+) {
+  const probe = spawnSync("python3", ["--version"], { env, encoding: "utf8" });
+  const missing = `Configured ${tool} hooks need pre-commit, prek ${PREK_VERSION} or Python 3.10+ with venv support.`;
+  if (probe.status !== 0) {
+    throw new Error(missing);
+  }
+  const version = /Python (\d+)\.(\d+)/u.exec(probe.stdout + probe.stderr);
+  if (version && (Number(version[1]) < 3 || (version[1] === "3" && Number(version[2]) < 10))) {
+    throw new Error(`${version[0]} cannot install pre-commit ${PRE_COMMIT_VERSION}. ${missing}`);
+  }
+  const staged = withPreCommitStage((stage) => {
+    const venv = runChecked("python3", ["-m", "venv", stage], undefined, env);
+    if (venv) {
+      throw new WorkflowFailure({ ...venv, message: `[check-workflows] ${missing}` });
     }
+    const python = join(stage, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+    run(
+      python,
+      ["-m", "pip", "install", "--disable-pip-version-check", `pre-commit==${PRE_COMMIT_VERSION}`],
+      env,
+    );
+    invoke({ command: python, args: ["-m", "pre_commit"] });
+    return true;
+  });
+  if (!staged) {
+    throw new Error("Cannot create a private temporary environment for pre-commit.");
+  }
+}
+
+function runConfiguredHook(
+  plan: Extract<WorkflowPlan, { kind: "configured" }>,
+  selected: string[],
+  env: NodeJS.ProcessEnv,
+) {
+  const { tool, configText } = plan;
+  const invoke = (runner: PreCommitRunner) => {
     const usesDefaultPython = (hook: (typeof plan.caches)[number]) =>
       tool === "zizmor" &&
       hook.requirement === "environment" &&
       hook.language === "python" &&
       (hook.languageVersion === undefined || hook.languageVersion === "default");
-    const version =
-      runner && plan.caches.some(usesDefaultPython)
-        ? defaultPreCommitPython(runner.command, env)
-        : undefined;
-    const caches =
-      runner &&
-      plan.caches.map((hook) =>
-        usesDefaultPython(hook) ? { ...hook, languageVersion: version } : hook,
-      );
+    const version = plan.caches.some(usesDefaultPython)
+      ? defaultPreCommitPython(runner.command, env)
+      : undefined;
+    const caches = plan.caches.map((hook) =>
+      usesDefaultPython(hook) ? { ...hook, languageVersion: version } : hook,
+    );
     return withConfiguredHook(configText, caches, ({ home, file }) => {
-      const args = ["run", "--config", file, tool];
-      if (runner) {
-        env.PRE_COMMIT_HOME = home;
-        return run(runner.command, [...runner.args, ...args, "--files", ...selected], env);
-      }
-      env.PREK_HOME = home;
-      if (prekSkips.has(tool) && plan.caches.some((hook) => hook.selected)) {
-        return runPrek(local, ["validate-config", "--full", file], env, [], tool);
-      }
-      return runPrek(
-        local,
-        [...args, "--stage", "pre-commit", "--files0-from", "-"],
+      env.PRE_COMMIT_HOME = home;
+      run(
+        runner.command,
+        [...runner.args, "run", "--config", file, tool, "--files", ...selected],
         env,
-        selected,
-        tool,
       );
     });
+  };
+  const runner = installedPreCommit(env);
+  if (runner) {
+    return invoke(runner);
+  }
+  const local = installedPrek(env);
+  if (!local) {
+    return bootstrapPreCommit(tool, env, invoke);
+  }
+  return withConfiguredHook(configText, undefined, ({ home, file }) => {
+    env.PREK_HOME = home;
+    if (prekSkips.has(tool) && plan.caches.some((hook) => hook.selected)) {
+      return runPrek(local, ["validate-config", "--full", file], env, [], tool);
+    }
+    return runPrek(
+      local,
+      ["run", "--config", file, tool, "--stage", "pre-commit", "--files0-from", "-"],
+      env,
+      selected,
+      tool,
+    );
+  });
+}
+
+function runManagedHook(plan: WorkflowPlan, files: string[]) {
+  const { tool, configText } = plan;
+  const env = workflowHookEnv(process.env, plan.kind);
+  const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
+  if (plan.kind === "configured") {
+    return runConfiguredHook(plan, selected, env);
   }
   const { home, file } = preparePrekConfig(configText, plan.cache);
   env.PREK_HOME = home;
