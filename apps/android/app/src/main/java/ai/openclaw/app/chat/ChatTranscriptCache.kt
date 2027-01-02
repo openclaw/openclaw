@@ -11,6 +11,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 /** Upper bound of cached session rows per gateway across every agent owner. */
@@ -37,6 +39,8 @@ private data class CachedMessageContent(
   // Older cached payloads omit this key and load as untranscribed.
   val transcribed: Boolean = false,
   val toolActivity: ChatToolActivity? = null,
+  val pluginRecommendation: ChatPluginRecommendation? = null,
+  val pluginInstall: ChatPluginInstallReceipt? = null,
 )
 
 @Serializable
@@ -63,6 +67,7 @@ private data class CachedMessagePayload(
   val phase: String? = null,
   val isError: Boolean = false,
   val interrupted: Boolean = false,
+  val replyTo: ChatMessageReply? = null,
 )
 
 /**
@@ -365,6 +370,8 @@ class RoomChatTranscriptCache internal constructor(
               playback = part.playback,
               transcribed = part.transcribed,
               toolActivity = part.toolActivity,
+              pluginRecommendation = part.pluginRecommendation,
+              pluginInstall = part.pluginInstall,
             )
           },
         timestampMs = row.timestampMs,
@@ -381,6 +388,7 @@ class RoomChatTranscriptCache internal constructor(
         provider = payload.provider,
         model = payload.model,
         deliveryMirror = payload.deliveryMirror,
+        replyTo = payload.replyTo,
         usage = payload.usage,
         cost = payload.cost,
         isSyntheticDisplay = payload.isSyntheticDisplay,
@@ -460,6 +468,10 @@ class RoomChatTranscriptCache internal constructor(
                   CachedMessageContent(type = part.type, toolActivity = part.toolActivity)
                 }
 
+                part.pluginRecommendation != null || part.pluginInstall != null -> {
+                  CachedMessageContent(type = part.type, pluginRecommendation = part.pluginRecommendation, pluginInstall = part.pluginInstall)
+                }
+
                 (isImage && part.imageLoadKey() != null && !part.url.isNullOrBlank()) ||
                   part.type == "audio" || part.type == "video" || part.type == "file" -> {
                   CachedMessageContent(
@@ -505,6 +517,7 @@ class RoomChatTranscriptCache internal constructor(
               provider = message.provider,
               model = message.model,
               deliveryMirror = message.deliveryMirror,
+              replyTo = message.replyTo,
               usage = message.usage,
               cost = message.cost,
               isSyntheticDisplay = message.isSyntheticDisplay,
@@ -614,9 +627,11 @@ class RoomChatTranscriptCache internal constructor(
     runCatching { json.decodeFromString(cachedPayloadSerializer, encoded) }.getOrElse {
       // Offline transcript browsing is shipped behavior. Keep the previous string-array rows
       // readable until a live history refresh naturally rewrites this disposable cache entry.
+      // One unreadable detail beside the content must not cost the words either.
+      val parts = runCatching { json.parseToJsonElement(encoded).let { (it as? JsonObject)?.get("content") ?: it } }.getOrDefault(JsonNull)
       val content =
-        runCatching { json.decodeFromString(cachedContentSerializer, encoded) }.getOrElse {
-          runCatching { json.decodeFromString(legacyTextPartsSerializer, encoded) }
+        runCatching { json.decodeFromJsonElement(cachedContentSerializer, parts) }.getOrElse {
+          runCatching { json.decodeFromJsonElement(legacyTextPartsSerializer, parts) }
             .getOrDefault(emptyList())
             .map { CachedMessageContent(type = "text", text = it) }
         }

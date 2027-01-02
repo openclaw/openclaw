@@ -981,7 +981,7 @@ describe("opaque queued action ownership", () => {
       ],
     });
     const original = structuredClone(host.chatQueue);
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
     setChatQueuePaused(host, true);
     expect(parkedChatQueueRows(host)).toEqual(new Set(["unenrolled"]));
     expect(host.chatQueue).toEqual(original);

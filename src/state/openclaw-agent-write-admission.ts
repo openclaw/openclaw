@@ -93,7 +93,7 @@ async function withAvailableWriter<T>(
   storePath: string,
   run: () => T | Promise<T>,
   signal?: AbortSignal,
-  selection?: PostgresWriterSelection,
+  selection?: PostgresWriterSelection | "stop",
   preferOldestIdle = false,
 ): Promise<T> {
   signal?.throwIfAborted();
@@ -130,6 +130,7 @@ async function withAvailableWriter<T>(
       : await new Promise<number>((resolve, reject) => {
           const entry = {
             required,
+            stop: selection === "stop",
             grant(value: number) {
               listener?.[Symbol.dispose]();
               resolve(value);
@@ -148,7 +149,12 @@ async function withAvailableWriter<T>(
                 );
               }
             });
-          waiting.push(entry);
+          const ordinary = entry.stop ? waiting.findIndex((waiter) => !waiter.stop) : -1;
+          if (ordinary === -1) {
+            waiting.push(entry);
+          } else {
+            waiting.splice(ordinary, 0, entry);
+          }
         });
   const ownsWriter = captureStoreWriterOwnership();
   let active = true;
@@ -334,7 +340,10 @@ function observeWriteAdmission<T>(
 }
 
 export function runOpenClawAgentWriteAdmission<T>(
-  options: ScopedDatabase & { resolveChatKeys?: () => Promise<readonly string[]> },
+  options: ScopedDatabase & {
+    resolveChatKeys?: () => Promise<readonly string[]>;
+    priority?: "stop";
+  },
   run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,
   reentrant = false,
   timing?: AgentDatabaseWriteTiming,
@@ -353,7 +362,7 @@ export function runOpenClawAgentWriteAdmission<T>(
     false,
     undefined,
     admissionKeys(options.admissionScope),
-    undefined,
+    options.priority,
     options.resolveChatKeys,
   );
 }
@@ -467,7 +476,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   worker = false,
   preparedIdentity?: DatabasePathIdentity,
   keys?: string[],
-  readWriter?: PostgresWriterSelection | "history",
+  readWriter?: PostgresWriterSelection | "history" | "stop",
   resolveChatKeys?: () => Promise<readonly string[]>,
 ): Promise<T> {
   let queueKeys = keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
@@ -581,7 +590,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
                 return run(currentIdentity, assertCurrent);
               };
               return readWriter !== "history" &&
-                ((worker && getDatabaseEngineInput("agent")) ||
+                (((worker || readWriter === "stop") && getDatabaseEngineInput("agent")) ||
                   (observed.operation === "ordered-read" && (keys || readWriter !== undefined)))
                 ? await withAvailableWriter(
                     storePath,

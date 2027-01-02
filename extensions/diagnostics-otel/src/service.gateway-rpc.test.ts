@@ -1495,9 +1495,22 @@ test.each([
     const traceparent = formatDiagnosticTraceparent(resolve?.(child));
     expect(traceparent).toBeDefined();
     emitHostPostgres(
-      { ...worker, trace: child, requestClass },
       {
-        workerDatabase: { engine: requestEngine },
+        ...worker,
+        trace: child,
+        requestClass,
+        timing: {
+          admissionWaitMs: 1,
+          lockWaitMs: 2,
+          commitMs: 3,
+          nativeCommitMs: 4,
+        },
+      },
+      {
+        workerDatabase: {
+          engine: requestEngine,
+          postgresTiming: { lockWaitMs: 5, statementMs: 6, commitMs: 7 },
+        },
         postgres: {
           traceparent: traceparent!,
           dropped: 0,
@@ -1517,6 +1530,15 @@ test.each([
     const spans = finishedSpans();
     const database = spanNamed(spans, `openclaw.${system}.request`)!;
     expect(database.attributes["db.system.name"]).toBe(system);
+    expect(database.attributes).toMatchObject({
+      "openclaw.sqlite.admission_wait_ms": 1,
+      "openclaw.sqlite.lock_wait_ms": 2,
+      "openclaw.sqlite.commit_ms": 3,
+      "openclaw.sqlite.native_commit_ms": 4,
+      "openclaw.postgresql.lock_wait_ms": 5,
+      "openclaw.postgresql.statement_ms": 6,
+      "openclaw.postgresql.commit_ms": 7,
+    });
     expect(database.parentSpanContext?.spanId).toBe(
       spanNamed(spans, "openclaw.harness.run")!.spanContext().spanId,
     );
@@ -1716,7 +1738,13 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
     ],
   };
   emitDiagnosticEvent(worker);
-  emitHostPostgres(worker, { postgres });
+  emitHostPostgres(worker, {
+    postgres,
+    workerDatabase: {
+      engine: "postgres",
+      postgresTiming: { lockWaitMs: 3, statementMs: 7, commitMs: 2 },
+    },
+  });
   emit({ ...rpc, ...dispatched(5) });
   await waitForDiagnosticEventsDrained();
   const spans = finishedSpans();
@@ -1727,6 +1755,13 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
   expect(database.parentSpanContext?.isRemote).toBe(false);
   expect(database.attributes["db.system.name"]).toBe("postgresql");
   expect(database.attributes["openclaw.postgresql.statements_dropped"]).toBe(2);
+  expect(database.attributes).toMatchObject({
+    "openclaw.postgresql.lock_wait_ms": 3,
+    "openclaw.postgresql.statement_ms": 7,
+    "openclaw.postgresql.commit_ms": 2,
+  });
+  expect(database.attributes["openclaw.sqlite.lock_wait_ms"]).toBeUndefined();
+  expect(database.attributes["openclaw.sqlite.commit_ms"]).toBeUndefined();
   expect(database.status).toEqual({ code: SpanStatusCode.UNSET });
   expect(database.attributes["openclaw.sqlite.request_class"]).toBe("session.transcript.append");
   expect(database.attributes["openclaw.postgresql.store"]).toBe("agent");
