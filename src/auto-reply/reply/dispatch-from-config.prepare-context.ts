@@ -2,7 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import {
-  isAgentRunResetAbortReason,
+  readAgentRunAbortCause,
   throwAgentRunRestartAbortReason,
 } from "../../agents/run-termination.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
@@ -462,9 +462,14 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
     });
     const agentRunOutcome = state.getAgentRunTerminalOutcome();
+    const cause = readAgentRunAbortCause(reason);
     if (
       agentRunOutcome ||
-      (isAgentRunResetAbortReason(reason) &&
+      ((cause === "reset" ||
+        cause === "user-stop" ||
+        cause === "rpc" ||
+        cause === "stop" ||
+        cause === "interrupt") &&
         state.turnLedger.resolveTerminalDelivery() === "missing")
     ) {
       recordAgentRunTerminalOutcome(

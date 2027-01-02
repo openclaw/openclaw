@@ -209,7 +209,9 @@ export async function runTelegramDispatchTurn(
     turn.finalDispatchClaimed ||=
       turnResult.dispatchResult.queuedFinal ||
       (turnResult.dispatchResult.settledReceipt?.counts.final.failedAfterSend ?? 0) > 0;
-    turn.agentRunFailed = readAgentRunTerminalOutcome(turnResult.dispatchResult) === "failed";
+    const runOutcome = readAgentRunTerminalOutcome(turnResult.dispatchResult);
+    turn.agentRunFailed = runOutcome === "failed";
+    turn.agentRunAborted = runOutcome === "aborted";
     turn.sendPolicyDenied = turnResult.dispatchResult.sendPolicyDenied === true;
     turn.noVisibleReplyFallbackEligible =
       turnResult.dispatchResult.noVisibleReplyFallbackEligible === true;
@@ -320,6 +322,7 @@ function createTelegramDispatchReplyOptions(
           admission: turn.turnAdoptionLifecycle.admission ?? "exclusive",
           onAdopted: async () => {
             await turn.turnAdoptionLifecycle?.onAdopted();
+            turn.retryDispatchErrors = false;
             endQueueWait();
           },
           onSettled: async () => {

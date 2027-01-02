@@ -384,15 +384,30 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
   });
 
-  it("reports a claimed reply cancelled by reset before the agent starts as aborted", async () => {
-    const replyResolver: ReplyResolver = async (_ctx, options) => {
-      expect(options?.replyOperation?.abort(createAgentRunDirectAbortError("reset"))).toBe(true);
-      return undefined;
-    };
+  it.each(["reset", "user-stop", "rpc", "stop", "interrupt"] as const)(
+    "reports a claimed reply cancelled by %s before the agent starts as aborted",
+    async (cause) => {
+      const params = createVisibleDispatchParams(async (_ctx, options) => {
+        expect(options?.replyOperation?.abort(createAgentRunDirectAbortError(cause))).toBe(true);
+        return undefined;
+      });
+      expect(readAgentRunTerminalOutcome(await dispatchReplyFromConfig(params))).toBe("aborted");
+    },
+  );
 
-    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
-
-    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  it("does not report an aborted run when a final answer was delivered", async () => {
+    const params = createVisibleDispatchParams(async (_ctx, options) => {
+      mocks.routeReply.mockImplementationOnce(async () => {
+        expect(options?.replyOperation?.abort(createAgentRunDirectAbortError("rpc"))).toBe(true);
+        return { ok: true, delivered: true };
+      });
+      return { text: "Delivered answer" };
+    });
+    params.ctx.OriginatingChannel = "discord";
+    const result = await dispatchReplyFromConfig(params);
+    expect(mocks.routeReply).toHaveBeenCalledWith(expect.objectContaining({ replyKind: "final" }));
+    expect(result.observedReplyDelivery).toBe(true);
+    expect(readAgentRunTerminalOutcome(result)).toBeUndefined();
   });
 
   it("records a run the user stops mid-turn as aborted", async () => {

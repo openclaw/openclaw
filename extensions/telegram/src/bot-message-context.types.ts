@@ -28,6 +28,7 @@ export type TelegramMediaRef = {
   durationMs?: number;
   stickerMetadata?: StickerMetadata;
   sourceMessageId?: string;
+  downloadNotice?: { text: string; replyToId: string };
   unavailable?: { reason: "oversize"; limit: string } | { reason: "download-failed" };
 };
 

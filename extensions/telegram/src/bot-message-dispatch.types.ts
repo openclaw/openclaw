@@ -176,6 +176,7 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     finalDeliveryError?: unknown;
     finalReplyLost?: boolean;
     agentRunFailed?: boolean;
+    agentRunAborted?: boolean;
     deferredToActiveRun?: "steer" | "followup";
     sendPolicyDenied?: boolean;
     noVisibleReplyFallbackEligible: boolean;

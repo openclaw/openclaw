@@ -94,15 +94,11 @@ export function createTelegramInboundPipeline({
   const { cancelPending, flushPending, inboundDebouncer, resolveTelegramDebounceLane } =
     createTelegramInboundBuffers({ params: handlerParams, message: messageRuntime });
 
-  const {
-    handleMediaGroup,
-    pendingMediaGroups,
-    resolveUnaddressedGroupMediaDisposition,
-    sendMediaWarning,
-  } = createTelegramInboundMedia({
-    params: handlerParams,
-    message: messageRuntime,
-  });
+  const { handleMediaGroup, pendingMediaGroups, resolveUnaddressedGroupMediaDisposition } =
+    createTelegramInboundMedia({
+      params: handlerParams,
+      message: messageRuntime,
+    });
   const getChat: TelegramGetChat = bot.api.getChat.bind(bot.api);
   const resolveForumFlag = (msg: Message, isGroup: boolean) =>
     resolveTelegramForumFlag({
@@ -373,6 +369,7 @@ export function createTelegramInboundPipeline({
       ): Promise<TelegramInboundMediaHydration> => {
         let media: Awaited<ReturnType<typeof resolveMedia>> = null;
         let unavailable: TelegramMediaRef["unavailable"];
+        let warning: string | undefined;
         const mediaLimit = mediaRuntime.resolveLimit();
         try {
           media = await resolveMedia({
@@ -415,12 +412,9 @@ export function createTelegramInboundPipeline({
             );
             unavailable = { reason: "oversize", limit };
             if (!isChannelPost && mediaDisposition !== "silent-ingest") {
-              await sendMediaWarning(
-                mediaInput,
-                botApiRefusal
-                  ? `⚠️ ${botApiRefusal.message}${mediaLimit.maxBytes < botApiRefusal.limitMb * 1024 * 1024 ? `; the current limit is ${limit}` : ""}. Send a smaller file or share it another way.`
-                  : `⚠️ File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`,
-              );
+              warning = botApiRefusal
+                ? `⚠️ ${botApiRefusal.message}${mediaLimit.maxBytes < botApiRefusal.limitMb * 1024 * 1024 ? `; the current limit is ${limit}` : ""}. Send a smaller file or share it another way.`
+                : `⚠️ File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`;
             }
             mediaLog.warn(
               `${isChannelPost ? "channel post media exceeds size limit" : "media exceeds size limit"}: ${String(mediaErr)}`,
@@ -430,7 +424,7 @@ export function createTelegramInboundPipeline({
             mediaLog.warn(`media fetch failed: ${String(mediaErr)}`, { chatId });
             unavailable = { reason: "download-failed" };
             if (mediaDisposition !== "silent-ingest") {
-              await sendMediaWarning(mediaInput, "⚠️ Failed to download media. Please try again.");
+              warning = "⚠️ Failed to download media. Please try again.";
             }
           }
         }
@@ -438,7 +432,13 @@ export function createTelegramInboundPipeline({
           ? [
               media
                 ? toTelegramInboundMediaRef(normalizedMsg, media)
-                : { kind: nativeMedia.kind, unavailable },
+                : {
+                    kind: nativeMedia.kind,
+                    unavailable,
+                    downloadNotice: warning
+                      ? { text: warning, replyToId: String(normalizedMsg.message_id) }
+                      : undefined,
+                  },
             ]
           : [];
         return { kind: "ready", allMedia };

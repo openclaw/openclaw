@@ -145,7 +145,6 @@ export const dispatchTelegramMessage = async (
     runtime,
     replyToMode,
     telegramCfg,
-    retryDispatchErrors = false,
     suppressFailureFallback = false,
     turnAdoptionLifecycle,
   } = dispatchParams;
@@ -455,6 +454,11 @@ export const dispatchTelegramMessage = async (
     deliverySummary = turn.deliveryState.snapshot();
   }
   let sentFallback = false;
+  const mediaNotice =
+    !isRoomEvent &&
+    !turn.deferredToActiveRun &&
+    !turn.agentRunAborted &&
+    dispatchContext.mediaDownloadNotice;
   const terminalFailure = turn.dispatchError || turn.agentRunFailed;
   const shouldSendFailureFallback =
     !isRoomEvent &&
@@ -466,7 +470,9 @@ export const dispatchTelegramMessage = async (
     (terminalFailure ||
       (turn.finalHandoff === undefined &&
         (deliverySummary.failedNonSilent > 0 ||
-          (deliverySummary.skippedNonSilent > 0 && !turn.suppressSilentReplyFallback))));
+          (!mediaNotice &&
+            deliverySummary.skippedNonSilent > 0 &&
+            !turn.suppressSilentReplyFallback))));
   if (shouldSendFailureFallback) {
     const fallbackText = terminalFailure
       ? "Something went wrong while processing your request. Please try again."
@@ -481,6 +487,7 @@ export const dispatchTelegramMessage = async (
   }
 
   if (
+    !mediaNotice &&
     !sentFallback &&
     !turn.previewLifecycle.finalSuppressed &&
     !turn.sendPolicyDenied &&
@@ -510,7 +517,7 @@ export const dispatchTelegramMessage = async (
     turn.previewLifecycle.finalDelivered ||
     turn.finalHandoff !== undefined ||
     sentFallback;
-  const hasVisibleResponse = deliverySummary.delivered || sentFallback;
+  let hasVisibleResponse = deliverySummary.delivered || sentFallback;
   const deliveryFailureWithoutFinalResponse =
     !intentionalNoResponse &&
     !turn.previewLifecycle.finalDelivered &&
@@ -526,17 +533,30 @@ export const dispatchTelegramMessage = async (
         )
       : null);
 
+  const shouldReturnRetryableDispatchFailure =
+    turn.retryDispatchErrors &&
+    !turn.finalDispatchClaimed &&
+    ((turn.dispatchError != null && !hasFinalResponse) ||
+      (turn.dispatchError == null && deliveryFailureWithoutFinalResponse && !hasVisibleResponse));
+  if (
+    mediaNotice &&
+    !hasVisibleResponse &&
+    !shouldReturnRetryableDispatchFailure &&
+    !turn.sendPolicyDenied &&
+    (!turn.finalDispatchClaimed || turn.previewLifecycle.finalSuppressed) &&
+    turn.finalHandoff === undefined &&
+    !isDispatchSuperseded()
+  ) {
+    const notice = { ...mediaNotice, replyToCurrent: true, isStatusNotice: true };
+    sentFallback = (await deliverFallback(turn, notice, false)).delivered;
+    hasVisibleResponse = sentFallback;
+  }
   if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {
     finalizeStatusInBackground(
       turn.deferredToActiveRun ? "cancelled" : "error",
       turn.deferredToActiveRun ? "deferred finalize" : "error finalize",
     );
   }
-  const shouldReturnRetryableDispatchFailure =
-    retryDispatchErrors &&
-    !turn.finalDispatchClaimed &&
-    ((turn.dispatchError != null && !hasFinalResponse) ||
-      (turn.dispatchError == null && deliveryFailureWithoutFinalResponse && !hasVisibleResponse));
   if (retryableDispatchFailure && shouldReturnRetryableDispatchFailure) {
     return { kind: "failed-retryable", error: retryableDispatchFailure };
   }
