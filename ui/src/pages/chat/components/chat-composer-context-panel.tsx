@@ -3,10 +3,12 @@ import {
   formatPromptCacheHitRate,
   latestRunUsage,
 } from "../../../../../src/shared/prompt-cache-hit-rate.js";
+import type { ModelAuthStatusProvider } from "../../../api/types.ts";
 import { normalizeBasePath } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
+import { registerChatComposerContextEnglish } from "../../../i18n/locales/en-chat-composer-context.ts";
 import {
   formatCompactMs,
   formatCompactTokenCount,
@@ -14,7 +16,7 @@ import {
   formatCountdown,
 } from "../../../lib/format.ts";
 import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { SessionCostTotal } from "../../../lib/session-context-report.ts";
 import type {
@@ -23,6 +25,8 @@ import type {
 } from "./chat-composer-context-model.ts";
 import { ContextCompactButton, createContextCompactRequest } from "./chat-context-compact.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+
+registerEnglishCatalog(registerChatComposerContextEnglish);
 
 const ChatContextBreakdown = lazy(() => import("./chat-context-breakdown.tsx"), {
   export: "ChatContextBreakdown",
@@ -96,6 +100,53 @@ function QuotaGroup(props: { group: ProviderQuotaGroup; usageHref: string }) {
         </ChatLazyBoundary>
       </div>
     </div>
+  );
+}
+
+export function ComposerContextDetails(
+  props: ContextNoticeProps & {
+    model: ReturnType<typeof getContextNoticeViewModel>;
+    providers: readonly ModelAuthStatusProvider[];
+    quota:
+      | null
+      | "unknown"
+      | {
+          provider: ModelAuthStatusProvider;
+          usage: NonNullable<ModelAuthStatusProvider["usage"]>;
+          windows: ProviderQuotaGroup["windows"];
+          budgets: ProviderQuotaGroup["budgets"];
+        };
+    open: boolean;
+  },
+) {
+  const hasSubscription = createMemo(() =>
+    props.providers.some((provider) =>
+      provider.profiles.some((profile) => profile.type === "oauth" || profile.type === "token"),
+    ),
+  );
+  const currentGroup = createMemo<ProviderQuotaGroup | undefined>(() => {
+    const selection = props.quota;
+    if (!selection || selection === "unknown") {
+      return undefined;
+    }
+    const { provider, usage, windows, budgets } = selection;
+    return {
+      providers: [provider.provider],
+      displayName: provider.displayName,
+      plan: usage.plan,
+      accountEmail: usage.accountEmail,
+      updatedAt: usage.updatedAt,
+      windows,
+      budgets,
+    };
+  });
+  return (
+    <ChatComposerContextPanel
+      {...props}
+      currentGroup={currentGroup()}
+      quotaUnknown={props.quota === "unknown"}
+      hasSubscription={hasSubscription()}
+    />
   );
 }
 

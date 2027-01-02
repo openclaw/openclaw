@@ -120,6 +120,7 @@ type ChatHistoryPaneRequests = {
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
   historyRead?: AbortController;
+  queueNotice?: AbortController;
   ownInputLookup?: {
     current: () => boolean;
     resume: (isCurrent: () => boolean, commit: CommitOwnInputs) => Promise<void>;
@@ -281,6 +282,10 @@ const isRetryableFailure = (load: ChatHistoryLoadState) =>
 export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState): void {
   const requests = chatHistoryRequests(state);
   const previous = requests.historyLoad;
+  if (requests.queueNotice && !isChatHistoryLoading(load)) {
+    requests.queueNotice.abort();
+    delete requests.queueNotice;
+  }
   requests.historyLoad = load;
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
@@ -311,7 +316,7 @@ export function getChatHistoryLoadState(state: ChatState): ChatHistoryLoadState 
     : undefined;
   const current = load.sessionKey === state.sessionKey && load.requestAgentId === requestAgentId;
   if (!current) {
-    requests.historyLoad = { phase: "idle" };
+    setChatHistoryLoad(state, { phase: "idle" });
     state.chatLoading = false;
   } else if (
     load.phase === "in-flight" &&

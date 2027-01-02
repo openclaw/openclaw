@@ -55,6 +55,12 @@ it.for([
     restartRequester: { replyToId: "10" },
   },
   {
+    name: "a restart resume that only shows typing",
+    notice: false,
+    options: { source: "restart", deliveryContext: requester, restartReplyToId: "10" },
+    restartRequester: { replyToId: "10" },
+  },
+  {
     name: "a restart resume on the saved route without an anchor",
     options: { source: "restart", deliveryContext: requester },
     restartRequester: { replyToId: undefined },
@@ -81,7 +87,7 @@ it.for([
   },
 ] as const)(
   "marks the restart requester only for $name",
-  ({ options, restartRequester }, { signal, onTestFinished }) =>
+  ({ options, restartRequester, ...row }, { signal, onTestFinished }) =>
     runEventFixture("restart-requester", onTestFinished, async (state) => {
       await configureEventState(state);
       await replaceSessionEntry(scope, {
@@ -100,10 +106,11 @@ it.for([
         const stop = vi.fn();
         const startTyping = vi.fn(() => stop);
         const sendNotice = vi.fn(async () => ({ suppressed: false }));
+        const notice = !("notice" in row);
         const receipt = enqueueSessionEventForHost("Resume interrupted work", {
           ...scope,
           expectedTarget,
-          restartProgress: { startTyping, sendNotice },
+          restartProgress: { startTyping, ...(notice && { sendNotice }) },
           ...options,
         });
         await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
@@ -113,14 +120,16 @@ it.for([
         const execution = admitted.execution[0] as SessionEventExecution;
         if (options.source === "restart" && !("deliver" in options)) {
           const route = "deliveryContext" in options ? options.deliveryContext : latest;
-          expect(sendNotice).toHaveBeenCalledTimes(1);
-          expect(sendNotice).toHaveBeenCalledWith(
-            expect.objectContaining({
-              ...route,
-              text: "Resumed after gateway restart.",
-              replyToId: restartRequester?.replyToId,
-            }),
-          );
+          expect(sendNotice).toHaveBeenCalledTimes(notice ? 1 : 0);
+          if (notice) {
+            expect(sendNotice).toHaveBeenCalledWith(
+              expect.objectContaining({
+                ...route,
+                text: "Resumed after gateway restart.",
+                replyToId: restartRequester?.replyToId,
+              }),
+            );
+          }
           expect(startTyping).toHaveBeenCalledTimes(1);
           expect(startTyping).toHaveBeenCalledWith(
             expect.objectContaining({ ...route, runId: "resume-run" }),
