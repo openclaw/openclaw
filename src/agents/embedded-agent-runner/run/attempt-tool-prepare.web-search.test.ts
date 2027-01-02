@@ -130,6 +130,31 @@ beforeAll(async () => {
 });
 afterAll(async () => await state?.cleanup());
 
+it("passes the current sender and trigger to embedded tool hooks", async () => {
+  await using fixture = await createFixture({
+    trigger: "user",
+    messageChannel: "whatsapp",
+    agentAccountId: "work",
+    senderId: "alice",
+    currentMessagingTarget: "direct",
+    currentThreadTs: "thread",
+  });
+  expect(fixture.result.toolHookContext).toMatchObject({
+    trigger: "user",
+    turnSourceChannel: "whatsapp",
+    turnSourceTo: "direct",
+    turnSourceAccountId: "work",
+    turnSourceThreadId: "thread",
+    requester: { channel: "whatsapp", accountId: "work", senderId: "alice" },
+  });
+});
+
+it("keeps scheduled tool hooks distinct from user turns", async () => {
+  await using fixture = await createFixture({ trigger: "cron" });
+  expect(fixture.result.toolHookContext.trigger).toBe("cron");
+  expect(fixture.result.toolHookContext.requester?.senderId).toBeUndefined();
+});
+
 it("shows pending results for the shared-main DM execution session in Code Mode", async () => {
   const sessionKey = "agent:main:main";
   const sandboxSessionKey = "agent:main:telegram:direct:123";

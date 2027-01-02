@@ -210,6 +210,7 @@ async function prepareTools(
           .toSorted()
       : undefined,
     tools,
+    toolHookContext: result.toolHookContext,
     catalogEntries: result.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [],
     codeMode: result.codeModeControlsEnabledForRun,
     cell,
@@ -621,6 +622,8 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
       { runId: "ordinary", trigger: "user", senderIsOwner: true },
       config,
     );
+    expect(run.toolHookContext.approvalReviewerDeviceId).toBeUndefined();
+    expect(run.toolHookContext.requester?.deviceId).toBeUndefined();
     expect(run.listed).toEqual(ordinary.listed);
     expect(run.dispatched).toMatchObject({
       details: { gated: true, participation: { status: "requestable" } },
