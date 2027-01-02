@@ -1,13 +1,13 @@
 {
-  "originHash" : "fec9c474ec7ffcb03f8e0ab3c4852842edabc3fa2ace3500792d7a6ca923414c",
+  "originHash" : "cf5e0fc81f3c43ea6af541fa95697f3a601ca7808a9e5ed0f456f1b8d137edb4",
   "pins" : [
     {
       "identity" : "axorcist",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/openclaw/AXorcist.git",
       "state" : {
-        "revision" : "192906f44700948e29c3568d32c685c19516d190",
-        "version" : "0.2.5"
+        "revision" : "e41b67bb68c9b34d68de59c4c071ff94eea7c1c6",
+        "version" : "0.2.7"
       }
     },
     {
@@ -51,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/openclaw/Peekaboo.git",
       "state" : {
-        "revision" : "80110f0e0a1fadba580446983150d4e49a93e17f",
-        "version" : "4.9.12"
+        "revision" : "587d099aebfad9b5b8764858f3b301d0fe800632",
+        "version" : "4.11.1"
       }
     },
     {
@@ -60,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sparkle-project/Sparkle",
       "state" : {
-        "revision" : "7653e0fd5fedeac1951de8059ca891396f8b808c",
-        "version" : "2.11.1"
+        "revision" : "436ee087635f9632a2337e3f8ad0d91a6daeff65",
+        "version" : "2.11.2"
       }
     },
     {
