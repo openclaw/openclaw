@@ -1,4 +1,5 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { shellViewport } from "../../../app/shell-viewport.ts";
 import { containsComposed, registryFor } from "../../../components/overlay-registry.ts";
 import { isAndroidBrowserPlatform } from "../../../lib/browser-platform.ts";
 import {
@@ -12,8 +13,7 @@ import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 
-const PHONE_COMPOSER_QUERY =
-  "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
+const PHONE_COMPOSER_QUERY = shellViewport.compactHeaderQuery;
 
 export function createComposerMobileInteraction(
   context: () => ReturnType<typeof createChatComposerContext>,

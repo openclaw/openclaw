@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isMobileNavLayout } from "./mobile-nav-layout.ts";
 import { connectShellViewport, shellViewport } from "./shell-viewport.ts";
 
 let viewport: EventTarget & { height: number; offsetTop: number; scale: number };
@@ -35,6 +36,18 @@ function editor(shadow = false) {
   return input;
 }
 
+function focusChat() {
+  const pane = document.createElement("openclaw-chat-pane");
+  const composer = document.createElement("div");
+  composer.className = "agent-chat__composer-combobox";
+  const input = document.createElement("textarea");
+  composer.append(input);
+  pane.append(composer);
+  document.body.append(pane);
+  input.focus();
+  return input;
+}
+
 beforeEach(() => {
   viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
   frames = new Map();
@@ -56,6 +69,19 @@ afterEach(() => {
 });
 
 describe("shell visual viewport", () => {
+  it("captures the first chat focus before a viewport frame runs", () => {
+    vi.stubGlobal("innerWidth", 932);
+    vi.stubGlobal("innerHeight", 500);
+    viewport.height = 500;
+    disconnect = connectShellViewport(() => true);
+    focusChat();
+    vi.stubGlobal("innerHeight", 501);
+    viewport.height = 368;
+    expect(shellViewport.drawerKeyboard).toBe(true);
+    flush();
+    expect(shellViewport.drawerKeyboard).toBe(true);
+  });
+
   it.each([
     { focus: "none", heights: [900, 1440, 844], layoutResize: true },
     { focus: "none", heights: [782], layoutResize: false },
@@ -179,14 +205,7 @@ describe("shell visual viewport", () => {
       vi.stubGlobal("innerWidth", 844);
       vi.stubGlobal("innerHeight", 858);
       disconnect = connectShellViewport(() => true);
-      const pane = document.createElement("openclaw-chat-pane");
-      const composer = document.createElement("div");
-      composer.className = "agent-chat__composer-combobox";
-      const input = document.createElement("textarea");
-      composer.append(input);
-      pane.append(composer);
-      document.body.append(pane);
-      input.focus();
+      const input = focusChat();
       vi.stubGlobal("innerHeight", 540);
       resize({ height: 540 });
       input.blur();
@@ -196,14 +215,347 @@ describe("shell visual viewport", () => {
       vi.advanceTimersByTime(350);
       shellViewport.setNavDrawerOpen(false);
       flush();
-      expect(shellViewport.portraitKeyboard).toBe(true);
+      expect(shellViewport.drawerKeyboard).toBe(true);
       vi.advanceTimersByTime(150);
       flush();
-      expect(shellViewport.portraitKeyboard).toBe(false);
+      expect(shellViewport.drawerKeyboard).toBe(false);
     } finally {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    [844, 858, 820, 540, true],
+    [932, 500, 501, 368, true],
+    [844, 540, 510, 368, false],
+    [951, 669, 640, 368, false],
+  ] as const)(
+    "keeps the %ix%i chat layout when chrome and the keyboard resize different viewports",
+    (width, start, layout, visual, drawer) => {
+      vi.stubGlobal("innerWidth", width);
+      vi.stubGlobal("innerHeight", start);
+      viewport.height = start;
+      vi.stubGlobal("matchMedia", () => ({ matches: false }));
+      disconnect = connectShellViewport(() => true);
+      focusChat();
+      resize({ height: visual });
+      vi.stubGlobal("innerHeight", layout);
+      resize({ height: visual });
+      expect(keyboard()).toBe(true);
+      expect(isMobileNavLayout()).toBe(drawer);
+      resize({ height: layout });
+      expect(isMobileNavLayout()).toBe(false);
+    },
+  );
+
+  it.each([
+    {
+      start: 965,
+      sizes: [
+        [844, 540, true],
+        [867, 560, false],
+        [844, 540, true],
+      ],
+    },
+    {
+      start: 858,
+      sizes: [
+        [844, 965, true],
+        [844, 820, true],
+        [844, 600, true],
+      ],
+    },
+  ] as const)("recalls the focused portrait geometry from $start", ({ start, sizes }) => {
+    vi.stubGlobal("innerWidth", 844);
+    vi.stubGlobal("innerHeight", start);
+    viewport.height = start;
+    vi.stubGlobal("matchMedia", () => ({ matches: window.innerHeight >= window.innerWidth }));
+    disconnect = connectShellViewport(() => true);
+    const input = focusChat();
+    for (const [width, layoutHeight, mobile] of sizes) {
+      const wasPortrait = window.innerHeight >= window.innerWidth;
+      vi.stubGlobal("innerWidth", width);
+      vi.stubGlobal("innerHeight", layoutHeight);
+      if (wasPortrait !== layoutHeight >= width) {
+        window.dispatchEvent(new Event("orientationchange"));
+      }
+      resize({ height: layoutHeight });
+      expect(document.activeElement).toBe(input);
+      expect(isMobileNavLayout()).toBe(mobile);
+    }
+  });
+
+  function compactChat(isChat = () => true) {
+    vi.stubGlobal("innerWidth", 932);
+    vi.stubGlobal("innerHeight", 500);
+    viewport.height = 500;
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    disconnect = connectShellViewport(isChat);
+    return focusChat();
+  }
+
+  it.each([true, false])(
+    "keeps a deliberately opened compact drawer through focus transfer (visual first: %s)",
+    (visualFirst) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const input = compactChat();
+        if (visualFirst) {
+          resize({ height: 368 });
+        }
+        vi.stubGlobal("innerHeight", 501);
+        if (!visualFirst) {
+          window.dispatchEvent(new Event("resize"));
+          flush();
+          expect(isMobileNavLayout()).toBe(true);
+        }
+        resize({ height: 368 });
+        expect(isMobileNavLayout()).toBe(true);
+        input.blur();
+        flush();
+        expect(isMobileNavLayout()).toBe(true);
+        shellViewport.setNavDrawerOpen(true);
+        vi.advanceTimersByTime(1000);
+        resize({ height: 470 });
+        expect(isMobileNavLayout()).toBe(true);
+        shellViewport.setNavDrawerOpen(false);
+        flush();
+        expect(isMobileNavLayout()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([499.75, 500, 500.25])(
+    "keeps a compact drawer opened before the layout viewport changes until rebound to %s",
+    (rebound) => {
+      const input = compactChat();
+      resize({ height: 368 });
+      shellViewport.setNavDrawerOpen(true);
+      input.blur();
+      flush();
+      vi.stubGlobal("innerHeight", 501);
+      resize({ height: 368 });
+      expect(isMobileNavLayout()).toBe(true);
+      vi.stubGlobal("innerHeight", 500);
+      resize({ height: rebound });
+      expect(isMobileNavLayout()).toBe(false);
+      vi.stubGlobal("innerHeight", 540);
+      resize({ height: 540 });
+      expect(isMobileNavLayout()).toBe(false);
+    },
+  );
+
+  it("docks an opened drawer when the keyboard clears above the compact breakpoint", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const input = compactChat();
+      vi.stubGlobal("innerHeight", 501);
+      resize({ height: 368 });
+      expect(keyboard()).toBe(true);
+      shellViewport.setNavDrawerOpen(true);
+      input.blur();
+      flush();
+      vi.advanceTimersByTime(1000);
+      resize({ height: 470 });
+      expect(isMobileNavLayout()).toBe(true);
+      resize({ height: 501 });
+      expect(isMobileNavLayout()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { sample: "display handoff", interrupted: [{ height: 0 }, { height: 470 }], scale: 1 },
+    { sample: "pinch zoom", interrupted: [{ height: 235, scale: 2 }, { height: 250 }], scale: 2 },
+    {
+      sample: "changing zoom",
+      interrupted: [
+        { height: 235, scale: 2 },
+        { height: 313, scale: 1.5 },
+      ],
+      scale: 1.5,
+    },
+    {
+      sample: "unusable measurements",
+      interrupted: [
+        { height: Number.POSITIVE_INFINITY },
+        { height: 501, scale: 0 },
+        { height: 501, scale: Number.NaN },
+        { height: 501, scale: Number.POSITIVE_INFINITY },
+      ],
+      scale: 1,
+    },
+  ])("waits for full drawer recovery through $sample", ({ interrupted, scale }) => {
+    const input = compactChat();
+    vi.stubGlobal("innerHeight", 501);
+    resize({ height: 368 });
+    shellViewport.setNavDrawerOpen(true);
+    input.blur();
+    flush();
+    expect(isMobileNavLayout()).toBe(true);
+    for (const sample of interrupted) {
+      resize(sample);
+      expect(isMobileNavLayout()).toBe(true);
+    }
+    resize({ height: 501 / scale, scale });
+    expect(isMobileNavLayout()).toBe(false);
+  });
+
+  it("retains an intentionally opened drawer during a partial compact rebound", () => {
+    const input = compactChat();
+    resize({ height: 368 });
+    shellViewport.setNavDrawerOpen(true);
+    input.blur();
+    flush();
+    vi.stubGlobal("innerHeight", 501);
+    resize({ height: 368 });
+    vi.stubGlobal("innerHeight", 500);
+    resize({ height: 470 });
+    vi.stubGlobal("innerHeight", 501);
+    resize({ height: 470 });
+    expect(isMobileNavLayout()).toBe(true);
+    vi.stubGlobal("innerHeight", 500);
+    resize({ height: 500 });
+    expect(isMobileNavLayout()).toBe(false);
+    vi.stubGlobal("innerHeight", 540);
+    resize({ height: 540 });
+    expect(isMobileNavLayout()).toBe(false);
+  });
+
+  it("keeps a compact drawer through partial keyboard frames before opening", () => {
+    const input = compactChat();
+    vi.stubGlobal("innerHeight", 501);
+    for (const visualHeight of [500, 470, 368]) {
+      resize({ height: visualHeight });
+      expect(document.activeElement).toBe(input);
+      expect(isMobileNavLayout()).toBe(true);
+    }
+    resize({ height: 501 });
+    expect(isMobileNavLayout()).toBe(false);
+  });
+
+  it("uses the compact width while remembering the focused portrait width", () => {
+    vi.stubGlobal("innerWidth", 844);
+    vi.stubGlobal("innerHeight", 965);
+    viewport.height = 965;
+    vi.stubGlobal("matchMedia", () => ({ matches: window.innerHeight <= 500 }));
+    disconnect = connectShellViewport(() => true);
+    const input = focusChat();
+    vi.stubGlobal("innerWidth", 932);
+    vi.stubGlobal("innerHeight", 500);
+    resize({ height: 500 });
+    vi.stubGlobal("innerHeight", 501);
+    resize({ height: 368 });
+    expect(isMobileNavLayout()).toBe(true);
+    vi.stubGlobal("innerWidth", 844);
+    vi.stubGlobal("innerHeight", 540);
+    resize({ height: 540 });
+    expect(document.activeElement).toBe(input);
+    expect(isMobileNavLayout()).toBe(true);
+  });
+
+  it.each(["layout", "visual", "together"])(
+    "forgets the old width's focus height after rotation (%s first)",
+    (first) => {
+      vi.stubGlobal("innerWidth", 844);
+      vi.stubGlobal("innerHeight", 965);
+      viewport.height = 965;
+      vi.stubGlobal("matchMedia", () => ({
+        matches: window.innerHeight <= 500 || window.innerHeight >= window.innerWidth,
+      }));
+      disconnect = connectShellViewport(() => true);
+      const input = focusChat();
+      if (first === "visual") {
+        resize({ height: 500 });
+      }
+      vi.stubGlobal("innerWidth", 932);
+      vi.stubGlobal("innerHeight", 500);
+      window.dispatchEvent(new Event("orientationchange"));
+      if (first === "layout") {
+        flush();
+        expect(isMobileNavLayout()).toBe(true);
+      }
+      resize({ height: 500 });
+      expect(isMobileNavLayout()).toBe(true);
+      vi.stubGlobal("innerHeight", 540);
+      resize({ height: 540 });
+      expect(isMobileNavLayout()).toBe(false);
+      resize({ height: 368 });
+      expect(document.activeElement).toBe(input);
+      expect(isMobileNavLayout()).toBe(false);
+      expect(keyboard()).toBe(true);
+      resize({ height: 540 });
+      expect(keyboard()).toBe(false);
+    },
+  );
+
+  it.each([539.75, 540, 540.25])(
+    "uses the current layout after a focused keyboard-free resize to %s",
+    (visualHeight) => {
+      compactChat();
+      vi.stubGlobal("innerHeight", 540);
+      resize({ height: visualHeight });
+      expect(isMobileNavLayout()).toBe(false);
+      resize({ height: 368 });
+      expect(keyboard()).toBe(true);
+      expect(isMobileNavLayout()).toBe(false);
+    },
+  );
+
+  it("keeps a layout keyboard through pinch zoom without treating zoom as a keyboard", () => {
+    vi.stubGlobal("innerWidth", 844);
+    vi.stubGlobal("innerHeight", 858);
+    viewport.height = 858;
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    disconnect = connectShellViewport(() => true);
+    const input = focusChat();
+    vi.stubGlobal("innerHeight", 540);
+    resize({ height: 540 });
+    expect(isMobileNavLayout()).toBe(true);
+    resize({ height: 270, scale: 2 });
+    expect(keyboard()).toBe(false);
+    expect(isMobileNavLayout()).toBe(true);
+    resize({ height: 540, scale: 1 });
+    expect(document.activeElement).toBe(input);
+    expect(isMobileNavLayout()).toBe(true);
+  });
+
+  it("ignores zoom alone but honors a visual keyboard at native scale", () => {
+    compactChat();
+    vi.stubGlobal("innerHeight", 501);
+    resize({ height: 250, scale: 2 });
+    expect(keyboard()).toBe(false);
+    expect(isMobileNavLayout()).toBe(false);
+    resize({ height: 368, scale: 1 });
+    expect(keyboard()).toBe(true);
+    expect(isMobileNavLayout()).toBe(true);
+  });
+
+  it.each(["route", "width", "orientation"])(
+    "releases the compact drawer hold on %s change",
+    (change) => {
+      let chat = true;
+      const input = compactChat(() => chat);
+      vi.stubGlobal("innerHeight", 501);
+      resize({ height: 368 });
+      shellViewport.setNavDrawerOpen(true);
+      input.blur();
+      flush();
+      expect(isMobileNavLayout()).toBe(true);
+      if (change === "route") {
+        chat = false;
+      } else if (change === "width") {
+        vi.stubGlobal("innerWidth", 951);
+      } else {
+        window.dispatchEvent(new Event("orientationchange"));
+      }
+      resize({ height: 368 });
+      expect(isMobileNavLayout()).toBe(false);
+    },
+  );
 
   it("does not carry portrait keyboard geometry into landscape", () => {
     disconnect = connectShellViewport();
@@ -219,6 +571,27 @@ describe("shell visual viewport", () => {
     resize({ height: 210 });
     expect(height()).toBe("210px");
     expect(inset()).toBe("0px");
+  });
+
+  it("uses valid heights for chat navigation during and after a display handoff", () => {
+    vi.stubGlobal("innerWidth", 844);
+    vi.stubGlobal("innerHeight", 858);
+    viewport.height = 858;
+    vi.stubGlobal("matchMedia", () => ({ matches: window.innerHeight >= window.innerWidth }));
+    disconnect = connectShellViewport(() => true);
+    focusChat();
+    vi.stubGlobal("innerHeight", 820);
+    for (const sample of [820, 0, -82, 820]) {
+      resize({ height: sample });
+      expect(height()).toBe("820px");
+      expect(keyboard()).toBe(false);
+      expect(isMobileNavLayout()).toBe(false);
+    }
+    resize({ height: 540 });
+    expect(keyboard()).toBe(true);
+    expect(isMobileNavLayout()).toBe(true);
+    resize({ height: 820 });
+    expect(isMobileNavLayout()).toBe(false);
   });
 
   it("uses the layout height while the display handoff reports an invalid height", () => {
