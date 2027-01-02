@@ -918,7 +918,8 @@ extension OpenClawChatViewModel {
             status: .queued,
             retryCount: 0,
             lastError: nil)
-        command.expectedSessionID = ChatPayloadDecoding.trimmedNonEmptyString(expectedSessionID)
+        command.expectedSessionID = ChatPayloadDecoding
+            .trimmedNonEmptyString(expectedSessionID ?? self.composedSessionID)
         await self.waitForBootstrapOutboxBranchCapture(for: session)
         // Recheck restored or stale drafts before durable admission; an oversized
         // row would otherwise retry the same connection-closing frame after reconnect.
@@ -930,6 +931,9 @@ extension OpenClawChatViewModel {
                 attachments: draftAttachments)
         } else {
             nil
+        }
+        if expectedSessionID == nil, await self.transport.hasLiveConnection() != false {
+            command.expectedSessionID = nil
         }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)

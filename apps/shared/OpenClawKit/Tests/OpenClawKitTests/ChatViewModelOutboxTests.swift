@@ -619,8 +619,13 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         await self.state.supportsInputCustody
     }
 
+    func hasLiveConnection() async -> Bool? {
+        await self.state.healthy
+    }
+
     func supportsLocalOutboxCapture() async -> Bool {
-        await self.state.supportsInputCustody
+        guard await self.state.healthy else { return false }
+        return await self.state.supportsInputCustody
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
@@ -1755,10 +1760,12 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentMessages == (sameBranch ? ["Written offline"] : []))
     }
 
-    @Test(arguments: [nil, "active-leaf-changed", "session-incarnation-changed"] as [String?], [false, true])
+    enum OfflineNotice: CaseIterable { case reported, unnoticed, endsInSend }
+
+    @Test(arguments: [nil, "active-leaf-changed", "session-incarnation-changed"] as [String?], OfflineNotice.allCases)
     @MainActor
     func `a message written offline is held only when the chat was reset meanwhile`(
-        refusal: String?, reconnectsInSend: Bool) async throws
+        refusal: String?, notice: OfflineNotice) async throws
     {
         let wasReset = refusal != nil
         let (store, databases, directory) = try makeOutboxStore()
@@ -1786,8 +1793,9 @@ struct ChatViewModelOutboxTests {
         try await waitForOutboxState { model.healthOK && model.sessionId == "sess-live" }
 
         await transport.state.update { $0.healthy = false }
-        model.applyTransportHealth(false)
-        if !reconnectsInSend { try await sendWhileOffline(model, text: "Written offline") }
+        if notice != .unnoticed { model.applyTransportHealth(false) }
+        #expect(model.healthOK == (notice == .unnoticed))
+        if notice != .endsInSend { try await sendWhileOffline(model, text: "Written offline") }
         if wasReset {
             await transport.state.update {
                 if refusal == "session-incarnation-changed" {
@@ -1803,7 +1811,7 @@ struct ChatViewModelOutboxTests {
                 $0.staleHistoryRows = outboxHistoryRows(["reset"])
             }
         }
-        if reconnectsInSend {
+        if notice == .endsInSend {
             await transport.state.update { $0.healthy = true }
             model.input = "Written offline"
             await model.send()?.value

@@ -178,7 +178,7 @@ extension OpenClawChatViewModel {
             composerRevision: self.composerRevision(for: session.key),
             optimisticMessageID: nil,
             isDraftStored: false,
-            offlineSessionID: self.offlineSessionID)
+            offlineSessionID: self.healthOK ? nil : self.composedSessionID)
         draft.isSeparate = true
         draft.attachmentSourceMessageID = sourceID
         self.isSubmittingDraft = true
@@ -641,9 +641,8 @@ extension OpenClawChatViewModel {
         self.sessionPresence.mentionPicks = restoredPicks
     }
 
-    private var offlineSessionID: String? {
-        guard !self.healthOK else { return nil }
-        return self.sessionId ?? (self.hasAppliedLiveHistory ? nil : self.currentSessionEntry()?.sessionId)
+    var composedSessionID: String? {
+        self.sessionId ?? (self.hasAppliedLiveHistory ? nil : self.currentSessionEntry()?.sessionId)
     }
 
     private func captureSendDraft(
@@ -692,7 +691,7 @@ extension OpenClawChatViewModel {
                 (localSessionCommands.contains(trimmed.lowercased()) || self.newChatMessage(in: trimmed) != nil)
                 ? nil : UUID(),
             isDraftStored: composerDraftKey != nil,
-            offlineSessionID: self.offlineSessionID)
+            offlineSessionID: self.healthOK ? nil : self.composedSessionID)
         let workingDraft = self.inputHistoriesBySession[draft.composerSessionKey]?.stashedDraft
         draft.isRecalled = workingDraft != nil
         draft.onLocalAcceptance = (workingDraft ?? "").isEmpty ? onLocalAcceptance : nil
@@ -816,6 +815,9 @@ extension OpenClawChatViewModel {
             guard isCurrentSession(draft.session), self.composerModelAvailabilityMessage == nil else {
                 return .finished(false)
             }
+            return await .finished(self.enqueueOutboxDraft(draft))
+        }
+        if outbox != nil, await self.transport.hasLiveConnection() == false {
             return await .finished(self.enqueueOutboxDraft(draft))
         }
         return .live
