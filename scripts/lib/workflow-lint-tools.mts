@@ -1140,18 +1140,17 @@ function protectedVenvLink(checkout: string, file: string) {
   return false;
 }
 
-function defaultNodeVersion() {
-  if (process.platform === "win32") {
-    return "default";
-  }
+// pre-commit checks the first executable's PATH spelling, including shims and
+// home-relative paths. Resolving symlinks here can select a different install.
+function systemToolVersion(...commands: string[]) {
   const home = userHome();
   if (!home || !isAbsolute(home)) {
     return undefined;
   }
-  const user = home.replace(/\/+$/u, "");
+  const user = process.platform === "win32" ? home : home.replace(/\/+$/u, "");
   const dirs = (process.env.PATH ?? "").split(delimiter);
   const suffixes = [...(process.env.PATHEXT?.split(delimiter) ?? []), ""];
-  const system = ["node", "npm"].every((command) => {
+  const system = commands.every((command) => {
     for (const dir of dirs) {
       const prefix = dir && !dir.endsWith(sep) ? dir + sep : dir;
       for (const suffix of suffixes) {
@@ -1162,11 +1161,14 @@ function defaultNodeVersion() {
         if (/[/\\]shims[/\\]/u.test(file)) {
           return false;
         }
-        if (!user || !isAbsolute(file)) {
+        if (!user || dirname(user) === user || !isAbsolute(file)) {
           return true;
         }
-        const parts = file.split(sep).filter((part) => part && part !== ".");
-        return !(sep + parts.join(sep)).startsWith(user + sep);
+        const parts = (process.platform === "win32" ? file.replaceAll("/", sep) : file)
+          .split(sep)
+          .filter((part) => part && part !== ".");
+        const path = (process.platform === "win32" ? "" : sep) + parts.join(sep);
+        return !path.startsWith(user + sep);
       }
     }
     return false;
@@ -1192,22 +1194,78 @@ const preCommitEnvironmentPrefixes = new Map([
   ["rust", "rustenv-"],
   ["swift", "swift_env-"],
 ]);
-const localPrefixes = [...preCommitEnvironmentPrefixes.values()];
+const environmentPrefixes = [...preCommitEnvironmentPrefixes.values()];
+
+function defaultHookVersion(language: string, python: PreCommitPlan["defaultPython"]) {
+  switch (language) {
+    case "python":
+      return python();
+    case "golang":
+      return systemToolVersion("go");
+    case "node":
+      return process.platform === "win32" ? "default" : systemToolVersion("node", "npm");
+    case "ruby":
+      return systemToolVersion("ruby", "gem");
+    case "rust": {
+      // A rustup shim can exist without a toolchain. Match the runner's probe
+      // outside the checkout so a local toolchain file cannot select it.
+      const probe = spawnSync("cargo", ["--version"], {
+        cwd: "/",
+        stdio: "ignore",
+        timeout: installProbeTimeoutMs(process.env, 5_000),
+        killSignal: "SIGKILL",
+      });
+      if (probe.error && "code" in probe.error && probe.error.code !== "ENOENT") {
+        return undefined;
+      }
+      return probe.status === 0 ? "system" : "default";
+    }
+    default:
+      return "default";
+  }
+}
 
 function hookEnvironment(
-  { tool, languageVersion, repo }: HookCache,
+  { tool, languageVersion, repo, dependencies }: HookCache,
   prefix = tool === "actionlint" ? "golangenv-" : "py_env-",
 ) {
-  const selected = languageVersion !== "default" || prefix === "node_env-" || prefix === "py_env-";
   const name =
-    languageVersion && selected && !/[\\/]/u.test(languageVersion)
-      ? prefix + languageVersion
-      : undefined;
-  return { prefix, name, local: repo === "local" };
+    languageVersion && !/[\\/]/u.test(languageVersion) ? prefix + languageVersion : undefined;
+  return { prefix, name, local: repo === "local", dependencies };
 }
 
 function isHookEnvironment(name: string, prefix: string) {
   return name.length > prefix.length && name.startsWith(prefix);
+}
+
+function inactiveHookDirectory(
+  root: string,
+  name: string,
+  selection: ReturnType<typeof hookEnvironment>,
+) {
+  const sameLanguage = isHookEnvironment(name, selection.prefix);
+  if (sameLanguage && (!selection.name || name === selection.name)) {
+    return false;
+  }
+  if (selection.local) {
+    return true;
+  }
+  // A remote repository can ship a directory with an environment-like name.
+  // Only ignore siblings outside both the recorded commit and the current index.
+  // Other languages must also carry this checkout's installation receipt.
+  if (!sameLanguage && !completedHook(join(root, name), root, "execute", selection.dependencies)) {
+    return false;
+  }
+  const tracked = hookGit(root, [
+    "--literal-pathspecs",
+    "ls-files",
+    "--cached",
+    "--with-tree=HEAD",
+    "-z",
+    "--",
+    name,
+  ]);
+  return tracked.status === 0 && tracked.stdout === "";
 }
 
 function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnvironment> | "all") {
@@ -1228,17 +1286,21 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
     if (stat.isDirectory()) {
       for (const name of readdirSync(file)) {
         const child = join(file, name);
-        if (file === dir && environment && environment !== "all") {
-          const sameLanguage = isHookEnvironment(name, environment.prefix);
-          const sibling =
-            environment.local && localPrefixes.some((prefix) => isHookEnvironment(name, prefix));
-          if (sameLanguage || sibling) {
-            if (!lstatSync(child).isDirectory()) {
-              return false;
-            }
-            if (!sameLanguage || (environment.name && name !== environment.name)) {
-              continue;
-            }
+        if (
+          file === dir &&
+          environment &&
+          environment !== "all" &&
+          environmentPrefixes.some((prefix) => isHookEnvironment(name, prefix))
+        ) {
+          const entry = lstatSync(child);
+          if (!cacheEntryAllowed(child, entry, "execute")) {
+            return false;
+          }
+          if (!entry.isDirectory() && (environment.local || name === environment.name)) {
+            return false;
+          }
+          if (entry.isDirectory() && inactiveHookDirectory(dir, name, environment)) {
+            continue;
           }
         }
         pending.push(child);
@@ -1942,11 +2004,16 @@ function completedHook(
   mode: CacheUse,
   dependencies: readonly string[] = [],
 ) {
-  if (!dependencies.length && cachePathAllowed(join(dir, ".install_state_v2"), root, mode)) {
+  const current = join(dir, ".install_state_v2");
+  if (
+    !dependencies.length &&
+    cachePathAllowed(current, root, mode) &&
+    lstatSync(current).isFile()
+  ) {
     return true;
   }
   const state = join(dir, ".install_state_v1");
-  if (!cachePathAllowed(state, root, mode)) {
+  if (!cachePathAllowed(state, root, mode) || !lstatSync(state).isFile()) {
     return false;
   }
   try {
@@ -2151,7 +2218,7 @@ function configuredPreCommitHome(
   return withHookIndex({ ...first, home }, "execute", (db, root) => {
     const bases = new Map<string, NonNullable<ReturnType<typeof indexedCheckout>>>();
     const checkedTrees = new Set<string>();
-    let python: string | null | undefined;
+    const defaults = new Map<string, string | undefined>();
     for (const request of hooks) {
       const key = JSON.stringify([request.repo, request.revision]);
       const local = request.repo === "local";
@@ -2189,21 +2256,11 @@ function configuredPreCommitHome(
         return undefined;
       }
       let version = configured;
-      if (
-        requirement === "environment" &&
-        language === "python" &&
-        (!version || version === "default")
-      ) {
-        if (python === undefined) {
-          python = defaultPython() ?? null;
+      if (requirement === "environment" && (!version || version === "default")) {
+        if (!defaults.has(language)) {
+          defaults.set(language, defaultHookVersion(language, defaultPython));
         }
-        version = python ?? undefined;
-      } else if (
-        requirement === "environment" &&
-        language === "node" &&
-        (!version || version === "default")
-      ) {
-        version = defaultNodeVersion();
+        version = defaults.get(language);
       }
       const hook: HookCache = { ...request, dependencies, languageVersion: version };
       const row =
@@ -2225,12 +2282,7 @@ function configuredPreCommitHome(
       }
       const prefix = preCommitEnvironmentPrefixes.get(language);
       const environment =
-        requirement === "script"
-          ? undefined
-          : prefix &&
-              (local || language === "python" || language === "golang" || language === "node")
-            ? hookEnvironment(hook, prefix)
-            : "all";
+        requirement === "script" ? undefined : prefix ? hookEnvironment(hook, prefix) : "all";
       const tree = JSON.stringify([row.checkout, environment]);
       if (!checkedTrees.has(tree)) {
         if (!protectedCacheTree(row.checkout, environment)) {

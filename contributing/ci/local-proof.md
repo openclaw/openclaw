@@ -474,6 +474,10 @@ on POSIX when it finds both Node and npm outside shims and a non-root home.
 It [compares their paths](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/lang_base.py#L59-L77)
 in search order, preserving relative entries and `..` components. A later
 relative entry has no effect on an earlier match. On Windows it chooses `default`.
+The same executable search selects [system Go](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/golang.py#L62-L67)
+when `go` qualifies and [system Ruby](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/ruby.py#L32-L38)
+when both `ruby` and `gem` qualify. [Rust](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/rust.py#L29-L43)
+needs a successful `cargo --version` from the filesystem root.
 
 The checker uses each hook's effective language version, including versions
 inherited from the manifest or the top-level `default_language_version`. A
@@ -482,12 +486,15 @@ for the `pre-commit` stage. Local hooks with the same ordered dependencies
 [share a checkout](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L147-L167).
 Each language and version has its own installation inside it. The checker
 verifies the checkout and every installation selected for this run. An unused
-local Python environment with a missing interpreter does not prevent reuse of
-an installed Node hook. Pre-commit can install missing environments in the same
-protected store.
+Python environment with a missing interpreter leaves the selected Node hook usable.
+[Pinned remote hooks also share checkouts](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L171-L201).
+The checker inspects files tracked in the commit or the index. To skip an unused
+installation of another language, it also verifies the installation marker
+against the checkout's ordered dependencies. Pre-commit can install missing
+environments in the same protected store.
 
 When checking a pre-commit installation, the checker waits up to 250 ms for
-the cache index lock and 5 seconds for the interpreter version. To set both
+the cache index lock and 5 seconds for each Python or Cargo version probe. To set both
 limits, use `OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS` with a positive number
 of seconds from 0.001 to 2147483.647. The checker rounds to the nearest
 millisecond. This setting

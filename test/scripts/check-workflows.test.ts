@@ -1926,7 +1926,14 @@ describe("check-workflows", () => {
         db.close();
       }
       writeCommand(bin, tool, ["echo unexpected > native", "exit 41"]);
-      writeCommand(caller, "git", ['/bin/cat "$4/.git/HEAD"']);
+      writeCommand(caller, "git", [
+        'if [ "$5" = --literal-pathspecs ]; then',
+        '  test "$6 $7 $8 $9 ${10}" = "ls-files --cached --with-tree=HEAD -z --" || exit 2',
+        '  if [ -f "$4/${11}/tracked" ]; then echo tracked; fi',
+        "  exit 0",
+        "fi",
+        '/bin/cat "$4/.git/HEAD"',
+      ]);
       writeCommand(caller, "node", ["exit 0"]);
       writeCommand(caller, "prek", [
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
@@ -2063,6 +2070,28 @@ describe("check-workflows", () => {
           const inactive = installNodeCompanion(installation, extraDeps, "22.14.0");
           rmSync(inactive.script);
           expect(overrides(nodeHook)).toBe(warmed);
+          writeFileSync(path.join(installation, "docker-compose.yml"), "services: {}");
+          const broken = path.join(tools, "python");
+          symlinkSync("gone", broken);
+          expect(overrides(nodeHook)).toBe(warmed);
+          // The same checkout must still qualify every active hook and all
+          // tracked content, even when the directory resembles an installation.
+          companion.hooks.push({ id: "lint-other" });
+          expect(run()).toMatch(/^private /u);
+          const tracked = path.join(environment, "tracked");
+          writeFileSync(tracked, "");
+          expect(overrides(nodeHook)).toMatch(/^private /u);
+          rmSync(tracked);
+          rmSync(companionState);
+          expect(overrides(nodeHook)).toMatch(/^private /u);
+          writeFileSync(
+            companionState,
+            JSON.stringify({ additional_dependencies: extraDeps.toReversed() }),
+          );
+          expect(overrides(nodeHook)).toMatch(/^private /u);
+          writeFileSync(companionState, JSON.stringify({ additional_dependencies: extraDeps }));
+          expect(overrides(nodeHook)).toBe(warmed);
+          rmSync(broken);
           const pinned = { language: "node", language_version: "22.14.0" };
           expect(overrides(pinned)).toMatch(/^private /u);
           nodeDefault = "system";
@@ -2209,6 +2238,28 @@ describe("check-workflows", () => {
           expect(select({ language: "node" })).toMatch(/^private /u);
           runnerHome = temp;
           rmSync(fallback.root, { recursive: true });
+          if (!go) {
+            runnerHome = path.join(temp, "runner-home");
+            const goDefault = path.join(prefix, "golangenv-default");
+            mkdirSync(goDefault, { mode: 0o700 });
+            symlinkSync("missing", path.join(goDefault, "go"));
+            expect(select({ language: "golang" })).toMatch(/^private /u);
+            writeCommand(caller, "go", ["exit 1"]);
+            const goSystem = path.join(prefix, "golangenv-system");
+            mkdirSync(goSystem, { mode: 0o700 });
+            writeFileSync(path.join(goSystem, ".install_state_v2"), "");
+            expect(select({ language: "golang" })).toBe(retained);
+            writeCommand(shims, "go", ["exit 0"]);
+            runnerPath = shims + path.delimiter + caller;
+            expect(select({ language: "golang" })).toMatch(/^private /u);
+            expect(select({ language: "golang", language_version: "system" })).toBe(retained);
+            runnerPath = caller;
+            runnerHome = temp;
+            expect(select({ language: "golang" })).toMatch(/^private /u);
+            rmSync(goDefault, { recursive: true });
+            rmSync(goSystem, { recursive: true });
+            rmSync(path.join(caller, "go"));
+          }
           const useNode = { language: "node", language_version: "system" };
           const obsolete = path.join(env, "bin");
           mkdirSync(obsolete, { mode: 0o700 });
@@ -2224,6 +2275,28 @@ describe("check-workflows", () => {
           symlinkSync("missing", path.join(stale, "tool"));
           expect(select(useNode)).toBe(retained);
           expect(select({ language: "rust" })).toMatch(/^private /u);
+          if (!go) {
+            writeCommand(caller, "cargo", ["exit 1"]);
+            expect(select({ language: "rust" })).toMatch(/^private /u);
+            writeCommand(caller, "cargo", ['test "$PWD" = / && test "$*" = --version']);
+            expect(select({ language: "rust" })).toBe(retained);
+            const ruby = path.join(prefix, "rbenv-default");
+            mkdirSync(ruby, { mode: 0o700 });
+            symlinkSync("missing", path.join(ruby, "ruby"));
+            runnerHome = path.join(temp, "runner-home");
+            writeCommand(caller, "ruby", ["exit 1"]);
+            expect(select({ language: "ruby" })).toMatch(/^private /u);
+            writeCommand(caller, "gem", ["exit 1"]);
+            expect(select({ language: "ruby" })).toBe(retained);
+            runnerHome = temp;
+            rmSync(ruby, { recursive: true });
+            const other = path.join(prefix, "swift_env-system");
+            mkdirSync(other, { mode: 0o700 });
+            symlinkSync("missing", path.join(other, "swift"));
+            expect(select({ language: "swift" })).toBe(retained);
+            expect(select({ language: "swift", language_version: "system" })).toMatch(/^private /u);
+            rmSync(other, { recursive: true });
+          }
           rmSync(stale, { recursive: true });
           symlinkSync(env, stale, "dir");
           expect(select(useNode)).toMatch(/^private /u);
