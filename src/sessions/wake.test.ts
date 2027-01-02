@@ -136,7 +136,7 @@ function owed(
     mcpTask?: true;
     helper?: SessionEventOptions["replyExpectation"];
     onCompleted?: SessionEventOptions["onCompleted"];
-    onStartFailed?: () => void;
+    onUnread?: (stopped: boolean) => void;
   } = {},
 ) {
   rows.set(id, id);
@@ -162,7 +162,7 @@ function owed(
         }
       : options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
-    onStartFailed: options.onStartFailed,
+    onUnread: options.onUnread,
     sessionId: "long-task",
   });
 }
@@ -352,17 +352,17 @@ test.each([
 });
 
 test("a result tells its producer when its turn could not start, but not when it only waits", async () => {
-  const onStartFailed = vi.fn();
+  const onUnread = vi.fn();
   mocks.enqueue.mockImplementationOnce(() =>
     turn({ status: "cancelled", executionStarted: false, admissionDeferred: true }),
   );
-  const result = owed("a", { onStartFailed });
+  const result = owed("a", { onUnread });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a"]);
-  expect(onStartFailed).not.toHaveBeenCalled();
+  expect(onUnread).not.toHaveBeenCalled();
   mocks.enqueue.mockImplementationOnce(notStarted);
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(onStartFailed).toHaveBeenCalledOnce();
+  expect(onUnread.mock.calls).toEqual([[false]]);
   await vi.advanceTimersByTimeAsync(4_000);
   await expect(result.settled).resolves.toBe(true);
   expect(turns()).toEqual(["a", "a", "a"]);

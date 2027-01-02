@@ -3,11 +3,7 @@ import {
   matchesSubagentChildSessionOwner,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
-import {
-  resultsBeingRead,
-  resultsReadSilently,
-  resultsStopped,
-} from "./subagent-delivery-state.js";
+import { resultsBeingRead, resultTurnEnds } from "./subagent-delivery-state.js";
 import {
   retireSupersededCleanupIfNeeded,
   beginSubagentCleanup,
@@ -168,22 +164,22 @@ export const startSubagentAnnounceCleanupFlow = (
     if (!(await isStillCurrent())) {
       return;
     }
-    if (owesResult() && resultsStopped.has(entry.runId)) {
+    const turnEnd = resultTurnEnds.get(entry.runId);
+    if (owesResult() && turnEnd === "stopped") {
       await retireSubagentObligationsInContext(context, entry, assertCurrent, {
         dropResult: true,
         keepUndeliveredResult: true,
       });
       assertCurrent();
     }
-    resultsStopped.delete(entry.runId);
+    resultTurnEnds.delete(entry.runId);
     resultsBeingRead.delete(entry.runId);
-    const consumedPrivately = resultsReadSilently.delete(entry.runId);
     if (owesResult()) {
       await commit((draft) => {
         draft.delivery = {
           status: "delivered",
           deliveredAt: Date.now(),
-          ...(consumedPrivately && { consumedPrivately }),
+          ...(turnEnd === "silent" && { consumedPrivately: true }),
         };
       });
     }
