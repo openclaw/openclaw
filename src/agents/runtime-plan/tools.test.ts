@@ -12,12 +12,14 @@ import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import type { ProviderPlugin } from "../../plugins/provider-plugin.types.js";
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { gateAgentToolExecution, isInertAgentToolGate } from "../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import {
   isToolWrappedWithBeforeToolCallHook,
   rewrapToolWithBeforeToolCallHook,
   wrapToolWithBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import {
   filterRuntimeCompatibleTools,
   type RuntimeToolSchemaDiagnostic,
@@ -251,6 +253,31 @@ describe("AgentRuntimePlan tool policy helpers", () => {
       } finally {
         clearToolSearchCatalog({ catalogRef });
       }
+    },
+  );
+
+  it.each(["object", "callable"] as const)(
+    "preserves a refusal only when the provider keeps the executor (%s)",
+    async (shape) => {
+      const { instance, provider } = createNormalizer("gate-normalizer", ({ tools }) =>
+        tools.map((tool) => {
+          const result = tool.name === "replacement" ? createStubTool(tool.name) : tool;
+          return shape === "callable" ? asCallable(result) : result;
+        }),
+      );
+      useNormalizer(provider);
+      const normalized = normalizeTools(
+        ["suggest_task", "replacement"].map((name) =>
+          gateAgentToolExecution(createStubTool(name), "No task suggestion sink"),
+        ),
+      );
+      expect(normalized.map(isInertAgentToolGate)).toEqual([true, false]);
+      const suggestion = expectDefined(normalized[0], "normalized suggestion");
+      await expect(suggestion.execute("denied", {})).resolves.toMatchObject({
+        details: { gated: true },
+      });
+      await instance.dispose();
+      expect(() => suggestion.execute("retired", {})).toThrow("reloaded or disabled");
     },
   );
 

@@ -83,7 +83,7 @@ function createCacheWriter(
       }
       const source = createCacheWriteSource(authority, signal);
       await runOpenClawAgentWorkerWrite(
-        options,
+        { ...options, admissionScope: { resource: "preparation" } },
         async () => {
           source.assertCurrent();
           const captured = await (execution ??= captureOpenClawAgentDatabaseExecutionAsync(
@@ -109,7 +109,9 @@ function createCacheWriter(
     ): Promise<AgentDatabaseOperations[Key]["output"]> {
       const source = createCacheWriteSource(authority, signal);
       return runOpenClawAgentWorkerWrite(
-        options,
+        type === "usageCache.writeRollup" || type === "usageCache.writeQuarters"
+          ? { ...options, admissionScope: { resource: "usage-cache" } }
+          : options,
         async () => {
           source.assertCurrent();
           const captured = await (execution ??= captureOpenClawAgentDatabaseExecutionAsync(

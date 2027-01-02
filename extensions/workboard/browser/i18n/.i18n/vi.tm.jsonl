@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","Lần điều phối gần nhất","2026-10-14T14:26:49.448Z"]
 ["workboard.detailLastSeen","Last seen {time}","Xuất hiện gần nhất {time}","2026-10-14T14:26:41.022Z"]
 ["workboard.detailNoSessionYet","No session yet","Chưa có phiên nào","2026-10-14T14:26:41.022Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","Ghi chú chưa được xác nhận. Kiểm tra mục Hoạt động trước khi đăng lại.","2027-01-01T04:34:41.758Z"]
 ["workboard.detailNotifications","Notifications","Thông báo","2026-10-14T14:26:41.022Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count} lần xuất hiện","2026-10-14T14:26:41.022Z"]
 ["workboard.detailOpenManually","Open a session manually","Mở phiên thủ công","2026-10-14T14:26:41.022Z"]

@@ -261,6 +261,11 @@ async function runEmbeddedAgentForSession(
         if (cliDispatched) {
           return cliDispatched;
         }
+        if (params.selectedCliBackend) {
+          throw new Error(
+            `The selected CLI backend "${params.selectedCliBackend}" cannot run this fork.`,
+          );
+        }
         const preReply = { ...runSessionTarget, ...params.sessionTarget };
         const preReplyGeneration = await acquireCronRootTranscriptLease(
           chatRef({ ...preReply, sessionKey: params.sessionKey ?? preReply.sessionKey }),

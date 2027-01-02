@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { PreparedRequesterProfile } from "../auto-reply/requester-profile.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
@@ -37,7 +38,24 @@ export function readQueuedChatInputAdmission(runId: string): QueuedChatInputAdmi
   return current?.target.runId === runId ? current : undefined;
 }
 
-export function isRestoredInputPaused(runId: string, queuePausedAt: number | undefined): boolean {
-  const acceptedAt = readQueuedChatInputAdmission(runId)?.target.acceptedAt;
-  return acceptedAt !== undefined && acceptedAt <= (queuePausedAt ?? 0);
+type QueuePause = Pick<SessionEntry, "queuePausedAt" | "queuePausedFor">;
+
+export const SENDER_WITHOUT_PROFILE = "";
+
+export function isInputPaused(
+  pause: QueuePause | undefined,
+  acceptedAt: number | undefined,
+  profileId = SENDER_WITHOUT_PROFILE,
+): boolean {
+  const pausedAt = Math.max(pause?.queuePausedAt ?? 0, pause?.queuePausedFor?.[profileId] ?? 0);
+  return acceptedAt !== undefined && acceptedAt <= pausedAt;
+}
+
+export function isRestoredInputPaused(runId: string, pause: QueuePause | undefined): boolean {
+  const admission = readQueuedChatInputAdmission(runId);
+  return isInputPaused(
+    pause,
+    admission?.target.acceptedAt,
+    admission?.operatorAuthority?.profileId,
+  );
 }

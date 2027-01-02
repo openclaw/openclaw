@@ -1,6 +1,7 @@
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { savesMemoryNotes } from "../../../auto-reply/reply/memory-flush-plan.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
@@ -136,7 +137,7 @@ export async function runEmbeddedAttemptPromptPhase(
   let requestBoundaryCompacted = false;
   let engineCompactionRequested = false;
   const useRequestBoundary =
-    compactionEnabled &&
+    (compactionEnabled || attempt.rejectedPrompt !== undefined) &&
     attempt.operation !== "settled-tool-finalization" &&
     attempt.trigger !== "memory";
 
@@ -625,6 +626,12 @@ export async function runEmbeddedAttemptPromptPhase(
                       authProfileId: attempt.authProfileId,
                     },
                     timeoutMs: input.sessionLock.compactionTimeoutMs,
+                    lastingFacts: savesMemoryNotes({
+                      cfg: attempt.config,
+                      contextWindowTokens: promptContext.contextTokenBudget,
+                      sessionKey: attempt.sessionKey,
+                      writable: !sandbox?.enabled || sandbox.workspaceAccess === "rw",
+                    }),
                     operatorAuthority: readRunOperatorAuthority(attempt),
                     assertCurrent: promptAssembly.assertHostActive,
                   }),
@@ -674,6 +681,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   requestBoundaryCompacted = true;
                 },
                 onHistoryOmitted: () => reportOmittedHistory(attempt),
+                rejectedPrompt: attempt.rejectedPrompt,
                 ...(attempt.summaryFallback
                   ? {
                       onFallbackRequested: (failure: FailoverError) => {

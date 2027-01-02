@@ -360,6 +360,7 @@ export type ChannelCommandAdapter = {
   nativeCommandsAutoEnabled?: boolean;
   nativeSkillsAutoEnabled?: boolean;
   preferSenderE164ForCommands?: boolean;
+  resolveOwnerSenderIds?: (identity: string) => string[];
   resolveOwnerComparisonKey?: (identity: string) => string | undefined;
   resolveNativeCommandName?: (params: {
     commandKey: string;

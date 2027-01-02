@@ -59,6 +59,7 @@ import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
+import { isDirectGatewayUserClient } from "../server-methods/cron-creator-authority-admission.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
 import { isAttendedSessionCreator } from "../server-methods/gateway-personal-caller.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
@@ -70,6 +71,22 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-
 import { formatForLog } from "../ws-log.js";
 import type { RequesterSettleWakeReplay } from "./internal-facade.types.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
+
+export function isDirectAgentUserRequest(
+  params: Pick<
+    Parameters<typeof prepareAgentRunUserTurn>[0],
+    "client" | "inputProvenance" | "suppressVisibleSessionEffects" | "request"
+  >,
+): boolean {
+  return (
+    isDirectGatewayUserClient(params.client) &&
+    !params.client?.internal?.agentToolCaller &&
+    !params.inputProvenance &&
+    !params.suppressVisibleSessionEffects &&
+    !params.request.swarmCollector &&
+    !params.request.internalEvents?.length
+  );
+}
 
 function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserTurn>[0]) {
   if (
@@ -86,7 +103,11 @@ function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserT
   }
   const { message: _message, ...agentRequest } = params.request;
   try {
-    return decodeQueuedOperatorRecoverySource({ ...source, agentRequest });
+    const toolsAllow = params.client?.internal?.pluginSubagentToolsAllow;
+    return decodeQueuedOperatorRecoverySource({
+      ...source,
+      agentRequest: { ...agentRequest, toolsAllow },
+    });
   } catch {
     return undefined;
   }
@@ -210,6 +231,7 @@ export async function prepareAgentRunUserTurn(params: {
 }): Promise<PreparedAgentRunUserTurn> {
   const caller = params.client?.internal?.agentToolCaller;
   const operatorAuthority = params.client?.internal?.operatorRunAuthority;
+  const requester = gatewayClientSenderFields(params.client).sender;
   let requesterOrigin = caller
     ? captureRequesterOrigin(caller)
     : operatorAuthority ||
@@ -218,6 +240,8 @@ export async function prepareAgentRunUserTurn(params: {
           sessionKey: params.resolvedSessionKey,
           operatorProfileId:
             operatorAuthority?.profileId ?? params.client?.authenticatedUserProfile?.profileId,
+          senderId: requester?.id,
+          senderName: requester?.name,
         })
       : undefined;
   const execApprovalFollowupHandoffClaimId = randomUUID();
@@ -432,6 +456,7 @@ export async function prepareAgentRunUserTurn(params: {
       };
       recorder = createUserTurnTranscriptRecorder({
         trackInputCompletion: trackRequesterCompletion || peerDelivery !== undefined,
+        awaitsCommittedReply: isDirectAgentUserRequest(params),
         pendingInputReplaySourceSessionKeys: settleWakeReplay?.sourceSessionKeys,
         input,
         target: trackRequesterCompletion

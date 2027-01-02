@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, writeFileSync } from "node:fs";
@@ -48,10 +49,14 @@ function lateChunkImports(lines: string[]) {
 
 async function stopAndReadLateChunks(gateway: OpenClawTestInstance, log: string) {
   const child = gateway.child;
+  assert(child, "Gateway exited before it was asked to stop");
+  const exited = once(child, "exit");
+  expect(child.kill("SIGTERM")).toBe(true);
+  await exited;
   await gateway.stopGateway();
 
   expect(
-    { exitCode: child?.exitCode, signalCode: child?.signalCode },
+    { exitCode: child.exitCode, signalCode: child.signalCode },
     gateway.logs().slice(-8_000),
   ).toEqual({ exitCode: 0, signalCode: null });
   expect(existsSync(`${log}.sigterm`)).toBe(true);
@@ -66,6 +71,7 @@ it.skipIf(process.platform === "win32")(
     instance = await createOpenClawTestInstance({
       name: "late-imports",
       stopTimeoutMs: 30_000,
+      gracefulShutdownTimeoutMs: 60_000,
       env: {
         NODE_OPTIONS: `--import=${probe}`,
         OPENCLAW_TEST_LATE_IMPORT_LOG: log,
@@ -119,6 +125,7 @@ it.skipIf(process.platform === "win32")(
         ...restartModelConfig(model, undefined),
       },
       stopTimeoutMs: 30_000,
+      gracefulShutdownTimeoutMs: 60_000,
       env: {
         ...restartResumeEnv,
         NODE_OPTIONS: `--import=${probe}`,
