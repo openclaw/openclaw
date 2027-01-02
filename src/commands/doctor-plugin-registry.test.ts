@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { note } from "../../packages/terminal-core/src/note.js";
+import { note, noteCommandBlock } from "../../packages/terminal-core/src/note.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import * as pluginInstall from "../plugins/install.js";
@@ -38,14 +38,17 @@ import {
   repairMissingPluginInstallsForIds,
 } from "./doctor/shared/missing-configured-plugin-install.js";
 
+// mock-isolation: Capture Doctor notes and command blocks without writing to the terminal.
 vi.mock("../../packages/terminal-core/src/note.js", () => ({
   note: vi.fn(),
+  noteCommandBlock: vi.fn(),
 }));
 
 const tempDirs = useStateDatabaseTempDirs();
 
 afterEach(() => {
   vi.mocked(note).mockReset();
+  vi.mocked(noteCommandBlock).mockReset();
 });
 
 function makeTempDir() {
@@ -856,7 +859,7 @@ describe("maybeRepairPluginRegistryState", () => {
       } else {
         expect(notes).toContain("Managed npm OpenClaw host peer links need repair");
         expect(notes).toContain("codex-plugin");
-        expect(notes).toContain("openclaw doctor --fix");
+        expect(noteCommandBlock).toHaveBeenCalledWith("openclaw doctor --fix");
         expect(fs.existsSync(linkPath)).toBe(false);
       }
     },

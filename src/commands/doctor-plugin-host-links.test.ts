@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { note } from "../../packages/terminal-core/src/note.js";
+import { note, noteCommandBlock } from "../../packages/terminal-core/src/note.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolvePluginNpmGenerationProjectDir } from "../plugins/install-paths.js";
 import * as installRecordsOwner from "../plugins/installed-plugin-index-records.js";
@@ -20,8 +20,10 @@ import {
 } from "./doctor-plugin-registry.js";
 import { hermeticEnv } from "./doctor-plugin-registry.test-support.js";
 
+// mock-isolation: Capture Doctor notes and command blocks without writing to the terminal.
 vi.mock("../../packages/terminal-core/src/note.js", () => ({
   note: vi.fn(),
+  noteCommandBlock: vi.fn(),
 }));
 
 const cliProfile = vi.hoisted((): { selected?: string } => ({}));
@@ -39,6 +41,7 @@ afterEach(() => {
   cliProfile.selected = undefined;
   vi.restoreAllMocks();
   vi.mocked(note).mockReset();
+  vi.mocked(noteCommandBlock).mockReset();
 });
 
 function makePlugin({
@@ -311,6 +314,7 @@ it.each([
 ] as const)(
   "keeps the selected CLI profile (selected=%s, inherited=%s) in the plugin host links repair note",
   async (selected, inherited, expectedCommand) => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     cliProfile.selected = selected;
     const { stateDir, packageDir } = makePlugin();
     await writeInstallRecords(stateDir, {
@@ -326,10 +330,12 @@ it.each([
       },
     };
     await maybeRepairPluginOpenClawHostLinks(params);
+    platform.mockRestore();
     expect(note).toHaveBeenCalledWith(
-      expect.stringContaining(`Repair with ${expectedCommand} to relink`),
+      expect.stringContaining("Repair with the following command to relink"),
       "Plugin registry",
     );
+    expect(noteCommandBlock).toHaveBeenCalledExactlyOnceWith(expectedCommand);
   },
 );
 
@@ -351,10 +357,16 @@ it("keeps the environment-selected profile on PowerShell replay", async () => {
   });
   platform.mockRestore();
   expect(note).toHaveBeenCalledWith(
-    expect.stringContaining(
-      "Repair with & { $previous=$env:OPENCLAW_PROFILE; try { $env:OPENCLAW_PROFILE='work'; openclaw doctor --fix } finally { $env:OPENCLAW_PROFILE=$previous } } to relink",
-    ),
+    expect.stringContaining("Repair with the following command to relink"),
     "Plugin registry",
+  );
+  expect(noteCommandBlock).toHaveBeenCalledExactlyOnceWith(
+    [
+      "PowerShell:",
+      "  & { $previous=$env:OPENCLAW_PROFILE; try { $env:OPENCLAW_PROFILE='work'; openclaw doctor --fix } finally { $env:OPENCLAW_PROFILE=$previous } }",
+      "Command Prompt:",
+      '  cmd /c "set OPENCLAW_PROFILE=work&& openclaw doctor --fix"',
+    ].join("\n"),
   );
 });
 
@@ -374,7 +386,10 @@ it("names the container in the plugin host links repair note", async () => {
     },
   });
   expect(note).toHaveBeenCalledWith(
-    expect.stringContaining("Repair with openclaw --container demo doctor --fix to relink"),
+    expect.stringContaining("Repair with the following command to relink"),
     "Plugin registry",
+  );
+  expect(noteCommandBlock).toHaveBeenCalledExactlyOnceWith(
+    "openclaw --container demo doctor --fix",
   );
 });

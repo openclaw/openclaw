@@ -1,6 +1,6 @@
 import path from "node:path";
 import { coerceErrorMessage as formatPackageReadFailure } from "@openclaw/normalization-core/error-coercion";
-import { note } from "../../packages/terminal-core/src/note.js";
+import { note, noteCommandBlock } from "../../packages/terminal-core/src/note.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
 import { normalizeProfileName } from "../cli/profile-utils.js";
 import { getSelectedCliProfile } from "../cli/profile.js";
@@ -134,9 +134,15 @@ function resolveHostLinkRepairCommand(env: NodeJS.ProcessEnv): string {
   if (!inheritedProfile || command !== "openclaw doctor --fix") {
     return command;
   }
-  return process.platform === "win32"
-    ? `& { $previous=$env:OPENCLAW_PROFILE; try { $env:OPENCLAW_PROFILE=${quotePowerShellArg(inheritedProfile)}; ${command} } finally { $env:OPENCLAW_PROFILE=$previous } }`
-    : `env OPENCLAW_PROFILE=${quoteCliArg(inheritedProfile)} ${command}`;
+  if (process.platform === "win32") {
+    return [
+      "PowerShell:",
+      `  & { $previous=$env:OPENCLAW_PROFILE; try { $env:OPENCLAW_PROFILE=${quotePowerShellArg(inheritedProfile)}; ${command} } finally { $env:OPENCLAW_PROFILE=$previous } }`,
+      "Command Prompt:",
+      `  cmd /c "set OPENCLAW_PROFILE=${inheritedProfile}&& ${command}"`,
+    ].join("\n");
+  }
+  return `env OPENCLAW_PROFILE=${quoteCliArg(inheritedProfile)} ${command}`;
 }
 
 export async function maybeRepairPluginOpenClawHostLinks(
@@ -154,10 +160,11 @@ export async function maybeRepairPluginOpenClawHostLinks(
           [
             `${label} need repair:`,
             ...issues.map((issue) => `- ${issue.packageName}: ${issue.reason}`),
-            `Repair with ${resolveHostLinkRepairCommand(params.env ?? process.env)} to relink ${packages} plugin packages.`,
+            `Repair with the following command to relink ${packages} plugin packages:`,
           ].join("\n"),
           "Plugin registry",
         );
+        noteCommandBlock(resolveHostLinkRepairCommand(params.env ?? process.env));
       }
     };
     reportLinks(audit.peerLinkIssues, "Managed npm OpenClaw host peer links", "managed npm");
