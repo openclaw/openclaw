@@ -351,32 +351,34 @@ it("rejects --file before sending it to a text-only local model", async () =>
   }));
 
 it.each([
-  [undefined, undefined],
-  ["vllm/Qwen/Qwen3-32B", "Qwen/Qwen3-32B"],
-  ["vllm/DEMO", "DEMO"],
-  ["vllm/qwen/qwen3-32b", "qwen/qwen3-32b"],
-  ["ollama/Team-Model", "Team-Model"],
+  [undefined, undefined, undefined],
+  ["vllm/Qwen/Qwen3-32B", "vllm", "Qwen/Qwen3-32B"],
+  ["vllm/DEMO", "vllm", "DEMO"],
+  ["vllm/qwen/qwen3-32b", "vllm", "qwen/qwen3-32b"],
+  ["ollama/Team-Model", "ollama", "Team-Model"],
+  ["quick", undefined, "quick"],
+  ["quick@work", undefined, "quick@work"],
 ] as const)(
   "forwards the original model spelling to the remote agent for %s",
-  async (model, expectedModel) =>
+  async (model, expectedProvider, expectedModel) =>
     withOpenClawTestState({}, async (state) => {
       await state.writeConfig({
-        agents: { entries: { main: {} } },
+        agents: {
+          defaults: { models: { "vllm/other": { alias: "quick" } } },
+          entries: { main: {} },
+        },
         gateway: { mode: "remote", remote: { url: "ws://127.0.0.1:18996" } },
       });
       mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
       await runModel("--gateway", "--agent", "Work", ...(model ? ["--model", model] : []));
       expect(mocks.callGateway).toHaveBeenCalledTimes(1);
-      expect(mocks.callGateway).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          method: "agent",
-          params: expect.objectContaining({
-            agentId: "work",
-            sessionKey: expect.stringMatching(/^agent:work:/),
-            ...(model ? { provider: model.split("/")[0], model: expectedModel } : {}),
-          }),
-        }),
-      );
+      const sentParams = mocks.callGateway.mock.calls[0]?.[0]?.params;
+      expect(sentParams).toMatchObject({
+        agentId: "work",
+        sessionKey: expect.stringMatching(/^agent:work:/),
+        ...(expectedModel ? { model: expectedModel } : {}),
+      });
+      expect(sentParams?.provider).toBe(expectedProvider);
       expect(mocks.acquire).not.toHaveBeenCalled();
     }),
 );

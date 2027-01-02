@@ -543,6 +543,42 @@ describe("command selection with configured model facts", () => {
     expect(await fixture.select({ opts })).toMatchObject({ provider: "custom", model: allowed });
   });
 
+  it.each([
+    ["empty allowlist", []],
+    ["provider wildcard", ["custom/*"]],
+  ] as const)(
+    "canonicalizes a unique one-shot catalog spelling under %s",
+    async (_label, allow) => {
+      const fixture = createFixture();
+      fixture.defaults.modelPolicy = { allow: [...allow] };
+      fixture.inventory.mockReturnValue(customCatalog("demo"));
+      const opts = {
+        message: "Run",
+        allowModelOverride: true,
+        modelRun: true,
+        provider: "custom",
+        model: "DEMO",
+      };
+      expect(await fixture.select({ opts })).toMatchObject({ provider: "custom", model: "demo" });
+    },
+  );
+
+  it("rejects an exact disallowed one-shot model ID even when a case-only sibling is allowed", async () => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/demo"] };
+    fixture.inventory.mockReturnValue(customCatalog("DEMO", "demo"));
+    const opts = {
+      message: "Run",
+      allowModelOverride: true,
+      modelRun: true,
+      provider: "custom",
+      model: "DEMO",
+    };
+    await expect(fixture.select({ opts })).rejects.toThrow(
+      'Model override "custom/DEMO" is not allowed',
+    );
+  });
+
   it("rejects ambiguous one-shot model spellings and keeps ordinary overrides exact", async () => {
     const fixture = createFixture();
     fixture.inventory.mockReturnValue(customCatalog("Manual", "manual"));

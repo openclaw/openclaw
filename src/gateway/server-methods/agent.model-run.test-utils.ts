@@ -152,4 +152,86 @@ describe("one-shot Gateway inference", () => {
       vi.useRealTimers();
     }
   });
+
+  it("expands configured bare aliases on the Gateway for one-shot model runs and rejects unknown bare names", async () => {
+    const cfg = {
+      agents: {
+        defaults: {
+          models: {
+            "vllm/demo@home": { alias: "quick" },
+          },
+        },
+        entries: {
+          main: {},
+          work: {},
+        },
+      },
+    };
+    mocks.loadConfigReturn = cfg;
+    mocks.listAgentIds.mockReturnValue(["main", "work"]);
+    const context = makeContext();
+    const adminClient = {
+      ...operatorWriteCliClient(),
+      connect: {
+        ...operatorWriteCliClient().connect,
+        scopes: ["operator.admin"],
+      },
+    };
+
+    for (const [rawModel, expectedModel] of [
+      ["quick", "demo@home"],
+      ["quick@work", "demo@work"],
+    ] as const) {
+      const sessionId = `model-run-${rawModel}`;
+      const sessionKey = `agent:work:explicit:${sessionId}`;
+      mocks.loadSessionEntry.mockReturnValueOnce({
+        cfg,
+        storePath: getAgentTestStorePath(),
+        entry: undefined,
+        canonicalKey: sessionKey,
+      });
+      mocks.agentCommand.mockResolvedValueOnce({
+        payloads: [{ text: "ok" }],
+        meta: { durationMs: 10 },
+      });
+      await invokeAgent(
+        {
+          message: "hi",
+          agentId: "work",
+          sessionId,
+          sessionKey,
+          model: rawModel,
+          modelRun: true,
+          promptMode: "none",
+          idempotencyKey: `alias-${rawModel}`,
+        },
+        { reqId: `alias-${rawModel}`, client: adminClient, context },
+      );
+      expectRecordFields(await waitForAgentCommandCall(), {
+        provider: "vllm",
+        model: expectedModel,
+        modelRun: true,
+      });
+      mocks.agentCommand.mockClear();
+    }
+
+    const unknownRespond = await invokeAgent(
+      {
+        message: "hi",
+        agentId: "work",
+        sessionId: "model-run-unknown",
+        sessionKey: "agent:work:explicit:model-run-unknown",
+        model: "sonnet",
+        modelRun: true,
+        promptMode: "none",
+        idempotencyKey: "alias-unknown",
+      },
+      { reqId: "alias-unknown", client: adminClient, context },
+    );
+    expect(mockCallArg(unknownRespond, 0, 0)).toBe(false);
+    expect(mockCallArg(unknownRespond, 0, 2)).toMatchObject({
+      message: "Model overrides must use the form <provider/model>.",
+    });
+    expect(mocks.agentCommand).not.toHaveBeenCalled();
+  });
 });

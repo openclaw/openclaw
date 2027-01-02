@@ -6,6 +6,10 @@ import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-rea
 import { listAgentIds, tryResolveLegacyCompatibilityAgentId } from "../../agents/agent-scope.js";
 import { parseExecApprovalFollowupApprovalId } from "../../agents/bash-tools.exec-approval-followup-state.js";
 import type { BootstrapContextRunKind } from "../../agents/bootstrap-mode.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
+import { resolveModelRefWithConfiguredAliases } from "../../agents/model-selection-shared.js";
+import { resolveDefaultModelForAgent } from "../../agents/model-selection.js";
 import { normalizeSpawnedRunMetadata } from "../../agents/spawned-context.js";
 import { COLLECTOR_CONTINUATION_REFUSAL } from "../../agents/subagents/collector-input-contract.js";
 import {
@@ -328,6 +332,41 @@ export async function prepareAgentRequestPreflight(params: {
   });
   const bootstrapContextRunKind: BootstrapContextRunKind | undefined =
     request.bootstrapContextRunKind === "heartbeat" ? "cron" : request.bootstrapContextRunKind;
+  let providerOverride = allowModelOverride ? request.provider : undefined;
+  let modelOverride = allowModelOverride ? request.model : undefined;
+  if (
+    isOneShotModelRun &&
+    allowModelOverride &&
+    !providerOverride?.trim() &&
+    modelOverride?.trim()
+  ) {
+    const raw = modelOverride.trim();
+    const { model, profile } = splitTrailingAuthProfile(raw);
+    if (!model) {
+      return rejectInvalidRequest("Model overrides must use the form <provider/model>.");
+    }
+    if (!model.includes("/")) {
+      const defaultProvider =
+        resolveDefaultModelForAgent({
+          cfg,
+          agentId: selectedAgentId,
+          allowPluginNormalization: false,
+        })?.provider ?? DEFAULT_PROVIDER;
+      const resolved = resolveModelRefWithConfiguredAliases({
+        cfg,
+        agentId: selectedAgentId,
+        raw: model,
+        defaultProvider,
+      });
+      if (!resolved?.alias) {
+        return rejectInvalidRequest("Model overrides must use the form <provider/model>.");
+      }
+      providerOverride = resolved.ref.provider;
+      modelOverride = profile
+        ? `${splitTrailingAuthProfile(resolved.ref.model).model}@${profile}`
+        : resolved.ref.model;
+    }
+  }
   return {
     request,
     bootstrapContextRunKind,
@@ -339,8 +378,8 @@ export async function prepareAgentRequestPreflight(params: {
     canUseInternalRuntimeHandoff,
     expectedSession: expectedSessionResult.constraint,
     expectedExistingSessionId: expectedSessionResult.constraint?.sessionId,
-    providerOverride: allowModelOverride ? request.provider : undefined,
-    modelOverride: allowModelOverride ? request.model : undefined,
+    providerOverride,
+    modelOverride,
     execApprovalFollowupApprovalId,
     normalizedSpawned: normalizeSpawnedRunMetadata({
       groupId: request.groupId,

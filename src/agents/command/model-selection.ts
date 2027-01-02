@@ -60,6 +60,7 @@ import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
 import { dedupeModelCatalogEntries } from "../model-selection-shared.js";
 import {
+  modelKey,
   NO_MODEL_CONFIGURED_MESSAGE,
   resolveDefaultModelForAgent,
   resolveModelAliasFromPair,
@@ -416,20 +417,25 @@ export async function resolveEmbeddedModelSelection(params: {
       throw new Error("Invalid model override.");
     }
     let explicitRef = requestedRef;
-    if (
-      params.opts.modelRun &&
-      explicitProviderOverride &&
-      explicitModelOverride &&
-      !visibilityPolicy.allows(requestedRef)
-    ) {
-      const prefix = `${requestedRef.provider}/`;
-      const requestedId = requestedRef.model.toLowerCase();
-      const matches = [...visibilityPolicy.allowedKeys].filter(
-        (key) => key.startsWith(prefix) && key.slice(prefix.length).toLowerCase() === requestedId,
-      );
-      const [match] = matches;
-      if (match && matches.length === 1) {
-        explicitRef = { ...requestedRef, model: match.slice(prefix.length) };
+    if (params.opts.modelRun) {
+      const candidates: Array<{ provider: string; id: string }> = [...visibilityPolicy.catalog];
+      if (!visibilityPolicy.allowAny) {
+        const seen = new Set(candidates.map((entry) => modelKey(entry.provider, entry.id)));
+        for (const key of visibilityPolicy.allowedKeys) {
+          if (key.endsWith("*")) {
+            continue;
+          }
+          const slash = key.indexOf("/");
+          if (slash <= 0 || slash === key.length - 1 || seen.has(key)) {
+            continue;
+          }
+          seen.add(key);
+          candidates.push({ provider: key.slice(0, slash), id: key.slice(slash + 1) });
+        }
+      }
+      const matched = findModelInCatalog(candidates, requestedRef.provider, requestedRef.model);
+      if (matched) {
+        explicitRef = { ...requestedRef, model: matched.id };
       }
     }
     assertOperatorModelAllowed(operatorAuthority, explicitRef);

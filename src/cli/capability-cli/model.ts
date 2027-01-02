@@ -233,18 +233,37 @@ export function registerModelCapabilityCommands(capability: Command): void {
             transport === "gateway" ? await resolveRemoteOnlyAgentId(cfg, agent) : undefined;
           const agentId =
             remoteOnlyAgentId ?? resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
-          const requestedModelRef = await expandConfiguredModelAlias(requestedModel, cfg, agentId);
-          const explicitModelOverride = requireProviderModelOverride(requestedModelRef);
-          const modelRef = remoteOnlyAgentId
-            ? requestedModelRef
-            : await canonicalizeCaseOnlyCatalogModelRef({
-                raw: requestedModelRef,
-                cfg,
-                defaultProvider: DEFAULT_PROVIDER,
-                loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
-                preserveAuthProfile: !gateway,
-              });
-          const hasExplicitProviderModelOverride = Boolean(explicitModelOverride);
+          let remoteModelOverride: { provider?: string; model: string } | undefined;
+          let modelRef: string | undefined;
+          let hasExplicitProviderModelOverride = false;
+          if (remoteOnlyAgentId) {
+            const trimmedModel = requestedModel?.trim();
+            if (trimmedModel) {
+              const { model: bareModel } = splitTrailingAuthProfile(trimmedModel);
+              if (!bareModel) {
+                throwExpectedCliError("Model overrides must use the form <provider/model>.");
+              }
+              remoteModelOverride = bareModel.includes("/")
+                ? requireProviderModelOverride(trimmedModel)
+                : { model: trimmedModel };
+              hasExplicitProviderModelOverride = Boolean(remoteModelOverride);
+            }
+          } else {
+            const requestedModelRef = await expandConfiguredModelAlias(
+              requestedModel,
+              cfg,
+              agentId,
+            );
+            const explicitModelOverride = requireProviderModelOverride(requestedModelRef);
+            modelRef = await canonicalizeCaseOnlyCatalogModelRef({
+              raw: requestedModelRef,
+              cfg,
+              defaultProvider: DEFAULT_PROVIDER,
+              loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
+              preserveAuthProfile: !gateway,
+            });
+            hasExplicitProviderModelOverride = Boolean(explicitModelOverride);
+          }
           const imageFiles = await Promise.all(
             (files ?? []).map(async (filePath) => {
               const resolvedPath = resolveFilesystemPath(filePath);
@@ -440,7 +459,8 @@ export function registerModelCapabilityCommands(capability: Command): void {
           const { buildExplicitSessionIdSessionKey } =
             await import("../../agents/command/session.js");
           const { randomIdempotencyKey } = await import("../../gateway/call.js");
-          const { provider, model: gatewayModel } = requireProviderModelOverride(modelRef) ?? {};
+          const { provider, model: gatewayModel } =
+            remoteModelOverride ?? requireProviderModelOverride(modelRef) ?? {};
           const sessionId = `model-run-${randomUUID()}`;
           const sessionKey = buildExplicitSessionIdSessionKey({ agentId, sessionId });
           const response: {
