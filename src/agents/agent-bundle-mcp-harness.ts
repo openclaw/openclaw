@@ -60,8 +60,6 @@ type RequesterScopedHarnessMcpTools = {
 export type ScheduledMcpNoticeDetails = {
   notice: string;
   failedTools: string[];
-  failedSafeServers: string[];
-  runtimeWide: boolean;
 };
 
 type StaticHarnessMcpTools = {
@@ -498,34 +496,13 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
     const buildDetails = (
       relevant: typeof diagnostics,
       prioritizeOmissions = false,
+      failedTools = omittedToolNames,
     ): ScheduledMcpNoticeDetails | undefined => {
       const text = notice(relevant, prioritizeOmissions);
       if (!text) {
         return undefined;
       }
-      const failedSafeServers = new Set<string>();
-      for (const diagnostic of relevant) {
-        if (isRuntimeWideDiagnostic(diagnostic)) {
-          continue;
-        }
-        for (const prefix of canonicalSafePrefixes.get(diagnostic.serverName) ?? []) {
-          failedSafeServers.add(prefix.slice(0, -2));
-        }
-        const safe = diagnostic.safeServerName?.trim().toLowerCase();
-        if (safe) {
-          failedSafeServers.add(safe);
-        }
-        const raw = diagnostic.serverName.trim().toLowerCase();
-        if (raw) {
-          failedSafeServers.add(raw);
-        }
-      }
-      return {
-        notice: text,
-        failedTools: [...omittedToolNames],
-        failedSafeServers: [...failedSafeServers],
-        runtimeWide: relevant.some(isRuntimeWideDiagnostic),
-      };
+      return { notice: text, failedTools: [...failedTools] };
     };
     const scheduledNoticeDetails: StaticHarnessMcpTools["scheduledNoticeDetails"] = (
       selection,
@@ -536,6 +513,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
       }
       if (!hasVerifiedCronCreatorSelection(selection, entries)) {
         const dependsOnMcp = allowed.length > 0 || selection.some((name) => name.includes("__"));
+        const failedTools = new Set(omittedToolNames);
         const attributedServers = new Set<string>();
         for (const name of selection) {
           const lower = name.toLowerCase();
@@ -546,6 +524,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
               : canonical;
           if ("serverName" in resolved && diagnosticServerNames.has(resolved.serverName)) {
             attributedServers.add(resolved.serverName);
+            failedTools.add(lower);
           }
         }
         const relevant = diagnostics.filter(
@@ -553,7 +532,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
             (dependsOnMcp && isRuntimeWideDiagnostic(diagnostic)) ||
             attributedServers.has(diagnostic.serverName),
         );
-        return buildDetails(relevant, true);
+        return buildDetails(relevant, true, failedTools);
       }
       const selected = new Set(allowed.map((tool) => getPluginToolMeta(tool)?.mcp?.serverName));
       return buildDetails(

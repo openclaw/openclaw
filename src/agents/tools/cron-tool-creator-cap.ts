@@ -384,30 +384,16 @@ export function applyCronToolDefaults(
 
 const CRON_DISCOVERY_FAILURE_TARGETS = Symbol.for("openclaw.cronDiscoveryFailureTargets");
 
-type CronDiscoveryFailureTargets = {
-  failedTools: readonly string[];
-  failedSafeServers: readonly string[];
-  runtimeWide: boolean;
-};
-
-function readCronDiscoveryFailureTargets(error: Error): CronDiscoveryFailureTargets | undefined {
-  const candidate = (error as unknown as Record<symbol, unknown>)[CRON_DISCOVERY_FAILURE_TARGETS];
-  if (
-    !isRecord(candidate) ||
-    !Array.isArray(candidate.failedTools) ||
-    !Array.isArray(candidate.failedSafeServers)
-  ) {
+function readFailedCronTools(error: Error): Set<string> | undefined {
+  const targets = (error as unknown as Record<symbol, unknown>)[CRON_DISCOVERY_FAILURE_TARGETS];
+  if (!isRecord(targets) || !Array.isArray(targets.failedTools)) {
     return undefined;
   }
-  return {
-    failedTools: candidate.failedTools.filter(
-      (entry): entry is string => typeof entry === "string",
-    ),
-    failedSafeServers: candidate.failedSafeServers.filter(
-      (entry): entry is string => typeof entry === "string",
-    ),
-    runtimeWide: candidate.runtimeWide === true,
-  };
+  return new Set(
+    targets.failedTools
+      .filter((entry): entry is string => typeof entry === "string")
+      .map(normalizeToolPolicyName),
+  );
 }
 
 function escapeRegExp(value: string): string {
@@ -429,68 +415,30 @@ export function annotateDefaultCronToolDiscoveryError(
   if (!selection?.length || !addedDefaults?.length || aborted || !(error instanceof Error)) {
     return error;
   }
-  const addedSet = new Set(addedDefaults.map(normalizeToolPolicyName));
-  const explicitSelection = selection
-    .map(normalizeToolPolicyName)
-    .filter((name) => !addedSet.has(name));
-  const explicitMcpServers = new Set(
-    explicitSelection
-      .filter((name) => name.includes("__"))
-      .map((name) => name.slice(0, name.indexOf("__"))),
-  );
-  const explicitHasMcp = explicitMcpServers.size > 0;
-  const targets = readCronDiscoveryFailureTargets(error);
-  let blamedDefaults: string[];
-  if (targets) {
-    const failedTools = new Set(targets.failedTools.map(normalizeToolPolicyName));
-    const failedSafeServers = new Set(targets.failedSafeServers.map(normalizeToolPolicyName));
-    blamedDefaults = addedDefaults.filter((rawName) => {
-      const name = normalizeToolPolicyName(rawName);
-      if (!name) {
-        return false;
-      }
-      if (failedTools.has(name)) {
-        return true;
-      }
-      const sepIndex = name.indexOf("__");
-      if (sepIndex <= 0) {
-        return false;
-      }
-      const server = name.slice(0, sepIndex);
-      if (!explicitMcpServers.has(server) && failedSafeServers.has(server)) {
-        return true;
-      }
-      return targets.runtimeWide && !explicitHasMcp;
-    });
-  } else {
-    const lowerMessage = error.message.toLowerCase();
-    const mentionsMcp = lowerMessage.includes("mcp");
-    blamedDefaults = addedDefaults.filter((rawName) => {
-      const name = normalizeToolPolicyName(rawName);
-      if (!name) {
-        return false;
-      }
-      if (messageMentionsExactIdentifier(lowerMessage, name)) {
-        return true;
-      }
-      const sepIndex = name.indexOf("__");
-      if (sepIndex <= 0) {
-        return false;
-      }
-      const server = name.slice(0, sepIndex);
-      const tool = name.slice(sepIndex + 2);
-      if (tool && messageMentionsExactIdentifier(lowerMessage, `${server}/${tool}`)) {
-        return true;
-      }
-      if (
-        !explicitMcpServers.has(server) &&
-        (lowerMessage.includes(`${server}:`) || lowerMessage.includes(`${server}/`))
-      ) {
-        return true;
-      }
-      return mentionsMcp && !explicitHasMcp;
-    });
-  }
+  const failed = readFailedCronTools(error);
+  const message = error.message.toLowerCase();
+  const blamedDefaults = addedDefaults.filter((rawName) => {
+    const name = normalizeToolPolicyName(rawName);
+    if (!name || failed) {
+      return failed?.has(name) ?? false;
+    }
+    if (messageMentionsExactIdentifier(message, name)) {
+      return true;
+    }
+    const [server, tool, nested] = name.split("__");
+    return Boolean(
+      server &&
+      tool &&
+      nested === undefined &&
+      (messageMentionsExactIdentifier(message, server + "/" + tool) ||
+        (messageMentionsExactIdentifier(message, server + ":") &&
+          !selection.some(
+            (other) =>
+              normalizeToolPolicyName(other) !== name &&
+              normalizeToolPolicyName(other).startsWith(server + "__"),
+          ))),
+    );
+  });
   if (blamedDefaults.length === 0) {
     return error;
   }

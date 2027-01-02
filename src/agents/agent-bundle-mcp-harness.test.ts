@@ -780,6 +780,10 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
       expect(result.scheduledNotice!(["mail-team__inbox"], creator)).toContain(
         "mail.team: offline",
       );
+      expect(
+        result.scheduledNoticeDetails!(["mail-team__inbox", "mail-team-2__ping"], creator)
+          ?.failedTools,
+      ).toEqual(["mail-team__inbox"]);
       expect(result.scheduledNotice!(["mail-team-2__missing"], creator)).not.toContain(
         "mail.team:",
       );

@@ -771,6 +771,26 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     }
   });
 
+  it.each([
+    ["offline", "Check the MCP server connection"],
+    [
+      "requires interactive Codex approval (prompt)",
+      "Remove the tool requiring interactive approval",
+    ],
+  ])("does not suggest signing in for %s", async (reason, advice) => {
+    const params = createMcpAuthorityParams(true);
+    admitLocalOperatorCronAuthority(params);
+    mcpMocks.staticDiagnosticNotice = `Configured MCP is incomplete: fake: ${reason}.`;
+    const { finish } = await startMcpAttempt(params);
+    try {
+      const failure = mcpMocks.authorityResolvers[0]!();
+      await expect(failure).rejects.toThrow(advice);
+      await expect(failure).rejects.not.toThrow(/sign in/i);
+    } finally {
+      await finish();
+    }
+  });
+
   it.each(["visible", "inherited"] as const)(
     "isolates visible tools from failed MCP discovery when %s tools are requested first",
     async (first) => {

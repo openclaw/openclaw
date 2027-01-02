@@ -805,15 +805,21 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           options?.signal?.throwIfAborted();
           const failure = scopedNoticeFailure(materialized, options?.toolsAllow, authorityTools);
           if (failure?.notice) {
+            const recovery = /requires interactive (?:Codex )?approval/i.test(failure.notice)
+              ? "Remove the tool requiring interactive approval or select a tool approved for scheduled use."
+              : /authentication required|unauthorized|HTTP 401/i.test(failure.notice)
+                ? "Sign in to the affected MCP server and retry."
+                : "Check the MCP server connection and configuration, then retry.";
+            const alternative = options?.toolsAllow?.length
+              ? ""
+              : " Alternatively, provide an explicit finite toolsAllow list containing only currently visible tools.";
             const error = new Error(
-              `${failure.notice} Sign in to the affected MCP server and retry, or provide an explicit finite toolsAllow list containing only currently visible tools. No automation changes were saved.`,
+              `${failure.notice} ${recovery}${alternative} No automation changes were saved.`,
             );
             if ("failedTools" in failure) {
               Object.defineProperty(error, Symbol.for("openclaw.cronDiscoveryFailureTargets"), {
                 value: {
                   failedTools: failure.failedTools,
-                  failedSafeServers: failure.failedSafeServers,
-                  runtimeWide: failure.runtimeWide,
                 },
                 enumerable: false,
               });

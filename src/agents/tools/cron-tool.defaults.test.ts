@@ -229,13 +229,27 @@ it("scopes finite discovery on create (including conditional triggers) and attri
         resolveCreatorToolAuthority: async () => {
           const err = new Error("blocked/read: requires interactive Codex approval (prompt).");
           Object.defineProperty(err, Symbol.for("openclaw.cronDiscoveryFailureTargets"), {
-            value: { failedTools: ["blocked__read"], failedSafeServers: [], runtimeWide: false },
+            value: { failedTools: ["blocked__read"] },
           });
           throw err;
         },
       },
     ),
   ).rejects.toThrow(/^blocked\/read: requires interactive Codex approval \(prompt\)\.$/);
+
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["mail__team__ping"] } });
+  await expect(
+    executeCron(
+      { action: "add", job: job(["mail__read"]) },
+      {
+        ...creator,
+        creatorToolAllowlist: ["read"],
+        resolveCreatorToolAuthority: async () => {
+          throw new Error("Configured MCP is incomplete: mail: offline.");
+        },
+      },
+    ),
+  ).rejects.toThrow(/^Configured MCP is incomplete: mail: offline\.$/);
 
   setRuntimeConfigSnapshot({ cron: { defaultTools: ["mail-team__ping"] } });
   await expect(
@@ -248,9 +262,7 @@ it("scopes finite discovery on create (including conditional triggers) and attri
           const err = new Error("Configured MCP is incomplete: mail.team: offline.");
           Object.defineProperty(err, Symbol.for("openclaw.cronDiscoveryFailureTargets"), {
             value: {
-              failedTools: [],
-              failedSafeServers: ["mail-team", "mail.team"],
-              runtimeWide: false,
+              failedTools: ["mail-team__ping"],
             },
           });
           throw err;
@@ -328,7 +340,7 @@ it("keeps broad discovery for bundle-mcp and bare plugin groups, and refreshes M
         resolveCreatorToolAuthority: async () => {
           const err = new Error("blocked/read: requires interactive Codex approval (prompt).");
           Object.defineProperty(err, Symbol.for("openclaw.cronDiscoveryFailureTargets"), {
-            value: { failedTools: ["blocked__read"], failedSafeServers: [], runtimeWide: false },
+            value: { failedTools: ["blocked__read"] },
           });
           throw err;
         },
