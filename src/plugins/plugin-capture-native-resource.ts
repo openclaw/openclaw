@@ -82,6 +82,7 @@ export function createNativeWorkerResource(
     available = false;
   });
   let pending = Promise.resolve();
+  const nativeRequests = new Map<number, Promise<void>>();
   const execute = async ({ id, command }: PluginCaptureResourceRequest) => {
     if (closed) {
       throw new Error("Plugin capture resource has closed");
@@ -190,8 +191,8 @@ export function createNativeWorkerResource(
       owned.sources.delete(command.captureId);
       for (const [rootId, entry] of owned.roots) {
         if (entry.captureId === command.captureId && !entry.announced) {
-          await entry.root.disposeAsync();
           owned.roots.delete(rootId);
+          await entry.root.disposeAsync();
         }
       }
     } else if (command.type === "commit-native") {
@@ -201,36 +202,52 @@ export function createNativeWorkerResource(
       }
       entry.root.commit();
     } else {
-      await owned.roots.get(command.rootId)?.root.disposeAsync();
+      const entry = owned.roots.get(command.rootId);
       owned.roots.delete(command.rootId);
+      await entry?.root.disposeAsync();
     }
     return {};
+  };
+  const respond = async (request: PluginCaptureResourceRequest) => {
+    let reply: PluginCaptureResourceReply;
+    try {
+      reply = { id: request.id, ok: true, ...(await execute(request)) };
+    } catch (error) {
+      reply = {
+        id: request.id,
+        ok: false,
+        error: encodeNativeWorkerFailure(error),
+        ...(isPluginSourceAcquisitionError(error)
+          ? { sourceAcquisitionFailure: true as const }
+          : {}),
+      };
+    }
+    if (available) {
+      try {
+        port.postMessage(reply);
+      } catch {
+        available = false;
+      }
+    }
   };
   const receive = (value: unknown) => {
     // SAFETY: The paired capture client is this private port's only producer.
     const request = value as PluginCaptureResourceRequest;
-    pending = pending.then(async () => {
-      let reply: PluginCaptureResourceReply;
-      try {
-        reply = { id: request.id, ok: true, ...(await execute(request)) };
-      } catch (error) {
-        reply = {
-          id: request.id,
-          ok: false,
-          error: encodeNativeWorkerFailure(error),
-          ...(isPluginSourceAcquisitionError(error)
-            ? { sourceAcquisitionFailure: true as const }
-            : {}),
-        };
-      }
-      if (available) {
-        try {
-          port.postMessage(reply);
-        } catch {
-          available = false;
+    const { command } = request;
+    if (command.type !== "commit-native" && command.type !== "release-native") {
+      pending = pending.then(() => respond(request));
+      return;
+    }
+    const { rootId } = command;
+    const previous = nativeRequests.get(rootId) ?? pending;
+    const task = previous
+      .then(() => respond(request))
+      .finally(() => {
+        if (nativeRequests.get(rootId) === task) {
+          nativeRequests.delete(rootId);
         }
-      }
-    });
+      });
+    nativeRequests.set(rootId, task);
   };
   port.on("message", receive);
   return {
@@ -238,7 +255,7 @@ export function createNativeWorkerResource(
       if (closed) {
         return;
       }
-      await pending;
+      await Promise.all([pending, ...nativeRequests.values()]);
       if (config.role === "owner") {
         if (owned.borrowers || owned.sources.size || owned.roots.size) {
           throw new Error("Plugin capture owner still has retained resources");

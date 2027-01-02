@@ -14,7 +14,7 @@ import type { PluginCacheManagement } from "./plugin-cache-management.js";
 import type { PluginCacheMetadata } from "./plugin-cache-metadata.js";
 import type { PluginCacheSdk } from "./plugin-cache-sdk.js";
 import type { PluginInstanceResource, PluginModuleLoaderOwner } from "./plugin-instance.types.js";
-import type { AdmissionState } from "./plugin-native-admission-state.types.js";
+import type { AdmissionScope } from "./plugin-native-admission-state.types.js";
 
 export type PluginRootCacheRecord = PluginRootArtifactCache & {
   rootDir: string;
@@ -36,12 +36,7 @@ export interface PluginCache
   retireRegistryLoads?: () => Promise<PluginHostCleanupResult>;
   setupModules: Map<string, PluginModuleLoaderOwner>;
   instances: Set<PluginInstanceResource>;
-  sourceAdmissions?: {
-    held: Set<AdmissionState>;
-    views: Map<string, AdmissionState>;
-    invalidate(): void;
-    dispose(): Promise<void>;
-  };
+  sourceAdmissions?: AdmissionScope;
   inspectionNativeEsmPolicy?: InspectionNativeEsmPolicy & { viewKeys: ReadonlySet<string> };
   retirement?: Promise<PluginHostCleanupResult>;
   [Symbol.asyncDispose](): Promise<void>;

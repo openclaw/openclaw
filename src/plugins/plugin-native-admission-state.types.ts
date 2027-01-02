@@ -14,6 +14,21 @@ import type {
   PluginSourceAdmissionReceipt,
 } from "./plugin-source-admission.types.js";
 
+export type AdmissionScope = {
+  held: Set<AdmissionState>;
+  views: Map<string, AdmissionState>;
+  retiring: Set<Promise<void>>;
+  invalidate(): void;
+  dispose(): Promise<void>;
+};
+
+export type AdmissionConsumerRecord = {
+  receipts: Set<string>;
+  namespaces: Set<string>;
+  paths: Set<string>;
+  roots: Set<PluginNativeCaptureRoot>;
+};
+
 export type AdmissionState = {
   readonly viewKey: string;
   readonly captureStorage: PluginSourceCaptureStorage;
@@ -30,6 +45,7 @@ export type AdmissionState = {
   >;
   managedRoots: Map<string, "retained-npm" | "installed">;
   receipts: Map<string, PluginSourceAdmissionReceipt>;
+  unindexedPluginIds: WeakMap<PluginSourceAdmissionReceipt, string>;
   receiptInventoryComplete: boolean;
   files: Map<string, PluginNativeArtifactFact>;
   namespaces: Map<string, PluginNativeNamespaceFact>;
@@ -38,6 +54,11 @@ export type AdmissionState = {
   pending: Set<Promise<void>>;
   publications: Map<string, { data: PluginSourceAdmissionPublication; run(): Promise<void> }>;
   publishing: Set<string>;
-  borrowers: Set<object>;
+  inFlightPublications: Set<PluginSourceAdmissionReceipt>;
+  borrowers: Set<AdmissionScope>;
+  consumers: Set<AdmissionConsumerRecord>;
+  invalidatedScopes: Set<AdmissionScope>;
+  retiring: Set<Promise<void>>;
+  disposal?: Promise<void>;
   inspectionNativeEsm?: InspectionNativeEsmRetention;
 };

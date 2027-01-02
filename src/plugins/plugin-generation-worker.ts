@@ -1,6 +1,7 @@
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
+import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
@@ -45,11 +46,14 @@ import {
   PluginSourceRecoveryUnavailableError,
 } from "./plugin-instance-error.js";
 import {
+  acquirePluginNativeAdmissionConsumer,
   adoptPluginNativeAdmissions,
+  capturePluginNativeAdmissionInputs,
   nativeAdmissionStateFor,
-  settlePluginNativeAdmissionState,
+  settlePluginNativeAdmissionPublications,
   type PluginNativeAdmissionTransfer,
 } from "./plugin-native-admission-state.js";
+import { retainPluginNativeRoot } from "./plugin-native-root-lease.js";
 import { PluginSnapshotDependencyError } from "./plugin-snapshot-dependency-error.js";
 import { withPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
 import { createPluginSourceAdmissionPublisher } from "./plugin-source-admission-store.js";
@@ -69,6 +73,7 @@ export type PreparedPluginGenerationArtifact = {
   hostRoot?: string;
 };
 type PreparationParameters = {
+  pluginId?: string;
   rootDir: string;
   source: string | readonly string[];
   hostRoot?: string;
@@ -110,6 +115,7 @@ export async function preparePluginGenerationArtifact(
         owner,
         JSON.stringify([
           rootDir,
+          params.pluginId,
           params.standalone ? params.source : undefined,
           params.bundledReload,
           params.hostRoot,
@@ -162,9 +168,10 @@ export async function preparePluginGenerationArtifact(
   }
   const { captureRoot, entryFile, bundledReloadSource } = prepared.captureInput;
   let moduleSource: ((filename: string) => string) | undefined;
+  let releaseAdmission: (() => Promise<void>) | undefined;
   const create = (resolveInput?: (filename: string) => string) =>
     createPluginGenerationArtifactSteps(
-      custody.source.frozenSource?.rootDir ?? captureRoot,
+      { rootDir: custody.source.frozenSource?.rootDir ?? captureRoot, pluginId: params.pluginId },
       custody.source.frozenSource ? undefined : entryFile,
       (run) => run(),
       (filename) => moduleSource?.(filename) ?? filename,
@@ -176,7 +183,9 @@ export async function preparePluginGenerationArtifact(
       true,
       false,
       resolveInput,
-      "caller",
+      (release) => {
+        releaseAdmission = release;
+      },
     );
   const steps = custody.source.frozenSource
     ? createPluginFrozenGenerationSteps(custody.source.frozenSource, create, "caller")
@@ -197,7 +206,7 @@ export async function preparePluginGenerationArtifact(
     if (source && step.value.sourceDigest !== source.sourceDigest) {
       throw new Error("Plugin source custody digest changed during preparation");
     }
-    await settlePluginNativeAdmissionState(admission);
+    await settlePluginNativeAdmissionPublications(admission);
     return {
       artifact: step.value,
       hostRoot: params.hostRoot,
@@ -206,7 +215,11 @@ export async function preparePluginGenerationArtifact(
       },
     };
   } catch (error) {
-    await custody.source.disposeAsync();
+    try {
+      await custody.source.disposeAsync();
+    } finally {
+      await releaseAdmission?.();
+    }
     throw error;
   }
 }
@@ -295,6 +308,9 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
   const readOnly = isArtifactPreservingStateRead();
   const admission = nativeAdmissionStateFor();
   const nativeRoots = createPluginGenerationNativeRoots();
+  const admissionConsumer = acquirePluginNativeAdmissionConsumer(admission, (root) => {
+    nativeRoots.adopt(retainPluginNativeRoot(root));
+  });
   const admissionRoots = new Set(
     (params.inspection?.entries ?? [params]).map(({ rootDir }) => path.resolve(rootDir)),
   );
@@ -303,11 +319,21 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
   let releasedRoot: Promise<void> | undefined;
   let transferredNative: PluginSourceCustodyFork["source"]["native"];
   const releaseRoot = () =>
-    (releasedRoot ??= Promise.all([
-      transferredNative?.disposeAsync(),
-      nativeRoots.close(),
-      shared.captures.releaseSource(captureId),
-    ]).then(() => {}));
+    (releasedRoot ??= (async () => {
+      try {
+        await Promise.all([
+          transferredNative?.disposeAsync(),
+          nativeRoots.close(),
+          shared.captures.releaseSource(captureId),
+        ]);
+      } finally {
+        if (params.inspection?.kind === "sources") {
+          admissionConsumer.releaseInBackground();
+        } else {
+          await admissionConsumer.releaseAsync();
+        }
+      }
+    })());
   const { port1, port2 } = new MessageChannel();
   let resources = 0;
   let pending = 0;
@@ -370,17 +396,19 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         if (pending) {
           await (drained ??= createDeferredCore()).promise;
         }
-        await pool.closeResources(String(captureId));
-        await releaseRoot();
+        const errors: unknown[] = [];
+        await pool.closeResources(String(captureId)).catch((error: unknown) => errors.push(error));
+        await releaseRoot().catch((error: unknown) => errors.push(error));
         shared.clients.delete(captureId);
         if (!shared.clients.size) {
           if (owner.pool === shared) {
             owner.pool = undefined;
           }
-          await pool.close();
+          await pool.close().catch((error: unknown) => errors.push(error));
         }
-        owner.clients.delete(close);
+        throwCollectedErrors(errors, "Plugin preparation cleanup failed");
       } finally {
+        owner.clients.delete(close);
         port1.close();
       }
     })());
@@ -409,6 +437,11 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         throw new Error("Host-owned native leases cannot enter plugin preparation");
       },
       importRoot: (id) => nativeRoots.retain(id),
+      retainByDirectory: (directory) =>
+        nativeRoots.retainByDirectory(directory) ??
+        (params.sourceCustodyId === undefined
+          ? undefined
+          : shared.clients.get(params.sourceCustodyId)?.retainNativeRoot(directory)),
     },
   );
   function accept(
@@ -447,6 +480,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         // SAFETY: The matching worker encodes only PluginNativeAdmissionTransfer in this field.
         codec.decode(reply.admission) as PluginNativeAdmissionTransfer,
         publishAdmission,
+        admissionConsumer,
       );
     }
     return codec.decode(reply.value);
@@ -481,7 +515,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       );
       pendingNativeLoads.clear();
       const value = accept(await task.result, metrics);
-      await settlePluginNativeAdmissionState(admission);
+      await settlePluginNativeAdmissionPublications(admission);
       return value;
     } finally {
       try {
@@ -569,11 +603,25 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       bundledReloadSource,
     });
     const entryFile = params.standalone && !bundledReloadSource ? params.source : entries;
+    const receipts: typeof admission.receipts = new Map();
+    for (const [key, receipt] of admission.receipts) {
+      if (!admissionPrefixes.some((prefix) => key.startsWith(prefix))) {
+        continue;
+      }
+      receipts.set(key, receipt);
+      admissionConsumer.trackReceipt(key);
+      for (const fact of Object.values(receipt.nativeArtifacts)) {
+        admissionConsumer.trackNamespace(fact.namespace);
+        admissionConsumer.trackPath(fact.capturedPath);
+      }
+    }
+    using inputs = capturePluginNativeAdmissionInputs(admission);
     const artifact = await request({
       operation: "capture",
       captureId,
       progressSignal: waitSignal,
       rootDir: captureRoot,
+      pluginId: params.pluginId,
       entryFile,
       hostRoot: params.hostRoot,
       bundledReloadSource,
@@ -591,13 +639,9 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       admission: {
         owners: new Map([...admission.owners].filter(([rootDir]) => admissionRoots.has(rootDir))),
         managedRoots: admission.managedRoots,
-        receipts: new Map(
-          [...admission.receipts].filter(([key]) =>
-            admissionPrefixes.some((prefix) => key.startsWith(prefix)),
-          ),
-        ),
-        files: admission.files,
-        namespaces: admission.namespaces,
+        receipts,
+        files: inputs.files,
+        namespaces: inputs.namespaces,
       },
     });
     return {

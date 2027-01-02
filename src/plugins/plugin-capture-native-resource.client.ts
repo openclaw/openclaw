@@ -175,7 +175,11 @@ export async function createPluginCaptureOwner(
           }
           try {
             await client.request({ type: "release-native", rootId });
-            roots.delete(rootId);
+          } catch (error) {
+            errors.push(error);
+          }
+          roots.delete(rootId);
+          try {
             await closeWhenReleased();
           } catch (error) {
             errors.push(error);
@@ -189,8 +193,13 @@ export async function createPluginCaptureOwner(
           void committed.catch(() => {});
           return committed;
         },
-        dispose() {
-          void dispose().catch((error: unknown) => process.emitWarning(String(error)));
+        dispose(track?: (cleanup: Promise<void>) => void) {
+          const cleanup = dispose();
+          if (track) {
+            track(cleanup);
+          } else {
+            void cleanup.catch((error: unknown) => process.emitWarning(String(error)));
+          }
         },
         disposeAsync: dispose,
       };

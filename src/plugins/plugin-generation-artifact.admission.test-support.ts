@@ -68,5 +68,13 @@ export function createFixture(
       ),
     ],
   });
-  return { root, installRoot, entry, filename, bytes, index };
+  return {
+    root,
+    installRoot,
+    entry,
+    filename,
+    bytes,
+    index,
+    admission: { rootDir: root, pluginId: "fixture" },
+  };
 }

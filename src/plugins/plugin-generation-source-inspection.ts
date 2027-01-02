@@ -145,7 +145,7 @@ export function inspectPluginGenerationSources(
     const key = `${entry.rootDir}\0${entry.entryFile ?? ""}`;
     let digest = bySource.get(key);
     if (digest === undefined) {
-      const artifact = createPluginGenerationArtifact(entry.rootDir, entry.entryFile);
+      const artifact = createPluginGenerationArtifact(entry, entry.entryFile);
       try {
         digest = artifact.sourceDigest;
         bySource.set(key, digest);

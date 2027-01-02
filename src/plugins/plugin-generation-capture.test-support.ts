@@ -37,7 +37,7 @@ export function captureResources() {
       caches.push(cache);
       return cache;
     },
-    capture(cache: Cache, root: string) {
+    capture(cache: Cache, root: Parameters<typeof capturePluginGenerationArtifact>[0]) {
       return keep(withPluginCache(cache, () => capturePluginGenerationArtifact(root)));
     },
     async releaseArtifacts() {

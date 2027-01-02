@@ -208,6 +208,7 @@ export async function preparePluginSetupModuleLoader(
         const { isPackageLocalConfigRepair } = await import("./doctor-config-repair-source.js");
         assertCurrent();
         prepared = await preparePluginGenerationArtifact({
+          pluginId: record.id,
           rootDir,
           source: rootDir,
           standalone: true,
@@ -222,6 +223,7 @@ export async function preparePluginSetupModuleLoader(
         }
       }
       prepared ??= await preparePluginGenerationArtifact({
+        pluginId: record.id,
         ...(capture ??
           (options.stateOperations === false
             ? { rootDir, source: [source, rootDir], standalone: true }
