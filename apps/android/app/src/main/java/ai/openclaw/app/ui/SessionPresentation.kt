@@ -89,14 +89,33 @@ internal fun ChatSessionEntry.signal(needsDecision: Boolean = false): SessionSig
 
 internal fun sessionSignalLabel(signal: SessionSignal): String =
   when (signal) {
-    SessionSignal.Decision -> nativeString("Needs attention")
-    SessionSignal.Failed -> nativeString("Run failed")
-    SessionSignal.Queued -> nativeString("Queued")
-    SessionSignal.Working -> nativeString("Working")
-    SessionSignal.WaitingForCommand -> nativeString("Waiting for a background command")
-    SessionSignal.WaitingForCommandUnread ->
+    SessionSignal.Decision -> {
+      nativeString("Needs attention")
+    }
+
+    SessionSignal.Failed -> {
+      nativeString("Run failed")
+    }
+
+    SessionSignal.Queued -> {
+      nativeString("Queued")
+    }
+
+    SessionSignal.Working -> {
+      nativeString("Working")
+    }
+
+    SessionSignal.WaitingForCommand -> {
+      nativeString("Waiting for a background command")
+    }
+
+    SessionSignal.WaitingForCommandUnread -> {
       listOf(SessionSignal.WaitingForCommand, SessionSignal.Unread).joinToString(", ", transform = ::sessionSignalLabel)
-    SessionSignal.Unread -> nativeString("Unread")
+    }
+
+    SessionSignal.Unread -> {
+      nativeString("Unread")
+    }
   }
 
 @Composable
@@ -137,7 +156,9 @@ internal fun SessionSignalMark(
       }
     }
 
-    SessionSignal.Unread -> UnreadSignalDot(dotSize)
+    SessionSignal.Unread -> {
+      UnreadSignalDot(dotSize)
+    }
   }
 }
 

@@ -153,7 +153,9 @@ internal sealed class ChatTimelineItem {
 
   object Thinking : ChatTimelineItem()
 
-  data class ResultWait(val forSubagents: Boolean) : ChatTimelineItem()
+  data class ResultWait(
+    val forSubagents: Boolean,
+  ) : ChatTimelineItem()
 }
 
 internal enum class SystemDividerKind {

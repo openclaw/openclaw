@@ -1993,7 +1993,9 @@ class ChatComposerLayoutTest {
       assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
       assertEquals(
         listOf("background-command"),
-        viewModel.chatSessions.value.single { it.key == AndroidScreenshotFixture.mainSessionKey }.yieldWaitReasons,
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .yieldWaitReasons,
       )
     }
     waiting.assertDoesNotExist()
