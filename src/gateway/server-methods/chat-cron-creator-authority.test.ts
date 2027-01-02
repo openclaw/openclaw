@@ -41,16 +41,30 @@ it("gives a waiting admin the same access as a fresh message", () => {
 });
 
 it.each([
-  ["an admin from the dashboard", "control-ui", "operator.admin", "control-ui"],
-  ["a member from the dashboard", "control-ui", "operator.write", "control-ui"],
-  ["an admin from elsewhere", "internal", "operator.admin", undefined],
-] as const)("restores the dashboard origin for %s", (_label, sourceIngress, scope, origin) => {
-  const restored = {
-    ...authority("alice", scope),
-    recoverySnapshot: { sourceIngress } as AdmittedRunOperatorAuthority["recoverySnapshot"],
-  };
-  expect(getCronDashboardReadOrigin(admit(restored, true).scope!)).toBe(origin);
-});
+  ["an admin from the dashboard", true, "control-ui", "operator.admin", "control-ui"],
+  ["an admin from a native app", true, "internal", "operator.admin", "control-ui"],
+  ["a member from the dashboard", false, "control-ui", "operator.write", "control-ui"],
+  ["an admin from elsewhere", false, "internal", "operator.admin", undefined],
+  [
+    "someone in a native app who lost the admin role",
+    true,
+    "internal",
+    "operator.write",
+    undefined,
+  ],
+] as const)(
+  "restores the dashboard origin for %s",
+  (_label, automationAdmin, sourceIngress, scope, origin) => {
+    const restored = {
+      ...authority("alice", scope),
+      recoverySnapshot: {
+        automationAdmin,
+        sourceIngress,
+      } as AdmittedRunOperatorAuthority["recoverySnapshot"],
+    };
+    expect(getCronDashboardReadOrigin(admit(restored, true).scope!)).toBe(origin);
+  },
+);
 
 it("never pairs one sender's admission with another person", () => {
   const { readmit } = admit();
