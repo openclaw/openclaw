@@ -944,6 +944,7 @@ class MainViewModel internal constructor(
   internal suspend fun clearChatComposerGateway(stableId: String) {
     val gateway = stableId.trim()
     if (gateway.isEmpty()) return
+    ConversationReplyNotifier(nodeApp).retireGateway(gateway)
     shareLaunchMutex.withLock { clearChatComposerOwners { it.gatewayStableId == gateway } }
   }
 
@@ -1339,7 +1340,20 @@ class MainViewModel internal constructor(
     _requestedHomeDestination.value = destination
   }
 
-  internal fun openConversationNotification(target: ConversationNotificationTarget) {
+  internal fun restoreRejectedReply(
+    target: ConversationNotificationTarget,
+    rejectedReply: String?,
+  ) {
+    if (rejectedReply == null) return
+    val owner = target.toComposerOwner()
+    chatComposerState.textDrafts[owner] = mergeSharedChatText(rejectedReply, chatComposerState.textDrafts[owner])
+  }
+
+  internal fun openConversationNotification(
+    target: ConversationNotificationTarget,
+    rejectedReply: String? = null,
+  ) {
+    restoreRejectedReply(target, rejectedReply)
     // Like the picker, an explicit open supersedes older queued UI navigation.
     // Runtime selection separately protects already accepted connections.
     launchGatewayConnectionOperation { runtime, isCurrent ->
@@ -1764,7 +1778,7 @@ class MainViewModel internal constructor(
 
   fun forgetGateway(stableId: String) {
     launchGatewayConfigOperation { isCurrent ->
-      ensureRuntime().forgetGateway(stableId, isCurrent)
+      if (ensureRuntime().forgetGateway(stableId, isCurrent)) ConversationReplyNotifier(nodeApp).retireGateway(stableId.trim())
     }
   }
 

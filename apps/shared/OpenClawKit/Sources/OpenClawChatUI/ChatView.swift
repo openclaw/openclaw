@@ -75,6 +75,7 @@ public struct OpenClawChatView: View {
     @State private var reactionPicker: ChatReactionPickerRequest?
     #if os(iOS)
     @Environment(\.openClawChatArtifactStage) private var artifactStage
+    @Environment(\.openClawChatPane) private var chatPane
     @State private var completedMarkdown = ChatCompletedMarkdownCache()
     @State private var selectedText: ChatMessageActionText?
     @State private var focusAfterTextSelection = false
@@ -765,7 +766,9 @@ extension OpenClawChatView {
                 .chatBehaviorProbeScroll()
                 #if os(iOS)
                 .background(alignment: .top) {
-                    ChatPaneAnchor(part: .column).frame(height: 0).chatColumn(self.columnLayout)
+                    if self.chatPane != nil {
+                        ChatPaneAnchor(part: .column).frame(height: 0).chatColumn(self.columnLayout)
+                    }
                 }
                 .modifier(ChatTranscriptTimeReveal(margin: self.columnLayout.margin))
                 // Off while typing: the keyboard owns that edge, and a pull there should not leave the draft.
@@ -1040,7 +1043,7 @@ extension OpenClawChatView {
                             .padding(.vertical, Layout.messageSpacing / 2)
                     }
                 }
-                .background { if inputs.isOwnMessage(cell) { ChatPaneAnchor(part: .ownMessage) } }
+                .background { if self.chatPane != nil, inputs.isOwnMessage(cell) { ChatPaneAnchor(part: .ownMessage) } }
             }
         }
         ForEach(shown[..<split]) { row($0) }
@@ -1164,13 +1167,13 @@ extension OpenClawChatView {
             ChatSystemNoticeRow(notice: notice)
                 .frame(maxWidth: .infinity)
                 #if os(iOS)
-                .background { ChatPaneAnchor(part: .centeredRow) }
+                .background { if self.chatPane != nil { ChatPaneAnchor(part: .centeredRow) } }
                 #endif
         case let .historyDivider(divider):
             ChatHistoryDividerRow(divider: divider)
                 .frame(maxWidth: .infinity)
                 #if os(iOS)
-                .background { ChatPaneAnchor(part: .centeredRow) }
+                .background { if self.chatPane != nil { ChatPaneAnchor(part: .centeredRow) } }
                 #endif
         #if os(iOS)
         case let .pluginViews(views):
