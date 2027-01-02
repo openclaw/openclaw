@@ -1,6 +1,7 @@
 import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
+import { isValidProfileName } from "../cli/profile-name.js";
 import { getSelectedCliProfile } from "../cli/profile.js";
 import {
   describeGatewayNodeVersionRepair,
@@ -32,10 +33,20 @@ import type { GatewayInstallPlan } from "./daemon-install-plan.shared.js";
 
 function formatServiceCommand(command: string): string {
   const profile = getSelectedCliProfile();
-  return formatRecoveryCommand(command, {
+  const formatted = formatRecoveryCommand(command, {
     OPENCLAW_PROFILE: profile,
     OPENCLAW_CONTAINER_HINT: profile ? undefined : process.env.OPENCLAW_CONTAINER_HINT,
   });
+  if (formatted !== command) {
+    return formatted;
+  }
+  const inherited = process.env.OPENCLAW_PROFILE?.trim();
+  if (!inherited || !isValidProfileName(inherited)) {
+    return command;
+  }
+  return process.platform === "win32"
+    ? `cmd.exe /d /c "set OPENCLAW_PROFILE=${inherited}&&${command}"`
+    : `env OPENCLAW_PROFILE=${inherited} ${command}`;
 }
 
 export function formatServiceConfigIssues(issues: ServiceConfigIssue[]): string[] {

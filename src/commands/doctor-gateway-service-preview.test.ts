@@ -39,7 +39,6 @@ it.each([
   ["work", undefined, "openclaw --profile work"],
   ["default", "ignored", "openclaw --profile default"],
   ["dev", undefined, "openclaw --profile dev"],
-  [undefined, undefined, "openclaw"],
   [undefined, "sample", "openclaw --container sample"],
 ] as const)(
   "keeps service recovery on %s with container hint %s",
@@ -61,6 +60,46 @@ it.each([
           );
         }
         expect(mocks.install).not.toHaveBeenCalled();
+      },
+    );
+  },
+);
+
+it("keeps a one-command profile on service advice after the environment is restored", async () => {
+  vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(undefined);
+  const onFinding = vi.fn();
+  await withEnvAsync({ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, async () => {
+    reportGatewayServiceFailure("Service repair blocked", makeDoctorIo(), onFinding);
+    noteDeclinedGatewayServiceRepair(true, null);
+  });
+  const replay = (command: string) =>
+    process.platform === "win32"
+      ? `cmd.exe /d /c "set OPENCLAW_PROFILE=work&&openclaw ${command}"`
+      : `env OPENCLAW_PROFILE=work openclaw ${command}`;
+  for (const command of ["gateway status --deep", "doctor --fix"]) {
+    expectPartialCall(onFinding, { fixHint: expect.stringContaining(replay(command)) });
+  }
+  for (const command of ["doctor --fix", "gateway install --force"]) {
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining(replay(command)),
+      "Gateway service config",
+    );
+  }
+  expect(mocks.install).not.toHaveBeenCalled();
+});
+
+it.each([undefined, "invalid profile"])(
+  "omits an unset or invalid profile (%s)",
+  async (profile) => {
+    vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(undefined);
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined },
+      async () => {
+        noteDeclinedGatewayServiceRepair(false, null);
+        expect(mocks.note).toHaveBeenCalledWith(
+          expect.stringContaining("`openclaw gateway install --force`"),
+          "Gateway service config",
+        );
       },
     );
   },
