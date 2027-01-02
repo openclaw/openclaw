@@ -14,6 +14,9 @@ function compareParsedJson(parsed: unknown, target: unknown, depth: number): boo
   if (depth > MAX_STRUCTURAL_DEPTH) {
     return undefined;
   }
+  if (typeof parsed === "number" && !Number.isFinite(parsed)) {
+    return undefined;
+  }
   if (typeof target === "number") {
     if (!Number.isFinite(target)) {
       return undefined;

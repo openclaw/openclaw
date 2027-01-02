@@ -75,6 +75,7 @@ describe("projectMcpCallToolResult", () => {
     [{ result: 42 }, "42"],
     [{ result: "ok" }, '"ok"'],
     [{ result: "ok" }, "ok"],
+    [{ total: "Infinity" }, '{"total":1e400}'],
   ])("drops a mirror of %j: %s", (structuredContent, text) => {
     const result = projectMcpCallToolResult({
       content: [{ type: "text", text }],
