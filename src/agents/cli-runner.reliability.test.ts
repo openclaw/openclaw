@@ -46,6 +46,7 @@ import type { RunExit } from "../process/supervisor/types.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import * as sleepModule from "../utils/sleep.js";
@@ -1297,6 +1298,48 @@ describe("runCliAgent reliability", () => {
         clock.mockRestore();
         stopDiagnostics();
       }
+    },
+  );
+
+  it.each([
+    { stdout: "", expectsCompletionMessage: true },
+    { stdout: SILENT_REPLY_TOKEN, expectsCompletionMessage: true },
+    { stdout: "", expectsCompletionMessage: undefined },
+    { stdout: SILENT_REPLY_TOKEN, expectsCompletionMessage: false },
+  ])(
+    "settles a Talk CLI final '$stdout' with expectsCompletionMessage=$expectsCompletionMessage",
+    async ({ stdout, expectsCompletionMessage }) => {
+      const child = { runId: "child", childSessionKey: "agent:main:subagent:child" };
+      mockCapturedRun({ stdout }, (captureKey) => {
+        if (expectsCompletionMessage !== undefined) {
+          completeCapturedToolCall(
+            { captureKey, toolName: "sessions_spawn", args: { task: "review" } },
+            { details: { status: "accepted", ...child, expectsCompletionMessage } },
+          );
+        }
+      });
+      const context = capturedContext(
+        { sessionKey: "agent:main:main" },
+        {
+          messageChannel: "webchat",
+          terminalReplyExpectation: "result-required",
+          inputProvenance: {
+            kind: "internal_system",
+            sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+          },
+        },
+      );
+
+      const run = runPreparedCliAgent(context);
+      if (!expectsCompletionMessage) {
+        await expect(run).rejects.toMatchObject({ reason: "empty_response" });
+        return;
+      }
+      const result = await run;
+      expect(result.meta.error).toBeUndefined();
+      expect(result.meta.continuationPending).toBe(true);
+      expect(result.acceptedSessionSpawns).toEqual([{ ...child, expectsCompletionMessage: true }]);
+      expect(result.payloads).toBeUndefined();
     },
   );
 
