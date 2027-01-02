@@ -113,6 +113,7 @@ it.each([
   });
   const gatewayCall: AgentHarnessQuestionGatewayCall = async (method, _options, raw) => {
     if (method === "question.request") {
+      expect(raw).toMatchObject({ runId: "asking-run" });
       const request = z
         .object({ id: z.string(), questions: z.array(z.object({ questionId: z.string() })) })
         .parse(raw);
@@ -134,6 +135,7 @@ it.each([
   };
   const result = await createMcpClientElicitationHandler({
     sessionKey: "agent:main:telegram:direct:test",
+    runId: "asking-run",
     assertCurrent() {},
     gatewayCall,
     delivery: { onPartialReply: otherRoute, onToolResult: otherRoute, [route]: show },

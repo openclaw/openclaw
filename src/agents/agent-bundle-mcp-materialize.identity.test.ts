@@ -7,6 +7,8 @@ import {
   createAgentQuestionAnswerAuthority,
   withAgentQuestionAnswerAuthority,
 } from "./harness/host-private-capabilities.js";
+import { createOperationalRunInstanceRef } from "./operational-run-instance.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   release: vi.fn(),
@@ -136,6 +138,24 @@ it("prepares model-run form previews through current tool approval and preserves
     );
   });
 });
+it.each([
+  { sessionKey: "agent:main:channel", expected: "asking-run" },
+  { sessionKey: "agent:main:other", expected: undefined },
+])(
+  "binds MCP elicitation to its owning session run: $sessionKey",
+  async ({ sessionKey, expected }) => {
+    await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey,
+        operationalRunInstance: createOperationalRunInstanceRef("asking-run"),
+      },
+      () => execute(runtime(false)),
+    );
+    expect(mocks.elicitation).toHaveBeenCalledWith(expect.objectContaining({ runId: expected }));
+  },
+);
+
 it("uses the admitted question creator profile rather than the transport sender for private Apps", async () => {
   const authority = createAgentQuestionAnswerAuthority({
     sessionKey: "agent:main:channel",

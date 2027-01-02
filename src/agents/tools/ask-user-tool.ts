@@ -571,6 +571,7 @@ export function createAskUserTool(params: {
           registerPendingAgentQuestion({
             questionId,
             sessionKey,
+            runId: params.runId,
             questions: normalized.questions.map(({ questionId: id, ...question }) => ({
               ...question,
               id,
@@ -628,13 +629,14 @@ export function createAskUserTool(params: {
           cancelOnAbort();
           signal.throwIfAborted();
         }
-        const answerPromise = gatewayCall(
-          "question.waitAnswer",
-          { timeoutMs: timeoutMs + QUESTION_RPC_GRACE_MS },
-          { id: questionId, timeoutMs, includeResolutionId: true },
-          signal ? { signal } : undefined,
-        ).finally(prompt.close) as Promise<QuestionWaitAnswerResult>;
-        state.claim.setAnswer(answerPromise);
+        const answerPromise = state.claim.setAnswer(
+          gatewayCall(
+            "question.waitAnswer",
+            { timeoutMs: timeoutMs + QUESTION_RPC_GRACE_MS },
+            { id: questionId, timeoutMs, includeResolutionId: true },
+            signal ? { signal } : undefined,
+          ).finally(prompt.close) as Promise<QuestionWaitAnswerResult>,
+        );
         delivery.markReady();
         if (delivery.hasSubscriber) {
           const promptDeliveryPromise = delivery.waitForDelivery(signal);
