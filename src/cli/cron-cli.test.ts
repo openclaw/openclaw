@@ -11,6 +11,8 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { registerCronCli } from "./cron-cli.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
+import { createProgramContext } from "./program/context.js";
+import { setProgramContext } from "./program/program-context.js";
 
 const mocks = vi.hoisted(() => {
   const defaultRuntime = {
@@ -46,7 +48,10 @@ const defaultGatewayMock = async (method: string, _opts: unknown, params?: unkno
 };
 callGatewayFromCli.mockImplementation(defaultGatewayMock);
 
-afterEach(vi.useRealTimers);
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 vi.mock("./gateway-rpc.js", async () => {
   const actual = await vi.importActual<typeof import("./gateway-rpc.js")>("./gateway-rpc.js");
@@ -974,4 +979,90 @@ it.each([
   await expectCronCommandExit(args);
   expectRuntimeErrorContaining(error);
   expect(callGatewayFromCli).not.toHaveBeenCalled();
+});
+
+it("keeps explicit profile or container targets in the cron and automations help upgrade tip without promoting inherited profiles", async () => {
+  const cases = [
+    {
+      inheritedProfile: undefined,
+      explicitProfile: "work-demo",
+      container: undefined,
+      expected: "openclaw --profile work-demo doctor --fix",
+    },
+    {
+      inheritedProfile: "work-demo",
+      explicitProfile: "work-demo",
+      container: undefined,
+      expected: "openclaw --profile work-demo doctor --fix",
+    },
+    {
+      inheritedProfile: "work-demo",
+      explicitProfile: "default",
+      container: undefined,
+      expected: "openclaw --profile default doctor --fix",
+    },
+    {
+      inheritedProfile: "work-demo",
+      explicitProfile: undefined,
+      container: undefined,
+      expected: "openclaw doctor --fix",
+    },
+    {
+      inheritedProfile: undefined,
+      explicitProfile: undefined,
+      container: undefined,
+      expected: "openclaw doctor --fix",
+    },
+    {
+      inheritedProfile: undefined,
+      explicitProfile: "dev",
+      container: undefined,
+      expected: "openclaw --profile dev doctor --fix",
+    },
+    {
+      inheritedProfile: "dev",
+      explicitProfile: undefined,
+      container: undefined,
+      expected: "openclaw doctor --fix",
+    },
+    {
+      inheritedProfile: "work-demo",
+      explicitProfile: "work-demo",
+      container: "demo-box",
+      expected: "openclaw --container demo-box doctor --fix",
+    },
+    {
+      inheritedProfile: "work-demo",
+      explicitProfile: undefined,
+      container: "demo-box",
+      expected: "openclaw --container demo-box doctor --fix",
+    },
+  ];
+
+  for (const alias of ["cron", "automations"]) {
+    for (const { inheritedProfile, explicitProfile, container, expected } of cases) {
+      vi.stubEnv("OPENCLAW_PROFILE", inheritedProfile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+      const program = new Command().enablePositionalOptions().exitOverride();
+      setProgramContext(program, createProgramContext({ explicitProfile }));
+      registerCronCli(program);
+      let output = "";
+      const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        output += String(chunk);
+        return true;
+      });
+      try {
+        await expect(program.parseAsync([alias, "--help"], { from: "user" })).rejects.toMatchObject(
+          {
+            code: "commander.helpDisplayed",
+          },
+        );
+      } finally {
+        writeSpy.mockRestore();
+      }
+      expect(stripAnsi(output)).toContain(
+        `Upgrade tip: run \`${expected}\` to normalize legacy automation storage.`,
+      );
+    }
+  }
 });

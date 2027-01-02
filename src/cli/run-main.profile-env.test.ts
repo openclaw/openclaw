@@ -1,6 +1,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { prepareDoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
 import {
@@ -94,6 +95,7 @@ describe("runCli environment and passive startup", () => {
     "OPENCLAW_STATE_DIR",
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_CONTAINER",
+    "OPENCLAW_CONTAINER_HINT",
     "OPENCLAW_CLI_CONTAINER_BYPASS",
     "OPENCLAW_GATEWAY_PORT",
     "OPENCLAW_GATEWAY_URL",
@@ -261,5 +263,120 @@ describe("runCli environment and passive startup", () => {
     await expect(
       runCli(["node", "openclaw", "status", "--container", "demo", "--dev"]),
     ).rejects.toThrow("--container cannot be combined with --profile/--dev");
+  });
+
+  it("preserves inherited profile semantics and explicit selection provenance in cron and automations help", async () => {
+    const cases: Array<{
+      name: string;
+      args: (alias: string) => string[];
+      inheritedProfile?: string;
+      containerHint?: string;
+      explicitProfile?: string;
+      expected: string;
+    }> = [
+      {
+        name: "explicit named profile",
+        args: (alias) => ["--profile", "work-demo", alias, "--help"],
+        expected: "openclaw --profile work-demo doctor --fix",
+      },
+      {
+        name: "explicit named profile matching inherited",
+        args: (alias) => ["--profile", "work-demo", alias, "--help"],
+        inheritedProfile: "work-demo",
+        expected: "openclaw --profile work-demo doctor --fix",
+      },
+      {
+        name: "explicit default over inherited profile",
+        args: (alias) => ["--profile", "default", alias, "--help"],
+        inheritedProfile: "work-demo",
+        expected: "openclaw --profile default doctor --fix",
+      },
+      {
+        name: "inherited profile without flag stays bare",
+        args: (alias) => [alias, "--help"],
+        inheritedProfile: "work-demo",
+        expected: "openclaw doctor --fix",
+      },
+      {
+        name: "bare help without selectors",
+        args: (alias) => [alias, "--help"],
+        expected: "openclaw doctor --fix",
+      },
+      {
+        name: "explicit --dev flag",
+        args: (alias) => ["--dev", alias, "--help"],
+        expected: "openclaw --profile dev doctor --fix",
+      },
+      {
+        name: "inherited dev profile without flag stays bare",
+        args: (alias) => [alias, "--help"],
+        inheritedProfile: "dev",
+        expected: "openclaw doctor --fix",
+      },
+      {
+        name: "container hint without profile",
+        args: (alias) => [alias, "--help"],
+        containerHint: "demo-box",
+        expected: "openclaw --container demo-box doctor --fix",
+      },
+      {
+        name: "container hint overrides explicit profile",
+        args: (alias) => ["--profile", "work-demo", alias, "--help"],
+        containerHint: "demo-box",
+        expected: "openclaw --container demo-box doctor --fix",
+      },
+      {
+        name: "stripped argv handoff preserves explicit named profile",
+        args: (alias) => [alias, "--help"],
+        inheritedProfile: "work-demo",
+        explicitProfile: "work-demo",
+        expected: "openclaw --profile work-demo doctor --fix",
+      },
+      {
+        name: "stripped argv handoff preserves explicit default over inherited",
+        args: (alias) => [alias, "--help"],
+        inheritedProfile: "work-demo",
+        explicitProfile: "default",
+        expected: "openclaw --profile default doctor --fix",
+      },
+    ];
+
+    const originalExitCode = process.exitCode;
+    try {
+      for (const alias of ["cron", "automations"]) {
+        for (const item of cases) {
+          deleteTestEnvValue("OPENCLAW_PROFILE");
+          deleteTestEnvValue("OPENCLAW_STATE_DIR");
+          deleteTestEnvValue("OPENCLAW_CONFIG_PATH");
+          deleteTestEnvValue("OPENCLAW_CONTAINER_HINT");
+          if (item.inheritedProfile !== undefined) {
+            setTestEnvValue("OPENCLAW_PROFILE", item.inheritedProfile);
+          }
+          if (item.containerHint !== undefined) {
+            setTestEnvValue("OPENCLAW_CONTAINER_HINT", item.containerHint);
+          }
+          process.exitCode = undefined;
+          let output = "";
+          const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+            output += String(chunk);
+            return true;
+          });
+          try {
+            await runCli(
+              ["node", "openclaw", ...item.args(alias)],
+              item.explicitProfile ? { explicitProfile: item.explicitProfile } : {},
+            );
+          } finally {
+            writeSpy.mockRestore();
+          }
+          expect(stripAnsi(output), `${alias}: ${item.name}`).toContain(
+            `Upgrade tip: run \`${item.expected}\` to normalize legacy automation storage.`,
+          );
+          expect(process.exitCode, `${alias}: ${item.name}`).toBe(0);
+        }
+      }
+    } finally {
+      process.exitCode = originalExitCode;
+    }
   });
 });
