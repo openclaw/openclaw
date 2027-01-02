@@ -1,12 +1,10 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { SessionsRewindResult } from "../../api/types.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
   type CommandPaletteTargetDetail,
 } from "../../components/command-palette-contract.ts";
 import { t } from "../../i18n/index.ts";
-import { focusComposerInput } from "../../lib/composer-input.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { scheduleLayout } from "../../lib/layout-frame.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -52,15 +50,16 @@ import {
 } from "./chat-pane-shared.ts";
 import { ChatPaneSnapshotHydration } from "./chat-pane-snapshot-hydration.ts";
 import type { QuietRunProbe } from "./chat-quiet-run.runtime.ts";
-import { type ChatRewindNotice, rewindRecoveriesForPane } from "./chat-rewind-recovery.ts";
+import {
+  loadedRewindRecovery,
+  loadRewindRecovery,
+  type RewindAttempt,
+} from "./chat-rewind-recovery-loader.ts";
 import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
-import {
-  chatAttachmentBatchBytes,
-  resolveChatAttachmentLimits,
-} from "./components/chat-attachment-admission.ts";
+import type { ChatRewindNotice } from "./chat-view-notices.tsx";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import {
@@ -674,23 +673,33 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (!state) {
       return false;
     }
-    const recovery = rewindRecoveriesForPane(this.context, this.paneId).begin(
-      this.context.gateway,
-      state,
-      scopedAgentParamsForSession(state, state.sessionKey).agentId,
-    );
+    const { context, paneId } = this;
+    const { client, sessionKey } = state;
+    const { agentId } = scopedAgentParamsForSession(state, sessionKey);
+    let recovery: RewindAttempt | undefined;
     try {
       const result = await rewindChatHistory(
         state,
         entryId,
         this.chatState.attachmentReads,
         () => this.showIncompleteEditorRestore(),
-        recovery.complete,
-        () => this.canRestoreRewind(state),
+        {
+          prepare: async () => {
+            const { rewindRecoveriesForPane } = await loadRewindRecovery();
+            recovery = rewindRecoveriesForPane(context, paneId).begin(context.gateway, state, {
+              client,
+              sessionKey,
+              agentId,
+            });
+          },
+          complete: (kept) => recovery?.complete(kept),
+          composerIsFree: () => this.canRestoreRewind(state),
+          formatError: (error) => loadedRewindRecovery()?.formatRewindError(error),
+        },
       );
       return Boolean(result);
     } finally {
-      recovery.settle();
+      recovery?.settle();
     }
   }
 
@@ -712,53 +721,23 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     state: ChatPageHost,
     canCompose: boolean,
   ): ChatRewindNotice | undefined {
-    const notice = rewindRecoveriesForPane(this.context, this.paneId).notice(state, (result) =>
-      this.addRewindToDraft(result),
+    const recovery = loadedRewindRecovery();
+    const notice = recovery?.rewindRecoveriesForPane(this.context, this.paneId).notice(
+      state,
+      (result) =>
+        this.state === state &&
+        this.canRestoreRewind(state) &&
+        recovery.addRewindToDraft(state, result, {
+          attachmentReads: this.chatState.attachmentReads,
+          input: getChatComposerState(this.presentationId).composerTextarea,
+          anchor: this.composerShell ?? this.element,
+          signal: this.headerSessionDraftAbortController.signal,
+          onAttachmentsChange: this.chatState.attachmentInputProps(state).onAttachmentsChange,
+          onIncompleteRestore: () => this.showIncompleteEditorRestore(),
+        }),
     );
     const held = !canCompose || !this.canAddRewindToDraft(state);
     return notice?.status === "kept" && held ? undefined : notice;
-  }
-
-  private addRewindToDraft(result: SessionsRewindResult): boolean {
-    const state = this.state;
-    if (!state || !this.canRestoreRewind(state)) {
-      return false;
-    }
-    const { draft, attachments, editorAttachmentsIncomplete } = restoreChatEditorDraft(result);
-    const limits = resolveChatAttachmentLimits(state.hello?.policy);
-    const addedBytes = chatAttachmentBatchBytes(attachments);
-    const stagedBytes =
-      chatAttachmentBatchBytes(state.chatAttachments) +
-      this.chatState.attachmentReads.pendingBytes(limits);
-    if (
-      limits &&
-      addedBytes > 0 &&
-      stagedBytes > 0 &&
-      stagedBytes + addedBytes > limits.maxBatchBytes
-    ) {
-      showToast({
-        message: t("chat.rewindDraftTooLarge"),
-        anchor: this.composerShell ?? this.element,
-        severity: "error",
-        signal: this.headerSessionDraftAbortController.signal,
-      });
-      return false;
-    }
-    this.chatState
-      .attachmentInputProps(state)
-      .onAttachmentsChange([...state.chatAttachments, ...attachments]);
-    if (draft) {
-      state.handleChatDraftChange(
-        state.chatMessage ? `${state.chatMessage}\n\n${draft}` : draft,
-        state.chatMentions,
-      );
-    }
-    state.composerDraftChanged?.();
-    if (editorAttachmentsIncomplete) {
-      this.showIncompleteEditorRestore();
-    }
-    focusComposerInput(getChatComposerState(this.presentationId).composerTextarea);
-    return true;
   }
 
   protected async forkFromMessage(entryId: string): Promise<void> {

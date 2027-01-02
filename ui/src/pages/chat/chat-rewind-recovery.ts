@@ -1,11 +1,25 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal } from "solid-js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionsRewindResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { registerChatSessionOptionalEnglish } from "../../i18n/locales/en-chat-session-optional.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
+import { uiConversationMatches, uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
+import { showToast } from "../../lib/toast.ts";
+import { restoreChatEditorDraft } from "./chat-history-actions.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatRewindNotice } from "./chat-view-notices.tsx";
+import {
+  chatAttachmentBatchBytes,
+  resolveChatAttachmentLimits,
+} from "./components/chat-attachment-admission.ts";
+import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
+
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 const REWIND_PROGRESS_DELAY_MS = 500;
 const MAX_KEPT_ATTACHMENT_CHARS = 32 * 1024 * 1024;
@@ -25,11 +39,6 @@ let keptCount = 0;
 const attachmentChars = (result: SessionsRewindResult | undefined) =>
   result?.editorAttachments?.reduce((total, { data }) => total + data.length, 0) ?? 0;
 
-export type ChatRewindNotice =
-  | { status: "pending" }
-  | { status: "released"; onDismiss: () => void }
-  | { status: "kept"; onAddToDraft: () => void; onDismiss: () => void };
-
 class ChatRewindRecoveries {
   private entries: RewindRecovery[] = [];
   private stopGateway?: () => void;
@@ -37,10 +46,17 @@ class ChatRewindRecoveries {
 
   constructor(private readonly siblings: ReadonlyMap<string, ChatRewindRecoveries>) {}
 
-  begin(gateway: ApplicationContext["gateway"], state: ChatPageHost, agentId: string | undefined) {
+  begin(
+    gateway: ApplicationContext["gateway"],
+    state: ChatPageHost,
+    { client, sessionKey, agentId }: Pick<RewindRecovery, "client" | "sessionKey" | "agentId">,
+  ) {
     this.stopGateway ??= this.followGateway(gateway);
-    const { client, sessionKey } = state;
-    let entry = this.find(state);
+    let entry = this.entries.find(
+      (other) =>
+        other.client === client &&
+        uiConversationMatches(state, sessionKey, other.sessionKey, other.agentId, agentId),
+    );
     if (!entry) {
       entry = { client, sessionKey, agentId, pending: 0, slow: false };
       this.entries = [
@@ -223,4 +239,57 @@ export function clearRewindRecoveries(context: ApplicationContext, paneId: strin
   const byPane = recoveriesByContext.get(context);
   byPane?.get(paneId)?.clear();
   byPane?.delete(paneId);
+}
+
+export function formatRewindError(error: unknown): string | undefined {
+  return error instanceof GatewayRequestError &&
+    asOptionalRecord(error.details)?.reason === "off-active-path"
+    ? t("chat.rewindRecovery.messageMoved")
+    : undefined;
+}
+
+export function addRewindToDraft(
+  state: ChatPageHost,
+  result: SessionsRewindResult,
+  composer: {
+    attachmentReads: Pick<ChatAttachmentReadLifecycle, "pendingBytes">;
+    input: HTMLTextAreaElement | null | undefined;
+    anchor: HTMLElement;
+    signal: AbortSignal;
+    onAttachmentsChange: (attachments: ChatPageHost["chatAttachments"]) => void;
+    onIncompleteRestore: () => void;
+  },
+): boolean {
+  const { draft, attachments, editorAttachmentsIncomplete } = restoreChatEditorDraft(result);
+  const limits = resolveChatAttachmentLimits(state.hello?.policy);
+  const addedBytes = chatAttachmentBatchBytes(attachments);
+  const stagedBytes =
+    chatAttachmentBatchBytes(state.chatAttachments) + composer.attachmentReads.pendingBytes(limits);
+  if (
+    limits &&
+    addedBytes > 0 &&
+    stagedBytes > 0 &&
+    stagedBytes + addedBytes > limits.maxBatchBytes
+  ) {
+    showToast({
+      message: t("chat.rewindRecovery.draftTooLarge"),
+      anchor: composer.anchor,
+      severity: "error",
+      signal: composer.signal,
+    });
+    return false;
+  }
+  composer.onAttachmentsChange([...state.chatAttachments, ...attachments]);
+  if (draft) {
+    state.handleChatDraftChange(
+      state.chatMessage ? `${state.chatMessage}\n\n${draft}` : draft,
+      state.chatMentions,
+    );
+  }
+  state.composerDraftChanged?.();
+  if (editorAttachmentsIncomplete) {
+    composer.onIncompleteRestore();
+  }
+  focusComposerInput(composer.input);
+  return true;
 }

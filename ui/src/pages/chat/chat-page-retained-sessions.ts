@@ -23,7 +23,7 @@ import {
   clearPaneSessionHandoffs,
   focusChatComposerFromKeydown,
 } from "./chat-pane-shared.ts";
-import { clearRewindRecoveries } from "./chat-rewind-recovery.ts";
+import { loadedRewindRecovery } from "./chat-rewind-recovery-loader.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, visiblePanesOf } from "./split-layout.ts";
 
@@ -341,7 +341,7 @@ export class ChatPageRetainedSessions {
     this.unbound.delete(paneId);
     if (context) {
       clearPaneSessionHandoffs(context, paneId);
-      clearRewindRecoveries(context, paneId);
+      loadedRewindRecovery()?.clearRewindRecoveries(context, paneId);
     }
     this.sessionsByPane.delete(paneId);
   }

@@ -18,9 +18,9 @@ import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
 import type { ToastOptions } from "../../lib/toast.ts";
-import type { ChatRewindNotice } from "./chat-rewind-recovery.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type {
+  ChatRewindNotice,
   ChatComposerNoticesProps,
   ChatConversationNoticesContentProps,
   ChatViewNoticesProps,
@@ -326,15 +326,15 @@ function RewindNotice(props: { notice: ChatRewindNotice }) {
   const toast = createMemo((): ToastOptions => {
     const notice = props.notice;
     if (notice.status === "pending") {
-      return { message: t("chat.rewindInProgress"), severity: "progress" };
+      return { message: t("chat.rewindRecovery.inProgress"), severity: "progress" };
     }
     if (notice.status === "released") {
-      return { message: t("chat.rewindFilesReleased"), severity: "info" };
+      return { message: t("chat.rewindRecovery.filesReleased"), severity: "info" };
     }
     return {
-      message: t("chat.rewindDraftKept"),
+      message: t("chat.rewindRecovery.draftKept"),
       severity: "info",
-      actionLabel: t("chat.rewindAddToDraft"),
+      actionLabel: t("chat.rewindRecovery.addToDraft"),
       onAction: notice.onAddToDraft,
     };
   });

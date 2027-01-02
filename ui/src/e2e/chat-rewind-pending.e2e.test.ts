@@ -61,6 +61,7 @@ async function openChatWithHeldRewind(
     maxPayload?: number;
     goal?: SessionGoal;
     beforeRewind?: () => Promise<void>;
+    afterConfirm?: () => Promise<void>;
     methodResponses?: Record<string, unknown>;
   } = {},
 ) {
@@ -117,6 +118,7 @@ async function openChatWithHeldRewind(
   await options.beforeRewind?.();
   await gateway.deferNext("sessions.rewind");
   await rewind(message);
+  await options.afterConfirm?.();
   await gateway.waitForRequest("sessions.rewind");
   return {
     composer: pane.locator(".agent-chat__composer-combobox textarea"),
@@ -154,6 +156,33 @@ suite.define(() => {
       await expect.poll(() => chat.images.count()).toBe(2);
       await expect.poll(() => chat.progress.count()).toBe(0);
       expect(await chat.offer.count()).toBe(0);
+    });
+  });
+
+  it("keeps text typed while the rewind code is still loading", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const loading = Promise.withResolvers<void>();
+      let requested = 0;
+      await page.route(/chat-rewind-recovery-[^/]*\.js/u, async (route) => {
+        requested += 1;
+        await loading.promise;
+        await route.continue();
+      });
+      const chat = await openChatWithHeldRewind(page, {
+        afterConfirm: async () => {
+          await expect.poll(() => requested).toBe(1);
+          await page
+            .locator(
+              'openclaw-chat-pane[aria-hidden="false"] .agent-chat__composer-combobox textarea',
+            )
+            .fill("N");
+          loading.resolve();
+        },
+      });
+      await chat.finish();
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+      await expect.poll(() => chat.images.count()).toBe(2);
     });
   });
 
@@ -721,6 +750,9 @@ suite.define(() => {
       await expect.poll(() => chat.images.count()).toBe(2);
       await chat.gateway.deferNext("sessions.rewind");
       await chat.rewind(chat.firstMessage);
+      await expect
+        .poll(async () => (await chat.gateway.getRequests("sessions.rewind")).length)
+        .toBe(2);
       await chat.composer.fill("N");
       await chat.gateway.resolveDeferred("sessions.rewind", { editorText: firstText });
       await chat.offer.click();

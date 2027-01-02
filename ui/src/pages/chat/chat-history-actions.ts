@@ -6,10 +6,7 @@ import {
   MAX_VIDEO_BYTES,
   mediaKindFromMime,
 } from "@openclaw/media-core/constants";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionsRewindResult } from "../../api/types.ts";
-import { t } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
@@ -219,8 +216,12 @@ export async function rewindChatHistory(
   entryId: string,
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
   onIncompleteRestore?: () => void,
-  onRewound?: (kept?: SessionsRewindResult) => void,
-  composerIsFree: () => boolean = () => true,
+  recovery?: {
+    prepare: () => Promise<void>;
+    complete: (kept?: SessionsRewindResult) => void;
+    composerIsFree: () => boolean;
+    formatError: (error: unknown) => string | undefined;
+  },
 ): Promise<{ editorText?: string } | null> {
   if (!state.client || !state.connected) {
     return null;
@@ -240,6 +241,12 @@ export async function rewindChatHistory(
   const ownsComposer = captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
   const finishChange = beginChatBranchChange(state, viewIsCurrent);
   try {
+    if (recovery) {
+      await recovery.prepare();
+      if (!connectionIsCurrent()) {
+        return null;
+      }
+    }
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
@@ -265,10 +272,10 @@ export async function rewindChatHistory(
       !connectionIsCurrent() ||
       !ownsComposer() ||
       readComposer() !== composerSignature ||
-      (viewMatches() && !composerIsFree())
+      (viewMatches() && recovery?.composerIsFree() === false)
     ) {
       if (editorText || result.editorAttachments?.length || result.editorAttachmentsIncomplete) {
-        onRewound?.(result);
+        recovery?.complete(result);
       }
       await reload();
       return null;
@@ -282,7 +289,7 @@ export async function rewindChatHistory(
       expectedDraftRevision: loadChatComposerState(state, sessionKey, agentParams.agentId).revisions
         .committed,
     });
-    onRewound?.();
+    recovery?.complete();
     if (!viewMatches()) {
       await reload();
       return null;
@@ -302,13 +309,7 @@ export async function rewindChatHistory(
     return result;
   } catch (error) {
     if (viewIsCurrent()) {
-      setChatError(
-        state,
-        error instanceof GatewayRequestError &&
-          asOptionalRecord(error.details)?.reason === "off-active-path"
-          ? t("chat.rewindMessageMoved")
-          : formatUiError(error),
-      );
+      setChatError(state, recovery?.formatError(error) ?? formatUiError(error));
       scheduleChatScroll(state);
     }
     return null;
