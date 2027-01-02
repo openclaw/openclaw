@@ -807,17 +807,29 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "XIAOMI_MIMO_2_6_FLASH",
-    "extensions/xiaomi/model-profiles/mimo-2-6-flash.yml",
+    {
+      profileFile: "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
+      profileName: "xiaomi-mimo-2-6-flash",
+      outputBasename: "mimo-2-6-flash",
+    },
     { ...mimoChatDefault, canonicalModelId: "mimo-v2.6-flash" },
   ],
   [
     "XIAOMI_MIMO_2_5",
-    "extensions/xiaomi/model-profiles/mimo-2-5.yml",
+    {
+      profileFile: "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
+      profileName: "xiaomi-mimo-2-5",
+      outputBasename: "mimo-2-5",
+    },
     { ...mimoChatDefault, canonicalModelId: "mimo-v2.5" },
   ],
   [
     "XIAOMI_MIMO_2_5_PRO",
-    "extensions/xiaomi/model-profiles/mimo-2-5-pro.yml",
+    {
+      profileFile: "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
+      profileName: "xiaomi-mimo-2-5-pro",
+      outputBasename: "mimo-2-5-pro",
+    },
     { ...mimoChatDefault, canonicalModelId: "mimo-v2.5-pro" },
   ],
   [
@@ -1794,10 +1806,9 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
       if (
         !binding ||
         !("provider" in binding) ||
-        typeof binding.provider !== "string" ||
         Object.keys(binding).length !== (outputBasename === undefined ? 3 : 4) ||
         profile.metadata.namespace !== "openclaw" ||
-        !providers?.includes(binding.provider) ||
+        !providers?.length ||
         !isDeepStrictEqual(profile.appliesTo, {
           providers,
           runtimes: ["embedded"],
@@ -1807,11 +1818,13 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
         throw new Error(invalid);
       }
       let name;
-      /** @type {{ provider: string; id: string; fallbackOutput?: string } | undefined} */
+      /** @type {{ id: string; fallbackOutput?: string } | undefined} */
       let namedHostModel;
       if ("model" in binding) {
         const models = typeof binding.model === "string" ? [binding.model] : binding.model;
         if (
+          typeof binding.provider !== "string" ||
+          !providers.includes(binding.provider) ||
           !Array.isArray(models) ||
           models.length === 0 ||
           models.some((model) => typeof model !== "string" || !model || model.trim() !== model) ||
@@ -1826,8 +1839,13 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
         }
         name = input.profileName ?? (typeof binding.model === "string" ? binding.model : "");
       } else {
+        const providerIds =
+          typeof binding.provider === "string" ? [binding.provider] : binding.provider;
         if (
-          providers.length !== 1 ||
+          (typeof binding.provider !== "string" && outputBasename === undefined) ||
+          !Array.isArray(providerIds) ||
+          new Set(providerIds).size !== providerIds.length ||
+          !isDeepStrictEqual(providers, providerIds) ||
           typeof input.profileName !== "string" ||
           !("canonicalModelId" in binding) ||
           typeof binding.canonicalModelId !== "string" ||
@@ -1840,7 +1858,7 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
           throw new Error(invalid);
         }
         name = input.profileName;
-        namedHostModel = { provider: binding.provider, id: binding.canonicalModelId };
+        namedHostModel = { id: binding.canonicalModelId };
         if (outputBasename !== undefined) {
           if (!("fallback" in binding) || binding.fallback !== "defaultThinkingLevel") {
             throw new Error(invalid);
@@ -2124,21 +2142,26 @@ export async function generateModelProfileModules(sources = profileSources, opti
         (consumer !== undefined && association.provider !== match[1]) ||
         !Array.isArray(providers) ||
         associationProviders.length === 0 ||
-        associationProviders.some((providerId) => !providers.includes(providerId))
+        associationProviders.some(
+          (providerId) =>
+            !providers.includes(providerId) ||
+            (namedHostModel !== undefined &&
+              providers.filter(
+                (declared) =>
+                  typeof declared === "string" && declared.trim().toLowerCase() === providerId,
+              ).length !== 1),
+        )
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
-      if (
-        namedHostModel &&
-        !findExactProfileCatalogModel(
-          manifest.modelCatalog,
-          namedHostModel.provider,
-          namedHostModel.id,
-        )
-      ) {
-        throw new Error(
-          `Named host profile binding must match one catalog row: ${namedHostModel.provider}/${namedHostModel.id} (${source})`,
-        );
+      if (namedHostModel) {
+        for (const providerId of associationProviders) {
+          if (!findExactProfileCatalogModel(manifest.modelCatalog, providerId, namedHostModel.id)) {
+            throw new Error(
+              `Named host profile binding must match one catalog row: ${providerId}/${namedHostModel.id} (${source})`,
+            );
+          }
+        }
       }
       if (consumer !== undefined) {
         if (preSelectionRegistrations.has(consumer)) {
