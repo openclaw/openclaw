@@ -73,6 +73,22 @@ function captureDeviceSourceAssertion({
   };
 }
 
+function requestLifetimeChecks(
+  signal: AbortSignal | undefined,
+  guard: SessionSourceAssertion | undefined,
+) {
+  const assertNotAborted = () => signal?.throwIfAborted();
+  bindSessionIndependentCheck(assertNotAborted);
+  const assertLifetimeCurrent = composeSessionSourceAssertion([guard], (assertSource) => {
+    assertNotAborted();
+    assertSource();
+  });
+  if (!guard) {
+    bindSessionIndependentCheck(assertLifetimeCurrent);
+  }
+  return { assertNotAborted, assertLifetimeCurrent };
+}
+
 export function readGatewayRequestMutationAuthority(
   options: RequestMutationOptions,
 ): GatewayRequestMutationAuthority {
@@ -81,18 +97,10 @@ export function readGatewayRequestMutationAuthority(
     return retained;
   }
   const { client, signal, hasCurrentClientAuthority, sessionMutationCommitGuard } = options;
-  const assertNotAborted = () => signal?.throwIfAborted();
-  bindSessionIndependentCheck(assertNotAborted);
-  const assertLifetimeCurrent = composeSessionSourceAssertion(
-    [captureExternalSessionCommitGuard(sessionMutationCommitGuard)],
-    (assertSource) => {
-      assertNotAborted();
-      assertSource();
-    },
+  const { assertNotAborted, assertLifetimeCurrent } = requestLifetimeChecks(
+    signal,
+    captureExternalSessionCommitGuard(sessionMutationCommitGuard),
   );
-  if (!sessionMutationCommitGuard) {
-    bindSessionIndependentCheck(assertLifetimeCurrent);
-  }
   const assertAdmittedInputCurrent =
     sessionMutationCommitGuard ?? captureWakeSourceAssertion(options);
   const lifetime = {
@@ -142,13 +150,10 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
     (!options.hasCurrentClientAuthority ||
       readGatewayDeviceRevocationGuard(options.hasCurrentClientAuthority))
   ) {
-    const assertLifetimeCurrent = composeSessionSourceAssertion([commitGuard], (assertSource) => {
-      signal?.throwIfAborted();
-      assertSource();
-    });
+    const { assertNotAborted, assertLifetimeCurrent } = requestLifetimeChecks(signal, commitGuard);
     bindRequestMutationAuthority(options, {
       family: "worker",
-      assertPreparationCurrent: () => signal?.throwIfAborted(),
+      assertPreparationCurrent: assertNotAborted,
       assertCurrent: assertLifetimeCurrent,
       assertLifetimeCurrent,
       assertWorkerCurrent: assertLifetimeCurrent,

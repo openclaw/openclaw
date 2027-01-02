@@ -63,6 +63,7 @@ import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
+import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import {
   createSessionMutationContext,
   startSessionMutationRequest,
@@ -715,7 +716,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     ]);
     expect(await blocked()).toBe(1);
   });
-  it.each(["ordinary", "profile", "opaque"])(
+  it.each(["ordinary", "profile", "in-process", "opaque"])(
     "orders a Gateway goal edit while another chat is blocked (%s)",
     async (mode) => {
       const [a, b] = pair();
@@ -740,16 +741,18 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       delete requestClient.authenticatedUserId;
       const respond = vi.fn();
       const blocked = await block(a);
-      const edit = track(
-        handleGatewayRequest({
-          req: { type: "req", id: "edit", method, params, expectedProfileId },
-          respond,
-          context,
-          client: requestClient,
-          isWebchatConnect: () => true,
-          sessionMutationCommitGuard: mode === "opaque" ? checkCurrent : undefined,
-        }),
-      );
+      const request = {
+        req: { type: "req" as const, id: "edit", method, params, expectedProfileId },
+        respond,
+        context,
+        client: requestClient,
+        isWebchatConnect: () => true,
+        sessionMutationCommitGuard: mode === "opaque" ? checkCurrent : undefined,
+      };
+      if (mode === "in-process") {
+        bindInProcessRequestMutationAuthority(request, undefined, undefined);
+      }
+      const edit = track(handleGatewayRequest(request));
       if (mode === "opaque") {
         await poll(pending(a.scope.storePath)).toBe(1);
         expect(respond).not.toHaveBeenCalled();
