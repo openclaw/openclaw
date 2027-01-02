@@ -351,11 +351,11 @@ export async function persistCallRecord(
       try {
         await pruneCallRecordEvents(stores);
       } catch (error) {
-        if (!encoded.meta.settled) {
+        if (!encoded.meta.requesterCallId) {
           throw error;
         }
         console.warn(
-          "[voice-call] Requester outcome saved; history cleanup deferred until the next write.",
+          "[voice-call] Requester snapshot saved; history cleanup deferred until the next write.",
         );
       }
     }

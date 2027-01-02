@@ -389,6 +389,39 @@ it("releases only the matching leg and never grants callback admission retroacti
   expect((await store.read("held"))?.providerCallId).toBe("prov-held");
 });
 
+it("keeps committed requester snapshots usable when pruning fails before and after ID binding", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  store.failNextPrune();
+  await store.persist("pending", "unused", {
+    providerCallId: undefined,
+    state: "initiated",
+    metadata: { requesterConsult: true },
+  });
+  vi.spyOn(store.provider, "getCallStatus").mockResolvedValue({
+    status: "unknown",
+    isTerminal: false,
+    isUnknown: true,
+  });
+  await store.initialize();
+  store.failNextPrune();
+  await store.manager.processEvent({
+    type: "call.initiated",
+    direction: "outbound",
+    from: "+15550000000",
+    to: "+15550000001",
+    id: "late-id",
+    callId: "pending",
+    providerCallId: "late-leg",
+    timestamp: Date.now(),
+  });
+  expect(store.manager.getPendingRecoveries()).toEqual([
+    { provider: store.provider.name, callId: "pending", providerCallId: "late-leg" },
+  ]);
+  expect(await store.manager.confirmEnded("pending")).toBe(false);
+  expect(await store.manager.confirmEnded("pending", "late-leg")).toBe(true);
+  expect(store.manager.getPendingRecoveries()).toEqual([]);
+});
+
 it("publishes a committed requester outcome once even if history pruning fails", async () => {
   const store = await createDelayedStore({ initialize: false });
   await store.persist("held", "leg", { metadata: { requesterConsult: true } });
