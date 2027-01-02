@@ -138,11 +138,11 @@ export function createReplyInputAdmission(params: {
               sourcePolicy: captureRunSourcePolicy(followupRun),
               route: followupRun.recoveryRoute && {
                 ...followupRun.recoveryRoute,
-                replyToId:
-                  followupRun.run.internalEventExecution?.restartRequester?.replyToId ??
-                  (followupRun.originatingReplyToId
+                replyToId: followupRun.run.internalEventExecution
+                  ? followupRun.run.internalEventExecution.restartRequester?.replyToId
+                  : followupRun.originatingReplyToId
                     ? undefined
-                    : resolveFollowupReplyAnchor(followupRun)),
+                    : resolveFollowupReplyAnchor(followupRun),
               },
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
             })
