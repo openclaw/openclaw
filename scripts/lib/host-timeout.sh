@@ -18,8 +18,12 @@ openclaw_host_timeout_cmd() {
     "$@"
     return
   fi
-  if "$timeout_bin" --kill-after=1s 1s true >/dev/null 2>&1; then
+  if "$timeout_bin" --foreground --kill-after=1s 1s true >/dev/null 2>&1; then
+    "$timeout_bin" --foreground --kill-after=30s "$timeout_value" "$@"
+  elif "$timeout_bin" --kill-after=1s 1s true >/dev/null 2>&1; then
     "$timeout_bin" --kill-after=30s "$timeout_value" "$@"
+  elif "$timeout_bin" --foreground 1s true >/dev/null 2>&1; then
+    "$timeout_bin" --foreground "$timeout_value" "$@"
   else
     "$timeout_bin" "$timeout_value" "$@"
   fi
