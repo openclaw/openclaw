@@ -442,7 +442,7 @@ function reconcileHistoryTail(options: {
   previousMessages: unknown[];
   previousPagination: ChatHistoryPagination;
   previousSessionId: string | null;
-}): { messages: unknown[]; pagination: ChatHistoryPagination; retainedBoundary?: true } | null {
+}) {
   if (!options.previousSessionId || options.previousSessionId !== options.nextSessionId) {
     return null;
   }
@@ -462,6 +462,18 @@ function reconcileHistoryTail(options: {
     const identity = nativeHistoryMessageIdentity(message);
     return (identity ? previousByIdentity.get(identity)?.shift() : undefined) ?? message;
   });
+  return mergeHistoryTail({ ...options, previousMessages, messages });
+}
+
+export function mergeHistoryTail(options: {
+  sameLeaf: boolean;
+  requireOverlap?: boolean;
+  previousMessages: unknown[];
+  previousPagination: ChatHistoryPagination;
+  messages: unknown[];
+  nextPagination: ChatHistoryPagination;
+}): { messages: unknown[]; pagination: ChatHistoryPagination; retainedBoundary?: true } {
+  const { previousMessages, messages } = options;
   const reconciled = { messages, pagination: options.nextPagination };
   if (!options.nextPagination.hasMore) {
     return reconciled;
@@ -479,6 +491,7 @@ function reconcileHistoryTail(options: {
   const { edge, overlap } = matched;
   const adjoining =
     options.sameLeaf &&
+    !options.requireOverlap &&
     typeof previousTotal === "number" &&
     nextStart !== null &&
     (previousMessages.length === 0

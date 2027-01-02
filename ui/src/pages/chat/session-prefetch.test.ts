@@ -174,6 +174,7 @@ describe("saved chat refresh", () => {
   it.each([
     { source: "anonymous", metadata: {}, clearDuringReread: false },
     { source: "prompt-only", metadata: {}, clearDuringReread: false },
+    { source: "no-overlap", metadata: {}, clearDuringReread: false },
     { source: "replaced-session", metadata: {}, clearDuringReread: false },
     { source: "changed-branch", metadata: {}, clearDuringReread: false },
     { source: "reset-window", metadata: {}, clearDuringReread: false },
@@ -185,10 +186,13 @@ describe("saved chat refresh", () => {
     "revalidates $source assistant history from storage",
     async ({ source, metadata, clearDuringReread }) => {
       const key = "agent:main:persisted";
-      const prompt = untimedMessage("user", "Question", { id: "prompt", seq: 1 });
+      const older = untimedMessage("assistant", "Earlier answer", { id: "older", seq: 4 });
+      const prompt = untimedMessage("user", "Question", { id: "prompt", seq: 5 });
       const reply = untimedMessage("assistant", "Stored history", metadata);
+      const savedReply = untimedMessage("assistant", "Stored history", { id: "answer", seq: 6 });
       const saved = historyResult(key);
-      const promptOnly = source !== "anonymous" && !Object.keys(metadata).length;
+      const anonymous = !Object.keys(metadata).length;
+      const promptOnly = anonymous && source !== "anonymous" && source !== "no-overlap";
       cacheChatSessionSnapshot(
         cache,
         snapshotHost,
@@ -199,7 +203,8 @@ describe("saved chat refresh", () => {
             source === "replaced-session" ? "old" : saved.sessionId,
           ),
           ...(source === "changed-branch" ? { displayedLeafEntryId: "old" } : {}),
-          messages: [prompt, reply],
+          messages: [older, prompt, reply],
+          pagination: { hasMore: true, olderCursor: "held", nextOffset: 2, totalMessages: 5 },
           deltaCursor: "stored-cursor",
         },
       );
@@ -215,19 +220,43 @@ describe("saved chat refresh", () => {
       await advancePrefetch();
       expect(
         request.mock.calls.map(([, params]) => (params as { cursor?: string }).cursor),
-      ).toEqual(source === "anonymous" || promptOnly ? [undefined] : ["stored-cursor", undefined]);
+      ).toEqual(anonymous ? [undefined] : ["stored-cursor", undefined]);
       if (clearDuringReread) {
         await clearStoredChatSnapshots();
       }
-      const refreshed = promptOnly
-        ? { ...saved, messages: [prompt], windowReset: source === "reset-window" }
-        : saved;
+      const messages =
+        source === "no-overlap" ? [savedReply] : promptOnly ? [prompt] : [prompt, savedReply];
+      const pagination = {
+        hasMore: true,
+        olderCursor: "page",
+        nextOffset: messages.length,
+        totalMessages: promptOnly ? 5 : 6,
+      };
+      const refreshed = {
+        ...saved,
+        ...pagination,
+        completeSnapshot: false,
+        messages,
+        windowReset: source === "reset-window",
+      };
       page.resolve(refreshed);
       await settlePromises();
       const snapshot = readChatSessionSnapshot(cache, snapshotHost, { sessionKey: key });
-      expect(snapshot?.messages ?? null).toEqual(
-        clearDuringReread ? null : source === "prompt-only" ? [prompt, reply] : refreshed.messages,
-      );
+      if (source === "anonymous" || source === "prompt-only") {
+        expect(snapshot?.messages).toEqual([
+          older,
+          prompt,
+          source === "anonymous" ? savedReply : reply,
+        ]);
+        expect(snapshot?.pagination).toEqual({
+          ...pagination,
+          olderCursor: "held",
+          nextOffset: source === "anonymous" ? 3 : 2,
+        });
+      } else {
+        expect(snapshot?.messages ?? null).toEqual(clearDuringReread ? null : messages);
+        expect(snapshot?.pagination).toEqual(clearDuringReread ? undefined : pagination);
+      }
       await store.flush();
       expect(await store.read(cacheKey(key))).toEqual(snapshot);
     },

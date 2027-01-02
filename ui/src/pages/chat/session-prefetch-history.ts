@@ -1,7 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
 import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
+import { mergeHistoryTail } from "./chat-history-held-gap.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
 import {
   type ChatHistoryDeltaResult,
@@ -204,6 +206,18 @@ export async function refreshSessionHistory({
         existing.sessionId === cached.sessionId &&
         (existing.displayedLeafEntryId ?? null) === (cached.displayedLeafEntryId ?? null)
       ) {
+        if (cached.pagination.hasMore) {
+          const tail = mergeHistoryTail({
+            sameLeaf: true,
+            requireOverlap: true,
+            previousMessages: existing.messages.filter(nativeHistoryMessageSourceIdentity),
+            previousPagination: existing.pagination,
+            messages: cached.messages,
+            nextPagination: cached.pagination,
+          });
+          cached.messages = tail.messages;
+          cached.pagination = tail.pagination;
+        }
         cached.messages = reconcileCachedReply(existing.messages, cached.messages);
       }
     } else {
