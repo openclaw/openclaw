@@ -1,5 +1,32 @@
 import { activeChatReasoning } from "./chat-reasoning.ts";
 import type { BuildChatItemsProps } from "./chat-thread-build.ts";
+import type { PendingSteeringInput } from "./chat-unread-steers.ts";
+
+function sameSteeringInputs(
+  previous?: readonly PendingSteeringInput[],
+  next?: readonly PendingSteeringInput[],
+): boolean {
+  if (previous === next) {
+    return true;
+  }
+  if (!previous?.length && !next?.length) {
+    return true;
+  }
+  if (!previous || !next || previous.length !== next.length) {
+    return false;
+  }
+  return previous.every((entry, index) => {
+    const other = next[index]!;
+    return (
+      entry.id === other.id &&
+      entry.runId === other.runId &&
+      entry.sendNow === other.sendNow &&
+      entry.unconfirmed === other.unconfirmed &&
+      (entry.message === other.message ||
+        JSON.stringify(entry.message) === JSON.stringify(other.message))
+    );
+  });
+}
 
 export function sameEntries<T>(previous?: readonly T[], next?: readonly T[]): boolean {
   return (
@@ -75,6 +102,7 @@ export function sameChatItemsStructuralInput(
     ) ??
       true) &&
     sameEntries(previous.pendingInputs, next.pendingInputs) &&
+    sameSteeringInputs(previous.steeringInputs, next.steeringInputs) &&
     (ignoreWorkingPhase || sameFields(previous, next, ["runWorking", "runFinalizing"])) &&
     sameFields(previous.subagentWait, next.subagentWait, ["startedAt", "runId"]) &&
     (previous.subagentWait === undefined) === (next.subagentWait === undefined) &&
