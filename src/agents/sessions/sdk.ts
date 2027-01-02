@@ -8,8 +8,10 @@ import {
   withSessionMetadataPublication,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import { settleBeforeProviderRequestPayload } from "../../llm/providers/stream-wrappers/stream-payload-utils.js";
 import type { Model } from "../../llm/types.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
+import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import {
   Agent,
   type AgentMessage,
@@ -154,9 +156,12 @@ export async function createAgentSession(
         if (!runner?.hasHandlers("before_provider_request")) {
           return payload;
         }
-        return await runWithSessionWriteSettlement(
+        const result = await runWithSessionWriteSettlement(
           async () => await runner.emitBeforeProviderRequest(payload),
         );
+        return checkpointSummaryRequest.getStore()
+          ? result
+          : settleBeforeProviderRequestPayload(payload, result);
       },
       undefined,
       () => !extensionRunnerRef.current?.hasHandlers("before_provider_request"),

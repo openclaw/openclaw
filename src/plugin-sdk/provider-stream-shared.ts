@@ -803,6 +803,12 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
         ? params.thinkingLevel(model)
         : params.thinkingLevel);
     const enabled = !isDisabledDeepSeekV4ThinkingLevel(thinkingLevel);
+    const normalizeReplay = (payload: Record<string, unknown>, thinkingEnabled: boolean) => {
+      normalizeOpenAICompatibleReasoningReplay(payload, {
+        thinkingEnabled,
+        shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
+      });
+    };
     const patchThinking = (payload: Record<string, unknown>, preserveClear = false) => {
       payload.thinking = { type: enabled ? "enabled" : "disabled" };
       if (!preserveClear) {
@@ -815,13 +821,14 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       if (!enabled) {
         delete payload.reasoning;
       }
-      normalizeOpenAICompatibleReasoningReplay(payload, {
-        thinkingEnabled: enabled,
-        shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
-      });
+      normalizeReplay(payload, enabled);
     };
     return streamWithPayloadPolicy(underlying, model, context, options, patchThinking, undefined, {
       reconcileCopy: (payload) => patchThinking(payload, true),
+      reconcileSession: (payload) => {
+        const type = asOptionalObjectRecord(payload.thinking)?.type;
+        normalizeReplay(payload, type === "enabled" || (type !== "disabled" && enabled));
+      },
     });
   };
 }

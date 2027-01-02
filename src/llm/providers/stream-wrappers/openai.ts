@@ -54,7 +54,11 @@ import {
   type OpenAIServiceTier,
 } from "../openai-fast-mode.js";
 import { mapThinkingLevelToReasoningEffort } from "./reasoning-effort-utils.js";
-import { streamWithPayloadPatch, wrapProviderPayloadHook } from "./stream-payload-utils.js";
+import {
+  streamWithPayloadPatch,
+  streamWithPayloadPolicy,
+  wrapProviderPayloadHook,
+} from "./stream-payload-utils.js";
 
 const log = createSubsystemLogger("llm/providers/stream-wrappers");
 
@@ -317,12 +321,21 @@ export function createOpenAICompletionsStrictMessageKeysWrapper(
     if (readOpenAICompletionsCompat(model)?.strictMessageKeys !== true) {
       return underlying(model, context, options);
     }
-    return streamWithPayloadPatch(underlying, model, context, options, (payloadObj) => {
+    const normalizeMessageKeys = (payloadObj: Record<string, unknown>) => {
       if (!Array.isArray(payloadObj.messages)) {
         return;
       }
       payloadObj.messages = stripCompletionMessagesToRoleContent(payloadObj.messages);
-    });
+    };
+    return streamWithPayloadPolicy(
+      underlying,
+      model,
+      context,
+      options,
+      normalizeMessageKeys,
+      undefined,
+      { reconcileSession: normalizeMessageKeys },
+    );
   };
 }
 

@@ -8,18 +8,45 @@ import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coer
 
 type PayloadHook = NonNullable<NonNullable<Parameters<StreamFn>[2]>["onPayload"]>;
 
+const sessionPayloadSelections = new WeakMap<object, { result: unknown }>();
+
+export function settleBeforeProviderRequestPayload(payload: unknown, result: unknown): unknown {
+  const input = asOptionalObjectRecord(payload);
+  if (input) {
+    sessionPayloadSelections.set(input, { result });
+  }
+  return result;
+}
+
 export function wrapProviderPayloadHook(
   onPayload: PayloadHook | undefined,
-  after: (payload: unknown, result: unknown, model: Parameters<PayloadHook>[1]) => unknown,
+  after: (
+    payload: unknown,
+    result: unknown,
+    model: Parameters<PayloadHook>[1],
+    fromSession?: true,
+  ) => unknown,
   before?: (payload: unknown, model: Parameters<PayloadHook>[1]) => void,
   inputObserver = false,
 ): PayloadHook {
   const hook: PayloadHook = (payload, model) => {
     before?.(payload, model);
+    const input = asOptionalObjectRecord(payload);
+    const previousSelection = input && sessionPayloadSelections.get(input);
     const result = onPayload?.(payload, model);
-    return isPromiseLike(result)
-      ? Promise.resolve(result).then((resolved) => after(payload, resolved, model))
-      : after(payload, result, model);
+    const settle = (resolved: unknown) => {
+      const selection = input && sessionPayloadSelections.get(input);
+      if (!selection || selection === previousSelection || !Object.is(selection.result, resolved)) {
+        return after(payload, resolved, model);
+      }
+      const finalized = after(payload, resolved, model, true);
+      if (Object.is(finalized, resolved)) {
+        return finalized;
+      }
+      const mark = (value: unknown) => settleBeforeProviderRequestPayload(payload, value);
+      return isPromiseLike(finalized) ? Promise.resolve(finalized).then(mark) : mark(finalized);
+    };
+    return isPromiseLike(result) ? Promise.resolve(result).then(settle) : settle(result);
   };
   return inputObserver ? markModelPayloadObserver(hook, onPayload) : hook;
 }
@@ -33,8 +60,9 @@ type CopyObserver = {
   issued(input: Record<string, unknown>): void;
   replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
 };
-type CopyPolicy = {
+type PayloadPolicy = {
   reconcileCopy?: (payload: Record<string, unknown>, restore: () => void) => void;
+  reconcileSession?: (payload: Record<string, unknown>, restore: () => void) => void;
   observe?: () => CopyObserver;
 };
 
@@ -66,7 +94,7 @@ export function streamWithPayloadPolicy(
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
   reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
-  copyPolicy?: CopyPolicy,
+  copyPolicy?: PayloadPolicy,
 ): ReturnType<StreamFn> {
   const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
@@ -82,18 +110,27 @@ export function streamWithPayloadPolicy(
     onPayload: markModelPayloadObserver(
       wrapProviderPayloadHook(
         (payload) => originalOnPayload?.(payload, model),
-        (payload, result) => {
+        (payload, result, _model, fromSession) => {
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
-          if (replacement && replacement !== payload) {
-            if (edited) {
-              observer?.replaced(edited, replacement);
-            }
-            if (copyPolicy?.reconcileCopy && edited && incoming?.get(edited) === replacement) {
-              copyPolicy.reconcileCopy(replacement, () => patchPayload(replacement));
-            } else {
-              patchPayload(replacement);
-            }
+          const effective = result === undefined ? edited : replacement;
+          const copied = replacement !== undefined && replacement !== payload;
+          if (copied && edited) {
+            observer?.replaced(edited, replacement);
+          }
+          if (fromSession && effective && copyPolicy?.reconcileSession) {
+            copyPolicy.reconcileSession(effective, () => patchPayload(effective));
+          } else if (
+            copied &&
+            edited &&
+            copyPolicy?.reconcileCopy &&
+            incoming?.get(edited) === replacement
+          ) {
+            copyPolicy.reconcileCopy(replacement, () => patchPayload(replacement));
+          } else if (fromSession && effective && reconcileEdit) {
+            reconcileEdit(effective, () => patchPayload(effective));
+          } else if (copied) {
+            patchPayload(replacement);
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider
             // may need to repair just one without resetting an accepted effort.

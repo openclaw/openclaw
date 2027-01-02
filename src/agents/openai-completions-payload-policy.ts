@@ -238,6 +238,18 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       localThinking !== extraBody?.thinking
         ? { ...options, [requestThinking]: { source: extraBody?.thinking, value: localThinking } }
         : options;
+    const normalizeShape = (payload: Record<string, unknown>) => {
+      if (
+        extraBody &&
+        Object.hasOwn(extraBody, "tool_choice") &&
+        (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
+      ) {
+        delete payload.tool_choice;
+      }
+      if (stripStore) {
+        delete payload.store;
+      }
+    };
     const applyConfig = (payload: Record<string, unknown>) => {
       if (requestTemplate) {
         const existing = payload.chat_template_kwargs;
@@ -256,16 +268,8 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           );
         }
         Object.assign(payload, requestBody);
-        if (
-          Object.hasOwn(extraBody, "tool_choice") &&
-          (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
-        ) {
-          delete payload.tool_choice;
-        }
       }
-      if (stripStore) {
-        delete payload.store;
-      }
+      normalizeShape(payload);
     };
     return streamWithPayloadPolicy(
       streamFn,
@@ -274,7 +278,10 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       requestOptions,
       applyConfig,
       undefined,
-      clearsEffort ? { observe: trackEffortCopies } : undefined,
+      {
+        ...(clearsEffort ? { observe: trackEffortCopies } : {}),
+        reconcileSession: normalizeShape,
+      },
     );
   };
   const format = asOptionalRecord(

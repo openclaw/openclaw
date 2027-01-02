@@ -2,6 +2,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import {
+  settleBeforeProviderRequestPayload,
   streamWithPayloadPatch,
   streamWithPayloadPolicy,
   wrapProviderPayloadHook,
@@ -128,6 +129,29 @@ describe("streamWithPayloadPatch", () => {
 });
 
 describe("provider payload hook composition", () => {
+  it("does not reuse an earlier session selection for a raw callback on the same payload", () => {
+    const input = { phase: "initial" };
+    const replacement = { phase: "replacement" };
+    const calls: unknown[][] = [];
+    let sessionRequest = true;
+    const hook = wrapProviderPayloadHook(
+      (payload) =>
+        sessionRequest ? settleBeforeProviderRequestPayload(payload, replacement) : replacement,
+      (...args) => {
+        calls.push(args);
+        return args[1];
+      },
+    );
+
+    expect(hook(input, model)).toBe(replacement);
+    sessionRequest = false;
+    expect(hook(input, model)).toBe(replacement);
+    expect(calls).toEqual([
+      [input, replacement, model, true],
+      [input, replacement, model],
+    ]);
+  });
+
   it.each(["undefined", "null", "same", "replacement"] as const)(
     "settles %s without changing caller return or phase order",
     async (kind) => {

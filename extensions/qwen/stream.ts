@@ -538,7 +538,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         ...options,
         onPayload: wrapProviderPayloadHook(
           options?.onPayload,
-          (originalPayload, value) => {
+          (originalPayload, value, _model, fromSession) => {
             const payload = asPayloadRecord(value) ?? asPayloadRecord(originalPayload);
             if (payload) {
               const payloadThinking =
@@ -589,7 +589,8 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                   enableThinking,
                   tokenPlanContract.modelGeneration,
                   selection.allowed,
-                  payload === originalPayload && selection.acceptsEdit?.(rawThinkingLevel)
+                  (fromSession || payload === originalPayload) &&
+                    selection.acceptsEdit?.(rawThinkingLevel)
                     ? rawThinkingLevel
                     : selection.override,
                 );
