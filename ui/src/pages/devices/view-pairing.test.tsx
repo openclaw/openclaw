@@ -100,6 +100,59 @@ describe("device pairing dialog", () => {
     }
   });
 
+  it("drops an SSH edit canceled while an earlier change is still being saved", async () => {
+    const earlier = createDeferred<unknown>();
+    const saved = {
+      config: { gateway: { nodes: { ssh: { Lab: { host: "lab", user: "dev", port: 22 } } } } },
+      hash: "hash-1",
+      valid: true,
+      issues: [],
+    };
+    const notes: unknown[] = [];
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method !== "config.patch") {
+        return saved;
+      }
+      notes.push((params as { note?: string }).note);
+      return notes.length === 1 ? earlier.promise : saved;
+    });
+    const gateway = createApplicationGateway(
+      gatewaySnapshot(createTestGatewayClient(request), true, ["config.patch"], ["operator.admin"]),
+    );
+    const config = createRuntimeConfigCapability(gateway.gateway);
+    onTestFinished(() => config.dispose());
+    await config.ensureLoaded();
+    const change = (note: string) =>
+      config.patchFromSnapshot(() => ({ options: { note, raw: { note } } }));
+    const first = change("Earlier");
+    await vi.waitFor(() => expect(notes).toEqual(["Earlier"]));
+    const queued = vi.spyOn(config, "patchFromSnapshot");
+    const view = mountSolid(() => (
+      <SshMachineForm
+        config={config}
+        machine={{ name: "Lab", host: "lab", user: "dev", port: 22, credentials: [] }}
+        close={() => view.unmount()}
+      />
+    ));
+    fireEvent.input(view.getByRole("textbox", { name: "SSH username" }), {
+      target: { value: "canceled" },
+    });
+    view.container.querySelector("form")!.requestSubmit();
+    flush();
+    expect(view.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", false);
+    expect(queued).toHaveBeenCalledOnce();
+    view.getByRole("button", { name: "Cancel" }).click();
+    flush();
+    saved.config.gateway.nodes.ssh.Lab.user = "elsewhere";
+    saved.hash = "hash-2";
+    earlier.resolve(saved);
+    await first;
+    await expect(queued.mock.results[0]!.value).resolves.toBe(false);
+    expect(config.state.lastError).toBeNull();
+    await change("Later");
+    expect(notes).toEqual(["Earlier", "Later"]);
+  });
+
   it("saves, keeps and removes SSH credentials", async () => {
     const gateway = createApplicationGateway(
       gatewaySnapshot(clientFor().client, true, ["config.patch"], ["operator.admin"]),

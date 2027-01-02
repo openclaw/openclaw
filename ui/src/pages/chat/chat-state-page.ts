@@ -29,7 +29,11 @@ import {
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
 } from "./chat-history-events.ts";
-import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
+import {
+  chatHistoryRequests,
+  getChatHistoryLoadState,
+  setChatError,
+} from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
@@ -285,10 +289,19 @@ export function createPageState(
     context.connectionBootstrap.prioritizeReconnect(client, { host: state, runId });
   state.cacheChatAvatarSource = (agentId, source) =>
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
-  state.refreshCurrentChat = () =>
-    refreshPageChat(state, {
-      historyLoad: loadChatHistory(state, { supersedeInFlight: true, fresh: true }),
-    });
+  state.refreshCurrentChat = async (options) => {
+    const historyLoad = loadChatHistory(state, { supersedeInFlight: true, fresh: true });
+    await refreshPageChat(state, { awaitHistory: options?.awaitHistory, historyLoad });
+    if (!options?.awaitHistory) {
+      return undefined;
+    }
+    const history = await historyLoad;
+    const load = getChatHistoryLoadState(state);
+    if (load.phase === "failed") {
+      return { error: load.message };
+    }
+    return history?.sessionInfo && load.phase === "committed" ? ("refreshed" as const) : undefined;
+  };
   state.resetToolStream = () => resetToolStream(state);
   state.resetChatInputHistoryNavigation = () => cancelChatInputRecall(state);
   state.scrollToBottom = (options) => {

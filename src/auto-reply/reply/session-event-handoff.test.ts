@@ -1465,6 +1465,18 @@ describe("session event requester origin", () => {
     messageThreadId: undefined,
   });
 
+  const threadOrigin = makeOrigin({
+    messageProvider: "discord",
+    chatType: "channel",
+    conversationId: "parent-1",
+    messageThreadId: "thread-1",
+  });
+  const threadRoute: DeliveryContext = {
+    channel: "discord",
+    to: "channel:thread-1",
+    accountId: "event-account",
+  };
+
   type OriginOpts = {
     source?: SessionEventOptions["source"];
     callerKey?: string;
@@ -1566,6 +1578,22 @@ describe("session event requester origin", () => {
       undefined,
     ],
     ["direct-DM keeps", { delivery: dmRoute, origin: discordDm }, discordDm],
+    ["Discord thread keeps", { delivery: threadRoute, origin: threadOrigin }, threadOrigin],
+    [
+      "another Discord thread drops",
+      { delivery: { ...threadRoute, to: "channel:thread-2" }, origin: threadOrigin },
+      undefined,
+    ],
+    [
+      "another bot in the Discord thread drops",
+      { delivery: { ...threadRoute, accountId: "second-bot" }, origin: threadOrigin },
+      undefined,
+    ],
+    [
+      "chat named like the topic drops",
+      { delivery: { ...topicRoute, to: "telegram:77" }, origin: topicOrigin },
+      undefined,
+    ],
     ["cross-session drops", { callerKey: "agent:main:other" }, undefined],
     ["private wake drops", { delivery: null }, undefined],
     ["mismatched peer drops", { delivery: { ...route, to: "1003" } }, undefined],

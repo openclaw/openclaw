@@ -347,7 +347,7 @@ export async function executeJobCore(
         return resolveAbortError();
       }
       if ("status" in evaluation) {
-        return evaluation;
+        return { ...evaluation, triggerEval: { fired: false, stateChanged: false } };
       }
       if (evaluation.kind === "error") {
         return {

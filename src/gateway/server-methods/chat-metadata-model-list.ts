@@ -243,6 +243,7 @@ export function createChatMetadataModelList(params: {
         }
         const projection = await prepare(shared);
         return {
+          listingRenewalAt: projection.listingRenewalAt,
           isCurrent: () => isCurrent() && projection.isCurrent(),
           read: (): ModelsListResult => {
             bindAccountLinks?.(isCurrent);

@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: anthropic-opus-5-6
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/10514844913f7d8e7d712604fd6ae346577e7f51/extensions/anthropic/model-profile-policy.ts
-      revision: 10514844913f7d8e7d712604fd6ae346577e7f51
 extends: openclaw/anthropic-opus-sonnet-5-6
 appliesTo:
   providers: [anthropic]

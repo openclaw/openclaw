@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: mantle-claude-effort
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/ab3af9fa365df007961e0d085f9e5484b944b4cb/extensions/amazon-bedrock-mantle/mantle-anthropic.runtime.ts#L37-L59
-      revision: ab3af9fa365df007961e0d085f9e5484b944b4cb
 extends: openclaw/base
 appliesTo:
   providers: [amazon-bedrock-mantle]

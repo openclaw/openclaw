@@ -2,6 +2,7 @@ import { createSignal } from "solid-js";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import type { ModelProviderCard } from "./data.ts";
+import { AddProvider } from "./login-view.tsx";
 import type { ModelProvidersViewProps } from "./view-types.ts";
 import { ModelProviders } from "./view.tsx";
 
@@ -96,10 +97,9 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     onFastModeChange: () => undefined,
     onFastModeReset: () => undefined,
     onCatalogRetry: () => undefined,
-    catalogProviders: [],
     agentModelRef: null,
-    onCatalogConnect: () => undefined,
     onDiscover: () => undefined,
+    onBrowseProviders: () => undefined,
     discoverDisabled: false,
     catalogSearchRef: () => undefined,
     onConnect: () => undefined,
@@ -117,7 +117,15 @@ export function mount(viewProps: ModelProvidersViewProps, container?: HTMLElemen
     return container;
   }
   const [current, setCurrent] = createSignal(viewProps);
-  const view = mountSolid(() => <ModelProviders {...current()} />, { container });
+  const view = mountSolid(
+    () => (
+      <>
+        <ModelProviders {...current()} />
+        <AddProvider {...current()} />
+      </>
+    ),
+    { container },
+  );
   mountedViews.set(view.container, (next) => setCurrent(next));
   flush();
   return view.container;

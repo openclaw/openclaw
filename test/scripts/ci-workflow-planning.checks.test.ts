@@ -1659,6 +1659,7 @@ describe("ci workflow guards", () => {
 
   it.each([
     ["node", ["src/process/terminal-pty-node.test.ts"], true],
+    ["node", ["test/scripts/local-workspace-btrfs-probes.test.ts"], true],
     ["node", ["test/scripts/sandbox-container-burst-measure.test.ts"], true],
     ["node", ["test/scripts/sandbox-tmpfs-retention-measure.test.ts"], true],
     ["node", ["src/process/terminal-pty-node.failure.test.ts"], false],

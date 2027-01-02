@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { resolveBedrockCacheRetention } from "./bedrock-options.js";
+import { resolveBedrockCacheRetention, type BedrockOptions } from "./bedrock-options.js";
 import {
   bedrockModel,
   capturePayload,
@@ -71,4 +71,26 @@ it("keeps both generated and prepared Claude preferences off Converse proxies", 
   expect(send.mock.calls[0]?.[0]).toMatchObject({
     input: { messages: [{ content: [wireText("Hello"), checkpoint] }] },
   });
+});
+
+it("omits topP for an application profile on a Converse proxy", async () => {
+  const profile = bedrockModel({
+    id: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/nova-profile",
+    params: { canonicalModelId: "amazon.nova-pro-v1:0" },
+  });
+  const send = mockStream();
+  const stream = createConverseStreamFn(async () => ({
+    endpoint: "https://converse.example.invalid",
+    apiKey: "fixture",
+    send: async () => {
+      throw new Error("Unexpected network request");
+    },
+  }));
+  const options: BedrockOptions = { temperature: 0.3, topP: 0.4 };
+  const result = await stream(profile, userContext(), options);
+  await result.result();
+  expect(send.mock.calls[0]?.[0]).toMatchObject({
+    input: { modelId: profile.id, inferenceConfig: { temperature: 0.3 } },
+  });
+  expect(send.mock.calls[0]?.[0]).not.toHaveProperty("input.inferenceConfig.topP");
 });

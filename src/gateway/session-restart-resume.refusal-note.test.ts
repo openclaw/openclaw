@@ -6,6 +6,15 @@ import { applySessionEntryOperation } from "../config/sessions/session-accessor.
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { bindPluginGatewayAccessPolicy } from "../plugins/gateway-access-policy-registration.js";
+import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  rollbackStagedPluginRegistry,
+  stageActivePluginRegistry,
+} from "../plugins/runtime.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   authorizeCanonicalUserChannelIdentity,
   changeCanonicalUserChannelIdentity,
@@ -29,22 +38,72 @@ const person = { channelId: "discord", accountId: "default", senderId: "999" };
 const owner: Source = { kind: "channel-owner", sender: person };
 const none: Source = { kind: "unavailable", reason: "no-source" };
 const slackDm = { channel: "slack", to: "channel:D1", accountId: "default" };
+const ORG_MAIN = "agent:main:main:account:default:team:t1";
+const orgDm = {
+  channel: "slack",
+  to: "team:T1:channel:D1",
+  accountId: "default",
+  threadId: "100.1",
+};
+const slackDelivery = (user: string, nativeChannelId: string, workspace = "") => {
+  const context = { channel: "slack", to: `${workspace}user:${user}`, accountId: "default" };
+  return normalizeSessionDeliveryState({
+    context,
+    origin: { provider: "slack", chatType: "direct", to: context.to, nativeChannelId },
+  });
+};
 const slackOwner: Source = {
   kind: "channel-owner",
   sender: { channelId: "slack", accountId: "default", senderId: "U1" },
 };
 
-async function saveLinkedRequester(link: "linked" | "unlinked"): Promise<Source> {
+const grant = { pluginId: "person-access", grantId: "780a6c68-5d66-4df6-b4e8-dba6d24264a2" };
+const roles: NonNullable<NonNullable<OpenClawConfig["gateway"]>["roles"]> = {
+  default: "member",
+  definitions: {
+    member: { scopes: ["operator.write"], agents: "*", sessions: { others: "write" } },
+  },
+};
+
+async function withEndedAccessGrant(run: () => Promise<void>) {
+  const instance = createOwnedTestInstance(grant.pluginId);
+  const registry = createEmptyPluginRegistry();
+  registry.plugins.push(createPluginRecord({ id: grant.pluginId }));
+  registry.gatewayAccessPolicies.push({
+    pluginId: grant.pluginId,
+    source: "fixture",
+    policy: bindPluginGatewayAccessPolicy(
+      {
+        authorize: () => ({
+          grantId: grant.grantId,
+          signal: AbortSignal.abort(),
+          assertCurrent() {},
+        }),
+      },
+      instance,
+    ),
+  });
+  const previous = captureActivePluginRegistrySnapshot();
+  stageActivePluginRegistry(registry, null, "default");
+  try {
+    await run();
+  } finally {
+    await instance.dispose();
+    rollbackStagedPluginRegistry(previous);
+  }
+}
+
+async function saveLinkedRequester(link: "linked" | "unlinked" | "revoked"): Promise<Source> {
   const { id: profileId } = ensureProfileForEmail("person@example.test");
-  await publishCanonicalUserChannelPolicy(undefined);
+  await publishCanonicalUserChannelPolicy({ roles });
   await changeCanonicalUserChannelIdentity("link", profileId, person);
   const reference = await authorizeCanonicalUserChannelIdentity(
     {
       action: "authorize",
       identity: person,
       profileId,
-      policy: { roles: null, identityScopes: null },
-      grant: null,
+      policy: { roles, identityScopes: null },
+      grant: link === "revoked" ? grant : null,
     },
     { assertCurrent() {} },
   );
@@ -60,7 +119,7 @@ async function saveLinkedRequester(link: "linked" | "unlinked"): Promise<Source>
 async function withRefusedResume(
   params: {
     sessionKey: string;
-    source: Source | "linked" | "unlinked";
+    source: Source | "linked" | "unlinked" | "revoked";
     route?: { channel?: string; to?: string; accountId?: string | undefined; threadId?: string };
     defaultAccount?: string;
     external?: boolean;
@@ -83,6 +142,7 @@ async function withRefusedResume(
     const target = { agentId: "main", sessionKey };
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} } },
+      ...(typeof params.source === "string" && { gateway: { roles } }),
       commands: {
         ownerAllowFrom: params.ownerRemoved
           ? ["discord:111"]
@@ -155,7 +215,8 @@ async function withRefusedResume(
     const transcript = async () =>
       JSON.stringify(await loadSessionTranscriptEvents({ ...target, sessionId: "refusal-note" }));
     try {
-      await run({ restart, interrupt, notices, transcript });
+      const check = () => run({ restart, interrupt, notices, transcript });
+      await (params.source === "revoked" ? withEndedAccessGrant(check) : check());
     } finally {
       release();
       enqueue.mockRestore();
@@ -196,6 +257,12 @@ it.for([
     name: "a requester whose link was removed",
     sessionKey: MAIN,
     source: "unlinked" as const,
+    notices: [],
+  },
+  {
+    name: "a linked requester whose access has ended",
+    sessionKey: MAIN,
+    source: "revoked" as const,
     notices: [],
   },
   {
@@ -361,6 +428,92 @@ it.for([
     notices: [NOTE],
   },
   {
+    name: "a Slack direct message whose last thread is a newer one",
+    sessionKey: MAIN,
+    source: slackOwner,
+    route: { channel: "slack", to: "user:U1", threadId: "200.1" },
+    saved: { route: { ...slackDm, threadId: "100.1" } },
+    sentTo: { channel: "slack", to: "user:U1", threadId: "100.1" },
+    notices: [NOTE],
+  },
+  {
+    name: "a Slack direct message with a saved reply target, outside that thread",
+    sessionKey: MAIN,
+    source: slackOwner,
+    route: { channel: "slack", to: "user:U1" },
+    saved: { route: { ...slackDm, replyToId: "100.1" } },
+    sentTo: { channel: "slack", to: "user:U1", threadId: undefined },
+    notices: [NOTE],
+  },
+  {
+    name: "a Slack direct message whose channel belongs to the requester",
+    sessionKey: MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D1") },
+    saved: { route: { ...slackDm, threadId: "100.1" } },
+    sentTo: { channel: "slack", to: "channel:D1", threadId: "100.1" },
+    notices: [NOTE],
+  },
+  {
+    name: "a Slack direct message saved for another channel",
+    sessionKey: MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D2") },
+    saved: { route: { ...slackDm, threadId: "100.1" } },
+    sentTo: { channel: "slack", to: "user:U1", threadId: "100.1" },
+    notices: [NOTE],
+  },
+  {
+    name: "a Slack direct message channel that belongs to another person",
+    sessionKey: MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U2", "D1") },
+    saved: { route: { ...slackDm, threadId: "100.1" } },
+    notices: [],
+  },
+  {
+    name: "an org-wide Slack direct message from the requester",
+    sessionKey: ORG_MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D1", "team:T1:") },
+    saved: { route: orgDm },
+    sentTo: { ...orgDm },
+    notices: [NOTE],
+  },
+  {
+    name: "an org-wide Slack direct message with the same user ID in another workspace",
+    sessionKey: ORG_MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D1", "team:T2:") },
+    saved: { route: orgDm },
+    notices: [],
+  },
+  {
+    name: "an org-wide Slack direct message from another person",
+    sessionKey: ORG_MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U2", "D1", "team:T1:") },
+    saved: { route: orgDm },
+    notices: [],
+  },
+  {
+    name: "an org-wide Slack direct message saved for another channel",
+    sessionKey: ORG_MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D2", "team:T1:") },
+    saved: { route: orgDm },
+    notices: [],
+  },
+  {
+    name: "a Slack direct message outside the session's last thread",
+    sessionKey: MAIN,
+    source: slackOwner,
+    route: { channel: "slack", to: "user:U1", threadId: "200.1" },
+    saved: { route: slackDm },
+    sentTo: { channel: "slack", to: "user:U1", threadId: undefined },
+    notices: [NOTE],
+  },
+  {
     name: "a Slack direct message whose session moved to another person",
     sessionKey: MAIN,
     source: slackOwner,
@@ -435,6 +588,7 @@ it.for([
             }),
           ),
         );
+        expect(notices.filter((notice) => notice.replyToId)).toEqual([]);
       },
     ),
 );
