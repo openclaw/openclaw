@@ -31,10 +31,15 @@ vi.mock("../../../infra/backoff.js", async () => {
   return { ...actual, sleepWithAbort: mocks.sleepWithAbort };
 });
 
+import { createQueueTestRun } from "../../../auto-reply/reply/queue.test-helpers.js";
 import type { Model } from "../../../llm/types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
 import { getSessionControllerEntryForOperation } from "../../../sessions/session-controller.identity.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
+import {
+  attachSessionControllerInputOperation,
+  releaseSessionControllerClaim,
+} from "../../../sessions/session-controller.mailbox-claim.js";
 import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
 import { attachModelProviderRequestTransport } from "../../provider-request-config.js";
@@ -224,16 +229,18 @@ it.each([
     sessionId: randomUUID(),
     resetTriggered: false,
   });
-  const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  const reserve = () => reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  const earlier = reserve();
+  const later = reserve();
+  const [running, input] = message.older ? [later, earlier] : [earlier, later];
   input.custody.enqueued = true;
   input.phase = "waiting";
   input.writtenByPerson = message.writtenByPerson;
   input.chatAwaitsResult = () => message.held === true;
   input.withdrawalHolds = message.withdrawing ? 1 : 0;
-  const { mailbox } = getSessionControllerEntryForOperation(operation);
-  mailbox!.claim = {
-    inputs: [{ sequence: input.sequence + (message.older ? 1 : -1) }],
-  } as never;
+  const run = createQueueTestRun({ prompt: "running" }, { sessionKey: key });
+  attachSessionControllerInputOperation({ ...run, controllerInput: running }, operation);
+  const claim = getSessionControllerEntryForOperation(operation).mailbox!.claim!;
   const advance = clock();
   sleep.mockImplementation(async (ms) => advance(ms));
   controller = createRetryController({
@@ -252,7 +259,7 @@ it.each([
     expect(operation.abortSignal.aborted).toBe(message.takesOver === true);
   } finally {
     input.withdrawalHolds = 0;
-    mailbox!.claim = undefined;
+    releaseSessionControllerClaim(claim);
     retireSessionControllerInput(input);
     operation.complete();
   }
@@ -261,6 +268,21 @@ it.each([
 it("keeps the configured retry window for a silent model", async () => {
   controller.observeAttempt({ providerRetryMaxWindowMs: 1 });
   await checkRetry(idleRetry, false);
+});
+
+it("keeps a closing request on its account while the model is silent", async () => {
+  const advance = clock();
+  sleep.mockImplementation(async (ms) => advance(ms));
+  const advanceAttemptAuthProfile = vi.fn(async () => true);
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runParams: { isFinalFallbackAttempt: false, timeoutMs: 3_600_000 },
+    runtime: { advanceAttemptAuthProfile },
+  });
+  for (let count = 0; count < 6; count += 1) {
+    await checkRetry({ ...idleRetry, closing: true });
+  }
+  expect(advanceAttemptAuthProfile).not.toHaveBeenCalled();
 });
 
 it("stops asking once the model has been silent for the run's time limit", async () => {
@@ -958,6 +980,18 @@ it("waits out an outage longer than the retry window without a retry or its capa
   expect(close).toHaveBeenCalledOnce();
   expect(onRetry).not.toHaveBeenCalled();
   expect(controller.transientRetryCount).toBe(0);
+});
+
+it("waits for the network in a closing request although a backup is configured", async () => {
+  mocks.isNetworkOffline.mockReset().mockResolvedValueOnce(true).mockResolvedValue(false);
+  const onWait = vi.fn();
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runtime: remoteRuntime,
+    runParams: { isFinalFallbackAttempt: false },
+  });
+  await checkRetry({ ...idleRetry, closing: true, onWait });
+  expect(onWait).toHaveBeenCalledExactlyOnceWith("offline");
 });
 
 it("stops waiting for the network when the run is stopped", async () => {

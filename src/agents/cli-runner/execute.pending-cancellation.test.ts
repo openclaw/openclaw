@@ -1,18 +1,22 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as claudeHistory from "../../gateway/cli-session-history.claude.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
+import { runPreparedCliAgent } from "../cli-runner.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
-import { createAgentRunDirectAbortError } from "../run-termination.js";
+import { createAgentRunDirectAbortError, isErrorFromAgentRunStop } from "../run-termination.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -210,6 +214,250 @@ describe("CLI execution cancellation", () => {
       );
     },
   );
+
+  async function expectStoppedToolSession(
+    bind: boolean,
+    toolFrames: (sessionId: string, transcript: string) => AsyncIterable<Record<string, unknown>>,
+  ) {
+    const workspaceDir = tempDirs.make("openclaw-stopped-tool-");
+    const configDir = path.join(workspaceDir, "claude");
+    const nativeProject = resolveClaudeCliProjectDirForWorkspace({ workspaceDir, configDir });
+    await fs.mkdir(nativeProject, { recursive: true });
+    let sessionId: string | undefined;
+    const stop = createAgentRunDirectAbortError("user-stop");
+    const persist = vi.fn();
+    context = buildContext("stopped-after-tool");
+    context.workspaceDir = workspaceDir;
+    context.params.abortSignal = controller.signal;
+    context.params.assertCurrent = () => controller.signal.throwIfAborted();
+    context.params.persistStoppedFirstCliSession = persist;
+    context.params.cliSessionBinding = { sessionId: "invalidated-session" };
+    context.reusableCliSession = { mode: "invalidate", invalidatedReason: "prompt-tools" };
+    context.preparedBackend.env = { CLAUDE_CONFIG_DIR: configDir };
+    configurePlugin(
+      context,
+      async function* (request) {
+        sessionId = request.sessionId;
+        if (!sessionId) {
+          throw new Error("Expected a new Claude session");
+        }
+        yield { type: "system", subtype: "init", session_id: sessionId };
+        yield* toolFrames(sessionId, path.join(nativeProject, sessionId + ".jsonl"));
+        controller.abort(stop);
+      },
+      process.execPath,
+    );
+    const failure = await wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context).catch(
+      (error: unknown) => error,
+    );
+    expect(isErrorFromAgentRunStop(failure, controller.signal)).toBe(true);
+    if (bind) {
+      expect(persist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId }), {
+        replacesInvalidatedSessionId: "invalidated-session",
+      });
+    } else {
+      expect(persist).not.toHaveBeenCalled();
+    }
+  }
+
+  it.each([
+    { saved: "matched result", bind: true },
+    { saved: "call outside the transcript tail", bind: true },
+    { saved: "only a tool call", bind: false },
+    { saved: "another call's result", bind: false },
+    { saved: "a sidechain result", bind: false },
+    { saved: "another tool still running", bind: false },
+    { saved: "another session's result", bind: false },
+  ])(
+    "stops a Claude replacement turn after a tool result with $saved on disk",
+    async ({ saved, bind }) => {
+      const tool = {
+        type: "assistant",
+        uuid: "assistant-record",
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "read-1", name: "Read", input: {} }],
+        },
+      };
+      const result = {
+        type: "user",
+        uuid: "tool-result-record",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "read-1", content: "done" }],
+        },
+      };
+      await expectStoppedToolSession(bind, async function* (sessionId, transcript) {
+        yield { ...tool, session_id: sessionId };
+        const savedResult = {
+          ...result,
+          sessionId: saved === "another session's result" ? "other-session" : sessionId,
+          isSidechain: saved === "a sidechain result",
+          message:
+            saved === "another call's result"
+              ? {
+                  role: "user",
+                  content: [
+                    {
+                      type: "tool_result",
+                      id: "read-1",
+                      tool_use_id: "other-call",
+                      content: "done",
+                    },
+                  ],
+                }
+              : result.message,
+        };
+        const rows = [
+          { ...tool, sessionId },
+          ...(saved === "call outside the transcript tail"
+            ? [{ type: "progress", data: "x".repeat(1024 * 1024) }]
+            : []),
+          ...(saved === "only a tool call" ? [] : [savedResult]),
+        ];
+        await fs.writeFile(transcript, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+        yield { ...result, session_id: sessionId };
+        if (saved === "another tool still running") {
+          const running = {
+            ...tool,
+            uuid: "next-assistant-record",
+            message: {
+              role: "assistant",
+              content: [{ type: "tool_use", id: "read-2", name: "Read", input: {} }],
+            },
+          };
+          await fs.appendFile(transcript, JSON.stringify({ ...running, sessionId }) + "\n");
+          yield { ...running, session_id: sessionId };
+        }
+      });
+    },
+  );
+
+  describe("assistant tool results in stopped Claude sessions", () => {
+    const search = { type: "server_tool_use", id: "search", name: "web_search", input: {} };
+    const result = { type: "web_search_tool_result", tool_use_id: search.id, content: [] };
+    const mcp = { type: "mcp_tool_use", id: "mcp", name: "echo", input: {} };
+    const mcpResult = { type: "mcp_tool_result", tool_use_id: mcp.id, content: [] };
+    const row = (uuid: string, content: unknown[], role = "assistant") => ({
+      type: role,
+      uuid,
+      message: { id: "provider-message", role, content },
+    });
+    const together = row("combined", [search, result]);
+    const split = [row("mcp-call", [mcp]), row("mcp-result", [mcpResult])];
+    const splitSearch = [row("search-call", [search]), row("search-result", [result])];
+    const read = [
+      row("read-call", [{ type: "tool_use", id: "read", name: "Read", input: {} }]),
+      row("read-result", [{ type: "tool_result", tool_use_id: "read", content: "done" }], "user"),
+    ];
+    const previews = [
+      { type: "content_block_start", index: 0, content_block: search },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: result },
+    ].map((event) => ({ type: "stream_event", event }));
+    const searchA = { type: "server_tool_use", id: "search-a", name: "web_search", input: {} };
+    const resultA = { type: "web_search_tool_result", tool_use_id: searchA.id, content: [] };
+    const searchB = { type: "server_tool_use", id: "search-b", name: "web_search", input: {} };
+    const resultB = { type: "web_search_tool_result", tool_use_id: searchB.id, content: [] };
+    const splitHostedRows = [
+      row("search-a-call", [searchA]),
+      row("search-b-result", [searchB, resultB]),
+    ];
+    const splitHostedPreview = [
+      { type: "content_block_start", index: 0, content_block: searchA },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: resultA },
+    ].map((event) => ({ type: "stream_event", event }));
+
+    it.each(["read error", "incomplete visit"])(
+      "does not bind after a matched Read when the final scan fails: %s",
+      async (failure) => {
+        const scan = vi.spyOn(claudeHistory, "visitClaudeCliProjectEntries");
+        if (failure === "read error") {
+          scan.mockRejectedValueOnce(new Error("Transcript read failed"));
+        } else {
+          scan.mockResolvedValueOnce(false);
+        }
+        await expectStoppedToolSession(false, async function* (sessionId, transcript) {
+          for (const record of read) {
+            await fs.appendFile(transcript, JSON.stringify({ ...record, sessionId }) + "\n");
+            yield { ...record, session_id: sessionId };
+          }
+        });
+        expect(scan).toHaveBeenCalledExactlyOnceWith(
+          expect.any(String),
+          undefined,
+          expect.any(Function),
+          expect.any(Number),
+        );
+      },
+    );
+
+    it.each([
+      { name: "same-row server search", frames: [together], disk: [together], bind: true },
+      {
+        name: "streamed search then snapshot",
+        frames: [...previews, together],
+        disk: [together],
+        bind: true,
+      },
+      { name: "split server search", frames: splitSearch, disk: splitSearch, bind: true },
+      { name: "split MCP", frames: split, disk: split, bind: true },
+      { name: "stream only", frames: previews, disk: [together], bind: false },
+      {
+        name: "completed Read then a search with only a result preview",
+        frames: [...read, ...previews],
+        disk: [...read, splitSearch[0]],
+        bind: false,
+      },
+      {
+        name: "completed Read then a search with the previewed result saved",
+        frames: [...read, ...previews],
+        disk: [...read, ...splitSearch],
+        bind: true,
+      },
+      {
+        name: "unanswered search before a long progress tail",
+        frames: [...read, ...previews],
+        disk: [...read, splitSearch[0], { type: "progress", data: "x".repeat(1024 * 1024) }],
+        bind: false,
+      },
+      {
+        name: "split assistant rows keep an earlier unanswered search",
+        frames: [...read, ...splitHostedPreview, ...splitHostedRows],
+        disk: [...read, ...splitHostedRows],
+        bind: false,
+      },
+      {
+        name: "result before the call on disk",
+        frames: [together],
+        disk: [row(together.uuid, [result, search])],
+        bind: false,
+      },
+      {
+        name: "different result type on disk",
+        frames: [together],
+        disk: [row(together.uuid, [search, { ...result, type: "mcp_tool_result" }])],
+        bind: false,
+      },
+      {
+        name: "assistant result in a user row on disk",
+        frames: split,
+        disk: [split[0], row("mcp-result", [mcpResult], "user")],
+        bind: false,
+      },
+    ])("checks the assistant tool result: $name", async ({ frames, disk, bind }) => {
+      await expectStoppedToolSession(bind, async function* (sessionId, transcript) {
+        await fs.writeFile(
+          transcript,
+          disk.map((record) => JSON.stringify({ ...record, sessionId })).join("\n") + "\n",
+        );
+        for (const record of frames) {
+          yield { ...record, session_id: sessionId };
+        }
+      });
+    });
+  });
 
   it("does not start approval after a node response races with cancellation", async () => {
     const stop = createAgentRunDirectAbortError("user-stop");

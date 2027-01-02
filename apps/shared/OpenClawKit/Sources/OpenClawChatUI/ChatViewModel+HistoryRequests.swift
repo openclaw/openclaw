@@ -337,7 +337,7 @@ extension OpenClawChatViewModel {
                 decodedMessages = if payload.kind == "delta" {
                     await Self.decodeHistoryDelta(payload)
                 } else {
-                    await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+                    await Self.decodeMessages(from: payload)
                 }
             }
             guard !Task.isCancelled, !self.isTransportDetached,

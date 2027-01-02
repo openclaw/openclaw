@@ -365,7 +365,7 @@ class ChatControllerStreamReplayTest {
 
         fun toolGroups(): Map<String, List<String?>> =
           prepareChatHistory(controller.messages.value, owner.sessionKey, owner.sessionKey)
-            .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, null)
+            .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value.calls, null)
             .items
             .filterIsInstance<ChatTimelineItem.ToolActivity>()
             .associate { it.disclosureKey to it.tools.map { it.activity }.map { tool -> tool.toolCallId } }
@@ -379,7 +379,7 @@ class ChatControllerStreamReplayTest {
           runCurrent()
           assertTrue("History remains delayed while both prompts are optimistic", controller.historyLoading.value)
           assertEquals(2, controller.messages.value.size)
-          assertEquals(2, controller.toolActivities.value.size)
+          assertEquals(2, controller.toolActivities.value.calls.size)
           assertEquals(expected, toolGroups())
           val originalPrompt = controller.messages.value.single { it.idempotencyKey == "a-followup:user" }
           text("a-followup")
@@ -995,11 +995,11 @@ class ChatControllerStreamReplayTest {
             .single()
             .runId,
         )
-        assertEquals(2, controller.toolActivities.value.size)
+        assertEquals(2, controller.toolActivities.value.calls.size)
         terminal("z-original", "lifecycle-end")
         assertEquals(
           "a-followup",
-          controller.toolActivities.value
+          controller.toolActivities.value.calls
             .single()
             .runId,
         )
@@ -1046,7 +1046,9 @@ class ChatControllerStreamReplayTest {
         """{"sessionKey":"main","runId":"$runId","ts":13,"stream":"tool","data":{"phase":"result","name":"edit","toolCallId":"tool-1","isError":true}}""",
       )
       assertTrue(controller.pendingToolCalls.value.isEmpty())
-      val completed = controller.toolActivities.value.single()
+      val completed =
+        controller.toolActivities.value.calls
+          .single()
       assertTrue(completed.isComplete)
       assertEquals(true, completed.isError)
       assertEquals(runId, completed.runId)

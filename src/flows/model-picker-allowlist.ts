@@ -24,10 +24,12 @@ export function createPickerSeeds(params: {
   agentId?: string;
   restrictsPicker?: boolean;
   initialSeeds: string[];
+  canSeed?: (key: string) => boolean;
   primary: string;
   fallbacks: string[];
 }): {
   scoped: (scope: string[]) => string[];
+  retainHidden: (selection: string[], offered: string[]) => string[];
   text: (configuredKeys: string[]) => { message: string; initialValue: string };
 } {
   const policy =
@@ -55,6 +57,13 @@ export function createPickerSeeds(params: {
     agentId: params.agentId,
   }).refs;
   return {
+    retainHidden: (selection, offered) => {
+      const saved = fallbackOnly ? params.fallbacks : savedRefs;
+      const hidden = saved.filter(
+        (key) => params.canSeed && !params.canSeed(key) && !offered.includes(key),
+      );
+      return hidden.length ? normalizeModelKeys([...hidden, ...selection]) : selection;
+    },
     scoped: (scope) =>
       normalizeModelKeys([
         ...(fallbackOnly ? [params.primary, ...params.fallbacks] : params.initialSeeds),
@@ -72,7 +81,7 @@ export function createPickerSeeds(params: {
           : unrestricted;
       return {
         message: t(fallbackOnly ? "wizard.model.fallbackText" : "wizard.model.allowlistText"),
-        initialValue: keys.join(", "),
+        initialValue: (params.canSeed ? keys.filter(params.canSeed) : keys).join(", "),
       };
     },
   };

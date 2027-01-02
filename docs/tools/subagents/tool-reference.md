@@ -287,19 +287,24 @@ use `sessions_yield` when the result should resume the parent in a later turn.
 response.
 
 `message` is optional private context for the resumed turn; it is not sent to another
-session. `acknowledgment` sends its text as a waiting reply. If the initial request or a later
-message is unanswered, yield can return `acknowledgment_required` once. Yield again
-with a short `acknowledgment` if you still need to wait. Otherwise, reply normally.
+session. `acknowledgment` sends its text as a waiting reply. Before waiting for a child,
+yield can return `acknowledgment_required` once for an unanswered initial request from
+a messaging channel. Webchat already shows the wait. An unanswered message sent
+mid-turn can trigger the prompt on either surface. Yield again with a short
+`acknowledgment` if you still need to wait. Otherwise, reply normally.
 
 ### Waiting for an external message
 
 A sub-agent can set `waitFor: "message"` to wait for a continuation about external
-work, such as a remote job. This does not schedule that message; an operator or
-integration must send it. Root sessions, collectors, and stopped tasks cannot use it,
-and it is ignored while the turn has pending child completions.
+work, such as a remote job. An operator or integration must send it. Root sessions,
+collectors, and stopped tasks cannot use it. Pending child completions override it.
+
+While background commands run, a sub-agent can put a question for its requester in
+`acknowledgment`. The answer or next command exit resumes it. An unread question comes
+with the final result. Scheduled runs and sub-agents cannot receive questions.
 
 The requester gets one notice per pause with the child's session key, run ID, label,
-and `acknowledgment` text. Resume the child with one of:
+and `acknowledgment`. Resume it with:
 
 - `sessions_send` to the child session. An ordinary message continues the original task; `mode: "followup"` starts a separate turn.
 - The `sessions.send` Gateway method.

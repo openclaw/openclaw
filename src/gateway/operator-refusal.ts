@@ -135,8 +135,7 @@ const refusalCauses = {
   },
   "automation-turn-limited": {
     why: "This turn has limited access to automations.",
-    nextStep:
-      "If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
+    nextStep: "Use the Automations page if you have access.",
   },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
@@ -221,7 +220,13 @@ export function readOperatorRefusalCause(
 }
 
 export function isOwnerAccessMissing(error: unknown): error is Error {
-  const causes: string[] = ["requester-access-ended", "role-denies", "agent-not-in-role"];
+  const causes: string[] = [
+    "channel-access-ended",
+    "requester-access-ended",
+    "sign-in-ended",
+    "role-denies",
+    "agent-not-in-role",
+  ];
   return error instanceof Error && causes.includes(readOperatorRefusalCause(error.message) ?? "");
 }
 

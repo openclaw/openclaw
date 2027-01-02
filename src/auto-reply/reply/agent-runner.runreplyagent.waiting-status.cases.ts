@@ -49,6 +49,7 @@ import type { ReplyPayload } from "../types.js";
 import { createBlockReplySource, setBlockReplyDelivery } from "./block-reply-delivery.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import * as pendingToolTaskDrain from "./pending-tool-task-drain.js";
+import type { InternalFollowupRun } from "./queue/types.js";
 import { prepareReplySourceInput } from "./reply-source-binding.js";
 
 type WaitingStatusFixture = {
@@ -59,6 +60,7 @@ type WaitingStatusFixture = {
     sessionCtx?: { Provider: string; Surface: string };
     runOverrides?: { messageProvider: string };
   }) => {
+    followupRun: InternalFollowupRun;
     run: () => Promise<ReplyPayload | ReplyPayload[] | undefined>;
   };
   runEmbeddedAgentMock: Pick<Mock, "mockImplementationOnce">;
@@ -110,6 +112,11 @@ export function registerWaitingStatusCases({
   it.each([
     { scenario: "a waiting reply", acknowledgment: "I’ll reply when the review is done." },
     { scenario: "a second yield without a reply" },
+    {
+      scenario: "a webchat-only reply with a Telegram origin",
+      recoveryChannel: "webchat",
+      visible: true,
+    },
     { scenario: "progress already sent", progress: "sent", visible: true },
     { scenario: "only partial progress delivery", progress: "partial" },
     { scenario: "the only progress post deleted", deletion: "confirmed" },
@@ -253,11 +260,15 @@ export function registerWaitingStatusCases({
         meta: { durationMs: 0, yielded: true, yieldAcknowledgment: onYield.mock.calls[0]?.[1] },
       };
     });
-    const result = await createMinimalRun({
+    const { followupRun, run } = createMinimalRun({
       opts: options,
       sessionCtx: { Provider: channel, Surface: channel },
       runOverrides: { messageProvider: channel },
-    }).run();
+    });
+    if (testCase.recoveryChannel) {
+      followupRun.recoveryRoute = { channel: testCase.recoveryChannel };
+    }
+    const result = await run();
     expect(first).toMatchObject({
       status: visible ? "yielded" : "acknowledgment_required",
     });

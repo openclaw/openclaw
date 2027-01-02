@@ -30,7 +30,6 @@ import {
 import {
   readBrowserDashboardStopIntents,
   withBrowserSessionTabOperation,
-  type BrowserSessionTabRecord,
 } from "./session-tab-store.js";
 import { readDurableTabs, resolveVolatile, type DurableTab } from "./session-tab-tracking.js";
 
@@ -419,23 +418,4 @@ export async function sweepTrackedBrowserTabs(
       }))
     );
   });
-}
-
-export async function closeBrowserDashboardTabs(
-  tabs: Array<BrowserSessionTabRecord & { storageKey: string }>,
-  params: CloseParams = {},
-): Promise<number> {
-  return await closeTrackedTabs(
-    tabs.map((tab) => ({ ...tab, kind: "durable" as const })),
-    {
-      ...params,
-      getResolvedBrowserConfig:
-        params.getResolvedBrowserConfig ??
-        (async () => {
-          const { getBrowserControlState } = await import("../browser-control-state.js");
-          return getBrowserControlState()?.resolved ?? null;
-        }),
-      cleanupKind: "lifecycle",
-    },
-  );
 }

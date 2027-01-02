@@ -198,6 +198,8 @@ Levels: `on|off|stream`. Alias: `/reason`. `/reasoning` with no argument shows t
 
 If a reply hits its output token limit before any visible answer, OpenClaw reports that instead of showing unfinished reasoning.
 
+For [Claude CLI](/gateway/cli-backends) agent turns that run on the Gateway host, OpenClaw passes `--thinking-display summarized`, so models with adaptive thinking return summarized thinking text instead of empty thinking blocks. Paired-node turns and `/compact` do not get it. A `--thinking-display` that a CLI backend plugin already puts in `args` is kept.
+
 ## Heartbeats
 
 Directives in a [heartbeat](/gateway/heartbeat) prompt apply as usual. Avoid changing session defaults from a heartbeat. A heartbeat that produces only reasoning sends no alert.
