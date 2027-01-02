@@ -41,7 +41,8 @@ export type ContextReportProps = {
 type ContextReportSnapshot = ReturnType<ReturnType<typeof sessionContextReportsForGateway>["get"]>;
 
 export function ChatContextReport(
-  props: ContextReportProps & {
+  props: Omit<ContextReportProps, "used"> & {
+    used?: number;
     children: (read: () => ContextReportSnapshot, refresh: () => Promise<void>) => Element;
   },
 ) {
