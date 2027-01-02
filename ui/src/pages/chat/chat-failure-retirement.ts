@@ -33,6 +33,7 @@ type FailureRetirementInput = {
 export function projectChatFailureRetirements(
   props: FailureRetirementInput,
   queue: readonly ChatQueueItem[],
+  gatewayFollowUp = false,
 ) {
   const state = props.historyState;
   const scope = state && resolveStoredUiConversationIdentity(state, props.sessionKey);
@@ -83,10 +84,22 @@ export function projectChatFailureRetirements(
   if (state && scope) {
     const notice = latestNotice && !retired.has(latestNotice.runId) ? latestNotice : undefined;
     const next = notice && chatOutboxHead(state, queue, () => true, scope);
+    const failedRun = props.runError?.runId;
     if (
+      gatewayFollowUp &&
+      failedRun &&
+      props.connected &&
+      !retired.has(failedRun) &&
+      !props.runError?.failureCause?.rateLimitResetAt &&
+      !notice?.cause?.rateLimitResetAt
+    ) {
+      inline.add(failedRun);
+      evidence ??= ensureChatFailureEvidence(state, scope);
+      evidence.decision.set(failedRun, true);
+    } else if (
       notice &&
       next &&
-      props.runError?.runId === notice.runId &&
+      failedRun === notice.runId &&
       next.sendRunId !== notice.runId &&
       notice.cause?.rateLimitResetAt === undefined &&
       !next.sendError &&

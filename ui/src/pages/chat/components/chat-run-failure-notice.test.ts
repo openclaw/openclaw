@@ -618,6 +618,13 @@ it("keeps the failure readable without flashing recovery actions as the queue ad
   expect(part("action")?.textContent).toBe("Choose another model");
   part("action")?.click();
   expect(recovery.onChooseRunFailureModel).toHaveBeenCalledWith("run-a");
+  const accepted = failureFrame(item.runError);
+  projectChatFailureRetirements({ ...accepted, messages: [] }, [], true);
+  const messages = [...accepted.messages, { role: "user", content: next.text }];
+  drawNotice(item, {
+    failureRetirement: projectChatFailureRetirements({ ...accepted, messages, runError: null }, []),
+  });
+  expect(part("title")?.textContent).toBe("Request not accepted");
 });
 
 it("keeps explicitly text-only notices and non-retryable streaks in history", () => {
