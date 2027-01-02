@@ -550,11 +550,17 @@ extension OpenClawChatViewModel {
             if succeeded.contains(where: {
                 self.matchesCurrentSessionKey(incoming: $0, agentId: targets[$0]?.agentID, current: self.sessionKey)
             }) {
-                self.switchSession(to: self.resolvedMainSessionKey)
+                self.leaveCurrentSession(archived: action == .archive)
             }
         }
         self.refreshSessions(limit: Self.sessionListFetchLimit)
         return result
+    }
+
+    private func leaveCurrentSession(archived: Bool) {
+        guard !self.isTransportDetached, self.pendingCachedSelection == nil else { return }
+        self.switchSession(to: self.resolvedMainSessionKey)
+        if archived { self.onCurrentSessionArchived?() }
     }
 
     public func requestSessionReset() {
@@ -1226,8 +1232,7 @@ extension OpenClawChatViewModel {
                     expectedSessionID: expectedSessionID,
                     archived: true)
                 if self.matchesCurrentSessionKey(incoming: key, agentId: target.agentID, current: self.sessionKey) {
-                    // The archived session rejects new sends; return to the main session.
-                    self.switchSession(to: self.resolvedMainSessionKey)
+                    self.leaveCurrentSession(archived: true)
                 }
                 return receipt
             })

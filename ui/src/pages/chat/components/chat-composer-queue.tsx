@@ -32,8 +32,8 @@ import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
 import { mutateChatPendingInput } from "../chat-pending-inputs.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "../chat-progress.ts";
+import { clearChatQueue, resumeChatQueue } from "../chat-queue-controls.ts";
 import { isSteerableQueuedMessage } from "../chat-queue.ts";
-import { clearChatQueue, resumeChatQueue } from "../chat-send-actions.ts";
 import type { ChatQueueControlHost } from "../chat-send-contract.ts";
 import {
   describeChatQueueAttachmentLabels,
