@@ -1,5 +1,6 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
+  createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
   type BuiltChannelInboundEventContext,
   type ChannelBotLoopProtectionFacts,
@@ -279,6 +280,14 @@ export async function dispatchMattermostInboundTurn(
   const delivery: ChannelInboundTurnPlan["delivery"] = {
     observeMessageSent: true,
     deliver: async (payloadEntry: ReplyPayload, info) => {
+      const retireCompletedAnswerPreview =
+        account.streamingMode !== "progress" &&
+        info.kind === "block" &&
+        info.completedReply === true;
+      const retirePreview = async () => {
+        await draftStream?.deleteCurrentMessage();
+        hasStreamedPreview = false;
+      };
       if (info.kind === "final") {
         await enterBlockPreviewActivity("text");
         await draftStream?.settleBoundaries();
@@ -350,11 +359,25 @@ export async function dispatchMattermostInboundTurn(
       }).catch(async (error: unknown) => {
         if (isChannelPartialDeliveryError(error)) {
           await markThreadParticipation();
+          if (retireCompletedAnswerPreview) {
+            try {
+              await retirePreview();
+            } catch {
+              monitor.logVerboseMessage("mattermost preview cleanup failed after partial delivery");
+            }
+          }
         }
         throw error;
       });
       if (result.visibleReplySent) {
         await markThreadParticipation();
+        if (retireCompletedAnswerPreview) {
+          try {
+            await retirePreview();
+          } catch (error) {
+            throw createChannelPartialDeliveryError(error, { ...result, visibleReplySent: true });
+          }
+        }
       }
       return result;
     },

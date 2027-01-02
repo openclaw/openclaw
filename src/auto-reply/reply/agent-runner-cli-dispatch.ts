@@ -54,7 +54,7 @@ type ReasoningTextPayload = {
 };
 
 type AssistantTextDelivery =
-  | { text: string; completed: false }
+  | { text: string; completed: false; replace?: true }
   | { text: string; completed: true; assistantMessageIndex: number };
 
 export function createCliReasoningStreamBridge(
@@ -208,7 +208,7 @@ type RunCliAgentWithLifecycleParams = {
   suppressAssistantBridge?: boolean;
   onActivity?: () => void;
   preserveProgressCallbackStartOrder?: boolean;
-  onAssistantText?: (text: string) => Promise<boolean | void>;
+  onAssistantText?: (text: string, replace?: true) => Promise<boolean | void>;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => Promise<void>;
   onReasoningText?: (payload: ReasoningTextPayload) => Promise<void>;
   onReasoningProgress?: GetReplyOptions["onReasoningProgress"];
@@ -362,7 +362,9 @@ async function runCliAgentWithLifecycleInternal(
         if (payload.completed) {
           await onCompletedReply?.(payload.text, payload.assistantMessageIndex);
         } else {
-          await onAssistantText?.(payload.text);
+          await (payload.replace
+            ? onAssistantText?.(payload.text, true)
+            : onAssistantText?.(payload.text));
         }
       },
       read: (evt) => {
@@ -370,18 +372,24 @@ async function runCliAgentWithLifecycleInternal(
           typeof evt.data.completedText === "string" &&
           typeof evt.data.assistantMessageIndex === "number"
         ) {
+          lastAssistantText = undefined;
           return {
             text: evt.data.completedText,
             completed: true,
             assistantMessageIndex: evt.data.assistantMessageIndex,
           };
         }
-        const text = typeof evt.data.text === "string" ? evt.data.text : undefined;
-        if (text === undefined || text === lastAssistantText) {
+        const text =
+          typeof evt.data.currentReplyText === "string"
+            ? evt.data.currentReplyText
+            : typeof evt.data.text === "string"
+              ? evt.data.text
+              : undefined;
+        if (text === undefined || (text === lastAssistantText && evt.data.replace !== true)) {
           return undefined;
         }
         lastAssistantText = text;
-        return { text, completed: false };
+        return { text, completed: false, ...(evt.data.replace === true ? { replace: true } : {}) };
       },
     }),
     createProgressBridge<ReasoningTextPayload>("thinking", {

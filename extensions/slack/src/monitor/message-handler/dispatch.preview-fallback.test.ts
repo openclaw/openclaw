@@ -2047,6 +2047,22 @@ it("keeps one partial preview across reasoning and tool boundaries", async () =>
   expect(draftStream.update).toHaveBeenLastCalledWith("final answer");
 });
 
+it("withdraws an explicitly rejected partial draft before previewing its rewrite", async () => {
+  const draftStream = useDraftStream();
+  mockedDispatchSequence = [];
+  mockedReplyOptionEvents = [
+    { kind: "partial", text: "Rejected answer" },
+    checkpoint(async () => {
+      await capturedReplyOptions?.onPartialReply?.({ text: "", replace: true });
+      expect(draftStream.clear).toHaveBeenCalledWith({ preserveHumanReplies: true });
+      expect(draftStream.forceNewMessage).toHaveBeenCalledOnce();
+    }),
+    { kind: "partial", text: "Rewritten answer" },
+  ];
+  await dispatch();
+  expect(draftStream.update).toHaveBeenLastCalledWith("Rewritten answer");
+});
+
 it("resolves and caches the native stream recipient team per enterprise client", async () => {
   mockedNativeStreaming = true;
   const usersInfo = vi.fn(async () => ({ user: { team_id: "T_RECIPIENT" } }));

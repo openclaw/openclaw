@@ -17,6 +17,7 @@ import {
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramReplyId } from "./bot/helpers.js";
 import type { TelegramInlineButtons } from "./button-types.js";
+import { mergeTelegramPartialDeliveryError } from "./chunk-delivery.js";
 import type { TelegramDraftStream } from "./draft-stream.js";
 import { applyTextToPayload } from "./interactive-fallback.js";
 import type { TelegramPromptContextProjectionSequence } from "./prompt-context-projection.js";
@@ -488,6 +489,14 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
         : undefined;
     const afterAcceptedDraft =
       retainedFinalContent !== undefined || lane.stream?.hasConsumedReplyTarget() === true;
+    const retainedDelivery =
+      finalizePreview && lane.retainedPromptContextPages.length > 0
+        ? createAcceptedChannelDeliveryResult({
+            results: lane.retainedPromptContextPages.map(({ messageId }) => ({
+              messageId: String(messageId),
+            })),
+          })
+        : undefined;
 
     if (finalizePreview) {
       await recordRetainedPromptContextPages(lane, promptContextSequence);
@@ -496,14 +505,15 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       });
     }
 
-    const deliveryResult = await params.sendPayload(
-      applyTextToPayload(payload, retainedFinalContent?.sourceText ?? text),
-      {
+    const deliveryResult = await params
+      .sendPayload(applyTextToPayload(payload, retainedFinalContent?.sourceText ?? text), {
         afterAcceptedDraft,
         ...sendOptions,
         ...(retainedFinalContent?.sourceTextMode === "html" ? { textMode: "html" } : {}),
-      },
-    );
+      })
+      .catch((error: unknown) => {
+        throw retainedDelivery ? mergeTelegramPartialDeliveryError(error, retainedDelivery) : error;
+      });
     if (
       deliveryResult.visibleReplySent &&
       finalizePreview &&

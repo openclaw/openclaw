@@ -450,11 +450,27 @@ describe("Discord draft preview REST lifecycle", () => {
     },
   );
 
+  it("withdraws rejected block previews without stopping the rewrite", async () => {
+    const { controller, rest, visible } = createContinuationHarness({ mode: "block" });
+    const accepted = "The accepted answer remains visible.";
+    const rejected = "Rejected continuation. ".repeat(12).trim();
+    const rewrite = "Accepted rewrite. ".repeat(16).trim();
+    await rest.post(Routes.channelMessages("c1"), { body: { content: accepted } });
+    await controller.updateFromPartial(rejected);
+    await advancePreview(controller);
+    expect([...visible.values()]).toEqual([accepted, rejected]);
+    await controller.updateFromPartial("", true);
+    expect([...visible.values()]).toEqual([accepted]);
+    await controller.updateFromPartial(rewrite);
+    await advancePreview(controller);
+    expect([...visible.values()]).toEqual([accepted, rewrite]);
+  });
+
   it("preserves split code fences when block previews edit one message", async () => {
     const text = `\`\`\`text\n${"const value = 1;\n".repeat(60)}\`\`\``;
     const { controller, visible } = createContinuationHarness({ mode: "block", realTimers: true });
     try {
-      controller.updateFromPartial(text);
+      await controller.updateFromPartial(text);
       await controller.flush();
       expect([...visible.values()]).toEqual([text]);
       await controller.lifecycle.observeDelivery({ visibleReplySent: true });

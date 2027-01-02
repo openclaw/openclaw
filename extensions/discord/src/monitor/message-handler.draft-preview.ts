@@ -398,20 +398,24 @@ export function createDiscordDraftPreviewController(params: {
     pushPlanProgress: progressDraft.pushPlanProgress.bind(progressDraft),
     pushReasoningProgress: progressDraft.pushReasoningProgress.bind(progressDraft),
     pushNarrationProgress: progressDraft.pushNarrationProgress.bind(progressDraft),
-    updateFromPartial(text?: string) {
+    async updateFromPartial(text?: string, replace = false) {
       const stream = draftStream;
-      if (!stream || !text) {
+      if (!stream || discordStreamMode === "progress" || (!text && !replace)) {
         return;
       }
       const cleaned = stripInlineDirectiveTagsForDelivery(
-        stripReasoningTagsFromText(text, { mode: "strict", trim: "both" }),
+        stripReasoningTagsFromText(text ?? "", { mode: "strict", trim: "both" }),
       ).text;
-      if (
-        !cleaned ||
-        cleaned.startsWith("Reasoning:\n") ||
-        cleaned === lastPartialText ||
-        discordStreamMode === "progress"
-      ) {
+      if (replace) {
+        resetProgressState();
+      }
+      if (!cleaned || cleaned.startsWith("Reasoning:\n")) {
+        if (replace) {
+          await stream.deleteCurrentMessage();
+        }
+        return;
+      }
+      if (cleaned === lastPartialText) {
         return;
       }
       progressDraft.resetActivity({ suppressed: true });

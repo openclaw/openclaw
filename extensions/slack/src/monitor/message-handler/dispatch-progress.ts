@@ -695,8 +695,14 @@ export function createSlackProgressRuntime(runtimeParams: {
     return await progressDraft.pushPlanProgress(steps, { explanation, explanationFormat });
   };
 
-  const updateDraftFromPartial = (text?: string) => {
+  const updateDraftFromPartial = async (update: { text?: string; replace?: true }) => {
     if (isProgressMode) {
+      return false;
+    }
+    const { text } = update;
+    if (slackStreaming.mode === "partial" && update.replace && text === "") {
+      await draftStream?.clear({ preserveHumanReplies: true });
+      draftStream?.forceNewMessage();
       return false;
     }
     const trimmed = text && sanitizeAssistantVisibleText(text).trimEnd();

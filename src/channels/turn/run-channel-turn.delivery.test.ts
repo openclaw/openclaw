@@ -659,6 +659,41 @@ describe("channel turn delivery", () => {
     expect(adopt).toHaveBeenCalledExactlyOnceWith(draft);
   });
 
+  it("keeps completed blocks on direct delivery when only finals are durable", async () => {
+    const payload = setReplyPayloadMetadata(
+      { text: "Completed answer." },
+      { completedReply: true },
+    );
+    const deliver = vi.fn(async () => ({ messageIds: ["direct-1"], visibleReplySent: true }));
+    dispatchReplyWithRoutedChannelDispatcherCore.mockImplementationOnce(
+      createDispatcherBackedDispatch(
+        () => {},
+        () => payload,
+        (dispatcher, completedPayload) => {
+          dispatcher.sendBlockReply(completedPayload);
+          return false;
+        },
+      ),
+    );
+    await sendDurableMessageBatch.withImplementation(
+      async () => createDurableSendResult(["queued-1"]),
+      async () => {
+        const result = await runRouted({
+          deliver,
+          durable: (_payload, info) => (info.kind === "final" ? { replyToMode: "first" } : false),
+        });
+        expectDispatched(result);
+        expectNoCalls(resolveOutboundDurableFinalDeliverySupport, sendDurableMessageBatch);
+        expect(deliver).toHaveBeenCalledExactlyOnceWith(
+          payload,
+          expect.objectContaining({ kind: "block", completedReply: true }),
+        );
+        expect(result.dispatchResult.settledReceipt?.counts.block.delivered).toBe(1);
+        expect(result.dispatchResult.settledReceipt?.counts.final.delivered).toBe(0);
+      },
+    );
+  });
+
   it("prepares durable payloads while leaving hooks and visible delivery with the durable owner", async () => {
     sendDurableMessageBatch.mockResolvedValueOnce(createDurableSendResult(["tlon-1"]));
     const onDelivered = vi.fn(),

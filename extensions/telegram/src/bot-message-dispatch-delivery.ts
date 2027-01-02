@@ -398,6 +398,7 @@ export async function handlePreviewFinalizedResult(
   turn: Turn,
   result: LaneDeliveryResult,
   payload: ReplyPayload,
+  completedReply?: true,
 ): Promise<void> {
   if (result.kind !== "preview-finalized" && result.kind !== "preview-finalized-partial") {
     return;
@@ -413,9 +414,10 @@ export async function handlePreviewFinalizedResult(
       isGroup: turn.context.isGroup,
       groupId: turn.context.isGroup ? String(turn.context.chatId) : undefined,
     });
-    const transcriptMirror = hasReplyPayloadFinalDeliveryCapture(payload)
-      ? undefined
-      : createTelegramTranscriptMirror(turn);
+    const transcriptMirror =
+      hasReplyPayloadFinalDeliveryCapture(payload) || completedReply
+        ? undefined
+        : createTelegramTranscriptMirror(turn);
     if (transcriptMirror && result.delivery.content) {
       void transcriptMirror({ text: result.delivery.content }).catch((err: unknown) => {
         logVerbose(

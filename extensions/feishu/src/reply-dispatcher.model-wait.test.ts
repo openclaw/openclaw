@@ -65,7 +65,7 @@ it.each(["", "Earlier answer."])(
     try {
       await lifecycle.onReplyStart?.();
       if (previousText) {
-        reply.onPartialReply?.({ text: previousText });
+        await reply.onPartialReply?.({ text: previousText });
         await reply.onItemEvent?.({
           itemId: "existing-work",
           kind: "tool",

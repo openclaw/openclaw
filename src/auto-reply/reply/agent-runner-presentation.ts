@@ -137,6 +137,10 @@ export function createAgentTurnPresentation(params: {
     payload: ReplyPayload & Pick<PartialReplyPayload, "delta" | "replace">,
     runtime: "cli" | "embedded",
   ) => {
+    const onPartialReply = params.turn.opts?.onPartialReply;
+    if (runtime === "cli" && payload.replace && payload.text === "") {
+      return await onPartialReply?.({ text: "", replace: true });
+    }
     const delta = payload.delta;
     const incremental = runtime === "embedded" && delta !== undefined && !payload.replace;
     if (!hasPartialHeartbeatToken) {
@@ -170,14 +174,13 @@ export function createAgentTurnPresentation(params: {
     };
     const partialPayload: PartialReplyPayload =
       runtime === "cli"
-        ? { text: materializeText() }
+        ? { text: materializeText(), ...(payload.replace ? { replace: payload.replace } : {}) }
         : {
             get text() {
               return materializeText();
             },
             mediaUrls: payload.mediaUrls,
           };
-    const onPartialReply = params.turn.opts?.onPartialReply;
     return await presentWithTyping(params.turn.typingSignals.signalTextDelta(textForTyping), () =>
       !onPartialReply || (runtime === "cli" && !partialPayload.text)
         ? false

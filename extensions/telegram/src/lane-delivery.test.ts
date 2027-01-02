@@ -1,3 +1,4 @@
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import { createTestDraftStream } from "./draft-stream.test-helpers.js";
@@ -103,6 +104,38 @@ describe("createLaneTextDeliverer", () => {
     expect(onPlatformSendRejected).toHaveBeenCalledTimes(released);
     expect(harness.sendPayload).toHaveBeenCalledTimes(landed ? 0 : 1);
   });
+
+  it.each([false, true])(
+    "preserves accepted pages when a fallback is refused (accepted=%s)",
+    async (accepted) => {
+      const answer = createTestDraftStream();
+      const harness = createHarness({ answerStream: answer });
+      const refusal = new PlatformMessageNotDispatchedError("Remainder refused", {
+        cause: new Error("Synthetic transport refusal"),
+        retryable: false,
+      });
+      if (accepted) {
+        harness.lanes.answer.retainedPromptContextPages.push({ messageId: 7, text: "Page one" });
+        answer.remainingFinalContent.mockReturnValue({ text: "Page two", sourceText: "Page two" });
+      }
+      harness.sendPayload.mockRejectedValueOnce(refusal);
+      const delivery = deliver(harness, "Page one\nPage two", {
+        infoKind: "block",
+        finalizePreview: true,
+      });
+      if (accepted) {
+        await expect(delivery).rejects.toMatchObject({
+          code: "CHANNEL_PARTIAL_DELIVERY",
+          cause: refusal,
+          sentBeforeError: true,
+          deliveryResult: { visibleReplySent: true, messageIds: ["7"] },
+        });
+        expect(harness.sendPayload).toHaveBeenCalledWith({ text: "Page two" }, expect.anything());
+      } else {
+        await expect(delivery).rejects.toBe(refusal);
+      }
+    },
+  );
 
   it("keeps throwing late media failures without a concrete preview receipt", async () => {
     const answer = createTestDraftStream();

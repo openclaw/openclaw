@@ -125,10 +125,10 @@ it("replaces obsolete previews with the final reply during delayed native CardKi
       },
     });
     cleanup = dispatcher.dispatcherOptions.onCleanup;
-    dispatcher.replyOptions.onPartialReply?.({ text: first });
+    await dispatcher.replyOptions.onPartialReply?.({ text: first });
     await withinTest(firstWriteStarted.promise, signal);
     for (const text of queuedPreviews) {
-      dispatcher.replyOptions.onPartialReply?.({ text });
+      await dispatcher.replyOptions.onPartialReply?.({ text });
     }
     const delivered = (await withinTest(
       dispatcher.delivery.deliver({ text: final }, { kind: "final" }),

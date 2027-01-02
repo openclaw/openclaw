@@ -581,6 +581,9 @@ async function processDiscordMessageWithHistory(
       },
       onNormalDelivered: isStatusNotice ? undefined : () => sourceReplyReference.markSent(),
     });
+    if (!draftPreview.isProgressMode && info.completedReply && deliveryResult.visibleReplySent) {
+      await draftStream?.deleteCurrentMessage();
+    }
     return deliveryResult;
   };
   const onDiscordDeliveryError = (err: unknown, info: { kind: string }) => {
@@ -767,7 +770,7 @@ async function processDiscordMessageWithHistory(
               : undefined)),
         onPartialReply:
           draftPreview.draftStream && !draftPreview.isProgressMode
-            ? (payload) => draftPreview.updateFromPartial(payload.text)
+            ? (payload) => draftPreview.updateFromPartial(payload.text, payload.replace)
             : undefined,
         ...progressReplyOptions,
         onObservedReplyDelivery: observeFinalDelivery,

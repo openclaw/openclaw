@@ -388,13 +388,21 @@ function createTelegramDispatchReplyOptions(
             const previousAnswerDelivered = turn.previewLifecycle.finalDelivered;
             turn.previewLifecycle.reset();
             turn.finalDispatchClaimed = false;
+            turn.progressCompositor.beginNewTurn();
             turn.progressCompositor.beginAssistantMessage();
             if (turn.answerLane.finalized) {
               await rotateLaneForNewMessage(turn, turn.answerLane);
               turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-            } else if (previousAnswerDelivered) {
-              turn.answerLane.stream?.forceNewMessage();
-              resetLaneState(turn, turn.answerLane);
+            } else if (previousAnswerDelivered || turn.answerLane.stream?.isStopped()) {
+              if (
+                !previousAnswerDelivered &&
+                turn.answerLane.retainedPromptContextPages.length === 0
+              ) {
+                repositionLaneForNewMessage(turn, turn.answerLane);
+              } else {
+                turn.answerLane.stream?.forceNewMessage();
+                resetLaneState(turn, turn.answerLane);
+              }
               turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
             } else if (
               turn.answerLane.hasStreamedMessage &&

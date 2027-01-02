@@ -355,12 +355,17 @@ export async function runCliFallbackCandidate(
                 }
               : undefined,
           preserveProgressCallbackStartOrder: params.preserveProgressCallbackStartOrder,
-          onAssistantText: (text) => params.presentation.presentPartialReply({ text }, "cli"),
+          onAssistantText: (text, replace) =>
+            params.presentation.presentPartialReply(
+              { text, ...(replace ? { replace } : {}) },
+              "cli",
+            ),
           onCompletedReply: async (text, assistantMessageIndex) => {
             params.runAbortSignal?.throwIfAborted();
             assertSettlementCurrent();
             const reply = prepareCliReplyPayload(text, cliCurrentMessageId, assistantMessageIndex);
             await params.presentation.blockReplyHandler?.(reply, { completed: true });
+            await turn.opts?.onAssistantMessageStart?.();
           },
           onReasoningText: createCliReasoningStreamBridge(turn.opts?.onReasoningStream),
           onPlanUpdate: turn.opts?.onPlanUpdate,
