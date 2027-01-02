@@ -1,8 +1,9 @@
+import type { App } from "@slack/bolt";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it, vi } from "vitest";
 import { resolveSlackGroupToolPolicy } from "../group-policy.js";
 import { resolveSlackChannelConfig } from "./channel-config.js";
-import { createSlackRuntimeContextReader } from "./runtime-policy.js";
+import { createMonitorTestContext } from "./monitor-context.test-support.js";
 
 const lookup = vi.hoisted(() => vi.fn());
 vi.mock("../resolve-channels.js", async (importOriginal) => ({
@@ -12,33 +13,29 @@ vi.mock("../resolve-channels.js", async (importOriginal) => ({
 
 const block = { deny: ["exec"] };
 
-async function setup(names: Record<string, string>) {
-  const cfg = {
-    channels: {
-      slack: { groupPolicy: "allowlist", channels: { "#ops": { tools: block }, C0123456789: {} } },
-    },
-  } satisfies OpenClawConfig;
+async function setup(
+  names: Record<string, string>,
+  channels: Record<string, object> = { "#ops": { tools: block }, C0123456789: {} },
+) {
+  const cfg = { channels: { slack: { groupPolicy: "allowlist", channels } } } as OpenClawConfig;
   const log = vi.fn();
-  const base = {
+  const info = async ({ channel }: { channel: string }) => ({
+    ok: true,
+    channel: { id: channel, name: names[channel], is_channel: true },
+  });
+  const base = createMonitorTestContext({
     cfg,
-    accountId: "default",
-    teamId: "T1",
+    installationIdentity: { kind: "workspace", teamId: "T_EXPECTED" },
     runtime: { log, error: vi.fn(), exit: vi.fn() },
-    installationIdentity: { kind: "workspace", teamId: "T1" },
-    recallSlackChannelType: () => undefined,
-    resolveChannelName: async (id: string) => ({ name: names[id] }),
-  };
-  const read = createSlackRuntimeContextReader(base as never, "token") as () => Promise<
-    Record<string, never> & {
-      channelsConfig: Record<string, object>;
-      channelsConfigKeys: string[];
-      resolveChannelName: (id: string) => Promise<{ name?: string }>;
-    }
-  >;
-  const ctx = await read();
+    app: { client: { conversations: { info } } } as unknown as App,
+  });
   return {
     log,
+    cacheName: (channelId: string) => base.resolveChannelName(channelId),
+    seenName: async (channelId: string) =>
+      (await (await base.readRuntimeContext()).resolveChannelName(channelId)).name,
     see: async (channelId: string) => {
+      const ctx = await base.readRuntimeContext();
       const { name: channelName } = await ctx.resolveChannelName(channelId);
       return {
         allowed: resolveSlackChannelConfig({
@@ -60,10 +57,10 @@ describe("Slack channel settings by name", () => {
   ])("apply from the first message when the lookup at startup %s", async (_label, answer) => {
     lookup.mockImplementation(answer);
     const { log, see } = await setup({ C0AAAAAAAAA: "ops", C0BBBBBBBBB: "other" });
+    expect(await see("C0BBBBBBBBB")).toEqual({ allowed: false, tools: undefined });
     expect(log.mock.calls.flat().filter((line) => /tool limits included/.test(line))).toEqual([
       expect.stringContaining("slack settings for #ops do not apply"),
     ]);
-    expect(await see("C0BBBBBBBBB")).toEqual({ allowed: false, tools: undefined });
     expect(await see("C0AAAAAAAAA")).toEqual({ allowed: true, tools: block });
   });
 
@@ -73,5 +70,44 @@ describe("Slack channel settings by name", () => {
     const { see } = await setup(names);
     expect(await see("C0AAAAAAAAA")).toEqual({ allowed: true, tools: block });
     expect(await see("C0BBBBBBBBB")).toEqual({ allowed: false, tools: undefined });
+  });
+
+  it.each(["C0AAAAAAAAA", "c0aaaaaaaaa", "channel:C0AAAAAAAAA"])(
+    "don't replace the channel's own settings under %s",
+    async (key) => {
+      lookup.mockImplementation(() => Promise.reject(new Error("internal_error")));
+      const { see } = await setup(
+        { C0AAAAAAAAA: "ops" },
+        { "#ops": { enabled: true }, [key]: { enabled: false } },
+      );
+      expect((await see("C0AAAAAAAAA")).allowed).toBe(false);
+    },
+  );
+
+  it("go to the channel that has the name now, not to one that had it before", async () => {
+    lookup.mockImplementation(() => Promise.reject(new Error("internal_error")));
+    const names: Record<string, string> = { C0AAAAAAAAA: "ops" };
+    const { cacheName, see } = await setup(names);
+    await cacheName("C0AAAAAAAAA");
+    Object.assign(names, { C0AAAAAAAAA: "archive", C0BBBBBBBBB: "ops" });
+    expect(await see("C0AAAAAAAAA")).toEqual({ allowed: false, tools: undefined });
+    expect(await see("C0BBBBBBBBB")).toEqual({ allowed: true, tools: block });
+  });
+
+  it("keep the name Slack returned when asking again fails, without linking it", async () => {
+    lookup.mockImplementation(() => Promise.reject(new Error("internal_error")));
+    const read = vi
+      .fn<() => string>()
+      .mockReturnValueOnce("ops")
+      .mockImplementation(() => {
+        throw new Error("ratelimited");
+      });
+    const { see, seenName } = await setup({
+      get C0AAAAAAAAA() {
+        return read();
+      },
+    });
+    expect(await seenName("C0AAAAAAAAA")).toBe("ops");
+    expect(await see("C0AAAAAAAAA")).toEqual({ allowed: false, tools: undefined });
   });
 });

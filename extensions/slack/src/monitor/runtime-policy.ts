@@ -279,19 +279,34 @@ function bindChannelNamesWhenSeen(
       `slack settings for ${unresolved.join(", ")} do not apply, tool limits included, until Slack returns a channel with that name. Use the channel ID, or give the app channels:read (groups:read for private channels).`,
     ),
   );
+  for (const key of entries) {
+    const { id } = parseSlackChannelMention(key);
+    if (id) {
+      bindings.set(key, id);
+    }
+  }
   const resolveChannelName = ctx.resolveChannelName;
-  ctx.resolveChannelName = async (...args) => {
-    const info = await resolveChannelName(...args);
-    const seen = info.name?.trim().toLowerCase();
-    const keys = seen ? unresolved.filter((key) => nameOf(key) === seen) : [];
+  ctx.resolveChannelName = async (channelId, eventScope, mode) => {
+    const keysFor = ({ name }: { name?: string }) =>
+      unresolved.filter((key) => name && nameOf(key) === name.trim().toLowerCase());
+    const info = await resolveChannelName(channelId, eventScope, mode);
+    if (keysFor(info).length === 0) {
+      return info;
+    }
+    const current =
+      mode === "fresh" ? info : await resolveChannelName(channelId, eventScope, "fresh");
+    if (!current.name) {
+      return info;
+    }
+    const keys = keysFor(current);
     if (keys.length > 0) {
-      keys.forEach((key) => bindings.set(key, args[0]));
+      keys.forEach((key) => bindings.set(key, channelId));
       ctx.channelsConfig = mergeSlackBoundChannelEntries(ctx.channelsConfig, bindings);
       ctx.channelsConfigKeys = Object.keys(ctx.channelsConfig ?? {});
       if (ctx.isRuntimePolicyCurrent()) {
         setSlackChannelPolicyBindings(ctx.accountId, bindings);
       }
     }
-    return info;
+    return current;
   };
 }
