@@ -1,4 +1,4 @@
-import { getCapabilities, type TUI } from "@earendil-works/pi-tui";
+import { getCapabilities, type Component, type TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
@@ -13,6 +13,7 @@ import {
   parseAgentSessionKey,
 } from "../routing/session-key.js";
 import { isAcpSessionKey } from "../sessions/session-key-utils.js";
+import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
@@ -78,6 +79,26 @@ type SessionActionContext = {
   onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
   flushEditorSubmit?: () => void;
 };
+
+function readSavedAssistantPrefix(
+  messages: unknown[],
+  source: number | number[],
+  rendered: ReadonlyMap<unknown, Component>,
+) {
+  const parts: string[] = [];
+  const rows = new Set<Component>();
+  for (const index of Array.isArray(source) ? source : [source]) {
+    const message = Number.isSafeInteger(index) ? messages[index] : undefined;
+    const row = rendered.get(message);
+    const text = extractAssistantPhaseText(message);
+    if (!row || !text) {
+      return undefined;
+    }
+    rows.add(row);
+    parts.push(text);
+  }
+  return rows.size ? { text: parts.join("\n\n").trim(), rows } : undefined;
+}
 
 export function createSessionActions(context: SessionActionContext) {
   const {
@@ -506,7 +527,7 @@ export function createSessionActions(context: SessionActionContext) {
         fastMode?: FastMode;
         verboseLevel?: string;
         traceLevel?: string;
-        inFlightRun?: { runId?: unknown; text?: unknown };
+        inFlightRun?: { runId?: unknown; text?: unknown; textFromMessage?: number | number[] };
         runtimePluginsPrewarm?: { status?: string; error?: string };
       };
       const sessionInfo = record.sessionInfo;
@@ -575,6 +596,8 @@ export function createSessionActions(context: SessionActionContext) {
       const activityByMessageId = new Map(
         record.activity?.map((entry) => [entry.messageId, entry.items]),
       );
+      const source = record.inFlightRun?.textFromMessage;
+      const rendered = source === undefined ? undefined : new Map<unknown, Component>();
       for (const entry of projection.entries) {
         const message = entry.message as Record<string, unknown>;
         if (
@@ -631,7 +654,14 @@ export function createSessionActions(context: SessionActionContext) {
             const privateRunId = readPrivateCommandDisplay(message)
               ? (entry.identity?.runId ?? entry.identity?.id ?? undefined)
               : undefined;
-            chatLog.finalizeAssistant(text, privateRunId, extractTuiImageSources(message));
+            const row = chatLog.finalizeAssistant(
+              text,
+              privateRunId,
+              extractTuiImageSources(message),
+            );
+            if (row) {
+              rendered?.set(message, row);
+            }
           }
           continue;
         }
@@ -655,7 +685,13 @@ export function createSessionActions(context: SessionActionContext) {
       const inFlightRunId = formatPrimitiveString(record.inFlightRun?.runId, "");
       const inFlightText = formatPrimitiveString(record.inFlightRun?.text, "");
       if (inFlightRunId) {
-        if (inFlightText) {
+        const prefix =
+          rendered && source !== undefined
+            ? readSavedAssistantPrefix(record.messages ?? [], source, rendered)
+            : undefined;
+        if (prefix) {
+          chatLog.restoreAssistantStream(inFlightRunId, prefix, inFlightText);
+        } else if (inFlightText) {
           chatLog.updateAssistant(inFlightText, inFlightRunId);
         }
         state.activeChatRunId = inFlightRunId;

@@ -36,13 +36,35 @@ type TrackedTool = {
   runId?: string;
 };
 
+type SavedAssistantPrefix = {
+  text: string;
+  rows: Set<Component>;
+  firstFrozen?: { row: MarkdownMessageComponent; text: string };
+};
+
 type TrackedAssistantRun = {
   streaming?: MarkdownMessageComponent;
   frozen: Set<MarkdownMessageComponent>;
   finalized: Set<MarkdownMessageComponent>;
+  savedPrefix?: SavedAssistantPrefix;
   committedText?: string;
   latestText?: string;
 };
+
+function matchesSavedText(text: string, prefix: string): boolean {
+  return (
+    text === prefix || text.startsWith(prefix + "\n\n") || text.startsWith(prefix + "\r\n\r\n")
+  );
+}
+
+function restoreFrozenPrefix(run: TrackedAssistantRun): boolean {
+  const first = run.savedPrefix?.firstFrozen;
+  if (!first || !run.frozen.has(first.row)) {
+    return false;
+  }
+  first.row.setText(first.text);
+  return true;
+}
 
 export class ChatLog extends Container {
   private readonly maxComponents: number;
@@ -108,6 +130,15 @@ export class ChatLog extends Container {
         for (const [runId, run] of this.assistantRuns.entries()) {
           if (run.streaming === oldest) {
             run.streaming = undefined;
+          }
+          if (run.savedPrefix?.rows.delete(oldest) && run.savedPrefix.rows.size === 0) {
+            if (run.frozen.size) {
+              restoreFrozenPrefix(run);
+            } else if (run.streaming && run.latestText) {
+              run.streaming.setText(run.latestText);
+            } else {
+              run.savedPrefix = undefined;
+            }
           }
           run.frozen.delete(oldest);
           run.finalized.delete(oldest);
@@ -413,6 +444,7 @@ export class ChatLog extends Container {
       !run.streaming &&
       run.frozen.size === 0 &&
       run.finalized.size === 0 &&
+      !run.savedPrefix &&
       run.committedText === undefined &&
       run.latestText === undefined
     ) {
@@ -434,34 +466,64 @@ export class ChatLog extends Container {
     return streamingRunId;
   }
 
-  private resolveAssistantSegment(runId: string, text: string) {
-    const run = this.assistantRuns.get(runId);
-    const committed = run?.committedText;
-    if (!run || !committed) {
+  private resolveAssistantSegment(
+    run: TrackedAssistantRun,
+    text: string,
+    appendWithoutText: boolean,
+    followingRows = 0,
+  ) {
+    const saved = run.savedPrefix;
+    const matched = saved && matchesSavedText(text, saved.text) ? saved : undefined;
+    const committed = run.committedText;
+    const continuation =
+      committed && (saved ? matchesSavedText(text, committed) : text.startsWith(committed));
+    if (committed && !continuation) {
+      for (const component of run.frozen) {
+        if (matched?.firstFrozen?.row === component) {
+          matched.firstFrozen.text = matched.text;
+          component.setText(matched.rows.size ? "" : matched.text);
+        } else {
+          this.removeChild(component);
+          run.frozen.delete(component);
+        }
+      }
+      if (run.streaming) {
+        this.removeChild(run.streaming);
+        run.streaming = undefined;
+      }
+      run.committedText = run.frozen.size ? matched?.text : undefined;
+    }
+    const prefix = run.committedText || (matched?.rows.size ? matched.text : undefined);
+    if (!prefix) {
       return text;
     }
-    if (text.startsWith(committed)) {
-      return text.slice(committed.length).replace(/^(?:\r?\n)+/u, "");
+    const tail = text.slice(prefix.length).replace(/^(?:\r?\n)+/u, "");
+    if (!saved?.rows.size) {
+      return tail;
     }
-
-    if (!run.frozen.size) {
-      return text;
+    const rowChange = Number(tail.length > 0 || appendWithoutText) - Number(Boolean(run.streaming));
+    const overflow = this.children.length + rowChange + followingRows - this.maxComponents;
+    if (overflow <= 0 || this.children.slice(overflow).some((row) => saved.rows.has(row))) {
+      return tail;
     }
-    for (const component of run.frozen) {
-      this.removeChild(component);
-    }
-    run.frozen.clear();
-    if (run.streaming) {
-      this.removeChild(run.streaming);
-      run.streaming = undefined;
-    }
-    run.committedText = undefined;
-    return text;
+    return restoreFrozenPrefix(run) ? tail : text;
   }
 
   reserveAssistantSlot(runId = "default") {
     if (!this.assistantRuns.get(runId)?.streaming) {
       this.updateAssistantSegment("", runId, true);
+    }
+  }
+
+  restoreAssistantStream(runId: string, prefix: SavedAssistantPrefix, tail: string) {
+    const rows = new Set(this.children.filter((row) => prefix.rows.has(row)));
+    if (rows.size > 0) {
+      this.getAssistantRun(runId).savedPrefix = { text: prefix.text, rows };
+      if (tail) {
+        this.updateAssistant(prefix.text + tail, runId);
+      }
+    } else if (tail) {
+      this.updateAssistant(tail, runId);
     }
   }
 
@@ -472,7 +534,10 @@ export class ChatLog extends Container {
   private updateAssistantSegment(text: string, runId: string, reserveEmpty: boolean) {
     const run = this.getAssistantRun(runId);
     run.latestText = text;
-    const segmentText = this.resolveAssistantSegment(runId, text);
+    const segmentText = this.resolveAssistantSegment(run, text, reserveEmpty);
+    if (!reserveEmpty && run.savedPrefix && !matchesSavedText(text, run.savedPrefix.text)) {
+      run.savedPrefix = undefined;
+    }
     if (run.streaming) {
       run.streaming.setText(segmentText);
       return;
@@ -486,14 +551,25 @@ export class ChatLog extends Container {
     this.appendNonSystem(component);
   }
 
-  finalizeAssistant(text: string, runId?: string, images: readonly TuiImageSource[] = []) {
+  finalizeAssistant(
+    text: string,
+    runId?: string,
+    images: readonly TuiImageSource[] = [],
+    options?: { followingRows: number },
+  ) {
     const effectiveRunId = runId ?? "default";
     const run = this.getAssistantRun(effectiveRunId);
-    const segmentText = this.resolveAssistantSegment(effectiveRunId, text);
+    const segmentText = this.resolveAssistantSegment(
+      run,
+      text,
+      images.length > 0,
+      options?.followingRows,
+    );
     const existing = run.streaming;
     const finalized = new Set([...run.finalized, ...run.frozen]);
     let lastAssistant: MarkdownMessageComponent | undefined;
     run.frozen.clear();
+    run.savedPrefix = undefined;
     run.committedText = undefined;
     run.latestText = undefined;
     if (segmentText || images.length > 0) {
@@ -523,6 +599,7 @@ export class ChatLog extends Container {
       this.assistantRuns.set(effectiveRunId, run);
     }
     this.releaseAssistantRunIfEmpty(effectiveRunId, run);
+    return lastAssistant;
   }
 
   finishAssistant(runId: string) {
@@ -557,6 +634,7 @@ export class ChatLog extends Container {
       segment.setText(segment === last ? text : "");
       segment.setImages([]);
     }
+    run.savedPrefix = undefined;
     run.committedText = undefined;
     run.latestText = undefined;
   }
@@ -622,6 +700,9 @@ export class ChatLog extends Container {
         continue;
       }
       run.streaming.finish();
+      if (run.savedPrefix && !run.frozen.size && run.latestText) {
+        run.savedPrefix.firstFrozen = { row: run.streaming, text: run.latestText };
+      }
       run.frozen.add(run.streaming);
       run.committedText = run.latestText ?? "";
       run.streaming = undefined;

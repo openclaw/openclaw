@@ -1267,6 +1267,371 @@ describe("tui session actions", () => {
     expect(state.historyLoaded).toBe(true);
   });
 
+  it.each([
+    {
+      textFromMessage: [1, 2],
+      text: "",
+      prefix: "NOTE-1\n\n  NOTE-2",
+      messages: [
+        userMessage("Check progress", "request", 1),
+        assistantMessage("NOTE-1"),
+        assistantMessage("  NOTE-2"),
+      ],
+    },
+    {
+      textFromMessage: 0,
+      text: "\n\nNOTE-2",
+      prefix: "NOTE-1",
+      messages: [assistantMessage("NOTE-1")],
+    },
+  ])(
+    "shows saved progress once when resuming from $textFromMessage",
+    async ({ textFromMessage, text, prefix, messages }) => {
+      const runId = "active-cli";
+      const chatLog = new ChatLog();
+      const { loadHistory, events } = createHarness({
+        chatLog,
+        backend: {
+          loadHistory: mockHistory(messages, {
+            sessionInfo: mainSession,
+            inFlightRun: { runId, text, textFromMessage },
+          }),
+        },
+      });
+      const handlers = events();
+      const notes = () => renderChat(chatLog).match(/NOTE-\d/g);
+      try {
+        await loadHistory();
+        expect(notes()).toEqual(["NOTE-1", "NOTE-2"]);
+        if (text) {
+          chatLog.startTool("check", "read", {}, runId);
+        }
+        handlers.handleChatEvent(
+          assistantEvent(runId, mainSession.key, 1, "delta", prefix + text + "\n\nNOTE-3"),
+        );
+        expect(notes()).toEqual(["NOTE-1", "NOTE-2", "NOTE-3"]);
+        handlers.handleChatEvent({
+          ...assistantEvent(runId, mainSession.key, 2, "delta", prefix + "\n\nNOTE-4"),
+          replace: true,
+        });
+        expect(notes()).toEqual(text ? ["NOTE-1", "NOTE-4"] : ["NOTE-1", "NOTE-2", "NOTE-4"]);
+        handlers.handleChatEvent({
+          ...assistantEvent(runId, mainSession.key, 3, "delta", "NOTE-5"),
+          replace: true,
+        });
+        expect(notes()).toEqual(text ? ["NOTE-1", "NOTE-5"] : ["NOTE-1", "NOTE-2", "NOTE-5"]);
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { saved: 1, later: 20, opening: [], updated: [1, 4] },
+    { saved: 1, later: 19, opening: [1], updated: [1, 4] },
+    { saved: 2, later: 18, opening: [1, 2], updated: [2, 4] },
+    { saved: 2, later: 19, opening: [2], updated: [1, 2, 4] },
+    { saved: 3, later: 18, opening: [2, 3], updated: [3, 4] },
+  ])(
+    "resumes $saved saved notes with $later later rows",
+    async ({ saved, later, opening, updated }) => {
+      const { chatLog, prefix } = await loadBoundedHistory(saved, later);
+      const notes = () =>
+        Array.from(renderChat(chatLog).matchAll(/NOTE-(\d)/g), (match) => Number(match[1]));
+      expect(notes()).toEqual(opening);
+      chatLog.updateAssistant(prefix + "\n\nNOTE-4", "active");
+      expect(notes()).toEqual(updated);
+      chatLog.finalizeAssistant(prefix + "\n\nNOTE-4", "active");
+      expect(notes()).toEqual(updated);
+    },
+  );
+
+  async function loadBoundedHistory(saved: number, later: number) {
+    const chatLog = new ChatLog(20);
+    const notes = Array.from({ length: saved }, (_, i) => `NOTE-${i + 1}`);
+    const messages = [
+      ...notes.map((note) => assistantMessage(note)),
+      ...Array.from({ length: later }, (_, i) => assistantMessage(`Update ${i}`)),
+    ];
+    const { loadHistory, events, spies } = createHarness({
+      chatLog,
+      backend: {
+        loadHistory: mockHistory(messages, {
+          sessionInfo: mainSession,
+          inFlightRun: { runId: "active", textFromMessage: notes.map((_, i) => i), text: "" },
+        }),
+      },
+    });
+    await loadHistory();
+    return { chatLog, events, spies, prefix: notes.join("\n\n") };
+  }
+
+  it.each([18, 19])(
+    "keeps the saved text once when a final image follows %i other rows",
+    async (later) => {
+      const { chatLog, events, spies, prefix } = await loadBoundedHistory(1, later);
+      const handlers = events();
+      const source = "https://example.invalid/chart.png";
+      try {
+        const event = assistantEvent("active", mainSession.key, 1, "final", prefix);
+        handlers.handleChatEvent({
+          ...event,
+          message: {
+            ...event.message,
+            content: [...event.message.content, { type: "image", url: source }],
+          },
+        });
+        expect(spies.finalizeAssistant).toHaveBeenLastCalledWith(prefix, "active", [{ source }]);
+        expect(renderChat(chatLog).match(/NOTE-1/g)).toEqual(["NOTE-1"]);
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { later: 19, tail: "" },
+    { later: 18, tail: "\n\nNOTE-2" },
+    { later: 17, tail: "\n\nNOTE-2" },
+  ])(
+    "keeps the partial reply before the abort notice with $later later rows",
+    async ({ later, tail }) => {
+      const { chatLog, events, prefix } = await loadBoundedHistory(1, later);
+      const handlers = events();
+      try {
+        handlers.handleChatEvent({
+          ...assistantEvent("active", mainSession.key, 1, "final", prefix + tail),
+          state: "aborted",
+        });
+        expect(renderChat(chatLog).match(/NOTE-\d|run aborted/g)).toEqual(
+          tail ? ["NOTE-1", "NOTE-2", "run aborted"] : ["NOTE-1", "run aborted"],
+        );
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { end: "abort", later: 18 },
+    { end: "abort", later: 17 },
+    { end: "image", later: 17 },
+    { end: "text", later: 17 },
+    { end: "abort", later: 16 },
+    { end: "two tools", later: 15 },
+  ])(
+    "keeps resumed notes in order on $end after a tool with $later other rows",
+    async ({ end, later }) => {
+      const { chatLog, events, prefix } = await loadBoundedHistory(1, later);
+      const handlers = events();
+      const order = () => renderChat(chatLog).match(/NOTE-\d|tool-\d\.txt|run aborted/g);
+      const expected = ["NOTE-1"];
+      let text = prefix;
+      try {
+        for (let i = 1; i <= (end === "two tools" ? 2 : 1); i++) {
+          const note = `NOTE-${i + 1}`;
+          const path = `tool-${i}.txt`;
+          text += `\n\n${note}`;
+          handlers.handleChatEvent(assistantEvent("active", mainSession.key, i, "delta", text));
+          chatLog.startTool(path, "read_file", { path }, "active");
+          expected.push(note, path);
+        }
+        expect(order()).toEqual(expected);
+        const abort = end === "abort" || end === "two tools";
+        const event = assistantEvent(
+          "active",
+          mainSession.key,
+          3,
+          "final",
+          end === "text" ? text + "\n\nNOTE-3" : text,
+        );
+        handlers.handleChatEvent({
+          ...event,
+          state: abort ? "aborted" : "final",
+          message:
+            end === "image"
+              ? {
+                  ...event.message,
+                  content: [
+                    ...event.message.content,
+                    { type: "image", url: "https://example.invalid/chart.png" },
+                  ],
+                }
+              : event.message,
+        });
+        if (abort) {
+          expected.push("run aborted");
+        } else if (end === "text") {
+          expected.push("NOTE-3");
+        }
+        expect(order()).toEqual(expected);
+        expect(chatLog.children).toHaveLength(20);
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { kind: "error", later: 18, tail: "\n\nNOTE-2" },
+    { kind: "peer", later: 18, tail: "\n\nNOTE-2" },
+    { kind: "error", later: 19, tail: "" },
+    { kind: "peer", later: 19, tail: "" },
+    { kind: "tool", later: 19, tail: "" },
+    { kind: "tool", later: 18, tail: "" },
+  ])(
+    "keeps the live reply before the $kind event with $later later rows and tail $tail",
+    async ({ kind, later, tail }) => {
+      const { chatLog, events, prefix } = await loadBoundedHistory(1, later);
+      const handlers = events();
+      const text = prefix + tail;
+      const expected = tail ? ["NOTE-1", "NOTE-2"] : ["NOTE-1"];
+      const order = () =>
+        renderChat(chatLog).match(/NOTE-\d|provider failed|Peer message|probe\.txt/g);
+      try {
+        handlers.handleChatEvent(assistantEvent("active", mainSession.key, 1, "delta", text));
+        expect(order()).toEqual(expected);
+        if (kind === "error") {
+          handlers.handleChatEvent({
+            runId: "active",
+            sessionKey: mainSession.key,
+            seq: 2,
+            state: "error",
+            errorMessage: "provider failed",
+          });
+          expect(order()).toEqual([...expected, "provider failed"]);
+          return;
+        }
+        if (kind === "peer") {
+          handlers.handleSessionMessageEvent({
+            sessionKey: mainSession.key,
+            message: userMessage("Peer message", "peer", 30),
+          });
+          expected.push("Peer message");
+          expect(order()).toEqual(expected);
+        }
+        chatLog.startTool("check", "read_file", { path: "probe.txt" }, "active");
+        const next = tail ? "NOTE-3" : "NOTE-2";
+        handlers.handleChatEvent(
+          assistantEvent("active", mainSession.key, 2, "delta", text + "\n\n" + next),
+        );
+        expect(order()).toEqual([...expected, "probe.txt", next]);
+        expect(chatLog.children.length).toBeLessThanOrEqual(20);
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
+  it("keeps a live row after a replacement retracts the entire frozen tail", async () => {
+    const { chatLog, events, prefix } = await loadBoundedHistory(1, 17);
+    const handlers = events();
+    const order = () => renderChat(chatLog).match(/NOTE-\d|tool-\d\.txt|provider failed/g);
+    try {
+      handlers.handleChatEvent(
+        assistantEvent("active", mainSession.key, 1, "delta", prefix + "\n\nNOTE-2"),
+      );
+      chatLog.startTool("first", "read_file", { path: "tool-1.txt" }, "active");
+      expect(order()).toEqual(["NOTE-1", "NOTE-2", "tool-1.txt"]);
+      handlers.handleChatEvent({
+        ...assistantEvent("active", mainSession.key, 2, "delta", prefix),
+        replace: true,
+      });
+      expect(order()).toEqual(["NOTE-1", "tool-1.txt"]);
+      chatLog.startTool("second", "read_file", { path: "tool-2.txt" }, "active");
+      handlers.handleChatEvent({
+        runId: "active",
+        sessionKey: mainSession.key,
+        seq: 3,
+        state: "error",
+        errorMessage: "provider failed",
+      });
+      expect(order()).toEqual(["NOTE-1", "tool-1.txt", "tool-2.txt", "provider failed"]);
+    } finally {
+      handlers.dispose();
+    }
+  });
+
+  it("keeps the full reply before its tool until a genuine rewrite replaces it", async () => {
+    const { chatLog } = await loadBoundedHistory(1, 18);
+    chatLog.updateAssistant("NOTE-1\n\nNOTE-2", "active");
+    chatLog.startTool("check", "read_file", { path: "probe.txt" }, "active");
+    const order = () => renderChat(chatLog).match(/NOTE-\d|probe\.txt/g);
+    expect(order()).toEqual(["NOTE-1", "NOTE-2", "probe.txt"]);
+    chatLog.updateAssistant("NOTE-1\n\nNOTE-2\n\nNOTE-3", "active");
+    expect(order()).toEqual(["NOTE-1", "NOTE-2", "probe.txt", "NOTE-3"]);
+    chatLog.finalizeAssistant("NOTE-1\n\nNOTE-5", "active");
+    expect(order()).toEqual(["NOTE-1", "probe.txt", "NOTE-5"]);
+  });
+
+  it.each([
+    { replacement: undefined, answer: "Ready to ship.", expected: "Ready to ship.", copies: 2 },
+    { replacement: undefined, answer: "Ready\n\nto ship.", expected: "to ship.", copies: 1 },
+    { replacement: "", answer: "Ready to ship.", expected: "Ready to ship.", copies: 2 },
+    {
+      replacement: "Different draft",
+      answer: "Ready to ship.",
+      expected: "Ready to ship.",
+      copies: 2,
+    },
+  ])(
+    "matches whole saved notes for $answer after replacement $replacement",
+    async ({ replacement, answer, expected, copies }) => {
+      const chatLog = new ChatLog();
+      const { loadHistory, events } = createHarness({
+        chatLog,
+        backend: {
+          loadHistory: mockHistory([assistantMessage("Ready")], {
+            sessionInfo: mainSession,
+            inFlightRun: { runId: "active", textFromMessage: 0, text: "" },
+          }),
+        },
+      });
+      const handlers = events();
+      try {
+        await loadHistory();
+        expect(renderChat(chatLog)).toContain("Ready");
+        if (replacement !== undefined) {
+          handlers.handleChatEvent({
+            ...assistantEvent("active", mainSession.key, 1, "delta", replacement),
+            replace: true,
+          });
+        }
+        handlers.handleChatEvent(
+          assistantEvent(
+            "active",
+            mainSession.key,
+            2,
+            replacement === undefined ? "final" : "delta",
+            answer,
+          ),
+        );
+        const rendered = renderChat(chatLog);
+        expect(rendered.match(/Ready/g)).toHaveLength(copies);
+        expect(rendered).toContain(expected);
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
+  it("keeps live text intact when a saved prefix reference is missing", async () => {
+    const chatLog = new ChatLog();
+    const { loadHistory } = createHarness({
+      chatLog,
+      backend: {
+        loadHistory: mockHistory([assistantMessage("Before")], {
+          sessionInfo: mainSession,
+          inFlightRun: { runId: "active", textFromMessage: [0, 1], text: "Buffered tail" },
+        }),
+      },
+    });
+    await loadHistory();
+    expect(renderChat(chatLog)).toContain("Buffered tail");
+    chatLog.updateAssistant("Before and after", "active");
+    expect(renderChat(chatLog)).toContain("Before and after");
+  });
+
   it("adopts an in-flight run with no buffered text (Codex) and shows streaming", async () => {
     const loadHistory = mockHistory([], {
       sessionId: "session-bg",

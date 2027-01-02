@@ -163,7 +163,12 @@ describe("tui-event-handlers: handleAgentEvent", () => {
       if (content === "thinking-only") {
         expect(h.log.finalizeAssistant).not.toHaveBeenCalled();
       } else {
-        expect(h.log.finalizeAssistant).toHaveBeenCalledExactlyOnceWith("(no output)", h.runId);
+        expect(h.log.finalizeAssistant).toHaveBeenCalledExactlyOnceWith(
+          "(no output)",
+          h.runId,
+          [],
+          { followingRows: 1 },
+        );
       }
       expect(h.log.addSystem).toHaveBeenCalledExactlyOnceWith("run aborted");
       expectUnused(h.log.dropAssistant, h.loadHistory);
