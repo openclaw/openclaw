@@ -3,6 +3,7 @@ import { createMemo, Show, createSignal, createUniqueId, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Kbd, KeyboardShortcut, ShortcutHint } from "../../../components/solid/kbd.tsx";
 import { Menu, type MenuEntry, type MenuHandle } from "../../../components/solid/menu.tsx";
+import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerSessionNavigationEnglish } from "../../../i18n/locales/en-session-navigation.ts";
 import { isMobileBrowserPlatform } from "../../../lib/browser-platform.ts";
 import type { RecordingSendTarget } from "../../../lib/chat/chat-types.ts";
@@ -23,6 +24,7 @@ import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { MicrophoneActivity, voiceStatusLabel } from "./chat-voice-activity.tsx";
 
 registerEnglishCatalog(registerSessionNavigationEnglish);
+registerEnglishCatalog(registerChatSessionEnglish);
 
 const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"), {
   export: "MicrophoneMenu",
@@ -239,11 +241,11 @@ export function ComposerDictationSendAction(props: {
 }
 
 export function renderChatAbortActionSolid(
-  props: Pick<ChatRunControlsProps, "canStop" | "onAbort"> & {
+  props: Pick<ChatRunControlsProps, "canStop" | "onAbort" | "stopping"> & {
     shouldIgnoreClick?: (event: MouseEvent) => boolean;
   },
 ) {
-  const label = () => t("chat.runControls.stop");
+  const label = () => t(props.stopping ? "chat.subagentsPanel.stopping" : "chat.runControls.stop");
   return (
     <>
       {props.canStop ? (
@@ -258,10 +260,15 @@ export function renderChatAbortActionSolid(
                 props.onAbort?.();
               }
             }}
-            disabled={!props.onAbort}
+            disabled={!props.onAbort || props.stopping}
+            aria-busy={props.stopping ? "true" : undefined}
             aria-label={label()}
           >
-            <Icon name="stop" />
+            {props.stopping ? (
+              <span class="btn__spinner" aria-hidden="true" />
+            ) : (
+              <Icon name="stop" />
+            )}
             <span class="agent-chat__control-label">{label()}</span>
           </button>
         </openclaw-tooltip>

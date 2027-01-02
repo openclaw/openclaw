@@ -573,6 +573,7 @@ export function createChatComposerContext(
   const runControlsProps = {
     mobileComposer: props.mobileComposer,
     canAbort: showAbortableUi,
+    stopping: props.stopping,
     turnOpen,
     canStop: showAbortableUi || Boolean(onStop),
     waitingForState: props.startupStatus?.phase === "waiting_for_state",
