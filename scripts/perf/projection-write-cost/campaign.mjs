@@ -130,8 +130,13 @@ function campaign() {
     }
     return;
   }
-  const waiter = join(tools, "wait-for-deletions");
-  run(waiter, mount);
+  const helper = join(tools, "wait-for-deletions");
+  const probe = lstatSync(helper, { throwIfNoEntry: false }) ? run(helper, mount) : "unsupported";
+  assert(probe === "" || probe === "unsupported", "Unexpected deletion probe result");
+  const wait = probe === "unsupported" ? ["btrfs", "subvolume", "sync", mount] : [helper, mount];
+  if (probe === "unsupported") {
+    run(...wait);
+  }
   for (const name of ["metrics", "logs"]) {
     const dir = join(root, name);
     mkdirSync(dir, { recursive: true });
@@ -288,7 +293,7 @@ function campaign() {
     assert(/^[0-9]+$/u.test(id) && BigInt(id) >= 256n && BigInt(id) <= 0xffff_ffff_ffff_ffffn);
     run("btrfs", "subvolume", "delete", dest);
     sync();
-    run(waiter, mount, id);
+    run(...wait, id);
     if (parent !== snapshotStore && existsSync(parent)) {
       rmSync(ownedDirectory(parent), { recursive: true });
     }

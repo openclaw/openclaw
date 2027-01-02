@@ -19,12 +19,17 @@ fs-safe dependency available to `clone.mjs`. On a separate host, copy that helpe
 to a task-owned tooling directory, install the pinned fs-safe version there with
 scripts disabled and a task-owned store, and pass `--tool-dir`.
 
-Use Linux with the `BTRFS_IOC_SUBVOL_SYNC_WAIT` ioctl and matching kernel headers.
-Build the small wait helper as the fixture owner. Before deleting a snapshot,
-the campaign records its subvolume ID. The helper waits for that ID to disappear
-before the next sample, without requesting administrative access. For a local
-checkout, use a new, private `TOOL_DIR` and link the clone driver so it resolves
-the checkout's dependencies.
+The campaign records the snapshot ID before deletion and waits for that ID
+after the filesystem sync. For unprivileged measurements on Linux 6.13 or a
+kernel with [subvolume wait support](https://github.com/torvalds/linux/blob/v6.13/fs/btrfs/ioctl.c#L4779-L4858),
+build the helper below. Older build headers work too.
+
+If the helper is absent or the running kernel reports an unsupported ioctl
+during preflight, the campaign checks `btrfs subvolume sync` on the private
+mount before sampling. That path needs the caller's existing permission to
+query deletions. It passes the captured ID on each subsequent wait. Other
+probe errors and failed waits stop the run. Use a new private `TOOL_DIR`
+and link the clone driver so it resolves the checkout's dependencies.
 
 ```sh
 bench=scripts/perf/projection-write-cost

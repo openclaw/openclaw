@@ -8,6 +8,19 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+// Linux 6.13 introduced this fixed-width UAPI. Older build headers do not
+// establish which operations the running kernel supports.
+#ifndef BTRFS_IOC_SUBVOL_SYNC_WAIT
+struct btrfs_ioctl_subvol_wait {
+  __u64 subvolid;
+  __u32 mode;
+  __u32 count;
+};
+#define BTRFS_SUBVOL_SYNC_WAIT_FOR_ONE 0
+#define BTRFS_SUBVOL_SYNC_COUNT 2
+#define BTRFS_IOC_SUBVOL_SYNC_WAIT _IOW(BTRFS_IOCTL_MAGIC, 65, struct btrfs_ioctl_subvol_wait)
+#endif
+
 int main(int argc, char **argv) {
   if (argc != 2 && argc != 3) {
     fputs("usage: wait-for-deletions <fixture-mount> [deleted-subvolume-id]\n", stderr);
@@ -33,6 +46,10 @@ int main(int argc, char **argv) {
   int result = ioctl(fd, BTRFS_IOC_SUBVOL_SYNC_WAIT, &wait);
   int error = errno;
   close(fd);
+  if (result == -1 && argc == 2 && error == ENOTTY) {
+    puts("unsupported");
+    return 0;
+  }
   if (result == -1 && !(argc == 3 && error == ENOENT)) {
     errno = error;
     perror("wait for Btrfs subvolume deletion");

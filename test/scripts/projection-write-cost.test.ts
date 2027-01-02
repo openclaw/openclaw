@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -108,12 +109,48 @@ describe.runIf(process.platform === "linux")("projection campaign", () => {
     expect(run("cold").stderr).toContain("dedicated btrfs loop mount");
     expect(existsSync(join(root, "metrics"))).toBe(false);
   });
-  it("stops before sampling when the kernel cannot wait for snapshot deletion", () => {
+  it("reports an unsupported wait only during the initial probe", () => {
+    const { root } = fixture();
+    const helper = join(root, "compiled-waiter");
+    execFileSync("cc", [
+      "-std=c17",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      join(scripts, "wait-for-deletions.c"),
+      "-o",
+      helper,
+    ]);
+    expect(execFileSync(helper, ["/proc"], { encoding: "utf8" }).trim()).toBe("unsupported");
+    const wait = spawnSync(helper, ["/proc", "256"], { encoding: "utf8" });
+    expect(wait.status).toBe(1);
+    expect(wait.stderr).toContain("wait for Btrfs subvolume deletion");
+    expect(spawnSync(helper, ["/proc", "-1"]).status).toBe(2);
+  });
+  it.each(["absent", "unsupported"])("requires CLI preflight with an %s native waiter", (mode) => {
+    const { root, tool, run, json } = fixture();
+    const helper = tool("wait-for-deletions", "echo unsupported");
+    if (mode === "absent") {
+      rmSync(helper);
+    }
+    const check = 'test "$*" = "subvolume sync $PWD/mount"';
+    tool("btrfs", check + "\necho 'sync denied' >&2\nexit 9");
+    const failed = run("cold");
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain("sync denied");
+    expect(existsSync(join(root, "metrics"))).toBe(false);
+    tool("btrfs", check);
+    expect(run("cold").status).toBe(1);
+    expect(json("metrics/cold-create.json").exit).toBe(7);
+  });
+  it("stops before sampling when the native preflight fails", () => {
     const { root, tool, run } = fixture();
+    tool("btrfs", "echo unexpected > cli-invoked");
     tool("wait-for-deletions", "echo 'wait unavailable' >&2\nexit 1");
     const result = run("cold");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("wait unavailable");
+    expect(existsSync(join(root, "cli-invoked"))).toBe(false);
     expect(existsSync(join(root, "metrics"))).toBe(false);
   });
   it("rejects a linked or pre-existing store without changing its contents", () => {
