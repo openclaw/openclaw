@@ -113,7 +113,10 @@ export async function sendMessageDiscord(
       { cfg, accountId: accountInfo.accountId },
       { defaultKind: "channel" },
     );
-    const { channelId } = await resolveChannelId(rest, recipient, request);
+    const { channelId, dm } = await resolveChannelId(rest, recipient, request);
+    const mapping = dm
+      ? { meta: { discordDmUserId: recipient.id, discordDmChannelId: channelId } }
+      : {};
 
     const channel = await resolveDiscordChannel(rest, channelId);
     const deliveredResults: DiscordSendResult[] = [];
@@ -131,8 +134,9 @@ export async function sendMessageDiscord(
         threadId: deliveryThreadId,
         reply: createReusableDiscordReplyReference(replyToId),
       });
-      deliveredResults.push(deliveredResult);
-      await opts.onDeliveryResult?.(deliveredResult);
+      const delivery = { ...deliveredResult, ...mapping };
+      deliveredResults.push(delivery);
+      await opts.onDeliveryResult?.(delivery);
     };
 
     const textSendOptions = {
@@ -328,6 +332,7 @@ export async function sendMessageDiscord(
     });
     return {
       ...createDiscordSendResult({ result, fallbackChannelId: channelId, kind: "text" }),
+      ...mapping,
       receipt: deliveryReceipt(),
     };
   });

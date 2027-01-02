@@ -517,6 +517,7 @@ it("starts DM when recipient is a user", async () => {
   const res = await send("hiya", {}, "user:123");
   expect(requestPath(postMock, 0)).toBe(Routes.userChannels());
   expect(requestBody(postMock, 0).recipient_id).toBe("123");
+  expect(res.meta).toEqual({ discordDmUserId: "123", discordDmChannelId: "chan1" });
   expect(requestPath(postMock, 1)).toBe(Routes.channelMessages("chan1"));
   expect(requestBody(postMock, 1).content).toBe("hiya");
   expect(res.channelId).toBe("chan1");
