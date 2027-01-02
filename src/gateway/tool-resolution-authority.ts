@@ -144,6 +144,7 @@ export function resolveGatewaySenderAuthority(
   params: {
     senderIsOwner?: boolean;
     admittedRunContext?: AdmittedRunContext;
+    cronRequesterGrantAvailable?: true;
     toolsAllow?: readonly string[];
   },
   surface: "http" | "loopback",
@@ -164,7 +165,11 @@ type GatewayScheduledToolAccess = Readonly<{
 }>;
 
 function resolveGatewayScheduledToolAccess(
-  params: { admittedRunContext?: AdmittedRunContext; toolsAllow?: readonly string[] },
+  params: {
+    admittedRunContext?: AdmittedRunContext;
+    cronRequesterGrantAvailable?: true;
+    toolsAllow?: readonly string[];
+  },
   surface: "http" | "loopback",
 ): GatewayScheduledToolAccess {
   const scope =
@@ -183,7 +188,8 @@ function resolveGatewayScheduledToolAccess(
     selfJobId ||
     (surface === "loopback" &&
       scope === undefined &&
-      readPersonalCronGrant(params.admittedRunContext?.operationalRunInstance.runId)),
+      (readPersonalCronGrant(params.admittedRunContext?.operationalRunInstance.runId) ||
+        params.cronRequesterGrantAvailable === true)),
   );
   return {
     toolOptions: {
