@@ -6,7 +6,10 @@ import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import type { PortDescriptor } from "../infra/database-engine/port-descriptor.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import {
   createDiagnosticStores,
   diagnosticOutput,
@@ -107,6 +110,14 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
       "unreachable",
     );
     await checkReader(connection!, "wrong-role");
+    const offline = "postgresql://localhost/test?host=/nonexistent&sslmode=disable";
+    const selected = await resolveDatabaseEngineSelection({
+      ...config,
+      database: { ...config.database, postgres: { connection, readConnection: offline } },
+    });
+    await withDatabaseEngineSelection(selected, () =>
+      withPostgresWriter(() => checkReader(offline, "unreachable")),
+    );
     if (typeof replica === "string") {
       const standby = new Client({ connectionString: replica });
       await standby.connect();

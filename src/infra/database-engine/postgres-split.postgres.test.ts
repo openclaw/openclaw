@@ -324,6 +324,23 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       expect(saved).toContain(detail);
     });
 
+    it("reports a retired standby statement timeout as a blocked read and recovers", () => {
+      withEngineStoreAdmission(() => {
+        const { db } = openOpenClawStateDatabase();
+        db.exec("BEGIN READ ONLY");
+        db.exec("SET LOCAL statement_timeout = '30ms'");
+        expect
+          .soft(() => db.prepare("SELECT pg_sleep(0.25)").get())
+          .toThrow(/reader blocked: read-failed/);
+        expect
+          .soft(postgresReaderStatus())
+          .toMatchObject({ routing: "blocked", reason: "read-failed" });
+        expect(db.prepare("SELECT pg_is_in_recovery()::int AS replica").get()).toEqual({
+          replica: 1,
+        });
+      });
+    });
+
     it("imports a writer-owned snapshot only while its primary exporter is present", async () => {
       const read = () =>
         withEngineStoreAdmission(() =>

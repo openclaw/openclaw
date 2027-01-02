@@ -14,6 +14,7 @@ it("discovers persistent descendants behind workers and preserves unloaded disco
   expect(hint([root, { ...worker, childSessions: [] }])).toBe(false);
   expect(hint([root, worker, { ...child, sidebarRoot: true }])).toBe(false);
   expect(hint([root, worker, { ...child, category: "Separate" }])).toBe(false);
+  expect(hint([root, worker, { ...child, createdSurface: "side-chat" }])).toBe(false);
   expect(hint([root, { ...worker, archived: true }, child])).toBe(false);
   expect(hint([root, { ...worker, childSessions: [root.key] }])).toBe(false);
 });

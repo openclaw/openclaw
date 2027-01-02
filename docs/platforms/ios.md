@@ -131,9 +131,9 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
-- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. Context is copied on your first send, through the last completed reply; closing unsent creates nothing. Reopening returns to the latest; tap its title to switch or archive. Side chats use normal session permissions and stay in Sessions unless archived. Incognito starts on open, in memory.
-- **Offline outbox**: unsent messages, new chats included, wait above the composer (hold to **Delete**). On reconnect, up to 50 per Gateway send in order. They expire after 48 hours. **Forget** and **Reset Onboarding** clear them.
-- **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.
+- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after compaction or reset, usually kept and later messages. Your first send copies context through the last completed reply; closing unsent creates nothing. Reopening returns to the latest; tap its title to switch, archive, or **Move to top level**. Side chats use normal permissions and are archived or deleted with their main chat. Incognito starts on open, in memory.
+- **Offline outbox**: up to 50 messages per Gateway, including new chats, wait above the composer. Hold to **Delete**. They send in order on reconnect, expire after 48 hours, and clear on **Forget** or **Reset Onboarding**.
+- **Not sent**: tap or hold for **Try Again**, **Edit**, or **Discard**. Expired or failed messages can return to an empty composer. Tap **Not sent** to resume at the end. Editing or sending clears the notice. Retrying **May not have sent** risks duplicates.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
 - **Message actions**: hold for **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
@@ -166,13 +166,15 @@ Hold a saved message. Tap an emoji above it to toggle it, or **+** for more. Tap
 
 ## Sessions
 
-The sidebar lists 15 recent chats plus pins. Eligible chats can preload for offline reading.
+In **New Chat**, tap **Project**. Choose **Current checkout**, **New worktree** (**From** sets the starting branch), or **Agent workspace**. Queued messages keep this choice.
 
-Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat after it stops, choose **Chat actions** (•••) → **Archive**.
+The sidebar shows pins and 15 recent chats. Eligible chats preload for offline reading.
 
-Long-press a session for these actions:
+**All Sessions…** lists **Active**, **Snoozed**, **Automations**, and **Archived**. Automation sessions appear only under **Automations** and in search. Once a chat stops, tap **Chat actions** (•••) → **Archive**.
 
-- **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, only when more than one hour away), **Tomorrow** (09:00 next day), or **Next week** (next Monday at 09:00, omitted on Sundays). A session wakes at its deadline, on a real inbound message, when a run completes, or with **Wake session**. Protected main sessions and archived sessions cannot be snoozed. Snooze only hides a session; it never stops runs or automations.
+Long-press a session:
+
+- **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local if over an hour away), **Tomorrow** (09:00), or **Next week** (Monday 09:00, unavailable Sundays). The session wakes at the deadline, on an incoming message or run completion, or via **Wake session**. Snooze hides sessions without stopping runs or automations. Protected main and archived sessions cannot snooze.
 - **Color**: red, blue, green, yellow, purple, orange, pink, or cyan. **Default** clears it.
 
 Open **Automations** in the sidebar to create, edit, pause, run, or delete scheduled tasks for the selected agent. **Open in Dashboard** has advanced options such as delivery and event triggers.

@@ -94,7 +94,17 @@ export async function withPostgresReadConnection<T>(
   run: ConnectionTask<T>,
   options?: ConnectionOptions,
 ): Promise<T> {
-  if (!input.reader || isPostgresWriterOperation()) {
+  return isPostgresWriterOperation()
+    ? withPostgresConnection(input, run, options)
+    : withPostgresInspectionConnection(input, run, options);
+}
+
+export async function withPostgresInspectionConnection<T>(
+  input: NonNullable<DatabaseEngineInput>,
+  run: ConnectionTask<T>,
+  options?: ConnectionOptions,
+): Promise<T> {
+  if (!input.reader) {
     return withPostgresConnection(input, run, options);
   }
   const { connection, timeoutMs } = input.reader;

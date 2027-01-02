@@ -30,7 +30,7 @@ import {
 import {
   PostgresReaderRoleError,
   readPostgresStoreMetadata,
-  withPostgresReadConnection,
+  withPostgresInspectionConnection,
 } from "./postgres-store-metadata.js";
 import {
   inspectSqliteStoreImage,
@@ -97,7 +97,7 @@ async function inspectPostgres(
     return;
   }
   try {
-    await withPostgresReadConnection(
+    await withPostgresInspectionConnection(
       input,
       async (client) => {
         result.connectivity = "reachable";

@@ -6,6 +6,7 @@ import {
   beginOwnedReadSnapshot,
   runOwnedReadSnapshotSync as snapshot,
 } from "../database-engine/owned-read-snapshot.js";
+import { requiredReplayPosition } from "../database-engine/postgres-reader.js";
 import { createNamedPostgresClient } from "../postgres-application-name.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
@@ -28,6 +29,7 @@ import type { SqliteWorkerOperationContext } from "../sqlite-worker-operation-se
 import * as bridgePrestart from "./bridge-prestart.js";
 import { PostgresSyncConnection } from "./connection.js";
 import { usePostgresFixture } from "./fixture.test-support.js";
+import { postgresPoolState } from "./pool-state.js";
 import type { BridgeReply, BridgeRequest, PostgresErrorData } from "./protocol.js";
 import { observeStatementEvents } from "./sql.test-support.js";
 import { beginPostgresReadOnlyTransaction, runPostgresReadSnapshotSync } from "./transaction.js";
@@ -738,6 +740,33 @@ it("retains unknown-write handling for a lost raw batch after a read-only BEGIN"
     expect.objectContaining({ code: "outcome-unknown" }),
   );
   expect(readToken(fixture.db.anchor, "entry")).not.toBe(before);
+});
+
+it("blocks independent readers when a split writer loses its COMMIT reply", () => {
+  const previous = postgresPoolState.endpoints;
+  const replayPosition = new SharedArrayBuffer(4 * BigUint64Array.BYTES_PER_ELEMENT);
+  const position = new BigUint64Array(replayPosition);
+  position[0] = 21n;
+  postgresPoolState.endpoints = {
+    services: [],
+    allocation: new SharedArrayBuffer(4),
+    replayPosition,
+  };
+  try {
+    const fixture = transportFixture("normal");
+    Object.assign(fixture.db, { reader: { position } });
+    expect(requiredReplayPosition()).toBe(21n);
+    fixture.db.exec("BEGIN");
+    fixture.command("UPDATE");
+    fixture.db.exec("UPDATE entries SET value = 8");
+    fixture.dropReplies();
+    expect(() => fixture.db.exec("COMMIT")).toThrow(
+      expect.objectContaining({ code: "outcome-unknown" }),
+    );
+    expect(requiredReplayPosition).toThrow(/replay-pending/);
+  } finally {
+    postgresPoolState.endpoints = previous;
+  }
 });
 
 it("invalidates staged authority after a lost COMMIT reply", () => {

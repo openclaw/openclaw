@@ -429,6 +429,8 @@ describe("Gateway status owner routing", () => {
     const result = await callStatus(cfg);
     expect(result).toMatchObject({
       partial: true,
+      sessions: { count: null },
+      heartbeat: { defaultAgentId: null },
       channelSummary: null,
       queuedSystemEvents: null,
       databaseReader: status,

@@ -303,6 +303,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private loseConnection(reason?: Error): Error {
     const unconfirmedReadClose = this.outcomeUnknown && isCommittingPostgresReadSnapshot(this);
     if (!this.failure && this.outcomeUnknown && !unconfirmedReadClose) {
+      if (this.reader) {
+        markReceiptFailure();
+        observePostgresReader(postgresReaderBlocked("replay-pending"));
+      }
       this.pendingWrite = true;
       beginSqliteDatabaseWrite(sqlPublicationAnchor(this), true);
     }
@@ -728,7 +732,8 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
             "code" in error &&
             typeof error.code === "string" &&
             !isPostgresConnectionError(error.code) &&
-            error.code !== "ETIMEDOUT"
+            error.code !== "ETIMEDOUT" &&
+            error.code !== "57014"
           )
         ) {
           observePostgresReader(postgresReaderBlocked("read-failed"));

@@ -20,7 +20,10 @@ import {
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
 import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
-import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import {
+  deliveryContextFromSession,
+  sessionDeliveryOrigin,
+} from "../utils/delivery-context.read.js";
 import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import { isChannelOwner } from "./operator-admission.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
@@ -158,6 +161,17 @@ export async function recordRestartResumeFailure(params: {
         : undefined;
   const turnRoute = entry.resumeAfterRestart?.route ?? saved?.route;
   const sessionRoute = deliveryContextFromSession(entry);
+  const origin = sessionDeliveryOrigin(entry);
+  const directChannel =
+    origin?.chatType === "direct" &&
+    origin.nativeChannelId &&
+    origin.to?.replace(/user:[^:]+$/, `channel:${origin.nativeChannelId}`);
+  const isSavedDirectChannel =
+    directChannel &&
+    turnRoute?.channel &&
+    turnRoute.to &&
+    normalizeConversationPeerId(turnRoute.channel, turnRoute.to) ===
+      normalizeConversationPeerId(turnRoute.channel, directChannel);
   const routes = turnRoute
     ? [
         turnRoute,
@@ -174,17 +188,27 @@ export async function recordRestartResumeFailure(params: {
     }
     const peerId = normalizeConversationPeerId(route.channel, route.to);
     const isOwnChat = own && own.peerId === normalizeSessionPeerId({ ...own, peerId });
+    const isRequester =
+      requester &&
+      (requester.senderId === peerId ||
+        (isSavedDirectChannel &&
+          origin?.to === route.to &&
+          route.to.endsWith(`:user:${requester.senderId}`)));
     const allowed =
       source.kind === "unavailable"
         ? isOwnChat && { channelId: own.channel, accountId: own.accountId ?? route.accountId }
-        : (isOwnChat || requester?.senderId === peerId) && requester;
+        : (isOwnChat || isRequester) && requester;
     return (
       allowed &&
       allowed.channelId === route.channel &&
       normalizeAccountId(allowed.accountId) === normalizeAccountId(route.accountId)
     );
   });
-  const { channel, to, accountId, threadId } = destination || {};
+  const { channel, to: allowedTo, accountId, threadId } = destination || {};
+  const to =
+    isSavedDirectChannel && turnRoute.channel === channel && origin?.to === allowedTo
+      ? turnRoute.to
+      : allowedTo;
   if (
     channel &&
     to &&

@@ -124,10 +124,13 @@ export const healthHandlers: GatewayRequestHandlers = {
       blocked.issues.push(
         "PostgreSQL reader unavailable. Sessions, heartbeat, channels and queued events could not be collected.",
       );
+      const empty = buildColdStartStatusSummary();
       return {
         publish: () => ({
           summary: {
-            ...buildColdStartStatusSummary(),
+            ...empty,
+            sessions: { ...empty.sessions, count: null },
+            heartbeat: { ...empty.heartbeat, defaultAgentId: null },
             ...readStatusRuntimeFields(includeSensitive),
             hostDesktop: hostDesktopStatus,
             partial: true,

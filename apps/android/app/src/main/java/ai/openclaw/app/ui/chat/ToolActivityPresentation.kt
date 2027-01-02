@@ -33,6 +33,18 @@ private enum class ToolHeadlineKind { Reads, Changes, Commands, Searches, Fetche
 
 private enum class ToolHeadlinePhase { Pending, Summary, Running }
 
+private fun headlineAliasKind(name: String): ToolHeadlineKind =
+  when (name) {
+    "skills_read" -> ToolHeadlineKind.Reads
+    "web_search", "skills_search", "memory_search", "knowledge_grep" -> ToolHeadlineKind.Searches
+    "memory_get", "knowledge_record", "knowledge_records", "knowledge_lookup" -> ToolHeadlineKind.MemoryReads
+    "knowledge_remember", "knowledge_edit_body", "knowledge_save_page", "knowledge_create_claim" -> ToolHeadlineKind.MemoryUpdates
+    "sessions_send", "conversations_send" -> ToolHeadlineKind.Messages
+    "agents_wait" -> ToolHeadlineKind.Waits
+    "ask_user" -> ToolHeadlineKind.Questions
+    else -> ToolHeadlineKind.Other
+  }
+
 internal fun completedToolGroupSummary(
   item: ChatTimelineItem.ToolActivity,
   labels: Map<String, String>,
@@ -51,26 +63,16 @@ internal fun completedToolGroupSummary(
         .lowercase()
         .removePrefix("mcp__openclaw__")
         .removePrefix("mcp_openclaw_")
+    val toolKind = completedToolKind(name)
     val kind =
       when {
-        name != "terminal" && completedToolKind(name) == CompletedToolKind.Command -> {
-          ToolHeadlineKind.Commands
-        }
-
-        else -> {
-          when (name) {
-            "read", "read_file", "readfile", "notebookread", "notebook_read", "skills_read" -> ToolHeadlineKind.Reads
-            "edit", "apply_patch", "applypatch", "patch", "edit_file", "multiedit", "multi_edit", "notebookedit", "notebook_edit", "write", "write_file", "create_file" -> ToolHeadlineKind.Changes
-            "grep", "glob", "find", "ls", "list", "codebase_search", "web_search", "skills_search", "memory_search", "knowledge_grep" -> ToolHeadlineKind.Searches
-            "web_fetch", "webfetch", "fetch" -> ToolHeadlineKind.Fetches
-            "memory_get", "knowledge_record", "knowledge_records", "knowledge_lookup" -> ToolHeadlineKind.MemoryReads
-            "knowledge_remember", "knowledge_edit_body", "knowledge_save_page", "knowledge_create_claim" -> ToolHeadlineKind.MemoryUpdates
-            "sessions_send", "conversations_send" -> ToolHeadlineKind.Messages
-            "agents_wait" -> ToolHeadlineKind.Waits
-            "ask_user" -> ToolHeadlineKind.Questions
-            else -> ToolHeadlineKind.Other
-          }
-        }
+        toolKind == CompletedToolKind.Command && name != "terminal" -> ToolHeadlineKind.Commands
+        name.firstOrNull()?.isWhitespace() == true -> ToolHeadlineKind.Other
+        toolKind == CompletedToolKind.Read -> ToolHeadlineKind.Reads
+        toolKind == CompletedToolKind.Edit || toolKind == CompletedToolKind.Write -> ToolHeadlineKind.Changes
+        toolKind == CompletedToolKind.Search -> ToolHeadlineKind.Searches
+        toolKind == CompletedToolKind.Fetch -> ToolHeadlineKind.Fetches
+        else -> headlineAliasKind(name)
       }
     val phase =
       when {

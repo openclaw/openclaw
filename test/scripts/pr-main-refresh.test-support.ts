@@ -7,14 +7,15 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll } from "vitest";
+import { afterAll, afterEach, describe, expect } from "vitest";
 import type { RollupPayload } from "../../scripts/lib/watch-pr-ci-rollup.mjs";
 import { copyTreeCloseOnExec } from "../helpers/close-on-exec-copy.js";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { cleanupTempDirs, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createPrivateHandoffStoreFixture } from "./pr-private-handoff.test-support.js";
 import { validReview } from "./pr-review-artifact-fixture.js";
 import { copyPrWrapperSources, linkPrWrapperDependencies } from "./pr-wrapper.test-support.js";
@@ -883,4 +884,64 @@ console.log(args.slice(2).join('\\n'));
       );
     },
   };
+}
+
+export const describePosix = process.platform === "win32" ? describe.skip : describe;
+
+export function useMainRefreshFixture() {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const setupSnapshots = useAutoCleanupTempDirTracker(afterAll);
+  const restoredRoots = new Set<string>();
+  afterEach(() => cleanupTempDirs(restoredRoots));
+  let completedSetup:
+    | {
+        fixture: ReturnType<typeof createMainRefreshFixture>;
+        snapshot: string;
+        env: NodeJS.ProcessEnv;
+      }
+    | undefined;
+
+  return function fixture() {
+    if (!completedSetup) {
+      const f = createMainRefreshFixture(tempDirs.make("openclaw-pr-main-refresh-"));
+      const snapshot = setupSnapshots.make("openclaw-pr-main-refresh-setup-");
+      copyTreeCloseOnExec(f.root, snapshot);
+      completedSetup = { fixture: f, snapshot, env: { ...f.env } };
+      return f;
+    }
+    const { fixture: f, snapshot, env } = completedSetup;
+    rmSync(f.root, { recursive: true, force: true });
+    copyTreeCloseOnExec(snapshot, f.root);
+    restoredRoots.add(f.root);
+    for (const key of Object.keys(f.env)) {
+      delete f.env[key];
+    }
+    Object.assign(f.env, env);
+    return f;
+  };
+}
+
+export function expectWorkflowBinding(
+  f: ReturnType<typeof createMainRefreshFixture>,
+  source: string,
+) {
+  const ref = "refs/openclaw/pr-workflow-bindings/42";
+  const binding = f.git(f.canonical, "rev-parse", ref);
+  expect(JSON.parse(f.git(f.canonical, "show", `${ref}:binding.json`))).toEqual({
+    version: 1,
+    repository: realpathSync(f.origin),
+    owner: realpathSync(join(f.canonical, ".git")),
+    pr: "42",
+    source,
+  });
+  expect(f.git(f.canonical, "rev-parse", `${binding}^`)).toBe(source);
+  expect(
+    f.git(
+      f.canonical,
+      "for-each-ref",
+      "--format=%(refname)",
+      "refs/openclaw/pr-workflow-qualification",
+    ),
+  ).toBe("");
+  return binding;
 }

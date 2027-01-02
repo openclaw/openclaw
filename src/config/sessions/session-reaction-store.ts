@@ -90,7 +90,8 @@ export async function setSessionReactionAsync(
           (error: unknown) => err<never, unknown>(error),
         );
         try {
-          const result = await runOpenClawAgentWorkerWrite(options, async () => {
+          const reservation = { ...options, admissionScope: { chatKeys: [logical.sessionKey] } };
+          const result = await runOpenClawAgentWorkerWrite(reservation, async () => {
             const acquired = await captured;
             if (!acquired.ok) {
               throw acquired.error;
