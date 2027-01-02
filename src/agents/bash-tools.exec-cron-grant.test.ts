@@ -29,8 +29,8 @@ import {
 import { createExecApprovalPresentation } from "../gateway/operator-approval-store.test-support.js";
 import { registerCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
+import { evaluateShellAllowlistWithAuthorization } from "../infra/exec-approvals-allowlist.js";
 import { readExecApprovalsSnapshot, updateExecApprovals } from "../infra/exec-approvals-store.js";
-import { resolveCommandResolutionFromArgv } from "../infra/exec-command-resolution.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -58,10 +58,7 @@ const commitExecAuthorizationMock = vi.hoisted(() =>
   vi.fn<typeof import("../infra/exec-approvals.js").commitExecAuthorizationLocked>(),
 );
 const approvalDecisionMock = vi.hoisted(() => vi.fn<() => Promise<string | undefined>>());
-const allowlistSegment = vi.hoisted<{
-  argv: string[];
-  resolution?: Awaited<ReturnType<typeof resolveCommandResolutionFromArgv>>;
-}>(() => ({ argv: ["echo", "ok"] }));
+const allowlistSegment = vi.hoisted<{ argv?: string[] }>(() => ({}));
 const callGatewayToolMock = vi.hoisted(() =>
   vi.fn(
     async (
@@ -86,20 +83,19 @@ const callGatewayToolMock = vi.hoisted(() =>
 
 vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/exec-approvals.js")>()),
-  evaluateShellAllowlistWithAuthorization: ({ command }: { command: string }) => ({
-    allowlistMatches: [],
-    analysisOk: true,
-    allowlistSatisfied: true,
-    segments: [
-      {
-        raw: command,
-        resolution: allowlistSegment.resolution ?? null,
-        argv: allowlistSegment.argv,
-      },
-    ],
-    segmentAllowlistEntries: [{ pattern: "/usr/bin/echo", source: "allow-always" }],
-    segmentSatisfiedBy: [],
-  }),
+  evaluateShellAllowlistWithAuthorization: (
+    params: Parameters<typeof evaluateShellAllowlistWithAuthorization>[0],
+  ) =>
+    allowlistSegment.argv
+      ? {
+          allowlistMatches: [],
+          analysisOk: true,
+          allowlistSatisfied: true,
+          segments: [{ raw: params.command, resolution: null, argv: allowlistSegment.argv }],
+          segmentAllowlistEntries: [{ pattern: "/usr/bin/echo", source: "allow-always" }],
+          segmentSatisfiedBy: [],
+        }
+      : evaluateShellAllowlistWithAuthorization(params),
   hasDurableExecApproval: () => false,
   hasExactCommandDurableExecApproval: () => false,
   buildEnforcedShellCommand: () => ({ ok: false, reason: "segment execution plan unavailable" }),
@@ -157,7 +153,6 @@ beforeEach(() => {
   approvalDecisionMock.mockReset();
   callGatewayToolMock.mockClear();
   allowlistSegment.argv = ["echo", "ok"];
-  allowlistSegment.resolution = undefined;
 });
 
 const grantTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -432,14 +427,7 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     fs.writeFileSync(path.join(workdir, "report.sh"), "#!/bin/sh\necho report\n", {
       mode: 0o755,
     });
-    allowlistSegment.argv = ["/bin/bash", "-lc", "./report.sh"];
-    allowlistSegment.resolution = await resolveCommandResolutionFromArgv(
-      allowlistSegment.argv,
-      workdir,
-      process.env,
-      process.platform,
-      { useCache: false },
-    );
+    allowlistSegment.argv = undefined;
     const { job } = await prepareCronRun(false);
     const revision = resolveCronJobConfigRevision(job);
     approvalDecisionMock.mockResolvedValue("deny");
@@ -454,14 +442,20 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     await mintStandingGrant(revision, null, undefined, command);
     const script = path.join(workdir, "report.sh");
     const original = fs.readFileSync(script);
-    for (const count of [1, 2]) {
-      const scheduled = await runCron(command, true);
+    for (const [input, count] of [
+      [command + " ", 1],
+      [command, 2],
+      [" \t" + command + "\t", 3],
+      [command + "\n", 4],
+    ] as const) {
+      const scheduled = await runCron(input, true);
       expectApproved(scheduled);
       await expect(scheduled.revalidateBeforeExecution?.()).resolves.toBeUndefined();
       scheduled.initiateSpawn?.(() => {});
       expect(await readGrantUseCounts()).toEqual([count]);
       fs.appendFileSync(script, "echo edited\n");
     }
+    expect((await runCron(command + "\u00a0", true)).deniedResult?.details.status).toBe("failed");
     fs.writeFileSync(script, original);
     const racing = await runCron(command, true);
     expectApproved(racing);
@@ -474,10 +468,11 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     granted.initiateSpawn?.(() => {});
     const used = await listCronStandingGrants();
     const old = used.find((grant) => grant.mintedByApprovalId === "cron-approval-1");
-    expect(old?.useCount).toBe(2);
+    expect(old?.useCount).toBe(4);
     const current = used.find((grant) => grant.mintedByApprovalId === "cron-renewal");
     expect(current?.useCount).toBe(1);
 
+    expect((await runCron(command + " ", true)).deniedResult?.details.status).toBe("failed");
     const pending = await runCron(command);
     expectApproved(pending);
     fs.appendFileSync(script, "echo changed\n");

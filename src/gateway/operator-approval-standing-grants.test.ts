@@ -601,7 +601,11 @@ describe("cron standing grant consumption", () => {
     const original = buildCronExecOperationBinding(request);
     const operation = (loginOperation: string, cwd = request.cwd) =>
       buildCronExecOperationBinding({ ...request, cwd, loginOperation });
-    const current = operation("a".repeat(64));
+    const current = buildCronExecOperationBinding({
+      ...request,
+      command: "\t" + request.command + " \n",
+      loginOperation: "a".repeat(64),
+    });
     const lookup = (operationBinding: string) => ({
       ...grantInput({ databaseOptions, revision, operationBinding }),
       legacyLoginBindings: [original],

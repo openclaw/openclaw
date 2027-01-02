@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { Expression, Selectable } from "kysely";
+import { expressionBuilder, type Expression, type Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import {
@@ -91,6 +91,14 @@ function decodeDefinitionGeneration(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : null;
 }
 
+function legacyLoginCommand(db: EngineConnection, binding: Expression<string | null>) {
+  const eb = expressionBuilder();
+  return eb.fn<string | null>(isPostgresSqlConnection(db) ? "btrim" : "trim", [
+    jsonExtractText(db, binding, "command"),
+    eb.val(" \t\n"),
+  ]);
+}
+
 export function mintCronStandingGrantLocked(
   database: OpenClawStateDatabase,
   params: CronStandingGrantMintSpec & {
@@ -112,7 +120,7 @@ export function mintCronStandingGrantLocked(
           const valid = eb.case().when(jsonValid(database.db, value)).then(value).end();
           return {
             login: jsonExtractText(database.db, valid, "loginOperation"),
-            command: jsonExtractText(database.db, valid, "command"),
+            command: legacyLoginCommand(database.db, valid),
             cwd: eb.fn.coalesce(jsonExtractText(database.db, valid, "cwd"), eb.val("")),
           };
         };
@@ -271,12 +279,18 @@ export function lookupCronStandingGrantInDatabase(
         }
       }
       if (grant) {
-        const bindings = executeSqliteQuerySync(db, jobGrants.select("operation_binding")).rows;
+        const bindings = executeSqliteQuerySync(
+          db,
+          jobGrants.select((eb) => [
+            "operation_binding",
+            legacyLoginCommand(db, eb.ref("operation_binding")).as("command"),
+          ]),
+        ).rows;
         for (const row of bindings) {
           const saved: unknown = JSON.parse(row.operation_binding);
           if (isRecord(saved) && "loginOperation" in saved) {
             const { loginOperation: _, ...invocation } = saved;
-            if (legacy.includes(stableStringify(invocation))) {
+            if (legacy.includes(stableStringify({ ...invocation, command: row.command }))) {
               return { outcome: "no-grant" };
             }
           }

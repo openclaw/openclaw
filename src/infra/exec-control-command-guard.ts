@@ -101,7 +101,7 @@ function isShellBoundaryWhitespace(charCode: number): boolean {
   return charCode === 0x20 || charCode === 0x09 || charCode === 0x0a;
 }
 
-function trimShellBoundaryWhitespace(command: string): string {
+export function trimShellBoundaryWhitespace(command: string): string {
   let start = 0;
   let end = command.length;
   while (start < end && isShellBoundaryWhitespace(command.charCodeAt(start))) {

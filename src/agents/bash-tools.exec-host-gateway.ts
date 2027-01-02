@@ -36,6 +36,7 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
+import { trimShellBoundaryWhitespace } from "../infra/exec-control-command-guard.js";
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
 import {
   extractShellWrapperInlineCommand,
@@ -534,17 +535,21 @@ export async function processGatewayAllowlist(
     login?.oneShotDirectory ||
     login?.openLoginInput ||
     mutableFileBinding?.operands.some((operand) => operand.kind === "mutable");
-  const scheduledScript =
+  const legacyCommand =
     verifiedJob &&
     login &&
-    requiresOneShot &&
-    !login.oneShotDirectory &&
     !params.pty &&
     !params.approvalTransport &&
     !allowlistEval.uncertainCwd &&
-    params.command === params.command.trim() &&
-    params.workdir === params.workdir.trim() &&
-    isBoundLoginScript(params.command, login.binding);
+    params.workdir === params.workdir.trim()
+      ? trimShellBoundaryWhitespace(params.command)
+      : undefined;
+  const scheduledScript =
+    legacyCommand &&
+    login &&
+    requiresOneShot &&
+    !login.oneShotDirectory &&
+    isBoundLoginScript(legacyCommand, login.binding);
   const cronStandingGrantEligible =
     policyRequiresAsk &&
     hostAsk !== "always" &&
@@ -563,16 +568,13 @@ export async function processGatewayAllowlist(
         hostPolicy,
         login?.operation,
         Boolean(
-          login &&
-          !params.pty &&
-          !params.approvalTransport &&
-          !allowlistEval.uncertainCwd &&
+          legacyCommand &&
           analysisOk &&
-          params.command === params.command.trim() &&
-          params.workdir === params.workdir.trim() &&
           allowlistEval.segments.length === 1 &&
           allowlistEval.segments.every(
-            (segment) => hasPosixLoginStartup(segment.argv) && hasLiteralShellWords(segment),
+            (segment) =>
+              hasPosixLoginStartup(segment.argv) &&
+              hasLiteralShellWords({ ...segment, raw: legacyCommand }),
           ),
         ),
       );
