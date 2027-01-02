@@ -7,6 +7,7 @@ import {
   adoptConfigWriteAck,
   applyConfigSnapshot,
   comparableSnapshotRaw,
+  configFormForSubmit,
   rebaseConfigDraft,
   resetConfigPendingChanges,
   resetStaleAutoSaveStatus,
@@ -115,6 +116,7 @@ export function createConfigWriteReconciliation({
     }
     const config = resolveEditableSnapshotConfig(snapshot);
     const revision = snapshot.configRevisionHash ?? snapshot.hash;
+    const currentForm = configFormForSubmit(state);
     const snapshotRaw =
       submitted?.form && submitted.raw === state.configRawOriginal
         ? comparableSnapshotRaw(snapshot)
@@ -131,10 +133,9 @@ export function createConfigWriteReconciliation({
           snapshot.valid !== false &&
           snapshot.hash !== state.configDraftBaseHash &&
           (serializeFormForSubmit(state) === submitted.raw ||
-            (state.configFormMode === "form" &&
-              submitted.form &&
-              state.configForm &&
-              !configContentConflicts(submitted.form, state.configForm, config, "form"))) &&
+            (submitted.form &&
+              currentForm &&
+              !configContentConflicts(submitted.form, currentForm, config, "form"))) &&
           configIncludesDraftEdits(state.configFormOriginal, submitted.form, config)))
     ) {
       const ack = { config, hash: snapshot.hash };
