@@ -1,5 +1,5 @@
-import type { Stats } from "node:fs";
-import fs, { type FileHandle } from "node:fs/promises";
+import fsSync, { type Stats } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
@@ -47,13 +47,11 @@ function filesystemPath(mount: Mount | undefined, directory: string): BackingPat
   return { mount, path: path.join(mount.root, path.relative(mount.point, directory)) };
 }
 
-async function readWorkingDirectory(
-  handle: FileHandle,
-): Promise<{ path: string; mountId: string }> {
-  const [directory, info] = await Promise.all([
-    fs.readlink(`/proc/self/fd/${handle.fd}`),
-    fs.readFile(`/proc/self/fdinfo/${handle.fd}`, "utf8"),
-  ]);
+// Only the standalone cleanup worker scans /proc. Keep each task's descriptor
+// checks together without a thread pool round trip for every lookup.
+function readWorkingDirectory(fd: number): { path: string; mountId: string } {
+  const directory = fsSync.readlinkSync(`/proc/self/fd/${fd}`);
+  const info = fsSync.readFileSync(`/proc/self/fdinfo/${fd}`, "utf8");
   return {
     path: directory.replace(/ \(deleted\)$/u, ""),
     mountId: /^mnt_id:\s*(\d+)$/mu.exec(info)?.[1] ?? "",
@@ -80,14 +78,14 @@ async function readTaskMounts(task: string): Promise<Mount[]> {
   }
 }
 
-async function* visibleTasks(): AsyncGenerator<string> {
-  for (const pid of await fs.readdir("/proc")) {
+function* visibleTasks(): Generator<string> {
+  for (const pid of fsSync.readdirSync("/proc")) {
     if (!/^\d+$/u.test(pid)) {
       continue;
     }
     const group = `/proc/${pid}/task`;
     try {
-      for (const tid of await fs.readdir(group)) {
+      for (const tid of fsSync.readdirSync(group)) {
         yield `${group}/${tid}`;
       }
     } catch (error) {
@@ -117,7 +115,7 @@ export async function inspectIdleRetiredCheckout(
   }
   let checkoutMountId: string;
   try {
-    checkoutMountId = (await readWorkingDirectory(checkout)).mountId;
+    checkoutMountId = readWorkingDirectory(checkout.fd).mountId;
   } finally {
     await checkout.close();
   }
@@ -144,7 +142,7 @@ export async function inspectIdleRetiredCheckout(
         if (stat.dev !== opened.dev || stat.ino !== opened.ino) {
           return undefined;
         }
-        const resolved = await readWorkingDirectory(local);
+        const resolved = readWorkingDirectory(local.fd);
         return filesystemPath(localMountsById.get(resolved.mountId), resolved.path);
       } finally {
         await local.close();
@@ -182,17 +180,15 @@ export async function inspectIdleRetiredCheckout(
   assertNoMountsInCheckout(localMountsById, "/");
   const localNamespace = await fs.readlink("/proc/self/ns/mnt");
   const mountsByNamespaceAndRoot = new Map([[`${localNamespace}\0/`, localMountsById]]);
-  for await (const task of visibleTasks()) {
+  for (const task of visibleTasks()) {
     const cwdPath = `${task}/cwd`;
     try {
-      const cwd = await fs.readlink(cwdPath);
+      const cwd = fsSync.readlinkSync(cwdPath);
       if (isPathInside(canonical, cwd.replace(/ \(deleted\)$/u, ""))) {
         throw new RetiredCheckoutInUseError("A local process is using the retired checkout");
       }
-      const [namespace, processRoot] = await Promise.all([
-        fs.readlink(`${task}/ns/mnt`),
-        fs.readlink(`${task}/root`),
-      ]);
+      const namespace = fsSync.readlinkSync(`${task}/ns/mnt`);
+      const processRoot = fsSync.readlinkSync(`${task}/root`);
       const mountRoot = namespace === localNamespace ? "/" : processRoot;
       const mountKey = `${namespace}\0${mountRoot}`;
       let mountsById = mountsByNamespaceAndRoot.get(mountKey);
@@ -218,14 +214,14 @@ export async function inspectIdleRetiredCheckout(
         }
         mountsByNamespaceAndRoot.set(mountKey, mountsById);
       }
-      const handle = await fs.open(cwdPath, O_PATH);
+      const fd = fsSync.openSync(cwdPath, O_PATH);
       try {
-        const workingDirectory = await readWorkingDirectory(handle);
+        const workingDirectory = readWorkingDirectory(fd);
         const mount = mountsById.get(workingDirectory.mountId);
         if (mount && checkoutMount && mount.type !== checkoutMount.type) {
           continue;
         }
-        const cwdStat = await handle.stat();
+        const cwdStat = fsSync.fstatSync(fd);
         let location = isPathInside(mountRoot, workingDirectory.path)
           ? filesystemPath(mount, path.join("/", path.relative(mountRoot, workingDirectory.path)))
           : undefined;
@@ -236,7 +232,7 @@ export async function inspectIdleRetiredCheckout(
         if (
           (!location || !checkoutPath) &&
           checkoutIsBtrfs &&
-          (await fs.statfs(`/proc/self/fd/${handle.fd}`)).type === BTRFS_SUPER_MAGIC
+          (await fs.statfs(`/proc/self/fd/${fd}`)).type === BTRFS_SUPER_MAGIC
         ) {
           throw new RetiredCheckoutInUseError(
             "Cannot rule out a process working directory in a nested checkout subvolume",
@@ -254,7 +250,7 @@ export async function inspectIdleRetiredCheckout(
           );
         }
       } finally {
-        await handle.close();
+        fsSync.closeSync(fd);
       }
     } catch (error) {
       if (!processDisappearedOrPrivate(error)) {

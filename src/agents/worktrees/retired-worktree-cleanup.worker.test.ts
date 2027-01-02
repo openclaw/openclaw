@@ -542,6 +542,14 @@ it.skipIf(process.platform !== "linux")(
     const { deleteRetiredCheckout } = await import("./removal-git.js");
     try {
       await once(holder.stdout, "data");
+      const { inspectIdleRetiredCheckout } = await import("./retired-worktree-process-use.js");
+      const links = vi.spyOn(fs, "readlink");
+      await expect(inspectIdleRetiredCheckout(retired)).rejects.toThrow("A local process is using");
+      const queued = links.mock.calls.filter(([file]) =>
+        String(file).startsWith(`/proc/${holder.pid}/task/`),
+      );
+      links.mockRestore();
+      expect(queued.length).toBe(0);
       await expect(deleteRetiredCheckout(retired)).rejects.toThrow("A local process is using");
       const result = await runCommandWithTimeout(
         [
