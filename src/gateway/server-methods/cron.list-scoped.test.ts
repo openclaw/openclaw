@@ -156,7 +156,7 @@ describe("cron.list scoped SQLite snapshots", () => {
           sessions: new Map([[fork, { ...sourceConversation, agentId: "main" }]]),
           prepareGuard: async () => () => {},
         });
-        expect(result).toEqual({ paused: 4, retired: 2, skipped: 0 });
+        expect(result).toEqual({ paused: 4, retired: 2 });
         const stored = (await loadCronStore(storePath)).jobs;
         expect(stored).toHaveLength(jobs.length);
         expect(stored.every((job) => !job.enabled)).toBe(true);

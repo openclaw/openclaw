@@ -240,10 +240,16 @@ describe("durable sandbox runtime generations", () => {
     const blocked = createDeferred();
     const otherRemoval = createDeferred();
     let removals = 0;
+    let deferring = true;
+    let refusals = 0;
     probe.command(stateWorker, async (command, executeOptions, scope) => {
       const result = await scope.execute(command, executeOptions);
       if (command.type === "sandboxRegistry.acquireLock" && result === false) {
-        blocked.resolve();
+        if (!deferring) {
+          blocked.resolve();
+        } else if (++refusals > 1) {
+          throw new Error("Optional retirement retried another process's lock");
+        }
       }
       if (command.type === "sandboxRegistry.beginRemoval" && ++removals === 2) {
         otherRemoval.resolve();
@@ -259,6 +265,14 @@ describe("durable sandbox runtime generations", () => {
       }
       return fsync(fd);
     });
+    const held = await readRegistryEntry("held-runtime");
+    expect(held).not.toBeNull();
+    const status = await registry.withSandboxRegistryEntryLock(held!, async () => "acquired", {
+      onBusy: () => "deferred",
+    });
+    expect(status).toBe("deferred");
+    expect(refusals).toBe(1);
+    deferring = false;
     const pruning = pruneImmediately();
     let removing: Promise<void> | undefined;
     try {

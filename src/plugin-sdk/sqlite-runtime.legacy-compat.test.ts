@@ -34,7 +34,9 @@ it("keeps the released raw SDK transaction synchronous through its deprecation w
       );
     expect(preparationWarnings()).toHaveLength(1);
     expect(preparationWarnings()[0]?.[0]).toContain("openOpenClawAgentSqliteWorkerStoreV2");
-    expect(preparationWarnings()[0]?.[0]).toContain("first January 2027 stable release");
+    expect(preparationWarnings()[0]?.[0]).toContain(
+      "removal is pending until published plugins have migrated",
+    );
     prepareSqliteQuerySync(database, () => query.selectFrom("items").select("value"));
     expect(preparationWarnings()).toHaveLength(1);
     const returned = runSqliteImmediateTransactionSync(database, () => {
@@ -66,7 +68,7 @@ it("keeps the released raw SDK transaction synchronous through its deprecation w
       { id: 1, value: "prepared" },
     ]);
     expect(warning).toHaveBeenCalledWith(
-      expect.stringContaining("Final compatibility day: 2026-12-31"),
+      expect.stringContaining("removal is pending until published plugins have migrated"),
       { code: "DEP_PLUGIN_SDK", type: "DeprecationWarning" },
     );
   } finally {

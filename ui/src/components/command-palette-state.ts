@@ -157,7 +157,7 @@ export class CommandPaletteState {
   private sessionSearchFailed = false;
   private sessionSearchPartial = false;
   private sessionSearchIndexing = false;
-  private sessionSearchTruncation: "more" | "none-recent" | null = null;
+  private sessionSearchMore = false;
 
   private sessionSearchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private pendingSearchTiming: ControlUiInteractionHandle | null = null;
@@ -446,7 +446,7 @@ export class CommandPaletteState {
     this.sessionSearchFailed = false;
     this.sessionSearchPartial = false;
     this.sessionSearchIndexing = false;
-    this.sessionSearchTruncation = null;
+    this.sessionSearchMore = false;
   }
 
   private clearCatalogSearch() {
@@ -783,14 +783,9 @@ export class CommandPaletteState {
       if (!isCurrent()) {
         return;
       }
-      const hasHits = pages.some((page) => page?.results.length);
       this.sessionSearchPartial = pages.includes(null);
       this.sessionSearchIndexing = pages.some((page) => page?.indexing);
-      this.sessionSearchTruncation = pages.some((page) => page?.truncated)
-        ? hasHits
-          ? "more"
-          : "none-recent"
-        : null;
+      this.sessionSearchMore = pages.some((page) => page?.truncated);
     } catch (error) {
       if (isCurrent()) {
         this.sessionSearchFailed = true;
@@ -931,7 +926,7 @@ export class CommandPaletteState {
       sessionSearchFailed: this.sessionSearchFailed,
       sessionSearchPartial: !titlesOnly && this.sessionSearchPartial,
       sessionSearchIndexing: !titlesOnly && this.sessionSearchIndexing,
-      sessionSearchTruncation: titlesOnly ? null : this.sessionSearchTruncation,
+      sessionSearchMore: !titlesOnly && this.sessionSearchMore,
       onToggle: this.togglePalette,
       onQueryChange: (query: string, event: InputEvent) => {
         this.draft.setMessage(

@@ -101,6 +101,36 @@ describe.runIf(process.platform !== "win32")("native tool installers", () => {
     expect(untouched.map(existsSync)).toEqual([false, false, false]);
   });
 
+  it("checks both Swift tool versions in an install directory with spaces", () => {
+    const { file, stub, run, installed } = makeFixture();
+    for (const [name, version] of [
+      ["swiftformat", "0.63.1"],
+      ["swiftlint", "0.65.1"],
+    ] as const) {
+      const tool = executable([
+        'printf "%s\\n" "$0" "$@" >>"$TMPDIR/swift-calls.txt"',
+        `printf "%s\\n" "${version}"`,
+      ]);
+      writeFileSync(file(`${name}.zip`), makeStoredZip({ [name]: tool }));
+    }
+    stub("curl", ['while [[ "$1" != "--output" ]]; do shift; done', 'cp "$TMPDIR/${2##*/}" "$2"']);
+    stub("shasum", [
+      'cmp "$3" "$TMPDIR/${3##*/}"',
+      'case "${3##*/}" in',
+      "  swiftformat.zip) echo 385ef1a263ba28685157b98c5536b9c9105e124518f28b7ef8a2bee4b167eaeb ;;",
+      "  swiftlint.zip) echo c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0 ;;",
+      "  *) exit 64 ;;",
+      "esac",
+    ]);
+    run("scripts/install-swift-tools.sh", 0);
+    expect(read(file("swift-calls.txt")).trimEnd().split("\n")).toEqual([
+      installed("swiftformat"),
+      "--version",
+      installed("swiftlint"),
+      "version",
+    ]);
+  });
+
   it.each([
     ["3.8.0", 0],
     ["3.8.1", 1],
