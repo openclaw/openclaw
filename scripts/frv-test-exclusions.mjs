@@ -241,6 +241,45 @@ async function withTestExclusions({ paths, configs, cwd = process.cwd() }, callb
   return outcome.value;
 }
 
+function monitorExtensionShard(child) {
+  if (
+    process.env.GITHUB_ACTIONS !== "true" ||
+    process.env.FRV_TEST_EXCLUDE_SCOPE !== "extensions"
+  ) {
+    return undefined;
+  }
+  const started = performance.now();
+  let lastOutput = started;
+  let outputBytes = 0;
+  const record = (chunk) => {
+    outputBytes += chunk.length;
+    lastOutput = performance.now();
+  };
+  child.stdout.on("data", record);
+  child.stderr.on("data", record);
+  const sample = (phase) => {
+    const now = performance.now();
+    const receipt = {
+      phase,
+      attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+      elapsedMs: Math.round(now - started),
+      quietMs: Math.round(now - lastOutput),
+      outputBytes,
+      hostFreeBytes: os.freemem(),
+      availableBytes: process.availableMemory(),
+      load1m: os.loadavg()[0],
+    };
+    console.log(`\n::notice title=Extension shard::${JSON.stringify(receipt)}`);
+  };
+  sample("start");
+  const timer = setInterval(() => sample("running"), 5 * 60_000);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    sample("end");
+  };
+}
+
 async function runCommand(command, args) {
   if (!command) {
     throw new Error("Expected run -- <command> [args...]");
@@ -251,6 +290,7 @@ async function runCommand(command, args) {
   });
   child.stdout.pipe(process.stdout);
   child.stderr.pipe(process.stderr);
+  const stopMonitoring = monitorExtensionShard(child);
   let interrupted;
   const forward = (signal) => {
     interrupted ??= signal;
@@ -284,6 +324,7 @@ async function runCommand(command, args) {
       );
     });
   } finally {
+    stopMonitoring?.();
     process.off("SIGINT", onInterrupt);
     process.off("SIGTERM", onTerminate);
   }

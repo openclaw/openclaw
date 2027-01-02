@@ -162,6 +162,18 @@ for (const [mode, scope, paths, selectedConfigs, expectedExit] of [
 }
 assert.deepEqual(await discover(configs[0]), pluginBaseline);
 
+const monitored = runAdapter([process.execPath, "-e", "process.stdout.write('fixture output');process.exitCode=23"], {
+  ...adapterEnv("extensions", []), GITHUB_ACTIONS: "true", GITHUB_RUN_ATTEMPT: "2",
+});
+assert.equal(monitored.status, 23, monitored.stderr);
+const samples = monitored.stdout.split("\\n").filter(line => line.startsWith("::notice title=Extension shard::"))
+  .map(line => JSON.parse(line.slice(line.indexOf("{"))));
+assert.deepEqual(samples.map(sample => sample.phase), ["start", "end"]);
+assert.equal(samples[0].attempt, 2);
+assert.equal(samples[1].outputBytes, Buffer.byteLength("fixture output"));
+assert.ok(samples[0].hostFreeBytes >= 0);
+assert.ok(!JSON.stringify(samples).includes("fixture output"));
+
 const failedSpawn = runAdapter([path.join(root, "missing-command")]);
 assert.equal(failedSpawn.status, 1, failedSpawn.stderr);
 assert.match(failedSpawn.stderr, /ENOENT/);
