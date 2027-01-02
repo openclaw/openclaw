@@ -17,6 +17,8 @@ type SessionContextReportTarget = {
   sessionKey: string;
   agentId?: string;
   sessionId?: string;
+  activeModel?: string;
+  activeProvider?: string;
   model?: string;
   provider?: string;
   used: number;
@@ -56,7 +58,21 @@ const keyFor = (target: SessionContextReportTarget) =>
     target.sessionId,
     target.model,
     target.provider,
+    target.activeModel,
+    target.activeProvider,
   ]);
+
+function isAlternateReportRoute(target: SessionContextReportTarget): boolean {
+  const { activeModel, activeProvider, model, provider } = target;
+  return Boolean(
+    activeModel &&
+    ((provider === "fireworks" &&
+      activeProvider === provider &&
+      !activeModel.includes("/") &&
+      model === `accounts/fireworks/routers/${activeModel}`) ||
+      (provider === "anthropic" && activeProvider === "claude-cli" && model === activeModel)),
+  );
+}
 
 function createSessionContextReports(gateway: ApplicationGateway) {
   const changes = createChangeListeners();
@@ -154,8 +170,13 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           report &&
           sameInstance &&
           (!target.sessionId || !report.sessionId || report.sessionId === target.sessionId) &&
-          (!report.model || !target.model || report.model === target.model) &&
-          (!report.provider || !target.provider || report.provider === target.provider);
+          (target.activeModel && target.activeProvider
+            ? (report.model === target.activeModel && report.provider === target.activeProvider) ||
+              (isAlternateReportRoute(target) &&
+                report.model === target.model &&
+                report.provider === target.provider)
+            : (!report.model || !target.model || report.model === target.model) &&
+              (!report.provider || !target.provider || report.provider === target.provider));
         const unhydrated = inconclusive || (row && sameInstance && row.contextWeight === undefined);
         entry.snapshot = {
           report: matches ? report : unhydrated ? entry.snapshot.report : null,
