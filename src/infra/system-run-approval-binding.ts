@@ -88,7 +88,11 @@ import {
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
-export { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
+export {
+  LOGIN_APPROVAL_WARNING,
+  LOGIN_OPEN_TERMINAL_WARNING,
+  LOGIN_TERMINAL_WARNING,
+} from "./exec-approvals-core.js";
 export const LOGIN_DIRECTORY_WARNING =
   "This filesystem does not report when the working directory was created. Use Allow once, or choose a directory on a filesystem that reports creation times to save this approval.";
 export const LOGIN_APPROVAL_RECOVERY =
@@ -566,6 +570,7 @@ export async function prepareLoginOperation(params: {
   return {
     ok: true as const,
     operation,
+    loginInput: terminal ? ("terminal" as const) : ("closed" as const),
     nodePty,
     loginScripts: process.platform === "darwin" ? loginScriptPositions(identities) : undefined,
     inlineEval:

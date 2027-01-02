@@ -20,13 +20,13 @@ import {
   type ApprovalResolveResult,
   type ApprovalSnapshot,
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
+import { loginGrantForDecision } from "../../../../src/infra/exec-approvals-core.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
   describeUnsavedDecision,
   loadSystemAgentApprovalEvidence,
   missingLoginTarget,
-  reviewedLoginOperation,
 } from "../../app/approval-records.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { requiresLoginReview } from "../../app/exec-approval.ts";
@@ -90,6 +90,7 @@ function createApprovalPage(
   const state: {
     approval: ApprovalSnapshot | null;
     loginCwd?: string | null;
+    loginInput?: ApprovalGetResult["loginInput"];
     pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
@@ -340,6 +341,7 @@ function createApprovalPage(
         }
       }
       state.loginCwd = loginCwd;
+      state.loginInput = loginCwd ? result.loginInput : undefined;
       const previousApproval = state.approval;
       state.pluginReviewEvidence =
         result.approval.status === "pending" && result.approval.presentation.kind === "plugin"
@@ -441,14 +443,14 @@ function createApprovalPage(
       return;
     }
     const kind = approval.presentation.kind;
-    const review = reviewedLoginOperation(
-      kind,
-      decision,
-      approval.presentation.kind === "exec" ? approval.presentation.warningText : undefined,
-    );
-    if (review.reviewedOperation && (!state.loginCwd || approval.expiresAtMs <= Date.now())) {
+    const login =
+      decision !== "deny" &&
+      approval.presentation.kind === "exec" &&
+      requiresLoginReview(kind, approval.presentation.warningText);
+    if (login && (!state.loginCwd || approval.expiresAtMs <= Date.now())) {
       return;
     }
+    const loginGrant = login ? loginGrantForDecision(state.loginInput, decision) : undefined;
     const generation = ++operationGeneration;
     completion.resolve();
     const isCurrentDecision = () => isCurrentOperation(client, generation, id) && canDecide();
@@ -486,7 +488,7 @@ function createApprovalPage(
           id,
           kind,
           decision,
-          ...review,
+          ...(loginGrant ? { loginGrant } : {}),
         });
         if (!isCurrentDecision()) {
           return;

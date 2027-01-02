@@ -6,7 +6,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
-import { LOGIN_REVIEW_REQUIRED } from "../../infra/exec-approvals-core.js";
+import { LOGIN_GRANT_REQUIRED } from "../../infra/exec-approvals-core.js";
 import { createResolvedApproverActionAuthAdapter } from "../../plugin-sdk/approval-auth-helpers.js";
 import { markImplicitSameChatApprovalAuthorization } from "../../plugin-sdk/approval-auth-runtime.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -202,25 +202,18 @@ describe("handleApproveCommand", () => {
     expect(resolveApprovalOverGatewayMock).not.toHaveBeenCalled();
   });
 
-  it("keeps a login request pending until the reviewer explicitly confirms startup", async () => {
-    const cfg = createTelegramApproveCfg();
-    resolveApprovalOverGatewayMock.mockRejectedValueOnce(new Error(LOGIN_REVIEW_REQUIRED));
-    const pending = await approveTelegram(cfg);
+  it("directs additional permissions to the full request without retrying", async () => {
+    resolveApprovalOverGatewayMock.mockRejectedValueOnce(new Error(LOGIN_GRANT_REQUIRED));
+    const pending = await approveTelegram(createTelegramApproveCfg());
     expectReply(pending, "still pending");
-    expectReply(pending, "/approve --reviewed-login");
+    expectReply(pending, "OpenClaw");
     expect(resolveApprovalOverGatewayMock).toHaveBeenCalledTimes(1);
-    expect(approvalResolverRequest()).not.toHaveProperty("reviewedOperation");
-    expectReply(
-      await approveTelegram(cfg, "/approve --reviewed-login abc12345 allow-once"),
-      "Approval allow-once submitted",
-    );
-    expectApprovalResolverCall("abc12345", "exec", 1);
-    expect(approvalResolverRequest(1)).toHaveProperty("reviewedOperation", "dynamic-login");
+    expect(approvalResolverRequest()).not.toHaveProperty("loginGrant");
   });
 
   it("does not infer a pending login or disclose details on uncertain failure", async () => {
     resolveApprovalOverGatewayMock.mockRejectedValueOnce(
-      new Error(`${LOGIN_REVIEW_REQUIRED} extra details`),
+      new Error(`${LOGIN_GRANT_REQUIRED} extra details`),
     );
     const result = await approveTelegram(createTelegramApproveCfg());
     expectReply(result, "Couldn't confirm");
@@ -234,7 +227,7 @@ describe("handleApproveCommand", () => {
       "Approval deny submitted",
     );
     expect(approvalResolverRequest()).toMatchObject({ resolveMethod: "exec", decision: "deny" });
-    expect(approvalResolverRequest()).not.toHaveProperty("reviewedOperation");
+    expect(approvalResolverRequest()).not.toHaveProperty("loginGrant");
   });
 
   it("accepts forwarded Telegram plugin approvals from approvers when native delivery is disabled", async () => {
@@ -459,12 +452,6 @@ describe("handleApproveCommand", () => {
         "/approve@otherbot abc12345 allow-once",
       ],
       [createTelegramApproveCfg(), "That approval is no longer available", 2],
-      [
-        createTelegramApproveCfg(),
-        "That approval is no longer available",
-        1,
-        "/approve --reviewed-login abc12345 allow-always",
-      ],
       [createTelegramApproveCfg(null), "Telegram exec approvals are not enabled", 0],
       [createTelegramApproveCfg(true, ["999"]), "not authorized to approve", 0],
     ] as const) {

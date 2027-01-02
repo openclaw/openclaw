@@ -90,7 +90,7 @@ export async function maybeHandleMSTeamsApprovalCardSubmit(params: {
       approvalId: consumed.approvalId,
       approvalKind: consumed.approvalKind,
       decision: consumed.decision,
-      ...(consumed.reviewedOperation ? { reviewedOperation: consumed.reviewedOperation } : {}),
+      ...(consumed.loginGrant ? { loginGrant: consumed.loginGrant } : {}),
       channel: "msteams",
       accountId: consumed.accountId,
       senderId,

@@ -21,7 +21,7 @@ type GoogleChatApprovalCardBinding = {
   approvalId: string;
   approvalKind: ChannelApprovalKind;
   decision: ExecApprovalDecision;
-  reviewedOperation?: "dynamic-login";
+  loginGrant?: "startup" | "terminal";
   allowedDecisions: readonly ExecApprovalDecision[];
   spaceName: string;
   messageName: string;

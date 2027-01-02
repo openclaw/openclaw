@@ -115,7 +115,6 @@ type ExecApprovalsCliOpts = NodesRpcOpts & {
   agent?: string;
   reason?: string;
   expiresInDays?: string;
-  reviewedLogin?: boolean;
 };
 
 type PendingApprovalCliEntry = NonNullable<ReturnType<typeof readPendingApprovalEntry>>;
@@ -371,6 +370,10 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
           agentId,
           warningText,
           loginOperation,
+          loginInput:
+            request.loginInput === "closed" || request.loginInput === "terminal"
+              ? request.loginInput
+              : undefined,
           ask: normalizeOptionalString(request.ask),
           unavailableDecisions:
             Array.isArray(request.unavailableDecisions) &&
@@ -387,13 +390,13 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
         },
       })
     : undefined;
-  const reviewedLogin = Boolean(
+  const completeLogin = Boolean(
     login?.approvalKind === "exec" &&
     login.cwd &&
     (!request.scope || scope) &&
-    login.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation),
+    login.actions.some(({ decision }) => decision !== "deny"),
   );
-  const display = login && loginApprovalDisplay(login, !reviewedLogin);
+  const display = login && loginApprovalDisplay(login, !completeLogin);
   const summarySource =
     login?.approvalKind === "exec"
       ? login.commandText
@@ -416,7 +419,7 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
           metadata: (display?.metadata ?? login.metadata).map((field) =>
             field.label === "CWD" && login.cwd ? { label: field.label, value: login.cwd } : field,
           ),
-          reviewedLogin,
+          completeLogin,
         }
       : {}),
   };
@@ -848,11 +851,7 @@ export function registerExecApprovalsCli(program: Command) {
                 defaultRuntime.log(escapeApprovalTextForTerminal(warning));
               }
             }
-            if (entry.reviewedLogin) {
-              defaultRuntime.log(
-                "After reviewing, include --reviewed-login with approvals resolve to allow this request.",
-              );
-            } else if (!warning?.endsWith(recovery)) {
+            if (!entry.completeLogin && !warning?.endsWith(recovery)) {
               defaultRuntime.log(recovery);
             }
           }
@@ -864,10 +863,6 @@ export function registerExecApprovalsCli(program: Command) {
   const resolveCmd = approvals
     .command("resolve <id> <decision>")
     .description("Resolve a pending approval")
-    .option(
-      "--reviewed-login",
-      "Confirm you reviewed the complete warning about live login startup",
-    )
     .option("--reason <text>", "Add a local note to the CLI confirmation")
     .option(
       "--expires-in-days <days>",
@@ -937,10 +932,6 @@ export function registerExecApprovalsCli(program: Command) {
         }
         const displayId = formatApprovalIdForTerminal(id);
         const current = lookup.approval;
-        const reviewedLogin = decision !== "deny" && opts.reviewedLogin;
-        if (reviewedLogin && current.presentation.kind !== "exec") {
-          throw new Error("--reviewed-login requires an exec approval.");
-        }
         if (current.status === "pending") {
           const allowedDecisions = current.presentation
             .allowedDecisions as readonly ApprovalDecision[];
@@ -968,7 +959,6 @@ export function registerExecApprovalsCli(program: Command) {
             id,
             kind: current.presentation.kind,
             decision,
-            ...(reviewedLogin ? { reviewedOperation: "dynamic-login" } : {}),
             ...(expiresInDays !== undefined ? { grantExpiresInDays: expiresInDays } : {}),
           },
           approvalCallOptions,

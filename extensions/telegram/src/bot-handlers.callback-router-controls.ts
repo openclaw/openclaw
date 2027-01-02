@@ -151,14 +151,14 @@ export function createTelegramCallbackApprovalRuntime(params: {
 
   const resolveCanonicalApproval = async (
     approvalCallback: TelegramApprovalCallback,
-    reviewedOperation?: "dynamic-login",
+    loginGrant?: "startup" | "terminal",
   ): Promise<ApprovalResolveResult> =>
     await resolveApprovalOverGateway({
       cfg: runtimeCfg,
       approvalId: approvalCallback.approvalId,
       approvalKind: approvalCallback.approvalKind,
       decision: approvalCallback.decision,
-      ...(reviewedOperation ? { reviewedOperation } : {}),
+      ...(loginGrant ? { loginGrant } : {}),
       channel: "telegram",
       accountId,
       senderId,
@@ -192,8 +192,8 @@ export function createTelegramCallbackApprovalRuntime(params: {
           params.messageId,
           approvalCallback.decision,
         );
-        const settled = await telegramLoginControls.settle(token, ({ approvalId }) =>
-          resolveCanonicalApproval({ ...approvalCallback, approvalId }, "dynamic-login"),
+        const settled = await telegramLoginControls.settle(token, ({ approvalId, loginGrant }) =>
+          resolveCanonicalApproval({ ...approvalCallback, approvalId }, loginGrant),
         );
         if (settled.kind === "settled") {
           await terminalizeCanonicalApproval(

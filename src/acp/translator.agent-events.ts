@@ -5,7 +5,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { isApprovalStaleError } from "../infra/approval-errors.js";
-import { canReviewLogin, type ExecApprovalRequest } from "../infra/exec-approvals-core.js";
+import {
+  canReviewLogin,
+  loginGrantForDecision,
+  type ExecApprovalRequest,
+} from "../infra/exec-approvals-core.js";
 import {
   extractToolCallContent,
   extractToolCallLocations,
@@ -485,10 +489,11 @@ export class AcpTranslatorAgentEvents {
           return relay.pendingDecision === decision;
         }
       }
+      const loginGrant = review ? loginGrantForDecision(review.loginInput, decision) : undefined;
       await this.gateway.request("exec.approval.resolve", {
         id: approvalId,
         decision,
-        ...(review ? { reviewedOperation: "dynamic-login" } : {}),
+        ...(loginGrant ? { loginGrant } : {}),
       });
       return true;
     } catch (err) {

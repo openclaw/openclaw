@@ -167,6 +167,8 @@ function buildPendingPayload(params: {
           approvalSlug: params.request.id.slice(0, 8),
           approvalCommandId: params.request.id,
           loginOperation,
+          loginInput: request?.loginInput,
+          nativeActions: execView?.actions,
           agentId: execView?.agentId ?? request?.agentId,
           warningText: execView?.warningText ?? undefined,
           command: execView?.commandText ?? "",
@@ -180,12 +182,7 @@ function buildPendingPayload(params: {
         });
   if (execView && loginOperation) {
     const text = formatTelegramLoginNotice(payload.text ?? "", params.cfg, params.accountId);
-    if (
-      !text ||
-      !execView.actions.some(
-        ({ action }) => action?.type === "approval" && action.reviewedOperation,
-      )
-    ) {
+    if (!text || !execView.actions.some(({ decision }) => decision !== "deny")) {
       return {
         text:
           !text || execView.actions.some((a) => a.decision !== "deny")

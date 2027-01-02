@@ -159,7 +159,11 @@ final class ExecApprovalsGatewayPrompter {
             if kind == .exec, decision != .deny,
                request.request.loginDetails != nil
             {
-                params["reviewedOperation"] = AnyCodable("dynamic-login")
+                if request.request.loginInput == "terminal" {
+                    params["loginGrant"] = AnyCodable("terminal")
+                } else if decision == .allowAlways {
+                    params["loginGrant"] = AnyCodable("startup")
+                }
             }
             if kind == .systemAgent { params["kind"] = AnyCodable("system-agent") }
             let method: GatewayConnection.Method = kind == .systemAgent ? .approvalResolve : .execApprovalResolve

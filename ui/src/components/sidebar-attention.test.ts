@@ -946,7 +946,6 @@ ${"detail".repeat(60)}  end"`,
             id: "login",
             kind: "exec",
             decision: "allow-once",
-            reviewedOperation: "dynamic-login",
           });
         }
       } finally {

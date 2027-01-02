@@ -187,7 +187,6 @@ it("shows only the matching private login directory and keeps denial and retry a
       kind: "exec",
       id: pending.id,
       decision: "allow-once",
-      reviewedOperation: "dynamic-login",
     }),
   );
   await waitForSolid(() => expect(page.textContent).not.toContain("/work/prod"));

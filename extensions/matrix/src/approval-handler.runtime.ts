@@ -7,6 +7,7 @@ import {
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
 import {
   buildExecApprovalPendingReplyPayload,
+  getExecApprovalReplyMetadata,
   buildPluginApprovalPendingReplyPayload,
   type ExecApprovalReplyDecision,
 } from "openclaw/plugin-sdk/approval-reply-runtime";
@@ -194,7 +195,7 @@ function buildPendingApprovalContent(params: {
       : undefined;
   const loginOperation = req?.loginOperation ?? req?.systemRunPlan?.loginOperation;
   const choices = params.view.actions.map((action) => action.decision);
-  const allowedDecisions = loginOperation ? choices.filter((choice) => choice === "deny") : choices;
+  let allowedDecisions: readonly ExecApprovalReplyDecision[] = choices;
   let payload;
   if (params.view.approvalKind === "plugin") {
     payload = buildPluginApprovalPendingReplyPayload({
@@ -235,6 +236,7 @@ function buildPendingApprovalContent(params: {
       agentId: params.view.agentId ?? undefined,
       allowedDecisions: choices,
       loginOperation,
+      loginInput: req?.loginInput,
       warningText: params.view.warningText ?? undefined,
       command: params.view.commandText,
       cwd: params.view.cwd ?? undefined,
@@ -245,6 +247,7 @@ function buildPendingApprovalContent(params: {
       expiresAtMs: params.view.expiresAtMs,
       nowMs: params.nowMs,
     });
+    allowedDecisions = getExecApprovalReplyMetadata(payload)?.allowedDecisions ?? [];
   }
   const hint = buildMatrixApprovalReactionHint(allowedDecisions);
   const text = payload.text ?? "";
@@ -371,9 +374,7 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         extraContent: pendingPayload.extraContent,
         emphasizeLoginChoice:
           view.approvalKind === "exec" &&
-          view.actions.some(
-            ({ action }) => action?.type === "approval" && action.reviewedOperation,
-          ),
+          view.actions.some(({ action }) => action?.type === "approval" && action.loginGrant),
       };
       let result;
       try {

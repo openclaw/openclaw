@@ -1354,6 +1354,7 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
           cwd,
           warningText,
           loginOperation: "a".repeat(64),
+          loginInput: "closed",
           nodeId: host === "node" ? "worker" : undefined,
           approvalId: "12345678-1234-1234-1234-123456789012",
           approvalSlug: "12345678",
@@ -1377,19 +1378,18 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
         ]) {
           expect(text).not.toContain(credential);
           expect(text).toContain("/bin/echo  ghp_aa…aaaa re\\u{200B}ports re\\\\u{200B}ports");
-          expect(text).toContain(warningText);
+          expect(text).toContain(warningText.split("\n\n")[0]);
           expect(text).not.toContain("/approve 12345678 allow-");
           if (warningText === LOGIN_APPROVAL_WARNING) {
             expect(text).toContain(display);
             expect(text).toContain("Agent: reports-east");
             if (host === "gateway") {
-              expect(text).toContain('for "Nightly report" without asking, for 7 days');
+              expect(text).toContain("Nightly report");
+              expect(text).toContain("7 days");
             }
-            expect(text).toContain(
-              "/approve --reviewed-login 12345678-1234-1234-1234-123456789012 allow-once",
-            );
-            expect(text).toContain(
-              "/approve --reviewed-login 12345678-1234-1234-1234-123456789012 allow-always",
+            expect(text).toContain("/approve 12345678-1234-1234-1234-123456789012 allow-once");
+            expect(text).not.toContain(
+              "/approve 12345678-1234-1234-1234-123456789012 allow-always",
             );
           } else {
             expect(text).not.toContain("allow-once");
@@ -1397,6 +1397,15 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
           }
         }
         expectInteractiveApprovalButtons(reply, [
+          ...(warningText === LOGIN_APPROVAL_WARNING
+            ? [
+                {
+                  label: "Allow Once",
+                  value: "/approve 12345678-1234-1234-1234-123456789012 allow-once",
+                  style: "success" as const,
+                },
+              ]
+            : []),
           {
             label: "Deny",
             value: "/approve 12345678-1234-1234-1234-123456789012 deny",

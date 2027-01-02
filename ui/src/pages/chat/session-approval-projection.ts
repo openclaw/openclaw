@@ -213,7 +213,7 @@ export function currentInlineSessionApproval(
         request: {
           ...session.request,
           ...(envKeys?.length ? { envKeys } : {}),
-          ...(cwd ? { cwd } : {}),
+          ...(cwd ? { cwd, loginInput: live?.loginInput } : {}),
         },
       };
     }

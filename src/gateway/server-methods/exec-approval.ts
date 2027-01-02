@@ -40,7 +40,9 @@ import {
   hasLoginApprovalWarning,
   LOGIN_APPROVAL_WARNING,
   LOGIN_WARNING_INCOMPLETE,
-  loginReviewError,
+  LOGIN_OPEN_TERMINAL_WARNING,
+  LOGIN_TERMINAL_WARNING,
+  loginAuthorizationError,
   normalizeExecAsk,
   normalizeExecSecurity,
 } from "../../infra/exec-approvals-core.js";
@@ -184,6 +186,7 @@ export function createExecApprovalHandlers(
           ...(request.loginOperation
             ? {
                 loginOperation: request.loginOperation,
+                loginInput: request.loginInput,
                 warningText: request.warningText,
                 cwd: request.cwd,
                 sessionKey: request.sessionKey,
@@ -281,13 +284,20 @@ export function createExecApprovalHandlers(
         const loginOperation =
           host === "gateway" ? p.loginOperation : approvalContext.plan?.loginOperation;
         const warning = normalizeOptionalString(p.warningText);
-        const sanitizedWarning = warning ? sanitizeExecApprovalWarningText(warning) : null;
-        const notice =
-          loginOperation && !hasLoginApprovalWarning(sanitizedWarning)
-            ? sanitizeExecApprovalWarningText(
-                [LOGIN_APPROVAL_WARNING, sanitizedWarning].filter(Boolean).join("\n"),
-              )
-            : sanitizedWarning;
+        const loginInput = host === "gateway" ? p.loginInput : "closed";
+        const needsTerminalWarning =
+          loginOperation &&
+          loginInput === "terminal" &&
+          !warning?.includes(LOGIN_OPEN_TERMINAL_WARNING) &&
+          !warning?.includes(LOGIN_TERMINAL_WARNING);
+        const noticeText = [
+          loginOperation && !hasLoginApprovalWarning(warning) ? LOGIN_APPROVAL_WARNING : null,
+          warning,
+          needsTerminalWarning ? LOGIN_TERMINAL_WARNING : null,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        const notice = noticeText ? sanitizeExecApprovalWarningText(noticeText) : null;
         const warningText =
           loginOperation && !hasCompleteLoginApprovalWarning(notice)
             ? [
@@ -430,7 +440,7 @@ export function createExecApprovalHandlers(
           envKeys: envBinding.envKeys.length > 0 ? envBinding.envKeys : undefined,
           systemRunBinding: systemRunBinding?.binding ?? null,
           systemRunPlan: approvalContext.plan,
-          ...(loginOperation ? { loginOperation } : {}),
+          ...(loginOperation ? { loginOperation, loginInput } : {}),
           cwd,
           nodeId: host === "node" ? nodeId : null,
           host: host ? sanitizeExecApprovalDisplayText(host) : null,
@@ -444,7 +454,6 @@ export function createExecApprovalHandlers(
           allowedDecisions: resolveExecApprovalRequestAllowedDecisions({
             cwd,
             loginOperation,
-            warningText,
             ask: p.ask ?? null,
             unavailableDecisions,
           }),
@@ -644,7 +653,6 @@ export function createExecApprovalHandlers(
         decision === "allow-always" && typeof overrideDays === "number"
           ? Date.now() + Math.floor(overrideDays) * 86_400_000
           : undefined;
-      const reviewedLogin = params.reviewedOperation === "dynamic-login" && decision !== "deny";
       let autoReviewResolution = false;
       await handleApprovalResolve({
         approvalKind: "exec",
@@ -657,17 +665,17 @@ export function createExecApprovalHandlers(
         client,
         reviewer,
         exposeAmbiguousPrefixError: true,
-        requireExactId: reviewedLogin,
         validateDecision: (snapshot) => {
-          if (reviewedLogin && !snapshot.request.loginOperation) {
+          if (params.loginGrant && !snapshot.request.loginOperation) {
             return { message: "unknown or expired approval id" };
           }
           if (snapshot.request.loginOperation && decision !== "deny") {
-            const message = loginReviewError(
+            const message = loginAuthorizationError(
               snapshot.request,
-              reviewedLogin &&
-                (client?.internal?.approvalRuntime !== true ||
-                  (Boolean(reviewer) && !client.internal.agentRuntimeIdentity)),
+              decision,
+              params.loginGrant,
+              client?.internal?.approvalRuntime !== true ||
+                (Boolean(reviewer) && !client.internal.agentRuntimeIdentity),
             );
             if (message) {
               return { message };

@@ -336,7 +336,7 @@ class GatewayExecApprovalRuntimeTest {
     runBlocking {
       val gateway = createGateway(unifiedMethods)
       val runtime = gateway.runtime
-      val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
+      val warning = JsonPrimitive("$LOGIN_REVIEW_WARNING\nThis command runs in a writable terminal. The agent can send input while it runs.")
       val paths = mapOf("approval-1" to "/work/report  dev ", "approval-2" to "/work/prod")
       gateway.respond = { request ->
         when (request.method) {
@@ -347,7 +347,7 @@ class GatewayExecApprovalRuntimeTest {
                 .jsonPrimitive.content
             unifiedGet("pending", null, id)
               .replace("\"warningText\":null", "\"warningText\":$warning")
-              .replaceFirst("{", """{"reviewEvidence":"${paths.getValue(id)}",""")
+              .replaceFirst("{", """{"loginInput":"terminal","reviewEvidence":"${paths.getValue(id)}",""")
           }
 
           "approval.resolve" -> {
@@ -382,7 +382,7 @@ class GatewayExecApprovalRuntimeTest {
       assertEquals(listOf("approval.get", "approval.get", "approval.resolve"), approvalRequests(gateway).map { it.method })
       val params = gateway.request("approval.resolve").params
       assertEquals(offer.id, params.getValue("id").jsonPrimitive.content)
-      assertEquals("dynamic-login", params["reviewedOperation"]?.jsonPrimitive?.content)
+      assertEquals("terminal", params["loginGrant"]?.jsonPrimitive?.content)
     }
 
   @Test
@@ -465,14 +465,7 @@ class GatewayExecApprovalRuntimeTest {
           .isEmpty()
       }
       assertEquals(listOf("exec.approval.list", "exec.approval.get", "exec.approval.resolve"), approvalRequests(gateway).map { it.method })
-      assertEquals(
-        "dynamic-login",
-        gateway
-          .request("exec.approval.resolve")
-          .params["reviewedOperation"]
-          ?.jsonPrimitive
-          ?.content,
-      )
+      assertFalse(gateway.request("exec.approval.resolve").params.containsKey("loginGrant"))
     }
 
   @Test
@@ -502,12 +495,9 @@ class GatewayExecApprovalRuntimeTest {
           .isEmpty()
       }
       val response = approvalRequests(gateway).single()
-      assertEquals(
-        "dynamic-login",
-        response.params
-          .getValue("reviewedOperation")
-          .jsonPrimitive.content,
-      )
+      assertFalse(response.params.containsKey("loginGrant"))
+      val saved = buildGatewayExecApprovalResolveParams(offer.id, "allow-always", reviewed = offer)
+      assertEquals("startup", saved["loginGrant"]?.jsonPrimitive?.content)
       assertFalse(offer.copy(warningText = "Review the whole login operation.").reviewsLogin())
       assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING.substringBeforeLast("\n\n")).reviewsLogin())
       assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING.dropLast(1)).reviewsLogin())
@@ -515,8 +505,8 @@ class GatewayExecApprovalRuntimeTest {
       assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING + "...").reviewsLogin())
       assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING + "\nMore…[truncated]").reviewsLogin())
       assertTrue(offer.copy(warningText = LOGIN_REVIEW_WARNING + "\nMore").reviewsLogin())
-      assertFalse(buildGatewayExecApprovalResolveParams(offer.id, "deny", reviewedLogin = true).containsKey("reviewedOperation"))
-      assertFalse(buildGatewayExecApprovalResolveParams(offer.id, "allow-once").containsKey("reviewedOperation"))
+      assertFalse(buildGatewayExecApprovalResolveParams(offer.id, "deny", reviewed = offer).containsKey("loginGrant"))
+      assertFalse(buildGatewayExecApprovalResolveParams(offer.id, "allow-once").containsKey("loginGrant"))
     }
 
   @Test

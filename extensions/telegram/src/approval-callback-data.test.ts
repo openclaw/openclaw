@@ -14,7 +14,7 @@ describe("approval callback data", () => {
       approvalKind: "exec",
       approvalId: "req",
       decision: "allow-once",
-      reviewedOperation: "dynamic-login",
+      loginGrant: "terminal",
     });
     expect(data).toBe("tga1:e:o:req");
     expect(parseTelegramApprovalCallbackData("tga1:l:d:fake")).toBeNull();

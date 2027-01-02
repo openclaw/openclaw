@@ -338,6 +338,10 @@ function readExecApprovalPendingDetails(result: unknown): ExecApprovalPendingRep
     approvalSlug,
     agentId: readStringValue(details.agentId),
     loginOperation: readStringValue(details.loginOperation),
+    loginInput:
+      details.loginInput === "terminal" || details.loginInput === "closed"
+        ? details.loginInput
+        : undefined,
     scope: readStandingGrantScope(details.scope),
     expiresAtMs: typeof details.expiresAtMs === "number" ? details.expiresAtMs : undefined,
     allowedDecisions: Array.isArray(details.allowedDecisions)

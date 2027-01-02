@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { AllowAlwaysPersistenceDecision } from "./exec-approvals-contracts.js";
 import {
   EXEC_APPROVAL_DECISIONS,
-  loginDisclosureError,
   normalizeExecAsk,
   type ExecApprovalsFile,
   type ExecApprovalDecision,
@@ -80,11 +79,10 @@ export function resolveExecApprovalUnavailableDecisions(params?: {
 export function resolveExecApprovalRequestAllowedDecisions(params?: {
   loginOperation?: string | null;
   cwd?: string | null;
-  warningText?: string | null;
   ask?: string | null;
   unavailableDecisions?: readonly ExecApprovalUnavailableDecision[] | readonly string[] | null;
 }): readonly ExecApprovalDecision[] {
-  if (params?.loginOperation && loginDisclosureError(params)) {
+  if (params?.loginOperation && !params.cwd?.trim()) {
     return ["deny"];
   }
   const policyDecisions = resolveExecApprovalAllowedDecisions({ ask: params?.ask });

@@ -2245,7 +2245,7 @@ it("keeps both warnings and omits repeat access from the one-time login reply", 
   const text = pending?.type === "text" ? pending.text : "";
   expect(text).toContain("anything your shell runs automatically at startup.");
   expect(text.match(/strict inline-eval/g)).toHaveLength(1);
-  expect(text).toMatch(/--reviewed-login \S+ allow-once/);
+  expect(text).toMatch(/\/approve \S+ allow-once/);
   expect(text).not.toMatch(/Always allow|allow-always/);
   expect(invokeCount).toBe(0);
 });

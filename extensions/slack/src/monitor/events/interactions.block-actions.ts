@@ -215,11 +215,11 @@ async function handleSlackApprovalInteraction(
   }
 
   try {
-    const resolve = (approvalId: string) =>
+    const resolve = (approvalId: string, loginGrant?: "startup" | "terminal") =>
       resolveApprovalOverGateway({
         cfg: params.ctx.cfg,
         approvalId,
-        ...(params.approval.loginControl ? { reviewedOperation: "dynamic-login" as const } : {}),
+        ...(loginGrant ? { loginGrant } : {}),
         approvalKind: params.approval.approvalKind,
         decision: params.approval.decision,
         channel: "slack",
@@ -236,7 +236,9 @@ async function handleSlackApprovalInteraction(
         params.parsed.messageTs,
         params.approval.decision,
       );
-      const settled = await slackLoginControls.settle(token, (entry) => resolve(entry.approvalId));
+      const settled = await slackLoginControls.settle(token, (entry) =>
+        resolve(entry.approvalId, entry.loginGrant),
+      );
       if (settled.kind !== "settled") {
         if (settled.kind !== "in-flight") {
           await respondEphemeral(params.respond, "Review the full request in OpenClaw to approve.");

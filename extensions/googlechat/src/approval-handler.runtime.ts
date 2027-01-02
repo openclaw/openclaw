@@ -47,7 +47,7 @@ type GoogleChatApprovalHandlerContext = {
 type GoogleChatApprovalActionToken = {
   token: string;
   decision: ExecApprovalDecision;
-  reviewedOperation?: "dynamic-login";
+  loginGrant?: "startup" | "terminal";
 };
 
 type PreparedGoogleChatTarget = {
@@ -137,7 +137,7 @@ function buildPendingPayload(params: {
   const actionTokens: GoogleChatApprovalActionToken[] = [];
   let metadata = buildMetadata(view);
   const reviewed = view.actions.some(
-    ({ action }) => action?.type === "approval" && action.reviewedOperation,
+    ({ action }) => action?.type === "approval" && action.loginGrant,
   );
   const warningHtml =
     view.approvalKind === "exec" && view.warningText
@@ -162,15 +162,16 @@ function buildPendingPayload(params: {
   }
   const reviewUrl = shortened ? resolveExecApprovalReviewUrl(cfg, view.approvalId) : undefined;
   const actions = view.actions.filter(
-    ({ action }) => !shortened || action?.type !== "approval" || !action.reviewedOperation,
+    ({ action }) =>
+      !shortened || !display || action?.type !== "approval" || action.decision === "deny",
   );
   const buttons = actions.map((action) => {
     const token = googleChatApprovalControls.createToken();
     actionTokens.push({
       token,
       decision: action.decision,
-      ...(action.action?.type === "approval" && action.action.reviewedOperation
-        ? { reviewedOperation: action.action.reviewedOperation }
+      ...(action.action?.type === "approval" && action.action.loginGrant
+        ? { loginGrant: action.action.loginGrant }
         : {}),
     });
     return {
@@ -371,9 +372,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
           approvalId: request.id,
           approvalKind,
           decision: actionToken.decision,
-          ...(actionToken.reviewedOperation
-            ? { reviewedOperation: actionToken.reviewedOperation }
-            : {}),
+          ...(actionToken.loginGrant ? { loginGrant: actionToken.loginGrant } : {}),
           allowedDecisions: pendingPayload.allowedDecisions,
           spaceName: entry.spaceName,
           messageName: entry.messageName,

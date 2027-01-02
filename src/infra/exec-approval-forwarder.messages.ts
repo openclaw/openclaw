@@ -20,13 +20,13 @@ import { formatFencedCodeBlock, formatInlineCodeSpan } from "../shared/markdown-
 import { normalizeMessageChannel } from "../utils/message-channel.js";
 import { summarizeApprovalScope } from "./approval-scope.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
-import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
-import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
 import {
-  displayLoginDirectory,
-  displayLoginWarning,
-  resolveLoginReview,
-} from "./exec-approvals-core.js";
+  formatExecApprovalExpiresIn,
+  resolveExecApprovalReplyOptions,
+  loginApprovalReplyHint,
+} from "./exec-approval-reply.js";
+import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
+import { displayLoginDirectory, displayLoginWarning } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,
@@ -50,24 +50,27 @@ export function resolveForwardedLoginOperation(request: ExecApprovalRequest) {
 }
 
 function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: number) {
-  const allowedDecisions = resolveExecApprovalRequestAllowedDecisions(request.request);
-  const decisionText = allowedDecisions.join("|");
+  const requested = resolveExecApprovalRequestAllowedDecisions(request.request);
   const lines: string[] = ["🔒 Exec approval required", `ID: ${request.id}`];
   const warningText = request.request.warningText?.trim();
   const command = resolveExecApprovalCommandDisplay(request.request).commandText;
   const loginOperation = resolveForwardedLoginOperation(request);
-  const reviewed = resolveLoginReview({
-    command,
-    host: request.request.host,
-    nodeId: request.request.nodeId,
-    cwd: request.request.cwd,
-    loginOperation,
-    warningText,
-    expiresAtMs: request.expiresAtMs,
-    nowMs,
-  });
-  const offersAlways =
-    (!loginOperation || Boolean(reviewed)) && allowedDecisions.includes("allow-always");
+  const { reviewed, allowedDecisions } = resolveExecApprovalReplyOptions(
+    {
+      loginInput: request.request.loginInput,
+      command,
+      host: request.request.host,
+      nodeId: request.request.nodeId,
+      cwd: request.request.cwd,
+      loginOperation,
+      warningText,
+      expiresAtMs: request.expiresAtMs,
+      nowMs,
+    },
+    requested,
+  );
+  const decisionText = allowedDecisions.join("|");
+  const offersAlways = allowedDecisions.includes("allow-always");
   if (warningText) {
     lines.push("", displayLoginWarning(warningText, offersAlways));
   }
@@ -112,15 +115,13 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   }
   lines.push(`Expires in: ${formatExecApprovalExpiresIn(request.expiresAtMs, nowMs)}`);
   lines.push("Approval: awaiting your decision in this chat.");
-  if (loginOperation && !reviewed) {
-    lines.push("Review the full request in OpenClaw to approve.");
-    if (allowedDecisions.includes("deny")) {
-      lines.push(`Reply with: /approve ${request.id} deny`);
+  if (loginOperation) {
+    if (!reviewed || allowedDecisions.length < requested.length) {
+      lines.push(loginApprovalReplyHint(allowedDecisions));
     }
-  } else if (loginOperation) {
-    lines.push(
-      `After reviewing login startup, reply with /approve --reviewed-login ${request.id} ${decisionText}`,
-    );
+    if (allowedDecisions.length > 0) {
+      lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
+    }
   } else {
     lines.push(
       allowedDecisions.includes("allow-always")
@@ -134,9 +135,7 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   }
   return {
     text: lines.join("\n"),
-    allowedDecisions: loginOperation
-      ? allowedDecisions.filter((decision) => decision === "deny")
-      : allowedDecisions,
+    allowedDecisions,
   };
 }
 

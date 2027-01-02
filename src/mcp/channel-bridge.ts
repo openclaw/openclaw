@@ -22,6 +22,7 @@ import { summarizeApprovalScope } from "../infra/approval-scope.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import {
   canReviewLogin,
+  loginGrantForDecision,
   displayLoginWarning,
   LOGIN_STARTUP_WARNING,
   type ExecApprovalLookup,
@@ -434,7 +435,6 @@ export class OpenClawChannelBridge {
         command: details.commandText,
         scope: details.scope ? summarizeApprovalScope(details.scope, offersAlways) : null,
         warningText: displayLoginWarning(details.warningText ?? "", offersAlways),
-        reviewedOperation: "dynamic-login",
       },
     };
   }
@@ -443,16 +443,14 @@ export class OpenClawChannelBridge {
     kind: ChannelApprovalKind;
     id: string;
     decision: ApprovalDecision;
-    reviewedOperation?: "dynamic-login";
   }): Promise<Record<string, unknown>> {
     await this.awaitReadyForToolCall();
-    const { id, kind, decision, reviewedOperation } = params;
+    const { id, kind, decision } = params;
     const entry = this.pendingApprovals.get(id);
     if (
-      reviewedOperation ||
-      (entry?.approval.kind === "exec" &&
-        entry.approval.request?.loginOperation &&
-        decision !== "deny")
+      entry?.approval.kind === "exec" &&
+      entry.approval.request?.loginOperation &&
+      decision !== "deny"
     ) {
       const review = entry?.review;
       if (typeof review === "string") {
@@ -460,9 +458,6 @@ export class OpenClawChannelBridge {
       }
       if (
         kind !== "exec" ||
-        entry?.approval.kind !== kind ||
-        decision === "deny" ||
-        reviewedOperation !== "dynamic-login" ||
         !review ||
         !Array.isArray(review.allowedDecisions) ||
         !review.allowedDecisions.includes(decision)
@@ -489,12 +484,13 @@ export class OpenClawChannelBridge {
           "Login approval changed or expired. Review the current request in OpenClaw.",
         );
       }
+      const loginGrant = loginGrantForDecision(current.loginInput, decision);
       pending.review = "submitted";
       try {
         return await this.requestGateway("exec.approval.resolve", {
           id,
           decision,
-          reviewedOperation,
+          ...(loginGrant ? { loginGrant } : {}),
         });
       } catch (error) {
         if (

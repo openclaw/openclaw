@@ -273,7 +273,6 @@ describe("application approval overlays", () => {
         id: initial.id,
         kind: "exec",
         decision: "allow-once",
-        reviewedOperation: "dynamic-login",
       });
       expectQueue(overlays);
     },
@@ -322,7 +321,6 @@ describe("application approval overlays", () => {
       id: "login",
       kind: "exec",
       decision: "allow-once",
-      reviewedOperation: "dynamic-login",
     });
     expect(decisionsSent(request)).toBe(1);
     expect(request).toHaveBeenCalledWith("approval.get", { id: "login" }, expect.anything());

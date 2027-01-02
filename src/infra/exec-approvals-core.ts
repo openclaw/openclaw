@@ -18,8 +18,12 @@ export const LOGIN_STARTUP_WARNING =
 export const LOGIN_APPROVAL_WARNING =
   LOGIN_STARTUP_WARNING +
   "\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
-export const LOGIN_REVIEW_REQUIRED =
-  "This request is still pending. Review the full warning about live login startup. Then use a supported approval view or add --reviewed-login to approvals resolve.";
+export const LOGIN_TERMINAL_WARNING =
+  "This command runs in a writable terminal. The agent can send input while it runs.";
+export const LOGIN_OPEN_TERMINAL_WARNING =
+  "This login shell opens a writable terminal. The agent can enter additional commands during this session.";
+export const LOGIN_GRANT_REQUIRED =
+  "This request is still pending. Open the approval in OpenClaw to authorize terminal input or save a permission.";
 
 export type ExecHost = "sandbox" | "gateway" | "node";
 export type ExecTarget = "auto" | ExecHost;
@@ -184,6 +188,7 @@ export type ExecApprovalRequestPayload = {
   systemRunBinding?: SystemRunApprovalBinding | null;
   systemRunPlan?: SystemRunApprovalPlan | null;
   loginOperation?: string;
+  loginInput?: ExecApprovalRequestParams["loginInput"];
   cwd?: string | null;
   nodeId?: string | null;
   host?: string | null;
@@ -248,23 +253,41 @@ export function hasCompleteLoginApprovalWarning(value: string | null | undefined
 export const LOGIN_WARNING_INCOMPLETE =
   "Deny this request and ask for a shorter warning for full review.";
 
-type LoginDisclosure = Pick<ExecApprovalRequestPayload, "warningText" | "cwd">;
-
-export function loginDisclosureError(request: LoginDisclosure) {
-  if (!hasCompleteLoginApprovalWarning(request.warningText)) {
-    return `This request is still pending. ${LOGIN_WARNING_INCOMPLETE}`;
+export function loginGrantForDecision(
+  input: ExecApprovalRequestPayload["loginInput"],
+  decision: string,
+) {
+  if (decision === "deny") {
+    return undefined;
   }
-  if (!completeApprovalText(request.cwd)) {
-    return "This request is still pending. Deny it and request the full working directory before approving.";
+  if (input === "terminal") {
+    return "terminal";
   }
-  return null;
+  return decision === "allow-always" ? "startup" : undefined;
 }
 
-export function loginReviewError(request: LoginDisclosure, reviewed: boolean) {
-  return loginDisclosureError(request) ?? (reviewed ? null : LOGIN_REVIEW_REQUIRED);
+export function loginAuthorizationError(
+  request: ExecApprovalRequestPayload,
+  decision: string,
+  grant: unknown,
+  humanReviewer: boolean,
+) {
+  if (!humanReviewer) {
+    return "An authorized reviewer is required for this login operation.";
+  }
+  if (
+    !request.cwd?.trim() ||
+    !request.loginInput ||
+    (request.host !== "gateway" && !(request.host === "node" && request.nodeId?.trim()))
+  ) {
+    return "Cannot establish the login operation. Deny this request and start a new one.";
+  }
+  return grant === loginGrantForDecision(request.loginInput, decision)
+    ? null
+    : LOGIN_GRANT_REQUIRED;
 }
 
-export function resolveLoginReview(params: {
+export function hasCompleteLoginReview(params: {
   command: string;
   cwd?: string | null;
   host?: string | null;
@@ -274,15 +297,16 @@ export function resolveLoginReview(params: {
   expiresAtMs?: number;
   nowMs?: number;
 }) {
-  return params.loginOperation &&
+  return Boolean(
+    params.loginOperation &&
     (params.host === "gateway" ||
       (params.host === "node" && completeApprovalText(params.nodeId))) &&
     completeApprovalText(params.command) &&
-    !loginDisclosureError(params) &&
+    completeApprovalText(params.cwd) &&
+    hasCompleteLoginApprovalWarning(params.warningText) &&
     params.expiresAtMs !== undefined &&
-    params.expiresAtMs > (params.nowMs ?? Date.now())
-    ? ("dynamic-login" as const)
-    : undefined;
+    params.expiresAtMs > (params.nowMs ?? Date.now()),
+  );
 }
 
 export type ExecApprovalLookup = Pick<
@@ -294,6 +318,7 @@ export type ExecApprovalLookup = Pick<
   | "runId"
   | "cwd"
   | "loginOperation"
+  | "loginInput"
   | "scope"
   | "warningText"
   | "commandPreview"
@@ -310,7 +335,7 @@ export function canReviewLogin(details: ExecApprovalLookup, id: string) {
     Number.isFinite(details.expiresAtMs) &&
     Array.isArray(details.allowedDecisions) &&
     details.allowedDecisions.includes("deny") &&
-    Boolean(resolveLoginReview({ ...details, command: details.commandText ?? "" }))
+    hasCompleteLoginReview({ ...details, command: details.commandText ?? "" })
   );
 }
 

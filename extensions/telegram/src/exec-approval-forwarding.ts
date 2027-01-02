@@ -68,11 +68,12 @@ export function buildTelegramExecApprovalPendingPayload(params: {
 }) {
   const loginOperation =
     params.request.request.loginOperation ?? params.request.request.systemRunPlan?.loginOperation;
-  const payload = buildTypedExecApprovalPendingReplyPayload({
+  const details = {
     approvalId: params.request.id,
     approvalSlug: params.request.id.slice(0, 8),
     approvalCommandId: params.request.id,
     loginOperation,
+    loginInput: params.request.request.loginInput,
     agentId: loginOperation ? params.request.request.agentId : undefined,
     warningText: params.request.request.warningText ?? undefined,
     command: resolveExecApprovalCommandDisplay(params.request.request).commandText,
@@ -83,11 +84,21 @@ export function buildTelegramExecApprovalPendingPayload(params: {
     allowedDecisions: resolveExecApprovalRequestAllowedDecisions(params.request.request),
     expiresAtMs: params.request.expiresAtMs,
     nowMs: params.nowMs,
-  });
+  };
+  const payload = buildTypedExecApprovalPendingReplyPayload(details);
   if (loginOperation && payload.text) {
-    payload.text =
-      formatTelegramLoginNotice(payload.text, params.cfg ?? {}, params.target?.accountId) ??
-      telegramLoginFallback(params.request.id);
+    const text = formatTelegramLoginNotice(
+      payload.text,
+      params.cfg ?? {},
+      params.target?.accountId,
+    );
+    if (!text) {
+      return {
+        ...buildTypedExecApprovalPendingReplyPayload({ ...details, allowedDecisions: ["deny"] }),
+        text: telegramLoginFallback(params.request.id),
+      };
+    }
+    payload.text = text;
   }
   return payload;
 }

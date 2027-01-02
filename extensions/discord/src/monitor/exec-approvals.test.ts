@@ -156,7 +156,7 @@ describe("discord exec approval monitor helpers", () => {
           approvalId: id,
           approvalKind: "exec" as const,
           decision,
-          ...(decision === "allow-once" ? { reviewedOperation: "dynamic-login" as const } : {}),
+          ...(decision === "allow-once" ? { loginGrant: "terminal" as const } : {}),
         },
       })),
     };
@@ -205,7 +205,7 @@ describe("discord exec approval monitor helpers", () => {
     expect(resolveApprovalOverGatewayMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         approvalId: id,
-        reviewedOperation: "dynamic-login",
+        loginGrant: "terminal",
         decision: "allow-once",
       }),
     );

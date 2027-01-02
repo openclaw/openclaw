@@ -102,7 +102,6 @@ describe("session approval projection", () => {
       id: session.id,
       kind: "exec",
       decision: "allow-once",
-      reviewedOperation: "dynamic-login",
     });
     expect(select()?.request.cwd).toBeUndefined();
     expect(select({ ...prod, id: "other" })?.request.cwd).toBeUndefined();

@@ -328,11 +328,11 @@ it("carries review only for the complete Google Chat command", async () => {
   if (action?.type !== "approval") {
     throw new Error("Expected an approval");
   }
-  action.reviewedOperation = "dynamic-login";
+  action.loginGrant = "terminal";
   const { pendingPayload } = await preparePendingDelivery(view);
   expect(getTextParagraphText(pendingPayload, "Review")).toBe(view.warningText.split("\n\n")[0]);
-  expect(pendingPayload.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
-  expect(pendingPayload.actionTokens[1]).not.toHaveProperty("reviewedOperation");
+  expect(pendingPayload.actionTokens[0]).toHaveProperty("loginGrant", "terminal");
+  expect(pendingPayload.actionTokens[1]).not.toHaveProperty("loginGrant");
   view.actions.push({
     ...view.actions[0]!,
     decision: "allow-always",

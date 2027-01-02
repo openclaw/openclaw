@@ -61,12 +61,12 @@ describe("buildPendingApprovalView", () => {
       expect(pending.metadata).toContainEqual({ label: "CWD", value: JSON.stringify(cwd) });
     }
     const [once, always, deny] = view(LOGIN_APPROVAL_WARNING).actions;
-    expect(once?.action).toHaveProperty("reviewedOperation", "dynamic-login");
-    expect(always?.action).toHaveProperty("reviewedOperation", "dynamic-login");
-    expect(deny?.action).not.toHaveProperty("reviewedOperation");
-    expect(once?.command).toContain("/approve --reviewed-login ");
-    expect(view(LOGIN_APPROVAL_WARNING + "\nExtra").actions[0]?.action).toHaveProperty(
-      "reviewedOperation",
+    expect(once?.action).not.toHaveProperty("loginGrant");
+    expect(always?.action).toHaveProperty("loginGrant", "startup");
+    expect(deny?.action).not.toHaveProperty("loginGrant");
+    expect(once?.command).toBe("/approve approval-id allow-once");
+    expect(view(LOGIN_APPROVAL_WARNING + "\nExtra").actions[0]?.action).not.toHaveProperty(
+      "loginGrant",
     );
     for (const limited of [
       view(),
@@ -81,7 +81,7 @@ describe("buildPendingApprovalView", () => {
     ]) {
       expect(limited.actions.map((a) => a.decision)).toEqual(["deny"]);
     }
-    expect(view("different").actions[0]?.action).not.toHaveProperty("reviewedOperation");
+    expect(view("different").actions[0]?.action).not.toHaveProperty("loginGrant");
   });
   it("passes command analysis through exec approval views", () => {
     const request: ExecApprovalRequest = {

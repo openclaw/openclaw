@@ -284,9 +284,9 @@ it("keeps the token retryable when the canonical card update fails", async () =>
 });
 
 it("uses only the registered review for a Google Chat login", async () => {
-  registerCardBinding("current-login", "approval-login", { reviewedOperation: "dynamic-login" });
+  registerCardBinding("current-login", "approval-login", { loginGrant: "terminal" });
   await click("current-login");
   expect(resolveApprovalOverGateway).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ approvalId: "approval-login", reviewedOperation: "dynamic-login" }),
+    expect.objectContaining({ approvalId: "approval-login", loginGrant: "terminal" }),
   );
 });

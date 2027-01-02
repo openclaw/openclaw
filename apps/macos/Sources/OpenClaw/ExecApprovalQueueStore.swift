@@ -29,6 +29,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
     private(set) var kind: ApprovalKind = .exec
     private(set) var preview: String
     private(set) var warningText: String?
+    private(set) var loginInput: String?
     private(set) var loginDetails: ExecLoginDetails?
     private var decisions: [ExecApprovalDecision]
     var allowedDecisions: [ExecApprovalDecision] {
@@ -63,6 +64,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         self.sessionKey = try request.decodeIfPresent(String.self, forKey: .sessionKey)
         self.agentID = try request.decodeIfPresent(String.self, forKey: .agentId)
         self.warningText = try request.decodeIfPresent(String.self, forKey: .warningText)
+        self.loginInput = try request.decodeIfPresent(String.self, forKey: .loginInput)
         if ExecLoginReview.matches(self.warningText) {
             self.loginDetails = try ExecLoginDetails(
                 warning: self.warningText,
@@ -153,7 +155,8 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
     }
 
     private enum RequestCodingKeys: String, CodingKey {
-        case command, title, description, sessionKey, agentId, allowedDecisions, warningText, host, nodeId, scope, cwd
+        case command, title, description, sessionKey, agentId, allowedDecisions, warningText, loginInput, host, nodeId,
+             scope, cwd
     }
 }
 
@@ -337,8 +340,8 @@ final class ExecApprovalQueueStore {
         let method: GatewayConnection.Method
         switch request.kind {
         case .exec:
-            if decision != .deny, request.loginDetails != nil {
-                params["reviewedOperation"] = AnyCodable("dynamic-login")
+            if decision != .deny, request.loginDetails != nil, request.loginInput == "terminal" {
+                params["loginGrant"] = AnyCodable("terminal")
             }
             method = .execApprovalResolve
         case .plugin:

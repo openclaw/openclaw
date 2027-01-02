@@ -106,11 +106,10 @@ it("matches the same login scope from replay and live approval regardless of fie
     id: live.id,
     kind: "exec",
     decision: "allow-once",
-    reviewedOperation: "dynamic-login",
   });
 });
 
-it("acknowledges only a complete login disclosure on the affirmative exec action", async () => {
+it("limits login grants to the displayed operation and selected duration", async () => {
   const request = decisionRequest();
   const entry = createExecApproval({
     request: {
@@ -144,7 +143,34 @@ it("acknowledges only a complete login disclosure on the affirmative exec action
     id: entry.id,
     kind: "exec",
     decision: "allow-once",
-    reviewedOperation: "dynamic-login",
+  });
+  await resolveApprovalRequest({ request }, entry, "allow-always", entry);
+  expect(request).toHaveBeenLastCalledWith("approval.resolve", {
+    id: entry.id,
+    kind: "exec",
+    decision: "allow-always",
+    loginGrant: "startup",
+  });
+  const terminal = {
+    ...entry,
+    request: {
+      ...entry.request,
+      loginInput: "terminal" as const,
+      warningText:
+        LOGIN_APPROVAL_WARNING +
+        "\nThis command runs in a writable terminal. The agent can send input while it runs.",
+    },
+  };
+  const fixed = { ...terminal, request: { ...terminal.request, loginInput: "closed" as const } };
+  await expect(resolveApprovalRequest({ request }, terminal, "allow-once", fixed)).rejects.toThrow(
+    "approval changed",
+  );
+  await resolveApprovalRequest({ request }, terminal, "allow-once", terminal);
+  expect(request).toHaveBeenLastCalledWith("approval.resolve", {
+    id: entry.id,
+    kind: "exec",
+    decision: "allow-once",
+    loginGrant: "terminal",
   });
   request.mockClear();
   await resolveApprovalRequest({ request }, missing, "deny");
@@ -155,13 +181,16 @@ it("acknowledges only a complete login disclosure on the affirmative exec action
     LOGIN_APPROVAL_WARNING.split("\n\n")[0],
     LOGIN_APPROVAL_WARNING.slice(0, -1),
     LOGIN_APPROVAL_WARNING + "... ",
-    LOGIN_APPROVAL_WARNING + "\nOther…[truncated]",
   ]) {
     entry.request.warningText = warning;
     await resolveApprovalRequest({ request }, entry, "allow-always", entry);
   }
+  entry.request.warningText = LOGIN_APPROVAL_WARNING + "\nOther…[truncated]";
+  await expect(resolveApprovalRequest({ request }, entry, "allow-always", entry)).rejects.toThrow(
+    "approval changed",
+  );
   for (const [, params] of request.mock.calls) {
-    expect(params).not.toHaveProperty("reviewedOperation");
+    expect(params).not.toHaveProperty("loginGrant");
   }
 });
 

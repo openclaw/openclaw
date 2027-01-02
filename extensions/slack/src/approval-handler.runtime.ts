@@ -176,7 +176,8 @@ function buildSlackApprovalPayload(
   const login =
     view.approvalKind === "exec" &&
     view.phase === "pending" &&
-    view.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation);
+    Boolean(loginApprovalDisplay(view)) &&
+    view.actions.some(({ decision }) => decision !== "deny");
   let heading: string;
   let description: string;
   if (phase === "pending") {

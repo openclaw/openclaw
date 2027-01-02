@@ -170,7 +170,7 @@ it("binds review to the Teams affirmative while displaying the warning", () => {
           approvalKind: "exec",
           approvalId: view.approvalId,
           decision: a.decision,
-          ...(a.decision === "deny" ? {} : { reviewedOperation: "dynamic-login" as const }),
+          ...(a.decision === "deny" ? {} : { loginGrant: "terminal" as const }),
         },
       })),
     },
@@ -193,6 +193,6 @@ it("binds review to the Teams affirmative while displaying the warning", () => {
       ],
     });
   }
-  expect(offer.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
-  expect(offer.actionTokens[1]).not.toHaveProperty("reviewedOperation");
+  expect(offer.actionTokens[0]).toHaveProperty("loginGrant", "terminal");
+  expect(offer.actionTokens[1]).not.toHaveProperty("loginGrant");
 });

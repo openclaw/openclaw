@@ -93,7 +93,7 @@ function registerBinding(
   overrides: Partial<
     Pick<
       Parameters<typeof msTeamsApprovalControls.register>[0],
-      "approvalKind" | "decision" | "reviewedOperation"
+      "approvalKind" | "decision" | "loginGrant"
     >
   > = {},
 ) {
@@ -241,9 +241,9 @@ it("retires permanently missing approvals and ignores subsequent clicks", async 
 });
 
 it("resolves a disclosed Teams login through the original card", async () => {
-  const { context } = registerBinding("login", { reviewedOperation: "dynamic-login" });
+  const { context } = registerBinding("login", { loginGrant: "terminal" });
   await submit(context);
   expect(resolveApprovalOverGateway).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ approvalId: "approval-login", reviewedOperation: "dynamic-login" }),
+    expect.objectContaining({ approvalId: "approval-login", loginGrant: "terminal" }),
   );
 });

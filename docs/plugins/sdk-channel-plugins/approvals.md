@@ -105,21 +105,16 @@ answered first, the call returns that recorded decision.
 
 ### Review login shell commands
 
-For an `exec` request that requires login shell review, the Gateway leaves an ordinary
-`allow-once` or `allow-always` decision pending. If your adapter forwards only the approval
-kind, decision, and reviewer, update how you handle these actions.
+Show the command, destination, working directory, and startup warning together. A one-time
+approval for a fixed command uses the usual `allow-once` decision and full approval ID.
 
-Show the full command, destination, applicable scope, and startup warning before offering
-either choice. Bind the action to the current request, account, conversation, message, and
-decision. Verify the sender's authority and check that the action still applies.
+For writable terminal input or a saved permission, explain what the agent can do before
+offering the choice. Keep the action bound to the request, account, conversation, message,
+and authorized sender. Pass `loginGrant` to `resolveApprovalOverGateway` only from the
+matching action. Never derive a grant from warning text or a callback parameter.
 
-Pass `reviewedOperation: "dynamic-login"` to `resolveApprovalOverGateway` only when the
-matching approval action carries that value. Never copy it from an incoming callback or
-infer it from the warning text. Omit it for `deny`.
-
-If your channel truncates the review or can't verify the action, keep **Deny** available.
-Direct the reviewer to the full request in OpenClaw. Use `resolveExecApprovalReviewUrl`
-when a link is available.
+If the channel cuts off the details or cannot verify the action, keep **Deny** available
+and direct the reviewer to the full request in OpenClaw.
 
 ### Other approval helpers
 

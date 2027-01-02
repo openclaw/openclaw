@@ -15,7 +15,7 @@ export type MSTeamsApprovalCardBinding = {
   approvalId: string;
   approvalKind: ChannelApprovalKind;
   decision: ExecApprovalDecision;
-  reviewedOperation?: "dynamic-login";
+  loginGrant?: "startup" | "terminal";
   allowedDecisions: readonly ExecApprovalDecision[];
   conversationId: string;
   activityId: string;

@@ -106,7 +106,7 @@ function loginKey(
 
 createNativeApprovalControlRegistry.forReviewedLogin = () => {
   const controls = createNativeApprovalControlRegistry<
-    NativeApprovalBinding & { approvalId: string }
+    NativeApprovalBinding & { approvalId: string; loginGrant?: "terminal" | "startup" }
   >({
     releaseClaimOnLookupExpiry: false,
   });
@@ -139,13 +139,20 @@ createNativeApprovalControlRegistry.forReviewedLogin = () => {
           action?.type !== "approval" ||
           action.approvalKind !== "exec" ||
           action.approvalId !== requestId ||
-          action.reviewedOperation !== "dynamic-login" ||
+          (action.decision === "allow-always" && !action.loginGrant) ||
           action.decision === "deny"
         ) {
           continue;
         }
         const token = loginKey(nonce, accountId, channel, message, action.decision);
-        if (controls.register({ token, approvalId: requestId, expiresAtMs: view.expiresAtMs })) {
+        if (
+          controls.register({
+            token,
+            approvalId: requestId,
+            expiresAtMs: view.expiresAtMs,
+            ...(action.loginGrant ? { loginGrant: action.loginGrant } : {}),
+          })
+        ) {
           tokens.push(token);
         }
       }

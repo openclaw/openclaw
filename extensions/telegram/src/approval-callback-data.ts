@@ -41,7 +41,7 @@ export function buildTelegramApprovalCallbackData(
   if (!action.approvalId || !kind || !decision) {
     return undefined;
   }
-  if (loginNonce && action.reviewedOperation && decision !== "d") {
+  if (loginNonce && decision !== "d") {
     return TELEGRAM_APPROVAL_CALLBACK_PREFIX + "l:" + decision + ":" + loginNonce;
   }
   const encode = (approvalId: string) =>

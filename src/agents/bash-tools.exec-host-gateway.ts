@@ -46,6 +46,8 @@ import {
 import {
   LOGIN_APPROVAL_WARNING,
   LOGIN_DIRECTORY_WARNING,
+  LOGIN_OPEN_TERMINAL_WARNING,
+  LOGIN_TERMINAL_WARNING,
   isBoundLoginScript,
   prepareLoginOperation,
   prepareSystemRunMutableFileBinding,
@@ -887,11 +889,9 @@ export async function processGatewayAllowlist(
       if (login.oneShotDirectory) {
         params.warnings.push(LOGIN_DIRECTORY_WARNING);
       }
-      if (params.pty) {
+      if (login.loginInput === "terminal") {
         params.warnings.push(
-          login.openLoginInput
-            ? "This login shell opens a writable terminal. The agent can enter additional commands during this session."
-            : "This command runs in a writable terminal. The agent can send input while it runs.",
+          login.openLoginInput ? LOGIN_OPEN_TERMINAL_WARNING : LOGIN_TERMINAL_WARNING,
         );
       }
     }
@@ -901,6 +901,7 @@ export async function processGatewayAllowlist(
         approvalTransport: params.approvalTransport,
         approvalId,
         loginOperation: login?.operation,
+        loginInput: login?.loginInput,
         command: params.command,
         env: params.requestedEnv,
         workdir: params.workdir,
@@ -1352,6 +1353,7 @@ export async function processGatewayAllowlist(
         host: "gateway",
         agentId: params.agentId,
         loginOperation: login?.operation,
+        loginInput: login?.loginInput,
         command: params.command,
         cwd: params.workdir,
         warningText,

@@ -56,7 +56,14 @@ async function buildExecApprovalPayloadText(
       commandText,
       expiresAtMs: 1_000,
       metadata: cwd ? [{ label: "CWD", value: cwd }] : [],
-      warningText,
+      warningText: login
+        ? [
+            "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.",
+            warningText,
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : warningText,
       actions: login
         ? [
             {
@@ -66,7 +73,6 @@ async function buildExecApprovalPayloadText(
                 approvalId: "approval-1",
                 approvalKind: "exec",
                 decision: "allow-once",
-                reviewedOperation: "dynamic-login",
               },
             },
             approvalAction("deny"),

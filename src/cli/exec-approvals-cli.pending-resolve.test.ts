@@ -252,14 +252,13 @@ describe("exec approvals pending and resolve CLI", () => {
     },
   );
 
-  it("sends the login acknowledgement only when the operator specified it", async () => {
+  it("submits a one-time decision using the existing syntax", async () => {
     mockResolution("reviewed", "allow-once");
-    await runApprovalsCommand(resolveArgs("reviewed", "allow-once", "--reviewed-login"));
+    await runApprovalsCommand(resolveArgs("reviewed", "allow-once"));
     expect(callGatewayFromCli.mock.calls[1]?.[2]).toEqual({
       id: "reviewed",
       kind: "exec",
       decision: "allow-once",
-      reviewedOperation: "dynamic-login",
     });
   });
 
@@ -318,7 +317,7 @@ describe("exec approvals pending and resolve CLI", () => {
       "PGPASSWORD=***",
       "Review the full request",
     );
-    expect(output?.match(/--reviewed-login/g)).toHaveLength(2);
+    expect(output).not.toContain("--reviewed-login");
     expect(output?.match(/The same command can behave/g)).toHaveLength(3);
     expect(output?.match(/lets this agent repeat/g)).toHaveLength(1);
     expect(output?.match(/Review the full request/g)).toHaveLength(1);
@@ -414,7 +413,6 @@ describe("exec approvals pending and resolve CLI", () => {
       "\\u{1B}]52;c;",
       "--full-command-tail",
       LOGIN_APPROVAL_WARNING,
-      "--reviewed-login",
       "Agent / Session",
       "Expires In",
     );
@@ -677,21 +675,6 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(runtimeErrors[0]).toBe(`Approval ${approvalDisplayId("expired-1")} expired.`);
     expect(callGatewayFromCli).toHaveBeenCalledTimes(2);
   });
-
-  it.each(["system-agent", "plugin"] as const)(
-    "keeps a reviewed login reply off a %s approval",
-    async (kind) => {
-      const id = `${kind}:2`;
-      callGatewayFromCli.mockResolvedValueOnce(
-        pendingApprovalSnapshot({ id, kind, allowedDecisions: ["allow-once", "deny"] }),
-      );
-      await expect(
-        runApprovalsCommand(resolveArgs(id, "allow-once", "--reviewed-login")),
-      ).rejects.toThrow("__exit__:1");
-      expect(runtimeErrors[0]).toContain("--reviewed-login requires an exec approval");
-      expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
-    },
-  );
 
   it("rejects decisions unavailable for the approval kind", async () => {
     callGatewayFromCli.mockResolvedValueOnce(

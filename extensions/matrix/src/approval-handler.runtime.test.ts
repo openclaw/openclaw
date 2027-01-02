@@ -301,7 +301,7 @@ describe("matrixApprovalNativeRuntime", () => {
 });
 
 it.each(["/work/![report](dev)", "/work/![report](prod)", undefined])(
-  "limits reactions to denial and requires a literal directory to review %s",
+  "offers a one-time reaction only with a literal directory to review %s",
   async (cwd) => {
     const warningText =
       "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
@@ -334,15 +334,15 @@ it.each(["/work/![report](dev)", "/work/![report](prod)", undefined])(
     });
     expect(payload.text).toContain(warningText.split("\n\n")[0]);
     expect(payload.text).not.toContain("lets this agent repeat");
-    expect(payload.allowedDecisions).toEqual(["deny"]);
-    expect(JSON.stringify(payload.extraContent)).not.toContain("allow-once");
+    expect(payload.allowedDecisions).toEqual(cwd ? ["allow-once", "deny"] : ["deny"]);
+    expect(JSON.stringify(payload.extraContent).includes("allow-once")).toBe(Boolean(cwd));
     if (!cwd) {
       expect(payload.text).toContain("Review the full request");
       expect(payload.text).not.toContain("allow-once");
       return;
     }
     expect(markdownToMatrixHtml(payload.text)).toContain(cwd);
-    const [details, action] = payload.text.split("/approve --reviewed-login req-1 allow-once");
+    const [details, action] = payload.text.split("/approve req-1 allow-once");
     expect(action).toBeDefined();
     expect(details).toContain(" end");
     expect(details).toContain("Node: node-east");

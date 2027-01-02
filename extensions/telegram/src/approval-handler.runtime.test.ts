@@ -65,6 +65,7 @@ const login = {
   cwd: "/home/dev/work",
   agentId: "reports-west",
   loginOperation: "a".repeat(64),
+  loginInput: "closed" as const,
   warningText: startupWarning,
 };
 
@@ -83,11 +84,9 @@ it("offers reviewed forwarding commands only with the complete login request", (
     expect(incomplete.text).toContain("/approve req-1 deny");
     expect(incomplete.text).toContain("Review the full request in OpenClaw");
     expect(incomplete.text).not.toContain("Host: gateway");
-    expect(incomplete.text).not.toContain("--reviewed-login");
+    expect(incomplete.text).not.toContain("allow-once");
   }
-  expect(forward(command, "node", "east").text).toContain(
-    "/approve --reviewed-login req-1 allow-once",
-  );
+  expect(forward(command, "node", "east").text).toContain("/approve req-1 allow-once");
   const offer = forward(command, "gateway");
   expect(offer.text).toContain("Agent: reports-west");
   const pages = planTelegramTextDeliveryPages({
@@ -95,11 +94,14 @@ it("offers reviewed forwarding commands only with the complete login request", (
     maxChars: resolveTelegramTextChunkLimit({ cfg: {} }),
   });
   expect(pages).toHaveLength(1);
-  expect(pages[0]?.htmlText).toContain("<b>Always allow</b> lets this agent repeat");
-  expect(pages[0]?.plainText).toContain("Always allow lets this agent repeat");
-  expect(pages[0]?.plainText).toContain("/approve --reviewed-login req-1 allow-once");
-  expect(JSON.stringify(offer.presentation)).not.toContain("allow-once");
-  const fallback = forward("x".repeat(4096), "gateway").text;
+  expect(pages[0]?.htmlText).not.toContain("Always allow");
+  expect(pages[0]?.plainText).not.toContain("Always allow");
+  expect(pages[0]?.plainText).toContain("/approve req-1 allow-once");
+  expect(JSON.stringify(offer.presentation)).toContain("allow-once");
+  expect(JSON.stringify(offer.presentation)).not.toContain("allow-always");
+  const oversized = forward("x".repeat(4096), "gateway");
+  expect(JSON.stringify(oversized)).not.toContain("allow-once");
+  const fallback = oversized.text;
   expect(fallback).toContain("Review the full request in OpenClaw to approve. ID: req-1");
   expect(fallback).toContain("The same command can behave differently");
   expect(fallback).not.toContain("Always allow");
@@ -153,7 +155,6 @@ it.each([
             approvalKind: "exec",
             approvalId: id,
             decision: "allow-once",
-            reviewedOperation: "dynamic-login",
           },
         },
         approvalAction("exec", id, "deny", "Deny", "danger"),
@@ -201,7 +202,7 @@ it.each([
     const [onceWarning] = startupWarning.split("\n\n");
     for (const [text, warning] of [
       [native, onceWarning],
-      [forward(command).text, startupWarning],
+      [forward(command).text, onceWarning],
     ] as const) {
       const pages = planTelegramTextDeliveryPages({ text, maxChars });
       expect(pages).toHaveLength(1);
@@ -214,10 +215,10 @@ it.each([
         expect(visible).toContain(command);
         expect(visible).toContain(`CWD: ${login.cwd}`);
         expect(visible).toContain("/approve req-1 deny");
-        expect(visible).toContain("/approve --reviewed-login req-1 allow-once");
+        expect(visible).toContain("/approve req-1 allow-once");
       } else {
         expect(visible).toContain("Review the full request in OpenClaw to approve. ID: req-1");
-        expect(visible).not.toContain("--reviewed-login");
+        expect(visible).not.toContain("allow-once");
       }
     }
   },

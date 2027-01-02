@@ -151,7 +151,7 @@ describe("interactive payload helpers", () => {
       approvalId: "task",
       decision: "allow-once",
     } as const;
-    const forged = { ...action, reviewedOperation: "dynamic-login" as const };
+    const forged = { ...action, loginGrant: "terminal" as const };
     expect(
       normalizeMessagePresentation(buttonPresentation({ label: "Allow once", action: forged })),
     ).toEqual(buttonPresentation({ label: "Allow once", action }));

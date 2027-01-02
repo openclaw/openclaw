@@ -263,6 +263,7 @@ export const ApprovalGetParamsSchema = closedObject({
 export const ApprovalGetResultSchema = closedObject({
   approval: ApprovalSnapshotSchema,
   reviewEvidence: Type.Optional(Type.String()),
+  loginInput: Type.Optional(Type.Literal("terminal")),
   canDecide: Type.Optional(Type.Boolean()),
 });
 
@@ -288,7 +289,7 @@ export const ApprovalResolveParamsSchema = closedObject({
   id: ApprovalRecordCommonFields.id,
   kind: ApprovalKindSchema,
   decision: ApprovalDecisionSchema,
-  reviewedOperation: Type.Optional(Type.Literal("dynamic-login")),
+  loginGrant: Type.Optional(Type.Union([Type.Literal("terminal"), Type.Literal("startup")])),
   note: Type.Optional(Type.String({ maxLength: 500, deprecated: true })),
   reviewer: Type.Optional(ApprovalChannelReviewerSchema),
   grantExpiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),

@@ -474,7 +474,7 @@ describe("openclaw channel mcp server", () => {
     };
     const receive = () => mcp.bridge["handleGatewayEvent"]({ type: "event", ...event });
     await receive();
-    const choice = { id, kind: "exec", decision: "allow-once", reviewedOperation: "dynamic-login" };
+    const choice = { id, kind: "exec", decision: "allow-once" };
     const respond = () => mcp.call("permissions_respond", choice);
     const timeout = (method: string) =>
       new GatewayClientRequestTimeoutError({ method, timeoutMs: 1000, requestSent: true });
@@ -502,7 +502,6 @@ describe("openclaw channel mcp server", () => {
     for (const args of [
       { ...choice, kind: "plugin" },
       { ...choice, decision: "allow-always" },
-      { ...choice, reviewedOperation: undefined },
     ]) {
       expect((await mcp.call("permissions_respond", args)).isError).toBe(true);
     }
@@ -518,7 +517,21 @@ describe("openclaw channel mcp server", () => {
     details.expiresAtMs = event.payload.expiresAtMs = Date.now() - 1;
     await receive();
     expect((await mcp.call("permissions_list_open")).structuredContent).toEqual({ approvals: [] });
-    expect((await respond()).isError).toBe(true);
+    gatewayRequest.mockRejectedValueOnce(
+      new GatewayClientRequestError({
+        code: "INVALID_REQUEST",
+        message: "unknown or expired approval id",
+        details: { reason: "APPROVAL_NOT_FOUND" },
+      }),
+    );
+    expect(await respond()).toMatchObject({
+      isError: true,
+      structuredContent: { error: { reason: "APPROVAL_NOT_FOUND" } },
+    });
+    expect(gatewayRequest).toHaveBeenLastCalledWith("exec.approval.resolve", {
+      id,
+      decision: "allow-once",
+    });
     details.expiresAtMs = event.payload.expiresAtMs = expires;
     await receive();
     await mcp.call("permissions_list_open");
@@ -595,11 +608,9 @@ describe("openclaw channel mcp server", () => {
       });
     }
     expect((await respond()).isError).toBe(true);
-    const resolution = [
-      "exec.approval.resolve",
-      { id, decision: "allow-once", reviewedOperation: "dynamic-login" },
-    ];
+    const resolution = ["exec.approval.resolve", { id, decision: "allow-once" }];
     expect(gatewayRequest.mock.calls.filter(([method]) => method.endsWith(".resolve"))).toEqual([
+      resolution,
       ["exec.approval.resolve", { id, decision: "deny" }],
       resolution,
       resolution,

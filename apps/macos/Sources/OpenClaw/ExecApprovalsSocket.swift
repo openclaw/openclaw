@@ -80,6 +80,7 @@ struct ExecApprovalPromptRequest: Codable {
     var sessionKey: String?
     var allowedDecisions: [ExecApprovalDecision]?
     var warningText: String?
+    var loginInput: String?
     var nodeId: String?
     var scope: ApprovalScope?
 
@@ -119,6 +120,7 @@ extension ExecApprovalPromptRequest {
         self.resolvedPath = try container.decodeIfPresent(String.self, forKey: .resolvedPath)
         self.sessionKey = try container.decodeIfPresent(String.self, forKey: .sessionKey)
         self.warningText = try container.decodeIfPresent(String.self, forKey: .warningText)
+        self.loginInput = try container.decodeIfPresent(String.self, forKey: .loginInput)
         self.nodeId = try container.decodeIfPresent(String.self, forKey: .nodeId)
         if ExecLoginReview.matches(self.warningText) {
             self.scope = try container.decodeIfPresent(ApprovalScope.self, forKey: .scope)

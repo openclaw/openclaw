@@ -124,18 +124,19 @@ async function buildPendingPayload(
       title: input.approvalKind === "exec" ? "Exec approval" : input.title,
       phase: "pending",
       metadata,
-      actions: decisions.map((decision) => {
-        const item = buildApprovalAction(input.approvalKind, input.approvalId, decision);
-        if (
-          input.approvalKind === "exec" &&
-          input.login &&
-          decision !== "deny" &&
-          item.action?.type === "approval"
-        ) {
-          item.action.reviewedOperation = "dynamic-login";
-        }
-        return item;
-      }),
+      ...(input.approvalKind === "exec" && input.login
+        ? {
+            warningText: [
+              "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.",
+              input.warningText,
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          }
+        : {}),
+      actions: decisions.map((decision) =>
+        buildApprovalAction(input.approvalKind, input.approvalId, decision),
+      ),
       expiresAtMs: APPROVAL_TIMING.expiresAtMs,
     },
   })) as SlackPayload;

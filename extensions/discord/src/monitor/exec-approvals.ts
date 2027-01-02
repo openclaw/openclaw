@@ -211,11 +211,11 @@ export function createDiscordExecApprovalButtonContext(params: {
       }),
     resolveApproval: async (approvalId, approvalKind, decision, senderId, loginDelivery) => {
       try {
-        const resolve = (id: string) =>
+        const resolve = (id: string, loginGrant?: "startup" | "terminal") =>
           resolveApprovalOverGateway({
             cfg: params.cfg,
             approvalId: id,
-            ...(loginDelivery ? { reviewedOperation: "dynamic-login" as const } : {}),
+            ...(loginGrant ? { loginGrant } : {}),
             approvalKind,
             decision,
             channel: "discord",
@@ -231,7 +231,7 @@ export function createDiscordExecApprovalButtonContext(params: {
             decision,
           );
           const settled = await discordLoginControls.settle(token, (entry) =>
-            resolve(entry.approvalId),
+            resolve(entry.approvalId, entry.loginGrant),
           );
           return settled.kind === "settled"
             ? { ok: true, resolution: settled.result }

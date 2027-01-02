@@ -175,7 +175,7 @@ it("requires a current matching Telegram receipt and authorized sender for discl
         approvalId: id,
         approvalKind: "exec" as const,
         decision,
-        ...(decision === "allow-once" ? { reviewedOperation: "dynamic-login" as const } : {}),
+        ...(decision === "allow-once" ? { loginGrant: "terminal" as const } : {}),
       },
     })),
   };
@@ -242,7 +242,7 @@ it("requires a current matching Telegram receipt and authorized sender for discl
   expect(resolveExecApprovalSpy).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       approvalId: id,
-      reviewedOperation: "dynamic-login",
+      loginGrant: "terminal",
       decision: "allow-once",
     }),
   );

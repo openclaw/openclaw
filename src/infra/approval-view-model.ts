@@ -16,7 +16,7 @@ import type {
 } from "./approval-view-model.types.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import { buildTypedApprovalActionDescriptors } from "./exec-approval-reply.js";
-import { displayLoginDirectory, resolveLoginReview } from "./exec-approvals-core.js";
+import { displayLoginDirectory, hasCompleteLoginReview } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,
@@ -134,7 +134,7 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
   const exec = normalizedRequest.approvalKind === "exec" ? normalizedRequest.request : undefined;
   const loginOperation = exec?.loginOperation ?? exec?.systemRunPlan?.loginOperation;
   const base = buildApprovalViewBase(normalizedRequest, "pending");
-  const reviewedOperation = resolveLoginReview({
+  const complete = hasCompleteLoginReview({
     command: base.approvalKind === "exec" ? base.commandText : "",
     host: exec?.host,
     nodeId: exec?.nodeId,
@@ -151,7 +151,7 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
         : resolveExecApprovalRequestAllowedDecisions(normalizedRequest.request);
   return {
     ...base,
-    ...(loginOperation && !reviewedOperation && base.approvalKind === "exec"
+    ...(loginOperation && !complete && base.approvalKind === "exec"
       ? {
           description: "Review the full request in OpenClaw to approve.",
           warningText: [base.warningText, "Review the full request in OpenClaw to approve."]
@@ -162,9 +162,13 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
     actions: buildTypedApprovalActionDescriptors({
       approvalCommandId: normalizedRequest.id,
       approvalKind: normalizedRequest.approvalKind,
-      reviewedOperation,
+      loginInput: loginOperation
+        ? exec?.host === "node"
+          ? "closed"
+          : exec?.loginInput
+        : undefined,
       allowedDecisions:
-        loginOperation && !reviewedOperation
+        loginOperation && !complete
           ? allowedDecisions.filter((decision) => decision === "deny")
           : allowedDecisions,
     }),

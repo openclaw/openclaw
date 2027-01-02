@@ -120,9 +120,7 @@ export const msTeamsApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
             approvalId: request.id,
             approvalKind,
             decision: actionToken.decision,
-            ...(actionToken.reviewedOperation
-              ? { reviewedOperation: actionToken.reviewedOperation }
-              : {}),
+            ...(actionToken.loginGrant ? { loginGrant: actionToken.loginGrant } : {}),
             allowedDecisions: pendingPayload.allowedDecisions,
             conversationId: entry.conversationId,
             activityId: entry.activityId,

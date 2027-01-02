@@ -9097,7 +9097,7 @@ class NodeRuntime internal constructor(
           id,
           decision,
           pendingWrite.kind,
-          reviewed?.reviewsLogin() == true,
+          reviewed,
         )
       markExecApprovalWriteRequestFinished(pendingWrite)
       publishGatewayApprovalData(gatewayScope, methodsSnapshot) {
@@ -9149,11 +9149,11 @@ class NodeRuntime internal constructor(
     id: String,
     decision: String,
     kind: GatewayApprovalKind,
-    reviewedLogin: Boolean,
+    reviewed: GatewayExecApprovalSummary?,
   ): GatewayExecApprovalResolution {
     val method = methodsSnapshot.approvalRpcFamily.method("resolve")
     val canonical = methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical
-    val params = buildGatewayExecApprovalResolveParams(id, decision, kind, canonical, reviewedLogin)
+    val params = buildGatewayExecApprovalResolveParams(id, decision, kind, canonical, reviewed)
     val response =
       requestGatewayApprovalData(
         gatewayScope = gatewayScope,

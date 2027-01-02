@@ -352,10 +352,19 @@ describe("exec approval signed agent runtime", () => {
       complete: false,
     },
     { method: "exec.approval.resolve", extra: "w".repeat(300_000), complete: false },
+    ...(["approval.resolve", "exec.approval.resolve"] as const).flatMap((method) =>
+      (["terminal", undefined] as const).map((inputMode) => ({
+        method,
+        extra: LOGIN_APPROVAL_WARNING,
+        complete: true,
+        inputMode,
+      })),
+    ),
   ] as const)(
-    "requires complete disclosure and review via $method (complete=$complete)",
+    "binds login approvals to the full id and input authority via $method (complete=$complete)",
     async (input, testContext) => {
       const { method, extra, complete } = input;
+      const inputMode = "inputMode" in input ? input.inputMode : "closed";
       const cwd = "cwd" in input ? input.cwd : "/work";
       const display = "display" in input ? input.display : cwd;
       const cron = "cron" in input;
@@ -381,6 +390,7 @@ describe("exec approval signed agent runtime", () => {
           command,
           cwd,
           loginOperation: "a".repeat(64),
+          loginInput: inputMode,
           scope: {
             kind: "standing-grant",
             automation: "Nightly",
@@ -393,10 +403,15 @@ describe("exec approval signed agent runtime", () => {
         const { pending } = await requestApproval(fixture, opts);
         const record = await pendingRecord(fixture);
         expect(record.request.warningText?.split(LOGIN_APPROVAL_WARNING)).toHaveLength(2);
+        if (inputMode === "terminal") {
+          expect(record.request.warningText).toContain("writable terminal");
+        }
         if (complete) {
           expect(record.request.warningText).toContain(extra);
         } else {
-          expect(record.request.allowedDecisions).toEqual(["deny"]);
+          if (!cwd) {
+            expect(record.request.allowedDecisions).toEqual(["deny"]);
+          }
           if (cwd) {
             expect(record.request.warningText).toContain("full review");
             expect(record.request.warningText).toContain("full text suppressed");
@@ -474,17 +489,24 @@ describe("exec approval signed agent runtime", () => {
             expect(ok).toBe(true);
             expect(result.approval.presentation).not.toHaveProperty("cwd");
             expect(result.approval.presentation.scope).toEqual(reply[1].scope);
+            expect(result.loginInput).toBe(
+              includeReviewEvidence && inputMode === "terminal" ? "terminal" : undefined,
+            );
             expect(result.reviewEvidence).toBe(
               includeReviewEvidence && complete ? display : undefined,
             );
           }
         }
-        const decide = async (reviewed: boolean, decision = "allow-once", id = record.id) => {
+        const decide = async (
+          decision = "allow-once",
+          id = record.id,
+          loginGrant?: "startup" | "terminal",
+        ) => {
           const params = {
             id,
             decision,
             ...(method === "approval.resolve" ? { kind: "exec" } : {}),
-            ...(reviewed ? { reviewedOperation: "dynamic-login" } : {}),
+            ...(loginGrant ? { loginGrant } : {}),
           };
           const respond = vi.fn();
           await resolve({
@@ -497,16 +519,14 @@ describe("exec approval signed agent runtime", () => {
           });
           return respond.mock.calls[0];
         };
-        expect(await decide(false)).toMatchObject({
-          0: false,
-          2: { message: expect.stringContaining("still pending") },
-        });
+        expect(await decide("allow-once", record.id.slice(0, 8))).toMatchObject({ 0: false });
         expect((await pendingRecord(fixture)).id).toBe(record.id);
-        if (complete) {
-          expect(await decide(true, "allow-once", record.id.slice(0, 8))).toMatchObject({
-            0: false,
-          });
-          expect((await pendingRecord(fixture)).id).toBe(record.id);
+        expect(await decide("allow-always")).toMatchObject({ 0: false });
+        expect((await pendingRecord(fixture)).id).toBe(record.id);
+        const wrongGrant = inputMode === "terminal" ? "startup" : "terminal";
+        expect(await decide("allow-once", record.id, wrongGrant)).toMatchObject({ 0: false });
+        expect((await pendingRecord(fixture)).id).toBe(record.id);
+        if (cwd && inputMode === "closed") {
           if (method === "exec.approval.resolve") {
             const short = record.id.slice(0, 8);
             const other = (id: string) => {
@@ -515,37 +535,38 @@ describe("exec approval signed agent runtime", () => {
               return requestApproval(fixture, second);
             };
             const collision = await other(short);
-            expect(await decide(true, "allow-always")).toMatchObject({ 0: true });
+            expect(await decide("allow-always", record.id, "startup")).toMatchObject({ 0: true });
             expect((await pendingRecord(fixture)).id).toBe(short);
-            expect(await decide(true, "allow-always", short.slice(0, 6))).toMatchObject({
+            expect(await decide("allow-once", short.slice(0, 6))).toMatchObject({
               0: false,
             });
             expect((await pendingRecord(fixture)).id).toBe(short);
             const longer = await other(short + "-extra");
             expect(await fixture.manager.expire(short)).toBe(true);
             await collision.pending;
-            expect(await decide(true, "allow-always", short)).toMatchObject({ 0: false });
+            expect(await decide("allow-once", short)).toMatchObject({ 0: false });
             expect((await pendingRecord(fixture)).id).toBe(short + "-extra");
-            expect(await decide(false, "deny", short + "-extra")).toMatchObject({ 0: true });
+            expect(await decide("deny", short + "-extra")).toMatchObject({ 0: true });
             await longer.pending;
-            expect(await decide(true, "allow-always")).toMatchObject({ 0: true });
-            expect(await decide(true, "allow-always", record.id.slice(0, 16))).toMatchObject({
+            expect(await decide("allow-once")).toMatchObject({
+              0: false,
+              2: { details: { reason: "APPROVAL_ALREADY_RESOLVED" } },
+            });
+            expect(await decide("allow-always", record.id, "startup")).toMatchObject({ 0: true });
+            expect(await decide("allow-once", record.id.slice(0, 16))).toMatchObject({
               0: false,
             });
           } else {
-            expect(await decide(true)).toMatchObject({ 0: true });
+            expect(await decide()).toMatchObject({ 0: true });
           }
         } else {
-          for (const decision of ["allow-once", "allow-always"]) {
-            expect(await decide(true, decision)).toMatchObject({
-              0: false,
-              2: {
-                message: expect.stringContaining(cwd ? "shorter warning" : "working directory"),
-              },
-            });
-            expect((await pendingRecord(fixture)).id).toBe(record.id);
-          }
-          expect(await decide(false, "deny")).toMatchObject({ 0: true });
+          expect(await decide()).toMatchObject({ 0: false });
+          expect((await pendingRecord(fixture)).id).toBe(record.id);
+          const result =
+            inputMode === "terminal"
+              ? await decide("allow-once", record.id, "terminal")
+              : await decide("deny");
+          expect(result).toMatchObject({ 0: true });
         }
         await pending;
         if (cron) {

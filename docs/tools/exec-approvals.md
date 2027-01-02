@@ -594,8 +594,10 @@ OpenClaw rechecks policy and revocation before launching and reports results to 
 For `host=node`, prepared `command`, `rawCommand`, `cwd`, `agentId` and `sessionKey` override later changes.
 Changed `env` fails.
 
-Review startup in `openclaw approvals pending` before using `approvals resolve --reviewed-login`
-or `/approve --reviewed-login <id> allow-once`. Update your client if approval stays pending.
+For a login shell, check the startup warning, command, host, and working directory in `openclaw approvals pending`.
+To run a fixed command once, use `/approve <id> allow-once` with the full approval ID.
+A writable terminal lets the agent send more input while the command runs.
+To allow that input or save a permission, open the full request in the Control UI and review what the choice allows.
 
 ## Approval scope summaries
 

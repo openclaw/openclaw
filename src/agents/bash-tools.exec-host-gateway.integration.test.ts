@@ -223,7 +223,12 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       }
       if (registered && available) {
         expect(text).toContain('for "Nightly report" without asking, for 7 days');
-        expect(text).toContain("allow-always");
+        expect(result.details).toMatchObject({
+          allowedDecisions: expect.arrayContaining(["allow-always"]),
+        });
+        expect(text).toContain("Open the full request in OpenClaw to save this permission.");
+        expect(text).toContain(" allow-once");
+        expect(text).not.toContain(" allow-always");
       } else {
         expect(text).toContain("Review the full request");
         expect(text).not.toContain("allow-always");
@@ -359,6 +364,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect.anything(),
       expect.objectContaining({
         unavailableDecisions: expect.arrayContaining(["allow-always"]),
+        loginInput: "terminal",
         warningText: expect.stringContaining("The agent can enter additional commands"),
       }),
       { expectFinal: false },
@@ -606,6 +612,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
           command,
           host: "gateway",
           loginOperation: expect.stringMatching(/^[a-f0-9]{64}$/u),
+          loginInput: "closed",
           warningText: expect.stringContaining("even if what runs at startup changes."),
         }),
         { expectFinal: false },

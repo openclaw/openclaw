@@ -317,14 +317,19 @@ it("builds canonical exec reaction prompts without presentation controls", () =>
 it.each([undefined, "other"])("withholds login approval for destination %s", (host) => {
   const nowMs = Date.now();
   const request = {
-    ...exec({ host, loginOperation: "a".repeat(64), warningText: LOGIN_APPROVAL_WARNING }),
+    ...exec({
+      host,
+      loginOperation: "a".repeat(64),
+      loginInput: "closed",
+      warningText: LOGIN_APPROVAL_WARNING,
+    }),
     expiresAtMs: nowMs + 60_000,
   };
   const { reactionPayload, manualFallbackPayload } =
     reaction.buildApprovalReactionPendingContentForRequest({ request, nowMs });
   for (const payload of [reactionPayload, manualFallbackPayload]) {
     expect(payload.text).toContain("/approve exec-approval-123 deny");
-    expect(payload.text).not.toMatch(/allow-once|allow-always|--reviewed-login/);
+    expect(payload.text).not.toMatch(/allow-once|allow-always/);
   }
   expect(manualFallbackPayload.text).toContain("Host: unknown");
 });
@@ -334,21 +339,21 @@ it.each([LOGIN_APPROVAL_WARNING, "partial"])(
   (warningText) => {
     const nowMs = Date.now();
     const request = {
-      ...exec({ loginOperation: "a".repeat(64), warningText }),
+      ...exec({ loginOperation: "a".repeat(64), loginInput: "closed", warningText }),
       expiresAtMs: nowMs + 60_000,
     };
     const { reactionPayload, manualFallbackPayload } =
       reaction.buildApprovalReactionPendingContentForRequest({ request, nowMs });
-    expect(reactionPayload.allowedDecisions).toEqual(["deny"]);
-    expect(reactionPayload.reactionBindings.map((item) => item.decision)).toEqual(["deny"]);
+    const allowed = warningText === LOGIN_APPROVAL_WARNING ? onceAndDeny : ["deny"];
+    expect(reactionPayload.allowedDecisions).toEqual(allowed);
+    expect(reactionPayload.reactionBindings.map((item) => item.decision)).toEqual(allowed);
     for (const payload of [manualFallbackPayload, reactionPayload]) {
-      expect(payload.text).toContain(warningText);
-      expect(payload.text).not.toContain("/approve exec-approval-123 allow");
+      expect(payload.text).toContain(warningText.split("\n\n")[0]);
       expect(payload.text).toContain("/approve exec-approval-123 deny");
+      expect(payload.text).not.toContain("/approve exec-approval-123 allow-always");
       if (warningText === LOGIN_APPROVAL_WARNING) {
         expect(payload.text).toContain("/Users/test/project");
-        expect(payload.text).toContain("/approve --reviewed-login exec-approval-123 allow-once");
-        expect(payload.text).toContain("/approve --reviewed-login exec-approval-123 allow-always");
+        expect(payload.text).toContain("/approve exec-approval-123 allow-once");
         expect(payload.text).not.toContain("Allow Always is unavailable");
       } else {
         expect(payload.text).not.toContain("allow-once");
@@ -363,6 +368,7 @@ it("shows only the one-time notice alongside a one-time reply and deny reaction"
   const request = {
     ...exec({
       loginOperation: "a".repeat(64),
+      loginInput: "closed",
       warningText: LOGIN_APPROVAL_WARNING,
       ask: "always",
       scope: {
@@ -380,7 +386,7 @@ it("shows only the one-time notice alongside a one-time reply and deny reaction"
     expect(payload.text).toContain(LOGIN_APPROVAL_WARNING.split("\n\n")[0]);
     expect(payload.text).toContain("Daily report");
     expect(payload.text).toContain("7 days");
-    expect(payload.text).toContain("/approve --reviewed-login exec-approval-123 allow-once");
+    expect(payload.text).toContain("/approve exec-approval-123 allow-once");
     expect(payload.text).not.toMatch(/always allow|allow always|allow-always/i);
   }
 });

@@ -51,6 +51,7 @@ data class GatewayExecApprovalSummary(
   val externalResolutionDecisions: List<String> = emptyList(),
   val scope: GatewayApprovalScope? = null,
   val cwd: String? = null,
+  val loginInput: String? = null,
 )
 
 internal data class GatewayExecApprovalInboxState(
@@ -319,13 +320,19 @@ internal fun buildGatewayExecApprovalResolveParams(
   decision: String,
   kind: GatewayApprovalKind = GatewayApprovalKind.Exec,
   canonical: Boolean = true,
-  reviewedLogin: Boolean = false,
+  reviewed: GatewayExecApprovalSummary? = null,
 ): JsonObject =
   buildJsonObject {
     put("id", id)
     if (canonical) put("kind", kind.wireValue)
     put("decision", decision)
-    if (reviewedLogin && kind == GatewayApprovalKind.Exec && decision != "deny") put("reviewedOperation", "dynamic-login")
+    if (kind == GatewayApprovalKind.Exec && decision != "deny" && reviewed?.reviewsLogin() == true && reviewed.id == id) {
+      if (reviewed.loginInput == "terminal") {
+        put("loginGrant", "terminal")
+      } else if (decision == "allow-always") {
+        put("loginGrant", "startup")
+      }
+    }
   }
 
 internal fun parseGatewayExecApprovalListPayload(
@@ -395,7 +402,7 @@ internal fun parseGatewayExecApprovalGetPayload(
     if (snapshot is GatewayExecApprovalSnapshot.Pending && snapshot.summary.reviewsLogin() &&
       evidence != null && root.strictBoolean("canDecide") != false
     ) {
-      snapshot.copy(summary = snapshot.summary.copy(cwd = evidence.loginDirectory()))
+      snapshot.copy(summary = snapshot.summary.copy(cwd = evidence.loginDirectory(), loginInput = root.strictString("loginInput")))
     } else {
       snapshot
     }
@@ -441,7 +448,7 @@ internal fun parseLegacyGatewayExecApprovalGetPayload(
       } else {
         null
       }
-    GatewayExecApprovalSnapshot.Pending(summary.copy(cwd = directory))
+    GatewayExecApprovalSnapshot.Pending(summary.copy(cwd = directory, loginInput = command.strictString("loginInput")))
   }
 
 internal fun parseLegacyGatewayExecApprovalResolvePayload(
@@ -706,7 +713,7 @@ internal fun isWellFormedGatewayApprovalId(value: String): Boolean =
     // Valid UTF-16 pairs become supplementary code points; unmatched surrogates stay in this range.
     value.codePoints().noneMatch { it in 0xD800..0xDFFF }
 
-private val APPROVAL_GET_RESULT_KEYS = setOf("approval", "reviewEvidence", "canDecide")
+private val APPROVAL_GET_RESULT_KEYS = setOf("approval", "reviewEvidence", "loginInput", "canDecide")
 
 private val APPROVAL_RESOLVE_RESULT_KEYS = setOf("applied", "approval")
 

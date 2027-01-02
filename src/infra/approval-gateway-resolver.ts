@@ -18,7 +18,7 @@ type ResolveApprovalOverGatewayBaseParams = {
   cfg: OpenClawConfig;
   approvalId: string;
   decision: ApprovalDecision;
-  reviewedOperation?: "dynamic-login";
+  loginGrant?: ApprovalResolveParams["loginGrant"];
   channel?: string;
   accountId?: string | null;
   senderId?: string | null;
@@ -129,18 +129,15 @@ export async function resolveApprovalOverGateway(
     (channelLabel
       ? `${channelLabel} approval (${senderId ?? "unknown"})`
       : `Approval (${senderId ?? "unknown"})`);
-  const review =
-    params.decision !== "deny" && params.reviewedOperation === "dynamic-login"
-      ? { reviewedOperation: params.reviewedOperation }
-      : {};
-  if (review.reviewedOperation && (canonicalKind ?? legacyMethod ?? "exec") !== "exec") {
-    throw new Error("login review requires an exec approval");
+  const grant = params.decision !== "deny" ? params.loginGrant : undefined;
+  if (grant && (canonicalKind ?? legacyMethod ?? "exec") !== "exec") {
+    throw new Error("login permissions require an exec approval");
   }
   const canonicalResolveParams = (kind: ChannelApprovalKind): ApprovalResolveParams => ({
     id: approvalId,
     kind,
     decision: params.decision,
-    ...(kind === "exec" ? review : {}),
+    ...(grant ? { loginGrant: grant } : {}),
     ...(reviewer ? { reviewer } : {}),
   });
 
@@ -171,12 +168,12 @@ export async function resolveApprovalOverGateway(
       await gatewayClient.request(method, {
         id: approvalId,
         decision: params.decision,
-        ...(method === "exec.approval.resolve" ? review : {}),
+        ...(grant ? { loginGrant: grant } : {}),
         ...(reviewer ? { reviewer } : {}),
       });
     };
     if (
-      !review.reviewedOperation &&
+      !grant &&
       (legacyMethod === "plugin" || (!legacyMethod && approvalId.startsWith("plugin:")))
     ) {
       await requestLegacyResolve("plugin.approval.resolve");
@@ -185,11 +182,7 @@ export async function resolveApprovalOverGateway(
     try {
       await requestLegacyResolve("exec.approval.resolve");
     } catch (error) {
-      if (
-        review.reviewedOperation ||
-        allowPluginFallback !== true ||
-        !isApprovalNotFoundError(error)
-      ) {
+      if (grant || allowPluginFallback !== true || !isApprovalNotFoundError(error)) {
         throw error;
       }
       await requestLegacyResolve("plugin.approval.resolve");

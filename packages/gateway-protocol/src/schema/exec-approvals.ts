@@ -266,6 +266,7 @@ export const ExecApprovalRequestParamsSchema = closedObject({
   command: Type.Optional(NonEmptyString),
   commandArgv: Type.Optional(Type.Array(Type.String())),
   loginOperation: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
+  loginInput: Type.Optional(Type.Union([Type.Literal("closed"), Type.Literal("terminal")])),
   systemRunPlan: Type.Optional(
     closedObject({
       argv: Type.Array(Type.String()),
@@ -344,7 +345,7 @@ export const ExecApprovalRequestParamsSchema = closedObject({
 export const ExecApprovalResolveParamsSchema = closedObject({
   id: NonEmptyString,
   decision: NonEmptyString,
-  reviewedOperation: Type.Optional(Type.Literal("dynamic-login")),
+  loginGrant: Type.Optional(Type.Union([Type.Literal("terminal"), Type.Literal("startup")])),
   reviewer: Type.Optional(ApprovalChannelReviewerSchema),
   grantExpiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });

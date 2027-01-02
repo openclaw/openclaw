@@ -184,7 +184,6 @@ it.each([
       expect(h.resolutions()[0]?.[1]).toEqual({
         id: "approval-1",
         decision: "allow-once",
-        reviewedOperation: "dynamic-login",
       });
     } else {
       expect(request.options).toMatchObject([{ optionId: "deny" }]);
@@ -231,7 +230,7 @@ it.each(["current", "expired", "changed", "uncertain"])(
     expect(h.resolutions()).toEqual(
       Array.from({ length: state === "current" ? 2 : 1 }, () => [
         "exec.approval.resolve",
-        { id: details.id, decision: "allow-once", reviewedOperation: "dynamic-login" },
+        { id: details.id, decision: "allow-once" },
       ]),
     );
     expect(h.requestPermission).toHaveBeenCalledTimes(1);

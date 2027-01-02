@@ -416,6 +416,7 @@ export async function sendExecApprovalFollowupResult(
 export function buildExecApprovalPendingToolResult(params: {
   agentId?: string;
   loginOperation?: string;
+  loginInput?: "closed" | "terminal";
   scope?: ExecApprovalRegistration["scope"];
   host: "gateway" | "node";
   command: string;
@@ -468,7 +469,12 @@ export function buildExecApprovalPendingToolResult(params: {
     expiresAtMs: params.expiresAtMs,
     allowedDecisions: params.allowedDecisions ?? resolveExecApprovalAllowedDecisions(),
     ...(params.loginOperation
-      ? { loginOperation: params.loginOperation, agentId: params.agentId, scope: params.scope }
+      ? {
+          loginOperation: params.loginOperation,
+          loginInput: params.loginInput,
+          agentId: params.agentId,
+          scope: params.scope,
+        }
       : {}),
   };
   const text = params.loginOperation

@@ -11,7 +11,10 @@ import {
   validateApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
-import { loginReviewError, resolveLoginReview } from "../../infra/exec-approvals-core.js";
+import {
+  loginAuthorizationError,
+  hasCompleteLoginReview,
+} from "../../infra/exec-approvals-core.js";
 import type {
   ExecApprovalDecision,
   ExecApprovalRequestPayload,
@@ -298,6 +301,7 @@ export function createApprovalHandlers(
         ? revealed
         : approvalSnapshotForReleasedClient(revealed);
       let reviewEvidence: string | undefined;
+      let terminalInput = false;
       if (rawParams.includeReviewEvidence && creator !== false && approval.status === "pending") {
         if (approval.presentation.kind === "plugin") {
           reviewEvidence = live?.pluginReviewEvidence;
@@ -306,9 +310,10 @@ export function createApprovalHandlers(
           if (
             exec &&
             exec.expiresAtMs === approval.expiresAtMs &&
-            resolveLoginReview({ ...exec.request, expiresAtMs: exec.expiresAtMs })
+            hasCompleteLoginReview({ ...exec.request, expiresAtMs: exec.expiresAtMs })
           ) {
             reviewEvidence = exec.request.cwd ?? undefined;
+            terminalInput = exec.request.loginInput === "terminal";
           }
         }
       }
@@ -317,6 +322,7 @@ export function createApprovalHandlers(
         {
           approval,
           ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
+          ...(terminalInput ? { loginInput: "terminal" } : {}),
           ...(includeParticipation &&
           live?.participation?.creatorOnly &&
           approval.status === "pending"
@@ -332,8 +338,6 @@ export function createApprovalHandlers(
       using authority = createApprovalRequestAuthority(options);
       const validParams = validateApprovalResolveParams(rawParams);
       const resolveParams = validParams ? rawParams : null;
-      const reviewedLogin =
-        resolveParams?.reviewedOperation === "dynamic-login" && resolveParams.decision !== "deny";
       const hasReviewer = isRecord(rawParams) && "reviewer" in rawParams;
       if (hasReviewer && !resolveParams?.reviewer) {
         respondApprovalNotFound(respond);
@@ -351,7 +355,7 @@ export function createApprovalHandlers(
               client,
               getCfg: () => context.getRuntimeConfig(),
               allowApprovalRuntime: true,
-              allowTransportRef: !reviewedLogin,
+              allowTransportRef: true,
             })
           : null;
         record = prepared?.readCurrent() ?? null;
@@ -431,18 +435,19 @@ export function createApprovalHandlers(
           ? params.execApprovalManager.getLiveSnapshot(record.id)?.request
           : undefined;
       if (
-        reviewedLogin &&
-        (resolveParams.kind !== "exec" || record.id !== id || !execRequest?.loginOperation)
+        (resolveParams?.loginGrant && !execRequest?.loginOperation) ||
+        (execRequest?.loginOperation && (resolveParams?.kind !== "exec" || record.id !== id))
       ) {
         respondApprovalNotFound(respond);
         return;
       }
-      if (execRequest?.loginOperation) {
-        const message = loginReviewError(
+      if (execRequest?.loginOperation && requestedDecision) {
+        const message = loginAuthorizationError(
           execRequest,
-          reviewedLogin &&
-            (client?.internal?.approvalRuntime !== true ||
-              (Boolean(custody) && !client.internal.agentRuntimeIdentity)),
+          requestedDecision,
+          resolveParams?.loginGrant,
+          client?.internal?.approvalRuntime !== true ||
+            (Boolean(custody) && !client.internal.agentRuntimeIdentity),
         );
         if (message) {
           respond(false, undefined, { code: ErrorCodes.INVALID_REQUEST, message });

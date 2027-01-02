@@ -2,7 +2,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ApprovalSnapshot } from "../../../packages/gateway-protocol/src/schema/approvals.js";
-import { hasCompleteLoginApprovalWarning } from "../../../src/infra/exec-approvals-core.ts";
+import {
+  hasCompleteLoginApprovalWarning,
+  loginGrantForDecision,
+} from "../../../src/infra/exec-approvals-core.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -103,16 +106,6 @@ export function missingLoginTarget(
   );
 }
 
-export function reviewedLoginOperation(
-  kind: string,
-  decision: string,
-  warningText: string | null | undefined,
-) {
-  return decision !== "deny" && kind === "exec" && hasCompleteLoginApprovalWarning(warningText)
-    ? { reviewedOperation: "dynamic-login" as const }
-    : {};
-}
-
 export async function loadSystemAgentApprovalEvidence(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   id: string,
@@ -145,6 +138,7 @@ function loginOffer(approval: ExecApprovalRequest) {
     approval.createdAtMs,
     approval.expiresAtMs,
     request.warningText,
+    request.loginInput,
     request.command,
     request.host,
     request.nodeId,
@@ -161,12 +155,13 @@ export async function resolveApprovalRequest(
   decision: ExecApprovalDecision,
   presented?: ExecApprovalRequest,
 ): Promise<ApprovalOutcome | null> {
-  const review = reviewedLoginOperation(approval.kind, decision, approval.request.warningText);
+  const login =
+    decision !== "deny" && requiresLoginReview(approval.kind, approval.request.warningText);
   if (
-    (review.reviewedOperation ||
-      (presented &&
-        reviewedLoginOperation(presented.kind, decision, presented.request.warningText)
-          .reviewedOperation)) &&
+    (login ||
+      (decision !== "deny" &&
+        presented &&
+        requiresLoginReview(presented.kind, presented.request.warningText))) &&
     (!presented ||
       missingLoginTarget(approval.kind, approval.request) ||
       approval.expiresAtMs <= Date.now() ||
@@ -174,13 +169,16 @@ export async function resolveApprovalRequest(
   ) {
     throw new ApprovalChangedError("The approval changed. Review the current request.");
   }
+  const loginGrant = login
+    ? loginGrantForDecision(approval.request.loginInput, decision)
+    : undefined;
   const approvalTiming = beginControlUiInteraction("approval_resolve");
   try {
     const result = await client.request("approval.resolve", {
       id: approval.id,
       kind: approval.kind,
       decision,
-      ...review,
+      ...(loginGrant ? { loginGrant } : {}),
     });
     const recorded = readRecordedApproval(result, approval.id);
     if (recorded.status === "pending") {

@@ -558,7 +558,6 @@ export async function handleApprovalResolve<
   client: GatewayClient | null;
   reviewer?: ApprovalChannelReviewer;
   exposeAmbiguousPrefixError?: boolean;
-  requireExactId?: boolean;
   validateDecision?: (snapshot: ExecApprovalRecord<TPayload>) =>
     | {
         message: string;
@@ -604,8 +603,7 @@ export async function handleApprovalResolve<
     return;
   }
   const recordFilter = (record: ExecApprovalRecord<TPayload>) =>
-    (!params.requireExactId || record.id === params.inputId) &&
-    (custody?.authorizes(record) ?? true);
+    custody?.authorizes(record) ?? true;
   const lookup = {
     manager: params.manager,
     authority: params.authority,
@@ -616,6 +614,10 @@ export async function handleApprovalResolve<
     recordFilter,
     resolving: true,
   };
+  const matchesRequest = (record: ExecApprovalRecord<TPayload>) =>
+    params.inputId === record.id ||
+    params.decision === "deny" ||
+    !("loginOperation" in record.request && record.request.loginOperation);
   let resolved: ApprovalRecordLookupResult<TPayload>;
   try {
     resolved = await resolvePendingApprovalRecord(lookup);
@@ -639,7 +641,7 @@ export async function handleApprovalResolve<
       respondUnknownOrExpiredApproval(params.respond);
       return;
     }
-    if (resolvedRepeat.ok) {
+    if (resolvedRepeat.ok && matchesRequest(resolvedRepeat.snapshot)) {
       respondRepeatedApprovalResolution(resolvedRepeat.snapshot, params.decision, params.respond);
       return;
     }
@@ -660,6 +662,7 @@ export async function handleApprovalResolve<
   }
   using retainedSessionAccess = sessionAccess;
   if (
+    !matchesRequest(resolved.snapshot) ||
     !params.authority.isCurrent() ||
     !(
       canResolveParticipationExecApproval(resolved.snapshot, params.client) ??

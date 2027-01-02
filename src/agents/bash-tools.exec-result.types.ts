@@ -65,6 +65,7 @@ export type ExecToolDetails = {
       status: "approval-pending";
       agentId?: string;
       loginOperation?: string;
+      loginInput?: "closed" | "terminal";
       scope?: StandingGrantScope;
       approvalId: string;
       approvalSlug: string;

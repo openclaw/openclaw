@@ -84,12 +84,12 @@ describe("resolveApprovalOverGateway", () => {
     expect(result).toEqual({ applied: true, approval: recordedApproval });
   });
 
-  it("passes explicit login review through both exec resolution APIs", async () => {
+  it("passes authorization for writable input through both exec resolution APIs", async () => {
     const params = {
       cfg: {},
       approvalId: "approval-1",
       decision: "allow-once" as const,
-      reviewedOperation: "dynamic-login" as const,
+      loginGrant: "terminal" as const,
     };
     await resolveApprovalOverGateway({ ...params, approvalKind: "exec" });
     await resolveApprovalOverGateway({ ...params, resolveMethod: "exec" });
@@ -103,12 +103,12 @@ describe("resolveApprovalOverGateway", () => {
           id: "approval-1",
           kind: "exec",
           decision: "allow-once",
-          reviewedOperation: "dynamic-login",
+          loginGrant: "terminal",
         },
       ],
       [
         "exec.approval.resolve",
-        { id: "approval-1", decision: "allow-once", reviewedOperation: "dynamic-login" },
+        { id: "approval-1", decision: "allow-once", loginGrant: "terminal" },
       ],
     ]);
   });

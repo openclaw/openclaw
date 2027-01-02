@@ -220,6 +220,7 @@ final class NodeAppModel {
         // Discovery provenance is transient: cached approvals must rediscover their
         // source under the current operator before contributing session attention.
         fileprivate(set) var loginCwd: String?
+        fileprivate(set) var loginInput: String?
         var attentionSource: ApprovalAttentionSource?
         var createdAtMs: Double?
 
@@ -254,6 +255,7 @@ final class NodeAppModel {
         func withLoginDirectory(from data: Data) -> Self {
             var prompt = self
             prompt.loginCwd = nil
+            prompt.loginInput = nil
             guard self.requiresLoginReview,
                   let detail = try? JSONDecoder().decode(LegacyExecApprovalGetResult.self, from: data),
                   ExecApprovalIdentifier.matches(detail.id, self.id),
@@ -266,6 +268,7 @@ final class NodeAppModel {
                   operation.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
             else { return prompt }
             prompt.loginCwd = ExecLoginReview.directory(detail.cwd)
+            prompt.loginInput = detail.loginInput
             return prompt
         }
 
@@ -381,6 +384,7 @@ final class NodeAppModel {
     private struct LegacyExecApprovalGetResult: Decodable {
         let cwd: String?
         let loginOperation: String?
+        let loginInput: String?
         let scope: ApprovalScope?
         let id: String
         let commandText: String
@@ -9931,6 +9935,7 @@ extension NodeAppModel {
                 }
                 if prompt.requiresLoginReview {
                     prompt.loginCwd = ExecLoginReview.directory(result.reviewevidence)
+                    prompt.loginInput = result.logininput
                 }
                 return .loaded(prompt)
             case .allowed, .denied, .expired, .cancelled:
@@ -10049,7 +10054,7 @@ extension NodeAppModel {
             approvalKind: prompt.kind,
             decision: decision,
             expectedGatewayStableID: prompt.gatewayStableID,
-            reviewedLogin: loginReview && decision != "deny",
+            loginPrompt: loginReview ? reviewedPrompt : nil,
             systemReviewGeneration: loginReview ? self.operatorAuthorityGeneration :
                 (systemReview ? reviewedPrompt?.attentionSource?.authorityGeneration : nil),
             resolutionAttempt: resolutionAttempt)
@@ -10084,7 +10089,7 @@ extension NodeAppModel {
         decision: String,
         expectedGatewayStableID: String,
         sourceReason: String? = nil,
-        reviewedLogin: Bool = false,
+        loginPrompt: ExecApprovalPrompt? = nil,
         systemReviewGeneration: UInt64? = nil,
         resolutionAttempt: ExecApprovalResolutionAttempt) async -> ExecApprovalResolutionOutcome
     {
@@ -10143,18 +10148,24 @@ extension NodeAppModel {
 
         let response: Result<Data, Error>
         do {
-            let reviewedOperation = reviewedLogin && approvalKind == .exec && approvalDecision != .deny
-                ? "dynamic-login" : nil
+            var loginGrant: AnyCodable?
+            if let loginPrompt, approvalKind == .exec, approvalDecision != .deny {
+                if loginPrompt.loginInput == "terminal" {
+                    loginGrant = AnyCodable("terminal")
+                } else if approvalDecision.rawValue == "allow-always" {
+                    loginGrant = AnyCodable("startup")
+                }
+            }
             let payloadJSON = try rpcFamily == .legacy
                 ? Self.encodePayload(ExecApprovalResolveParams(
                     id: approvalID,
                     decision: approvalDecision.rawValue,
-                    reviewedoperation: reviewedOperation))
+                    logingrant: loginGrant))
                 : Self.encodePayload(ApprovalResolveParams(
                     id: approvalID,
                     kind: approvalKind,
                     decision: approvalDecision,
-                    reviewedoperation: reviewedOperation))
+                    logingrant: loginGrant))
             response = try await .success(self.operatorGateway.request(
                 method: rpcFamily == .legacy ? "exec.approval.resolve" : "approval.resolve",
                 paramsJSON: payloadJSON,

@@ -1173,7 +1173,7 @@ describe("registerSlackInteractionEvents", () => {
           approvalId: id,
           approvalKind: "exec" as const,
           decision,
-          ...(decision === "allow-once" ? { reviewedOperation: "dynamic-login" as const } : {}),
+          ...(decision === "allow-once" ? { loginGrant: "terminal" as const } : {}),
         },
       })),
     };
@@ -1210,7 +1210,7 @@ describe("registerSlackInteractionEvents", () => {
     expect(resolveApproval).not.toHaveBeenCalled();
     await approve(value!);
     await approve(value!);
-    expectApproval(ctx.cfg, { reviewedOperation: "dynamic-login" });
+    expectApproval(ctx.cfg, { loginGrant: "terminal" });
     expect(resolveApproval).toHaveBeenCalledOnce();
     const cut = await slackApprovalNativeRuntime.presentation.buildPendingPayload({
       ...params,

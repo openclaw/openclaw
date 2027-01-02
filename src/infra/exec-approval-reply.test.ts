@@ -48,9 +48,10 @@ function approvalButtons(approvalId: string, decisions: string[]) {
 }
 
 describe("exec approval reply helpers", () => {
-  it("offers reviewed commands, keeping generic controls limited to denial", () => {
+  it("offers only closed-input one-time decisions and denial in generic controls", () => {
     const params = {
       loginOperation: "a".repeat(64),
+      loginInput: "closed" as const,
       warningText: LOGIN_APPROVAL_WARNING,
       expiresAtMs: 200,
       nowMs: 100,
@@ -61,9 +62,14 @@ describe("exec approval reply helpers", () => {
     expect(missing.text).toContain("Review the full request");
     const offer = typedPending({ ...params, cwd: "/home/dev/work" });
     expect(offer.text).toContain("/home/dev/work");
-    expect(offer.text).toContain("/approve --reviewed-login req-1 allow-once");
-    expect(offer.presentation).toMatchObject(approvalButtons("req-1", ["deny"]));
-    expect(offer.text).toContain(LOGIN_APPROVAL_WARNING);
+    expect(offer.text).toContain("/approve req-1 allow-once");
+    expect(offer.presentation).toMatchObject(approvalButtons("req-1", ["allow-once", "deny"]));
+    expect(offer.text).toContain(LOGIN_APPROVAL_WARNING.split("\n\n")[0]);
+    expect(offer.text).not.toContain("allow-always");
+    expect(offer.text).toContain("Open the full request in OpenClaw to save this permission.");
+    const terminal = typedPending({ ...params, cwd: "/work", loginInput: "terminal" });
+    expect(terminal.presentation).toMatchObject(approvalButtons("req-1", ["deny"]));
+    expect(terminal.text).not.toContain("allow-once");
     for (const limited of [{ allowedDecisions: ["allow-once", "deny"] } as const, { nowMs: 200 }]) {
       const reply = typedPending({
         ...params,

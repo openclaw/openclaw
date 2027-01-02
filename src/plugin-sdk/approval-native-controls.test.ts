@@ -47,7 +47,7 @@ describe("native approval controls", () => {
       approvalId: "request",
       approvalKind: "exec",
       decision: "allow-once",
-      reviewedOperation: "dynamic-login",
+      loginGrant: "terminal",
     } as const;
     const view = {
       approvalId: "request",
@@ -56,7 +56,7 @@ describe("native approval controls", () => {
       actions: [
         { action },
         { action: { ...action, decision: "deny" } },
-        { action: { ...action, decision: "allow-always", reviewedOperation: undefined } },
+        { action: { ...action, decision: "allow-always", loginGrant: undefined } },
         { action: { ...action, approvalId: "other", decision: "allow-always" } },
       ],
     } as const;

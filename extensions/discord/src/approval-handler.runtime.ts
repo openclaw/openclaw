@@ -307,7 +307,8 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
           (view.commandPreview?.length ?? 0) > PENDING_PREVIEW_LIMIT);
       const login =
         view.approvalKind === "exec" &&
-        view.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation);
+        Boolean(loginApprovalDisplay(view)) &&
+        view.actions.some(({ decision }) => decision !== "deny");
       const incomplete = login && (shortened || (view.warningText?.length ?? 0) > 1000);
       let loginNonce = login && !incomplete ? discordLoginControls.createToken() : undefined;
       let container = createApprovalContainer(

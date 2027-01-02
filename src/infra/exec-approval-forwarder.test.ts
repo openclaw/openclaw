@@ -688,15 +688,16 @@ describe("exec approval forwarder", () => {
       await flushPendingDelivery();
       const text = getFirstDeliveryText(deliver);
       expect(requireFirstPayload(deliver).channelData?.execApproval).toMatchObject({
-        allowedDecisions: ["deny"],
+        allowedDecisions:
+          warningText === LOGIN_APPROVAL_WARNING && cwd ? ["allow-once", "deny"] : ["deny"],
       });
       expect(text).toContain(warningText.split("\n\n")[0]);
       expect(text).not.toMatch(/always allow|allow always|allow-always/i);
       if (warningText === LOGIN_APPROVAL_WARNING && cwd) {
         expect(text).toContain(cwd);
         expect(text).toContain("Scope: Send to 3 recipients via email (external)");
-        expect(text.indexOf("Scope:")).toBeLessThan(text.indexOf("/approve --reviewed-login"));
-        expect(text).toContain("/approve --reviewed-login req-1 allow-once|deny");
+        expect(text.indexOf("Scope:")).toBeLessThan(text.indexOf("/approve req-1"));
+        expect(text).toContain("/approve req-1 allow-once|deny");
       } else {
         expect(text).not.toContain("allow-once");
         expect(text).toContain("Review the full request");

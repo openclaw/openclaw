@@ -18,6 +18,7 @@ export type ExecApprovalRequestPayload = {
   command: string;
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
+  loginInput?: "terminal" | "closed";
   streamProposal?: StreamApprovalProposal;
   scope?: PluginApprovalPresentationScope | null;
   cwd?: string | null;
@@ -219,6 +220,9 @@ export function parseApprovalRequested(
             ...source,
             command,
             warningText: readStringValue(request.warningText) ?? null,
+            ...(request.loginInput === "terminal" || request.loginInput === "closed"
+              ? { loginInput: request.loginInput }
+              : {}),
             streamProposal: parseStreamProposal(request.streamProposal),
             cwd: readStringValue(request.cwd) ?? null,
             envKeys: isStringArray(request.envKeys) ? request.envKeys : undefined,

@@ -18,7 +18,7 @@ import { msTeamsApprovalControls } from "./approval-card-actions.js";
 export type MSTeamsApprovalActionToken = {
   token: string;
   decision: ExecApprovalDecision;
-  reviewedOperation?: "dynamic-login";
+  loginGrant?: "startup" | "terminal";
 };
 
 export type MSTeamsPendingApprovalCard = {
@@ -122,8 +122,8 @@ export function buildMSTeamsPendingApprovalCard(params: {
     actionTokens.push({
       token,
       decision,
-      ...(action?.type === "approval" && action.reviewedOperation
-        ? { reviewedOperation: action.reviewedOperation }
+      ...(action?.type === "approval" && action.loginGrant
+        ? { loginGrant: action.loginGrant }
         : {}),
     });
     return {
