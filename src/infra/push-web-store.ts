@@ -176,10 +176,7 @@ export function setWebPushSubscriptionPreferences(
         captured,
         guard,
       ),
-    (previous, changed) =>
-      previous && changed
-        ? { ...previous, devicePreferences: normalizeWebPushDevicePreferences(input.preferences) }
-        : previous,
+    (previous, saved) => (previous && saved ? { ...previous, devicePreferences: saved } : previous),
   );
 }
 

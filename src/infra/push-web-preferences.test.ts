@@ -6,6 +6,7 @@ import {
   resolveEffectiveWebPushPreferences,
   webPushAgentAllowed,
   webPushCategoryEnabled,
+  webPushDeviceCategoryMayNotify,
 } from "./push-web-preferences.js";
 
 describe("Web Push notification preferences", () => {
@@ -16,13 +17,46 @@ describe("Web Push notification preferences", () => {
       agentFinished: false,
       agentQuestion: false,
       humanMentioned: false,
+      scheduledTaskFinished: false,
       scheduledTaskFailed: false,
       accountSecurity: true,
     });
-    expect(
-      normalizeWebPushNotificationPreferences({ categories: { approvalRequested: false } })
-        .categories.accountSecurity,
-    ).toBe(true);
+    const normalizedLegacy = normalizeWebPushNotificationPreferences({
+      categories: { approvalRequested: false },
+    });
+    expect(normalizedLegacy.categories.accountSecurity).toBe(true);
+    expect(normalizedLegacy.categories.scheduledTaskFinished).toBe(false);
+
+    const savedOptIn = normalizeWebPushNotificationPreferences({
+      categories: { scheduledTaskFinished: true },
+    });
+    const preservedOnOlderWrite = normalizeWebPushNotificationPreferences(
+      {
+        categories: {
+          approvalRequested: true,
+          agentFinished: false,
+          agentQuestion: false,
+          scheduledTaskFailed: false,
+        },
+        detailLevel: "identified",
+      },
+      savedOptIn,
+    );
+    expect(preservedOnOlderWrite.categories.scheduledTaskFinished).toBe(true);
+    expect(preservedOnOlderWrite.detailLevel).toBe("identified");
+    const explicitDisable = normalizeWebPushNotificationPreferences(
+      {
+        categories: {
+          approvalRequested: true,
+          agentFinished: false,
+          agentQuestion: false,
+          scheduledTaskFinished: false,
+          scheduledTaskFailed: false,
+        },
+      },
+      savedOptIn,
+    );
+    expect(explicitDisable.categories.scheduledTaskFinished).toBe(false);
   });
 
   it("applies per-device overrides without changing user defaults", () => {
@@ -40,17 +74,38 @@ describe("Web Push notification preferences", () => {
       device: {
         enabled: true,
         label: "Slot 1",
-        categories: { agentQuestion: false, scheduledTaskFailed: true, humanMentioned: true },
+        categories: {
+          agentQuestion: false,
+          scheduledTaskFinished: true,
+          scheduledTaskFailed: true,
+          humanMentioned: true,
+        },
       },
     });
 
     expect(effective.label).toBe("Slot 1");
     expect(effective.detailLevel).toBe("identified");
     expect(webPushCategoryEnabled(effective, "agent-question")).toBe(false);
+    expect(webPushCategoryEnabled(effective, "scheduled-task-finished")).toBe(true);
     expect(webPushCategoryEnabled(effective, "scheduled-task-failed")).toBe(true);
     expect(webPushCategoryEnabled(effective, "human-mentioned")).toBe(true);
     expect(user.categories.agentQuestion).toBe(true);
+    expect(user.categories.scheduledTaskFinished).toBe(false);
     expect(user.categories.humanMentioned).toBe(false);
+    expect(
+      webPushDeviceCategoryMayNotify(
+        { enabled: true, label: "" },
+        "scheduled-task-finished",
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      webPushDeviceCategoryMayNotify(
+        { enabled: true, label: "", categories: { scheduledTaskFinished: true } },
+        "scheduled-task-finished",
+        false,
+      ),
+    ).toBe(true);
   });
 
   it("handles overnight quiet hours in the configured time zone", () => {
@@ -81,5 +136,61 @@ describe("Web Push notification preferences", () => {
     expect(effective.agentIds).toEqual(["main", "research"]);
     expect(webPushAgentAllowed(effective, "main")).toBe(true);
     expect(webPushAgentAllowed(effective, "other")).toBe(false);
+  });
+
+  it("preserves omitted browser scheduledTaskFinished overrides and clears them on explicit null", () => {
+    const savedOptOut = normalizeWebPushDevicePreferences({
+      enabled: true,
+      label: "Laptop",
+      categories: { scheduledTaskFinished: false },
+    });
+    expect(
+      normalizeWebPushDevicePreferences({ enabled: true, label: "Work Laptop" }, savedOptOut),
+    ).toEqual({
+      enabled: true,
+      label: "Work Laptop",
+      categories: { scheduledTaskFinished: false },
+    });
+    expect(
+      normalizeWebPushDevicePreferences(
+        { enabled: true, label: "Work Laptop", categories: { agentFinished: true } },
+        savedOptOut,
+      ),
+    ).toEqual({
+      enabled: true,
+      label: "Work Laptop",
+      categories: { agentFinished: true, scheduledTaskFinished: false },
+    });
+    expect(
+      normalizeWebPushDevicePreferences(
+        { enabled: true, label: "Work Laptop", categories: { scheduledTaskFinished: null } },
+        savedOptOut,
+      ),
+    ).toEqual({
+      enabled: true,
+      label: "Work Laptop",
+    });
+
+    const savedOptIn = normalizeWebPushDevicePreferences({
+      enabled: true,
+      label: "Phone",
+      categories: { scheduledTaskFinished: true },
+    });
+    expect(
+      normalizeWebPushDevicePreferences({ enabled: true, label: "My Phone" }, savedOptIn),
+    ).toEqual({
+      enabled: true,
+      label: "My Phone",
+      categories: { scheduledTaskFinished: true },
+    });
+    expect(
+      normalizeWebPushDevicePreferences(
+        { enabled: true, label: "My Phone", categories: { scheduledTaskFinished: null } },
+        savedOptIn,
+      ),
+    ).toEqual({
+      enabled: true,
+      label: "My Phone",
+    });
   });
 });

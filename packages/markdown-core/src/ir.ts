@@ -337,6 +337,35 @@ export function findMarkdownTableRanges(markdown: string): Array<{ start: number
   }));
 }
 
+export function collectMarkdownImageDestinations(markdown: string): string[] {
+  if (!markdown.includes("![")) {
+    return [];
+  }
+  const parser = createMarkdownIt({
+    linkify: false,
+    autolink: false,
+    tableMode: "block",
+    allowAllLinkSchemes: true,
+  });
+  const destinations: string[] = [];
+  const visit = (tokens: ReturnType<MarkdownItParser["parse"]>) => {
+    for (const token of tokens) {
+      if (token.type === "image") {
+        const rawSrc = token.attrGet("src");
+        const src = typeof rawSrc === "string" ? rawSrc.trim() : "";
+        if (src) {
+          destinations.push(src);
+        }
+      }
+      if (token.children && token.children.length > 0) {
+        visit(token.children);
+      }
+    }
+  };
+  visit(parser.parse(markdown, {}));
+  return destinations;
+}
+
 function preserveDunderIdentifier(state: StateInline, silent: boolean): boolean {
   const match = /^__[\p{L}_][\p{L}\p{N}_]*__/u.exec(state.src.slice(state.pos, state.posMax));
   if (!match) {

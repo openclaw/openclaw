@@ -212,6 +212,7 @@ export type CronRunOutcome = {
   terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   summary?: string;
+  hasFinalOutput?: boolean;
   conflictNotice?: string;
   result?: AutomationResult;
   checks?: AutomationChecks;
@@ -235,6 +236,8 @@ export type CronRunDeliveryResult = {
   deliverySuppressionReason?: NormalizeReplySkipReason;
   deliveryState?: CronResolvedDeliveryState;
   delivery?: CronDeliveryTrace;
+  finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+  finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
 };
 
 export type CronTriggerEvalOutcome = {

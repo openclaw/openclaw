@@ -27,6 +27,7 @@ import { resolveCronStoreKeyAsync, resolveDefaultCronStorePath } from "../store/
 import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type { QuarantinedCronConfigJob } from "../types-shared.js";
 import type {
+  CronDeliveryTraceMessageTarget,
   CronWebhookDeliveryOutcome,
   CronTriggerEvaluationResult,
   CronAgentExecutionPhaseUpdate,
@@ -61,10 +62,16 @@ export type { CronAddOptions } from "./job-options.types.js";
 
 type CronEventContext = {
   runNotStarted?: boolean;
+  jobDeleted?: true;
   onRenewalNoticeMissed?: () => Promise<void>;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   failureNotificationDetail?: CronFailureNotificationDetail;
+  completionNotification?: {
+    hasFinalOutput?: boolean;
+    finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+    finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
+  };
 };
 
 export function cronFailureNotificationEventContext(

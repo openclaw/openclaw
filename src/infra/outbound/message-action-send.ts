@@ -624,6 +624,7 @@ export async function executeMessageSend(
           accountId: accountId ?? undefined,
           handledBy: "plugin",
           payload,
+          deliveredPayloads: [sendPayload.payload],
           ...(sessionRoute ? { sessionRoute } : {}),
           dryRun,
         }),

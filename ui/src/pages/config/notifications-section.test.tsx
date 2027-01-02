@@ -3,13 +3,24 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { WebPushNotificationPreferences } from "../../../../packages/gateway-protocol/src/schema/push.js";
+import type {
+  WebPushDevicePreferences,
+  WebPushDevicePreferencesInput,
+  WebPushNotificationPreferences,
+  WebPushNotificationPreferencesInput,
+} from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import type { ApplicationContext } from "../../app/context-types.ts";
 import { createNativeNotificationsCapability } from "../../app/native-notifications.ts";
 import type { WebPushSnapshot } from "../../app/web-push.ts";
 import "../../lib/toast-host.tsx";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import {
+  createApplicationGateway,
+  createSolidApplicationContextProvider,
+} from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { NotificationAgentsRow } from "./notification-agents.tsx";
 import { NotificationsSection } from "./notifications-section.tsx";
@@ -38,7 +49,7 @@ function renderSection(props: Partial<NotificationProps>) {
 function webPush(
   loading = false,
   user: WebPushNotificationPreferences = userPreferences,
-  device: { enabled: boolean; label: string; agentIds?: string[] } = {
+  device: WebPushDevicePreferences = {
     enabled: true,
     label: "phone",
   },
@@ -54,7 +65,11 @@ function webPush(
       durableIdentity: true,
       user,
       device,
-      effective: { ...user, ...device },
+      effective: {
+        ...user,
+        ...device,
+        categories: { ...user.categories, ...device.categories },
+      },
     },
   };
 }
@@ -286,6 +301,149 @@ it("saves account mentions with pending gating and a per-browser override", asyn
     label: "phone",
     categories: { humanMentioned: false },
   });
+
+  const finishedToggle = view.getByRole("switch", { name: "Scheduled task finished" });
+  if (!(finishedToggle instanceof HTMLInputElement)) {
+    throw new Error("Expected the scheduled task finished account preference switch");
+  }
+  expect(finishedToggle.checked).toBe(false);
+  finishedToggle.click();
+  expect(onUserPreferences).toHaveBeenLastCalledWith({
+    categories: { scheduledTaskFinished: true },
+  });
+  const finishedOverride = select(container, "Scheduled task finished");
+  expect(finishedOverride.value).toBe("inherit");
+  change(finishedOverride, "on");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    categories: { scheduledTaskFinished: true },
+  });
+  change(finishedOverride, "off");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    categories: { scheduledTaskFinished: false },
+  });
+  const inheritCompletion = createDeferred();
+  onDevicePreferences.mockReturnValueOnce(inheritCompletion.promise);
+  change(finishedOverride, "inherit");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    categories: { scheduledTaskFinished: null },
+  });
+  await waitForSolid(() => expect(finishedOverride.value).toBe("inherit"));
+  inheritCompletion.resolve();
+});
+
+it("omits scheduledTaskFinished on unrelated account and browser preference edits while keeping optimistic UI state", async () => {
+  const userSave = createDeferred();
+  const deviceSave = createDeferred();
+  const onUserPreferences = vi.fn(
+    (_value: WebPushNotificationPreferencesInput, _field?: "agentIds") => userSave.promise,
+  );
+  const onDevicePreferences = vi.fn(
+    (_value: WebPushDevicePreferencesInput, _field?: "agentIds") => deviceSave.promise,
+  );
+  const view = renderSection({
+    webPush: webPush(
+      false,
+      {
+        ...userPreferences,
+        categories: { ...userPreferences.categories, scheduledTaskFinished: true },
+      },
+      {
+        enabled: true,
+        label: "phone",
+        categories: { scheduledTaskFinished: false },
+      },
+    ),
+    notificationAgents: catalog,
+    onWebPushSetUserPreferences: onUserPreferences,
+    onWebPushSetDevicePreferences: onDevicePreferences,
+  });
+  const { container } = view;
+  const groups = container.querySelectorAll(".settings-page .settings-stack .settings-group");
+  const accountGroup = expectDefined(groups[0], "account preference group");
+  const deviceGroup = expectDefined(groups[1], "device preference group");
+
+  const finishedAccountToggle = view.getByRole("switch", { name: "Scheduled task finished" });
+  expect((finishedAccountToggle as HTMLInputElement).checked).toBe(true);
+  change(select(accountGroup, "Lock-screen detail"), "detailed");
+  expect(onUserPreferences).toHaveBeenLastCalledWith({
+    ...userPreferences,
+    detailLevel: "detailed",
+  });
+  expect(
+    Object.hasOwn(
+      onUserPreferences.mock.calls.at(-1)?.[0].categories ?? {},
+      "scheduledTaskFinished",
+    ),
+  ).toBe(false);
+  await waitForSolid(() => expect((finishedAccountToggle as HTMLInputElement).checked).toBe(true));
+  userSave.resolve();
+  await waitForSolid(() =>
+    expect((finishedAccountToggle as HTMLInputElement).disabled).toBe(false),
+  );
+
+  const labelInput = expectDefined(
+    deviceGroup.querySelector<HTMLInputElement>('input[aria-label="Notification title prefix"]'),
+    "browser label input",
+  );
+  const finishedDeviceSelect = select(deviceGroup, "Scheduled task finished");
+  expect(finishedDeviceSelect.value).toBe("off");
+  labelInput.value = "Desk Mac";
+  labelInput.dispatchEvent(new Event("change"));
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    enabled: true,
+    label: "Desk Mac",
+  });
+  expect(onDevicePreferences.mock.calls.at(-1)?.[0]).not.toHaveProperty("categories");
+  await waitForSolid(() => expect(finishedDeviceSelect.value).toBe("off"));
+  deviceSave.resolve();
+  await waitForSolid(() => expect(finishedDeviceSelect.disabled).toBe(false));
+
+  onDevicePreferences.mockResolvedValueOnce(undefined);
+  change(select(deviceGroup, "Someone mentions me"), "off");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    enabled: true,
+    label: "phone",
+    categories: { humanMentioned: false },
+  });
+  expect(
+    Object.hasOwn(
+      onDevicePreferences.mock.calls.at(-1)?.[0].categories ?? {},
+      "scheduledTaskFinished",
+    ),
+  ).toBe(false);
+  await waitForSolid(() => expect(finishedDeviceSelect.disabled).toBe(false));
+
+  onDevicePreferences.mockResolvedValueOnce(undefined);
+  view.getAllByRole("button", { name: "Choose notification agents" })[1]!.click();
+  flush();
+  change(select(container, "Notify for"), "all");
+  flush();
+  view.getByRole("button", { name: "Save" }).click();
+  await waitForSolid(() => expect(view.queryByRole("dialog")).toBeNull());
+  expect(onDevicePreferences).toHaveBeenLastCalledWith(
+    {
+      enabled: true,
+      label: "phone",
+      agentIds: [],
+    },
+    "agentIds",
+  );
+  expect(onDevicePreferences.mock.calls.at(-1)?.[0]).not.toHaveProperty("categories");
+
+  const narrowCompletion = createDeferred();
+  onDevicePreferences.mockReturnValueOnce(narrowCompletion.promise);
+  change(finishedDeviceSelect, "on");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    categories: { scheduledTaskFinished: true },
+  });
+  expect(onDevicePreferences.mock.calls.at(-1)?.[0]).not.toHaveProperty("enabled");
+  expect(onDevicePreferences.mock.calls.at(-1)?.[0]).not.toHaveProperty("label");
+  await waitForSolid(() => {
+    expect(finishedDeviceSelect.value).toBe("on");
+    expect(labelInput.value).toBe("phone");
+  });
+  narrowCompletion.resolve();
+  await waitForSolid(() => expect(finishedDeviceSelect.disabled).toBe(false));
 });
 
 it("shows a confirmed agent selection before an overlapping refresh finishes", () => {
@@ -474,9 +632,11 @@ it.each([
 
 it("chooses agent names, saves stable IDs, and reopens without changing other preferences", async () => {
   const [current, setCurrent] = createSignal(webPush());
-  const save = vi.fn(
-    async (user: WebPushNotificationPreferences) => void setCurrent(webPush(false, user)),
-  );
+  const save = vi.fn(async (user: WebPushNotificationPreferencesInput) => {
+    if ("detailLevel" in user) {
+      setCurrent(webPush(false, user));
+    }
+  });
   const view = renderSection({
     get webPush() {
       return current();
@@ -525,10 +685,21 @@ it("keeps inheritance, all agents, and a nonempty specific selection distinct", 
   const [current, setCurrent] = createSignal(
     webPush(false, { ...userPreferences, agentIds: ["research"] }),
   );
-  const save = vi.fn(
-    async (device: { enabled: boolean; label: string; agentIds?: string[] }) =>
-      void setCurrent(webPush(false, { ...userPreferences, agentIds: ["research"] }, device)),
-  );
+  const save = vi.fn(async (device: WebPushDevicePreferencesInput) => {
+    if ("enabled" in device) {
+      setCurrent(
+        webPush(
+          false,
+          { ...userPreferences, agentIds: ["research"] },
+          {
+            enabled: device.enabled,
+            label: device.label,
+            agentIds: device.agentIds,
+          },
+        ),
+      );
+    }
+  });
   const view = renderSection({
     get webPush() {
       return current();
@@ -800,4 +971,401 @@ it("retires an unsaved selection with its page and connection lifetime", () => {
   flush();
   expect(view.queryByRole("dialog")).toBeNull();
   expect(save).not.toHaveBeenCalled();
+});
+
+it("holds initial Web Push status and Chat apps behind one loading boundary without re-skeletonizing on refresh", async () => {
+  const request = vi.fn(async (method: string) => {
+    if (method === "channels.status") {
+      return {
+        ts: 1,
+        channelOrder: ["telegram"],
+        channelLabels: { telegram: "Telegram" },
+        channels: {},
+        channelAccounts: { telegram: [{ accountId: "default", allowFrom: [] }] },
+        channelDefaultAccountId: { telegram: "default" },
+      };
+    }
+    if (method === "users.channelIdentity") {
+      return {
+        status: "ready",
+        accounts: [{ accountId: "default", available: true, senderIds: ["42"] }],
+      };
+    }
+    if (method === "users.prefs.get") {
+      return {
+        status: "ok",
+        entries: {
+          "notifications.channels.v1": {
+            accounts: { '["telegram","default","42"]': { enabled: true } },
+          },
+        },
+      };
+    }
+    return {};
+  });
+  const client = createTestGatewayClient(request);
+  const source = createApplicationGateway({
+    client: null,
+    phase: "connecting",
+    offlineStable: false,
+    hello: null,
+    canvasPluginSurfaceUrl: null,
+    assistantAgentId: "main",
+    sessionKey: "main",
+    lastError: null,
+    lastErrorCode: null,
+  });
+  const { wrapper: Provider } = createSolidApplicationContextProvider({
+    gateway: source.gateway,
+  } as unknown as ApplicationContext);
+  const [connected, setConnected] = createSignal(false);
+  const [current, setCurrent] = createSignal<WebPushSnapshot>({
+    supported: true,
+    canManage: false,
+    canReadPreferences: false,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+  });
+  const retired = new Promise<void>(() => {});
+  const view = mountSolid(() => (
+    <Provider>
+      <NotificationsSection
+        connected={connected()}
+        presentationRetired={() => retired}
+        webPush={current()}
+      />
+    </Provider>
+  ));
+
+  expect(
+    view.container.querySelector('.settings-loading-skeleton[aria-busy="true"]'),
+  ).not.toBeNull();
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).toBeNull();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  const initialRead = createDeferred();
+  source.publish({
+    ...source.gateway.snapshot,
+    phase: "connected",
+    client,
+    selfUser: { id: "profile-owner" },
+    hello: {
+      server: { connId: "conn-1" },
+      auth: { role: "operator", scopes: ["operator.admin"] },
+    },
+  } as unknown as typeof source.gateway.snapshot);
+  setConnected(true);
+  setCurrent({
+    supported: true,
+    canManage: true,
+    canReadPreferences: true,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+    read: initialRead.promise,
+  });
+  flush();
+
+  expect(
+    view.container.querySelector('.settings-loading-skeleton[aria-busy="true"]'),
+  ).not.toBeNull();
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).toBeNull();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  setCurrent({ ...webPush(), read: initialRead.promise });
+  initialRead.resolve();
+  await waitForSolid(() => {
+    expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+    expect(view.container.querySelector(".settings-stack")).not.toBeNull();
+    expect(view.container.textContent).toContain("Telegram · 42");
+  });
+
+  const refreshRead = createDeferred();
+  setCurrent({ ...webPush(), read: refreshRead.promise });
+  flush();
+  expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+  expect(view.container.querySelector(".settings-stack")).not.toBeNull();
+  expect(view.container.textContent).toContain("Telegram · 42");
+  refreshRead.resolve();
+});
+
+it("recovers from a rejected initial Web Push read instead of sticking on the loading skeleton", async () => {
+  const failedRead = createDeferred();
+  const retired = new Promise<void>(() => {});
+  const view = mountSolid(() => (
+    <NotificationsSection
+      connected={true}
+      presentationRetired={() => retired}
+      webPush={{
+        supported: true,
+        canManage: true,
+        canReadPreferences: true,
+        permission: "granted",
+        subscription: "unknown",
+        loading: false,
+        read: failedRead.promise,
+      }}
+    />
+  ));
+  expect(
+    view.container.querySelector('.settings-loading-skeleton[aria-busy="true"]'),
+  ).not.toBeNull();
+  failedRead.reject(new Error("Example bootstrap failure"));
+  await waitForSolid(() => {
+    expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+    expect(view.container.textContent).toContain(
+      "Couldn’t load notification preferences. Reload this page to try again.",
+    );
+  });
+});
+
+it("keeps the same Chat apps owner mounted and preserves an in-flight save when a Web Push refresh rejects", async () => {
+  const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+  onTestFinished(() => host.remove());
+  const chatSave = createDeferred();
+  let channelStatusCalls = 0;
+  const request = vi.fn(async (method: string) => {
+    if (method === "channels.status") {
+      channelStatusCalls += 1;
+      return {
+        ts: 1,
+        channelOrder: ["telegram"],
+        channelLabels: { telegram: "Telegram" },
+        channels: {},
+        channelAccounts: { telegram: [{ accountId: "default", allowFrom: [] }] },
+        channelDefaultAccountId: { telegram: "default" },
+      };
+    }
+    if (method === "users.channelIdentity") {
+      return {
+        status: "ready",
+        accounts: [{ accountId: "default", available: true, senderIds: ["42"] }],
+      };
+    }
+    if (method === "users.prefs.get") {
+      return {
+        status: "ok",
+        entries: {
+          "notifications.channels.v1": {
+            accounts: { '["telegram","default","42"]': { enabled: true } },
+          },
+        },
+      };
+    }
+    if (method === "users.prefs.set") {
+      await chatSave.promise;
+      return { status: "conflict" };
+    }
+    return {};
+  });
+  const client = createTestGatewayClient(request);
+  const source = createApplicationGateway({
+    client,
+    phase: "connected",
+    offlineStable: false,
+    selfUser: { id: "profile-owner" },
+    hello: {
+      server: { connId: "conn-1" },
+      auth: { role: "operator", scopes: ["operator.admin"] },
+    },
+    canvasPluginSurfaceUrl: null,
+    assistantAgentId: "main",
+    sessionKey: "main",
+    lastError: null,
+    lastErrorCode: null,
+  } as unknown as Parameters<typeof createApplicationGateway>[0]);
+  const { wrapper: Provider } = createSolidApplicationContextProvider({
+    gateway: source.gateway,
+  } as unknown as ApplicationContext);
+  const initialRead = createDeferred();
+  const [current, setCurrent] = createSignal<WebPushSnapshot>({
+    ...webPush(),
+    read: initialRead.promise,
+  });
+  const retired = new Promise<void>(() => {});
+  const view = mountSolid(() => (
+    <Provider>
+      <NotificationsSection
+        connected={true}
+        presentationRetired={() => retired}
+        webPush={current()}
+      />
+    </Provider>
+  ));
+  initialRead.resolve();
+  await waitForSolid(() => {
+    expect(view.container.textContent).toContain("Telegram · 42");
+  });
+  const chatToggle = expectDefined(
+    view.container.querySelector<HTMLInputElement>(
+      '[id="notifications.chatApps.enabled.telegram.default.42"] input[type="checkbox"]',
+    ),
+    "chat toggle",
+  );
+  const chatSectionBefore = chatToggle.closest("section.settings-section");
+  expect(chatSectionBefore).not.toBeNull();
+  expect(channelStatusCalls).toBe(1);
+
+  chatToggle.click();
+  await waitForSolid(() => {
+    expect(request).toHaveBeenCalledWith("users.prefs.set", expect.anything(), expect.anything());
+  });
+
+  const failedRefresh = createDeferred();
+  setCurrent({ ...webPush(), read: failedRefresh.promise });
+  flush();
+  failedRefresh.reject(new Error("Example refresh failure"));
+  await waitForSolid(() => {
+    expect(view.container.textContent).toContain(
+      "Couldn’t load notification preferences. Reload this page to try again.",
+    );
+  });
+
+  const chatSectionAfter = view.container
+    .querySelector('[id="notifications.chatApps.enabled.telegram.default.42"]')
+    ?.closest("section.settings-section");
+  expect(chatSectionAfter).toBe(chatSectionBefore);
+  expect(channelStatusCalls).toBe(1);
+
+  chatSave.resolve();
+  await waitForSolid(() => {
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  });
+});
+
+it("keeps the first-load gate armed when Settings opens offline until reconnection settles the first Web Push read", async () => {
+  let chatPrefsDelivered = false;
+  const request = vi.fn(async (method: string) => {
+    if (method === "channels.status") {
+      return {
+        ts: 1,
+        channelOrder: ["telegram"],
+        channelLabels: { telegram: "Telegram" },
+        channels: {},
+        channelAccounts: { telegram: [{ accountId: "default", allowFrom: [] }] },
+        channelDefaultAccountId: { telegram: "default" },
+      };
+    }
+    if (method === "users.channelIdentity") {
+      return {
+        status: "ready",
+        accounts: [{ accountId: "default", available: true, senderIds: ["42"] }],
+      };
+    }
+    if (method === "users.prefs.get") {
+      chatPrefsDelivered = true;
+      return {
+        status: "ok",
+        entries: {
+          "notifications.channels.v1": {
+            accounts: { '["telegram","default","42"]': { enabled: true } },
+          },
+        },
+      };
+    }
+    return {};
+  });
+  const client = createTestGatewayClient(request);
+  const source = createApplicationGateway({
+    client: null,
+    phase: "offline",
+    offlineStable: true,
+    hello: null,
+    canvasPluginSurfaceUrl: null,
+    assistantAgentId: "main",
+    sessionKey: "main",
+    lastError: "Gateway offline",
+    lastErrorCode: "offline",
+  });
+  const { wrapper: Provider } = createSolidApplicationContextProvider({
+    gateway: source.gateway,
+  } as unknown as ApplicationContext);
+  const [connected, setConnected] = createSignal(false);
+  const [current, setCurrent] = createSignal<WebPushSnapshot>({
+    supported: true,
+    canManage: false,
+    canReadPreferences: false,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+  });
+  const retired = new Promise<void>(() => {});
+  const view = mountSolid(() => (
+    <Provider>
+      <NotificationsSection
+        connected={connected()}
+        presentationRetired={() => retired}
+        webPush={current()}
+      />
+    </Provider>
+  ));
+
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  source.publish({
+    ...source.gateway.snapshot,
+    phase: "connecting",
+    offlineStable: true,
+  });
+  flush();
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+  expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  const retiredRead = createDeferred();
+  source.publish({
+    ...source.gateway.snapshot,
+    phase: "connected",
+    client,
+    selfUser: { id: "profile-owner" },
+    hello: {
+      server: { connId: "conn-1" },
+      auth: { role: "operator", scopes: ["operator.admin"] },
+    },
+  } as unknown as typeof source.gateway.snapshot);
+  setConnected(true);
+  setCurrent({
+    supported: true,
+    canManage: true,
+    canReadPreferences: true,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+    read: retiredRead.promise,
+  });
+  flush();
+
+  await waitForSolid(() => {
+    expect(chatPrefsDelivered).toBe(true);
+  });
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  const activeRead = createDeferred();
+  setCurrent({
+    supported: true,
+    canManage: true,
+    canReadPreferences: true,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+    read: activeRead.promise,
+  });
+  retiredRead.resolve();
+  flush();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  setCurrent({ ...webPush(), read: activeRead.promise });
+  activeRead.resolve();
+  await waitForSolid(() => {
+    expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(view.container.querySelector(".settings-stack")).not.toBeNull();
+    expect(view.container.textContent).toContain("Telegram · 42");
+  });
 });

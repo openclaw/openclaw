@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { normalizeCronCompletionText } from "../../cron/completion-status.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -11,6 +12,7 @@ import {
 } from "../reply-payload.js";
 import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import { endsResultRetries } from "./result-retry-policy.js";
+import { hasMeaningfulAutomationReplyPayload } from "./session-event-automation.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -93,19 +95,25 @@ export function createSessionEventReplyDelivery(params: {
   };
   const state: {
     delivered: boolean;
+    deliveredHasOutput: boolean;
+    deliveredRoutes: DeliveryContext[];
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     answerConfirmed?: boolean;
     answerMayArrive?: boolean;
     deliveryError?: string;
     summary?: string;
+    summaryHasOutput: boolean;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
+    deliveredHasOutput: false,
+    deliveredRoutes: [],
     deliveryAttempted: false,
     deliveryAmbiguous: false,
+    summaryHasOutput: false,
     get channelRoute() {
       const route = conversation()?.route;
       return route?.channel ? route : undefined;
@@ -116,8 +124,16 @@ export function createSessionEventReplyDelivery(params: {
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
-      if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
+      if (
+        kind === "final" &&
+        payload.text &&
+        !payload.isReasoning &&
+        (!payload.isStatusNotice || payload.isError)
+      ) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
+        if (!payload.isError && normalizeCronCompletionText(payload.text) !== undefined) {
+          state.summaryHasOutput = true;
+        }
       }
       let route: DeliveryContext | undefined;
       const metadata = getReplyPayloadMetadata(payload);
@@ -252,6 +268,16 @@ export function createSessionEventReplyDelivery(params: {
         const confirmed = result.ok && result.delivered && !result.ambiguous;
         state.answerConfirmed = state.answerConfirmed !== false && confirmed;
         if (confirmed) {
+          const deliveredRoute = result.deliveredRoute ?? route;
+          state.deliveredRoutes.push({
+            channel: deliveredRoute.channel,
+            ...(deliveredRoute.to ? { to: deliveredRoute.to } : {}),
+            ...(deliveredRoute.accountId ? { accountId: deliveredRoute.accountId } : {}),
+            ...(deliveredRoute.threadId !== undefined ? { threadId: deliveredRoute.threadId } : {}),
+          });
+          if (hasMeaningfulAutomationReplyPayload(payload, { includeChannelData: true })) {
+            state.deliveredHasOutput = true;
+          }
           params.onDelivered?.();
         }
       }

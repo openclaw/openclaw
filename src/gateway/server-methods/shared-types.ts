@@ -628,6 +628,13 @@ type GatewayBroadcastStateVersion = {
   health?: number;
 };
 
+export type NotificationReplyOrigin = Readonly<{
+  channel: string;
+  accountId?: string;
+  to?: string;
+  threadId?: string;
+}>;
+
 export type NotificationRunFacts = Readonly<{
   iosCompletion?: NonNullable<
     import("../../infra/agent-run-registry.types.js").AgentRunContext["iosCompletion"]
@@ -635,7 +642,16 @@ export type NotificationRunFacts = Readonly<{
   automation: boolean;
   replied?: true;
   hiddenHelper?: boolean;
-  replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
+  replyOrigin?: NotificationReplyOrigin;
+}>;
+
+export type CronNotificationFacts = Readonly<{
+  runNotStarted?: true;
+  suppressed?: true;
+  hasOutput?: true;
+  jobDeleted?: true;
+  effectiveAgentId?: string;
+  replyOrigins?: readonly NotificationReplyOrigin[];
 }>;
 
 export type GatewayBroadcastOpts = {
@@ -654,6 +670,7 @@ export type GatewayBroadcastOpts = {
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;
   notificationRun?: NotificationRunFacts;
+  cronNotification?: CronNotificationFacts;
   liveText?: {
     group: AbortSignal;
     sourceEpoch?: object;

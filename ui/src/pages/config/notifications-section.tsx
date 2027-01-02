@@ -13,14 +13,23 @@ import {
 } from "solid-js";
 import type {
   WebPushDevicePreferences,
+  WebPushDevicePreferencesInput,
   WebPushNotificationPreferences,
+  WebPushNotificationPreferencesInput,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { Icon } from "../../components/solid/icon.tsx";
-import { SettingsPage, SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsLoadingSkeleton,
+  SettingsPage,
+  SettingsRow,
+  SettingsStatus,
+} from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { t as errorText } from "../../lib/local-error-catalog.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { showToast } from "../../lib/toast.ts";
 import { ChatAppNotifications } from "./chat-app-notifications.tsx";
 import type { NotificationAgentCatalog } from "./notification-agents.tsx";
@@ -28,6 +37,8 @@ import { COMMUNICATION_SETTINGS_TARGET_IDS } from "./settings-targets.ts";
 import type { ConfigProps } from "./view-types.ts";
 import {
   DeviceNotificationPreferences,
+  omitDeviceScheduledTaskFinished,
+  omitUserScheduledTaskFinished,
   UserNotificationPreferences,
 } from "./web-push-preferences.tsx";
 
@@ -200,42 +211,92 @@ function NativeNotificationSection(props: {
   );
 }
 
-function WebPushSection(props: {
+function toOptimisticUserPreferences(
+  value: WebPushNotificationPreferencesInput,
+  previous: WebPushNotificationPreferences,
+): WebPushNotificationPreferences {
+  if (!("detailLevel" in value)) {
+    return {
+      ...previous,
+      categories: {
+        ...previous.categories,
+        scheduledTaskFinished: value.categories.scheduledTaskFinished,
+      },
+    };
+  }
+  if (
+    Object.hasOwn(value.categories, "scheduledTaskFinished") &&
+    value.categories.scheduledTaskFinished !== undefined
+  ) {
+    return value;
+  }
+  if (typeof previous.categories.scheduledTaskFinished !== "boolean") {
+    return value;
+  }
+  return {
+    ...value,
+    categories: {
+      ...value.categories,
+      scheduledTaskFinished: previous.categories.scheduledTaskFinished,
+    },
+  };
+}
+
+function toOptimisticDevicePreferences(
+  value: WebPushDevicePreferencesInput,
+  previous: WebPushDevicePreferences,
+): WebPushDevicePreferences {
+  if (!("enabled" in value)) {
+    const { categories: previousCategories, ...restPrevious } = previous;
+    const nextCategories: NonNullable<WebPushDevicePreferences["categories"]> = {
+      ...previousCategories,
+    };
+    const nextScheduledTaskFinished = value.categories.scheduledTaskFinished;
+    if (typeof nextScheduledTaskFinished === "boolean") {
+      nextCategories.scheduledTaskFinished = nextScheduledTaskFinished;
+    } else {
+      delete nextCategories.scheduledTaskFinished;
+    }
+    return Object.keys(nextCategories).length > 0
+      ? { ...restPrevious, categories: nextCategories }
+      : restPrevious;
+  }
+  const { categories, ...rest } = value;
+  const hasScheduledTaskFinished =
+    categories !== undefined &&
+    Object.hasOwn(categories, "scheduledTaskFinished") &&
+    categories.scheduledTaskFinished !== undefined;
+  const preservedScheduledTaskFinished = !hasScheduledTaskFinished
+    ? previous.categories?.scheduledTaskFinished
+    : undefined;
+  const { scheduledTaskFinished, ...restCategories } = categories ?? {};
+  const nextCategories: NonNullable<WebPushDevicePreferences["categories"]> = {
+    ...restCategories,
+    ...(typeof scheduledTaskFinished === "boolean"
+      ? { scheduledTaskFinished }
+      : typeof preservedScheduledTaskFinished === "boolean"
+        ? { scheduledTaskFinished: preservedScheduledTaskFinished }
+        : {}),
+  };
+  return Object.keys(nextCategories).length > 0 ? { ...rest, categories: nextCategories } : rest;
+}
+
+const PENDING_INITIAL_WEB_PUSH_READ = new Promise<never>(() => {});
+
+function WebPushLoadingPlaceholder() {
+  return (
+    <NotificationSection title={t("configView.notifications.title")}>
+      <SettingsLoadingSkeleton rows={3} />
+    </NotificationSection>
+  );
+}
+
+function WebPushStatusSection(props: {
   push: NonNullable<NotificationsSectionProps["webPush"]>;
   actions: NotificationsSectionProps;
+  busy: boolean;
+  onSubmit: (completion: Promise<void> | undefined) => Promise<void> | undefined;
 }) {
-  const read = createMemo(() => props.push.read);
-  const [preferences, setPreferences] = createOptimistic(() => props.push.preferences);
-  const [saving, setSaving] = createOptimistic(false, { equals: false });
-  const present = action(function* (
-    completion: Promise<void>,
-    edit?:
-      | { scope: "user"; value: WebPushNotificationPreferences }
-      | { scope: "device"; value: WebPushDevicePreferences },
-  ) {
-    setSaving(true);
-    if (edit) {
-      setPreferences((previous) =>
-        previous ? { ...previous, [edit.scope]: edit.value } : previous,
-      );
-    }
-    yield completion;
-    void refresh(preferences);
-  });
-  const submit = (
-    completion: Promise<void> | undefined,
-    edit?:
-      | { scope: "user"; value: WebPushNotificationPreferences }
-      | { scope: "device"; value: WebPushDevicePreferences },
-  ) => {
-    if (completion) {
-      onSettled(() => {
-        void present(completion, edit).catch(() => {});
-      });
-    }
-    return completion;
-  };
-  const busy = () => saving() || props.push.loading;
   const registered = () => props.push.subscription === "registered";
   const hasSubscription = () =>
     registered() ||
@@ -284,87 +345,173 @@ function WebPushSection(props: {
           ? "ok"
           : "accent";
   return (
-    <>
-      <NotificationSection
-        title={t("configView.notifications.title")}
-        description={
-          props.push.permission === "install-required" ? (
-            <p class="settings-section__desc">{t("configView.notifications.iosInstallRequired")}</p>
-          ) : undefined
-        }
-      >
-        <SettingsRow
-          setting="notifications.pushSubscription"
-          title={t("configView.notifications.status")}
-          description={statusHint()}
-          control={
-            <>
-              <SettingsStatus kind={statusKind()} label={statusLabel()} />
-              <Show
-                when={
-                  props.push.supported &&
-                  props.push.permission !== "denied" &&
-                  (props.push.canManage || hasSubscription())
-                }
-              >
-                {hasSubscription() ? (
-                  <>
+    <NotificationSection
+      title={t("configView.notifications.title")}
+      description={
+        props.push.permission === "install-required" ? (
+          <p class="settings-section__desc">{t("configView.notifications.iosInstallRequired")}</p>
+        ) : undefined
+      }
+    >
+      <SettingsRow
+        setting="notifications.pushSubscription"
+        title={t("configView.notifications.status")}
+        description={statusHint()}
+        control={
+          <>
+            <SettingsStatus kind={statusKind()} label={statusLabel()} />
+            <Show
+              when={
+                props.push.supported &&
+                props.push.permission !== "denied" &&
+                (props.push.canManage || hasSubscription())
+              }
+            >
+              {hasSubscription() ? (
+                <>
+                  <button
+                    class="btn"
+                    disabled={props.busy || !props.actions.connected}
+                    onClick={() => void props.onSubmit(props.actions.onWebPushUnsubscribe?.())}
+                  >
+                    <Icon name="x" /> {t("configView.notifications.unsubscribe")}
+                  </button>
+                  <Show when={registered() && props.push.canManage}>
                     <button
                       class="btn"
-                      disabled={busy() || !props.actions.connected}
-                      onClick={() => void submit(props.actions.onWebPushUnsubscribe?.())}
+                      disabled={props.busy || !props.actions.connected}
+                      onClick={() => void props.onSubmit(props.actions.onWebPushTest?.())}
                     >
-                      <Icon name="x" /> {t("configView.notifications.unsubscribe")}
-                    </button>
-                    <Show when={registered() && props.push.canManage}>
-                      <button
-                        class="btn"
-                        disabled={busy() || !props.actions.connected}
-                        onClick={() => void submit(props.actions.onWebPushTest?.())}
-                      >
-                        <Icon name="send" /> {t("configView.notifications.testAllBrowsers")}
-                      </button>
-                    </Show>
-                  </>
-                ) : (
-                  <Show when={props.push.canManage}>
-                    <button
-                      class="btn primary"
-                      disabled={busy() || !props.actions.connected}
-                      onClick={() => void submit(props.actions.onWebPushSubscribe?.())}
-                    >
-                      <Show when={busy()}>
-                        <span class="btn__spinner" aria-hidden="true" />
-                      </Show>
-                      {t(
-                        busy()
-                          ? "configView.notifications.subscribing"
-                          : "configView.notifications.enable",
-                      )}
+                      <Icon name="send" /> {t("configView.notifications.testAllBrowsers")}
                     </button>
                   </Show>
-                )}
-              </Show>
-            </>
-          }
-        />
-        <Show when={props.push.error}>
-          <div class="settings-row" data-settings-info>
-            <div class="settings-row__text">
-              <span class="cfg-field__error" role="alert">
-                {formatUiExternalText(props.push.error)}
-              </span>
-            </div>
+                </>
+              ) : (
+                <Show when={props.push.canManage}>
+                  <button
+                    class="btn primary"
+                    disabled={props.busy || !props.actions.connected}
+                    onClick={() => void props.onSubmit(props.actions.onWebPushSubscribe?.())}
+                  >
+                    <Show when={props.busy}>
+                      <span class="btn__spinner" aria-hidden="true" />
+                    </Show>
+                    {t(
+                      props.busy
+                        ? "configView.notifications.subscribing"
+                        : "configView.notifications.enable",
+                    )}
+                  </button>
+                </Show>
+              )}
+            </Show>
+          </>
+        }
+      />
+      <Show when={props.push.error}>
+        <div class="settings-row" data-settings-info>
+          <div class="settings-row__text">
+            <span class="cfg-field__error" role="alert">
+              {formatUiExternalText(props.push.error)}
+            </span>
           </div>
-        </Show>
-      </NotificationSection>
+        </div>
+      </Show>
+    </NotificationSection>
+  );
+}
+
+function WebPushSection(props: {
+  push: NonNullable<NotificationsSectionProps["webPush"]>;
+  actions: NotificationsSectionProps;
+  awaitingInitialBootstrap: boolean;
+}) {
+  const read = createMemo(() =>
+    props.awaitingInitialBootstrap ? PENDING_INITIAL_WEB_PUSH_READ : props.push.read,
+  );
+  const initialStatusPending = () =>
+    props.push.supported &&
+    props.push.subscription === "unknown" &&
+    !props.push.preferences &&
+    !props.push.error &&
+    (props.awaitingInitialBootstrap || props.push.read !== undefined);
+  const [preferences, setPreferences] = createOptimistic(() => props.push.preferences);
+  const [saving, setSaving] = createOptimistic(false, { equals: false });
+  const present = action(function* (
+    completion: Promise<void>,
+    edit?:
+      | { scope: "user"; value: WebPushNotificationPreferencesInput }
+      | { scope: "device"; value: WebPushDevicePreferencesInput },
+  ) {
+    setSaving(true);
+    if (edit) {
+      setPreferences((previous) =>
+        previous
+          ? edit.scope === "user"
+            ? { ...previous, user: toOptimisticUserPreferences(edit.value, previous.user) }
+            : { ...previous, device: toOptimisticDevicePreferences(edit.value, previous.device) }
+          : previous,
+      );
+    }
+    yield completion;
+    void refresh(preferences);
+  });
+  const submit = (
+    completion: Promise<void> | undefined,
+    edit?:
+      | { scope: "user"; value: WebPushNotificationPreferencesInput }
+      | { scope: "device"; value: WebPushDevicePreferencesInput },
+  ) => {
+    if (completion) {
+      onSettled(() => {
+        void present(completion, edit).catch(() => {});
+      });
+    }
+    return completion;
+  };
+  const busy = () => saving() || props.push.loading;
+  return (
+    <>
+      <Show when={!initialStatusPending()}>
+        <WebPushStatusSection
+          push={props.push}
+          actions={props.actions}
+          busy={busy()}
+          onSubmit={(completion) => submit(completion)}
+        />
+      </Show>
       <Errored
         fallback={() => (
-          <SettingsRow info title={t("configView.notifications.preferencesUnavailable")} />
+          <>
+            <Show when={initialStatusPending()}>
+              <WebPushStatusSection
+                push={props.push}
+                actions={props.actions}
+                busy={busy()}
+                onSubmit={(completion) => submit(completion)}
+              />
+            </Show>
+            <SettingsRow info title={t("configView.notifications.preferencesUnavailable")} />
+          </>
         )}
       >
-        <Loading on={props.push.read} fallback={null}>
+        <Loading
+          on={props.push.read}
+          fallback={
+            <Show when={initialStatusPending()}>
+              <WebPushLoadingPlaceholder />
+            </Show>
+          }
+        >
           {(latest(read), null)}
+          <Show when={initialStatusPending()}>
+            <WebPushStatusSection
+              push={props.push}
+              actions={props.actions}
+              busy={busy()}
+              onSubmit={(completion) => submit(completion)}
+            />
+          </Show>
           <Show when={props.push.canReadPreferences && latest(preferences)}>
             {(current) => (
               <div class="settings-stack">
@@ -379,7 +526,7 @@ function WebPushSection(props: {
                     preferences={current().user}
                     onSaveAgents={(ids) =>
                       props.actions.onWebPushSetUserPreferences?.(
-                        { ...current().user, agentIds: ids ?? [] },
+                        { ...omitUserScheduledTaskFinished(current().user), agentIds: ids ?? [] },
                         "agentIds",
                       )
                     }
@@ -406,7 +553,7 @@ function WebPushSection(props: {
                   preferences={current().device}
                   onSaveAgents={(agentIds) =>
                     props.actions.onWebPushSetDevicePreferences?.(
-                      { ...current().device, agentIds },
+                      { ...omitDeviceScheduledTaskFinished(current().device), agentIds },
                       "agentIds",
                     )
                   }
@@ -427,6 +574,70 @@ function WebPushSection(props: {
 }
 
 export function NotificationsSection(props: NotificationsSectionProps) {
+  const context = useOptionalApplication();
+  const gateway = context ? projectOwner(context.gateway, (owner) => owner.snapshot) : null;
+  const isUnsettledWebPush = (push: NotificationsSectionProps["webPush"]) =>
+    Boolean(
+      !props.nativeNotifications &&
+      push &&
+      push.supported &&
+      push.subscription === "unknown" &&
+      !push.preferences &&
+      !push.error,
+    );
+  const awaitingInitialBootstrap = createMemo(() => {
+    const push = props.webPush;
+    if (!isUnsettledWebPush(push) || push?.read) {
+      return false;
+    }
+    const snapshot = gateway?.read();
+    return (
+      (!snapshot?.offlineStable &&
+        (snapshot?.phase === "connecting" || snapshot?.phase === "starting")) ||
+      (snapshot?.phase === "connected" && snapshot.client !== null)
+    );
+  });
+  let webPushSettledOnce = false;
+  const initialWebPushPending = createMemo(
+    () => {
+      if (webPushSettledOnce) {
+        return false;
+      }
+      const push = props.webPush;
+      if (props.nativeNotifications || !push || !push.supported) {
+        webPushSettledOnce = true;
+        return false;
+      }
+      if (push.read) {
+        const activeRead = push.read;
+        const settleIfCurrent = () => {
+          const current = props.webPush;
+          if (
+            props.nativeNotifications ||
+            !current ||
+            !current.supported ||
+            !isUnsettledWebPush(current) ||
+            current.read === activeRead
+          ) {
+            webPushSettledOnce = true;
+            return false;
+          }
+          return PENDING_INITIAL_WEB_PUSH_READ;
+        };
+        return activeRead.then(settleIfCurrent, settleIfCurrent);
+      }
+      if (!isUnsettledWebPush(push)) {
+        webPushSettledOnce = true;
+        return false;
+      }
+      if (gateway) {
+        return PENDING_INITIAL_WEB_PUSH_READ;
+      }
+      webPushSettledOnce = true;
+      return false;
+    },
+    { loadingValue: true },
+  );
   return (
     <SettingsPage>
       <Show
@@ -451,13 +662,19 @@ export function NotificationsSection(props: NotificationsSectionProps) {
               </NotificationSection>
             }
           >
-            {(push) => <WebPushSection push={push()} actions={props} />}
+            {(push) => (
+              <WebPushSection
+                push={push()}
+                actions={props}
+                awaitingInitialBootstrap={awaitingInitialBootstrap()}
+              />
+            )}
           </Show>
         }
       >
         {(native) => <NativeNotificationSection native={native()} actions={props} />}
       </Show>
-      <ChatAppNotifications />
+      <ChatAppNotifications deferRender={initialWebPushPending()} />
     </SettingsPage>
   );
 }

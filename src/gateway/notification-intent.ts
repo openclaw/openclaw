@@ -3,15 +3,21 @@ import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import type {
   WebPushDetailLevel,
   WebPushNotificationCategory,
 } from "../../packages/gateway-protocol/src/schema/push.js";
+import {
+  holdsRetainedCronRun,
+  retainedCronRunBaseKey,
+} from "../config/sessions/cron-run-retention.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { redactToolPayloadText } from "../logging/redact.js";
+import { isCronSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
@@ -19,7 +25,11 @@ import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
-import type { NotificationRunFacts } from "./server-methods/shared-types.js";
+import { canReadSessionlessCronHistory } from "./server-methods/cron-visibility.js";
+import type {
+  NotificationReplyOrigin,
+  NotificationRunFacts,
+} from "./server-methods/shared-types.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import type { prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import type { SessionSharingTarget } from "./session-sharing-target.types.js";
@@ -52,6 +62,10 @@ export type NotificationIntent = {
   labelsSession?: boolean;
   tag: string;
   path?: string;
+  resolvePath?: (
+    cfg: OpenClawConfig,
+    snapshot?: { sessions: ReadonlyMap<string, { target: SessionSharingTarget | null }> },
+  ) => string | undefined;
   agentId?: string;
   accountWide?: true;
   sessionKeys: readonly string[];
@@ -63,6 +77,7 @@ export type NotificationIntent = {
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
   replyOrigin?: NotificationRunFacts["replyOrigin"];
+  replyOrigins?: readonly NotificationReplyOrigin[];
   iosCompletion?: NotificationRunFacts["iosCompletion"];
   detail?: string;
   summarySource?: NotificationSummarySource;
@@ -113,6 +128,83 @@ function readChatMessageText(message: unknown): string | undefined {
     : text || undefined;
 }
 
+type DeletedCronCompletionDestination =
+  | { kind: "session"; sessionKey: string }
+  | { kind: "activity" };
+
+function resolveDeletedCronCompletionDestination(params: {
+  runSessionKey?: string;
+  lookupTarget: (sessionKey: string) => SessionSharingTarget | null;
+}): DeletedCronCompletionDestination {
+  const { runSessionKey, lookupTarget } = params;
+  if (runSessionKey && !isCronSessionKey(runSessionKey) && lookupTarget(runSessionKey)) {
+    return { kind: "session", sessionKey: runSessionKey };
+  }
+  return { kind: "activity" };
+}
+
+function buildCronAutomationIntentBase(params: {
+  event: string;
+  payload: unknown;
+  value: Record<string, unknown>;
+  outcome: "failed" | "finished";
+  agentId: string | undefined;
+  sessionKeys: readonly string[];
+  jobDeleted?: boolean;
+}) {
+  const { event, payload, value, outcome, sessionKeys, jobDeleted } = params;
+  const job = isRecord(value.job) ? value.job : null;
+  const jobId = normalizeOptionalString(value.jobId);
+  const jobTag = normalizeWebPushDisplayLabel(jobId) ?? outcome;
+  const jobName = normalizeWebPushDisplayLabel(job?.name);
+  const agentId =
+    outcome === "finished"
+      ? (params.agentId ?? normalizeOptionalString(job?.agentId))
+      : params.agentId;
+  const query = new URLSearchParams();
+  let runId: string | undefined;
+  if (jobId) {
+    runId =
+      normalizeOptionalString(value.runId) ??
+      (typeof value.runAtMs === "number" &&
+      Number.isSafeInteger(value.runAtMs) &&
+      value.runAtMs >= 0
+        ? createCronExecutionId(jobId, value.runAtMs)
+        : undefined);
+    if (!jobDeleted) {
+      query.set("job", jobId);
+      if (runId) {
+        query.set("run", runId);
+      }
+    }
+  }
+  const body = "Check Automations in OpenClaw.";
+  const path = jobDeleted ? "automations?activity" : `automations${query.size ? `?${query}` : ""}`;
+  return {
+    jobId,
+    agentId,
+    jobTag,
+    jobName,
+    runId,
+    base: {
+      title: outcome === "failed" ? "Automation failed" : "Automation finished",
+      ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
+      body,
+      identifiedBody:
+        agentId && jobName
+          ? `${jobName} ${outcome}. ${body}`
+          : agentId || jobName
+            ? `An automation run ${outcome}. ${body}`
+            : body,
+      path,
+      requiredScopes: [READ_SCOPE],
+      ...(agentId ? { agentId } : {}),
+      sessionKeys,
+      canReceive: sessionEventVisibility({ event, payload, agentId, sessionKeys }),
+    },
+  };
+}
+
 function sessionEventVisibility(params: {
   event: string;
   payload?: unknown;
@@ -136,6 +228,137 @@ function sessionEventVisibility(params: {
       return false;
     }
     return !(isNamedOperatorRoleEnforcementEnabled(cfg) && sessionKeys.length === 0);
+  };
+}
+
+function cronRunCompletionVisibility(params: {
+  event: string;
+  payload?: unknown;
+  jobAgentId?: string;
+  jobSessionKeys: readonly string[];
+  runSessionKey?: string;
+  runAgentId?: string;
+  jobId?: string;
+  runSessionId?: string;
+  retainedBaseSessionKey?: string;
+  jobDeleted?: boolean;
+}): NotificationIntent["canReceive"] {
+  const {
+    event,
+    payload,
+    jobAgentId,
+    jobSessionKeys,
+    runSessionKey,
+    runAgentId,
+    jobId,
+    runSessionId,
+    retainedBaseSessionKey,
+    jobDeleted,
+  } = params;
+  const owningSessionKeys = runSessionKey
+    ? jobSessionKeys.filter((key) => key !== runSessionKey)
+    : jobSessionKeys;
+  return ({ cfg, client, sessionAccess }) => {
+    const prepared = sessionAccess();
+    if (jobDeleted) {
+      const destination = resolveDeletedCronCompletionDestination({
+        runSessionKey,
+        lookupTarget: (key) => prepared.target(key),
+      });
+      if (destination.kind === "activity") {
+        if (
+          !canReadSessionlessCronHistory({
+            cfg,
+            client,
+            sharing: prepared.sharing,
+          })
+        ) {
+          return false;
+        }
+        const liveOwningSessionKeys = owningSessionKeys.filter(
+          (key) => prepared.target(key) !== null,
+        );
+        return (
+          liveOwningSessionKeys.length === 0 ||
+          canReceiveSessionEvent({
+            cfg,
+            client,
+            prepared,
+            sessionKeys: liveOwningSessionKeys,
+            ...(jobAgentId ? { agentId: jobAgentId } : {}),
+            event,
+            payload,
+          })
+        );
+      }
+      if (
+        owningSessionKeys.length > 0 &&
+        !canReceiveSessionEvent({
+          cfg,
+          client,
+          prepared,
+          sessionKeys: owningSessionKeys,
+          ...(jobAgentId ? { agentId: jobAgentId } : {}),
+          event,
+          payload,
+        })
+      ) {
+        return false;
+      }
+      return canReceiveSessionEvent({
+        cfg,
+        client,
+        prepared,
+        sessionKeys: [destination.sessionKey],
+        ...(runAgentId ? { agentId: runAgentId } : {}),
+        event,
+        payload,
+      });
+    }
+    if (owningSessionKeys.length === 0 && !runSessionKey) {
+      return canReadSessionlessCronHistory({
+        cfg,
+        client,
+        sharing: prepared.sharing,
+      });
+    }
+    if (
+      owningSessionKeys.length > 0 &&
+      !canReceiveSessionEvent({
+        cfg,
+        client,
+        prepared,
+        sessionKeys: owningSessionKeys,
+        ...(jobAgentId ? { agentId: jobAgentId } : {}),
+        event,
+        payload,
+      })
+    ) {
+      return false;
+    }
+    if (runSessionKey) {
+      let effectiveRunKey = runSessionKey;
+      if (!prepared.target(runSessionKey) && retainedBaseSessionKey && jobId && runSessionId) {
+        const base = prepared.target(retainedBaseSessionKey);
+        if (holdsRetainedCronRun(base?.entry, { jobId, sessionId: runSessionId })) {
+          effectiveRunKey = retainedBaseSessionKey;
+        }
+      }
+      if (
+        !canReceiveSessionEvent({
+          cfg,
+          client,
+          prepared,
+          sessionKeys: [effectiveRunKey],
+          ...(runAgentId ? { agentId: runAgentId } : {}),
+          event,
+          payload,
+        })
+      ) {
+        return false;
+      }
+    }
+    return true;
   };
 }
 
@@ -233,41 +456,122 @@ export function resolveEventNotificationIntent(
     };
   }
   if (event === "cron" && value.action === "finished" && value.status === "error") {
-    const job = isRecord(value.job) ? value.job : null;
-    const jobId = normalizeOptionalString(value.jobId);
-    const jobTag = normalizeWebPushDisplayLabel(jobId) ?? "failed";
-    const jobName = normalizeWebPushDisplayLabel(job?.name);
-    const query = new URLSearchParams();
-    if (jobId) {
-      query.set("job", jobId);
-      const runId =
-        normalizeOptionalString(value.runId) ??
-        (typeof value.runAtMs === "number" &&
-        Number.isSafeInteger(value.runAtMs) &&
-        value.runAtMs >= 0
-          ? createCronExecutionId(jobId, value.runAtMs)
-          : undefined);
-      if (runId) {
-        query.set("run", runId);
-      }
-    }
-    const body = "Check Automations in OpenClaw.";
+    const meta = buildCronAutomationIntentBase({
+      event,
+      payload,
+      value,
+      outcome: "failed",
+      agentId,
+      sessionKeys,
+      jobDeleted: opts?.cronNotification?.jobDeleted === true,
+    });
     return {
       category: "scheduled-task-failed",
-      title: "Automation failed",
-      ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
-      body,
-      identifiedBody:
-        agentId && jobName
-          ? `${jobName} failed. ${body}`
-          : agentId || jobName
-            ? `An automation run failed. ${body}`
-            : body,
-      tag: `openclaw-cron-failed-${jobTag}`,
-      path: `automations${query.size ? `?${query}` : ""}`,
-      requiredScopes: [READ_SCOPE],
+      tag: `openclaw-cron-failed-${meta.jobTag}`,
       urgency: "high",
-      ...routing,
+      ...meta.base,
+    };
+  }
+  if (event === "cron" && value.action === "finished" && value.status === "ok") {
+    const suppressedAnnouncementWithFinalOutput =
+      opts?.cronNotification?.hasOutput === true &&
+      value.deliveryStatus === "not-delivered" &&
+      value.deliverySuppressionReason !== undefined;
+    if (
+      opts?.cronNotification?.hasOutput !== true ||
+      opts?.cronNotification?.runNotStarted === true ||
+      opts?.cronNotification?.suppressed === true ||
+      value.triggerFired === false ||
+      value.completionStatus === "failed" ||
+      value.completionStatus === "unknown" ||
+      value.deliveryStatus === "unknown" ||
+      (!suppressedAnnouncementWithFinalOutput &&
+        (value.deliveryStatus === "not-delivered" || value.deliverySuppressionReason !== undefined))
+    ) {
+      return null;
+    }
+    const result = isRecord(value.result) ? value.result : null;
+    if (result?.outcome === "no_change") {
+      return null;
+    }
+    const jobDeleted = opts?.cronNotification?.jobDeleted === true;
+    const completionAgentId =
+      agentId ?? normalizeOptionalString(opts?.cronNotification?.effectiveAgentId);
+    const meta = buildCronAutomationIntentBase({
+      event,
+      payload,
+      value,
+      outcome: "finished",
+      agentId: completionAgentId,
+      sessionKeys,
+      jobDeleted,
+    });
+    const runTag = normalizeWebPushDisplayLabel(meta.runId);
+    const runSessionKey = normalizeOptionalString(value.sessionKey);
+    const runSessionId = normalizeOptionalString(value.sessionId);
+    const runAgentId =
+      (runSessionKey ? parseAgentSessionKey(runSessionKey)?.agentId : undefined) ?? meta.agentId;
+    const retainedBaseSessionKey =
+      runSessionKey && meta.jobId && runSessionId && runAgentId
+        ? retainedCronRunBaseKey(runSessionKey, runAgentId, {
+            jobId: meta.jobId,
+            sessionId: runSessionId,
+          })
+        : undefined;
+    const preparedSessionKeys = [
+      ...new Set(
+        [...sessionKeys, runSessionKey, retainedBaseSessionKey].filter((key): key is string =>
+          Boolean(key),
+        ),
+      ),
+    ];
+    const replyOrigins = opts?.cronNotification?.replyOrigins;
+    const resolveDeletedRunPath =
+      jobDeleted && runSessionKey && !isCronSessionKey(runSessionKey)
+        ? (
+            cfg: OpenClawConfig,
+            snapshot?: { sessions: ReadonlyMap<string, { target: SessionSharingTarget | null }> },
+          ): string => {
+            const destination = resolveDeletedCronCompletionDestination({
+              runSessionKey,
+              lookupTarget: (key) => snapshot?.sessions.get(key)?.target ?? null,
+            });
+            if (destination.kind === "activity") {
+              return "automations?activity";
+            }
+            const sessionPath = buildControlUiSessionPath({
+              namespace: "chat",
+              sessionKey: destination.sessionKey,
+              fallbackAgentId: runAgentId,
+              mainKey: cfg.session?.mainKey,
+              exactKey: true,
+            });
+            return sessionPath ? sessionPath.slice(1) : "automations?activity";
+          }
+        : undefined;
+    const { path: basePath, ...baseWithoutPath } = meta.base;
+    return {
+      category: "scheduled-task-finished",
+      tag: runTag
+        ? `openclaw-cron-finished-${meta.jobTag}-${runTag}`
+        : `openclaw-cron-finished-${meta.jobTag}`,
+      urgency: "normal",
+      ...baseWithoutPath,
+      ...(resolveDeletedRunPath ? { resolvePath: resolveDeletedRunPath } : { path: basePath }),
+      sessionKeys: preparedSessionKeys,
+      canReceive: cronRunCompletionVisibility({
+        event,
+        payload,
+        jobAgentId: meta.agentId,
+        jobSessionKeys: sessionKeys,
+        runSessionKey,
+        runAgentId,
+        jobId: meta.jobId,
+        runSessionId,
+        retainedBaseSessionKey,
+        jobDeleted,
+      }),
+      ...(replyOrigins?.length ? { replyOrigins } : {}),
     };
   }
   return null;

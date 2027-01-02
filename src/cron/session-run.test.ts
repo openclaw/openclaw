@@ -599,7 +599,8 @@ describe("scheduled session execution custody", () => {
     terminal.resolve({
       status: "completed",
       executionStarted: true,
-      delivered: false,
+      delivered: true,
+      deliveredRoutes: [{ channel: "telegram", accountId: "default", to: "42", threadId: 7 }],
       summary: "Report checked.",
       nextCheckMs: 120_000,
     });
@@ -608,10 +609,137 @@ describe("scheduled session execution custody", () => {
       summary: "Report checked.",
       sessionId: "target-session",
       sessionKey: "agent:main:scheduled",
+      finalDeliveredRoutes: [
+        { channel: "telegram", accountId: "default", to: "42", threadId: "7" },
+      ],
       nextCheck: { delayMs: 120_000 },
     });
     expect(onExecutionStarted).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    {
+      label: "committed media-only reply with delivery mode none",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+        conversationResultCommitted: true as const,
+        conversationResultHasOutput: true as const,
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: true,
+        delivered: false,
+        deliveryAttempted: false,
+      },
+    },
+    {
+      label: "committed heartbeat acknowledgement with delivery mode none",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+        conversationResultCommitted: true as const,
+        summary: "HEARTBEAT_OK",
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: false,
+        deliveryAttempted: false,
+      },
+    },
+    {
+      label: "empty completed turn with no committed conversation result",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: false,
+        deliveryAttempted: false,
+      },
+    },
+    {
+      label: "no_change outcome even when a conversation note was committed",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+        conversationResultCommitted: true as const,
+        conversationResultHasOutput: true as const,
+        automationResult: { result: { outcome: "no_change" as const } },
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: false,
+        deliveryAttempted: false,
+      },
+    },
+    {
+      label:
+        "announced acknowledgement-only markdown table preserves dedup routes while staying silent",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: true,
+        deliveredRoutes: [{ channel: "telegram", accountId: "default", to: "42", threadId: 7 }],
+        summary: "| HEARTBEAT_OK |\n| --- |",
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: true,
+        finalDeliveredRoutes: [
+          { channel: "telegram", accountId: "default", to: "42", threadId: "7" },
+        ],
+      },
+    },
+    {
+      label: "announced media-only reply preserves dedup routes and stays eligible",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: true,
+        deliveredHasOutput: true as const,
+        deliveredRoutes: [{ channel: "telegram", accountId: "default", to: "42", threadId: 7 }],
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: true,
+        delivered: true,
+        finalDeliveredRoutes: [
+          { channel: "telegram", accountId: "default", to: "42", threadId: "7" },
+        ],
+      },
+    },
+    {
+      label: "truncated quiet preview stays silent when summaryHasOutput is false",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+        summary: `\`\`\`\n${"\n".repeat(1995)}H`,
+        summaryHasOutput: false,
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: false,
+      },
+    },
+  ])(
+    "computes hasFinalOutput for $label without altering delivery status",
+    async ({ outcome, expected }) => {
+      fixture.enqueue.mockReturnValue(receipt(Promise.resolve(outcome)));
+      await expect(runCronSessionTurn(input())).resolves.toMatchObject(expected);
+    },
+  );
 
   it.each([
     { reported: true, delivered: true, state: undefined },

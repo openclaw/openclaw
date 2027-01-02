@@ -10,6 +10,10 @@ import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js
 import type { CronJob } from "../../cron/types.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
+import {
+  authorizeCurrentOperatorRoleScopes,
+  resolveGatewayOperatorRoleActor,
+} from "../operator-role-policy.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareProjectedSessionSharing } from "../session-sharing.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
@@ -22,7 +26,14 @@ type CronSessionVisibility = (
   run?: Pick<CronRunLogEntry, "sessionId" | "jobId">,
 ) => boolean;
 
-function resolveCronEntryFilter(client: GatewayClient | null, cfg: OpenClawConfig) {
+function resolveCronEntryFilter(
+  client: GatewayClient | null,
+  cfg: OpenClawConfig,
+  preparedSharing?: Pick<
+    ReturnType<typeof prepareProjectedSessionSharing>,
+    "sessionCap" | "entryFilter"
+  >,
+) {
   const identity = client?.internal?.agentRuntimeIdentity;
   if (
     (identity && getCronManagementAuthority(identity)) ||
@@ -30,10 +41,24 @@ function resolveCronEntryFilter(client: GatewayClient | null, cfg: OpenClawConfi
   ) {
     return undefined;
   }
-  const sharing = prepareProjectedSessionSharing({ client, cfg, isMember: () => false });
+  const sharing =
+    preparedSharing ?? prepareProjectedSessionSharing({ client, cfg, isMember: () => false });
   return sharing.sessionCap === "none" || sharing.sessionCap === "invited"
     ? sharing.entryFilter
     : undefined;
+}
+
+export function canReadSessionlessCronHistory(params: {
+  client: GatewayClient | null;
+  cfg: OpenClawConfig;
+  sharing?: Pick<ReturnType<typeof prepareProjectedSessionSharing>, "sessionCap" | "entryFilter">;
+}): boolean {
+  const { client, cfg, sharing } = params;
+  const operatorActor = resolveGatewayOperatorRoleActor(client);
+  if (operatorActor?.kind === "operator" && authorizeCurrentOperatorRoleScopes(client, cfg)) {
+    return false;
+  }
+  return !resolveCronEntryFilter(client, cfg, sharing);
 }
 
 export function createCronSessionVisibility(

@@ -11,7 +11,10 @@ import {
 } from "../../agents/embedded-agent-runner/terminal-tool-failure.js";
 import { keepsLearning, learningProgress } from "../../agents/knowledge-scribe-scope.js";
 import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
-import { shouldSuppressReasoningPayload } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  shouldSuppressReasoningPayload,
+} from "../../auto-reply/reply-payload.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions.js";
 import {
   resolveProjectedSessionContextTokens,
@@ -21,10 +24,12 @@ import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-pa
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import { runWithExportedDiagnosticTraceContext } from "../../infra/diagnostic-trace-propagation.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
+import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { hasPendingAutomationContinuation } from "../automation-result.js";
+import { normalizeCronCompletionText } from "../completion-status.js";
 import { learningReportError } from "../conversation-learning.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
@@ -33,13 +38,18 @@ import {
 } from "../run-diagnostics.js";
 import type {
   CronDeliveryTrace,
+  CronDeliveryTraceMessageTarget,
   CronFailureNotificationDetail,
   CronRunTelemetry,
 } from "../types.js";
 import { resolveCronChannelOutputPolicy } from "./channel-output-policy.js";
 import type { DispatchCronDeliveryState } from "./delivery-dispatch-types.js";
 import { resolveCronPayloadOutcome } from "./helpers.js";
-import { buildCronDeliveryTrace, loadCronDeliveryRuntime } from "./run-delivery-trace.js";
+import {
+  buildCronDeliveryTrace,
+  collectFinalCronMessageToolTargets,
+  loadCronDeliveryRuntime,
+} from "./run-delivery-trace.js";
 import type { PreparedCronRunContext } from "./run-prepare.js";
 import {
   adoptCronRunSessionMetadata,
@@ -350,7 +360,10 @@ export async function finalizeCronRun(params: {
       : undefined,
   );
   const resolveRunOutcome = (
-    result?: Partial<DispatchCronDeliveryState> & { delivery?: CronDeliveryTrace },
+    result?: Partial<DispatchCronDeliveryState> & {
+      delivery?: CronDeliveryTrace;
+      finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+    },
   ) => {
     const disposition = result?.disposition;
     const failure =
@@ -366,8 +379,57 @@ export async function finalizeCronRun(params: {
       : disposition && !useRunFailure
         ? { summary: result?.summary, outputText: result?.outputText }
         : { summary, outputText };
+    const finalStatus = failure || hasFatalErrorPayload ? "error" : "ok";
+    const resolvedResult =
+      pendingContinuation || spawnOnlyHandoff || disposition?.kind === "pending"
+        ? undefined
+        : params.automationResult;
+    const structuredResultSummary =
+      resolvedResult &&
+      !hasFatalErrorPayload &&
+      !failure &&
+      disposition?.kind !== "pending" &&
+      resolvedResult.outcome !== "no_change"
+        ? resolvedResult.summary
+        : undefined;
+    const hasFinalMessageToolReport = (result?.finalMessageToolSentTo?.length ?? 0) > 0;
+    const settledPayloads = result?.deliveryPayloads ?? deliveryPayloads;
+    const hasSettledNonTextOutput = settledPayloads.some((payload) => {
+      if (
+        normalizeCronCompletionText("spokenText" in payload ? payload.spokenText : undefined) !==
+          undefined ||
+        normalizeCronCompletionText(getReplyPayloadMetadata(payload)?.tts?.text) !== undefined
+      ) {
+        return true;
+      }
+      return hasReplyPayloadContent(
+        { ...payload, text: undefined },
+        {
+          trimText: true,
+          extraContent: "location" in payload && payload.location != null,
+        },
+      );
+    });
+    const hasVisibleSettledOutput =
+      normalizeCronCompletionText(structuredResultSummary) !== undefined ||
+      normalizeCronCompletionText(output.outputText) !== undefined ||
+      ((deliveryDisposition.kind === "visible" || result?.deliveryState?.status === "delivered") &&
+        hasSettledNonTextOutput);
+    const deliveredFinalResult =
+      !announcesNoticeOnly &&
+      result?.deliveryState?.status === "delivered" &&
+      hasVisibleSettledOutput;
+    const hasFinalOutput =
+      finalStatus === "ok" &&
+      resolvedResult?.outcome !== "no_change" &&
+      (hasFinalMessageToolReport ||
+        (!announcesNoticeOnly &&
+          disposition?.kind !== "suppressed" &&
+          result?.deliverySuppressionReason === undefined &&
+          (deliveredFinalResult ||
+            ((spawnOnlyHandoff || replyDisposition !== "silent") && hasVisibleSettledOutput))));
     return finishRun({
-      status: failure || hasFatalErrorPayload ? "error" : "ok",
+      status: finalStatus,
       ...(useRunFailure &&
       !hasTerminalToolFailure &&
       !pendingPresentationWarningError &&
@@ -386,21 +448,10 @@ export async function finalizeCronRun(params: {
           ? { error: runError }
           : {}),
       ...output,
-      result:
-        pendingContinuation || spawnOnlyHandoff || disposition?.kind === "pending"
-          ? undefined
-          : params.automationResult,
-      ...(params.automationResult &&
-      !pendingContinuation &&
-      !spawnOnlyHandoff &&
-      !hasFatalErrorPayload &&
-      !failure &&
-      disposition?.kind !== "pending"
+      result: resolvedResult,
+      ...(resolvedResult && !hasFatalErrorPayload && !failure && disposition?.kind !== "pending"
         ? {
-            summary:
-              params.automationResult.outcome === "no_change"
-                ? undefined
-                : params.automationResult.summary,
+            summary: resolvedResult.outcome === "no_change" ? undefined : resolvedResult.summary,
           }
         : {}),
       replyDisposition,
@@ -413,6 +464,8 @@ export async function finalizeCronRun(params: {
       deliveryError,
       deliverySuppressionReason: result?.deliverySuppressionReason,
       delivery: result?.delivery,
+      hasFinalOutput,
+      finalMessageToolSentTo: result?.finalMessageToolSentTo,
       diagnostics: mergeCronRunDiagnostics(
         runDiagnostics,
         result?.diagnostics,
@@ -461,6 +514,10 @@ export async function finalizeCronRun(params: {
     didSendViaMessageTool: finalRunResult.didSendViaMessagingTool,
     messageToolSentTargets: finalRunResult.messagingToolSentTargets,
   });
+  const finalMessageToolSentTo = collectFinalCronMessageToolTargets({
+    sourceDeliveryOutcome,
+    resolvedDelivery: prepared.resolvedDelivery,
+  });
   const hasIntentionalSilentReply = replyDisposition === "silent";
   if (hasFatalStructuredErrorPayload && prepared.deliveryRequested) {
     await cleanupRunSession("cron-delete-after-run-fatal-error");
@@ -475,6 +532,7 @@ export async function finalizeCronRun(params: {
       delivered: sourceDeliveryOutcome.verifiedMessageToolDelivery,
       deliveryAttempted: sourceDeliveryOutcome.verifiedMessageToolDelivery,
       delivery: deliveryTrace,
+      finalMessageToolSentTo,
     });
   }
   params.markCronRunSessionCleanupHandled();
@@ -550,5 +608,9 @@ export async function finalizeCronRun(params: {
     hasFatalErrorPayload = true;
     embeddedRunError = pendingPresentationWarningError;
   }
-  return resolveRunOutcome({ ...deliveryResult, delivery: deliveryTrace });
+  return resolveRunOutcome({
+    ...deliveryResult,
+    delivery: deliveryTrace,
+    finalMessageToolSentTo,
+  });
 }

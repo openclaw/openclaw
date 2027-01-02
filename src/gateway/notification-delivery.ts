@@ -1,3 +1,4 @@
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   humanMentionNotificationIntent,
   resolveEventNotificationIntent,
@@ -20,10 +21,13 @@ export function createNotificationDelivery(
     let summary: Promise<string | undefined> | undefined;
     const intent =
       source && summarize
-        ? { ...produced, readSummary: () => (summary ??= summarize(source)) }
+        ? {
+            ...produced,
+            readSummary: () => (summary ??= runOutsideAsyncWorkScope(() => summarize(source))),
+          }
         : produced;
     for (const destination of destinations) {
-      void destination.deliver(intent);
+      void runOutsideAsyncWorkScope(() => destination.deliver(intent));
     }
   };
   return {

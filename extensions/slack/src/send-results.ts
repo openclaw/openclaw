@@ -8,6 +8,7 @@ import {
   resolveSlackQuestionActionIds,
   SLACK_QUESTION_FINALIZATION_BLOCKS,
 } from "./reply-action-ids.js";
+import { formatSlackTarget, parseSlackTarget } from "./target-parsing.js";
 
 export type SlackSendResult = {
   messageId: string;
@@ -28,17 +29,64 @@ type SlackPostPart = SlackSendResult["receipt"]["parts"][number] & {
   [acceptedTextKey]?: string;
 };
 
+function formatQualifiedSlackReceiptDestination(
+  channelId: string | undefined,
+  teamId: string | undefined,
+): string | undefined {
+  if (!channelId || !teamId) {
+    return undefined;
+  }
+  try {
+    const parsed = parseSlackTarget(channelId, { defaultKind: "channel" });
+    if (!parsed) {
+      return undefined;
+    }
+    return formatSlackTarget({
+      teamId,
+      kind: parsed.kind,
+      id: parsed.id,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export function annotateSlackReceiptWorkspace(
+  receipt: MessageReceipt,
+  fallbackChannelId: string | undefined,
+  teamId?: string,
+): void {
+  if (!teamId) {
+    return;
+  }
+  const parts: SlackPostPart[] = receipt.parts;
+  for (const part of parts) {
+    part[teamKey] = teamId;
+    const destination = formatQualifiedSlackReceiptDestination(
+      part.raw?.channelId ?? fallbackChannelId,
+      teamId,
+    );
+    if (destination) {
+      part.raw = {
+        ...part.raw,
+        meta: {
+          ...part.raw?.meta,
+          qualifiedTarget: destination,
+        },
+      };
+    }
+  }
+}
+
 export function annotateSlackPostResult(
   result: SlackSendResult,
   teamId?: string,
   blocks?: (Block | KnownBlock)[],
   acceptedText?: string,
 ): SlackSendResult {
+  annotateSlackReceiptWorkspace(result.receipt, result.channelId, teamId);
   const parts: SlackPostPart[] = result.receipt.parts;
   for (const part of parts) {
-    if (teamId) {
-      part[teamKey] = teamId;
-    }
     if (acceptedText !== undefined) {
       part[acceptedTextKey] = acceptedText;
     }

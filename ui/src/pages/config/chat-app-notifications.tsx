@@ -19,7 +19,7 @@ function detailLevel(value: string): WebPushDetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
 }
 
-export function ChatAppNotifications() {
+export function ChatAppNotifications(sectionProps: { deferRender?: boolean }) {
   const context = useOptionalApplication();
   const { owner: state, view } = projectCallbackOwner(
     (publish) =>
@@ -119,15 +119,13 @@ export function ChatAppNotifications() {
                     { value: "on", label: t("configForm.enumOn") },
                     { value: "off", label: t("configForm.enumOff") },
                   ]}
-                  onChange={(value) => {
-                    const categories = { ...settings().categories };
-                    if (value === "inherit") {
-                      delete categories[category];
-                    } else {
-                      categories[category] = value === "on";
-                    }
-                    void state.update(props.account, { categories });
-                  }}
+                  onChange={(value) =>
+                    void state.update(props.account, {
+                      categories: {
+                        [category]: value === "inherit" ? undefined : value === "on",
+                      },
+                    })
+                  }
                 />
               )}
             </For>
@@ -137,7 +135,7 @@ export function ChatAppNotifications() {
     );
   };
   return (
-    <Show when={view.read().visible}>
+    <Show when={!sectionProps.deferRender && view.read().visible}>
       <section class="settings-section">
         <SettingsSectionHeader title={t("configView.notifications.chatApps")} />
         <p class="settings-row__desc">{t("configView.notifications.chatAppsHint")}</p>

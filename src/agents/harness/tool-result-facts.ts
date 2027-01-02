@@ -7,10 +7,12 @@ import {
   type MessagingToolText,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
+import { isMessagingToolSendAction } from "../embedded-agent-messaging.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
 } from "../embedded-agent-messaging.types.js";
+import { hasMessagingRichContent } from "../embedded-agent-subscribe.handlers.tools.results.js";
 import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
@@ -102,11 +104,15 @@ export function recordAgentHarnessToolResultTelemetry(params: {
   const mediaUrls = params.mediaDeliveryConfirmed
     ? params.collectMessagingMediaUrls(params.args)
     : [];
+  const hasRichContent =
+    isMessagingToolSendAction(params.toolName, params.args) &&
+    hasMessagingRichContent(params.args, params.mediaTrustResult ?? params.result);
   const record = recordAgentHarnessMessagingDelivery({
     facts: params.telemetry,
     messageAction: params.toolName === "message" ? params.args.action : undefined,
     text: readFirstString(params.args, ["text", "message", "body", "content"]),
     mediaUrls,
+    ...(hasRichContent ? { hasRichContent: true as const } : {}),
     target: params.messagingTarget ?? {
       tool: params.toolName,
       provider: readFirstString(params.args, ["provider", "channel"]) ?? params.toolName,
@@ -195,6 +201,7 @@ export function recordAgentHarnessMessagingDelivery(
     ...route,
     ...sentText,
     ...(mediaUrls.length ? { mediaUrls } : {}),
+    ...(params.hasRichContent ? { hasRichContent: true as const } : {}),
     ...finality,
   };
   facts.messagingToolSentTargets.push(record);
@@ -238,6 +245,7 @@ type AgentHarnessMessagingDeliveryParams = {
   target?: MessagingToolSend;
   text?: string;
   mediaUrls?: string[];
+  hasRichContent?: true;
   sourceReplyFinal?: boolean;
   progress?: boolean;
 };

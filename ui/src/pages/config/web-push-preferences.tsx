@@ -1,7 +1,10 @@
 import { For, Show } from "solid-js";
 import type {
+  WebPushDeviceFullPreferencesInput,
   WebPushDevicePreferences,
+  WebPushDevicePreferencesInput,
   WebPushNotificationPreferences,
+  WebPushNotificationPreferencesInput,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { SettingsRow, SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -15,6 +18,7 @@ const WEB_PUSH_CATEGORIES = [
   "agentFinished",
   "agentQuestion",
   "humanMentioned",
+  "scheduledTaskFinished",
   "scheduledTaskFailed",
   "accountSecurity",
 ] as const;
@@ -135,6 +139,27 @@ function QuietHoursWindowRows(props: {
   );
 }
 
+export function omitUserScheduledTaskFinished(
+  preferences: WebPushNotificationPreferences,
+): WebPushNotificationPreferences {
+  if (!Object.hasOwn(preferences.categories, "scheduledTaskFinished")) {
+    return preferences;
+  }
+  const { scheduledTaskFinished: _, ...categories } = preferences.categories;
+  return { ...preferences, categories };
+}
+
+export function omitDeviceScheduledTaskFinished(
+  preferences: WebPushDevicePreferences,
+): WebPushDeviceFullPreferencesInput {
+  if (!preferences.categories || !Object.hasOwn(preferences.categories, "scheduledTaskFinished")) {
+    return preferences;
+  }
+  const { scheduledTaskFinished: _, ...categories } = preferences.categories;
+  const { categories: _all, ...rest } = preferences;
+  return Object.keys(categories).length > 0 ? { ...rest, categories } : rest;
+}
+
 type PreferenceAgentOptions = NotificationAgentOptions & {
   onSaveAgents: (ids: string[] | undefined) => Promise<void> | void;
 };
@@ -143,11 +168,11 @@ export function UserNotificationPreferences(
   props: PreferenceAgentOptions & {
     preferences: WebPushNotificationPreferences;
     disabled?: boolean;
-    onChange: (value: WebPushNotificationPreferences) => Promise<void> | void;
+    onChange: (value: WebPushNotificationPreferencesInput) => Promise<void> | void;
   },
 ) {
   const patch = (next: Partial<WebPushNotificationPreferences>) =>
-    props.onChange({ ...props.preferences, ...next });
+    props.onChange({ ...omitUserScheduledTaskFinished(props.preferences), ...next });
   return (
     <section class="settings-section">
       <SettingsSectionHeader title={t("configView.notifications.accountDefaults")} />
@@ -159,9 +184,20 @@ export function UserNotificationPreferences(
               disabled={props.disabled || props.writePending}
               title={t(`configView.notifications.${entry}`)}
               checked={props.preferences.categories[entry] === true}
-              onChange={(checked) =>
-                void patch({ categories: { ...props.preferences.categories, [entry]: checked } })
-              }
+              onChange={(checked) => {
+                if (entry === "scheduledTaskFinished") {
+                  void props.onChange({
+                    categories: { scheduledTaskFinished: checked },
+                  });
+                  return;
+                }
+                void patch({
+                  categories: {
+                    ...omitUserScheduledTaskFinished(props.preferences).categories,
+                    [entry]: checked,
+                  },
+                });
+              }}
             />
           )}
         </For>
@@ -221,11 +257,19 @@ export function DeviceNotificationPreferences(
     inheritedAgentIds?: string[];
     preferences: WebPushDevicePreferences;
     disabled?: boolean;
-    onChange: (value: WebPushDevicePreferences) => Promise<void> | void;
+    onChange: (value: WebPushDevicePreferencesInput) => Promise<void> | void;
   },
 ) {
-  const patch = (next: Partial<WebPushDevicePreferences>) =>
-    props.onChange({ ...props.preferences, ...next });
+  const patch = (next: Partial<WebPushDeviceFullPreferencesInput>) => {
+    const merged: WebPushDeviceFullPreferencesInput = {
+      ...omitDeviceScheduledTaskFinished(props.preferences),
+      ...next,
+    };
+    if (merged.categories && Object.keys(merged.categories).length === 0) {
+      delete merged.categories;
+    }
+    return props.onChange(merged);
+  };
   return (
     <section class="settings-section">
       <SettingsSectionHeader title={t("configView.notifications.installedApp")} />
@@ -344,7 +388,17 @@ export function DeviceNotificationPreferences(
               }
               options={inheritChoiceOptions(t("configView.notifications.inherit"))}
               onChange={(value) => {
-                const categories = { ...props.preferences.categories };
+                if (entry === "scheduledTaskFinished") {
+                  void props.onChange({
+                    categories: {
+                      scheduledTaskFinished: value === "inherit" ? null : value === "on",
+                    },
+                  });
+                  return;
+                }
+                const categories: NonNullable<WebPushDeviceFullPreferencesInput["categories"]> = {
+                  ...omitDeviceScheduledTaskFinished(props.preferences).categories,
+                };
                 if (value === "inherit") {
                   delete categories[entry];
                 } else {

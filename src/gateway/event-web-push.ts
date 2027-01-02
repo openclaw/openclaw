@@ -143,7 +143,7 @@ export function createWebPushNotificationDestination(
               if (recipient && !recipientProfileId) {
                 return undefined;
               }
-              const path = resolveNotificationPath(intent, cfg);
+              const path = resolveNotificationPath(intent, cfg, authority);
               if (path === undefined) {
                 return undefined;
               }

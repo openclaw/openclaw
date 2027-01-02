@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
-import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
+import {
+  getCanonicalUserPreferences,
+  setCanonicalUserPreferences,
+} from "../../state/user-preferences.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { pushHandlers } from "./push.js";
 import { pushSubscription } from "./push.test-support.js";
@@ -67,6 +70,7 @@ import {
   sendApnsAlert,
   shouldClearStoredApnsRegistration,
 } from "../../infra/push-apns.js";
+import { normalizeWebPushDevicePreferences } from "../../infra/push-web-preferences.js";
 import {
   clearBoundWebPushSubscription,
   registerWebPushSubscription,
@@ -400,7 +404,11 @@ describe("bound Web Push handlers", () => {
     vi.mocked(findBoundWebPushSubscriptionByEndpoint)
       .mockReset()
       .mockResolvedValue(boundSubscription());
-    vi.mocked(setWebPushSubscriptionPreferences).mockReset().mockResolvedValue(true);
+    vi.mocked(setWebPushSubscriptionPreferences)
+      .mockReset()
+      .mockImplementation(async ({ preferences }) =>
+        normalizeWebPushDevicePreferences(preferences),
+      );
   });
 
   it.each([
@@ -483,6 +491,7 @@ describe("bound Web Push handlers", () => {
         categories: {
           ...preferences.categories,
           humanMentioned: humanMentioned ?? false,
+          scheduledTaskFinished: false,
           accountSecurity: true,
         },
         sessionScope: "involving-me",
@@ -490,14 +499,350 @@ describe("bound Web Push handlers", () => {
       expect(setCanonicalUserPreferences).toHaveBeenCalledWith(
         "profile-owner",
         { "notifications.web.v1": normalized },
-        { assertCurrent: expect.any(Function) },
+        {
+          assertCurrent: expect.any(Function),
+          expectedEntries: { "notifications.web.v1": null },
+        },
       );
       expectSuccess(respond, { scope: "user", preferences: normalized });
     },
   );
 
+  it("accepts scheduledTaskFinished overrides on user and device preference updates", async () => {
+    vi.mocked(findBoundWebPushSubscriptionByEndpoint).mockResolvedValue(
+      boundSubscription("profile-owner"),
+    );
+    const userPreferences = {
+      categories: {
+        approvalRequested: true,
+        agentFinished: false,
+        agentQuestion: false,
+        scheduledTaskFinished: true,
+        scheduledTaskFailed: false,
+      },
+      detailLevel: "identified",
+      quietHours: { enabled: false, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+      agentIds: [],
+    };
+    const userRespond = await boundRequest(
+      "push.web.preferences.set",
+      { scope: "user", preferences: userPreferences },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(userRespond, {
+      scope: "user",
+      preferences: {
+        ...userPreferences,
+        categories: {
+          ...userPreferences.categories,
+          humanMentioned: false,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
+
+    const devicePreferences = {
+      enabled: true,
+      label: "watch",
+      categories: { scheduledTaskFinished: true },
+    };
+    const deviceRespond = await boundRequest(
+      "push.web.preferences.set",
+      { scope: "device", preferences: devicePreferences },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(deviceRespond, { scope: "device", preferences: devicePreferences });
+  });
+
+  it("preserves a saved scheduledTaskFinished opt-in when an older client updates account preferences", async () => {
+    vi.mocked(findBoundWebPushSubscriptionByEndpoint).mockResolvedValue(
+      boundSubscription("profile-owner"),
+    );
+    const storedEnabled = {
+      categories: {
+        approvalRequested: true,
+        agentFinished: false,
+        agentQuestion: false,
+        humanMentioned: false,
+        scheduledTaskFinished: true,
+        scheduledTaskFailed: false,
+        accountSecurity: true,
+      },
+      detailLevel: "private",
+      sessionScope: "involving-me",
+      quietHours: { enabled: false, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+      agentIds: [],
+    };
+    const storedDisabled = {
+      ...storedEnabled,
+      categories: { ...storedEnabled.categories, scheduledTaskFinished: false },
+    };
+    vi.mocked(getCanonicalUserPreferences).mockResolvedValueOnce({
+      profileId: "profile-owner",
+      entries: {
+        "notifications.web.v1": storedEnabled,
+      },
+    });
+    const olderWrite = {
+      categories: {
+        approvalRequested: true,
+        agentFinished: true,
+        agentQuestion: false,
+        scheduledTaskFailed: false,
+      },
+      detailLevel: "identified",
+      quietHours: { enabled: false, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+      agentIds: [],
+    };
+    const preservedRespond = await boundRequest(
+      "push.web.preferences.set",
+      { scope: "user", preferences: olderWrite },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(preservedRespond, {
+      scope: "user",
+      preferences: {
+        ...olderWrite,
+        categories: {
+          ...olderWrite.categories,
+          humanMentioned: false,
+          scheduledTaskFinished: true,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
+    expect(vi.mocked(setCanonicalUserPreferences)).toHaveBeenLastCalledWith(
+      "profile-owner",
+      expect.any(Object),
+      expect.objectContaining({
+        expectedEntries: { "notifications.web.v1": storedEnabled },
+      }),
+    );
+
+    vi.mocked(getCanonicalUserPreferences)
+      .mockResolvedValueOnce({
+        profileId: "profile-owner",
+        entries: { "notifications.web.v1": storedDisabled },
+      })
+      .mockResolvedValueOnce({
+        profileId: "profile-owner",
+        entries: { "notifications.web.v1": storedEnabled },
+      });
+    vi.mocked(setCanonicalUserPreferences)
+      .mockResolvedValueOnce({ ok: false, error: { code: "conflict" } })
+      .mockResolvedValueOnce({ ok: true, value: { profileId: "profile-owner" } });
+    const retryEnableRespond = await boundRequest(
+      "push.web.preferences.set",
+      {
+        scope: "user",
+        preferences: {
+          ...olderWrite,
+          quietHours: { enabled: true, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+        },
+      },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(retryEnableRespond, {
+      scope: "user",
+      preferences: {
+        ...olderWrite,
+        quietHours: { enabled: true, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+        categories: {
+          ...olderWrite.categories,
+          humanMentioned: false,
+          scheduledTaskFinished: true,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
+
+    vi.mocked(getCanonicalUserPreferences)
+      .mockResolvedValueOnce({
+        profileId: "profile-owner",
+        entries: { "notifications.web.v1": storedEnabled },
+      })
+      .mockResolvedValueOnce({
+        profileId: "profile-owner",
+        entries: { "notifications.web.v1": storedDisabled },
+      });
+    vi.mocked(setCanonicalUserPreferences)
+      .mockResolvedValueOnce({ ok: false, error: { code: "conflict" } })
+      .mockResolvedValueOnce({ ok: true, value: { profileId: "profile-owner" } });
+    const retryDisableRespond = await boundRequest(
+      "push.web.preferences.set",
+      { scope: "user", preferences: olderWrite },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(retryDisableRespond, {
+      scope: "user",
+      preferences: {
+        ...olderWrite,
+        categories: {
+          ...olderWrite.categories,
+          humanMentioned: false,
+          scheduledTaskFinished: false,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
+
+    const disableRespond = await boundRequest(
+      "push.web.preferences.set",
+      {
+        scope: "user",
+        preferences: {
+          ...olderWrite,
+          categories: { ...olderWrite.categories, scheduledTaskFinished: false },
+        },
+      },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(disableRespond, {
+      scope: "user",
+      preferences: {
+        ...olderWrite,
+        categories: {
+          ...olderWrite.categories,
+          humanMentioned: false,
+          scheduledTaskFinished: false,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
+  });
+
+  it("passes omitted and explicit-inherit scheduledTaskFinished browser preferences to storage", async () => {
+    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValueOnce({
+      enabled: true,
+      label: "Renamed",
+      categories: { scheduledTaskFinished: false },
+    });
+    const legacyRespond = await boundRequest("push.web.preferences.set", {
+      scope: "device",
+      preferences: { enabled: true, label: "Renamed" },
+    });
+    expect(setWebPushSubscriptionPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preferences: { enabled: true, label: "Renamed" },
+      }),
+    );
+    expectSuccess(legacyRespond, {
+      scope: "device",
+      preferences: {
+        enabled: true,
+        label: "Renamed",
+        categories: { scheduledTaskFinished: false },
+      },
+    });
+
+    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValueOnce({
+      enabled: true,
+      label: "Renamed",
+    });
+    const inheritRespond = await boundRequest("push.web.preferences.set", {
+      scope: "device",
+      preferences: {
+        enabled: true,
+        label: "Renamed",
+        categories: { scheduledTaskFinished: null },
+      },
+    });
+    expect(setWebPushSubscriptionPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preferences: {
+          enabled: true,
+          label: "Renamed",
+          categories: { scheduledTaskFinished: null },
+        },
+      }),
+    );
+    expectSuccess(inheritRespond, {
+      scope: "device",
+      preferences: { enabled: true, label: "Renamed" },
+    });
+
+    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValueOnce({
+      enabled: false,
+      label: "Muted",
+      categories: { scheduledTaskFinished: true },
+    });
+    const narrowDeviceRespond = await boundRequest("push.web.preferences.set", {
+      scope: "device",
+      preferences: { categories: { scheduledTaskFinished: true } },
+    });
+    expect(setWebPushSubscriptionPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preferences: { categories: { scheduledTaskFinished: true } },
+      }),
+    );
+    expectSuccess(narrowDeviceRespond, {
+      scope: "device",
+      preferences: {
+        enabled: false,
+        label: "Muted",
+        categories: { scheduledTaskFinished: true },
+      },
+    });
+
+    vi.mocked(findBoundWebPushSubscriptionByEndpoint).mockResolvedValue(
+      boundSubscription("profile-owner"),
+    );
+    const storedUser = {
+      categories: {
+        approvalRequested: false,
+        agentFinished: true,
+        agentQuestion: false,
+        humanMentioned: true,
+        scheduledTaskFinished: false,
+        scheduledTaskFailed: true,
+        accountSecurity: true,
+      },
+      detailLevel: "detailed",
+      sessionScope: "all",
+      quietHours: { enabled: true, startMinute: 1200, endMinute: 420, timeZone: "UTC" },
+      agentIds: ["research"],
+    };
+    vi.mocked(getCanonicalUserPreferences).mockResolvedValueOnce({
+      profileId: "profile-owner",
+      entries: { "notifications.web.v1": storedUser },
+    });
+    const narrowUserRespond = await boundRequest(
+      "push.web.preferences.set",
+      {
+        scope: "user",
+        preferences: { categories: { scheduledTaskFinished: true } },
+      },
+      { userProfileId: "profile-owner" },
+    );
+    expect(setCanonicalUserPreferences).toHaveBeenLastCalledWith(
+      "profile-owner",
+      {
+        "notifications.web.v1": {
+          ...storedUser,
+          categories: { ...storedUser.categories, scheduledTaskFinished: true },
+        },
+      },
+      {
+        assertCurrent: expect.any(Function),
+        expectedEntries: { "notifications.web.v1": storedUser },
+      },
+    );
+    expectSuccess(narrowUserRespond, {
+      scope: "user",
+      preferences: {
+        ...storedUser,
+        categories: { ...storedUser.categories, scheduledTaskFinished: true },
+      },
+    });
+  });
+
   it("fails closed when the subscription binding changes during the update", async () => {
-    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValue(false);
+    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValue(null);
     const respond = await boundRequest("push.web.preferences.set", {
       scope: "device",
       preferences: { enabled: true, label: "" },

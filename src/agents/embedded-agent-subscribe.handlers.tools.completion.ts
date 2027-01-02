@@ -307,7 +307,8 @@ export async function prepareToolExecutionEnd(
     deliveredText,
   );
   const argumentMediaUrls = isMessagingSend ? collectMessagingMediaUrlsFromRecord(startArgs) : [];
-  const hasRichContent = isMessagingSend && hasMessagingRichContent(startArgs);
+  const hasRichContent =
+    isMessagingSend && hasMessagingRichContent(startArgs, toolSendReceiptResult);
   const messageTarget = hasMessagingTargetEvidence
     ? extractMessagingToolSend(toolName, messagingArgs, {
         config: ctx.params.config,

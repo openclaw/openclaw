@@ -26,6 +26,7 @@ const DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES: WebPushNotificationPreferences 
     agentFinished: false,
     agentQuestion: false,
     humanMentioned: false,
+    scheduledTaskFinished: false,
     scheduledTaskFailed: false,
     accountSecurity: true,
   },
@@ -47,6 +48,7 @@ const CATEGORY_TO_KEY: Record<WebPushNotificationCategory, CategoryKey> = {
   "agent-finished": "agentFinished",
   "agent-question": "agentQuestion",
   "human-mentioned": "humanMentioned",
+  "scheduled-task-finished": "scheduledTaskFinished",
   "scheduled-task-failed": "scheduledTaskFailed",
   "account-security": "accountSecurity",
 };
@@ -108,13 +110,22 @@ function normalizeCategories(source: Record<string, unknown> | undefined) {
 
 export function normalizeWebPushNotificationPreferences(
   value: unknown,
+  existing?: unknown,
 ): WebPushNotificationPreferences {
   const source = isRecord(value) ? value : {};
   const categorySource = isRecord(source.categories) ? source.categories : {};
+  const existingSource = isRecord(existing) ? existing : undefined;
+  const existingCategories = isRecord(existingSource?.categories)
+    ? normalizeCategories(existingSource.categories)
+    : undefined;
+  const incomingCategories = normalizeCategories(categorySource);
   return {
     categories: {
       ...DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES.categories,
-      ...normalizeCategories(categorySource),
+      ...(existingCategories?.scheduledTaskFinished !== undefined
+        ? { scheduledTaskFinished: existingCategories.scheduledTaskFinished }
+        : {}),
+      ...incomingCategories,
     },
     detailLevel:
       detailLevel(source.detailLevel) ?? DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES.detailLevel,
@@ -126,10 +137,57 @@ export function normalizeWebPushNotificationPreferences(
   };
 }
 
-export function normalizeWebPushDevicePreferences(value: unknown): WebPushDevicePreferences {
+function isDeviceScheduledTaskFinishedPatch(source: Record<string, unknown>): boolean {
+  return (
+    !Object.hasOwn(source, "enabled") &&
+    !Object.hasOwn(source, "label") &&
+    !Object.hasOwn(source, "detailLevel") &&
+    !Object.hasOwn(source, "sessionScope") &&
+    !Object.hasOwn(source, "quietHours") &&
+    !Object.hasOwn(source, "agentIds") &&
+    isRecord(source.categories) &&
+    Object.hasOwn(source.categories, "scheduledTaskFinished") &&
+    Object.keys(source.categories).every((key) => key === "scheduledTaskFinished")
+  );
+}
+
+export function normalizeWebPushDevicePreferences(
+  value: unknown,
+  existing?: unknown,
+): WebPushDevicePreferences {
   const source = isRecord(value) ? value : {};
   const categorySource = isRecord(source.categories) ? source.categories : undefined;
+  if (categorySource && isDeviceScheduledTaskFinishedPatch(source)) {
+    const base = normalizeWebPushDevicePreferences(existing);
+    const { categories: baseCategories, ...restBase } = base;
+    const mergedCategories: NonNullable<WebPushDevicePreferences["categories"]> = {
+      ...baseCategories,
+    };
+    const nextScheduledTaskFinished = categorySource.scheduledTaskFinished;
+    if (typeof nextScheduledTaskFinished === "boolean") {
+      mergedCategories.scheduledTaskFinished = nextScheduledTaskFinished;
+    } else if (nextScheduledTaskFinished === null) {
+      delete mergedCategories.scheduledTaskFinished;
+    }
+    return Object.keys(mergedCategories).length > 0
+      ? { ...restBase, categories: mergedCategories }
+      : restBase;
+  }
+  const existingSource = isRecord(existing) ? existing : undefined;
+  const existingCategories = isRecord(existingSource?.categories)
+    ? normalizeCategories(existingSource.categories)
+    : undefined;
   const categories = normalizeCategories(categorySource);
+  const hasExplicitScheduledTaskFinished =
+    categorySource !== undefined &&
+    Object.hasOwn(categorySource, "scheduledTaskFinished") &&
+    categorySource.scheduledTaskFinished !== undefined;
+  if (
+    !hasExplicitScheduledTaskFinished &&
+    existingCategories?.scheduledTaskFinished !== undefined
+  ) {
+    categories.scheduledTaskFinished = existingCategories.scheduledTaskFinished;
+  }
   const normalizedDetailLevel = detailLevel(source.detailLevel);
   const normalizedSessionScope = sessionScope(source.sessionScope);
   const normalizedQuietHours = normalizeQuietHours(source.quietHours);
@@ -137,7 +195,7 @@ export function normalizeWebPushDevicePreferences(value: unknown): WebPushDevice
   return {
     enabled: typeof source.enabled === "boolean" ? source.enabled : true,
     label: normalizeWebPushDisplayLabel(source.label) ?? "",
-    ...(categories && Object.keys(categories).length > 0 ? { categories } : {}),
+    ...(Object.keys(categories).length > 0 ? { categories } : {}),
     ...(normalizedDetailLevel ? { detailLevel: normalizedDetailLevel } : {}),
     ...(normalizedSessionScope ? { sessionScope: normalizedSessionScope } : {}),
     ...(normalizedQuietHours ? { quietHours: normalizedQuietHours } : {}),

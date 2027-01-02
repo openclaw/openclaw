@@ -44,9 +44,13 @@ export type SessionEventOutcome = {
   executionStarted: boolean;
   previouslyCommitted?: true;
   delivered: boolean;
+  deliveredHasOutput?: true;
+  deliveredRoutes?: readonly DeliveryContext[];
   answered?: boolean;
   conversationResultCommitted?: true;
+  conversationResultHasOutput?: true;
   summary?: string;
+  summaryHasOutput?: boolean;
   nextCheckMs?: number;
   sourceDeliveryOutcome?: SourceDeliveryOutcome;
   automationResult?: CronRunTelemetry &

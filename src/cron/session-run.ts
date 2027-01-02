@@ -18,11 +18,13 @@ import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import { normalizeAccountId, parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../security/external-content-source.js";
 import { isCronWithinActiveHours } from "./active-hours.js";
+import { normalizeCronCompletionText } from "./completion-status.js";
 import { checksCronOwnerAtStart, resolveScheduledRequester } from "./execution-context.js";
 import { isCronExecutionIdle } from "./execution-idle.js";
 import { requiresExternalCronDelivery } from "./isolated-agent/delivery-target.js";
 import {
   buildCronDeliveryTrace,
+  collectFinalCronMessageToolTargets,
   finalizeCronPromptForResolvedTools,
   resolveCronDeliveryContext,
 } from "./isolated-agent/run-delivery-trace.js";
@@ -401,6 +403,57 @@ export async function runCronSessionTurn(
     const deliveryUnknown =
       result.deliveryAmbiguous && !result.sourceDeliveryOutcome?.satisfiesSourceDelivery;
     const delivered = deliveryUnknown ? undefined : result.delivered || conversationDelivered;
+    const finalDeliveredRoutes = result.deliveredRoutes?.length
+      ? result.deliveredRoutes.flatMap((deliveredRoute) => {
+          const channel = deliveredRoute.channel?.trim();
+          if (!channel) {
+            return [];
+          }
+          const to = deliveredRoute.to?.trim() || undefined;
+          const accountId = deliveredRoute.accountId?.trim() || undefined;
+          const threadId =
+            typeof deliveredRoute.threadId === "number"
+              ? Number.isFinite(deliveredRoute.threadId)
+                ? String(deliveredRoute.threadId)
+                : undefined
+              : deliveredRoute.threadId?.trim() || undefined;
+          return [
+            {
+              channel,
+              ...(to ? { to } : {}),
+              ...(accountId ? { accountId } : {}),
+              ...(threadId ? { threadId } : {}),
+            },
+          ];
+        })
+      : undefined;
+    const finalMessageToolSentTo = delivery
+      ? collectFinalCronMessageToolTargets({
+          sourceDeliveryOutcome: result.sourceDeliveryOutcome ?? {
+            visibleDeliveries: [],
+            verifiedMessageToolDelivery: false,
+            satisfiesSourceDelivery: delivered === true,
+            unverifiedMessageToolDelivery: false,
+          },
+          resolvedDelivery: delivery.resolvedDelivery,
+        })
+      : undefined;
+    const hasFinalMessageToolReport = (finalMessageToolSentTo?.length ?? 0) > 0;
+    const finalSuppressionReason = result.deliverySuppressionReason ?? deliverySuppressionReason;
+    const hasSummaryOutput =
+      result.summaryHasOutput !== undefined
+        ? result.summaryHasOutput
+        : normalizeCronCompletionText(result.summary) !== undefined;
+    const hasFinalOutput =
+      !result.admissionDeferred &&
+      result.status === "completed" &&
+      result.executionStarted !== false &&
+      result.automationResult?.result?.outcome !== "no_change" &&
+      (hasFinalMessageToolReport ||
+        (finalSuppressionReason === undefined &&
+          (result.deliveredHasOutput === true ||
+            result.conversationResultHasOutput === true ||
+            hasSummaryOutput)));
     return {
       ...result.automationResult,
       ...(unsubmittedNoticeAtMs !== undefined && { unsubmittedNoticeAtMs }),
@@ -424,6 +477,7 @@ export async function runCronSessionTurn(
       sessionKey: expectedTarget.sessionKey,
       executionStarted: result.executionStarted,
       delivered,
+      hasFinalOutput,
       deliveryState: deliveryUnknown
         ? ({
             status: "unknown",
@@ -434,7 +488,8 @@ export async function runCronSessionTurn(
         : undefined,
       deliveryError: result.deliveryError ?? deliveryError,
       deliveryAttempted: result.deliveryAttempted || conversationDelivered,
-      deliverySuppressionReason: result.deliverySuppressionReason ?? deliverySuppressionReason,
+      deliverySuppressionReason: finalSuppressionReason,
+      ...(finalDeliveredRoutes?.length ? { finalDeliveredRoutes } : {}),
       ...(delivery
         ? {
             delivery: buildCronDeliveryTrace({
@@ -449,6 +504,7 @@ export async function runCronSessionTurn(
               fallbackUsed: conversationDelivered,
               delivered,
             }),
+            finalMessageToolSentTo,
           }
         : {}),
       ...(result.nextCheckMs !== undefined ? { nextCheck: { delayMs: result.nextCheckMs } } : {}),

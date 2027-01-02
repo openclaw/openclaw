@@ -397,7 +397,8 @@ it("uses resident category, mute, and viewer facts before reading browser bindin
   mockStore(
     {
       "webPush.listBoundWebPushSubscriptions": (current) => [current],
-      "webPush.setWebPushSubscriptionPreferences": () => true,
+      "webPush.setWebPushSubscriptionPreferences": () =>
+        normalizeWebPushDevicePreferences({ enabled: false }),
     },
     undefined,
     { categories: { scheduledTaskFailed: true, agentFinished: true } },

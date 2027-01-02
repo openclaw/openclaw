@@ -403,8 +403,12 @@ export async function finalizeCompletedCronRunOutcomes(
           }
         }
         const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
+        const jobDeleted = result.removedJobs.some((removed) => removed.id === plan.job.id);
         if (!quietTrigger || outcome.request?.runId) {
           let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);
+          if (jobDeleted) {
+            eventContext = { ...eventContext, jobDeleted: true };
+          }
           if (plan.renewalOutcomeId) {
             eventContext = {
               ...eventContext,
@@ -422,6 +426,22 @@ export async function finalizeCompletedCronRunOutcomes(
             eventContext = {
               ...eventContext,
               admissionDeferredReason: outcome.admissionDeferredReason,
+            };
+          }
+          if (outcome.status === "ok" && !quietTrigger) {
+            eventContext = {
+              ...eventContext,
+              completionNotification: {
+                ...(outcome.hasFinalOutput !== undefined
+                  ? { hasFinalOutput: outcome.hasFinalOutput }
+                  : {}),
+                ...(outcome.finalMessageToolSentTo !== undefined
+                  ? { finalMessageToolSentTo: outcome.finalMessageToolSentTo }
+                  : {}),
+                ...(outcome.finalDeliveredRoutes?.length
+                  ? { finalDeliveredRoutes: outcome.finalDeliveredRoutes }
+                  : {}),
+              },
             };
           }
           state.durableNextRunAtMsByJobId.set(plan.job.id, plan.job.state.nextRunAtMs);

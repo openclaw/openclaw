@@ -988,6 +988,186 @@ describe("handleToolExecutionEnd mutating failure recovery", () => {
     ]);
   });
 
+  it("counts only retained location content from settled message-tool sends", async () => {
+    const { collectFinalCronMessageToolTargets } =
+      await import("../cron/isolated-agent/run-delivery-trace.js");
+    const { runMessageAction } = await import("../infra/outbound/message-action-runner.js");
+    const { resolveSourceDeliveryOutcome } =
+      await import("../infra/outbound/source-delivery-plan.js");
+    const { attachDeliveredMessageRichContent, projectSettledMessageRichContent } =
+      await import("./embedded-agent-message-delivery.js");
+    const portableLocation = { latitude: 48.858844, longitude: 2.294351 };
+    const sentPayloads: Array<{ text?: string; location?: unknown }> = [];
+    const basePlugin = createChannelTestPluginBase({
+      id: "workspace",
+      config: {
+        listAccountIds: () => ["default"],
+        resolveAccount: () => ({ enabled: true }),
+        isConfigured: () => true,
+      },
+    });
+    const workspacePlugin = {
+      ...basePlugin,
+      outbound: {
+        deliveryMode: "direct" as const,
+        sendText: async () => ({ channel: "workspace", messageId: "loc-core" }),
+      },
+      actions: {
+        describeMessageTool: () => ({ actions: ["send" as const] }),
+        handleAction: async (ctx: { params: Record<string, unknown> }) => {
+          sentPayloads.push({
+            text: typeof ctx.params.message === "string" ? ctx.params.message : undefined,
+            location: ctx.params.location,
+          });
+          return {
+            content: [{ type: "text" as const, text: '{"ok":true}' }],
+            details: { ok: true, messageId: `loc-${sentPayloads.length}` },
+          };
+        },
+      },
+    };
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "workspace", source: "test", plugin: workspacePlugin }]),
+    );
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+
+    const plan = {
+      owner: "message_tool" as const,
+      reason: "cron_announce" as const,
+      target: { channel: "workspace", to: "channel:c12345678" },
+      normalFinal: "private" as const,
+      messageTool: {
+        enabled: true,
+        force: false,
+        requireExplicitTarget: true,
+        requireExplicitTargetEvidence: true,
+        finalByDefault: true,
+      },
+      fallback: { directDelivery: true, skipWhenMessageToolSentToTarget: true },
+    };
+    const resolvedDelivery = {
+      ok: true as const,
+      mode: "explicit" as const,
+      channel: "workspace",
+      to: "channel:c12345678",
+    };
+
+    const runSettledLocationSend = async (
+      toolCallId: string,
+      actionParams: Record<string, unknown>,
+    ) => {
+      const actionResult = await runMessageAction({
+        cfg: {},
+        action: "send",
+        actionOrigin: "message-tool",
+        params: {
+          channel: "workspace",
+          target: "channel:C12345678",
+          ...actionParams,
+        },
+      });
+      const settledRich = projectSettledMessageRichContent(actionResult);
+      const toolResult = attachDeliveredMessageRichContent(
+        {
+          content: [{ type: "text", text: '{"ok":true}' }],
+          details: { ok: true, messageId: `msg-${toolCallId}` },
+        },
+        settledRich,
+      );
+      const { ctx } = createTestContext();
+      await executeTool(ctx, {
+        toolName: "message",
+        toolCallId,
+        args: {
+          action: "send",
+          channel: "workspace",
+          target: "channel:C12345678",
+          ...actionParams,
+        },
+        result: toolResult,
+      });
+      return {
+        actionResult,
+        settledRich,
+        sentTarget: ctx.state.messagingToolSentTargets[0],
+        finalTargets: collectFinalCronMessageToolTargets({
+          sourceDeliveryOutcome: resolveSourceDeliveryOutcome(plan, {
+            didSendViaMessageTool: true,
+            messageToolSentTargets: ctx.state.messagingToolSentTargets,
+          }),
+          resolvedDelivery,
+        }),
+      };
+    };
+
+    const omitted = await runSettledLocationSend("tool-omitted-location", {
+      message: "HEARTBEAT_OK",
+      location: portableLocation,
+    });
+    expect(omitted.actionResult).toMatchObject({
+      kind: "send",
+      normalization: { locationOmitted: true },
+    });
+    expect(omitted.settledRich).toBe(false);
+    expect(omitted.sentTarget?.hasRichContent).toBeUndefined();
+    expect(omitted.finalTargets).toEqual([]);
+
+    const blank = await runSettledLocationSend("tool-blank-location", {
+      message: "HEARTBEAT_OK",
+      location: "   ",
+    });
+    expect(blank.settledRich).toBe(false);
+    expect(blank.sentTarget?.hasRichContent).toBeUndefined();
+    expect(blank.finalTargets).toEqual([]);
+
+    const standalone = await runSettledLocationSend("tool-standalone-location", {
+      location: portableLocation,
+    });
+    expect(standalone.settledRich).toBe(true);
+    expect(standalone.sentTarget?.hasRichContent).toBe(true);
+    expect(standalone.finalTargets).toEqual([{ channel: "workspace", to: "channel:C12345678" }]);
+
+    const { ctx: rawFallbackCtx } = createTestContext();
+    await executeTool(rawFallbackCtx, {
+      toolName: "message",
+      toolCallId: "tool-raw-blank-location",
+      args: {
+        action: "send",
+        provider: "telegram",
+        to: "42",
+        message: "HEARTBEAT_OK",
+        location: "  ",
+      },
+      result: { details: { messageId: "raw-blank" } },
+    });
+    await executeTool(rawFallbackCtx, {
+      toolName: "message",
+      toolCallId: "tool-raw-omitted-location",
+      args: {
+        action: "send",
+        provider: "telegram",
+        to: "42",
+        message: "HEARTBEAT_OK",
+        location: portableLocation,
+      },
+      result: { details: { messageId: "raw-omitted" } },
+    });
+    await executeTool(rawFallbackCtx, {
+      toolName: "message",
+      toolCallId: "tool-raw-standalone-location",
+      args: {
+        action: "send",
+        provider: "telegram",
+        to: "42",
+        location: portableLocation,
+      },
+      result: { details: { messageId: "raw-standalone" } },
+    });
+    expect(
+      rawFallbackCtx.state.messagingToolSentTargets.map((target) => target.hasRichContent),
+    ).toEqual([undefined, undefined, true]);
+  });
+
   it("records thread creation as target evidence without a source reply", async () => {
     const { ctx } = createTestContext();
     ctx.params.sourceReplyDeliveryMode = "automatic";

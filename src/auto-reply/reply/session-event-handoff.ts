@@ -27,6 +27,7 @@ import {
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
+import { normalizeCronCompletionText } from "../../cron/completion-status.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -301,6 +302,8 @@ export function enqueueSessionEventForHost(
     );
   };
   let conversationResultCommitted: true | undefined;
+  let conversationResultHasOutput: true | undefined;
+  let terminalSummary: string | undefined;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
@@ -675,6 +678,11 @@ export function enqueueSessionEventForHost(
           };
         }
       }
+      const deliveredHasOutput: true | undefined = delivery.deliveredHasOutput ? true : undefined;
+      const summaryHasOutput =
+        terminalSummary !== undefined
+          ? normalizeCronCompletionText(terminalSummary) !== undefined
+          : delivery.summaryHasOutput;
       const onlyPersonalReplyFailed =
         status === "completed" &&
         (delivery.deliveryError !== undefined || delivery.deliveryAmbiguous) &&
@@ -694,8 +702,10 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
+        ...(deliveredHasOutput ? { deliveredHasOutput } : {}),
         answered: answered || sentBeforeFailure !== "missing" || delivery.answerMayArrive,
         conversationResultCommitted,
+        ...(conversationResultHasOutput ? { conversationResultHasOutput } : {}),
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
         deliveryError: delivery.deliveryError,
@@ -709,6 +719,10 @@ export function enqueueSessionEventForHost(
               (operation?.result?.kind === "aborted" &&
                 operation.result.code === "aborted_for_supersession"))),
         summary: delivery.summary,
+        summaryHasOutput,
+        ...(delivery.deliveredRoutes.length > 0
+          ? { deliveredRoutes: [...delivery.deliveredRoutes] }
+          : {}),
         nextCheckMs,
         sourceDeliveryOutcome,
         automationResult,
@@ -1232,11 +1246,13 @@ export function enqueueSessionEventForHost(
               outcome,
               joinedReplyOwed: owesJoinedChannelReply(operation),
             });
+            terminalSummary = terminal.summary;
             delivery.summary = terminal.summary ?? delivery.summary;
             nextCheckMs = terminal.nextCheckMs;
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
             automationResult = terminal.automationResult;
             conversationResultCommitted = terminal.conversationResultCommitted;
+            conversationResultHasOutput = terminal.conversationResultHasOutput;
             const binding = preparedBinding ?? target;
             if (
               outcome === "completed" &&

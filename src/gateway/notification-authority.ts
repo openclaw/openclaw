@@ -115,7 +115,11 @@ export function currentNotificationRecipientProfileId(
 export function resolveNotificationPath(
   intent: NotificationIntent,
   cfg: OpenClawConfig,
+  snapshot?: NotificationAuthoritySnapshot,
 ): string | undefined {
+  if (intent.resolvePath) {
+    return intent.resolvePath(cfg, snapshot);
+  }
   if (intent.path) {
     return intent.path;
   }

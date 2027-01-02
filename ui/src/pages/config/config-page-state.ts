@@ -1,5 +1,9 @@
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import { createEffect, createMemo, createSignal, createStore, onSettled } from "solid-js";
+import type {
+  WebPushDevicePreferencesInput,
+  WebPushNotificationPreferencesInput,
+} from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { titleForRoute } from "../../app-navigation.ts";
@@ -16,7 +20,6 @@ import {
   normalizeTextScale,
   UI_APPEARANCE_DEFAULTS,
 } from "../../app/settings.ts";
-import type { WebPushPreferencesResult as PushPreferences } from "../../app/web-push.runtime.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
   SIDEBAR_HIDDEN_SESSION_CATALOGS_CHANGED_EVENT,
@@ -666,9 +669,11 @@ export function createConfigPage(
       onWebPushSubscribe: () => context.webPush.run({ kind: "enable" }),
       onWebPushUnsubscribe: () => context.webPush.run({ kind: "disable" }),
       onWebPushTest: () => context.webPush.run({ kind: "test" }),
-      onWebPushSetUserPreferences: (value: PushPreferences["user"], field?: "agentIds") =>
-        context.webPush.run({ kind: "set", scope: "user", preferences: value, field }),
-      onWebPushSetDevicePreferences: (value: PushPreferences["device"], field?: "agentIds") =>
+      onWebPushSetUserPreferences: (
+        value: WebPushNotificationPreferencesInput,
+        field?: "agentIds",
+      ) => context.webPush.run({ kind: "set", scope: "user", preferences: value, field }),
+      onWebPushSetDevicePreferences: (value: WebPushDevicePreferencesInput, field?: "agentIds") =>
         context.webPush.run({ kind: "set", scope: "device", preferences: value, field }),
     };
   }

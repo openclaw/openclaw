@@ -2,7 +2,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
-import type { ChannelDirectTarget } from "../channels/plugins/types.core.js";
+import type {
+  ChannelDirectTarget,
+  ChannelMessagingAdapter,
+  ChannelOutboundSessionRoute,
+} from "../channels/plugins/types.core.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   hasActiveNativeApprovalRoute,
@@ -22,6 +26,7 @@ import {
   webPushCategoryEnabled,
 } from "../infra/push-web-preferences.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import {
   listCanonicalUserChannelIdentities,
   readCanonicalUserChannelIdentityProfileId,
@@ -95,6 +100,13 @@ function routeMatches(route: ChannelRoute | undefined, identity: UserChannelIden
   return !route.accountId || route.accountId === identity.accountId;
 }
 
+function normalizeThreadId(value: string | number | undefined): string | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : undefined;
+  }
+  return normalizeOptionalString(value);
+}
+
 function sessionOrigin(
   intent: NotificationIntent,
   snapshot: NotificationAuthoritySnapshot,
@@ -118,6 +130,168 @@ function forwardTargetMatches(
   const normalize = getLoadedChannelPlugin(identity.channelId)?.messaging?.normalizeTarget;
   const normalized = normalize?.(to);
   return normalized !== undefined && normalized === normalize?.(target.to);
+}
+
+function normalizedTargetMatches(
+  left: string | undefined,
+  right: string | undefined,
+  messaging: ChannelMessagingAdapter | undefined,
+): boolean {
+  const trimmedLeft = left?.trim();
+  const trimmedRight = right?.trim();
+  if (!trimmedLeft || !trimmedRight) {
+    return false;
+  }
+  if (trimmedLeft === trimmedRight) {
+    return true;
+  }
+  const normalizedLeft = messaging?.normalizeTarget?.(trimmedLeft);
+  const normalizedRight = messaging?.normalizeTarget?.(trimmedRight);
+  if (normalizedLeft !== undefined && normalizedRight !== undefined) {
+    return normalizedLeft === normalizedRight;
+  }
+  return (
+    messaging?.targetIdComparison === "lowercase" &&
+    trimmedLeft.toLowerCase() === trimmedRight.toLowerCase()
+  );
+}
+
+function resolvedRouteMatchesCandidate(params: {
+  cfg: OpenClawConfig;
+  candidate: ChannelNotificationCandidate;
+  messaging: ChannelMessagingAdapter;
+  originRoute: ChannelOutboundSessionRoute;
+  originThreadId: string | undefined;
+  candidateRoute: ChannelOutboundSessionRoute | null;
+}): boolean {
+  const { cfg, candidate, messaging, originRoute, originThreadId, candidateRoute } = params;
+  const effectiveOriginThreadId = normalizeThreadId(originRoute.threadId ?? originThreadId);
+  const effectiveCandidateThreadId = normalizeThreadId(
+    candidateRoute?.threadId ?? candidate.target.threadId,
+  );
+  if (effectiveOriginThreadId !== effectiveCandidateThreadId) {
+    return false;
+  }
+  if (candidateRoute) {
+    if (
+      originRoute.peer.kind !== candidateRoute.peer.kind ||
+      originRoute.chatType !== candidateRoute.chatType
+    ) {
+      return false;
+    }
+    if (normalizedTargetMatches(originRoute.to, candidateRoute.to, messaging)) {
+      return true;
+    }
+    if (
+      originRoute.peer.kind === "direct" &&
+      normalizedTargetMatches(originRoute.peer.id, candidateRoute.peer.id, messaging)
+    ) {
+      return true;
+    }
+  } else if (originRoute.peer.kind !== "direct" && originRoute.chatType !== "direct") {
+    return false;
+  } else if (normalizedTargetMatches(originRoute.to, candidate.target.to, messaging)) {
+    return true;
+  }
+  if (originRoute.peer.kind === "direct") {
+    const resolvedDirect = messaging.resolveDirectTarget?.({
+      cfg,
+      accountId: candidate.identity.accountId,
+      senderId: originRoute.peer.id,
+    });
+    if (
+      resolvedDirect?.kind === "direct" &&
+      normalizedTargetMatches(resolvedDirect.to, candidate.target.to, messaging) &&
+      normalizeThreadId(resolvedDirect.threadId) === normalizeThreadId(candidate.target.threadId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+type ResolvedReplyOriginTarget = NonNullable<NotificationIntent["replyOrigins"]>[number] & {
+  to: string;
+};
+
+function createOutboundSessionRouteResolver(cfg: OpenClawConfig, agentId: string) {
+  const routeCache = new Map<string, Promise<ChannelOutboundSessionRoute | null>>();
+  return (
+    messaging: ChannelMessagingAdapter,
+    channelId: string,
+    accountId: string,
+    target: string,
+    threadId: string | undefined,
+  ): Promise<ChannelOutboundSessionRoute | null> => {
+    const resolveRoute = messaging.resolveOutboundSessionRoute;
+    if (!resolveRoute) {
+      return Promise.resolve(null);
+    }
+    const key = JSON.stringify([channelId, accountId, target.trim(), threadId ?? ""]);
+    let pending = routeCache.get(key);
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(() =>
+          resolveRoute({
+            cfg,
+            agentId,
+            accountId,
+            target: target.trim(),
+            ...(threadId !== undefined ? { threadId } : {}),
+          }),
+        )
+        .catch(() => null);
+      routeCache.set(key, pending);
+    }
+    return pending;
+  };
+}
+
+async function matchesResolvedReplyOrigin(params: {
+  cfg: OpenClawConfig;
+  candidate: ChannelNotificationCandidate;
+  messaging: ChannelMessagingAdapter;
+  matchingOrigins: readonly ResolvedReplyOriginTarget[];
+  resolveDestination: ReturnType<typeof createOutboundSessionRouteResolver>;
+}): Promise<boolean> {
+  const { cfg, candidate, messaging, matchingOrigins, resolveDestination } = params;
+  const candidateThreadId = normalizeThreadId(candidate.target.threadId);
+  let candidateRoute: ChannelOutboundSessionRoute | null | undefined;
+  for (const replied of matchingOrigins) {
+    const originThreadId = normalizeThreadId(replied.threadId);
+    const originRoute = await resolveDestination(
+      messaging,
+      candidate.identity.channelId,
+      candidate.identity.accountId,
+      replied.to,
+      originThreadId,
+    );
+    if (!originRoute) {
+      continue;
+    }
+    if (candidateRoute === undefined) {
+      candidateRoute = await resolveDestination(
+        messaging,
+        candidate.identity.channelId,
+        candidate.identity.accountId,
+        candidate.target.to,
+        candidateThreadId,
+      );
+    }
+    if (
+      resolvedRouteMatchesCandidate({
+        cfg,
+        candidate,
+        messaging,
+        originRoute,
+        originThreadId,
+        candidateRoute,
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isApprovalAlreadyForwarded(params: {
@@ -245,6 +419,52 @@ export function createChannelNotificationDestination(params: {
     return candidates;
   };
 
+  const refreshDeferredCandidate = async (
+    candidate: ChannelNotificationCandidate,
+    intent: NotificationIntent,
+  ): Promise<ChannelNotificationCandidate | undefined> => {
+    const [{ values: channelSettings }, { values: accountDefaults }] = await Promise.all([
+      getUserPreferenceValues([candidate.profileId], CHANNEL_NOTIFICATION_PREFERENCES_KEY),
+      getUserPreferenceValues([candidate.profileId], WEB_PUSH_USER_PREFERENCES_KEY),
+    ]);
+    if (!hasEnabledChannelNotificationAccount(channelSettings.get(candidate.profileId))) {
+      return undefined;
+    }
+    const preferences = resolveEffectiveChannelNotificationPreferences({
+      user: accountDefaults.get(candidate.profileId),
+      channels: channelSettings.get(candidate.profileId),
+      identity: candidate.identity,
+    });
+    if (
+      !webPushCategoryEnabled(preferences, intent.category) ||
+      isWebPushQuietHours(preferences) ||
+      !(intent.accountWide || webPushAgentAllowed(preferences, intent.agentId))
+    ) {
+      return undefined;
+    }
+    const cfg = getRuntimeConfig();
+    const { messaging, resolution } = resolveChannelNotificationDirectTarget(
+      cfg,
+      candidate.identity,
+    );
+    if (resolution?.kind !== "direct") {
+      if (messaging) {
+        noteChannelNotificationReachability(
+          candidate.identity,
+          resolution?.kind === "unreachable" ? resolution.reason : NO_DIRECT_MESSAGES,
+        );
+      }
+      return undefined;
+    }
+    return {
+      profileId: candidate.profileId,
+      identity: candidate.identity,
+      target: resolution,
+      detailLevel: preferences.detailLevel,
+      sessionScope: preferences.sessionScope,
+    };
+  };
+
   const deliverIntent = async (
     intent: NotificationIntent,
     approval?: ApprovalDelivery & { isCurrent: () => boolean },
@@ -253,175 +473,262 @@ export function createChannelNotificationDestination(params: {
     if (listed.length === 0) {
       return 0;
     }
-    const linked = await Promise.all(
-      listed.map(
-        async (candidate) =>
-          (await readCanonicalUserChannelIdentityProfileId(candidate.identity)) ===
-          candidate.profileId,
-      ),
-    );
-    const candidates = listed.filter((_, index) => linked[index]);
-    if (candidates.length === 0) {
-      return 0;
-    }
     const { sendDurableMessageBatchCore } = await import("../channels/message/runtime.js");
-    const prepared = await withNotificationSessionFacts(
-      { getRuntimeConfig, sessionKeys: intent.sessionKeys, agentId: intent.agentId },
-      async (facts) => {
-        const catalog = await prepareUserProfileCatalog();
-        try {
-          await facts.publication(intent.recipient?.prepare)?.();
-          const cfg = getRuntimeConfig();
-          const snapshot = { cfg, sessions: facts.read(cfg) };
-          const path = resolveNotificationPath(intent, cfg);
-          if (path === undefined) {
-            return undefined;
-          }
-          const url = resolveNotificationLinkUrl(cfg, path);
-          const recipientProfileId = currentNotificationRecipientProfileId(intent, catalog);
-          if (intent.recipient && !recipientProfileId) {
-            return undefined;
-          }
-          const origin =
-            intent.category === "agent-finished" ? undefined : sessionOrigin(intent, snapshot);
-          const viewedSessionKey =
-            intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
-          let sessionLabel: { value: string | undefined } | undefined;
-          const messages: Array<ChannelNotificationCandidate & { sessionLabel?: string }> = [];
-          for (const candidate of candidates) {
-            let profile: ReturnType<typeof catalog.readCurrentIdentity>;
-            try {
-              profile = catalog.readCurrentIdentity(candidate.profileId);
-            } catch {
-              continue;
+    const matchesLegacyReplyOrigin = (candidate: ChannelNotificationCandidate): boolean => {
+      const replied = intent.replyOrigin;
+      return Boolean(
+        replied &&
+        routeMatches(replied, candidate.identity) &&
+        (!replied.to || forwardTargetMatches(replied.to, candidate.target, candidate.identity)),
+      );
+    };
+    const confirmedReplyOrigins = intent.replyOrigins ?? [];
+    const matchesConfirmedReplyOriginSynchronously = (
+      candidate: ChannelNotificationCandidate,
+    ): boolean =>
+      confirmedReplyOrigins.some(
+        (replied) =>
+          routeMatches(replied, candidate.identity) &&
+          (!replied.to || forwardTargetMatches(replied.to, candidate.target, candidate.identity)) &&
+          normalizeThreadId(replied.threadId) === normalizeThreadId(candidate.target.threadId),
+      );
+    const matchesRepliedOriginSynchronously = (candidate: ChannelNotificationCandidate): boolean =>
+      matchesLegacyReplyOrigin(candidate) || matchesConfirmedReplyOriginSynchronously(candidate);
+    type PreparedMessage = ChannelNotificationCandidate & { sessionLabel?: string };
+    type AdmittedBatch = {
+      cfg: OpenClawConfig;
+      url: string | undefined;
+      agentName: string | undefined;
+      messages: PreparedMessage[];
+    };
+    const admitCandidates = async (
+      targetCandidates: readonly ChannelNotificationCandidate[],
+      options: { recheckPreferences: boolean },
+    ): Promise<AdmittedBatch | undefined> => {
+      if (targetCandidates.length === 0) {
+        return undefined;
+      }
+      const linked = await Promise.all(
+        targetCandidates.map(
+          async (candidate) =>
+            (await readCanonicalUserChannelIdentityProfileId(candidate.identity)) ===
+            candidate.profileId,
+        ),
+      );
+      const linkedCandidates = targetCandidates.filter((_, index) => linked[index]);
+      if (linkedCandidates.length === 0) {
+        return undefined;
+      }
+      const candidates = options.recheckPreferences
+        ? (
+            await Promise.all(
+              linkedCandidates.map((candidate) => refreshDeferredCandidate(candidate, intent)),
+            )
+          ).filter(
+            (candidate): candidate is ChannelNotificationCandidate => candidate !== undefined,
+          )
+        : linkedCandidates;
+      if (candidates.length === 0) {
+        return undefined;
+      }
+      return await withNotificationSessionFacts(
+        { getRuntimeConfig, sessionKeys: intent.sessionKeys, agentId: intent.agentId },
+        async (facts) => {
+          const catalog = await prepareUserProfileCatalog();
+          try {
+            await facts.publication(intent.recipient?.prepare)?.();
+            const cfg = getRuntimeConfig();
+            const snapshot = { cfg, sessions: facts.read(cfg) };
+            const path = resolveNotificationPath(intent, cfg, snapshot);
+            if (path === undefined) {
+              return undefined;
             }
-            if (profile?.profileId !== candidate.profileId) {
-              continue;
+            const url = resolveNotificationLinkUrl(cfg, path);
+            const recipientProfileId = currentNotificationRecipientProfileId(intent, catalog);
+            if (intent.recipient && !recipientProfileId) {
+              return undefined;
             }
-            if (intent.recipient && profile.profileId !== recipientProfileId) {
-              continue;
-            }
-            if (routeMatches(origin, candidate.identity)) {
-              continue;
-            }
-            const replied = intent.replyOrigin;
-            if (
-              replied &&
-              routeMatches(replied, candidate.identity) &&
-              (!replied.to ||
-                forwardTargetMatches(replied.to, candidate.target, candidate.identity))
-            ) {
-              continue;
-            }
-            if (
-              viewedSessionKey !== undefined &&
-              params.isViewedByProfile?.(profile.profileId, viewedSessionKey) === true
-            ) {
-              continue;
-            }
-            const client = notificationPersonClient({
-              cfg,
-              profile,
-              requiredScopes: intent.requiredScopes,
-              ...(intent.visibilityScopes ? { visibilityScopes: intent.visibilityScopes } : {}),
-            });
-            if (!client || !canNotificationRecipientReceive(intent, snapshot, client)) {
-              continue;
-            }
-            if (
-              !isNotificationSessionInScope({
-                intent,
-                snapshot,
-                profileId: profile.profileId,
-                scope: candidate.sessionScope,
-                readProjection: () => params.getSessionRowProjection?.(),
-                readProfileId: (id) => {
-                  try {
-                    return catalog.readCurrentIdentity(id)?.profileId;
-                  } catch {
-                    return undefined;
-                  }
-                },
-              })
-            ) {
-              continue;
-            }
-            if (candidate.detailLevel !== "private") {
-              sessionLabel ??= {
-                value: readNotificationSessionLabel(
+            const origin =
+              intent.category === "agent-finished" || intent.category === "scheduled-task-finished"
+                ? undefined
+                : sessionOrigin(intent, snapshot);
+            const viewedSessionKey =
+              intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
+            let sessionLabel: { value: string | undefined } | undefined;
+            const messages: PreparedMessage[] = [];
+            for (const candidate of candidates) {
+              let profile: ReturnType<typeof catalog.readCurrentIdentity>;
+              try {
+                profile = catalog.readCurrentIdentity(candidate.profileId);
+              } catch {
+                continue;
+              }
+              if (profile?.profileId !== candidate.profileId) {
+                continue;
+              }
+              if (intent.recipient && profile.profileId !== recipientProfileId) {
+                continue;
+              }
+              if (routeMatches(origin, candidate.identity)) {
+                continue;
+              }
+              if (matchesRepliedOriginSynchronously(candidate)) {
+                continue;
+              }
+              if (
+                viewedSessionKey !== undefined &&
+                params.isViewedByProfile?.(profile.profileId, viewedSessionKey) === true
+              ) {
+                continue;
+              }
+              const client = notificationPersonClient({
+                cfg,
+                profile,
+                requiredScopes: intent.requiredScopes,
+                ...(intent.visibilityScopes ? { visibilityScopes: intent.visibilityScopes } : {}),
+              });
+              if (!client || !canNotificationRecipientReceive(intent, snapshot, client)) {
+                continue;
+              }
+              if (
+                !isNotificationSessionInScope({
                   intent,
                   snapshot,
-                  params.getSessionRowProjection?.(),
-                ),
-              };
+                  profileId: profile.profileId,
+                  scope: candidate.sessionScope,
+                  readProjection: () => params.getSessionRowProjection?.(),
+                  readProfileId: (id) => {
+                    try {
+                      return catalog.readCurrentIdentity(id)?.profileId;
+                    } catch {
+                      return undefined;
+                    }
+                  },
+                })
+              ) {
+                continue;
+              }
+              if (candidate.detailLevel !== "private") {
+                sessionLabel ??= {
+                  value: readNotificationSessionLabel(
+                    intent,
+                    snapshot,
+                    params.getSessionRowProjection?.(),
+                  ),
+                };
+              }
+              messages.push({ ...candidate, sessionLabel: sessionLabel?.value });
             }
-            messages.push({ ...candidate, sessionLabel: sessionLabel?.value });
+            if (messages.length === 0) {
+              return undefined;
+            }
+            return {
+              cfg,
+              url,
+              agentName: readNotificationAgentName(intent, cfg),
+              messages,
+            };
+          } finally {
+            catalog.release();
           }
-          return { cfg, url, messages };
-        } finally {
-          catalog.release();
-        }
-      },
-    );
-    if (!prepared || prepared.messages.length === 0) {
+        },
+      );
+    };
+    const confirmedAliasOrigins =
+      intent.category === "scheduled-task-finished" ? (intent.replyOrigins ?? []) : [];
+    const immediateCandidates: ChannelNotificationCandidate[] = [];
+    const deferredCandidates: Array<{
+      candidate: ChannelNotificationCandidate;
+      messaging: ChannelMessagingAdapter;
+      matchingOrigins: ResolvedReplyOriginTarget[];
+    }> = [];
+    for (const candidate of listed) {
+      if (matchesRepliedOriginSynchronously(candidate)) {
+        continue;
+      }
+      if (confirmedAliasOrigins.length === 0) {
+        immediateCandidates.push(candidate);
+        continue;
+      }
+      const candidateThreadId = normalizeThreadId(candidate.target.threadId);
+      const matchingOrigins = confirmedAliasOrigins.filter(
+        (replied): replied is ResolvedReplyOriginTarget =>
+          Boolean(replied.to) &&
+          routeMatches(replied, candidate.identity) &&
+          normalizeThreadId(replied.threadId) === candidateThreadId,
+      );
+      const messaging =
+        matchingOrigins.length > 0
+          ? getLoadedChannelPlugin(candidate.identity.channelId)?.messaging
+          : undefined;
+      if (messaging?.resolveOutboundSessionRoute) {
+        deferredCandidates.push({ candidate, messaging, matchingOrigins });
+      } else {
+        immediateCandidates.push(candidate);
+      }
+    }
+    if (immediateCandidates.length === 0 && deferredCandidates.length === 0) {
       return 0;
     }
-    const { cfg, url, messages } = prepared;
-    const agentName = readNotificationAgentName(intent, cfg);
-    const summary = messages.some((message) => message.detailLevel === "detailed")
-      ? await intent.readSummary?.()
-      : undefined;
-    if (
-      intent.questionPending?.() === false ||
-      (intent.recipient && !intent.recipient.isCurrent()) ||
-      (approval && !approval.isCurrent())
-    ) {
-      return 0;
-    }
-    const sends = messages.map((message) => ({
-      message,
-      result: sendDurableMessageBatchCore({
-        cfg,
-        channel: message.identity.channelId,
-        to: message.target.to,
-        accountId: message.identity.accountId,
-        ...(message.target.threadId !== undefined ? { threadId: message.target.threadId } : {}),
-        payloads: [
-          buildNotificationChatPayload({
-            copy: renderNotificationCopy(
-              intent,
-              message.detailLevel,
-              { sessionLabel: message.sessionLabel, agentName },
-              summary,
-            ),
-            ...(url ? { url } : {}),
-          }),
-        ],
-        skipQueue: true,
-      }),
-    }));
-    let sent = 0;
-    for (const { message, result } of sends) {
+    const isIntentCurrent = () =>
+      !(
+        intent.questionPending?.() === false ||
+        (intent.recipient && !intent.recipient.isCurrent()) ||
+        (approval && !approval.isCurrent())
+      );
+    let summaryPromise: Promise<string | undefined> | undefined;
+    let summaryRequested = false;
+    const readSummaryOnce = (): Promise<string | undefined> | undefined => {
+      if (!summaryRequested) {
+        summaryRequested = true;
+        summaryPromise = intent.readSummary?.();
+      }
+      return summaryPromise;
+    };
+    const sendPreparedMessage = async (
+      batch: Pick<AdmittedBatch, "cfg" | "url" | "agentName">,
+      message: PreparedMessage,
+      summary: string | undefined,
+    ): Promise<boolean> => {
       try {
-        const outcome = await result;
+        const outcome = await sendDurableMessageBatchCore({
+          cfg: batch.cfg,
+          channel: message.identity.channelId,
+          to: message.target.to,
+          accountId: message.identity.accountId,
+          ...(message.target.threadId !== undefined ? { threadId: message.target.threadId } : {}),
+          payloads: [
+            buildNotificationChatPayload({
+              copy: renderNotificationCopy(
+                intent,
+                message.detailLevel,
+                { sessionLabel: message.sessionLabel, agentName: batch.agentName },
+                summary,
+              ),
+              ...(batch.url ? { url: batch.url } : {}),
+            }),
+          ],
+          skipQueue: true,
+        });
         if (outcome.status === "failed" || outcome.status === "partial_failed") {
           throw outcome.error;
         }
         if (outcome.status === "sent") {
-          sent += 1;
           noteChannelNotificationReachability(message.identity, undefined);
+          return true;
         }
+        return false;
       } catch (error) {
         const reason = getLoadedChannelPlugin(
           message.identity.channelId,
         )?.messaging?.describeDirectSendFailure?.({
-          cfg,
+          cfg: batch.cfg,
           accountId: message.identity.accountId,
           error,
         });
         if (reason) {
           noteChannelNotificationReachability(message.identity, reason);
-          continue;
+          return false;
         }
         log.warn("channel notification delivery failed", {
           category: intent.category,
@@ -429,9 +736,67 @@ export function createChannelNotificationDestination(params: {
           error: formatErrorMessage(error),
           retry: false,
         });
+        return false;
       }
-    }
-    return sent;
+    };
+    const deferredTasks =
+      deferredCandidates.length > 0
+        ? (() => {
+            const lookupCfg = getRuntimeConfig();
+            const agentId = intent.agentId ?? DEFAULT_AGENT_ID;
+            const resolveDestination = createOutboundSessionRouteResolver(lookupCfg, agentId);
+            return deferredCandidates.map(async ({ candidate, messaging, matchingOrigins }) => {
+              if (
+                (await readCanonicalUserChannelIdentityProfileId(candidate.identity)) !==
+                candidate.profileId
+              ) {
+                return 0;
+              }
+              const matched = await matchesResolvedReplyOrigin({
+                cfg: lookupCfg,
+                candidate,
+                messaging,
+                matchingOrigins,
+                resolveDestination,
+              });
+              if (matched || !isIntentCurrent()) {
+                return 0;
+              }
+              const admitted = await admitCandidates([candidate], { recheckPreferences: true });
+              const admittedMessage = admitted?.messages[0];
+              if (!admitted || !admittedMessage) {
+                return 0;
+              }
+              const summary =
+                admittedMessage.detailLevel === "detailed" ? await readSummaryOnce() : undefined;
+              if (!isIntentCurrent()) {
+                return 0;
+              }
+              return (await sendPreparedMessage(admitted, admittedMessage, summary)) ? 1 : 0;
+            });
+          })()
+        : [];
+    const immediateTask = (async (): Promise<number> => {
+      if (immediateCandidates.length === 0) {
+        return 0;
+      }
+      const admitted = await admitCandidates(immediateCandidates, { recheckPreferences: false });
+      if (!admitted) {
+        return 0;
+      }
+      const summary = admitted.messages.some((message) => message.detailLevel === "detailed")
+        ? await readSummaryOnce()
+        : undefined;
+      if (!isIntentCurrent()) {
+        return 0;
+      }
+      const results = await Promise.all(
+        admitted.messages.map((message) => sendPreparedMessage(admitted, message, summary)),
+      );
+      return results.filter(Boolean).length;
+    })();
+    const counts = await Promise.all([immediateTask, ...deferredTasks]);
+    return counts.reduce((total, count) => total + count, 0);
   };
 
   return {

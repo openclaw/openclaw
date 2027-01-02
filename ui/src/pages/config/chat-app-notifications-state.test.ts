@@ -288,9 +288,141 @@ describe("chat app notification settings", () => {
             accounts: { '["telegram","default","42"]': { enabled: true } },
           },
         },
+        expectedEntries: {
+          [CHAT_APP_NOTIFICATIONS_KEY]: null,
+        },
       },
       { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
     );
+  });
+
+  it("preserves explicit completion overrides when a stale tab saves another field or category", async () => {
+    const slackKey = '["slack","work","U1"]';
+    const telegramKey = '["telegram","default","42"]';
+    const initialStored = {
+      accounts: {
+        [slackKey]: { enabled: true, detailLevel: "private" as const },
+        [telegramKey]: { enabled: true },
+      },
+    };
+    let serverStored: Record<string, unknown> = structuredClone(initialStored);
+    const request = vi.fn(async (method: string, body: Record<string, unknown>) => {
+      switch (method) {
+        case "channels.status":
+          return {
+            ts: 1,
+            channelOrder: ["slack", "telegram"],
+            channelLabels: { slack: "Slack", telegram: "Telegram" },
+            channels: {},
+            channelAccounts: {
+              slack: [{ accountId: "work", allowFrom: [] }],
+              telegram: [{ accountId: "default", allowFrom: [] }],
+            },
+            channelDefaultAccountId: { slack: "work", telegram: "default" },
+          } as unknown as ChannelsStatusResult;
+        case "users.channelIdentity":
+          return body.channelId === "slack"
+            ? {
+                status: "ready",
+                accounts: [{ accountId: "work", available: true, senderIds: ["U1"] }],
+              }
+            : {
+                status: "ready",
+                accounts: [{ accountId: "default", available: true, senderIds: ["42"] }],
+              };
+        case "users.prefs.get":
+          return {
+            status: "ok",
+            entries: { [CHAT_APP_NOTIFICATIONS_KEY]: structuredClone(serverStored) },
+          };
+        case "users.prefs.set": {
+          const expected = (body.expectedEntries as Record<string, unknown> | undefined)?.[
+            CHAT_APP_NOTIFICATIONS_KEY
+          ];
+          if (JSON.stringify(expected) !== JSON.stringify(serverStored)) {
+            return { status: "conflict" };
+          }
+          serverStored = structuredClone(
+            (body.entries as Record<string, unknown>)[CHAT_APP_NOTIFICATIONS_KEY] as Record<
+              string,
+              unknown
+            >,
+          );
+          return { status: "ok" };
+        }
+        default:
+          return { status: "ok", body };
+      }
+    });
+    const makeTab = () => {
+      const onActionError = vi.fn();
+      const state = new ChatAppNotificationsState(() => {}, onActionError);
+      state.sync({
+        phase: "connected",
+        client: { request } as unknown as GatewayBrowserClient,
+        selfUser: { id: "alice" },
+        hello: {
+          server: { connId: "c1" },
+          auth: { role: "operator", scopes: ["operator.read"] },
+        },
+      } as unknown as ApplicationGatewaySnapshot);
+      return { state, onActionError };
+    };
+    const tab1 = makeTab();
+    const tab2 = makeTab();
+    await vi.waitFor(() => {
+      expect(tab1.state.accounts).toHaveLength(2);
+      expect(tab2.state.accounts).toHaveLength(2);
+    });
+    const slack = tab1.state.accounts[0]!;
+    const telegram = tab1.state.accounts[1]!;
+
+    await tab1.state.update(slack, { categories: { scheduledTaskFinished: false } });
+    expect(tab1.onActionError).not.toHaveBeenCalled();
+
+    await tab2.state.update(slack, { detailLevel: "detailed" });
+    expect(tab2.onActionError).not.toHaveBeenCalled();
+    expect(serverStored).toEqual({
+      accounts: {
+        [slackKey]: {
+          enabled: true,
+          detailLevel: "detailed",
+          categories: { scheduledTaskFinished: false },
+        },
+        [telegramKey]: { enabled: true },
+      },
+    });
+    expect(tab2.state.settingsFor(slack)).toEqual({
+      enabled: true,
+      detailLevel: "detailed",
+      categories: { scheduledTaskFinished: false },
+    });
+
+    await tab1.state.update(slack, { categories: { agentFinished: true } });
+    expect(tab1.onActionError).not.toHaveBeenCalled();
+    expect(serverStored).toEqual({
+      accounts: {
+        [slackKey]: {
+          enabled: true,
+          detailLevel: "detailed",
+          categories: { scheduledTaskFinished: false, agentFinished: true },
+        },
+        [telegramKey]: { enabled: true },
+      },
+    });
+
+    await tab2.state.update(telegram, { detailLevel: "identified" });
+    expect(tab2.onActionError).not.toHaveBeenCalled();
+    expect(serverStored).toEqual({
+      accounts: {
+        [slackKey]: {
+          enabled: true,
+          detailLevel: "detailed",
+          categories: { scheduledTaskFinished: false, agentFinished: true },
+        },
+        [telegramKey]: { enabled: true, detailLevel: "identified" },
+      },
+    });
   });
 
   it.each(["ok", "conflict", "no_durable_identity"])(
@@ -300,16 +432,30 @@ describe("chat app notification settings", () => {
       const neighborKey = '["telegram","default","43"]';
       const targetSettings = { enabled: false, detailLevel: "identified" };
       const neighborSettings = { enabled: true, categories: { agentFinished: false } };
+      const initialStored = {
+        accounts: { [targetKey]: targetSettings, [neighborKey]: neighborSettings },
+      };
       const { state, request, onActionError } = harness({
         links: ["42", "43"],
         allowFrom: [],
         admin: false,
-        stored: { accounts: { [targetKey]: targetSettings, [neighborKey]: neighborSettings } },
+        stored: initialStored,
       });
       await vi.waitFor(() => expect(state.accounts).toHaveLength(2));
       const [target, neighbor] = state.accounts;
       const reply = Promise.withResolvers<{ status: string; body: Record<string, unknown> }>();
-      request.mockImplementationOnce(() => reply.promise);
+      const baseRequest = request.getMockImplementation()!;
+      let setCalls = 0;
+      request.mockImplementation(async (method: string, body: Record<string, unknown>) => {
+        if (method === "users.prefs.set") {
+          setCalls += 1;
+          if (setCalls === 1) {
+            return await reply.promise;
+          }
+          return { status: receipt, body };
+        }
+        return await baseRequest(method, body);
+      });
 
       const pending = state.update(target!, { enabled: true });
       expect(state.settingsFor(target!)).toEqual({ ...targetSettings, enabled: true });
@@ -328,6 +474,9 @@ describe("chat app notification settings", () => {
               },
             },
           },
+          expectedEntries: {
+            [CHAT_APP_NOTIFICATIONS_KEY]: initialStored,
+          },
         },
         { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
       );
@@ -341,7 +490,9 @@ describe("chat app notification settings", () => {
       expect(onActionError.mock.calls).toEqual(
         receipt === "ok" ? [] : [[{ kind: "rejected", message: "" }]],
       );
-      expect(request.mock.calls.filter(([method]) => method === "users.prefs.get")).toHaveLength(1);
+      expect(request.mock.calls.filter(([method]) => method === "users.prefs.get")).toHaveLength(
+        receipt === "conflict" ? 5 : 1,
+      );
     },
   );
 

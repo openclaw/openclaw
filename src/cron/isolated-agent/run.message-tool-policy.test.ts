@@ -595,5 +595,314 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
         });
       },
     );
+
+    it("sets hasFinalOutput from settled child delivery, final message-tool reports, and suppresses progress-only runs", async () => {
+      const { progressSendMark } =
+        await import("../../agents/embedded-agent-helpers/messaging-dedupe.js");
+
+      mockAnnounce();
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        acceptedSessionSpawns: [{ childSessionKey: "agent:main:subagent:child-1", runId: "c-1" }],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockResolvedValueOnce({
+        delivered: true,
+        deliveryAttempted: true,
+        deliveryState: {
+          status: "delivered",
+          delivered: true,
+          failureNotification: { status: "not-requested" },
+        },
+        deliveryReceipts: [{ channel: "messagechat", to: "123", messageId: "child-msg-1" }],
+        summary: "Child report delivered.",
+        outputText: "Child report delivered.",
+        synthesizedText: "Child report delivered.",
+        deliveryPayloads: [{ text: "Child report delivered." }],
+      });
+      const childAdopted = await runJob(announce);
+      expect(childAdopted.status).toBe("ok");
+      expect(childAdopted.replyDisposition).toBe("silent");
+      expect(childAdopted.hasFinalOutput).toBe(true);
+
+      mockAnnounce();
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [sentTarget],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockResolvedValueOnce({
+        delivered: true,
+        deliveryAttempted: true,
+        deliveryState: {
+          status: "delivered",
+          delivered: true,
+          failureNotification: { status: "not-requested" },
+        },
+        deliveryPayloads: [],
+      });
+      const silentWithFinalTool = await runJob(announce);
+      expect(silentWithFinalTool.status).toBe("ok");
+      expect(silentWithFinalTool.hasFinalOutput).toBe(true);
+      expect(silentWithFinalTool.finalMessageToolSentTo).toEqual([
+        { channel: "messagechat", to: "123" },
+      ]);
+
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [
+          { ...sentTarget, ...progressSendMark("message", { final: false }) },
+        ],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockResolvedValueOnce({
+        delivered: true,
+        deliveryAttempted: true,
+        deliveryState: {
+          status: "delivered",
+          delivered: true,
+          failureNotification: { status: "not-requested" },
+        },
+        deliveryPayloads: [],
+      });
+      const progressOnlyAnnounce = await runJob(announce);
+      expect(progressOnlyAnnounce.status).toBe("ok");
+      expect(progressOnlyAnnounce.hasFinalOutput).toBe(false);
+      expect(progressOnlyAnnounce.finalMessageToolSentTo).toEqual([]);
+
+      h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, mode: "none" });
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [
+          { ...sentTarget, ...progressSendMark("message", { final: false }) },
+        ],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockResolvedValueOnce({
+        delivered: false,
+        deliveryAttempted: false,
+        deliveryState: {
+          status: "not-requested",
+          delivered: false,
+          failureNotification: { status: "not-requested" },
+        },
+        deliveryPayloads: [],
+      });
+      const progressOnlyNone = await runJob({ mode: "none" });
+      expect(progressOnlyNone.status).toBe("ok");
+      expect(progressOnlyNone.hasFinalOutput).toBe(false);
+      expect(progressOnlyNone.finalMessageToolSentTo).toEqual([]);
+
+      const { dispatchCronDelivery: realDispatchCronDelivery } =
+        await vi.importActual<typeof import("./delivery-dispatch.js")>("./delivery-dispatch.js");
+      h.resolveCronDeliveryPlanMock.mockReturnValue({
+        requested: true,
+        mode: "announce",
+        channel: "messagechat",
+        to: "123",
+      });
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [{ tool: "message", provider: "telegram", to: "42" }],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockImplementationOnce((deliveryParams) =>
+        realDispatchCronDelivery(deliveryParams),
+      );
+      const finalOutsideAnnounce = await runJob(announce);
+      expect(finalOutsideAnnounce.status).toBe("ok");
+      expect(finalOutsideAnnounce.deliverySuppressionReason).toBe("silent");
+      expect(finalOutsideAnnounce.delivered).toBe(false);
+      expect(finalOutsideAnnounce.hasFinalOutput).toBe(true);
+      expect(finalOutsideAnnounce.finalMessageToolSentTo).toEqual([
+        { channel: "telegram", to: "42" },
+      ]);
+
+      const { deliveredMessageTextKey } =
+        await import("../../agents/embedded-agent-helpers/messaging-dedupe.js");
+      const mockSilentWithToolTarget = (toolTarget: Record<string, unknown>) => {
+        h.resolveCronDeliveryPlanMock.mockReturnValue({
+          requested: true,
+          mode: "announce",
+          channel: "messagechat",
+          to: "123",
+        });
+        h.runEmbeddedAgentMock.mockResolvedValueOnce({
+          payloads: [{ text: "NO_REPLY" }],
+          didSendViaMessagingTool: true,
+          messagingToolSentTargets: [toolTarget],
+          meta: {
+            agentMeta: { usage },
+            terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+          },
+        });
+        h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+          summary: undefined,
+          outputText: undefined,
+          synthesizedText: undefined,
+          deliveryPayload: undefined,
+          deliveryPayloads: [{ text: "NO_REPLY" }],
+          deliveryDisposition: { kind: "silent" },
+          deliveryPayloadHasStructuredContent: false,
+          hasFatalErrorPayload: false,
+          hasFatalStructuredErrorPayload: false,
+        });
+        h.dispatchCronDeliveryMock.mockImplementationOnce((deliveryParams) =>
+          realDispatchCronDelivery(deliveryParams),
+        );
+      };
+
+      mockSilentWithToolTarget({ ...sentTarget, text: "HEARTBEAT_OK" });
+      const heartbeatToolAck = await runJob(announce);
+      expect(heartbeatToolAck.status).toBe("ok");
+      expect(heartbeatToolAck.delivered).toBe(true);
+      expect(heartbeatToolAck.hasFinalOutput).toBe(false);
+      expect(heartbeatToolAck.finalMessageToolSentTo).toEqual([]);
+
+      mockSilentWithToolTarget({ ...sentTarget, [deliveredMessageTextKey]: "  HEARTBEAT_OK  " });
+      const deliveredHeartbeatToolAck = await runJob(announce);
+      expect(deliveredHeartbeatToolAck.status).toBe("ok");
+      expect(deliveredHeartbeatToolAck.delivered).toBe(true);
+      expect(deliveredHeartbeatToolAck.hasFinalOutput).toBe(false);
+      expect(deliveredHeartbeatToolAck.finalMessageToolSentTo).toEqual([]);
+
+      mockSilentWithToolTarget({
+        ...sentTarget,
+        text: "HEARTBEAT_OK",
+        mediaUrls: ["https://example.test/chart.png"],
+      });
+      const mediaWithHeartbeatTool = await runJob(announce);
+      expect(mediaWithHeartbeatTool.status).toBe("ok");
+      expect(mediaWithHeartbeatTool.delivered).toBe(true);
+      expect(mediaWithHeartbeatTool.hasFinalOutput).toBe(true);
+      expect(mediaWithHeartbeatTool.finalMessageToolSentTo).toEqual([
+        { channel: "messagechat", to: "123" },
+      ]);
+
+      mockSilentWithToolTarget({ ...sentTarget, hasRichContent: true });
+      const richContentTool = await runJob(announce);
+      expect(richContentTool.status).toBe("ok");
+      expect(richContentTool.delivered).toBe(true);
+      expect(richContentTool.hasFinalOutput).toBe(true);
+      expect(richContentTool.finalMessageToolSentTo).toEqual([
+        { channel: "messagechat", to: "123" },
+      ]);
+
+      mockSilentWithToolTarget({ ...sentTarget, text: "Final briefing delivered cleanly." });
+      const genuineTextTool = await runJob(announce);
+      expect(genuineTextTool.status).toBe("ok");
+      expect(genuineTextTool.delivered).toBe(true);
+      expect(genuineTextTool.hasFinalOutput).toBe(true);
+      expect(genuineTextTool.finalMessageToolSentTo).toEqual([
+        { channel: "messagechat", to: "123" },
+      ]);
+
+      const { resolveCronPayloadOutcome: realResolveCronPayloadOutcome } =
+        await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
+      const longQuietFence = `\`\`\`\nHEARTBEAT_OK${"\n".repeat(2005)}\`\`\``;
+      h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, mode: "none" });
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: longQuietFence }],
+        meta: { agentMeta: { usage } },
+      });
+      h.resolveCronPayloadOutcomeMock.mockImplementationOnce(realResolveCronPayloadOutcome);
+      h.dispatchCronDeliveryMock.mockImplementationOnce((deliveryParams) =>
+        realDispatchCronDelivery(deliveryParams),
+      );
+      const longQuietResult = await runJob({ mode: "none" });
+      expect(longQuietResult.status).toBe("ok");
+      expect(longQuietResult.summary?.endsWith("…")).toBe(true);
+      expect(longQuietResult.outputText).toBe(longQuietFence);
+      expect(longQuietResult.hasFinalOutput).toBe(false);
+
+      const longReportFence = `\`\`\`\n${"\n".repeat(2005)}Backup complete\n\`\`\``;
+      h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, mode: "none" });
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: longReportFence }],
+        meta: { agentMeta: { usage } },
+      });
+      h.resolveCronPayloadOutcomeMock.mockImplementationOnce(realResolveCronPayloadOutcome);
+      h.dispatchCronDeliveryMock.mockImplementationOnce((deliveryParams) =>
+        realDispatchCronDelivery(deliveryParams),
+      );
+      const longReportResult = await runJob({ mode: "none" });
+      expect(longReportResult.status).toBe("ok");
+      expect(longReportResult.summary?.endsWith("…")).toBe(true);
+      expect(longReportResult.hasFinalOutput).toBe(true);
+    });
   });
 });

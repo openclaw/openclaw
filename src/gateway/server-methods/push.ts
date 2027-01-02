@@ -18,7 +18,6 @@ import {
 } from "../../infra/push-apns.js";
 import {
   WEB_PUSH_USER_PREFERENCES_KEY,
-  normalizeWebPushDevicePreferences,
   normalizeWebPushNotificationPreferences,
   resolveEffectiveWebPushPreferences,
 } from "../../infra/push-web-preferences.js";
@@ -117,9 +116,11 @@ function createWebPushRequestGuard(options: PushRequestOptions) {
 type AuthorizedWebPushSubscription = {
   subscription: BoundWebPushSubscription;
   assertCurrent: () => string | undefined;
-  deferMutation: (
-    write: (target: Parameters<typeof clearBoundWebPushSubscription>[0]) => Promise<boolean>,
-    response: (changed: boolean) => unknown,
+  deferMutation: <Result>(
+    write: (
+      target: Parameters<typeof clearBoundWebPushSubscription>[0],
+    ) => Promise<Result | false | null | undefined>,
+    response: (result: Result) => unknown,
   ) => { start: () => Promise<void> };
 };
 
@@ -182,12 +183,12 @@ function withAuthorizedWebPushSubscription<T>(
             expectedDeviceId: subscription.deviceId,
             expectedUserProfileId: subscription.userProfileId,
             guard,
-          }).then((changed) => {
-            if (!changed) {
+          }).then((result) => {
+            if (result === false || result === null || result === undefined) {
               respondWebPushForbidden(respond, "subscription binding changed");
               return;
             }
-            respond(true, response(changed), undefined);
+            respond(true, response(result), undefined);
           });
         },
       }),
@@ -385,7 +386,11 @@ export const pushHandlers = {
       const { params, respond, context } = options;
       await withAuthorizedWebPushSubscription(params.endpoint, options, async (authorized) => {
         const currentProfileId = authorized.assertCurrent();
-        if (!hasValidWebPushQuietHoursTimeZone(params.preferences)) {
+        if (
+          !hasValidWebPushQuietHoursTimeZone(
+            "quietHours" in params.preferences ? params.preferences : {},
+          )
+        ) {
           respondError(
             respond,
             ErrorCodes.INVALID_REQUEST,
@@ -402,16 +407,66 @@ export const pushHandlers = {
             );
             return undefined;
           }
-          const preferences = normalizeWebPushNotificationPreferences(params.preferences);
           const recipients = await prepareUserProfileCatalog();
           try {
-            authorized.assertCurrent();
-            const result = await setCanonicalUserPreferences(
-              currentProfileId,
-              { [WEB_PUSH_USER_PREFERENCES_KEY]: preferences },
-              { assertCurrent: authorized.assertCurrent },
-            );
-            authorized.assertCurrent();
+            const isScheduledTaskFinishedPatch = !("detailLevel" in params.preferences);
+            const omitScheduledTaskFinished =
+              !isScheduledTaskFinishedPatch &&
+              params.preferences.categories.scheduledTaskFinished === undefined;
+            const needsStoredMerge = isScheduledTaskFinishedPatch || omitScheduledTaskFinished;
+            const maxAttempts = needsStoredMerge ? 5 : 1;
+            let preferences = normalizeWebPushNotificationPreferences(params.preferences);
+            let result: Awaited<ReturnType<typeof setCanonicalUserPreferences>>;
+            for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+              let expectedEntries: Record<string, unknown> | undefined;
+              if (needsStoredMerge) {
+                authorized.assertCurrent();
+                const storedUser = await getCanonicalUserPreferences(currentProfileId, [
+                  WEB_PUSH_USER_PREFERENCES_KEY,
+                ]);
+                authorized.assertCurrent();
+                if (storedUser && storedUser.profileId !== currentProfileId) {
+                  throw new Error("Web Push requester profile changed");
+                }
+                const hasStored =
+                  storedUser !== undefined &&
+                  Object.hasOwn(storedUser.entries, WEB_PUSH_USER_PREFERENCES_KEY);
+                const storedValue = hasStored
+                  ? storedUser.entries[WEB_PUSH_USER_PREFERENCES_KEY]
+                  : undefined;
+                if (isScheduledTaskFinishedPatch) {
+                  const current = normalizeWebPushNotificationPreferences(storedValue);
+                  preferences = {
+                    ...current,
+                    categories: {
+                      ...current.categories,
+                      scheduledTaskFinished: params.preferences.categories.scheduledTaskFinished,
+                    },
+                  };
+                } else {
+                  preferences = normalizeWebPushNotificationPreferences(
+                    params.preferences,
+                    storedValue,
+                  );
+                }
+                expectedEntries = {
+                  [WEB_PUSH_USER_PREFERENCES_KEY]: hasStored ? storedValue : null,
+                };
+              }
+              authorized.assertCurrent();
+              result = await setCanonicalUserPreferences(
+                currentProfileId,
+                { [WEB_PUSH_USER_PREFERENCES_KEY]: preferences },
+                {
+                  assertCurrent: authorized.assertCurrent,
+                  ...(expectedEntries ? { expectedEntries } : {}),
+                },
+              );
+              authorized.assertCurrent();
+              if (!needsStoredMerge || !result || result.ok || result.error.code !== "conflict") {
+                break;
+              }
+            }
             if (!result?.ok) {
               respondError(
                 respond,
@@ -440,10 +495,10 @@ export const pushHandlers = {
             recipients.release();
           }
         }
-        const preferences = normalizeWebPushDevicePreferences(params.preferences);
         return authorized.deferMutation(
-          (target) => setWebPushSubscriptionPreferences({ ...target, preferences }),
-          () => ({ scope: "device", preferences }),
+          (target) =>
+            setWebPushSubscriptionPreferences({ ...target, preferences: params.preferences }),
+          (preferences) => ({ scope: "device", preferences }),
         );
       });
     },
