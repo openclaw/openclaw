@@ -26,6 +26,7 @@ export type GatewayAgentResponse = {
   summary?: string;
   error?: string;
   reason?: string;
+  stopReason?: string;
   pendingInputId?: string;
   result?: {
     payloads?: AgentReplyPayloads;

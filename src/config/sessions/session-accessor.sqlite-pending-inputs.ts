@@ -705,6 +705,17 @@ export function resolveSessionPendingInputAppend(
           }
         }
       : undefined;
+  const deferredChatRecovery = owner.deferredChatRecovery;
+  const chatRecovery =
+    deferredChatRecovery?.admittedSource && deferredChatRecovery.sourceRunId
+      ? {
+          runId: deferredChatRecovery.sourceRunId,
+          originSourceJson: JSON.stringify(deferredChatRecovery.admittedSource),
+          independentSessionOnly: false,
+          deferredChatRecovery,
+          sourcePolicy: deferredChatRecovery.sourcePolicy,
+        }
+      : undefined;
   if (owner.sources) {
     const acceptedByKey = new Map<string, SessionPendingInputRow>(
       executeSqliteQuerySync(
@@ -752,6 +763,7 @@ export function resolveSessionPendingInputAppend(
       alreadyPromoted,
       ...(!alreadyPromoted
         ? {
+            requesterRecovery: chatRecovery,
             mentionInvitations: owner.sources.flatMap((source) =>
               source.mentionInvitation ? [source.mentionInvitation] : [],
             ),
@@ -771,22 +783,20 @@ export function resolveSessionPendingInputAppend(
   delete asOptionalRecord(asOptionalRecord(input)?.originFacts)?.sourcePolicy;
   const sourceTool =
     input.provenance?.kind === "inter_session" ? input.provenance.sourceTool : undefined;
-  const deferredChatRecovery = owner.deferredChatRecovery;
   const requesterRecovery =
-    row?.origin_source_json &&
+    (row && chatRecovery) ||
+    (row?.origin_source_json &&
     idempotencyKey === `${row.run_id}:user` &&
-    (deferredChatRecovery?.sourceRunId === row.run_id ||
-      (sourceTool === "subagent_settle"
-        ? row.run_id.startsWith("announce:requester-settle:")
-        : sourceTool === "sessions_send" || sourceTool === SESSION_CREATE_SOURCE_TOOL))
+    (sourceTool === "subagent_settle"
+      ? row.run_id.startsWith("announce:requester-settle:")
+      : sourceTool === "sessions_send" || sourceTool === SESSION_CREATE_SOURCE_TOOL)
       ? {
           runId: row.run_id,
           originSourceJson: row.origin_source_json,
           independentSessionOnly: sourceTool === "sessions_send",
-          deferredChatRecovery,
           sourcePolicy: captureSourcePolicy({}, input["__openclaw"]?.requesterOrigin),
         }
-      : undefined;
+      : undefined);
   return {
     inputId: transcriptInputId,
     message: input,
