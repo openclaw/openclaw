@@ -25,6 +25,60 @@ function makeCredential(context) {
   return { fixture, ...credentialFixture(fixture) };
 }
 
+test(
+  "the prepared driver restores the lease without discovering a host interpreter",
+  { skip: process.platform === "win32" },
+  (context) => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "tg-prepared-"));
+    context.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(fixture, "prepared"));
+    const marker = path.join(fixture, "uv");
+    fs.writeFileSync(marker, '#!/bin/sh\n: > "$0.called"\nexit 1\n', { mode: 0o700 });
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+ import {credentialFixture} from ${JSON.stringify(new URL("./credential.test-support.mjs", import.meta.url))};
+ import {restorePreparedTelegramTestCredential} from ${JSON.stringify(new URL("./telegram-test-credential.mjs", import.meta.url))};
+ const {payload}=credentialFixture(process.argv[1]);
+ const {driverEnv}=restorePreparedTelegramTestCredential(payload,process.argv[2]);
+ console.log(JSON.stringify(driverEnv));
+ `,
+        path.join(fixture, "prepared"),
+        path.join(fixture, "state"),
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: fixture + path.delimiter + process.env.PATH },
+      },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(fs.existsSync(marker + ".called"), false);
+    const env = JSON.parse(child.stdout);
+    assert.equal(env.TELEGRAM_USER_DRIVER_SUT_ID, "100");
+    assert.equal(env.TELEGRAM_USER_DRIVER_STATE_DIR, path.join(fixture, "state", "user-driver"));
+    assert.equal(fs.statSync(env.HOME).mode & 0o777, 0o700);
+    assert(!Object.keys(env).some((key) => /^(UV_|PYTHON)/u.test(key)));
+  },
+);
+
+test("leased configuration cannot choose a native library", (context) => {
+  const { fixture, payload, hostEnv } = makeCredential(context);
+  const config = path.join(fixture, "config.local.json");
+  const original = readJson(config);
+  fs.writeFileSync(config, JSON.stringify({ ...original, tdlibPath: process.execPath }));
+  const restored = restoreTelegramTestCredential(
+    { ...payload, ...packCredential(fixture) },
+    path.join(fixture, "state"),
+    hostEnv,
+  );
+  assert.deepEqual(readJson(path.join(restored.userDriverDir, "config.local.json")), original);
+  assert.equal(restored.driverEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH, undefined);
+  assert.equal(readJson(config).tdlibPath, process.execPath);
+});
+
 test("validates and restores one isolated Test Server credential", (context) => {
   const { fixture, payload, hostEnv } = makeCredential(context);
   const stateRoot = path.join(fixture, "restored");
@@ -46,8 +100,8 @@ test("validates and restores one isolated Test Server credential", (context) => 
     "TMP",
     "TEMP",
     "XDG_CACHE_HOME",
-    "UV_CACHE_DIR",
-    "TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR",
+    "XDG_STATE_HOME",
+    "NODE_COMPILE_CACHE",
   ]) {
     const directory = restored.driverEnv[key];
     assert.equal(typeof directory, "string", `${key} must be runner-owned`);
@@ -70,9 +124,9 @@ test("validates and restores one isolated Test Server credential", (context) => 
 });
 
 test(
-  "scenario readiness runs the real UV launcher with shared temp ancestors confined",
+  "scenario readiness runs the native Node driver setup with shared temp ancestors confined",
   {
-    skip: process.platform !== "darwin" || spawnSync("uv", ["--version"]).status !== 0,
+    skip: process.platform !== "darwin",
   },
   async (context) => {
     const { payload } = makeCredential(context);
@@ -81,23 +135,12 @@ test(
       fs.rmSync(root, { recursive: true, force: true });
     });
     const restored = restoreTelegramTestCredential(payload, path.join(root, "state"));
-    const script = path.join(root, "status.py");
-    // Import and initialize the real driver's private config, but never construct
-    // a TDLib client. Only the external authorization response is synthetic.
-    fs.writeFileSync(
-      script,
-      `# /// script\n# requires-python = ">=3.12"\n# ///\n
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("driver", ${JSON.stringify(path.join(import.meta.dirname, "user-driver.py"))})
-driver = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(driver)
-driver.load_config()
-print(json.dumps({"ok": True, "authorized": True, "testDc": True, "tdlibVersion": "1.8.67", "user": {"id": 42}}))
-`,
-    );
-    for (const name of ["home", "tmp", "uv-cache"]) {
-      fs.mkdirSync(path.join(root, name));
-    }
+    const script = `
+      import {restoredTelegramUser} from ${JSON.stringify(new URL("./telegram-user.mjs", import.meta.url))};
+      const user=restoredTelegramUser(process.env);
+      console.log(JSON.stringify({ok:true,authorized:true,testDc:user.config.testDc,tdlibVersion:"1.8.71",user:{id:42}}));
+    `;
+
     const policy = path.join(root, "isolation.sb");
     fs.writeFileSync(
       policy,
@@ -113,15 +156,7 @@ print(json.dumps({"ok": True, "authorized": True, "testDc": True, "tdlibVersion"
     let driven = false;
     const credential = {
       ...restored,
-      driverEnv: {
-        HOME: path.join(root, "home"),
-        TMPDIR: path.join(root, "tmp"),
-        UV_CACHE_DIR: path.join(root, "uv-cache"),
-        UV_OFFLINE: "1",
-        UV_PYTHON_DOWNLOADS: "never",
-        PYTHONDONTWRITEBYTECODE: "1",
-        ...restored.driverEnv,
-      },
+      driverEnv: restored.driverEnv,
       assertLeaseHealthy() {},
       whenLeaseUnhealthy: new Promise(() => {}),
       async release() {
@@ -139,12 +174,7 @@ print(json.dumps({"ok": True, "authorized": True, "testDc": True, "tdlibVersion"
           runCommandImpl: (command, args, options) =>
             runCommand(
               "/usr/bin/sandbox-exec",
-              [
-                "-f",
-                policy,
-                command,
-                ...args.map((arg) => (arg.endsWith("user-driver.py") ? script : arg)),
-              ],
+              ["-f", policy, command, "--input-type=module", "-e", script, "--", ...args.slice(1)],
               options,
             ),
           fetchImpl: async () =>
@@ -198,6 +228,32 @@ test(
   },
 );
 
+test("preflight failure or cancellation does not acquire a lease", async (context) => {
+  let calls = 0;
+  context.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    throw new Error("unexpected call");
+  });
+  const controller = new AbortController();
+  await assert.rejects(
+    acquireTelegramTestCredential({
+      env: brokerEnv,
+      prepareRuntime: async () => {
+        throw new Error("runtime missing");
+      },
+    }),
+    /runtime missing/u,
+  );
+  await assert.rejects(
+    acquireTelegramTestCredential({
+      env: brokerEnv,
+      signal: controller.signal,
+      prepareRuntime: async () => controller.abort(new Error("cancelled")),
+    }),
+    /cancelled/u,
+  );
+  assert.equal(calls, 0);
+});
 test("removes restored Convex state before releasing the lease", async (context) => {
   const { payload, hostEnv } = makeCredential(context);
   let stateRoot = undefined;
@@ -218,12 +274,24 @@ test("removes restored Convex state before releasing the lease", async (context)
   });
 
   const credential = await acquireTelegramTestCredential({
+    prepareRuntime: async (_, host) => {
+      assert.equal(host, hostEnv);
+      return { TELEGRAM_USER_DRIVER_TDLIB_PATH: process.execPath };
+    },
     hostEnv,
     env: brokerEnv,
+    publishedUpgradeRunId: "upgrade-123456abcdef",
   });
   stateRoot = credential.stateRoot;
+  assert.equal(credential.driverEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH, process.execPath);
   const receipt = path.join(path.dirname(stateRoot), "lease.json");
   const recovery = readJson(receipt);
+  assert.equal(recovery.publishedUpgrade, true);
+  assert.equal(recovery.publishedUpgradeRunId, "upgrade-123456abcdef");
+  assert.deepEqual(recovery.publishedUpgradeIdentity, {
+    sutBotId: payload.sutBotId,
+    testerUserId: payload.testerUserId,
+  });
   assert.equal(recovery.identity.credentialId, "credential-1");
   assert.equal(recovery.identity.leaseToken, "lease-token-1");
   assert.equal(fs.statSync(receipt).mode & 0o777, 0o600);
@@ -263,7 +331,11 @@ test("failed broker release retains only the private handle for same-owner recov
     return Response.json({ status: "ok" });
   });
 
-  const credential = await acquireTelegramTestCredential({ env, hostEnv });
+  const credential = await acquireTelegramTestCredential({
+    env,
+    hostEnv,
+    prepareRuntime: async () => {},
+  });
   leaseDir = path.dirname(credential.stateRoot);
   const first = credential.release();
   const second = credential.release();

@@ -307,6 +307,35 @@ describe("agent delivery helpers", () => {
     });
   });
 
+  it.each([
+    "agent:main:main",
+    "agent:main:main:thread:1001:42",
+    "agent:main:dashboard:shared-work",
+    "agent:main:discord:channel:shared-work",
+  ])("resolves explicitly bound conversation recipients to %s", async (sessionKey) => {
+    mockSessionRoutePlugin();
+    mocks.resolveOutboundSessionRoute.mockResolvedValueOnce({
+      sessionKey,
+      baseSessionKey: sessionKey,
+      recipientSessionExact: true,
+      sessionKeySource: "conversation-binding",
+      peer: { kind: "group", id: "-1001:topic:88" },
+      chatType: "group",
+      from: "telegram:group:-1001:topic:88",
+      to: "-1001:topic:88",
+      threadId: "88",
+    });
+    const result = await resolveAgentExplicitRecipientSession({
+      cfg: {},
+      agentId: "main",
+      channel: "telegram",
+      to: "-1001:topic:88",
+      accountId: "work",
+    });
+    expect(result).toMatchObject({ sessionKey, accountId: "work", threadId: "88" });
+    expect(result.error).toBeUndefined();
+  });
+
   it("rejects best-effort plugin routes for explicit recipient sessions", async () => {
     mockSessionRoutePlugin();
     mocks.resolveOutboundSessionRoute.mockResolvedValueOnce({

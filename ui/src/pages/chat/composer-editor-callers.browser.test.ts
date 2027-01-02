@@ -19,6 +19,7 @@ import {
   mention,
   resetMentionComposerFixture,
 } from "./chat-composer-mentions.test-support.ts";
+import "./components/composer-editor-references.ts";
 
 const historyModifier = isApplePlatform() ? "Meta" : "Control";
 

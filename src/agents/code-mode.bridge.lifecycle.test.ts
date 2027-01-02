@@ -27,9 +27,10 @@ import { disposeAllCodeModeRuns, waitForPendingBridgeSettlement } from "./code-m
 import { createSubscribedCodeModeHarness as subscribeHarness } from "./code-mode.bridge.lifecycle.test-support.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
-  pluginToolWithExecute as tool,
   expectCompleted,
   jsonTool,
+  observeCodeModeBridgeWait,
+  pluginToolWithExecute as tool,
   resetCodeModeTestState,
   resultDetails,
   testing,
@@ -347,6 +348,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
       using clock = vi.spyOn(performance, "now");
       clock.mockImplementation(() => Date.now());
       vi.setSystemTime(10);
+      using bridgeWait = observeCodeModeBridgeWait();
       const supervisor = createProcessSupervisor();
       vi.spyOn(processSupervisor, "getProcessSupervisor").mockReturnValue(supervisor);
       const completed = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
@@ -435,6 +437,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
       ];
       try {
         await preparing.promise;
+        await bridgeWait.waitBefore(settled, "Code Mode settled before it waited for the bridge");
         expect(pendingExec()).toMatchObject({
           explicitDeadline: deadlineSource !== "none",
           awaiting: expectedAwaiting("preparing"),

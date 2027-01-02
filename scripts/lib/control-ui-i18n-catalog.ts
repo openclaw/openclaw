@@ -412,8 +412,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                 ? [
                     "contextFreeShort",
                     "contextReserveShort",
-                    "contextInputShort",
-                    "contextOutputShort",
                     "contextSearch",
                     "contextSearchCount",
                     "contextSearchSkills",

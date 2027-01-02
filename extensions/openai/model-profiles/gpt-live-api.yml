@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: openai-gpt-live-api
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/a950faef812a8138b75c5ca112b327297740c11f/extensions/openai/realtime-quicksilver.ts#L70-L83
-      revision: a950faef812a8138b75c5ca112b327297740c11f
 extends: openclaw/base
 appliesTo:
   providers: [openai]

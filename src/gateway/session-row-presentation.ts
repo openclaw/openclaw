@@ -861,6 +861,7 @@ export function prepareProjectedSessionPresentation(
     });
     if (hideParent) {
       delete row.sidebarParentKey;
+      delete row.reportsToParent;
       row.sidebarParentHidden = true;
     }
     if (moves) {

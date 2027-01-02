@@ -290,15 +290,21 @@ function queuedSteerRejectionReason(
   }
 }
 
+export function readScheduledReplyAutomation(operation: ReplyOperation | undefined) {
+  const claim =
+    operation && !operation.result
+      ? getSessionControllerEntryForOperation(operation).mailbox?.claim
+      : undefined;
+  return claim?.operation === operation
+    ? claim?.sources.find((source) => source.run.scheduledAutomation)?.run.scheduledAutomation
+    : undefined;
+}
+
 export function hasScheduledReplyOwner(operation: ReplyOperation | undefined): boolean {
+  if (readScheduledReplyAutomation(operation)) {
+    return true;
+  }
   if (operation && !operation.result) {
-    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-    if (
-      claim?.operation === operation &&
-      claim.sources.some((source) => source.run.scheduledAutomation)
-    ) {
-      return true;
-    }
     for (const id of getOperationBackendRunIds(operation) ?? []) {
       if (readAutomationDisplayState(id) !== "ordinary") {
         return true;
