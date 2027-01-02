@@ -486,9 +486,18 @@ function hasCurrentTurnToolOutput(messages) {
   return false;
 }
 
+function hasDraftProofRequest(messages) {
+  const text =
+    typeof messages === "string"
+      ? messages
+      : (Array.isArray(messages) ? messages : [])
+          .map(readMockUserText)
+          .findLast((value) => value !== undefined);
+  return text?.includes("OPENCLAW_E2E_DRAFTPROOF");
+}
+
 function progressDraftEvents(body, bodyText) {
-  const allText = collectText(body).join("\n");
-  if (!allText.includes("OPENCLAW_E2E_DRAFTPROOF")) {
+  if (!hasDraftProofRequest(body.input)) {
     return null;
   }
   if (!hasCurrentTurnToolOutput(Array.isArray(body.input) ? body.input : [])) {
@@ -935,7 +944,7 @@ const server = http.createServer((req, res) => {
     }
 
     if (route === "chatCompletions") {
-      if (!selectedResponse && bodyText.includes("OPENCLAW_E2E_DRAFTPROOF")) {
+      if (!selectedResponse && hasDraftProofRequest(body.messages)) {
         const messages = Array.isArray(body.messages) ? body.messages : [];
         const toolTurnDone = hasCurrentTurnToolOutput(messages);
         if (!toolTurnDone) {

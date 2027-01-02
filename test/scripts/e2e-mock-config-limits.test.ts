@@ -518,12 +518,22 @@ describe("mock OpenAI response markers", () => {
               }),
             );
           }
+          const marker = "update-verified-00000000-0000-4000-8000-000000000001";
+          const textOnly = await request([
+            ...completedTurn,
+            { role: "assistant", content: "OPENCLAW_E2E_DRAFTPROOF" },
+            inputMessage(
+              `This is an OpenClaw update serving check. Do not use tools. Reply with exactly: ${marker}`,
+            ),
+            runtimeContext,
+          ]);
+          taskExpect(apiText(textOnly, api, stream)).toBe(marker);
           const health = await (await fetch(`${baseUrl}/health`)).json();
           taskExpect(health.requests.selections).toEqual({
             model: 0,
             global: 0,
             automaticTool: 2,
-            automaticText: 1,
+            automaticText: 2,
           });
         },
         { MOCK_DRAFTPROOF_FINAL_DELAY_MS: "80" },
