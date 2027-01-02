@@ -170,7 +170,7 @@ The built-in [`ask_user`](/tools/ask-user) tool is available only on Discord, Sl
 | Chart  | `pie` requires positive segment values. `bar`, `area`, and `line` need one finite value per category in every series, in order. Category labels and series names must be unique.                                                      |
 | Table  | `caption` is required and non-empty. `headers` needs at least one unique, non-empty label, and `rows` at least one row with one cell per header. Cells are non-empty strings or finite numbers. `rowHeaderColumnIndex` is zero-based. |
 
-Invalid chart and table blocks are dropped, not repaired. The `message` tool rejects the whole send when a table has no `caption`.
+Invalid chart blocks are dropped, not repaired. The `message` tool rejects the whole send when a table breaks the rules above, naming the offending field, instead of dropping the table and reporting success.
 
 Native charts and tables are opt-in through `presentationCapabilities.charts` and `presentationCapabilities.tables`. Other channels receive all the data as plain text:
 

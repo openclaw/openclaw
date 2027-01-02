@@ -584,15 +584,32 @@ function normalizeChartSegments(value: unknown): MessagePresentationChartSegment
     : undefined;
 }
 
-function normalizeUniqueLabels(value: unknown): string[] | undefined {
+type UniqueLabelsResult =
+  | { labels: string[]; failedIndex?: undefined; duplicate?: undefined }
+  | { labels?: undefined; failedIndex: number; duplicate: boolean };
+
+function parseUniqueLabels(value: unknown): UniqueLabelsResult | undefined {
   if (!Array.isArray(value) || value.length === 0) {
     return undefined;
   }
-  const labels = value.map((entry) => normalizeOptionalString(entry));
-  if (!labels.every((entry): entry is string => Boolean(entry))) {
-    return undefined;
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const [index, entry] of value.entries()) {
+    const normalized = normalizeOptionalString(entry);
+    if (!normalized) {
+      return { failedIndex: index, duplicate: false };
+    }
+    if (seen.has(normalized)) {
+      return { failedIndex: index, duplicate: true };
+    }
+    seen.add(normalized);
+    labels.push(normalized);
   }
-  return new Set(labels).size === labels.length ? labels : undefined;
+  return { labels };
+}
+
+function normalizeUniqueLabels(value: unknown): string[] | undefined {
+  return parseUniqueLabels(value)?.labels;
 }
 
 function normalizeChartSeries(params: {
@@ -661,30 +678,59 @@ function normalizeChartBlock(
   };
 }
 
-function normalizeTableBlock(
+export type PresentationTableBlockParseResult =
+  | { block: MessagePresentationTableBlock; error?: undefined }
+  | { block?: undefined; error: string };
+
+export function parsePresentationTableBlock(
   record: Record<string, unknown>,
-): MessagePresentationTableBlock | undefined {
+  blockIndex: number,
+): PresentationTableBlockParseResult {
+  const prefix = `presentation.blocks[${blockIndex}]`;
   const caption = normalizeOptionalString(record.caption);
-  const headers = normalizeUniqueLabels(record.headers);
-  if (!caption || !headers || !Array.isArray(record.rows) || record.rows.length === 0) {
-    return undefined;
+  if (!caption) {
+    return { error: `${prefix}.caption required` };
   }
-  const rows = record.rows.map((row) => {
+  if (!Array.isArray(record.headers) || record.headers.length === 0) {
+    return { error: `${prefix}.headers must be a non-empty array` };
+  }
+  const parsedHeaders = parseUniqueLabels(record.headers);
+  if (!parsedHeaders?.labels) {
+    const index = parsedHeaders?.failedIndex ?? 0;
+    return {
+      error: parsedHeaders?.duplicate
+        ? `${prefix}.headers[${index}] duplicates an earlier header`
+        : `${prefix}.headers[${index}] must not be empty`,
+    };
+  }
+  const headers = parsedHeaders.labels;
+  if (!Array.isArray(record.rows) || record.rows.length === 0) {
+    return { error: `${prefix}.rows must be a non-empty array` };
+  }
+  const rows: MessagePresentationTableCell[][] = [];
+  for (const [rowIndex, row] of record.rows.entries()) {
     if (!Array.isArray(row) || row.length !== headers.length) {
-      return undefined;
+      return { error: `${prefix}.rows[${rowIndex}] must have ${headers.length} cells` };
     }
-    const cells = row.map((cell) => {
-      if (typeof cell === "number") {
-        return Number.isFinite(cell) ? cell : undefined;
+    const cells: MessagePresentationTableCell[] = [];
+    for (const [cellIndex, cell] of row.entries()) {
+      const normalized =
+        typeof cell === "number"
+          ? Number.isFinite(cell)
+            ? cell
+            : undefined
+          : normalizeOptionalString(cell);
+      if (normalized === undefined) {
+        return {
+          error:
+            typeof cell === "string"
+              ? `${prefix}.rows[${rowIndex}][${cellIndex}] must not be empty`
+              : `${prefix}.rows[${rowIndex}][${cellIndex}] must be a non-empty string or finite number`,
+        };
       }
-      return normalizeOptionalString(cell);
-    });
-    return cells.every((cell): cell is MessagePresentationTableCell => cell !== undefined)
-      ? cells
-      : undefined;
-  });
-  if (!rows.every((row): row is MessagePresentationTableCell[] => Boolean(row))) {
-    return undefined;
+      cells.push(normalized);
+    }
+    rows.push(cells);
   }
   const rowHeaderColumnIndex = record.rowHeaderColumnIndex;
   if (
@@ -694,15 +740,25 @@ function normalizeTableBlock(
       rowHeaderColumnIndex < 0 ||
       rowHeaderColumnIndex >= headers.length)
   ) {
-    return undefined;
+    return {
+      error: `${prefix}.rowHeaderColumnIndex must be an integer between 0 and ${headers.length - 1}`,
+    };
   }
   return {
-    type: "table",
-    caption,
-    headers,
-    rows,
-    ...(typeof rowHeaderColumnIndex === "number" ? { rowHeaderColumnIndex } : {}),
+    block: {
+      type: "table",
+      caption,
+      headers,
+      rows,
+      ...(typeof rowHeaderColumnIndex === "number" ? { rowHeaderColumnIndex } : {}),
+    },
   };
+}
+
+function normalizeTableBlock(
+  record: Record<string, unknown>,
+): MessagePresentationTableBlock | undefined {
+  return parsePresentationTableBlock(record, 0).block;
 }
 
 export function normalizeLegacyInteractiveReply(raw: unknown): LegacyInteractiveReply | undefined {

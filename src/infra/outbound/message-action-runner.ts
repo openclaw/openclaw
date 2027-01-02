@@ -64,9 +64,9 @@ import {
   normalizeSandboxMediaParams,
   parseJsonMessageParam,
   rejectExecLooseningControls,
-  requirePresentationTableCaptions,
   resolveAttachmentMediaPolicy,
   resolveExtraActionMediaSourceParamKeysAsync,
+  validatePresentationTables,
 } from "./message-action-params.js";
 import { prepareMessageRoute, resolveMessageTarget } from "./message-action-routing.js";
 import { withSendNormalization } from "./message-action-send-payload.js";
@@ -550,7 +550,7 @@ export async function runMessageAction(
       ? resolveSessionAgentId({ sessionKey: input.sourceReplySessionKey, config: cfg })
       : undefined);
   parseJsonMessageParam(params, "presentation");
-  requirePresentationTableCaptions(params);
+  validatePresentationTables(params);
   rejectExecLooseningControls(params);
   parseJsonMessageParam(params, "delivery");
   parseJsonMessageParam(params, "interactive");

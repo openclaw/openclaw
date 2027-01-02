@@ -9,6 +9,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { assertMediaNotDataUrl, resolveSandboxedMediaSource } from "../../agents/sandbox-paths.js";
+import { ToolInputError } from "../../agents/tool-input-error.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { extractExecDirective } from "../../auto-reply/reply/exec/directive.js";
@@ -16,6 +17,7 @@ import { resolveChannelMessageToolMediaSourceParamKeysAsync } from "../../channe
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { root } from "../../infra/fs-safe.js";
+import { parsePresentationTableBlock } from "../../interactive/payload.js";
 import { createBoundedOutboundMediaReadFile } from "../../media/bounded-read-file.js";
 import { resolveChannelAccountMediaMaxMb } from "../../media/configured-max-bytes.js";
 import {
@@ -613,15 +615,15 @@ export function parseJsonMessageParam(params: Record<string, unknown>, key: stri
   }
 }
 
-export function requirePresentationTableCaptions(params: Record<string, unknown>): void {
+export function validatePresentationTables(params: Record<string, unknown>): void {
   const blocks = asOptionalRecord(params.presentation)?.blocks;
-  for (const block of Array.isArray(blocks) ? blocks : []) {
+  for (const [index, block] of (Array.isArray(blocks) ? blocks : []).entries()) {
     const record = asOptionalRecord(block);
     if (record && normalizeOptionalLowercaseString(record.type) === "table") {
-      readToolStringParam(record, "caption", {
-        required: true,
-        label: "presentation.blocks[].caption",
-      });
+      const { error } = parsePresentationTableBlock(record, index);
+      if (error) {
+        throw new ToolInputError(error);
+      }
     }
   }
 }

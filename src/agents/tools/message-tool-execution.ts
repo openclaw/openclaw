@@ -28,6 +28,10 @@ import {
   describeMessageActionPartialDelivery,
   projectGatewayQueuedDeliveryResult,
 } from "../../infra/outbound/message-action-execution.js";
+import {
+  parseJsonMessageParam,
+  validatePresentationTables,
+} from "../../infra/outbound/message-action-params.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
@@ -361,6 +365,8 @@ function* createMessageToolSteps(
         action === "send" &&
         !hasSanitizedSendPayloadContent(params)
       ) {
+        parseJsonMessageParam(params, "presentation");
+        validatePresentationTables(params);
         decisions.recordVisibleTextSuppressed(suppressedVisiblePayloadReason);
         return jsonResult({
           status: "suppressed",
@@ -372,6 +378,8 @@ function* createMessageToolSteps(
         });
       }
       if ((action === "send" || action === "broadcast") && hasNoReplyControlToken(params)) {
+        parseJsonMessageParam(params, "presentation");
+        validatePresentationTables(params);
         decisions.recordVisibleTextSuppressed("no_reply_control_token");
         return jsonResult({
           status: "suppressed",
@@ -550,6 +558,8 @@ function* createMessageToolSteps(
         currentMessagingTarget: effectiveCurrentChannel.currentMessagingTarget,
         preparedMessageToolCatalog,
       });
+      parseJsonMessageParam(params, "presentation");
+      validatePresentationTables(params);
       if (suppressPollVoteEcho(pollEchoSessionKey, pollVoteEchoRoute, action, params)) {
         decisions.recordPollVoteEchoSuppressed();
         return jsonResult({
