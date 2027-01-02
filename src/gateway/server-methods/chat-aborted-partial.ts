@@ -1,8 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
-import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunDirectAbortReason,
+  readAgentRunAbortCause,
+} from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -12,6 +16,7 @@ import {
 import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { isRequestedChatStop } from "../chat-abort-diagnostics.js";
 import { chatAbortMessageKey } from "../chat-abort-message.js";
 import { readSavedAssistantItemIds } from "../server-chat-transcript-publication.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -33,7 +38,11 @@ export async function prepareChatAbortSessionSnapshot(
   params: Parameters<typeof loadGatewaySessionEntryReadOnlyInWorker>[0],
 ): Promise<ChatAbortSessionSnapshot> {
   try {
-    return { ok: true, value: await loadGatewaySessionEntryReadOnlyInWorker(params) };
+    const value = await loadGatewaySessionEntryReadOnlyInWorker({
+      ...params,
+      reuseAdmittedStore: params.pointRead,
+    });
+    return { ok: true, value };
   } catch (error) {
     return { ok: false, error };
   }
@@ -196,17 +205,22 @@ export function armAbortedPartialFallback(params: {
           }
           savedItemIds.push(...readSavedAssistantItemIds(update));
         });
+        const lookup = new AbortController();
+        let pending: Promise<ChatAbortSessionSnapshot> | undefined;
         try {
-          const session = prepareChatAbortSessionSnapshot({
+          pending = prepareChatAbortSessionSnapshot({
             cfg: context.getRuntimeConfig(),
             key: sessionKey,
             agentId,
+            signal: lookup.signal,
+            pointRead: isRequestedChatStop(readAgentRunAbortCause(reason)) ? true : undefined,
           });
           const producerError = await producer.completed;
           if (isCliPartialOutputRejected(producerError)) {
             return undefined;
           }
-          const selected = requireCapturedSessionStore(await session, target);
+          const selected = requireCapturedSessionStore(await pending, target);
+          pending = undefined;
           const snapshot = captureAbortedPartial({
             runId,
             sessionKey,
@@ -226,6 +240,10 @@ export function armAbortedPartialFallback(params: {
           warning = ABORTED_PARTIAL_PERSISTENCE_WARNING;
         } finally {
           stopListening();
+          if (pending) {
+            lookup.abort(new WorkerTaskQueueAbortError("Stopped reply was discarded"));
+            await pending;
+          }
         }
         if (warning) {
           try {
