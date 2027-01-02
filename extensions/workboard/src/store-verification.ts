@@ -101,6 +101,7 @@ export function normalizeWithoutVerifications(
   return normalizeMetadata(patch, splitVerifications(existing).metadata, {
     automationLaunch: options.automationLaunch,
     allowDependencyLinks: options.allowMetadataDependencyLinks !== false,
+    preserveAttemptId: options.preserveAttemptId,
     preserveProofId: options.preserveProofId,
     preserveNotificationId: options.preserveNotificationId,
   });

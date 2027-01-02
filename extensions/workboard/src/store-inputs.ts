@@ -42,9 +42,11 @@ type WorkboardCardInput = {
 export type WorkboardCardPatch = WorkboardCardInput;
 export type WorkboardOwnedCardPatch = WorkboardCardPatch & {
   ownedLaunch?: WorkboardLaunchState;
+  stoppedAttempt?: { reason: string; id?: string; notificationId?: string };
 };
 export type WorkboardUpdateCardOptions = {
   automationLaunch?: WorkboardLaunchState;
+  stoppedAttemptReason?: string;
   automationVerifications?: WorkboardVerification[];
   allowMetadataDependencyLinks?: boolean;
   enforceStatusHolds?: boolean;
@@ -52,6 +54,7 @@ export type WorkboardUpdateCardOptions = {
   eventAt?: number;
   expectedUpdatedAt?: number;
   ownerSlot?: WorkboardOwnerSlot;
+  preserveAttemptId?: string;
   preserveProofId?: string;
   preserveNotificationId?: string;
 };

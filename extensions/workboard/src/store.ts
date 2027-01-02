@@ -21,6 +21,7 @@ import {
   cardSessionKey,
   computeCardDiagnostics,
   isDependencyPromotableStatus,
+  isReclaimedAttempt,
   latestRunningAttempt,
   refreshCardDiagnostics,
   retryBudgetExhausted,
@@ -306,15 +307,29 @@ export class WorkboardStore extends WorkboardNotificationStore {
         const retiredAttempt =
           launch &&
           association &&
-          card.metadata?.attempts?.findLast(
-            (attempt) =>
-              attempt.status === "blocked" &&
-              (association.runId
-                ? attempt.runId === association.runId
-                : launch.phase === "accepted" &&
-                  launch.acceptedSessionKey === association.sessionKey &&
-                  attempt.runId === launch.acceptedRunId),
-          );
+          card.metadata?.attempts?.findLast((attempt) => {
+            if (attempt.status !== "blocked" && !isReclaimedAttempt(attempt)) {
+              return false;
+            }
+            if (association.runId && attempt.runId === association.runId) {
+              return true;
+            }
+            if (
+              launch.phase !== "accepted" ||
+              launch.acceptedSessionKey !== association.sessionKey ||
+              attempt.runId !== (launch.acceptedRunId ?? launch.provisionalRunId)
+            ) {
+              return false;
+            }
+            if (!association.runId) {
+              return true;
+            }
+            return (
+              !launch.acceptedRunId &&
+              (input.sourceUpdatedAt === undefined ||
+                input.sourceUpdatedAt <= (attempt.endedAt ?? launch.acceptedAt))
+            );
+          });
         if (retiredAttempt) {
           log.info("Ignored lifecycle observation for a retired Workboard attempt", {
             cardId: card.id,
@@ -371,6 +386,28 @@ export class WorkboardStore extends WorkboardNotificationStore {
               kind: "failed",
               message: timeout,
             });
+          } else if (
+            expired &&
+            targetStatus === "review" &&
+            turnClaim &&
+            launch &&
+            launch.phase !== "failed" &&
+            launch.preparedAt >= turnClaim.claimedAt
+          ) {
+            const message =
+              "Worker claim expired without a handoff. Check the session and any side effects before retrying.";
+            const notifications = this.appendNotification(card.metadata, input.now, {
+              kind: "stale",
+              message,
+              sessionKey: association?.sessionKey ?? cardSessionKey(card),
+              runId: association?.runId ?? cardRunId(card),
+            });
+            metadata.notifications = notifications;
+            patch.stoppedAttempt = {
+              reason: message,
+              id: latestRunningAttempt(card)?.id,
+              notificationId: notifications.at(-1)?.id,
+            };
           }
         }
         const acceptedLaunch = input.association

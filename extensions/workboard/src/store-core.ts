@@ -120,10 +120,13 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     if (!ownedPatch) {
       return { card: current, updated: false };
     }
-    const { ownedLaunch, ...patch } = ownedPatch;
+    const { ownedLaunch, stoppedAttempt, ...patch } = ownedPatch;
     const card = await this.updateCard(current, patch, {
       ...options,
       automationLaunch: ownedLaunch,
+      stoppedAttemptReason: stoppedAttempt?.reason,
+      preserveAttemptId: stoppedAttempt?.id ?? options.preserveAttemptId,
+      preserveNotificationId: stoppedAttempt?.notificationId ?? options.preserveNotificationId,
       expectedUpdatedAt: current.updatedAt,
     });
     return { card, updated: card.updatedAt !== current.updatedAt };
@@ -569,7 +572,12 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       ...(completedAt ? { completedAt } : {}),
     });
     next.metadata = withStoredVerifications(
-      syncExecutionAttemptMetadata(next.metadata ?? {}, execution, now),
+      syncExecutionAttemptMetadata(
+        next.metadata ?? {},
+        execution,
+        now,
+        options.stoppedAttemptReason,
+      ),
       existing,
       options,
     );
