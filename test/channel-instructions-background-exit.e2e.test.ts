@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
@@ -321,7 +322,84 @@ async function startTelegramChannel() {
   };
 }
 
+const IRC_CHANNEL = "#Ops";
+
+async function startIrcChannel() {
+  const posts: string[] = [];
+  const joined = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    let pending = "";
+    socket.setEncoding("utf8");
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => joined.delete(socket));
+    socket.on("data", (chunk: string) => {
+      const lines = (pending + chunk).split(/\r?\n/u);
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.startsWith("USER ")) {
+          socket.write(":loopback 001 fixture :Welcome\r\n");
+        } else if (line.startsWith("PING ")) {
+          socket.write(`PONG ${line.slice(5)}\r\n`);
+        } else if (line.startsWith("JOIN ")) {
+          joined.add(socket);
+        } else if (line.startsWith("PRIVMSG ")) {
+          posts.push(line);
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  cleanups.push(async () => {
+    for (const socket of joined) {
+      socket.destroy();
+    }
+    await new Promise((resolve) => {
+      server.close(resolve);
+    });
+  });
+  const { port } = server.address() as net.AddressInfo;
+  return {
+    ready: undefined,
+    recordsReplies: true,
+    id: "irc",
+    owner: "irc:alice!fixture@example.com",
+    env: {},
+    posts,
+    diagnostics: () => `joined=${joined.size}`,
+    config: (key: string, { systemPrompt }: { enabled: boolean; systemPrompt?: string }) => {
+      const other = { requireMention: false, systemPrompt: OTHER_CHAT };
+      return {
+        enabled: true,
+        defaultAccount: "home",
+        groups: { [key]: other },
+        accounts: {
+          home: { enabled: false },
+          work: {
+            host: "127.0.0.1",
+            port,
+            tls: false,
+            nick: "fixture",
+            channels: [IRC_CHANNEL],
+            groupPolicy: "open",
+            groups: { "*": other, "#random": other, [key]: { requireMention: false, systemPrompt } },
+          },
+        },
+      };
+    },
+    send: async (_gatewayUrl: string, text: string) => {
+      const [socket] = joined;
+      if (!socket) {
+        throw new Error("The IRC channel has no member yet");
+      }
+      socket.write(`:alice!fixture@example.com PRIVMSG ${IRC_CHANNEL} :${text}\r\n`);
+    },
+  };
+}
+
 const D = DISCORD_LOOPBACK;
+const ircRow = { channel: "irc", target: IRC_CHANNEL } as const;
 const whatsappGroup = { channel: "whatsapp", target: WA_GROUP } as const;
 const whatsappDirect = { channel: "whatsapp", target: WA_USER } as const;
 const slackRow = { channel: "slack", target: CHANNEL } as const;
@@ -415,6 +493,10 @@ it.skipIf(process.platform === "win32").each([
     key: WA_USER,
     update: "removed",
   },
+  { name: "IRC channel", ...ircRow, ...kept, key: IRC_CHANNEL },
+  { name: "IRC channel across a restart", ...ircRow, ...restarted, key: IRC_CHANNEL },
+  { name: "edited IRC rule", ...ircRow, restart: false, key: IRC_CHANNEL, update: "edited" },
+  { name: "removed IRC rule", ...ircRow, restart: false, key: IRC_CHANNEL, update: "removed" },
 ])(
   "sends the current instruction when a background command ends: $name",
   { timeout: 240_000 },
@@ -425,7 +507,9 @@ it.skipIf(process.platform === "win32").each([
         ? startDiscordChannel(target)
         : channel === "telegram"
           ? startTelegramChannel()
-          : startWhatsAppChannel(target));
+          : channel === "irc"
+            ? startIrcChannel()
+            : startWhatsAppChannel(target));
     const gate = path.join("/tmp", `openclaw-channel-rule-${randomUUID()}`);
     cleanups.push(() => fs.rm(gate, { force: true }));
     const model = await startModel(
