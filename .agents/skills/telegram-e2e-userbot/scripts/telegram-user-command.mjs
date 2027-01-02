@@ -7,6 +7,7 @@ import { ownedFixture, runFixture } from "./telegram-fixture.mjs";
 import { photoFile } from "./telegram-message.mjs";
 import { publishState, recordSelectedChat } from "./telegram-recorder.mjs";
 import { serveTelegramUser } from "./telegram-serve.mjs";
+import { forwardPublisher } from "./telegram-test-bot.mjs";
 import {
   authorizeTelegramUser,
   leasedTester,
@@ -222,12 +223,13 @@ export async function runTelegramUserCommand(
       throw new Error("The leased QA user is not authorized");
     }
     const me = await leasedTester(request, user);
+    const identity = {
+      testerUserId: String(me.id),
+      sutBotId: String(user.sutUserId),
+      sutUsername: user.sutUsername,
+    };
     if (fixture || binding) {
-      const identity = {
-        testerUserId: String(me.id),
-        sutBotId: String(positive(user.sutUserId, "SUT user id")),
-        sutUsername: user.sutUsername,
-      };
+      positive(identity.sutBotId, "SUT user id");
       if (binding) {
         return await runBindingForum(
           { request, identity, client, signal: stop },
@@ -236,7 +238,7 @@ export async function runTelegramUserCommand(
         );
       }
       return await runFixture(
-        { fixture, request, identity, env, signal: stop, setThreadedMode, fetchImpl },
+        { fixture, request, identity, env, signal: stop, setThreadedMode, fetchImpl, check },
         values.chat,
       );
     }
@@ -273,6 +275,16 @@ export async function runTelegramUserCommand(
       }
       return result;
     }
+    const forward = actions?.some((action) => action?.type === "forwardBurst");
+    if (
+      forward &&
+      (sutUserId !== user.sutUserId ||
+        !values["ready-file"] ||
+        !env.TELEGRAM_E2E_STATE_DIR ||
+        !env.TELEGRAM_USER_DRIVER_STATE_DIR)
+    ) {
+      throw new Error("Forwarding requires the leased bot and a private chat ready file");
+    }
     return await recordSelectedChat({
       client,
       chatId,
@@ -284,7 +296,10 @@ export async function runTelegramUserCommand(
       outputPath: values.output,
       readyPath: values["ready-file"],
       barrierDir: values["barrier-dir"],
-      requireDmPeer: values["proof-dm-peer"] === true,
+      requireDmPeer: forward || values["proof-dm-peer"] === true,
+      postForwardSources: forward
+        ? await forwardPublisher({ env, identity, signal: stop, fetchImpl, check })
+        : undefined,
       sutUsername: user.sutUsername,
       sutUserId,
       initial,

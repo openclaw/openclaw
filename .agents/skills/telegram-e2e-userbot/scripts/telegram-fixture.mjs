@@ -17,7 +17,7 @@ import { promisify } from "node:util";
 import { sendFailure } from "./telegram-delivery.mjs";
 import { toTdJson } from "./telegram-message.mjs";
 import { publishState } from "./telegram-recorder.mjs";
-import { telegramTestApiPath } from "./telegram-test-api-proxy.mjs";
+import { leasedBot } from "./telegram-test-bot.mjs";
 
 // TDLib retries rate-limited creation internally for up to a minute. Never
 // reissue an uncertain request, even if the caller's deadline expires.
@@ -225,41 +225,6 @@ async function prepareGroup(ctx, chat) {
     throw new Error("Telegram could not add the SUT to the new group");
   }
   return { ok: true, ...record };
-}
-
-async function leasedBot({ env, signal, identity, fetchImpl }) {
-  const { sutBotToken: token } = JSON.parse(
-    readFileSync(join(env.TELEGRAM_E2E_STATE_DIR, "credentials.local.json"), "utf8"),
-  );
-  if (!token) {
-    throw new Error("Membership cleanup requires the leased bot");
-  }
-  async function call(method, body) {
-    signal.throwIfAborted();
-    try {
-      const url = "https://api.telegram.org" + telegramTestApiPath("/bot" + token + "/" + method);
-      const response = await fetchImpl(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-        redirect: "error",
-      });
-      const payload = await response.json();
-      if (response.ok && payload.ok === true) {
-        return payload.result;
-      }
-    } catch {
-      // A transport error can contain the private URL. Only report the stage.
-      signal.throwIfAborted();
-    }
-    throw new Error("Telegram Test Server " + method + " failed");
-  }
-  const me = await call("getMe", {});
-  if (String(me.id) !== identity.sutBotId) {
-    throw new Error("Membership cleanup bot identity does not match the lease");
-  }
-  return call;
 }
 
 async function removeMembership(call, group) {

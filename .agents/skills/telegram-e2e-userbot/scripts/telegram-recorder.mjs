@@ -210,7 +210,9 @@ class TelegramRecorder {
         const cursor = this.events.length;
         this.#ingest(toTdJson(next.update));
         if (accept && this.#clock() < deadline) {
-          const matched = this.events.slice(cursor).find(accept);
+          const matched = this.events
+            .slice(cursor)
+            .find((event) => accept(event, next.update.message));
           if (matched) {
             return matched;
           }
@@ -472,37 +474,58 @@ class TelegramRecorder {
   }
 
   async #forwardSources(action, file, postForwardSources, known, deadline, signal) {
-    // The publisher must identify both messages in the selected user's TDLib chat.
-    // Arrival order alone can pair a new text with a delayed photo from a prior action.
+    // Private message IDs differ across accounts. Match the Bot API receipts to
+    // incoming TDLib messages before forwarding the tester's own IDs.
     const receipt = await duringWindow(
       (stop) => postForwardSources({ text: action.text, photo: file, signal: stop }),
       deadline - this.#clock(),
       signal,
     );
-    const { chatId, textId, photoId } = receipt ?? {};
-    const ids = [textId, photoId];
+    const { chatId, textDate, photoDate, photoIds } = receipt ?? {};
     if (
       chatId !== this.#chatId ||
-      !ids.every((id) => Number.isSafeInteger(id) && id > 0 && !known.has(id)) ||
-      textId >= photoId
+      !Number.isInteger(textDate) ||
+      !Number.isInteger(photoDate) ||
+      !photoIds?.size
     ) {
       throw new Error("Expected a new text and photo receipt in the selected DM");
     }
-    let textSeen = false;
-    let photoSeen = false;
+    let textId, photoId;
     const pair = await this.observeUntil(
       Math.min(deadline, this.#clock() + 30_000),
       signal,
-      (event) => {
-        if (event.kind !== "message" || !event.isSut || event.isOutgoing) {
+      (event, message) => {
+        const id = event.messageId;
+        if (
+          event.kind !== "message" ||
+          !event.isSut ||
+          event.isOutgoing ||
+          !Number.isSafeInteger(id) ||
+          id <= 0 ||
+          known.has(id)
+        ) {
           return false;
         }
-        if (event.messageId === textId) {
-          textSeen = event.contentType === "messageText" && event.text === action.text;
-        } else if (event.messageId === photoId) {
-          photoSeen = event.contentType === "messagePhoto";
+        if (
+          event.contentType === "messageText" &&
+          event.text === action.text &&
+          message.date === textDate
+        ) {
+          if (textId && textId !== id) {
+            throw new Error("Ambiguous forward source text");
+          }
+          textId = id;
+        } else if (
+          event.contentType === "messagePhoto" &&
+          message.date === photoDate &&
+          message.content.photo?.sizes?.some((size) => photoIds.has(size.photo?.remote?.unique_id))
+        ) {
+          if (photoId && photoId !== id) {
+            throw new Error("Ambiguous forward source photo");
+          }
+          photoId = id;
         }
-        return textSeen && photoSeen;
+        return textId < photoId;
       },
     );
     if (!pair) {
@@ -510,7 +533,7 @@ class TelegramRecorder {
         "Timed out waiting for the bot's forward source text and photo in the selected DM",
       );
     }
-    return ids;
+    return [textId, photoId];
   }
 
   async observeSend({

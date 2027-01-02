@@ -1309,6 +1309,9 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
     if (recording) {
       if (args.scenario) {
         probeArgs.push(
+          ...(args.scenario.actions.some((action) => action.type === "forwardBurst")
+            ? ["--proof-dm-peer"]
+            : []),
           "--scenario",
           normalizedScenarioPath,
           "--ready-file",

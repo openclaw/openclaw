@@ -1260,6 +1260,17 @@ test("records a missing parent barrier without dispatch", async (t) => {
   assert.equal(failure.actionIndex, 1);
   assert.equal(failure.sendOutcome, "not-sent");
 });
+const sourceDate = startedAt / 1000;
+function burstPhoto(id, unique_id = "upload") {
+  return message(id, "", {
+    date: sourceDate,
+    content: { _: "messagePhoto", photo: { sizes: [{ photo: { remote: { unique_id } } }] } },
+  });
+}
+function burstReceipt() {
+  return { chatId, textDate: sourceDate, photoDate: sourceDate, photoIds: new Set(["upload"]) };
+}
+
 test("forwards only the published pair despite delayed SUT messages and confirms both origins", async (t) => {
   const { options, invoke, add, photo, requests } = nativeFixture(t);
   const image = { content: { _: "messagePhoto" } };
@@ -1292,10 +1303,10 @@ test("forwards only the published pair despite delayed SUT messages and confirms
       add(message(9, "here"));
       add(message(10, "", { ...image, is_outgoing: true }));
       add(message(11, "", image));
-      add(message(12, "here"));
-      add(message(13, "", image));
-      add(message(14, "", image));
-      return { chatId, textId: 12, photoId: 14 };
+      add(message(12, "here", { date: sourceDate }));
+      add(burstPhoto(13, "different"));
+      add(burstPhoto(14));
+      return burstReceipt();
     },
   });
   assert.equal(result.actionError, undefined);
@@ -1328,6 +1339,7 @@ test("distinguishes missing forward sources from an uncertain receipt and keeps 
     "wrong-chat",
     "duplicate",
     "unknown",
+    "ambiguous",
     "partial",
     "copy",
   ]) {
@@ -1353,17 +1365,19 @@ test("distinguishes missing forward sources from an uncertain receipt and keeps 
         if (phase === "publish") {
           throw new Error("publisher unavailable");
         }
-        add(message(9, "here"));
+        add(message(9, "here", { date: sourceDate }));
+        if (phase === "ambiguous") {
+          add(message(10, "here", { date: sourceDate }));
+        }
         if (phase !== "missing") {
-          add(message(11, "", { content: { _: "messagePhoto" } }));
+          add(burstPhoto(phase === "duplicate" ? 9 : 11, phase === "unknown" ? "late" : "upload"));
         }
         if (phase === "absent") {
           return undefined;
         }
         return {
+          ...burstReceipt(),
           chatId: phase === "wrong-chat" ? chatId + 1 : chatId,
-          textId: 9,
-          photoId: phase === "duplicate" ? 9 : phase === "unknown" ? 13 : 11,
         };
       },
     });

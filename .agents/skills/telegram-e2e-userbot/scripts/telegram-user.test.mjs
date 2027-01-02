@@ -671,6 +671,152 @@ test("failed or cancelled sends never publish a successful receipt", async (t) =
   }
 });
 
+function burst(t, fault) {
+  const { client, root, env, emit } = deliveryFixture(t, () => assert.fail("unexpected send"));
+  env.TELEGRAM_E2E_STATE_DIR = root;
+  const ready = join(root, "ready.json");
+  const record = join(root, "events.ndjson");
+  const scenario = join(root, "scenario.json");
+  const photo = join(root, "source.png");
+  writeFileSync(photo, "test bytes");
+  writeFileSync(
+    scenario,
+    JSON.stringify({ actions: [{ type: "forwardBurst", text: "here", photo }] }),
+  );
+  writeFileSync(join(root, "credentials.local.json"), JSON.stringify({ sutBotToken: "synthetic" }));
+  const calls = [];
+  const forwarded = [];
+  const invoke = client.invoke.bind(client);
+  client.invoke = async (request) => {
+    if (request._ === "getChat" && fault === "wrong-peer") {
+      return { _: "chat", id: 42, type: { _: "chatTypePrivate", user_id: 99 } };
+    }
+    if (request._ !== "forwardMessages") {
+      return await invoke(request);
+    }
+    forwarded.push(request.message_ids);
+    return {
+      _: "messages",
+      messages: [51, 52].map((id) => ({
+        ...delivered(id, "", 43, null),
+        is_outgoing: true,
+        forward_info: { _: "messageForwardInfo" },
+      })),
+    };
+  };
+  const run = (...args) =>
+    runTelegramUserCommand(
+      [
+        "record",
+        "--scenario",
+        scenario,
+        "--record",
+        record,
+        "--ready-file",
+        ready,
+        "--chat",
+        "42",
+        "--seconds",
+        "0.12",
+        ...args,
+      ],
+      {
+        env,
+        open: () => client,
+        fetchImpl: async (url, init) => {
+          const method = url.split("/").at(-1);
+          calls.push(method);
+          assert.equal(url, "https://api.telegram.org/botsynthetic/test/" + method);
+          assert.equal(init.redirect, "error");
+          assert.equal(init.method, "POST");
+          assert.equal(init.signal.aborted, false);
+          const ok = (result) => Response.json({ ok: true, result });
+          if (method === "getMe") {
+            assert.equal(existsSync(ready), false);
+            return ok({ id: fault === "bot" ? 44 : 42 });
+          }
+          assert.equal(existsSync(ready), true);
+          const date = Math.floor(Date.now() / 1000);
+          const result = {
+            chat: { type: "private", id: fault === "wrong-recipient" ? 42 : 43 },
+            from: { id: 42 },
+            date,
+          };
+          if (method === "sendMessage") {
+            assert.deepEqual(JSON.parse(init.body), {
+              chat_id: 43,
+              text: "here",
+              disable_notification: true,
+            });
+            emit({ _: "updateNewMessage", message: { ...delivered(35, "here"), date: date - 1 } });
+            emit({ _: "updateNewMessage", message: { ...delivered(37, "here"), date } });
+            return ok({ ...result, text: "here", message_id: 501 });
+          }
+          assert.equal(method, "sendPhoto");
+          assert.equal(init.body.get("chat_id"), "43");
+          assert.equal(init.body.get("disable_notification"), "true");
+          assert.equal(await init.body.get("photo").text(), "test bytes");
+          if (fault === "network") {
+            throw new Error("failed " + url);
+          }
+          for (const [id, unique_id] of [
+            [38, "old"],
+            [39, "expected"],
+          ]) {
+            emit({
+              _: "updateNewMessage",
+              message: {
+                ...delivered(id, ""),
+                date,
+                content: {
+                  _: "messagePhoto",
+                  photo: { sizes: [{ photo: { remote: { unique_id } } }] },
+                },
+              },
+            });
+          }
+          return ok({ ...result, message_id: 502, photo: [{ file_unique_id: "expected" }] });
+        },
+      },
+    );
+  return { run, ready, record, calls, forwarded };
+}
+
+test("forwardBurst uses the leased private peer and tester-side IDs for the posted text and photo", async (t) => {
+  const f = burst(t);
+  const result = await f.run();
+  assert.equal(result.actionError, undefined);
+  assert.deepEqual(f.calls, ["getMe", "sendMessage", "sendPhoto"]);
+  assert.deepEqual(f.forwarded, [[37, 39]]);
+  assert.deepEqual(result.sentMessageIds, [51, 52]);
+  assert.doesNotMatch(readFileSync(f.record, "utf8"), /synthetic/u);
+});
+
+test("forwardBurst checks both identities before readiness and never forwards an unverified pair", async (t) => {
+  for (const fault of ["wrong-peer", "bot", "override", "network", "wrong-recipient"]) {
+    const f = burst(t, fault);
+    if (["wrong-peer", "bot", "override"].includes(fault)) {
+      await assert.rejects(
+        f.run(...(fault === "override" ? ["--sut-user-id", "99"] : [])),
+        /private chat|bot identity|leased bot/u,
+      );
+      assert.equal(existsSync(f.ready), false);
+      assert.equal(
+        f.calls.some((method) => method.startsWith("send")),
+        false,
+      );
+    } else {
+      const result = await f.run();
+      assert.match(result.actionError, /sendPhoto failed|forward source/u);
+      assert.doesNotMatch(JSON.stringify(result) + readFileSync(f.record, "utf8"), /synthetic/u);
+      if (fault === "wrong-recipient") {
+        assert.deepEqual(f.calls, ["getMe", "sendMessage"]);
+      }
+    }
+    assert.deepEqual(f.forwarded, []);
+  }
+});
+
 function liveDriver(t) {
   const input = new PassThrough();
   const output = new PassThrough();
