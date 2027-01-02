@@ -9,6 +9,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
+import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
 import {
   createPublicationRepositories,
   createRequesterPublicationFixture,
@@ -21,6 +22,7 @@ import {
   commandResult,
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
+  overrideCommands,
 } from "./github-publication.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
@@ -469,6 +471,58 @@ describe("shared publication to a prepared original PR", () => {
     f.expectWrites(1);
   });
 
+  it("treats rate-limited contribution lookup as retryable and confirmed non-credit as terminal", async () => {
+    const f = await fixture();
+    f.pr.user = { id: 42, login: "roboclaw-bot" };
+    await f.unbind();
+    await useRealSessionReads();
+    await syncCanonicalGitHubIdentity({
+      identity: { accountId: 202, login: "maintainer" },
+      authenticationAlias: { kind: "email", email: "publication-maintainer@example.test" },
+    });
+    const input = {
+      ...f.request("named-contribution-retry", f.maintainer),
+      pullRequestUrl: f.pr.html_url,
+    };
+    const before = await readPublicationWorktreeState(f.local);
+    let rateLimited = true;
+    overrideCommands((argv) => {
+      if (!argv.includes("graphql")) {
+        return undefined;
+      }
+      return rateLimited
+        ? {
+            ...commandResult("", 1),
+            stderr: Buffer.from("gh: API rate limit exceeded (HTTP 429)\n"),
+          }
+        : publicationContributors(f.pr.head.sha, f.contributors);
+    });
+
+    const limitedError = await f.coordinator
+      .requestForSessionV2(input)
+      .catch((error: unknown) => error);
+    expect(limitedError).toBeInstanceOf(GitHubPublicationReadUnavailableError);
+    expect((limitedError as Error).message).toContain(
+      "The PR could not be verified as yours right now",
+    );
+    f.expectWrites(0);
+    expect(f.binding()).toBeUndefined();
+    expect(await readPublicationWorktreeState(f.local)).toEqual(before);
+
+    rateLimited = false;
+    f.contributors.length = 0;
+    f.contributors.push(999);
+    const terminalError = await f.coordinator
+      .requestForSessionV2(input)
+      .catch((error: unknown) => error);
+    expect(terminalError).toBeInstanceOf(Error);
+    expect(terminalError).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+    expect((terminalError as Error).message).toContain("no verified publication by your profile");
+    f.expectWrites(0);
+    expect(f.binding()).toBeUndefined();
+    expect(await readPublicationWorktreeState(f.local)).toEqual(before);
+  });
+
   it("lets a linked coauthor continue a publisher-authored PR from another session", async () => {
     const f = await fixture();
     f.pr.user = { id: 42, login: "roboclaw-bot" };
@@ -657,4 +711,88 @@ describe("shared publication to a prepared original PR", () => {
     expect(await f.local.git("merge-base", accepted, f.pr.head.sha)).toBe(accepted);
     f.expectWrites(2);
   });
+
+  it.each(["account", "collaborator"] as const)(
+    "fails unavailable before the first push on %s HTTP 429 and updates the bound PR after recovery",
+    async (limitedEndpoint) => {
+      const f = await fixture(false, true, false);
+      f.pr.base.repo.private = true;
+      let rateLimited = true;
+      overrideCommands((argv) => {
+        if (argv[0] !== "gh" || !argv.includes("GET")) {
+          return undefined;
+        }
+        const endpoint = argv[argv.indexOf("GET") + 1]!;
+        if (endpoint === "user/101") {
+          return rateLimited && limitedEndpoint === "account"
+            ? {
+                ...commandResult("", 1),
+                stderr: Buffer.from("gh: API rate limit exceeded (HTTP 429)\n"),
+              }
+            : commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+        }
+        if (endpoint === "repos/openclaw/openclaw/collaborators/contributor/permission") {
+          return rateLimited && limitedEndpoint === "collaborator"
+            ? {
+                ...commandResult("", 1),
+                stderr: Buffer.from("gh: API rate limit exceeded (HTTP 429)\n"),
+              }
+            : commandResult(JSON.stringify({ permission: "read", user: { id: 101 } }));
+        }
+        return undefined;
+      });
+
+      const limited = await f.publish("pre-push-rate-limit");
+      expect(limited).toMatchObject({
+        status: "failed",
+        code: "unavailable",
+        nextAction: expect.stringContaining("Retry the publication."),
+      });
+      await expect(f.coordinator.readAsync(limited.requestId)).resolves.toMatchObject({
+        status: "failed",
+        code: "unavailable",
+      });
+      f.expectWrites(0);
+      expect(f.pr.head.sha).toBe(f.originalHead);
+
+      rateLimited = false;
+      const recovered = await f.publish("pre-push-rate-limit-retry");
+      f.expectPublished(recovered);
+      expect(f.pushes).toHaveLength(1);
+      expect(f.mutations).toEqual([]);
+      expect(await f.local.git("merge-base", f.originalHead, f.pr.head.sha)).toBe(f.originalHead);
+    },
+  );
+
+  it.each(["404", "none"] as const)(
+    "keeps confirmed pre-push %s denial on a bound private PR as identity_changed",
+    async (denial) => {
+      const f = await fixture(false, true, false);
+      f.pr.base.repo.private = true;
+      overrideCommands((argv) => {
+        if (argv[0] !== "gh" || !argv.includes("GET")) {
+          return undefined;
+        }
+        const endpoint = argv[argv.indexOf("GET") + 1]!;
+        if (endpoint === "user/101") {
+          return commandResult(JSON.stringify({ id: 101, login: "contributor" }));
+        }
+        if (endpoint === "repos/openclaw/openclaw/collaborators/contributor/permission") {
+          return denial === "404"
+            ? { ...commandResult("", 1), stderr: Buffer.from("gh: Not Found (HTTP 404)\n") }
+            : commandResult(JSON.stringify({ permission: "none", user: { id: 101 } }));
+        }
+        return undefined;
+      });
+
+      const result = await f.publish("pre-push-confirmed-denial");
+      expect(result).toMatchObject({ status: "failed", code: "identity_changed" });
+      await expect(f.coordinator.readAsync(result.requestId)).resolves.toMatchObject({
+        status: "failed",
+        code: "identity_changed",
+      });
+      f.expectWrites(0);
+      expect(f.pr.head.sha).toBe(f.originalHead);
+    },
+  );
 });

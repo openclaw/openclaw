@@ -1,5 +1,9 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
-import type { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
+import {
+  GitHubPublicationReadUnavailableError,
+  type createGitHubPublicationJsonReader,
+} from "./github-publication-json-read.js";
 
 const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
 const contributor = z.object({
@@ -27,23 +31,71 @@ const authorsSelection = `authors(first: 100, after: $authorCursor) {
   pageInfo { hasNextPage endCursor }
 }`;
 
+export type GitHubPullRequestContributorMatches = {
+  verifiedAccountIds: number[];
+  unverifiedAccountIds: number[];
+};
+
 export async function findGitHubPullRequestContributor(params: {
   read: ReturnType<typeof createGitHubPublicationJsonReader>;
   repository: string;
   number: number;
   headCommit: string;
   accountIds: readonly number[];
-}): Promise<number | undefined> {
+  unverifiedAccountIds?: readonly number[];
+  acceptVerified?: (accountId: number) => Promise<boolean> | boolean;
+  unavailable?: () => Error;
+}): Promise<GitHubPullRequestContributorMatches | undefined> {
   const [owner, name] = params.repository.split("/");
-  const linked = (value: z.infer<typeof contributor> | null) => {
+  const unverifiedIds = params.unverifiedAccountIds ?? [];
+  const unavailableError = () => {
+    const cause =
+      params.unavailable?.() ?? new Error("GitHub pull request contributors are unavailable.");
+    return new GitHubPublicationReadUnavailableError(cause.message, {
+      cause,
+      malformed: false,
+    });
+  };
+  const readGraphql = async (query: string, variables: Record<string, unknown>) => {
+    const response = await params.read("graphql", { query, variables, requireResponse: true });
+    if (response === undefined) {
+      return undefined;
+    }
+    if (isRecord(response) && "errors" in response && response.errors !== undefined) {
+      throw unavailableError();
+    }
+    return response;
+  };
+  const verifiedTargets = new Set(params.accountIds);
+  const unverifiedTargets = new Set(unverifiedIds.filter((id) => !verifiedTargets.has(id)));
+  const verifiedAccountIds: number[] = [];
+  const matchedUnverifiedIds: number[] = [];
+  const allTargetsMatched = () =>
+    (verifiedTargets.size > 0 || unverifiedTargets.size > 0) &&
+    verifiedAccountIds.length >= verifiedTargets.size &&
+    matchedUnverifiedIds.length >= unverifiedTargets.size;
+  const matchContributor = async (value: z.infer<typeof contributor> | null): Promise<boolean> => {
     const id = value?.user?.databaseId;
-    return typeof id === "number" && params.accountIds.includes(id) ? id : undefined;
+    if (typeof id !== "number") {
+      return false;
+    }
+    if (verifiedTargets.has(id)) {
+      if (!verifiedAccountIds.includes(id)) {
+        verifiedAccountIds.push(id);
+        if ((await params.acceptVerified?.(id)) ?? true) {
+          return true;
+        }
+      }
+    } else if (unverifiedTargets.has(id) && !matchedUnverifiedIds.includes(id)) {
+      matchedUnverifiedIds.push(id);
+    }
+    return false;
   };
   let after: string | null = null;
+  let incompleteError: GitHubPublicationReadUnavailableError | undefined;
   do {
-    const parsed = pullRequestResponse.safeParse(
-      await params.read("graphql", {
-        query: `query($owner: String!, $name: String!, $number: Int!, $after: String, $authorCursor: String) {
+    const response = await readGraphql(
+      `query($owner: String!, $name: String!, $number: Int!, $after: String, $authorCursor: String) {
         repository(owner: $owner, name: $name) {
           pullRequest(number: $number) {
             headRefOid
@@ -54,28 +106,45 @@ export async function findGitHubPullRequestContributor(params: {
           }
         }
       }`,
-        variables: { owner, name, number: params.number, after, authorCursor: null },
-      }),
+      { owner, name, number: params.number, after, authorCursor: null },
     );
-    if (!parsed.success) {
+    if (
+      response === undefined ||
+      (isRecord(response) &&
+        isRecord(response.data) &&
+        (response.data.repository === null ||
+          (isRecord(response.data.repository) && response.data.repository.pullRequest === null)))
+    ) {
+      if (after !== null) {
+        incompleteError ??= unavailableError();
+        break;
+      }
       return undefined;
+    }
+    const parsed = pullRequestResponse.safeParse(response);
+    if (!parsed.success) {
+      throw unavailableError();
     }
     const pr = parsed.data.data.repository.pullRequest;
     if (pr.headRefOid !== params.headCommit) {
       return undefined;
     }
     for (const { commit } of pr.commits.nodes) {
-      const committer = linked(commit.committer);
-      if (committer !== undefined) {
-        return committer;
+      if (await matchContributor(commit.committer)) {
+        return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
+      }
+      if (allTargetsMatched()) {
+        return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
       }
       let page = commit.authors;
       let authorCursor: string | null = null;
       for (;;) {
         for (const author of page.nodes) {
-          const id = linked(author);
-          if (id !== undefined) {
-            return id;
+          if (await matchContributor(author)) {
+            return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
+          }
+          if (allTargetsMatched()) {
+            return { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds };
           }
         }
         const next = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
@@ -83,25 +152,46 @@ export async function findGitHubPullRequestContributor(params: {
           break;
         }
         authorCursor = next;
-        const more = authorsResponse.safeParse(
-          await params.read("graphql", {
-            query: `query($id: ID!, $authorCursor: String) {
-            node(id: $id) { ... on Commit { ${authorsSelection} } }
-          }`,
-            variables: { id: commit.id, authorCursor },
-          }),
-        );
+        let moreResponse: unknown;
+        try {
+          moreResponse = await readGraphql(
+            `query($id: ID!, $authorCursor: String) {
+              node(id: $id) { ... on Commit { ${authorsSelection} } }
+            }`,
+            { id: commit.id, authorCursor },
+          );
+        } catch (error) {
+          if (error instanceof GitHubPublicationReadUnavailableError && !error.malformed) {
+            incompleteError ??= error;
+            break;
+          }
+          throw error;
+        }
+        if (
+          moreResponse === undefined ||
+          (isRecord(moreResponse) && isRecord(moreResponse.data) && moreResponse.data.node === null)
+        ) {
+          incompleteError ??= unavailableError();
+          break;
+        }
+        const more = authorsResponse.safeParse(moreResponse);
         if (!more.success) {
-          return undefined;
+          incompleteError ??= unavailableError();
+          break;
         }
         page = more.data.data.node.authors;
       }
     }
     const next = pr.commits.pageInfo.hasNextPage ? pr.commits.pageInfo.endCursor : null;
     if (!next || next === after) {
-      return undefined;
+      break;
     }
     after = next;
   } while (after);
-  return undefined;
+  if (incompleteError) {
+    throw incompleteError;
+  }
+  return verifiedAccountIds.length > 0 || matchedUnverifiedIds.length > 0
+    ? { verifiedAccountIds, unverifiedAccountIds: matchedUnverifiedIds }
+    : undefined;
 }

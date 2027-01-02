@@ -342,8 +342,11 @@ export function createGitHubPublicationCoordinator(params: {
                 requester: policy,
                 assertCurrent,
               }).catch((error: unknown) => {
-                if (row.head_commit && error instanceof GitHubPublicationReadUnavailableError) {
-                  throw new GitHubPublicationUnconfirmedError(error.message);
+                if (error instanceof GitHubPublicationReadUnavailableError) {
+                  if (row.head_commit) {
+                    throw new GitHubPublicationUnconfirmedError(error.message);
+                  }
+                  throw error;
                 }
                 throw new GitHubPublicationRequesterUnavailableError();
               });

@@ -39,6 +39,7 @@ import {
   postSessionGitHubProjectItem,
   type GitHubToolCommentParams,
 } from "../github-publication-issue.js";
+import { GitHubPublicationReadUnavailableError } from "../github-publication-json-read.js";
 import { readParticipantPublicationAuthority } from "../github-publication-participation.js";
 import { readGitHubPublicationReadiness } from "../github-publication-readiness.js";
 import {
@@ -197,9 +198,11 @@ function defineSessionGitHubMethod<Method extends SessionGitHubMethod>(
       const timedOut = error instanceof GitHubOptionsTimeoutError;
       const reading = isGitHubPublicationReadMethod(method);
       const factsUnavailable = error instanceof SessionMutationFactsUnavailableError;
+      const readUnavailable = error instanceof GitHubPublicationReadUnavailableError;
       const unavailable =
         busy ||
         timedOut ||
+        readUnavailable ||
         (reading &&
           (factsUnavailable ||
             error instanceof SessionStoreUnavailableError ||
