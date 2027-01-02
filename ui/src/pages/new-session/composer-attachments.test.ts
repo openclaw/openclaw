@@ -105,12 +105,8 @@ it.each(["owner", "tile"] as const)(
     readers[1]?.dispatchEvent(new ProgressEvent("error"));
     await waitForFast(() => expect(attachmentDraft.reads.pendingReads).toBe(0));
     expect([...container.querySelectorAll(".chat-attachment-thumb")]).toEqual([tiles[0], tiles[2]]);
-    expect(container.querySelector(".chat-attachment-error")).toBeNull();
-    expect(notify).toHaveBeenCalledExactlyOnceWith({
-      message: "Couldn’t attach this file. Try adding it again.",
-      placement: "top-center",
-      severity: "error",
-    });
+    expect(container.querySelector(".chat-attachment-failure")?.textContent).toContain("bad.txt");
+    expect(notify).not.toHaveBeenCalled();
     expect(status()?.textContent?.trim()).toBe("");
 
     composer.dispatchEvent(createDragEvent("drop", [new File(["held"], "held.txt")]));

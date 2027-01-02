@@ -71,23 +71,24 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 
 ### Attachments and media
 
-Select **+** beside the composer to attach images, videos, and other files.
+Attach files with **+**. Chat and New Session list failed filenames and reasons
+beside your draft. Select **Choose files again** or **Dismiss**.
 
-- **Camera** takes a photo, directly on Android or with a preview on desktop.
+- **Camera** takes photos directly on Android and previews them on desktop.
 - Pastes over 1,000 characters stay inline over selections or before trailing text. Otherwise, non-empty drafts get cards. **Send** appends their text; **Show in text field** expands it; **X** discards it.
-- Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
+- Drag sidebar sessions into the composer as [session links](#session-links-in-messages). Links don't expand the agent's session access.
 
 #### Compress to fit
 
-If a video is too large, choose **Compress to fit**. Your browser makes a smaller local
-copy, at most 1920 pixels on the longest edge and 30 fps. Nothing uploads until you send.
-If compression fails, trim the video, choose a smaller file, or use another browser.
+**Compress to fit** creates a local video copy (up to 1920 pixels on the longest
+edge, 30 fps). Upload starts on send. If compression fails, trim, choose a
+smaller file, or switch browsers.
 
 #### Video preparation compatibility
 
-The browser creates MP4 (H.264 video, AAC audio) when it can, otherwise WebM (VP9, Opus).
-Some recordings cannot be converted even though they play, for example iPhone videos with
-an extra spatial audio track. HDR and spatial audio may be lost. See
+Browsers prefer MP4 (H.264, AAC), otherwise WebM (VP9, Opus). Conversion may
+lose HDR or spatial audio, or fail even for playable recordings like iPhone
+videos with extra spatial audio tracks. See
 [Mediabunny's format and codec guide](https://mediabunny.dev/guide/supported-formats-and-codecs).
 
 ### Comments on selected text

@@ -357,18 +357,14 @@ describe("chat attachment reading", () => {
         const failed = renderChatView(props);
         expect(failed.querySelectorAll(".chat-attachment-thumb")).toHaveLength(0);
         expect(getComposerTextarea(failed).value).toBe(props.draft);
-        expect(notify).toHaveBeenCalledExactlyOnceWith({
-          message: "File and image uploads are disabled.",
-          placement: "top-center",
-          severity: "error",
-        });
+        expect(failed.querySelector(".chat-attachment-failure")?.textContent).toContain(
+          "File and image uploads are disabled.",
+        );
       }
       expect(reads.pendingReads).toBe(0);
       expect(reads.project([])).toHaveLength(0);
       expect(onAttachmentsChange).not.toHaveBeenCalled();
-      if (aborted) {
-        expect(notify).not.toHaveBeenCalled();
-      }
+      expect(notify).not.toHaveBeenCalled();
     },
   );
 

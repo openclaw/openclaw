@@ -72,14 +72,6 @@ function image(name = "pasted.png") {
   return new File(["image"], name, { type: "image/png" });
 }
 
-function expectErrorToast(message: string) {
-  expect(toast.showToast).toHaveBeenCalledExactlyOnceWith({
-    message,
-    placement: "top-center",
-    severity: "error",
-  });
-}
-
 function finishRead(index: number, dataUrl = "data:image/png;base64,aW1hZ2U=") {
   const reader = readers[index]!;
   Object.defineProperty(reader, "result", { value: dataUrl });
@@ -154,7 +146,8 @@ describe("command palette attachments", () => {
     await waitForSolid(() =>
       expect(query(".chat-attachment-file__name")?.textContent).toBe("brief.pdf"),
     );
-    expectErrorToast("Couldn’t attach this file. Try adding it again.");
+    expect(query(".chat-attachment-failure")?.textContent).toContain("pasted.png");
+    expect(toast.showToast).not.toHaveBeenCalled();
     query<HTMLButtonElement>(".chat-attachment-remove")!.click();
     await palette.updateComplete;
     expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(true);
@@ -336,7 +329,7 @@ describe("command palette attachments", () => {
     const delayedPolicy = outcome === "policy-delayed" || textOnly;
     const limited = outcome === "oversized" || outcome === "partial";
     const policy = createDeferred<{ sessionPlacement: Record<string, never> }>();
-    const { palette, context, publish, start, queryAll, create, expectSubmit } = await mount(
+    const { palette, context, publish, start, query, queryAll, create, expectSubmit } = await mount(
       delayedPolicy ? { placementPolicy: () => policy.promise } : {},
     );
     palette.togglePalette();
@@ -393,7 +386,8 @@ describe("command palette attachments", () => {
         expect(queryAll(".chat-attachment-thumb")).toHaveLength(outcome === "partial" ? 1 : 0),
       );
       expect(replacement.value).toBe("Keep every image");
-      expectErrorToast("Over the size limit. Try a smaller file.");
+      expect(query(".chat-attachment-failure")?.textContent).toContain("oversized.gif");
+      expect(toast.showToast).not.toHaveBeenCalled();
     }
     if (outcome === "ready" || delayedPolicy) {
       await vi.waitFor(() =>

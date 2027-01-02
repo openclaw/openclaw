@@ -206,8 +206,8 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.create")).toEqual([]);
         await reads.evaluate((owner) => owner.settle());
         await reads.dispose();
-        await page
-          .getByText("Couldn’t attach this file.", { exact: true })
+        await palette
+          .getByRole("button", { name: "Dismiss error for broken.pdf" })
           .waitFor({ state: "visible" });
         await expect.poll(() => start.isEnabled()).toBe(true);
         expect(await palette.locator(".chat-attachment-file__name").allTextContents()).toEqual([

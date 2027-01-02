@@ -337,6 +337,12 @@ const catalog = {
         "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
       emptyFile: "OpenClaw can’t attach empty files.",
       readFailed: "Couldn’t attach this file. Try adding it again.",
+      readFailedReselect: "Could not read this file. Choose it again or try another file.",
+      batchTooLarge:
+        "These attachments exceed the message limit. Remove a file or choose a smaller one.",
+      chooseAgain: "Choose files again",
+      dismissError: "Dismiss error for {name}",
+      notAttached: "Not attached",
       imagesOnly: "Side chat accepts image attachments only.",
       tooLarge:
         "The attachments exceed the size limit ({names}{more}). Use smaller files or send fewer at once if each fits on its own.",

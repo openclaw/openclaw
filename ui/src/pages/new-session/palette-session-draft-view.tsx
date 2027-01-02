@@ -41,7 +41,10 @@ export function PaletteSessionModel(props: DraftProps) {
 }
 
 export function PaletteSessionAttachments(
-  props: DraftProps & { onOpenImage: (item: ImageLightboxItem) => void },
+  props: DraftProps & {
+    onOpenImage: (item: ImageLightboxItem) => void;
+    getFocusFallback?: () => HTMLTextAreaElement | null | undefined;
+  },
 ) {
   const preview = createMemo(() => {
     void props.revision;
@@ -50,7 +53,8 @@ export function PaletteSessionAttachments(
       return undefined;
     }
     const current = attachments.attachments ?? [];
-    return (attachments.attachmentReads?.project(current).length ?? current.length)
+    return (attachments.attachmentReads?.project(current).length ?? current.length) ||
+      attachments.attachmentReads?.failures.length
       ? attachments
       : undefined;
   });
@@ -66,6 +70,7 @@ export function PaletteSessionAttachments(
           {...preview()!}
           readRevision={props.revision}
           onOpenImage={props.onOpenImage}
+          getFocusFallback={props.getFocusFallback}
         />
       </div>
     </Show>

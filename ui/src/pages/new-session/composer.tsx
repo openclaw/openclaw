@@ -647,7 +647,12 @@ export function NewSessionComposer(props: {
         <Show when={!options().nativeTerminal}>
           <ChatAttachmentInputs {...frame().attachmentProps} inputHandle={inputHandle} />
         </Show>
-        <AttachmentPreview {...frame().attachmentProps} readRevision={frame()} />
+        <AttachmentPreview
+          {...frame().attachmentProps}
+          readRevision={frame()}
+          onChooseFiles={() => inputHandle.open("file")}
+          getFocusFallback={() => textarea.getTextarea()}
+        />
         <AttachmentReadStatus
           pendingReads={options().attachmentDraft.reads.pendingReads}
           videoStatus={options().attachmentDraft.reads.videoPreparationStatus?.message}
