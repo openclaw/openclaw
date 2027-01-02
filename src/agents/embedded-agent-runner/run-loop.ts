@@ -624,7 +624,7 @@ export async function runPreparedEmbeddedLoop(
           }
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
-          if ("silentModel" in recovery && recovery.silentModel) {
+          if (recovery.silentModel) {
             recordRunRetry(runRetryBudget, "progress_continuation");
           }
           continue;

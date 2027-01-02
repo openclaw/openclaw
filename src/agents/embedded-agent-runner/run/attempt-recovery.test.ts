@@ -1430,19 +1430,18 @@ describe("recoverEmbeddedRunAttempt", () => {
       const sleep = vi.mocked(sleepWithAbort).getMockImplementation()!;
       const now = vi.spyOn(Date, "now").mockImplementation(() => startedAt + elapsedMs);
       const monotonic = vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+      const random = vi.spyOn(Math, "random").mockReturnValue(0);
       vi.mocked(sleepWithAbort).mockImplementation(async (ms) => {
         elapsedMs += ms;
       });
       try {
         const scenario = { ...requestTimedOut, providerRetryMaxWindowMs: 60_000 };
         const { requests } = await countRequests(scenario);
-        expect(requests).toBeGreaterThan(3);
-        expect(requests).toBeLessThan(20);
-        expect(elapsedMs).toBeGreaterThan(20_000);
-        expect(elapsedMs).toBeLessThanOrEqual(60_000);
+        expect({ requests, elapsedMs }).toEqual({ requests: 7, elapsedMs: 31_500 });
       } finally {
         now.mockRestore();
         monotonic.mockRestore();
+        random.mockRestore();
         vi.mocked(sleepWithAbort).mockImplementation(sleep);
       }
     });

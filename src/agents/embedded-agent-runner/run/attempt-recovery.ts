@@ -142,6 +142,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       authRetryPending: boolean;
       codexAppServerRecoveryRetries: number;
       lastRetryFailoverReason: FailoverReason | null;
+      silentModel: boolean;
     }
   | {
       action: "proceed";

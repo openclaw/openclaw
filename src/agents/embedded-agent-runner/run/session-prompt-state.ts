@@ -41,6 +41,11 @@ type ActivePrompt = {
   afterRepetition?: true;
 };
 
+const CONTINUATION_NOTES: readonly [string, string] = [
+  TRANSCRIPT_CONTINUATION_PROMPT,
+  `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`,
+];
+
 export async function createEmbeddedRunSessionPromptState(input: {
   runParams: RunEmbeddedAgentParamsWithSessionFile;
   sessionAgentId: string;
@@ -198,7 +203,8 @@ export async function createEmbeddedRunSessionPromptState(input: {
   const canReplayCurrentUserTurn = (tailSettled: boolean) => {
     const recorder = params.userTurnTranscriptRecorder;
     return (
-      (tailSettled || !activePrompt.internal) &&
+      (!activePrompt.internal ||
+        (tailSettled && CONTINUATION_NOTES.includes(basePromptOverride ?? ""))) &&
       activePrompt.persisted &&
       Boolean(persistedUserTurnKey(recorder))
     );
@@ -236,8 +242,8 @@ export async function createEmbeddedRunSessionPromptState(input: {
         options?.transcript ?? [],
         persistedUserTurnKey(params.userTurnTranscriptRecorder),
       )
-        ? `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
-        : TRANSCRIPT_CONTINUATION_PROMPT;
+        ? CONTINUATION_NOTES[1]
+        : CONTINUATION_NOTES[0];
     activateInternalPrompt(
       restoreClientPrompt ? `${params.prompt}\n\n${instruction}` : instruction,
       options?.afterRepetition,

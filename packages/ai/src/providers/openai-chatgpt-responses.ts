@@ -133,6 +133,7 @@ type ProcessCodexStream = (
   requestServiceTier: string | undefined,
   options?: OpenAICodexResponsesOptions,
   activitySignal?: AbortSignal,
+  responseHeaders?: Headers,
 ) => ReturnType<typeof processResponsesStream>;
 
 function isRequestTimeoutError(
@@ -244,6 +245,7 @@ export const streamOpenAICodexResponses: StreamFunction<
         requestServiceTier,
         streamOptions,
         activitySignal,
+        responseHeaders,
       ) =>
         processResponsesStream(events, output, stream, model, {
           requestObservation,
@@ -255,6 +257,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           abortFirstEventStream: firstEventAbort?.abort,
           onFirstEventTimeout: getFirstStreamEventTimeoutHandler(streamOptions),
           signal: activitySignal ?? streamOptions?.signal,
+          getResponseHeaders: () => responseHeaders,
           reasoningReplayMetadata: buildOpenAIResponsesReasoningReplayMetadata(model, {
             sessionId: streamOptions?.sessionId,
           }),
@@ -527,6 +530,8 @@ export const streamOpenAICodexResponses: StreamFunction<
         hookedResponseStream,
         dispatchedServiceTier,
         options,
+        undefined,
+        response.headers,
       );
       completeStream(Error, terminalAt);
     } catch (error) {

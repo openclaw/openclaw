@@ -752,8 +752,17 @@ describe("streamOpenAICodexResponses transport", () => {
     });
   });
 
-  it("keeps only the requested pause from a response that reports an error in its stream", async () => {
-    const response = sseResponse({ type: "error", message: "Request timed out." });
+  it.each([
+    { type: "error", message: "Request timed out." },
+    {
+      type: "response.failed",
+      response: {
+        id: "resp_failed",
+        error: { code: "server_error", message: "Request timed out." },
+      },
+    },
+  ])("keeps only the requested pause from a stream that ends with $type", async (event) => {
+    const response = sseResponse(event);
     response.headers.set("retry-after", "8");
     response.headers.set("x-private", "PRIVATE-HEADER");
     vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(response));
@@ -763,7 +772,7 @@ describe("streamOpenAICodexResponses transport", () => {
     }).result();
     expect(result).toMatchObject({
       stopReason: "error",
-      errorMessage: "Codex error: Request timed out.; Retry-After: 8 seconds",
+      errorMessage: expect.stringMatching(/Request timed out\.; Retry-After: 8 seconds$/),
     });
     expect(JSON.stringify(result)).not.toContain("PRIVATE-HEADER");
   });
