@@ -1,4 +1,5 @@
 import {
+  AgentHarnessPreflightError,
   assertContextEngineHostSupport,
   CODEX_APP_SERVER_CONTEXT_ENGINE_HOST,
   embeddedAgentLog,
@@ -76,7 +77,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       connection.nativeCommandAuth ||
       appServer.start.homeScope === "user")
   ) {
-    throw new Error(
+    throw new AgentHarnessPreflightError(
       "Codex without bootstrap instructions requires a private, agent-managed local app-server home.",
     );
   }
@@ -117,6 +118,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     timeoutMs: appServer.requestTimeoutMs,
   };
   if (
+    !privateHome &&
     !connection.options.clientFactory &&
     attemptClientFactory === getLeasedSharedCodexAppServerClient &&
     !connection.runtimeArtifactRequest

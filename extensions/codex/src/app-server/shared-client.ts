@@ -520,6 +520,9 @@ async function acquireSharedCodexAppServerClient(
     : keyFor;
   const key = keyForContext(startOptions);
   const entry = getOrCreateSharedClientEntry(state, key);
+  if (leased && privateWorkspaceScope?.[0] === "no-bootstrap") {
+    entry.turnOwned = true;
+  }
   if (assertPrivateAcquire) {
     (entry.privateAcquireGuards ??= new Set()).add(assertPrivateAcquire);
   }

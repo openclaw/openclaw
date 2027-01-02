@@ -280,7 +280,9 @@ export async function startCodexAttemptThread(params: {
                 !home ||
                 activeStartupClient.getRuntimeIdentity()?.codexHome !== home
               ) {
-                throw new Error("Codex did not confirm the private home required for this turn.");
+                throw new AgentHarnessPreflightError(
+                  "Codex did not confirm the private home required for this turn.",
+                );
               }
             }
             enterStartupStage("runtime-artifact");

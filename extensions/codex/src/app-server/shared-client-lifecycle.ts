@@ -15,6 +15,7 @@ export type SharedCodexAppServerClientEntry = {
   pendingAcquires: number;
   privateAcquireGuards?: Set<() => void>;
   closeWhenIdle: boolean;
+  turnOwned?: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
   hasOwnedThreads?: () => boolean;
   onStartedClientCallbacks: Set<(client: CodexAppServerClient) => void>;
@@ -340,6 +341,10 @@ function scheduleSharedClientIdleRetirement(entry: SharedCodexAppServerClientEnt
     entry.hasOwnedThreads?.() ||
     getCurrentSharedClientEntry(entry.client) !== entry
   ) {
+    return;
+  }
+  if (entry.turnOwned) {
+    retireSharedCodexAppServerClientIfCurrent(entry.client);
     return;
   }
   entry.idleTimer = runInDetachedAsyncContext(() =>
