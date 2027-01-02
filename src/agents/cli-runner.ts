@@ -540,15 +540,15 @@ async function runPreparedCliAgentOwned(
     async function persistTurn(cliSessionId: string | undefined, usage?: Usage) {
       const reply = restart ? prepareCliRunTerminalReply(context, output) : preparedReply;
       const parts = (reply.text && output.streamedTextParts) || reply.textParts;
-      const delivery = !params.privateCompletion && output.preToolText?.length;
+      const { privateCompletion, inputProvenance } = params;
+      const hooked = hookRunner?.hasHooks("before_message_write");
+      const delivery = !privateCompletion && output.preToolText?.length && !(restart && hooked);
       const rows = resolveCliAssistantRows({
         output,
         preserveNativeWrites:
-          params.privateCompletion ||
-          isHostGeneratedInputProvenance(params.inputProvenance) ||
-          hookRunner?.hasHooks("before_message_write"),
+          privateCompletion || isHostGeneratedInputProvenance(inputProvenance) || hooked,
         deliveryText: delivery ? (parts?.join("\n\n") ?? reply.text) : undefined,
-        finalMessageText: reply.nativeFinalText,
+        finalMessageText: restart && hooked ? undefined : reply.nativeFinalText,
         cliSessionId,
         nativeReplies: nativeReplies.replies.values(),
         savedReplies: nativeReplies.turn.savedByReplyKey,
@@ -574,7 +574,7 @@ async function runPreparedCliAgentOwned(
       (restart ? params.abortSignal : undefined)?.throwIfAborted();
     } catch (error) {
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
-      if (restart && !turnSideEffectsDisabled) {
+      if (restart && !turnSideEffectsDisabled && !output.yielded && nativeOutput.text) {
         const id = output.sessionId ?? cliSessionIdToUse;
         await persistTurn(id).catch((e: unknown) => log.warn(`CLI save: ${formatErrorMessage(e)}`));
       }

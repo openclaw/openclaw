@@ -209,6 +209,12 @@ describe("CLI execution cancellation", () => {
   const interim = { type: "result", result: "First.", openclaw_interim_result: true };
   const fence = "```xml\n<invoke>\n```";
   const tool = record("read", { type: "tool_use", id: "call", name: "Read", input: {} });
+  const pause = record("pause", {
+    type: "tool_use",
+    id: "pause",
+    name: "mcp__openclaw__sessions_yield",
+    input: {},
+  });
   const send = record("send", {
     type: "tool_use",
     id: "send",
@@ -261,12 +267,28 @@ describe("CLI execution cancellation", () => {
     } else if (transport === "process") {
       createChildAdapterMock.mockResolvedValueOnce(adapter);
     } else {
-      context.mcpDeliveryCapture = frames.includes(send) ? true : undefined;
+      context.mcpDeliveryCapture =
+        frames.includes(send) || frames.includes(pause) ? true : undefined;
       const execute: PluginTarget["execute"] = async function* (request) {
         for (const frame of frames) {
           yield frame;
           if ((frame === tool && boundary) || frame === extension) {
             await saved.promise;
+          }
+          if (frame === pause) {
+            await saved.promise;
+            request.registerTurnInterrupt?.({ interrupt: vi.fn() });
+            const key = request.env.OPENCLAW_MCP_CLI_CAPTURE_KEY;
+            const handle = mcp.markMcpLoopbackRequestStarted(key);
+            try {
+              const yieldContext = mcp.resolveMcpLoopbackYieldContext(handle);
+              if (!yieldContext) {
+                throw new Error("Missing yield capture");
+              }
+              await yieldContext.onYield("pause");
+            } finally {
+              mcp.markMcpLoopbackRequestFinished(handle);
+            }
           }
           if (frame === send) {
             await saved.promise;
@@ -318,6 +340,12 @@ describe("CLI execution cancellation", () => {
             const result = { type: "tool_result", tool_use_id: "send", content: sent.content };
             yield { type: "user", message: { role: "user", content: [result] } };
           }
+        }
+        if (transport === "settled") {
+          request.abortSignal?.addEventListener("abort", () => controller.abort(reason), {
+            once: true,
+          });
+          return;
         }
         controller.abort(reason);
         throw new Error("Interrupted fixture");
@@ -405,6 +433,7 @@ describe("CLI execution cancellation", () => {
     expect((await interrupt(frames)).map(extractAssistantTranscriptSourceText)).toEqual(texts);
   });
   it.each([
+    ["late text after yield", [note, pause, secondFrame, delta("Partial")], ["Checking"]],
     ["initial open reasoning", [delta("<think>private")], []],
     ["open reasoning after a record", [note, delta("<think>private")], ["Checking"]],
     ["raw protocol after an interim result", [note, extension, delta("<invoke>")], ["Checking"]],
@@ -413,26 +442,31 @@ describe("CLI execution cancellation", () => {
   ] as const)("respects visible history on restart: %s", async (_, frames, texts) => {
     expect((await interrupt(frames)).map(extractAssistantTranscriptSourceText)).toEqual(texts);
   });
-  it("passes original records through the write hook on restart", async ({ onTestFinished }) => {
-    const seen: string[] = [];
-    const registry = createEmptyPluginRegistry();
-    const handler = ({ message }: WriteEvent) => {
-      const text = extractAssistantTranscriptSourceText(message) ?? "";
-      seen.push(text);
-      return { block: text.startsWith("Draft:") };
-    };
-    registry.typedHooks.push({
-      pluginId: "test",
-      source: "test",
-      hookName: "before_message_write",
-      handler,
-    });
-    hooks.initializeGlobalHookRunner(registry);
-    onTestFinished(hooks.resetGlobalHookRunner);
-    const rows = await interrupt([delta("Checking"), note, delta("Draft: discard"), hidden]);
-    expect(rows).toMatchObject([{ content: [{ text: "Checking" }] }]);
-    expect(seen).toEqual(["Checking", "Draft: discard"]);
-  });
+  it.for(["plugin", "settled"])(
+    "passes original records through the write hook on restart: %s",
+    async (via, { onTestFinished }) => {
+      const seen: string[] = [];
+      const registry = createEmptyPluginRegistry();
+      const handler = ({ message }: WriteEvent) => {
+        const text = extractAssistantTranscriptSourceText(message) ?? "";
+        seen.push(text);
+        return { block: text.startsWith("Draft:") };
+      };
+      registry.typedHooks.push({
+        pluginId: "test",
+        source: "test",
+        hookName: "before_message_write",
+        handler,
+      });
+      hooks.initializeGlobalHookRunner(registry);
+      onTestFinished(hooks.resetGlobalHookRunner);
+      const records = [delta("Checking"), note, delta("Draft: discard"), hidden];
+      const result = { type: "result", result: "CheckingDraft: discard" };
+      const rows = await interrupt(via === "settled" ? [...records, result] : records, via);
+      expect(rows).toMatchObject([{ content: [{ text: "Checking" }] }]);
+      expect(seen).toEqual(["Checking", "Draft: discard"]);
+    },
+  );
   it.each([
     ["plugin", directStop],
     ["process", directStop],
