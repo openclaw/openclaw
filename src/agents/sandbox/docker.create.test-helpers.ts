@@ -24,6 +24,7 @@ function freshSpawnState() {
     calls: [] as SpawnCall[],
     containerExists: true,
     inspectRunning: true,
+    startedAt: "2026-01-01T00:00:00Z",
     readOnlyRoot: true,
     inspectError: "",
     createError: "",
@@ -135,7 +136,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
               State: {
                 Running: spawnState.inspectRunning,
                 Paused: false,
-                StartedAt: "2026-01-01T00:00:00Z",
+                StartedAt: spawnState.startedAt,
               },
               ReadonlyRootfs: spawnState.readOnlyRoot,
               Labels: { "openclaw.configHash": spawnState.labelHash },

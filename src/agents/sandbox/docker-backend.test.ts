@@ -945,6 +945,25 @@ it.each([
   }
 });
 
+it("stops only the refused Docker start, leaving a replacement or later start alone", async () => {
+  const refused = { id: containerId, startedAt: "2026-01-01T01:00:00Z" };
+  const stop = () =>
+    dockerSandboxBackendManager.stopRuntime(runtimeEntry(), () => {}, undefined, refused);
+  for (const state of [
+    { ...refused, id: "b".repeat(64) },
+    { ...refused, startedAt: "2026-01-01T02:00:00Z" },
+  ]) {
+    mocks.containerState.mockResolvedValueOnce({ ...state, exists: true, running: true });
+    await stop();
+    expect(mocks.execContainer).not.toHaveBeenCalled();
+  }
+  mocks.containerState.mockResolvedValueOnce({ ...refused, exists: true, running: true });
+  await stop();
+  expect(mocks.execContainer.mock.calls.map(([, args]) => args)).toEqual([
+    ["stop", "--time", "0", containerId],
+  ]);
+});
+
 it.each([false, true])("stops an idle Podman runtime (paused=%s)", async (paused) => {
   mocks.containerState.mockResolvedValue({
     exists: true,

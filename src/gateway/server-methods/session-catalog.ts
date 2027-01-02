@@ -29,12 +29,11 @@ import {
 } from "./session-catalog-gateway-copy.js";
 import { importAuthorizedSessionCatalog } from "./session-catalog-import.js";
 import { retireSessionCatalogLists } from "./session-catalog-list-operations.js";
-import { listSessionCatalogHandler } from "./session-catalog-list.js";
+import { listSessionCatalogHandler, prepareSessionCatalogListing } from "./session-catalog-list.js";
 import {
   allowProcessHomeFallback,
   catalogRegistrationSnapshot,
   createSessionCatalogRequestNodeSnapshot,
-  listSessionCatalogProvider,
   resolveProviderCreateTarget,
   resolveSessionCatalogProvider,
 } from "./session-catalog-provider-access.js";
@@ -116,6 +115,7 @@ async function authorizeSessionCatalogThread(
   }
   const { agentId } = resolvedAgent;
   const allowHomeFallback = allowProcessHomeFallback(context.logGateway);
+  let listing: ReturnType<typeof prepareSessionCatalogListing> | undefined;
   const sourceVisibility = await resolveSessionCatalogThreadVisibility({
     access,
     allowProcessHomeFallback: allowHomeFallback,
@@ -124,7 +124,11 @@ async function authorizeSessionCatalogThread(
     context,
     fallbackAgentId: agentId,
     hostId: request.hostId,
-    list: (listRequest) => listSessionCatalogProvider(provider, { ...listRequest, agentId }),
+    list: async (listRequest) => {
+      listing ??= prepareSessionCatalogListing();
+      const listProvider = await listing;
+      return listProvider(provider, { ...listRequest, agentId });
+    },
     listNodes: createSessionCatalogRequestNodeSnapshot(),
     ...(request.sourceHomeId ? { sourceHomeId: request.sourceHomeId } : {}),
     threadId: request.threadId,

@@ -743,17 +743,17 @@ describe("sandbox browser lifecycle", () => {
     const state = browserState();
     state.mounts = [{ type: "bind", source, destination: "/settings", writable: true }];
     dockerContainerState.mockResolvedValue(state);
-    const { pendingBrowserIdleStop, clearBrowserIdleStop } = await import("./docker.js");
+    const { pendingDockerIdleStop, clearDockerIdleStop } = await import("./docker.js");
     try {
       await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/settings.*idle stop/);
-      expect(pendingBrowserIdleStop(entry)).toMatchObject({
+      expect(pendingDockerIdleStop(entry)).toMatchObject({
         id: state.id,
         startedAt: state.startedAt,
       });
       expect(updateBrowserRegistry).not.toHaveBeenCalled();
       expect(dockerCalls("stop")).toHaveLength(0);
     } finally {
-      clearBrowserIdleStop(entry);
+      clearDockerIdleStop(entry);
     }
   });
 
@@ -764,18 +764,18 @@ describe("sandbox browser lifecycle", () => {
     const entry = reuseCreatedBrowser();
     expect(Object.keys(entry.dockerBindReceipts)).toHaveLength(1);
     updateBrowserRegistry.mockClear();
-    const { pendingBrowserIdleStop, clearBrowserIdleStop } = await import("./docker.js");
+    const { pendingDockerIdleStop, clearDockerIdleStop } = await import("./docker.js");
     try {
       for (const startedAt of ["2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"]) {
         const state = { ...browserState(), startedAt };
         dockerContainerState.mockResolvedValue(state);
         await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/workspace.*idle stop/);
-        expect(pendingBrowserIdleStop(entry)).toMatchObject({ id: state.id, startedAt });
+        expect(pendingDockerIdleStop(entry)).toMatchObject({ id: state.id, startedAt });
       }
       expect(updateBrowserRegistry).not.toHaveBeenCalled();
       expect(dockerCalls("stop")).toHaveLength(0);
     } finally {
-      clearBrowserIdleStop(entry);
+      clearDockerIdleStop(entry);
     }
   });
 

@@ -168,22 +168,22 @@ export async function ensureSandboxContainer<T>(
   );
 }
 
-const legacyBrowsers = new Map<
+const refusedStarts = new Map<
   string,
-  { entry: SandboxBrowserRegistryEntry; id: string; startedAt: string }
+  { entry: SandboxRegistryEntry; id: string; startedAt: string }
 >();
 
-export function pendingBrowserIdleStop(entry: SandboxBrowserRegistryEntry) {
-  const pending = legacyBrowsers.get(entry.containerName);
+export function pendingDockerIdleStop(entry: SandboxRegistryEntry) {
+  const pending = refusedStarts.get(entry.containerName);
   if (pending && sameSandboxRegistryGeneration(entry, pending.entry)) {
     return pending;
   }
   return undefined;
 }
 
-export function clearBrowserIdleStop(entry: SandboxBrowserRegistryEntry) {
-  if (pendingBrowserIdleStop(entry)) {
-    legacyBrowsers.delete(entry.containerName);
+export function clearDockerIdleStop(entry: SandboxRegistryEntry) {
+  if (pendingDockerIdleStop(entry)) {
+    refusedStarts.delete(entry.containerName);
   }
 }
 
@@ -193,12 +193,14 @@ export async function checkDockerBindReceipts(
   files: readonly PinnedDockerBind[] = [],
   {
     started,
-    previous,
+    tool,
     browser,
+    previous = tool?.dockerBindReceipts,
   }: {
     started?: boolean;
     previous?: Record<string, string>;
     browser?: SandboxBrowserRegistryEntry;
+    tool?: SandboxRegistryEntry;
   } = {},
 ) {
   const receipts: Record<string, string> = {};
@@ -228,13 +230,18 @@ export async function checkDockerBindReceipts(
       JSON.stringify([state.startedAt, identities.length === 1 ? bind.identity : identities]),
     );
     if (!started && previous?.[entry] !== receipt) {
+      const idleEntry =
+        browser ??
+        (tool && tool.idleStoppedAtLastUsedMs === tool.lastUsedAtMs && previous?.[entry]
+          ? tool
+          : undefined);
       if (
-        (bind.ordinaryDirectory && (browser || !previous?.[entry])) ||
+        (bind.ordinaryDirectory && (idleEntry || !previous?.[entry])) ||
         (browser && !bind.directory && bind.identity)
       ) {
-        if (browser && state.running) {
-          legacyBrowsers.set(name, {
-            entry: browser,
+        if (idleEntry && state.running) {
+          refusedStarts.set(name, {
+            entry: idleEntry,
             id: state.id,
             startedAt: state.startedAt,
           });
@@ -259,7 +266,7 @@ export async function checkDockerBindReceipts(
     }
     assertDockerBindsCurrent(files);
   }
-  legacyBrowsers.delete(name);
+  refusedStarts.delete(name);
   return receipts;
 }
 
@@ -524,7 +531,7 @@ async function ensureSandboxContainerLifecycle<T>(
       (files || params.cfg.docker.binds?.length)
     ) {
       await checkDockerBindReceipts(containerName, state, files, {
-        previous: registryEntry?.dockerBindReceipts,
+        tool: registryEntry ?? undefined,
       });
       assertCurrent();
     }

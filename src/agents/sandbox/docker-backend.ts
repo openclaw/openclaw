@@ -563,6 +563,7 @@ function createContainerSandboxBackendManager(
     entry: SandboxRegistryEntry,
     assertCurrent: () => void,
     prepareCurrent?: () => Promise<void>,
+    refused?: { id: string; startedAt: string },
   ): Promise<void>;
 } {
   const resolveTarget = (entry: SandboxRegistryEntry) => {
@@ -586,7 +587,7 @@ function createContainerSandboxBackendManager(
         : bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target))
       : engine;
   return {
-    async stopRuntime(entry, assertCurrent, prepareCurrent) {
+    async stopRuntime(entry, assertCurrent, prepareCurrent, refused) {
       const target = resolveTarget(entry);
       await validateSandboxContainerEngineTarget(engine, target);
       assertCurrent();
@@ -601,6 +602,9 @@ function createContainerSandboxBackendManager(
         });
         assertCurrent();
         if (!state.exists || (!state.running && !state.paused)) {
+          return;
+        }
+        if (refused && (state.id !== refused.id || state.startedAt !== refused.startedAt)) {
           return;
         }
 

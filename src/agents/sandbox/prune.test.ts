@@ -20,8 +20,8 @@ vi.mock("../bash-process-registry.js", async (original) => ({
 }));
 const roots = useAutoCleanupTempDirTracker(afterEach);
 const browserDocker = vi.hoisted(() => ({
-  clearBrowserIdleStop: vi.fn(),
-  pendingBrowserIdleStop: vi.fn(),
+  clearDockerIdleStop: vi.fn(),
+  pendingDockerIdleStop: vi.fn(),
   containerState: vi.fn(),
   execContainer: vi.fn(),
   DOCKER_SANDBOX_ENGINE: { id: "docker" },
@@ -146,7 +146,7 @@ function entry(
 
 beforeEach(async () => {
   vi.resetModules();
-  browserDocker.pendingBrowserIdleStop.mockReset();
+  browserDocker.pendingDockerIdleStop.mockReset();
   browserDocker.containerState.mockReset();
   browserDocker.execContainer.mockReset();
   for (const mock of [configMocks, registryMocks, runtimeMocks, bridgeMocks]) {
@@ -270,6 +270,29 @@ describe("maybePruneSandboxes", () => {
     expect(entries[0]!.idleStoppedAtLastUsedMs).toBeUndefined();
   });
 
+  it("reconsiders a refused Docker start after persistent custody ends without restamping use", async () => {
+    const clock = vi.spyOn(Date, "now");
+    let now = Date.now();
+    clock.mockImplementation(() => now);
+    const stamp = now - 16 * 60 * 1000;
+    const runtime = entry("restarted", "main", {
+      lastUsedAtMs: stamp,
+      idleStoppedAtLastUsedMs: stamp,
+    });
+    registryMocks.readRegistry.mockResolvedValue({ entries: [runtime] });
+    const pending = { entry: runtime, id: "a".repeat(64), startedAt: new Date().toISOString() };
+    browserDocker.pendingDockerIdleStop.mockReturnValue(pending);
+    persistentExecMocks.hasSandboxPersistentExecCustody.mockResolvedValueOnce(true);
+    await maybePruneSandboxes();
+    expect(backendMocks.stopRuntime).not.toHaveBeenCalled();
+    now += 6 * 60 * 1000;
+    await maybePruneSandboxes();
+    expect(backendMocks.stopRuntime).toHaveBeenCalledOnce();
+    expect(backendMocks.stopRuntime.mock.calls[0]?.[3]).toBe(pending);
+    expect(browserDocker.clearDockerIdleStop).toHaveBeenCalledWith(runtime);
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+  });
+
   it("stops idle containers once, retaining their workspace and active runtime custody", async () => {
     const { acquireSandboxRuntimeUse } = await import("./registry-lifecycle.js");
     const clock = vi.spyOn(Date, "now");
@@ -391,7 +414,7 @@ describe("maybePruneSandboxes", () => {
       return maybePruneSandboxes();
     };
     await prune();
-    browserDocker.pendingBrowserIdleStop.mockReturnValue(pending);
+    browserDocker.pendingDockerIdleStop.mockReturnValue(pending);
     {
       using _ = await acquireSandboxRuntimeUse({ workspaceDir: browser.workspaceDir });
       await prune();

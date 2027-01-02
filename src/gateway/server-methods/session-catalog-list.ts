@@ -56,6 +56,22 @@ const SESSION_CATALOG_SEARCH_MAX_UTF16_UNITS = 500;
 
 type CatalogListResult = { catalogs: SessionCatalog[] };
 
+export async function prepareSessionCatalogListing(): Promise<typeof listSessionCatalogProvider> {
+  let loginPath: string | null | GatewayShellError;
+  try {
+    loginPath = await prepareShellPathFromLoginShell({
+      env: process.env,
+      prepareShell: prepareLoginShellCheck,
+    });
+  } catch (error) {
+    if (!(error instanceof GatewayShellError)) {
+      throw error;
+    }
+    loginPath = error;
+  }
+  return (...args) => withLoginShellPathCheck(() => listSessionCatalogProvider(...args), loginPath);
+}
+
 export const listSessionCatalogHandler = defineValidatedGatewayHandler(
   "sessions.catalog.list",
   validateSessionsCatalogListParams,
@@ -319,18 +335,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       const finishProvider = diagnostics?.startWait("provider");
       let catalogList: SessionCatalog[];
       try {
-        let loginPath: string | null | GatewayShellError;
-        try {
-          loginPath = await prepareShellPathFromLoginShell({
-            env: process.env,
-            prepareShell: prepareLoginShellCheck,
-          });
-        } catch (error) {
-          if (!(error instanceof GatewayShellError)) {
-            throw error;
-          }
-          loginPath = error;
-        }
+        const listProvider = await prepareSessionCatalogListing();
         progress.assertCurrent();
         catalogList = await Promise.all(
           selected.map(async (provider): Promise<SessionCatalog> => {
@@ -386,15 +391,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                       listNodes,
                       ...lifetime,
                     };
-                    return withLoginShellPathCheck(
-                      () =>
-                        listSessionCatalogProvider(
-                          provider,
-                          providerParams,
-                          progress.assertCurrent,
-                        ),
-                      loginPath,
-                    );
+                    return listProvider(provider, providerParams, progress.assertCurrent);
                   });
                   for (const host of hosts) {
                     requestEntries?.captureHostInstances(host, providerInstances);

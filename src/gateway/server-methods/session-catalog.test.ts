@@ -399,6 +399,58 @@ describe("session catalog Gateway methods", () => {
     expect(archive).toHaveBeenCalledWith(expect.objectContaining({ agentId: "beta" }));
   });
 
+  it.skipIf(process.platform === "win32")(
+    "shares one login result across visibility pages and retries on a new read",
+    async () => {
+      const paths: (string | null)[] = [];
+      const assertShell = vi.fn(() => {
+        throw new Error("unexpected synchronous probe");
+      });
+      const catalog = provider("claude", {
+        audience: "gateway-operators",
+        list: async ({ cursors }) => {
+          paths.push(getShellPathFromLoginShell({ env: process.env, assertShell }));
+          return [
+            cursors
+              ? catalogHost({ sessions: [catalogSession("visible")] })
+              : catalogHost({ nextCursor: "next" }),
+          ];
+        },
+      });
+      useCatalogs(catalog);
+      const config = {
+        gateway: {
+          roles: {
+            default: "guest",
+            definitions: {
+              guest: { sessions: { others: "view" }, agents: "*", scopes: ["operator.read"] },
+            },
+          },
+        },
+      };
+      const read = (threadId: string, scope = "operator.read") =>
+        call(
+          "sessions.catalog.read",
+          { catalogId: "claude", hostId: "gateway:local", threadId },
+          config,
+          {
+            connect: gatewayConnect([scope]),
+          },
+        );
+      await read("visible", "operator.admin");
+      expect(hoisted.prepareShellPathFromLoginShell).not.toHaveBeenCalled();
+      hoisted.prepareShellPathFromLoginShell
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce("/login");
+      await read("visible");
+      await read("visible");
+      expect(assertShell).not.toHaveBeenCalled();
+      expect(paths).toEqual([null, null, "/login", "/login"]);
+      expectRpcError(await read("hidden"), { code: ErrorCodes.FORBIDDEN });
+      expect(catalog.read).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it("keeps differently ordered host filters distinct when sharing lists", async () => {
     const observedHostIds: Array<string[] | undefined> = [];
     const list = vi.fn(async ({ hostIds }: { hostIds?: string[] }) => {

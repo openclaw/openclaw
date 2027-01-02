@@ -745,6 +745,32 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       { type: "bind", source, destination: workspaceDir, writable: true },
     ]);
 
+  it("defers a new Docker start after idle stop until the same workspace can be verified", async () => {
+    prepareCreation(true);
+    await ensure();
+    const saved = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    const idle = { ...saved, idleStoppedAtLastUsedMs: saved.lastUsedAtMs };
+    registryMocks.readRegistryEntry.mockResolvedValue(idle);
+    registryMocks.updateRegistry.mockClear();
+    spawnState.calls.length = 0;
+    spawnState.startedAt = "2026-01-02T00:00:00Z";
+    const { pendingDockerIdleStop } = await import("./docker.js");
+    await expect(ensure()).rejects.toThrow(/workspace.*idle stop/);
+    expect(pendingDockerIdleStop(idle)).toMatchObject({
+      id: "c".repeat(64),
+      startedAt: spawnState.startedAt,
+    });
+    expectNoMutation();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+    spawnState.inspectRunning = false;
+    spawnState.startedAt = "2026-01-03T00:00:00Z";
+    await expect(ensure()).resolves.toMatchObject(allocatedContainer());
+    expect(pendingDockerIdleStop(idle)).toBeUndefined();
+    expect(registryMocks.updateRegistry.mock.calls.at(-1)?.[0].dockerBindReceipts).not.toEqual(
+      saved.dockerBindReceipts,
+    );
+  });
+
   it("starts and reuses a writable Docker bind when Windows source casing changes", async () => {
     workspaceNamespace("C:/Users/Example/project");
     prepareCreation(true);
