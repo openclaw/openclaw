@@ -21,9 +21,12 @@ export const isInlineImageSource = (source: string | undefined): source is strin
 const textCache = new WeakMap<object, string | null>();
 const thinkingCache = new WeakMap<object, string | null>();
 
-function isFallbackTextBlock(value: unknown) {
+function isGatewayNoticeBlock(value: unknown) {
   const block = asOptionalRecord(value);
-  return block?.openclawFallback === true && isAssistantTextContentBlockType(block.type);
+  return (
+    (block?.openclawFallback === true || block?.openclawDownscaleNotice === true) &&
+    isAssistantTextContentBlockType(block.type)
+  );
 }
 
 export function projectChatMessageForDisplay(message: unknown) {
@@ -33,13 +36,13 @@ export function projectChatMessageForDisplay(message: unknown) {
   if (
     entry?.role !== "assistant" ||
     !Array.isArray(content) ||
-    !content.some(isFallbackTextBlock)
+    !content.some(isGatewayNoticeBlock)
   ) {
     return projected;
   }
   return {
     ...entry,
-    content: content.filter((block) => !isFallbackTextBlock(block)),
+    content: content.filter((block) => !isGatewayNoticeBlock(block)),
     text: undefined,
   };
 }

@@ -6,6 +6,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-normalizer-attachments.ts";
+import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
@@ -15,6 +16,7 @@ import {
   isInterSessionMessage,
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
+import { imageTitle } from "./chat-image-presentation.ts";
 import { attachmentFailureReason } from "./chat-message-attachment-status.ts";
 
 registerChatComposerEnglish();
@@ -54,10 +56,24 @@ function assistantMessageAttachmentFailureText(message: unknown): string | null 
   return failureText || null;
 }
 
+function assistantMessageResizeText(message: unknown): string {
+  return normalizeMessage(message)
+    .content.flatMap((block) => (block.type === "image" ? block.sources : []))
+    .filter((image) => image.downscaled)
+    .map((image) => `${imageTitle(image)}: ${t("chat.imageLightbox.downscaledBadge")}.`)
+    .join(" ");
+}
+
 function assistantMessageAnnouncementText(message: unknown): string | null {
   const text = extractTextCached(message)?.trim();
   const failureText = assistantMessageAttachmentFailureText(message);
-  return [failureText, text].filter(Boolean).join(" ") || null;
+  const answer = [failureText, text].filter(Boolean).join(" ");
+  const resizeText = assistantMessageResizeText(message);
+  const statuses = resizeText ? [resizeText, `${t("chat.imageLightbox.downscaledBadge")}.`] : [];
+  const announced = statuses
+    .map((status) => [answer, status].filter(Boolean).join(" "))
+    .find((candidate) => candidate.length <= ANNOUNCEMENT_MAX_CHARS);
+  return announced ?? (answer || null);
 }
 
 export function latestTranscriptAnnouncement(

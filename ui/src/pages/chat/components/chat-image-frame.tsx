@@ -108,16 +108,17 @@ export function ImageFrame(props: {
           "chat-image-frame--compact-actions": compact() && hasFileActions(),
         },
       ]}
-      style={
-        props.model.awaitingSize
+      style={{
+        "margin-bottom": image().downscaled && !compact() ? "20px" : undefined,
+        ...(props.model.awaitingSize
           ? undefined
           : {
               "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions().width) : dimensions().width}px`,
               "--chat-image-ratio": compact()
                 ? "auto"
                 : `${dimensions().width} / ${dimensions().height}`,
-            }
-      }
+            }),
+      }}
       aria-busy={pending() ? "true" : "false"}
       role={pending() ? "status" : undefined}
       aria-label={pending() ? t("common.loading") : undefined}
@@ -128,7 +129,13 @@ export function ImageFrame(props: {
           <AssistantAttachmentStatusCard
             label={image().fileName ?? image().alt ?? t("chat.imageLightbox.untitled")}
             retryTarget={image().fileName?.trim() || image().alt?.trim()}
-            badge={props.model.previewUnavailable ? "" : t("chat.attachments.unavailable")}
+            badge={
+              props.model.previewUnavailable
+                ? image().downscaled
+                  ? t("chat.imageLightbox.downscaledBadge")
+                  : ""
+                : t("chat.attachments.unavailable")
+            }
             reason={
               props.model.previewUnavailable
                 ? t("chat.attachments.previewUnavailable")
@@ -176,6 +183,14 @@ export function ImageFrame(props: {
             </Show>
           </button>
         </span>
+        <Show when={image().downscaled}>
+          <span
+            class="label"
+            style={{ position: "absolute", top: "100%", "white-space": "nowrap" }}
+          >
+            {t("chat.imageLightbox.downscaledBadge")}
+          </span>
+        </Show>
       </Show>
       <Show when={!pending() && hasFileActions()}>
         <ChatLazyBoundary hideError>

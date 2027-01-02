@@ -450,6 +450,7 @@ export type MessageImageSource = {
   sizeBytes?: number;
   width?: number;
   height?: number;
+  downscaled?: true;
 };
 
 export type MessageContentItem =
