@@ -49,39 +49,44 @@ const suite = createControlUiE2eSuite({
   },
 });
 
+async function createNotes(label: string) {
+  const owner = instance;
+  if (!owner) {
+    throw new Error("Gateway fixture was not started");
+  }
+  const cliJson = async (args: string[]): Promise<Record<string, unknown>> => {
+    const result = await owner.cli(args);
+    expect(result.code, result.stderr).toBe(0);
+    return record(JSON.parse(result.stdout));
+  };
+  const added = await cliJson([
+    "cron",
+    "add",
+    "--name",
+    `Notes ${label}`,
+    "--every",
+    "30d",
+    "--session",
+    "isolated",
+    "--message",
+    "Synthetic reminder",
+    "--disabled",
+    "--json",
+  ]);
+  const id = String(added.id ?? record(added.job).id);
+  const before = await cliJson(["cron", "scratch", id, "--set", "Old notes", "--json"]);
+  const revision = Number(before.currentRevision);
+  const browserUrl = String((await cliJson(["dashboard", "--json"])).browserUrl);
+  const url = new URL("cron", browserUrl);
+  url.hash = new URL(browserUrl).hash;
+  return { owner, cliJson, id, revision, url };
+}
+
 suite.define(() => {
   it.each([{ lost: "nothing" }, { lost: "request" }, { lost: "answer" }])(
     "keeps typed scratch when the connection drops with $lost in flight",
     async ({ lost }) => {
-      const owner = instance;
-      if (!owner) {
-        throw new Error("Gateway fixture was not started");
-      }
-      const cliJson = async (args: string[]): Promise<Record<string, unknown>> => {
-        const result = await owner.cli(args);
-        expect(result.code, result.stderr).toBe(0);
-        return record(JSON.parse(result.stdout));
-      };
-      const added = await cliJson([
-        "cron",
-        "add",
-        "--name",
-        `Notes ${lost}`,
-        "--every",
-        "30d",
-        "--session",
-        "isolated",
-        "--message",
-        "Synthetic reminder",
-        "--disabled",
-        "--json",
-      ]);
-      const id = String(added.id ?? record(added.job).id);
-      const before = await cliJson(["cron", "scratch", id, "--set", "Old notes", "--json"]);
-      const revision = Number(before.currentRevision);
-      const browserUrl = String((await cliJson(["dashboard", "--json"])).browserUrl);
-      const url = new URL("cron", browserUrl);
-      url.hash = new URL(browserUrl).hash;
+      const { owner, cliJson, id, revision, url } = await createNotes(lost);
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
         let saves = 0;
         let connections = 0;
@@ -183,4 +188,59 @@ suite.define(() => {
       });
     },
   );
+
+  it("clears loaded scratch when this browser's access is withdrawn", async () => {
+    const { cliJson, id, url } = await createNotes("access");
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const closes: number[] = [];
+      await page.addInitScript(() => {
+        const Native = window.WebSocket;
+        const seen: number[] = [];
+        Object.assign(window, { scratchCloses: seen });
+        window.WebSocket = class extends Native {
+          constructor(target: string | URL, protocols?: string | string[]) {
+            super(target, protocols);
+            this.addEventListener("close", (event) => seen.push(event.code));
+          }
+        };
+      });
+      expect((await page.goto(url.href))?.status()).toBe(200);
+      await waitForControlUiGatewayReady(page);
+      await editAutomation(page, id);
+      const scratch = page.locator("openclaw-cron-scratch-editor");
+      await scratch.getByText("Automation scratch", { exact: true }).click();
+      await scratch.getByRole("button", { name: "Load scratch" }).click();
+      const text = scratch.getByRole("textbox", { name: "Scratch content" });
+      await expect.poll(() => text.inputValue()).toBe("Old notes");
+      const { paired } = await cliJson(["devices", "list", "--json"]);
+      const browsers = (paired as unknown[])
+        .map((device) => record(device))
+        .filter((device) => device.clientId === "openclaw-control-ui");
+      expect(browsers).toHaveLength(1);
+      await cliJson(["devices", "remove", String(browsers[0]?.deviceId), "--json"]);
+      await expect
+        .poll(
+          async () => {
+            closes.splice(
+              0,
+              closes.length,
+              ...(await page.evaluate(
+                () => (window as unknown as { scratchCloses: number[] }).scratchCloses,
+              )),
+            );
+            return closes;
+          },
+          { timeout: 30_000 },
+        )
+        .toContain(4001);
+      await page.waitForTimeout(3_000);
+      const shown = (await text.count()) ? await text.inputValue() : null;
+      console.log("NOTES access", JSON.stringify({ closes, shown }));
+      await page.screenshot({
+        path: path.join(suite.artifactDir, "notes-access-withdrawn.png"),
+        animations: "disabled",
+      });
+      expect(shown).toBeNull();
+    });
+  });
 });

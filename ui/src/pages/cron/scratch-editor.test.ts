@@ -374,6 +374,25 @@ describe("ordinary automation scratch editor", () => {
     },
   );
 
+  it("clears loaded notes and an unanswered save when access is withdrawn", async () => {
+    const lost = createDeferred<unknown>();
+    const request = savedRequest().mockImplementationOnce(() => lost.promise);
+    const { editor, gateway, save } = await loadDraft(request, "Private draft");
+    save.click();
+    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+    gateway.emitSnapshot({ phase: "reconnecting", accessLost: true });
+    lost.reject(new Error("socket closed"));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    await settle();
+    expect(editor.querySelector("textarea")).toBeNull();
+    gateway.emitSnapshot({ phase: "connected", accessLost: false });
+    await settle();
+    expect(editor.querySelector("textarea")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("drops an unanswered save when another person signs in", async () => {
     const lost = createDeferred<unknown>();
     const request = savedRequest().mockImplementationOnce(() => lost.promise);
