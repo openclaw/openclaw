@@ -1817,12 +1817,8 @@ describe("check-workflows", () => {
           limited ? "/bin/sh" : testNodeExecPath,
           [
             ...(limited ? ["-c", 'ulimit -s 512 && exec "$@"', "test", testNodeExecPath] : []),
-            ...(hook === "unreadable"
-              ? []
-              : [
-                  "--import",
-                  "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
-                ]),
+            "--import",
+            "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
             scriptPath,
           ],
           {
@@ -2850,6 +2846,26 @@ describe("check-workflows", () => {
       } finally {
         vi.unstubAllEnvs();
       }
+      if (
+        tool === "zizmor" &&
+        zizmorWheel() &&
+        process.platform !== "win32" &&
+        process.getuid?.() !== 0
+      ) {
+        const marker = path.join(hookDir, ".install_state_v2");
+        const probe = vi.fn(probeCachedZizmor);
+        writeFileSync(marker, "");
+        const mode = statSync(exe).mode & 0o777;
+        try {
+          chmodSync(exe, 0o200);
+          expect(resolveCachedHook(hook, probe)).toEqual({ hookPath: expected.hookPath });
+          expect(probe).toHaveBeenCalledOnce();
+          expect(probe.mock.results[0]).toMatchObject({ type: "throw", value: { code: "EACCES" } });
+        } finally {
+          chmodSync(exe, mode);
+          rmSync(marker);
+        }
+      }
       const state = path.join(hookDir, ".install_state_v1");
       writeFileSync(state, '{"additional_dependencies":');
       expect(resolveCachedHook(hook, () => true)).toBeUndefined();
@@ -2860,6 +2876,9 @@ describe("check-workflows", () => {
         expect(cached()).toBeUndefined();
         writeFileSync(state, '{"additional_dependencies": []}');
         expect(cached()).toEqual(expected);
+        expect(
+          resolveCachedHook({ repo, revision, tool }, () => true, contents + " "),
+        ).toBeUndefined();
         if (process.platform !== "win32") {
           const child = path.join(home, "current");
           const link = path.join(parent, "active");
@@ -2868,9 +2887,6 @@ describe("check-workflows", () => {
           vi.stubEnv("PRE_COMMIT_HOME", link + "/..");
           expect(resolveCachedHook({ repo, revision, tool }, () => true)).toEqual(expected);
         }
-        expect(
-          resolveCachedHook({ repo, revision, tool }, () => true, contents + " "),
-        ).toBeUndefined();
       } finally {
         vi.unstubAllEnvs();
       }
