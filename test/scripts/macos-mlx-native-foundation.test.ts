@@ -52,7 +52,9 @@ describe.skipIf(process.platform === "win32")("Foundation staging admission", ()
       }
     };
     apply({});
-    withMockedPlatform("linux", () => expect(platform.requireHostedCI).toThrow("github-hosted"));
+    withMockedPlatform("linux", () => {
+      expect(platform.requireHostedCI).toThrow("github-hosted");
+    });
     await withMockedPlatform("darwin", async () => {
       expect(platform.requireHostedCI).not.toThrow();
       for (const patch of [
