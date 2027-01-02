@@ -722,6 +722,7 @@ it("routes OAuth login and refresh to the explicit agent", async () => {
   );
   expect(mocks.resolveAgentDir).toHaveBeenCalledWith(originalConfig, "coder");
   expectCoderStore(runProviderAuth);
+  expect(runProviderAuth.mock.calls[0]?.[0].agentId).toBe("coder");
   expectRefresh("coder");
   expect(mocks.releaseUserProfileCatalog).toHaveBeenCalledOnce();
 });

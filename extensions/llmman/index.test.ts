@@ -9,7 +9,8 @@ import {
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { acquireTestPortBlock } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import plugin, { formatLlmmanModelName } from "./index.js";
+import plugin from "./index.js";
+import { formatLlmmanModelName } from "./setup.js";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:17434/v1";
 const manifest = JSON.parse(
@@ -79,12 +80,14 @@ function catalog(config: OpenClawConfig, key: string | undefined, env: NodeJS.Pr
     provider: provider(),
     config,
     env,
-    resolveProviderApiKey: () => ({
+    resolveProviderApiKey: () => ({ apiKey: undefined }),
+    resolveProviderAuth: () => ({
       apiKey: key,
       discoveryApiKey: key,
+      mode: "api_key",
+      source: "profile",
       ...(key ? { profileId: "llmman:manual" } : {}),
     }),
-    resolveProviderAuth: () => ({ apiKey: key, mode: "api_key", source: "profile" }),
   });
 }
 
@@ -125,7 +128,7 @@ afterEach(async () => {
   }
 });
 
-it("declares an app-guided API-key choice and local pricing", () => {
+it("declares app-guided API-key and local-server choices and local pricing", () => {
   expect(manifest.nonSecretAuthMarkers).toBeUndefined();
   expect(manifest).toMatchObject({
     id: "llmman",
@@ -144,17 +147,25 @@ it("declares an app-guided API-key choice and local pricing", () => {
       groupId: "llmman",
       groupLabel: "llmman",
     }),
+    expect.objectContaining({
+      provider: "llmman",
+      method: "local",
+      choiceId: "llmman-local",
+      appGuidedDiscovery: true,
+      groupId: "llmman",
+      groupLabel: "llmman",
+    }),
   ]);
 });
 
-it("registers one provider whose API-key method matches the manifest choice", () => {
+it("registers one provider whose methods match the manifest choices", () => {
   const registered = provider();
   expect(registered).toMatchObject({
     id: "llmman",
     label: "llmman server",
     envVars: ["LLMMAN_API_KEY"],
   });
-  expect(registered.auth.map((method) => method.id)).toEqual(["api-key"]);
+  expect(registered.auth.map((method) => method.id)).toEqual(["api-key", "local"]);
   expect(registered.catalog?.order).toBe("late");
 });
 
@@ -312,5 +323,8 @@ it("distinguishes failed refreshes from successful empty listings and recovers",
 });
 
 it("stays off without a credential", async () => {
+  const fetchSpy = vi.fn();
+  vi.stubGlobal("fetch", fetchSpy);
   await expect(catalog({}, undefined)).resolves.toBeNull();
+  expect(fetchSpy).not.toHaveBeenCalled();
 });

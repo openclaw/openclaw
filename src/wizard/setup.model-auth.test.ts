@@ -151,6 +151,7 @@ describe("runSetupModelAuthStep", () => {
     });
     const result = await runStep({ config, prompter });
     const target = { agentId: "ops", agentDir: "/tmp/ops-agent" };
+    expectCall(detectAvailableSetupProviderIds, { agentId: "ops" });
     expect(ensureAuthProfileStore).not.toHaveBeenCalled();
     expectCall(applyAuthChoice, { ...target, preserveExistingDefaultModel: true });
     expectCall(promptDefaultModel, {

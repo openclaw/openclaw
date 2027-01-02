@@ -125,7 +125,7 @@ channels.
 
 Guided onboarding looks for models on the Gateway host (macOS or Linux):
 configured models, supported CLI logins, API-key environment variables, and
-installed Ollama or LM Studio models. It never downloads a model. You choose a
+installed llmman, Ollama or LM Studio models. It never downloads a model. You choose a
 connection, and setup tests it with one short model turn.
 
 Model configuration is saved only after that test succeeds. If it fails, your

@@ -95,9 +95,9 @@ Quick start follows this path:
 
 1. Choose **Quick start** after the [security guide](/gateway/security) link.
 2. OpenClaw detects configured models, API-key environment variables, supported
-   local AI CLIs, and tool-capable models already loaded in reachable Ollama or
-   LM Studio servers on the Gateway host. It never downloads a model. Gemini CLI
-   and Antigravity are not detected.
+   local AI CLIs, tool-capable models already loaded in reachable Ollama or
+   LM Studio servers, and chat models on a llmman server on the Gateway host. It
+   never downloads a model. Gemini CLI and Antigravity are not detected.
 3. Choose a detected connection. If there is none, use your subscription,
    [start free](/providers/openrouter#start-free), enter an API key, or run a
    local model. Only that connection is tested with a real completion. If it

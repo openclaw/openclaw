@@ -292,6 +292,18 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
     expect(loadAuthProfileStoreWithoutExternalProfilesAsync).toHaveBeenCalledWith("/tmp/agent");
   });
 
+  it("tells the provider which agent is being set up", async () => {
+    const method = mockProviderChoice();
+    const run = vi.spyOn(method, "run");
+
+    await prepareAuthChoiceLoadedPluginProvider(
+      buildParams({ agentId: "helper" }),
+      (result) => result,
+    );
+
+    expect(run.mock.calls[0]?.[0].agentId).toBe("helper");
+  });
+
   it("stages provider profiles until the caller commits them", async () => {
     mockProviderChoice();
 

@@ -1,5 +1,6 @@
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "../agents/prepared-model-runtime.test-harness.js";
+import { fileURLToPath } from "node:url";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveApiKeyForProfile } from "../agents/auth-profiles/oauth.js";
@@ -17,7 +18,9 @@ import { readConfigFileSnapshot, transformConfigFileWithRetry } from "../config/
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadPluginManifest } from "../plugins/manifest.js";
 import { bindPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { activateSavedSetupCredential } from "../system-agent/setup-inference-credential-access.js";
 import {
   captureSetupInferenceFileUndo,
@@ -224,5 +227,117 @@ it("the real reloader restores the working connection after failed credential ac
     } finally {
       vi.restoreAllMocks();
     }
+  }
+});
+
+const fixtureEntry = (port: number) => ({
+  baseUrl: `http://127.0.0.1:${port}/v1`,
+  api: "openai-completions" as const,
+  apiKey: "fixture-key",
+  models: [completionModelDefinition({ id: "fixture", name: "fixture" })],
+});
+
+it.each([
+  {
+    name: "repeated setup over a provider saved as LLMMAN",
+    before: { providers: { LLMMAN: fixtureEntry(17434) }, model: "LLMMAN/fixture" },
+    after: { providers: { llmman: fixtureEntry(17434) }, model: "llmman/fixture" },
+  },
+  {
+    name: "repeated setup over a provider saved as OMLX",
+    before: { providers: { OMLX: fixtureEntry(17434) }, model: "OMLX/fixture" },
+    after: { providers: { omlx: fixtureEntry(17434) }, model: "omlx/fixture" },
+  },
+  {
+    name: "llmman setup without a provider entry over another default",
+    before: { providers: { other: fixtureEntry(17435) }, model: "other/fixture" },
+    after: { providers: { other: fixtureEntry(17435) }, model: "llmman/fixture" },
+  },
+])("the real reloader applies $name", async ({ before, after }) => {
+  const { state, mocks } = harness;
+  const plugins = ["llmman", "omlx"].map((id) => {
+    const loaded = loadPluginManifest(
+      fileURLToPath(new URL(`../../extensions/${id}/`, import.meta.url)),
+    );
+    if (!loaded.ok) {
+      throw new Error(loaded.error);
+    }
+    return loaded.manifest;
+  });
+  const { manifestRegistry, index } = mocks.pluginMetadataSnapshot;
+  Object.assign(mocks.pluginMetadataSnapshot, createPluginMetadataSnapshotFixture({ plugins }));
+  const toConfig = ({
+    providers,
+    model,
+  }: {
+    providers: object;
+    model: string;
+  }): OpenClawConfig => ({
+    gateway: { mode: "local" },
+    plugins: { slots: { memory: "none" } },
+    models: { providers: { ...providers } },
+    agents: { entries: { default: {} }, defaults: { workspace: state.workspaceDir, model } },
+  });
+  const candidate = toConfig(after);
+  await state.writeConfig(toConfig(before));
+  const watcher = installWatcherMock();
+  const applyRuntime: Parameters<typeof startGatewayConfigReloader>[0]["onHotReload"] = async (
+    plan,
+    config,
+    ownership,
+  ) => {
+    await ownership.checkpoint();
+    ownership.markRuntimeCommitted(config, plan);
+    return "applied";
+  };
+  const reloader = startGatewayConfigReloader({
+    ...(await ownedConfigReloadOptions(await readConfigFileSnapshot(), state.configPath)),
+    readSnapshot: () => readConfigFileSnapshot(),
+    prepareConfigCandidate: async ({ runtimeConfig, sourceConfig }) => ({
+      runtimeConfig,
+      compareConfig: sourceConfig,
+    }),
+    onHotReload: applyRuntime,
+    onNoopConfigCommit: applyRuntime,
+    onRestart: () => {
+      throw new Error("fixture route must hot reload");
+    },
+    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  });
+  const completion = createDeferred<() => Promise<boolean>>();
+  try {
+    watcher.emit("ready");
+    await reloader.ready;
+    await commitSetupInferenceActivation({
+      preserveWorkingConnection: true,
+      assertCurrent: () => {},
+      activate: async () => undefined,
+      deferCompletion: completion.resolve,
+      configTarget: {
+        read: async () => ({
+          config: (await readConfigFileSnapshot()).sourceConfig,
+          write: async () => {
+            throw new Error("fixture candidate must not change before the commit");
+          },
+        }),
+        write: async (_candidate, { writeOptions }) => {
+          const result = await transformConfigFileWithRetry({
+            base: "source",
+            writeOptions,
+            transform: () => ({ nextConfig: candidate }),
+          });
+          return result.nextConfig;
+        },
+      },
+      config: candidate,
+    });
+    await expect((await completion.promise)()).resolves.toBe(false);
+    const saved = (await readConfigFileSnapshot()).sourceConfig;
+    expect(saved.models?.providers).toEqual(candidate.models?.providers);
+    expect(resolveAgentModelPrimaryValue(saved.agents?.defaults?.model)).toBe(after.model);
+  } finally {
+    await reloader.stop();
+    Object.assign(mocks.pluginMetadataSnapshot, { manifestRegistry, index });
+    vi.restoreAllMocks();
   }
 });

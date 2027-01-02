@@ -72,11 +72,11 @@ type OpenAICompatibleModelDiscoveryResult =
       matchedLocalListener?: true;
     }
   | { kind: "unreachable"; error: unknown }
-  | { kind: "http-error"; path: string; status: number }
+  | { kind: "http-error"; path: string; status: number; credentialSent?: true }
   | { kind: "invalid-response"; path: string; error: unknown };
 
 type DiscoveryResponse =
-  | { kind: "response"; ok: boolean; status: number; body?: unknown }
+  | { kind: "response"; ok: boolean; status: number; credentialSent?: true; body?: unknown }
   | { kind: "unreachable"; error: unknown }
   | { kind: "invalid-response"; error: unknown };
 
@@ -111,6 +111,26 @@ function buildSelfHostedDiscoveryHeaders(params: {
   return Object.keys(headers).length > 0 ? headers : undefined;
 }
 
+function carriesCredential(
+  headers: Record<string, string> | undefined,
+  auth: Awaited<ReturnType<typeof resolveDiscoveryRequestPolicy>>["auth"],
+): boolean {
+  const names = new Set([
+    "authorization",
+    ...(auth.configured ? [auth.headerName.toLowerCase()] : []),
+  ]);
+  return Object.entries(headers ?? {}).some(
+    ([name, value]) => names.has(name.trim().toLowerCase()) && value.trim() !== "",
+  );
+}
+
+function describeHttpError(
+  path: string,
+  { status, credentialSent }: Extract<DiscoveryResponse, { kind: "response" }>,
+): Extract<OpenAICompatibleModelDiscoveryResult, { kind: "http-error" }> {
+  return { kind: "http-error", path, status, ...(credentialSent ? { credentialSent } : {}) };
+}
+
 async function fetchSelfHostedDiscoveryJson(params: {
   url: string;
   requestPolicy: Awaited<ReturnType<typeof resolveDiscoveryRequestPolicy>>;
@@ -122,17 +142,19 @@ async function fetchSelfHostedDiscoveryJson(params: {
   label: string;
 }): Promise<DiscoveryResponse> {
   let guarded: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
+  const headers = omitNullRequestHeaders(
+    params.acceptJson
+      ? { Accept: "application/json", ...params.requestPolicy.headers }
+      : params.requestPolicy.headers,
+  );
+  let credentialSent = carriesCredential(headers, params.requestPolicy.auth);
   try {
     const dispatcherPolicy = buildProviderRequestDispatcherPolicy(params.requestPolicy);
     const request = {
       url: params.url,
       init: {
         ...(params.requestPolicy.sameOriginOnly ? { mode: "same-origin" as const } : {}),
-        headers: omitNullRequestHeaders(
-          params.acceptJson
-            ? { Accept: "application/json", ...params.requestPolicy.headers }
-            : params.requestPolicy.headers,
-        ),
+        headers,
       },
       capture: params.requestPolicy.capture,
       policy: resolveProviderTransportSsrFPolicy({ ...params.requestPolicy, url: params.url }),
@@ -140,6 +162,9 @@ async function fetchSelfHostedDiscoveryJson(params: {
       timeoutMs: params.timeoutMs,
       signal: params.signal,
       beforeRequest: params.beforeRequest,
+      onDispatch: (origin: string) => {
+        credentialSent &&= origin === new URL(params.url).origin;
+      },
       auditContext: "self-hosted-provider-discovery",
     };
     guarded = await fetchWithSsrFGuard(
@@ -157,6 +182,7 @@ async function fetchSelfHostedDiscoveryJson(params: {
         kind: "response",
         ok: guarded.response.ok,
         status: guarded.response.status,
+        ...(credentialSent ? { credentialSent } : {}),
       };
     }
     try {
@@ -262,7 +288,7 @@ async function discoverOpenAICompatibleModelRows(
     health =
       healthResult.status === 200 ? "ready" : healthResult.status === 503 ? "loading" : "unknown";
     if (![200, 404, 503].includes(healthResult.status)) {
-      return { kind: "http-error", path, status: healthResult.status };
+      return describeHttpError(path, healthResult);
     }
   }
 
@@ -288,7 +314,7 @@ async function discoverOpenAICompatibleModelRows(
     if (result.kind === "invalid-response") {
       modelList = { ...result, path: candidate.path };
     } else if (!result.ok) {
-      modelList = { kind: "http-error", path: candidate.path, status: result.status };
+      modelList = describeHttpError(candidate.path, result);
     } else {
       try {
         modelList = { kind: "success", ...readDiscoveryRows(result.body, params.rawResult) };

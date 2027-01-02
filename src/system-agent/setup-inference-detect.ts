@@ -323,11 +323,16 @@ export async function scanSetupInference(agentId?: string): Promise<{
           return;
         }
         try {
-          const candidate = await method.appGuidedSetup.detect({ ...context, signal });
+          const candidate = await method.appGuidedSetup.detect({
+            ...context,
+            agentId: targetAgentId,
+            signal,
+          });
           signal.throwIfAborted();
           if (!candidate) {
             const idle = await method.appGuidedSetup.detectAvailability?.({
               ...context,
+              agentId: targetAgentId,
               signal,
             });
             signal.throwIfAborted();

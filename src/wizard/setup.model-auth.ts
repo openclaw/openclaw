@@ -197,6 +197,7 @@ export async function runSetupModelAuthStep(params: {
     [detectedProviderIds, expiredSignInProviderIds] = await Promise.all([
       detectAvailableSetupProviderIds({
         config: nextConfig,
+        agentId: target.agentId,
         workspaceDir: target.workspaceDir,
         env,
       }),

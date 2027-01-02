@@ -479,6 +479,7 @@ export async function stageProviderAutoCandidate(
         prepared = await guidedSetup.prepare({
           config: loaded.config,
           env: process.env,
+          agentId: ctx.routeAgentId,
           workspaceDir: ctx.workspace,
           modelRef,
           ...(ctx.params.signal ? { signal: ctx.params.signal } : {}),
@@ -679,6 +680,7 @@ export async function stageProviderAuthCandidate(
             runtime: params.runtime,
             method,
             agentDir: ctx.agentDir,
+            agentId: ctx.routeAgentId,
             workspaceDir: ctx.workspace,
             prompter: params.prompter ?? createQuickstartNotePrompter(params.runtime),
             signal: params.signal,
@@ -716,6 +718,7 @@ export async function stageProviderAuthCandidate(
             : await guided.detect({
                 config,
                 env: process.env,
+                agentId: ctx.routeAgentId,
                 workspaceDir: ctx.workspace,
                 signal: params.signal,
               });
@@ -724,33 +727,36 @@ export async function stageProviderAuthCandidate(
               error: `${loaded.provider.label} setup completed, but no compatible model was found. Add a compatible model and try again.`,
             };
           }
-          const prepared = await guided.prepare({
-            config,
-            env: process.env,
-            workspaceDir: ctx.workspace,
-            modelRef: selected.modelRef,
-            signal: params.signal,
-          });
-          if (
-            !prepared ||
-            normalizeAgentModelRefForConfig(prepared.defaultModel ?? "") !== selected.modelRef
-          ) {
-            return {
-              error: `${loaded.provider.label} could not prepare its detected model. Try setup again.`,
+          if (normalizeAgentModelRefForConfig(result.defaultModel ?? "") !== selected.modelRef) {
+            const prepared = await guided.prepare({
+              config,
+              env: process.env,
+              agentId: ctx.routeAgentId,
+              workspaceDir: ctx.workspace,
+              modelRef: selected.modelRef,
+              signal: params.signal,
+            });
+            if (
+              !prepared ||
+              normalizeAgentModelRefForConfig(prepared.defaultModel ?? "") !== selected.modelRef
+            ) {
+              return {
+                error: `${loaded.provider.label} could not prepare its detected model. Try setup again.`,
+              };
+            }
+            config = applyProviderPluginAuthMethodResultConfig({ config, result: prepared });
+            result = {
+              ...prepared,
+              profiles: [
+                ...new Map(
+                  [...result.profiles, ...prepared.profiles].map((profile) => [
+                    profile.profileId,
+                    profile,
+                  ]),
+                ).values(),
+              ],
             };
           }
-          config = applyProviderPluginAuthMethodResultConfig({ config, result: prepared });
-          result = {
-            ...prepared,
-            profiles: [
-              ...new Map(
-                [...result.profiles, ...prepared.profiles].map((profile) => [
-                  profile.profileId,
-                  profile,
-                ]),
-              ).values(),
-            ],
-          };
         }
         return await stagePreparedCandidate(ctx, {
           result,

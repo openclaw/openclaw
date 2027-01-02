@@ -66,6 +66,7 @@ export type ProviderAuthContext = {
   selectSetupModel?: boolean;
   env?: NodeJS.ProcessEnv;
   agentDir?: string;
+  agentId?: string;
   workspaceDir?: string;
   prompter: WizardPrompter;
   runtime: RuntimeEnv;
@@ -114,6 +115,8 @@ export type ProviderAuthMethodNonInteractiveContext = {
 export type ProviderAppGuidedSetupContext = {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
+  /** The agent that setup selects a model for. */
+  agentId?: string;
   workspaceDir?: string;
   signal?: AbortSignal;
 };

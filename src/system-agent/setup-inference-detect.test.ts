@@ -6,7 +6,11 @@ import type { InferenceBackendCandidate } from "../commands/onboard-inference-am
 import type { detectInferenceBackends } from "../commands/onboard-inference.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../plugins/provider-auth-choices.js";
-import type { ProviderAppGuidedSetupCandidate, ProviderPlugin } from "../plugins/types.js";
+import type {
+  ProviderAppGuidedSetup,
+  ProviderAppGuidedSetupCandidate,
+  ProviderPlugin,
+} from "../plugins/types.js";
 import {
   detectSetupInference,
   listManualSetupInferenceDetection,
@@ -114,7 +118,7 @@ function detectWithProvider(
   options: {
     enablePluginInConfig?: typeof import("../plugins/enable.js").enablePluginInConfig;
     choices?: ProviderAuthChoiceMetadata[];
-    detectAvailability?: () => Promise<boolean>;
+    detectAvailability?: ProviderAppGuidedSetup["detectAvailability"];
     providerId?: string;
   } = {},
 ) {
@@ -248,6 +252,18 @@ describe("setup inference discovery concurrency", () => {
       "fixture/local-model",
     ]);
     expect(vi.getTimerCount(), describePendingFakeTimers()).toBe(0);
+  });
+
+  it("tells a provider which agent it selects a model for", async () => {
+    const detection = await detectWithProvider(async ({ agentId }) => ({
+      modelRef: `fixture/${agentId}`,
+    }));
+    expect(detection.candidates.map(({ modelRef }) => modelRef)).toContain("fixture/main");
+
+    const idle = await detectWithProvider(async () => null, [], {
+      detectAvailability: async ({ agentId }) => agentId === "main",
+    });
+    expect(idle.unavailableCandidates).toMatchObject([{ id: choice.choiceId }]);
   });
 
   it("reports a running provider without an eligible model instead of recommending its install", async () => {

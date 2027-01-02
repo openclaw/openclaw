@@ -10,6 +10,13 @@
     "llmman": "llmman server"
   },
   "modelCatalog": {
+    "providers": {
+      "llmman": {
+        "api": "openai-completions",
+        "authScope": "agent",
+        "models": []
+      }
+    },
     "discovery": {
       "llmman": "refreshable"
     }
@@ -45,6 +52,19 @@
       "cliFlag": "--llmman-api-key",
       "cliOption": "--llmman-api-key <key>",
       "cliDescription": "llmman API key (use llmman-local for a local server)"
+    },
+    {
+      "provider": "llmman",
+      "method": "local",
+      "choiceId": "llmman-local",
+      "appGuidedDiscovery": true,
+      "appGuidedActionLabel": "Connect server",
+      "choiceLabel": "llmman local server",
+      "choiceHint": "Use a running llmman server",
+      "groupId": "llmman",
+      "groupLabel": "llmman",
+      "groupHint": "Local models, hosted providers, and hybrid routing",
+      "website": "https://github.com/llmmanorg/llmman"
     }
   ],
   "configSchema": {
