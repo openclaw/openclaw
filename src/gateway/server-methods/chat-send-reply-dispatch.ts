@@ -410,6 +410,7 @@ export function createChatSendReplyDispatch(params: {
         agentId,
       );
       const sessionId = latestEntry?.sessionId ?? backingSessionId ?? clientRunId;
+      const payloadMetadata = getReplyPayloadMetadata(payload);
       const {
         payloads: [transcriptPayload],
         inputs: transcriptInputs,
@@ -417,12 +418,16 @@ export function createChatSendReplyDispatch(params: {
         assistantContent,
         persistedAssistantContent,
         mediaBySource,
+        preservedDeliveryCaptions,
+        deliveryCaptionEdited,
+        deliveryCaptionEdit,
       } = await prepareWebchatReplyMediaForDisplay({
         scope: mediaScope,
         storePath: latestStorePath,
         inputs: replaceChatSendReplyPayload(input, stripVisibleTextFromTtsSupplement(payload)),
         abortSignal: params.abortSignal,
         includeSensitiveMedia: payload.sensitiveMedia !== true,
+        targetAssistantMessageIndex: payloadMetadata?.assistantMessageIndex,
         logGateway,
       });
       if (!transcriptPayload) {
@@ -431,7 +436,6 @@ export function createChatSendReplyDispatch(params: {
       const transcriptPayloadMetadata = getReplyPayloadMetadata(transcriptPayload);
       const mediaFailures = transcriptPayloadMetadata?.assistantMediaFailures ?? [];
       const mediaNormalizationFailed = mediaFailures.length > 0;
-      const payloadMetadata = getReplyPayloadMetadata(payload);
       const speechFallback = payloadMetadata?.ttsTextFallback;
       const persistedContentForAppend =
         hasAssistantDisplayMediaContent(persistedAssistantContent) ||
@@ -479,8 +483,12 @@ export function createChatSendReplyDispatch(params: {
         }
         rewritten = await rewriteAssistantTranscriptMessageByIdempotencyKey({
           content: persistedContentForAppend,
+          responsePrefix: payloadMetadata?.responsePrefix,
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
+          preservedDeliveryCaptions,
+          deliveryCaptionEdited,
+          deliveryCaptionEdit,
           idempotencyKey: ownedTranscriptIdempotencyKey,
           managedMediaUrls: sourceMediaUrls,
           ttsSupplement: ttsSupplementMarker !== undefined,
@@ -496,8 +504,12 @@ export function createChatSendReplyDispatch(params: {
         const exactRewrite = await settleBoundCommittedMedia({
           messageId: assistantTranscriptMessageId,
           content: persistedContentForAppend,
+          responsePrefix: payloadMetadata?.responsePrefix,
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
+          preservedDeliveryCaptions,
+          deliveryCaptionEdited,
+          deliveryCaptionEdit,
           mediaUrls: sourceMediaUrls,
           scope: transcriptScope,
           assertCurrent: mediaScope.assertCurrent,
@@ -520,8 +532,12 @@ export function createChatSendReplyDispatch(params: {
           afterSeq: assistantTranscriptRewriteState.afterSeq,
           assistantMessageIndex,
           content: persistedContentForAppend,
+          responsePrefix: payloadMetadata?.responsePrefix,
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
+          preservedDeliveryCaptions,
+          deliveryCaptionEdited,
+          deliveryCaptionEdit,
           expectedGeneration: assistantTranscriptRewriteState.generation,
           mediaUrls: sourceMediaUrls,
           rejectedMediaCount: mediaFailures.filter(

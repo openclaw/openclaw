@@ -55,7 +55,10 @@ async function rewritePreparedTranscriptMessage<T>(
     target: SessionMessageRewriteSelection["target"];
     expectedEntry?: SessionMessageRewriteSelection["expectedEntry"];
     assertCurrent?: () => void;
-  } & ({ prepare(message: unknown): T | undefined } | { modelPromptProjection: string }),
+  } & (
+    | { prepare(message: unknown, messageId?: string): T | undefined }
+    | { modelPromptProjection: string }
+  ),
 ): Promise<MessageRewriteResult<T> | null> {
   const requested = params.readSource
     ? { ...params.scope, agentId: params.readSource.agentId, storePath: params.readSource.path }
@@ -90,9 +93,11 @@ async function rewritePreparedTranscriptMessage<T>(
         if (!expected) {
           return { result: null };
         }
+        const expectedMessageId =
+          typeof expected.event.id === "string" ? expected.event.id : undefined;
         const message =
           "prepare" in params
-            ? params.prepare(expected.event.message)
+            ? params.prepare(expected.event.message, expectedMessageId)
             : prepareModelPromptProjection(expected.event.message, params.modelPromptProjection);
         const committed = readSessionActorStorageResult(
           await memory.actor.storage.mutate(
@@ -167,7 +172,9 @@ async function rewritePreparedTranscriptMessage<T>(
       if (!expected) {
         return null;
       }
-      const message = params.prepare(expected.event.message);
+      const expectedMessageId =
+        typeof expected.event.id === "string" ? expected.event.id : undefined;
+      const message = params.prepare(expected.event.message, expectedMessageId);
       params.assertCurrent?.();
       return commit(() =>
         executeSessionMessageRewriteOperation(worker, database.agentId, {
@@ -285,7 +292,7 @@ export async function rewritePreparedAssistantTranscriptMessageForRun(params: {
   readSource?: SessionEntryReadSource;
   runId: string;
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
-  rewriteMessage(message: Record<string, unknown>): Record<string, unknown>;
+  rewriteMessage(message: Record<string, unknown>, messageId?: string): Record<string, unknown>;
 }): Promise<{ messageId: string } | null> {
   if (!isMainThread) {
     const resolved = resolveSqliteTranscriptScope(params.scope, params.readSource);
@@ -314,9 +321,9 @@ export async function rewritePreparedAssistantTranscriptMessageForRun(params: {
       owner: scope.expectedOwner,
     },
     assertCurrent: () => assertOwnedTranscriptWriteCommit(scope),
-    prepare: (message) => {
+    prepare: (message, messageId) => {
       // SAFETY: The terminal-assistant worker selector admits only record messages.
-      const rewritten = params.rewriteMessage(message as Record<string, unknown>);
+      const rewritten = params.rewriteMessage(message as Record<string, unknown>, messageId);
       return isDeepStrictEqual(message, rewritten) ? undefined : rewritten;
     },
   });

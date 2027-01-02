@@ -1,4 +1,8 @@
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  recordDeliveryHookTextEdit,
+  type ReplyPayload,
+} from "../auto-reply/reply-payload.js";
 import {
   collectReplyMediaEntries,
   recordReplyPayloadMediaSelectionChange,
@@ -38,8 +42,10 @@ export const acceptPluginReplyPayload = (
   const acceptedPayload = preservesTrustedMediaRefs(previous, clonedPayload)
     ? { ...clonedPayload, trustedLocalMedia: true }
     : clonedPayload;
-  return recordReplyPayloadMediaSelectionChange(
+  const updatedPayload = recordReplyPayloadMediaSelectionChange(
     collectReplyMediaEntries(previous).map(({ url }) => url),
     copyReplyPayloadMetadata(previous, acceptedPayload),
   );
+  recordDeliveryHookTextEdit(updatedPayload, previous.text, updatedPayload.text);
+  return updatedPayload;
 };

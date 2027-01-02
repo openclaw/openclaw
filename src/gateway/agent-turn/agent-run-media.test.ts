@@ -13,7 +13,8 @@ import { createEmbeddedAttemptTranscriptLifecycle } from "../../agents/embedded-
 import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { appendUsageLine } from "../../auto-reply/reply/agent-runner-usage-line.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   appendTranscriptMessageSync,
@@ -480,6 +481,600 @@ it.each([true, false])(
         expectDisplay(turn.messageAtFinal, displayedText(text), managedImage());
         await storedImage(turn.sessionKey);
       }
+    }),
+);
+
+it("does not disclose pre-hook caption when before_message_write clears text on a structured attachment", () =>
+  withImage(async (state, { imagePath }) => {
+    const preHookCaption = "Sensitive pre-hook caption.";
+    const hookSpy = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+      createHookRunnerWithRegistry([
+        {
+          hookName: "before_message_write",
+          handler: (event: unknown) => {
+            const message = asOptionalRecord(asOptionalRecord(event)?.message);
+            return message?.role === "assistant"
+              ? { message: { ...message, content: [] } }
+              : undefined;
+          },
+        },
+      ]).runner,
+    );
+    try {
+      const turn = await runMediaTurn(state, assistantText(preHookCaption), {
+        payloads: [
+          {
+            text: preHookCaption,
+            mediaUrls: [imagePath],
+            attachments: [{ path: imagePath, mimeType: "image/png" }],
+          },
+        ],
+      });
+      expectSuccess(turn);
+      expect(turn.message?.content).toEqual([]);
+      expectDisplay(turn.messageAtFinal, managedImage());
+      expect(JSON.stringify(turn.messageAtFinal)).not.toContain(preHookCaption);
+      await storedImage(turn.sessionKey);
+    } finally {
+      hookSpy.mockRestore();
+    }
+  }));
+
+it.each([false, true])(
+  "preserves an uncommitted tool-authored PDF caption alongside a later assistant answer (hookEdit: %s)",
+  (hookEdit) =>
+    withOpenClawTestState({ label: "agent-mixed-tool-pdf" }, async (state) => {
+      const pdfPath = path.join(state.workspaceDir, "albaran.pdf");
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(pdfPath, Buffer.from("%PDF-1.4\n%%EOF\n", "utf8"));
+      const toolCaption = "Pedido SO1 creado. 18 botellas · total 459,85 €.";
+      const assistantAnswer = "Later answer.";
+      const expectedAssistantText = hookEdit
+        ? `${assistantAnswer}\n\nFOOTER LINE`
+        : assistantAnswer;
+      const { replyItems } = buildSourceReplyPayloadState({
+        sessionKey: "agent:main:dispatch-owner",
+        agentId: "main",
+        payloads: [
+          {
+            text: toolCaption,
+            mediaUrls: [pdfPath],
+            idempotencyKey: "run-1:tool-source-reply:tc-1",
+            sourceReplyFinal: true,
+            toolAuthored: true,
+            toolAuthoredForToolCallId: "tc-1",
+          },
+        ],
+      });
+      const hookSpy = hookEdit
+        ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+            createHookRunnerWithRegistry([
+              {
+                hookName: "before_message_write",
+                handler: (event: unknown) => {
+                  const message = asOptionalRecord(asOptionalRecord(event)?.message);
+                  if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+                    return undefined;
+                  }
+                  return {
+                    message: {
+                      ...message,
+                      content: message.content.map((block) => {
+                        const record = asOptionalRecord(block);
+                        return record?.type === "text" && typeof record.text === "string"
+                          ? Object.assign({}, record, { text: `${record.text}\n\nFOOTER LINE` })
+                          : block;
+                      }),
+                    },
+                  };
+                },
+              },
+            ]).runner,
+          )
+        : undefined;
+      try {
+        const turn = await runMediaTurn(state, assistantText(assistantAnswer), {
+          payloads: [...replyItems, { text: assistantAnswer }],
+        });
+        expectSuccess(turn);
+        expectDisplay(
+          turn.messageAtFinal,
+          displayedText(expectedAssistantText),
+          displayedText(toolCaption),
+          expect.objectContaining({
+            type: "attachment",
+            attachment: expect.objectContaining({
+              kind: "document",
+              label: "albaran.pdf",
+              mimeType: "application/pdf",
+            }),
+          }),
+        );
+      } finally {
+        hookSpy?.mockRestore();
+      }
+    }),
+);
+
+it.each([false, true])(
+  "preserves a tool-authored PDF caption when the assistant repeats the caption above its own inline image (hookEdit: %s)",
+  (hookEdit) =>
+    withImage(async (state, { imagePath }) => {
+      const pdfPath = path.join(state.workspaceDir, "receipt.pdf");
+      await fs.writeFile(pdfPath, Buffer.from("%PDF-1.4\n%%EOF\n", "utf8"));
+      const repeatedCaption = "Order confirmed.";
+      const authoredReply = `${repeatedCaption}\n\nMEDIA:${imagePath}`;
+      const { replyItems } = buildSourceReplyPayloadState({
+        sessionKey: "agent:main:dispatch-owner",
+        agentId: "main",
+        payloads: [
+          {
+            text: repeatedCaption,
+            mediaUrls: [pdfPath],
+            idempotencyKey: "run-1:tool-source-reply:tc-repeat",
+            sourceReplyFinal: true,
+            toolAuthored: true,
+            toolAuthoredForToolCallId: "tc-repeat",
+          },
+        ],
+      });
+      const hookSpy = hookEdit
+        ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+            createHookRunnerWithRegistry([
+              {
+                hookName: "before_message_write",
+                handler: (event: unknown) => {
+                  const message = asOptionalRecord(asOptionalRecord(event)?.message);
+                  if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+                    return undefined;
+                  }
+                  return {
+                    message: {
+                      ...message,
+                      content: message.content.map((block) => {
+                        const record = asOptionalRecord(block);
+                        return record?.type === "text" && typeof record.text === "string"
+                          ? Object.assign({}, record, { text: `${record.text}\n\nFOOTER LINE` })
+                          : block;
+                      }),
+                    },
+                  };
+                },
+              },
+            ]).runner,
+          )
+        : undefined;
+      try {
+        const turn = await runMediaTurn(state, assistantText(authoredReply), {
+          payloads: [
+            ...replyItems,
+            {
+              text: repeatedCaption,
+              mediaUrls: [imagePath],
+              attachments: [{ path: imagePath, mimeType: "image/png" }],
+            },
+          ],
+        });
+        expectSuccess(turn);
+        expectDisplay(
+          turn.messageAtFinal,
+          displayedText(`${repeatedCaption}\n`),
+          managedImage(),
+          ...(hookEdit ? [displayedText("FOOTER LINE")] : []),
+          displayedText(repeatedCaption),
+          expect.objectContaining({
+            type: "attachment",
+            attachment: expect.objectContaining({
+              kind: "document",
+              label: "receipt.pdf",
+              mimeType: "application/pdf",
+            }),
+          }),
+        );
+      } finally {
+        hookSpy?.mockRestore();
+      }
+    }),
+);
+
+it.each([false, true])(
+  "preserves an earlier steered assistant attachment caption alongside the terminal answer (hookEdit: %s)",
+  (hookEdit) =>
+    withImage(async (state, { imagePath }) => {
+      const terminalText = "The exit is on the left.";
+      const expectedTerminalText = hookEdit ? `${terminalText}\n\nFOOTER LINE` : terminalText;
+      const hookSpy = hookEdit
+        ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+            createHookRunnerWithRegistry([
+              {
+                hookName: "before_message_write",
+                handler: (event: unknown) => {
+                  const message = asOptionalRecord(asOptionalRecord(event)?.message);
+                  if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+                    return undefined;
+                  }
+                  return {
+                    message: {
+                      ...message,
+                      content: message.content.map((block) => {
+                        const record = asOptionalRecord(block);
+                        return record?.type === "text" && typeof record.text === "string"
+                          ? Object.assign({}, record, { text: `${record.text}\n\nFOOTER LINE` })
+                          : block;
+                      }),
+                    },
+                  };
+                },
+              },
+            ]).runner,
+          )
+        : undefined;
+      try {
+        const turn = await runMediaTurn(state, assistantText(terminalText), {
+          payloads: [
+            setReplyPayloadMetadata(
+              {
+                text: "Floor plan.",
+                mediaUrls: [imagePath],
+                attachments: [{ path: imagePath, mimeType: "image/png" }],
+              },
+              { precedingInputAnswer: true, assistantMessageIndex: 1 },
+            ),
+            setReplyPayloadMetadata({ text: terminalText }, { assistantMessageIndex: 2 }),
+          ],
+        });
+        expectSuccess(turn);
+        expectDisplay(
+          turn.messageAtFinal,
+          displayedText(expectedTerminalText),
+          displayedText("Floor plan."),
+          managedImage(),
+        );
+      } finally {
+        hookSpy?.mockRestore();
+      }
+    }),
+);
+
+it.each([false, true])(
+  "preserves an earlier assistant occurrence caption across distinct assistantMessageIndex values (identicalCaption: %s)",
+  (identicalCaption) =>
+    withImage(async (state, { imagePath }) => {
+      const secondImagePath = path.join(state.workspaceDir, "exit.png");
+      await fs.writeFile(secondImagePath, createSolidPngBuffer(2, 2, { r: 0, g: 128, b: 255 }));
+      const terminalCaption = identicalCaption ? "Floor plan." : "The exit is on the left.";
+      const authoredTerminal = `${terminalCaption}\n\nMEDIA:${secondImagePath}`;
+      const turn = await runMediaTurn(state, assistantText(authoredTerminal), {
+        payloads: [
+          setReplyPayloadMetadata(
+            {
+              text: "Floor plan.",
+              mediaUrls: [imagePath],
+              attachments: [{ path: imagePath, mimeType: "image/png" }],
+            },
+            { assistantMessageIndex: 1 },
+          ),
+          setReplyPayloadMetadata(
+            {
+              text: terminalCaption,
+              mediaUrls: [secondImagePath],
+              attachments: [{ path: secondImagePath, mimeType: "image/png" }],
+            },
+            { assistantMessageIndex: 2 },
+          ),
+        ],
+      });
+      expectSuccess(turn);
+      const display = Array.isArray(turn.messageAtFinal?.openclawDisplayContent)
+        ? turn.messageAtFinal.openclawDisplayContent.map(asOptionalRecord)
+        : [];
+      expect(display).toEqual([
+        displayedText(`${terminalCaption}\n`),
+        expect.objectContaining({
+          type: "image",
+          alt: "exit.png",
+          mimeType: "image/png",
+          artifactId: expect.any(String),
+          url: expect.stringContaining("/api/chat/media/outgoing/"),
+        }),
+        displayedText("Floor plan."),
+        expect.objectContaining({
+          type: "image",
+          alt: "image.png",
+          mimeType: "image/png",
+          artifactId: expect.any(String),
+          url: expect.stringContaining("/api/chat/media/outgoing/"),
+        }),
+      ]);
+      expect(display[1]?.artifactId).not.toBe(display[3]?.artifactId);
+      expect(display[1]?.url).not.toBe(display[3]?.url);
+    }),
+);
+
+it.each([false, true])(
+  "preserves responseUsageLine and responsePrefix once on run-finalized media replies (hookEdit: %s)",
+  (hookEdit) =>
+    withImage(async (state, { imagePath }) => {
+      const authored = `Caption.\n\nMEDIA:${imagePath}`;
+      const usageLine = "Usage: 12 in / 3 out";
+      const hookSpy = hookEdit
+        ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+            createHookRunnerWithRegistry([
+              {
+                hookName: "before_message_write",
+                handler: (event: unknown) => {
+                  const message = asOptionalRecord(asOptionalRecord(event)?.message);
+                  if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+                    return undefined;
+                  }
+                  return {
+                    message: {
+                      ...message,
+                      content: message.content.map((block) => {
+                        const record = asOptionalRecord(block);
+                        return record?.type === "text" && typeof record.text === "string"
+                          ? Object.assign({}, record, { text: `${record.text}\n\nFOOTER LINE` })
+                          : block;
+                      }),
+                    },
+                  };
+                },
+              },
+            ]).runner,
+          )
+        : undefined;
+      try {
+        const [payloadWithUsage] = appendUsageLine(
+          [
+            setReplyPayloadMetadata(
+              {
+                text: "[Agent] Caption.",
+                mediaUrls: [imagePath],
+                attachments: [{ path: imagePath, mimeType: "image/png" }],
+              },
+              { responsePrefix: "[Agent]" },
+            ),
+          ],
+          usageLine,
+        );
+        assert(payloadWithUsage);
+        const turn = await runMediaTurn(state, assistantText(authored), {
+          payloads: [payloadWithUsage],
+        });
+        expectSuccess(turn);
+        const display = Array.isArray(turn.messageAtFinal?.openclawDisplayContent)
+          ? turn.messageAtFinal.openclawDisplayContent.map(asOptionalRecord)
+          : [];
+        if (hookEdit) {
+          expect(display).toEqual([
+            displayedText("[Agent] Caption.\n"),
+            managedImage(),
+            displayedText(`FOOTER LINE\n${usageLine}`),
+          ]);
+        } else {
+          expect(display).toEqual([
+            displayedText(`[Agent] Caption.\n${usageLine}`),
+            managedImage(),
+          ]);
+        }
+        const serialized = JSON.stringify(display);
+        expect(serialized.match(/Usage: 12 in \/ 3 out/g)).toHaveLength(1);
+        expect(serialized.match(/\[Agent\]/g)).toHaveLength(1);
+      } finally {
+        hookSpy?.mockRestore();
+      }
+    }),
+);
+
+it("preserves usage footer once when background session-event media runs through attachSessionEventReplyMedia", () =>
+  withImage(async (state, { imagePath }) => {
+    const { attachSessionEventReplyMedia } =
+      await import("../../auto-reply/reply/session-event-media.js");
+    const { runId, sessionKey, entry } = createTrackedDispatch();
+    const sessionId = getRpcSourceIdentity(entry).sessionId;
+    const authored = `Caption.\n\nMEDIA:${imagePath}`;
+    const usageLine = "Usage: 12 in / 3 out";
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: { workspace: state.workspaceDir } } },
+      plugins: { enabled: false },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const storePath = (await loadSessionEntryAsync(sessionKey, { agentId: "main" })).storePath;
+    const scope = { sessionKey, sessionId, storePath, agentId: "main" };
+    const sessionEntry = { sessionId, lifecycleRevision: "initial", updatedAt: 1 };
+    await replaceSessionEntry(scope, sessionEntry);
+    const lifecycle = createEmbeddedAttemptTranscriptLifecycle({ runId, sessionId });
+    await withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: scope,
+        assertCommitAllowed: () => {},
+        withTranscriptWrite: (operation) => lifecycle.withTranscriptWrite(operation),
+      },
+      async () => {
+        const message = attachSessionTranscriptRunId(assistantText(authored), runId);
+        expect(appendTranscriptMessageSync(scope, { eventId: "bg-msg", message })).toMatchObject({
+          ok: true,
+        });
+        await publishTranscriptUpdate(scope, { message, messageId: "bg-msg", runId });
+      },
+    );
+
+    const payloads = appendUsageLine(
+      [
+        {
+          text: "Caption.",
+          mediaUrls: [imagePath],
+          attachments: [{ path: imagePath, mimeType: "image/png" }],
+        },
+      ],
+      usageLine,
+    );
+    const warn = vi.fn();
+    await attachSessionEventReplyMedia({
+      cfg,
+      agentId: "main",
+      sessionKey,
+      storePath,
+      binding: { sessionId, lifecycleRevision: sessionEntry.lifecycleRevision },
+      runId,
+      payloads,
+      requester: {
+        Body: "background event",
+        From: "webchat:user",
+        To: "webchat:user",
+        SessionKey: sessionKey,
+      },
+      permissionMode: undefined,
+      warn,
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+    });
+
+    expect(warn).not.toHaveBeenCalled();
+    const assistants = loadTranscriptEventsSync(scope)
+      .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+      .filter((message) => message?.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    const display = Array.isArray(assistants[0]?.openclawDisplayContent)
+      ? assistants[0].openclawDisplayContent.map(asOptionalRecord)
+      : [];
+    expect(display).toEqual([displayedText(`Caption.\n${usageLine}`), managedImage()]);
+    expect(JSON.stringify(display).match(/Usage: 12 in \/ 3 out/g)).toHaveLength(1);
+  }));
+
+it.each([
+  { label: "distinct assistantMessageIndex", mode: "indexed" as const },
+  { label: "unindexed later text-only terminal payload", mode: "unindexed" as const },
+  { label: "mismatched committedMessageId without terminal payload", mode: "message-id" as const },
+])(
+  "keeps later text-only terminal answer visible when reply_payload_sending edits an earlier background image caption ($label)",
+  ({ mode }) =>
+    withImage(async (state, { imagePath }) => {
+      const { attachSessionEventReplyMedia } =
+        await import("../../auto-reply/reply/session-event-media.js");
+      const { runReplyPayloadSendingHook } =
+        await import("../../auto-reply/reply/reply-payload-sending-hook.js");
+      const { runId, sessionKey, entry } = createTrackedDispatch();
+      const sessionId = getRpcSourceIdentity(entry).sessionId;
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: { workspace: state.workspaceDir } } },
+        plugins: { enabled: false },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      const storePath = (await loadSessionEntryAsync(sessionKey, { agentId: "main" })).storePath;
+      const scope = { sessionKey, sessionId, storePath, agentId: "main" };
+      const sessionEntry = { sessionId, lifecycleRevision: "initial", updatedAt: 1 };
+      await replaceSessionEntry(scope, sessionEntry);
+      const lifecycle = createEmbeddedAttemptTranscriptLifecycle({ runId, sessionId });
+      await withOwnedSessionTranscriptWrites(
+        {
+          sessionTarget: scope,
+          assertCommitAllowed: () => {},
+          withTranscriptWrite: (operation) => lifecycle.withTranscriptWrite(operation),
+        },
+        async () => {
+          const earlierMessage = attachSessionTranscriptRunId(
+            assistantText(`Floor plan.\n\nMEDIA:${imagePath}`),
+            runId,
+          );
+          const terminalMessage = attachSessionTranscriptRunId(
+            assistantText("The exit is on the left."),
+            runId,
+          );
+          expect(
+            appendTranscriptMessageSync(scope, { eventId: "bg-earlier", message: earlierMessage }),
+          ).toMatchObject({ ok: true });
+          expect(
+            appendTranscriptMessageSync(scope, {
+              eventId: "bg-terminal",
+              message: terminalMessage,
+            }),
+          ).toMatchObject({ ok: true });
+          await publishTranscriptUpdate(scope, {
+            message: terminalMessage,
+            messageId: "bg-terminal",
+            runId,
+          });
+        },
+      );
+
+      const { runner } = createHookRunnerWithRegistry([
+        {
+          hookName: "reply_payload_sending",
+          handler: (event: unknown) => {
+            const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+            return payload?.text === "Floor plan."
+              ? { payload: { ...payload, text: "Edited floor plan." } }
+              : undefined;
+          },
+        },
+      ]);
+      const earlierBase: ReplyPayload = setReplyPayloadMetadata(
+        {
+          text: "Floor plan.",
+          mediaUrls: [imagePath],
+          attachments: [{ path: imagePath, mimeType: "image/png" }],
+        },
+        mode === "indexed"
+          ? { assistantMessageIndex: 0 }
+          : mode === "message-id"
+            ? { assistantTranscriptSource: { committedMessageId: "bg-earlier" } }
+            : {},
+      );
+      const earlierHooked = await runReplyPayloadSendingHook(
+        {
+          payload: earlierBase,
+          kind: "block",
+          channel: "webchat",
+          sessionKey,
+          runId,
+          context: { channelId: "webchat", sessionKey, runId },
+        },
+        runner,
+      );
+      assert(earlierHooked);
+      const terminalPayload: ReplyPayload = setReplyPayloadMetadata(
+        { text: "The exit is on the left." },
+        mode === "indexed" ? { assistantMessageIndex: 1 } : {},
+      );
+      const payloads = mode === "message-id" ? [earlierHooked] : [earlierHooked, terminalPayload];
+      const warn = vi.fn();
+      await attachSessionEventReplyMedia({
+        cfg,
+        agentId: "main",
+        sessionKey,
+        storePath,
+        binding: { sessionId, lifecycleRevision: sessionEntry.lifecycleRevision },
+        runId,
+        payloads,
+        requester: {
+          Body: "background event",
+          From: "webchat:user",
+          To: "webchat:user",
+          SessionKey: sessionKey,
+        },
+        permissionMode: undefined,
+        warn,
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+      });
+
+      expect(warn).not.toHaveBeenCalled();
+      const assistants = loadTranscriptEventsSync(scope)
+        .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+        .filter((message) => message?.role === "assistant");
+      expect(assistants).toHaveLength(2);
+      const terminalDisplay = Array.isArray(assistants[1]?.openclawDisplayContent)
+        ? assistants[1].openclawDisplayContent.map(asOptionalRecord)
+        : [];
+      expect(terminalDisplay).toEqual([
+        displayedText("The exit is on the left."),
+        displayedText("Edited floor plan."),
+        managedImage(),
+      ]);
+      expect(JSON.stringify(terminalDisplay)).not.toContain("Floor plan.");
     }),
 );
 

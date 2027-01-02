@@ -5,6 +5,7 @@ import {
   readPairingQrReplyChannelData,
   stripReplyMediaFailureFallback,
   type ReplyPayload,
+  type ReplyPayloadDeliveryHookTextEdit,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import { createOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
@@ -118,6 +119,9 @@ type AssistantReplyContentParams = {
   transcriptMediaMessage?: Awaited<
     ReturnType<typeof buildWebchatAssistantMessageFromReplyPayloads>
   >;
+  targetAssistantMessageIndex?: number;
+  preservePrecedingInputAnswers?: boolean;
+  preserveAllDeliveryCaptions?: boolean;
 };
 
 export function buildAssistantReplyContent(params: AssistantReplyContentParams) {
@@ -135,6 +139,9 @@ export async function buildAssistantReplyContentFromInputs(
   assistantContent: AssistantDisplayContentBlock[] | undefined;
   persistedAssistantContent: AssistantDisplayContentBlock[] | undefined;
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: true;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
 }> {
   const payloads = params.inputs.map((input) =>
     input.kind === "raw" ? input.payload : input.plan.payload,
@@ -175,6 +182,7 @@ export async function buildAssistantReplyContentFromInputs(
     1;
   const content: Array<AssistantDisplayContentBlock | [string, ...string[]]> = [];
   const persistedContent: AssistantDisplayContentBlock[] = [];
+  const preservedDeliveryCaptions = new Set<AssistantDisplayContentBlock>();
   const mediaBySource = new Map<string, readonly AssistantDisplayContentBlock[]>();
   const persistSensitiveDisplay = !payloads.some(
     (payload) =>
@@ -182,18 +190,50 @@ export async function buildAssistantReplyContentFromInputs(
       (isMediaBearingPayload(payload) || Boolean(readPairingQrReplyChannelData(payload))),
   );
   let strippedTextPayloadCount = 0;
+  let deliveryCaptionEdited = false;
+  let deliveryCaptionEditCount = 0;
+  let deliveryCaptionEdit: Readonly<ReplyPayloadDeliveryHookTextEdit> | undefined;
   for (const entry of plan) {
     const payload = entry.payload;
     const metadataSource = payloads[entry.sourceIndex] ?? payload;
-    const mediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
+    const payloadMeta = getReplyPayloadMetadata(payload);
+    const sourceMeta = getReplyPayloadMetadata(metadataSource);
+    const mediaFailures = payloadMeta?.assistantMediaFailures ?? [];
+    const isSourceReplyMirror = Boolean(
+      payloadMeta?.sourceReplyTranscriptMirror ?? sourceMeta?.sourceReplyTranscriptMirror,
+    );
+    const isPrecedingInputAnswer = Boolean(
+      payloadMeta?.precedingInputAnswer ?? sourceMeta?.precedingInputAnswer,
+    );
+    const payloadAssistantMessageIndex =
+      payloadMeta?.assistantMessageIndex ?? sourceMeta?.assistantMessageIndex;
+    const isSeparateAssistantOccurrence =
+      params.targetAssistantMessageIndex !== undefined &&
+      payloadAssistantMessageIndex !== undefined &&
+      payloadAssistantMessageIndex !== params.targetAssistantMessageIndex;
+    const preserveDeliveryCaption =
+      params.preserveAllDeliveryCaptions === true ||
+      isSourceReplyMirror ||
+      isSeparateAssistantOccurrence ||
+      (isPrecedingInputAnswer &&
+        (params.preservePrecedingInputAnswers === true ||
+          (params.targetAssistantMessageIndex !== undefined &&
+            payloadAssistantMessageIndex === undefined)));
+    if (
+      !preserveDeliveryCaption &&
+      (payloadMeta?.deliveryHookTextEdited === true || sourceMeta?.deliveryHookTextEdited === true)
+    ) {
+      deliveryCaptionEdited = true;
+      deliveryCaptionEditCount += 1;
+      const edit = payloadMeta?.deliveryHookTextEdit ?? sourceMeta?.deliveryHookTextEdit;
+      deliveryCaptionEdit = deliveryCaptionEditCount === 1 ? edit : undefined;
+    }
     const isPrepared = params.inputs[entry.sourceIndex]?.kind === "prepared";
     const statusNotice = isReplyPayloadStatusNotice(payload);
     const statusNoticeFields = statusNotice
       ? {
           openclawStatusNotice: true,
-          ...(getReplyPayloadMetadata(payload)?.modelFallbackNotice
-            ? { openclawFallback: true }
-            : {}),
+          ...(payloadMeta?.modelFallbackNotice ? { openclawFallback: true } : {}),
         }
       : {};
     const displayText = isPrepared ? prepareAssistantDisplayText : sanitizeAssistantDisplayText;
@@ -216,11 +256,15 @@ export async function buildAssistantReplyContentFromInputs(
     }
     const transcriptText = params.transcriptMediaMessage?.payloadTexts[entry.sourceIndex] ?? text;
     if (transcriptText) {
-      persistedContent.push({
+      const persistedTextBlock: AssistantDisplayContentBlock = {
         type: "text",
         text: transcriptText,
         ...statusNoticeFields,
-      });
+      };
+      persistedContent.push(persistedTextBlock);
+      if (preserveDeliveryCaption) {
+        preservedDeliveryCaptions.add(persistedTextBlock);
+      }
     }
     if (params.includeSensitiveDisplay === true) {
       try {
@@ -297,6 +341,9 @@ export async function buildAssistantReplyContentFromInputs(
   return {
     assistantContent,
     ...(mediaBySource.size > 0 ? { mediaBySource } : {}),
+    ...(preservedDeliveryCaptions.size > 0 ? { preservedDeliveryCaptions } : {}),
+    ...(deliveryCaptionEdited ? { deliveryCaptionEdited: true as const } : {}),
+    ...(deliveryCaptionEdit ? { deliveryCaptionEdit } : {}),
     persistedAssistantContent:
       persistedContent.length > 0
         ? persistedContent

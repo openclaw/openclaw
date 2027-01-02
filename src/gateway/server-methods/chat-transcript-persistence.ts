@@ -5,7 +5,10 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  type ReplyPayloadDeliveryHookTextEdit,
+} from "../../auto-reply/reply-payload.js";
 import {
   publishTranscriptUpdate,
   type SessionTranscriptRuntimeTarget,
@@ -41,12 +44,22 @@ import {
   parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../../shared/chat-message-content.js";
+import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import {
   ABORTED_PARTIAL_PERSISTENCE_WARNING,
   abortedPartialPersistenceError,
   type AbortedPartialSnapshot,
 } from "./chat-aborted-partial.js";
-import { appendCaptionUsage, findAssistantCaptionBlocks } from "./chat-assistant-caption.js";
+import {
+  appendCaptionUsage,
+  findAssistantCaptionBlocks,
+  findBoundaryAnchoredIndex,
+  hasBoundaryAnchoredText,
+  hasExactDisplayBlockOrLine,
+  prependCaptionPrefix,
+  reconstructEditedInlineMediaSlots,
+  withPreservedPhaseTextSignature,
+} from "./chat-assistant-caption.js";
 import {
   extractAssistantDisplayText,
   hasManagedOutgoingAssistantContent,
@@ -72,6 +85,8 @@ export type SourceReplyContentState = {
   broadcastContent: AssistantDisplayContentBlock[];
   persistedContent: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  deliveryCaptionEdited?: true;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
   hasManagedOutgoingContent: boolean;
   backedManagedOutgoingContent: boolean;
 };
@@ -89,16 +104,26 @@ function mergeAssistantDisplayContent(
   modelContent: AssistantDisplayContentBlock[],
   preparedDisplayContent: AssistantDisplayContentBlock[],
   retainedCommentary: ReadonlySet<unknown>,
+  preservedDeliveryCaptions: ReadonlySet<unknown> = new Set(),
 ): AssistantDisplayContentBlock[] {
   const remainingDisplayContent = [...preparedDisplayContent];
   const content: AssistantDisplayContentBlock[] = [];
   for (const block of modelContent) {
-    if (block.type !== "text" || typeof block.text !== "string" || retainedCommentary.has(block)) {
+    if (
+      !isAssistantTextContentBlockType(block.type) ||
+      typeof block.text !== "string" ||
+      retainedCommentary.has(block)
+    ) {
       content.push(block);
       continue;
     }
-    const matchingTextIndex = remainingDisplayContent.findIndex(
-      (candidate) => candidate.type === "text" && candidate.text === block.text,
+    const isPreserved = preservedDeliveryCaptions.has(block);
+    const matchingTextIndex = remainingDisplayContent.findIndex((candidate) =>
+      isPreserved
+        ? candidate === block
+        : !preservedDeliveryCaptions.has(candidate) &&
+          isAssistantTextContentBlockType(candidate.type) &&
+          candidate.text === block.text,
     );
     if (matchingTextIndex < 0) {
       content.push(block);
@@ -106,7 +131,7 @@ function mergeAssistantDisplayContent(
     }
     const nextTextOffset = remainingDisplayContent
       .slice(matchingTextIndex + 1)
-      .findIndex((candidate) => candidate.type === "text");
+      .findIndex((candidate) => isAssistantTextContentBlockType(candidate.type));
     const segmentEnd =
       nextTextOffset < 0 ? remainingDisplayContent.length : matchingTextIndex + nextTextOffset + 1;
     content.push(...remainingDisplayContent.splice(0, segmentEnd));
@@ -307,10 +332,72 @@ function mergeOwnedTtsSupplementDisplay(
   );
 }
 
+const DISPLAY_MEDIA_BLOCK_TYPES = new Set([
+  "image",
+  "audio",
+  "video",
+  "attachment",
+  "attachment_error",
+  "openclaw_pairing_qr",
+]);
+
+function finalizePhasedAssistantDisplayContent(
+  blocks: AssistantDisplayContentBlock[],
+  commentaryOwnedBlocks: ReadonlySet<unknown>,
+): AssistantDisplayContentBlock[] {
+  const hasExplicitPhasedText = blocks.some(
+    (block) =>
+      isAssistantTextContentBlockType(block.type) &&
+      Boolean(parseAssistantTextSignature(block)?.phase),
+  );
+  if (!hasExplicitPhasedText) {
+    return blocks;
+  }
+  const finalized: AssistantDisplayContentBlock[] = [];
+  let inOpenCommentary = false;
+  for (const block of blocks) {
+    if (isAssistantTextContentBlockType(block.type)) {
+      const signature = parseAssistantTextSignature(block);
+      if (commentaryOwnedBlocks.has(block) || signature?.phase === "commentary") {
+        inOpenCommentary = true;
+        finalized.push(block);
+        continue;
+      }
+      inOpenCommentary = false;
+      if (signature?.phase) {
+        finalized.push(block);
+      } else {
+        finalized.push({
+          ...block,
+          textSignature: signature?.id
+            ? JSON.stringify({ v: 1, id: signature.id, phase: "final_answer" })
+            : FINAL_DISPLAY_TEXT_SIGNATURE,
+        });
+      }
+      continue;
+    }
+    if (
+      inOpenCommentary &&
+      !commentaryOwnedBlocks.has(block) &&
+      typeof block.type === "string" &&
+      DISPLAY_MEDIA_BLOCK_TYPES.has(block.type)
+    ) {
+      finalized.push({ type: "text", text: "", textSignature: FINAL_DISPLAY_TEXT_SIGNATURE });
+      inOpenCommentary = false;
+    }
+    finalized.push(block);
+  }
+  return finalized;
+}
+
 export function buildAssistantDisplayRewrite(params: {
   message: Record<string, unknown>;
   displayContent: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: boolean;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
+  responsePrefix?: string;
   responseUsageLine?: string;
   managedMediaUrls?: readonly string[];
   retainOriginalText?: true;
@@ -327,17 +414,26 @@ export function buildAssistantDisplayRewrite(params: {
   const prepared = applyAssistantDeliveryDirectives(
     {
       ...params.message,
-      content: params.displayContent.map((block) => {
-        const preparedBlock = Object.assign({}, block);
+      content: params.displayContent.flatMap((block) => {
+        const record = transcriptEventRecord(block);
+        if (!record) {
+          return [];
+        }
+        const preparedBlock = Object.assign({}, record);
         preparedBlocks.set(block, preparedBlock);
-        return preparedBlock;
+        return [preparedBlock];
       }),
     },
     { managedMediaUrls },
   );
-  const modelContent = Array.isArray(params.message.content)
-    ? (params.message.content as AssistantDisplayContentBlock[])
-    : [];
+  const modelContent: AssistantDisplayContentBlock[] = Array.isArray(params.message.content)
+    ? params.message.content.filter(
+        (block): block is AssistantDisplayContentBlock =>
+          transcriptEventRecord(block) !== undefined,
+      )
+    : typeof params.message.content === "string"
+      ? [{ type: "text", text: params.message.content }]
+      : [];
   if (params.ttsSupplement) {
     return {
       ...prepared,
@@ -350,74 +446,179 @@ export function buildAssistantDisplayRewrite(params: {
       ),
     };
   }
+  const authoredText = extractAssistantPhaseText(params.message);
+  const hasMediaDisplay =
+    Boolean(params.mediaBySource?.size) ||
+    prepared.content.some(
+      (block) =>
+        typeof block.type === "string" &&
+        !isAssistantTextContentBlockType(block.type) &&
+        block.type !== "thinking" &&
+        block.type !== "toolCall",
+    );
+  const deliveryCaptionEdited = params.deliveryCaptionEdited === true;
+  const isCanonicalMediaEnrichment =
+    !deliveryCaptionEdited &&
+    !isTranscriptOnlyOpenClawAssistantMessage(params.message) &&
+    hasMediaDisplay;
   let original = previousDisplay ?? modelContent;
-  if (previousDisplay && params.mediaBySource?.size) {
-    const finalText = readAssistantAnswerBlocks(params.message);
+  const previousCommentaryOwned = new Set<unknown>();
+  if (
+    previousDisplay &&
+    !deliveryCaptionEdited &&
+    (isCanonicalMediaEnrichment || (authoredText && params.mediaBySource?.size))
+  ) {
+    const finalSource = Array.isArray(params.message.content)
+      ? params.message
+      : { ...params.message, content: modelContent };
+    const sourceCommentary = new Set<unknown>(
+      readAssistantTextBlocksForPhase(finalSource, "commentary"),
+    );
+    const finalText = modelContent.filter(
+      (block) =>
+        isAssistantTextContentBlockType(block.type) &&
+        typeof block.text === "string" &&
+        !sourceCommentary.has(block) &&
+        block.text.trim().length > 0,
+    );
     const previousCommentary = new Set<unknown>(
       readAssistantTextBlocksForPhase(
         { ...params.message, content: previousDisplay },
         "commentary",
       ),
     );
+    let inPreviousCommentary = false;
     let restored = false;
     original = previousDisplay.flatMap((block) => {
-      if (block.type !== "text" || previousCommentary.has(block)) {
-        return [block];
+      if (isAssistantTextContentBlockType(block.type)) {
+        if (previousCommentary.has(block)) {
+          inPreviousCommentary = true;
+          previousCommentaryOwned.add(block);
+          return [block];
+        }
+        inPreviousCommentary = false;
+        const replacement = restored ? [] : finalText;
+        restored = true;
+        return replacement;
       }
-      const replacement = restored ? [] : finalText;
-      restored = true;
-      return replacement;
+      if (inPreviousCommentary) {
+        previousCommentaryOwned.add(block);
+      }
+      return [block];
     });
+  } else if (previousDisplay) {
+    const previousCommentary = new Set<unknown>(
+      readAssistantTextBlocksForPhase(
+        { ...params.message, content: previousDisplay },
+        "commentary",
+      ),
+    );
+    let inPreviousCommentary = false;
+    for (const block of previousDisplay) {
+      if (isAssistantTextContentBlockType(block.type)) {
+        inPreviousCommentary = previousCommentary.has(block);
+        if (inPreviousCommentary) {
+          previousCommentaryOwned.add(block);
+        }
+      } else if (inPreviousCommentary) {
+        previousCommentaryOwned.add(block);
+      }
+    }
   }
-  const retainedCommentary = new Set<unknown>(
-    previousDisplay
-      ? readAssistantTextBlocksForPhase({ ...params.message, content: original }, "commentary")
-      : [],
+  const commentaryBlocks = readAssistantTextBlocksForPhase(
+    { ...params.message, content: original },
+    "commentary",
   );
-  const authoredText = extractAssistantPhaseText(params.message);
+  const commentaryOwnedBlocks = new Set<unknown>([...commentaryBlocks, ...previousCommentaryOwned]);
+  const mediaSourceBlocks = new Set<AssistantDisplayContentBlock>();
+  for (const group of params.mediaBySource?.values() ?? []) {
+    for (const sourceBlock of group) {
+      const media = preparedBlocks.get(sourceBlock);
+      if (media) {
+        mediaSourceBlocks.add(media);
+      }
+    }
+  }
+  const preservedDeliveryCaptionBlocks = new Set<AssistantDisplayContentBlock>();
+  for (const sourceBlock of params.preservedDeliveryCaptions ?? []) {
+    const captionBlock = preparedBlocks.get(sourceBlock);
+    if (captionBlock) {
+      preservedDeliveryCaptionBlocks.add(captionBlock);
+    }
+  }
+  const excludedCaptionBlocks = new Set<AssistantDisplayContentBlock>([
+    ...mediaSourceBlocks,
+    ...preservedDeliveryCaptionBlocks,
+  ]);
   const nativeMirror = Boolean(
     readNonBlankString(transcriptEventRecord(params.message["__openclaw"])?.externalId),
   );
+  const emptyCaptions: ReturnType<typeof findAssistantCaptionBlocks> = {
+    blocks: [],
+    prefix: "",
+    usage: "",
+  };
   const matchCaption = (preserveTrailingWhitespace: boolean) => {
-    const caption =
-      authoredText &&
-      sanitizeAssistantDisplayText(
-        splitMediaFromOutput(authoredText, { preserveTrailingWhitespace }).text,
-      );
-    return caption
+    const caption = authoredText
+      ? sanitizeAssistantDisplayText(
+          splitMediaFromOutput(authoredText, { preserveTrailingWhitespace }).text,
+        )
+      : undefined;
+    return isCanonicalMediaEnrichment || caption
       ? findAssistantCaptionBlocks({
           content: prepared.content,
           caption,
           nativeMirror,
+          responsePrefix: params.responsePrefix,
           usageLine: params.responseUsageLine,
+          canonicalMedia: isCanonicalMediaEnrichment,
+          excludedBlocks: excludedCaptionBlocks,
         })
-      : { blocks: [], usage: "" };
+      : emptyCaptions;
   };
-  const preparedCaption = params.mediaBySource?.size ? matchCaption(false) : undefined;
+  const preparedCaption = deliveryCaptionEdited
+    ? emptyCaptions
+    : isCanonicalMediaEnrichment || params.mediaBySource?.size
+      ? matchCaption(false)
+      : undefined;
   const captions =
-    preparedCaption && !preparedCaption.blocks.length
+    preparedCaption &&
+    !preparedCaption.blocks.length &&
+    !isCanonicalMediaEnrichment &&
+    !deliveryCaptionEdited
       ? matchCaption(true)
-      : (preparedCaption ?? { blocks: [], usage: "" });
+      : (preparedCaption ?? emptyCaptions);
   const matchingCaptions = captions.blocks;
-  const retainOriginalText = params.retainOriginalText || matchingCaptions.length > 0;
-  let inCommentary = false;
+  const retainOriginalText =
+    !deliveryCaptionEdited &&
+    (params.retainOriginalText || isCanonicalMediaEnrichment || matchingCaptions.length > 0);
   const content: AssistantDisplayContentBlock[] = [];
   const seenText = new Set<string>();
   const consumedDisplay = new Set<AssistantDisplayContentBlock>(matchingCaptions);
   for (const block of original) {
-    if (block.type === "text") {
-      inCommentary = retainedCommentary.has(block);
-    }
-    if (inCommentary || block.type === "thinking" || block.type === "toolCall") {
+    if (
+      commentaryOwnedBlocks.has(block) ||
+      block.type === "thinking" ||
+      block.type === "toolCall"
+    ) {
       content.push(block);
       continue;
     }
-    if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
+    if (deliveryCaptionEdited) {
+      continue;
+    }
+    let parsedMedia: ReturnType<typeof splitMediaFromOutput> | undefined;
+    if (
+      isAssistantTextContentBlockType(block.type) &&
+      typeof block.text === "string" &&
+      params.mediaBySource
+    ) {
       const mediaBySource = params.mediaBySource;
       const split = splitAssistantMediaText(block.text, (source) =>
         mediaBySource.get(normalizeMediaReferenceForComparison(source)),
       );
       const parsed = split.parsed;
+      parsedMedia = parsed;
       const segments = split.segments ?? [];
       const visibleText = sanitizeAssistantDisplayText(parsed.text);
       const hasManagedSlot = (parsed.segments ?? []).some(
@@ -427,8 +628,10 @@ export function buildAssistantDisplayRewrite(params: {
       );
       const matchingText = prepared.content.filter(
         (candidate) =>
-          candidate.type === "text" &&
+          isAssistantTextContentBlockType(candidate.type) &&
           typeof candidate.text === "string" &&
+          candidate.openclawStatusNotice !== true &&
+          !excludedCaptionBlocks.has(candidate) &&
           sanitizeAssistantDisplayText(candidate.text) === visibleText,
       );
       if (hasManagedSlot && (retainOriginalText || matchingText.length > 0 || !visibleText)) {
@@ -447,8 +650,7 @@ export function buildAssistantDisplayRewrite(params: {
           } else {
             const text = sanitizeAssistantDisplayText(segment.text, { preserveBoundaries: true });
             if (text) {
-              const { textSignature: _textSignature, ...rest } = block;
-              content.push({ ...rest, text });
+              content.push(withPreservedPhaseTextSignature(block, text));
             }
           }
         }
@@ -468,19 +670,19 @@ export function buildAssistantDisplayRewrite(params: {
       }
     }
     if (
-      block.type !== "text" ||
+      !isAssistantTextContentBlockType(block.type) ||
       typeof block.text !== "string" ||
       (!retainOriginalText &&
         !prepared.content.some(
-          (candidate) => candidate.type === "text" && candidate.text === block.text,
+          (candidate) =>
+            !excludedCaptionBlocks.has(candidate) &&
+            isAssistantTextContentBlockType(candidate.type) &&
+            candidate.text === block.text,
         ))
     ) {
       continue;
     }
-    const splitText = splitMediaFromOutput(block.text).text;
-    if (splitText === block.text && /\bMEDIA:/iu.test(block.text)) {
-      continue;
-    }
+    const splitText = (parsedMedia ?? splitMediaFromOutput(block.text)).text;
     const text = sanitizeAssistantDisplayText(splitText, {
       preserveBoundaries: true,
     });
@@ -488,20 +690,350 @@ export function buildAssistantDisplayRewrite(params: {
       if (text === block.text) {
         content.push(block);
       } else {
-        const { textSignature: _textSignature, ...rest } = block;
-        content.push({ ...rest, text });
+        content.push(withPreservedPhaseTextSignature(block, text));
       }
       seenText.add(text);
     } else if (previousDisplay) {
       content.push({ ...block, text: "" });
     }
   }
-  appendCaptionUsage(content, captions.usage);
+  const captionDecorationExcluded = new Set<unknown>([
+    ...commentaryOwnedBlocks,
+    ...excludedCaptionBlocks,
+  ]);
+  if (deliveryCaptionEdited) {
+    const editablePreparedTexts = prepared.content.filter(
+      (candidate): candidate is AssistantDisplayTextBlock =>
+        isAssistantDisplayTextBlock(candidate) &&
+        candidate.text.trim().length > 0 &&
+        candidate.openclawStatusNotice !== true &&
+        !excludedCaptionBlocks.has(candidate) &&
+        !consumedDisplay.has(candidate),
+    );
+    if (editablePreparedTexts.length === 1) {
+      const editedBlock = editablePreparedTexts[0]!;
+      const finalSource = Array.isArray(params.message.content)
+        ? params.message
+        : { ...params.message, content: modelContent };
+      const sourceCommentary = new Set<unknown>(
+        readAssistantTextBlocksForPhase(finalSource, "commentary"),
+      );
+      const authoredSlotBlocks = modelContent.filter(
+        (block): block is AssistantDisplayTextBlock =>
+          isAssistantDisplayTextBlock(block) && !sourceCommentary.has(block),
+      );
+      const mediaBySource = params.mediaBySource;
+      const edit = params.deliveryCaptionEdit;
+      const originalDelivered = edit
+        ? (sanitizeAssistantDisplayText(edit.originalText)?.trim() ?? "")
+        : "";
+      const hasRecordedAdditiveWrap = Boolean(
+        edit && (edit.prependedPrefix !== undefined || edit.appendedSuffix !== undefined),
+      );
+      let additiveMatchPos = -1;
+      if (originalDelivered.length > 0) {
+        if (hasRecordedAdditiveWrap) {
+          const expectedPrefixText = edit?.prependedPrefix ?? "";
+          const expectedSuffixText = edit?.appendedSuffix ?? "";
+          if (
+            editedBlock.text.startsWith(expectedPrefixText) &&
+            editedBlock.text.endsWith(expectedSuffixText)
+          ) {
+            const candidateStart = expectedPrefixText.length;
+            const candidateEnd = editedBlock.text.length - expectedSuffixText.length;
+            if (
+              candidateEnd >= candidateStart &&
+              editedBlock.text.slice(candidateStart, candidateEnd).trim() === originalDelivered
+            ) {
+              additiveMatchPos = editedBlock.text.indexOf(originalDelivered, candidateStart);
+            }
+          }
+        }
+        if (additiveMatchPos < 0) {
+          additiveMatchPos = findBoundaryAnchoredIndex(editedBlock.text, originalDelivered, 0);
+        }
+      }
+      if (additiveMatchPos >= 0 && authoredSlotBlocks.length > 0) {
+        const addedPrefix = editedBlock.text.slice(0, additiveMatchPos);
+        const addedSuffix = editedBlock.text.slice(additiveMatchPos + originalDelivered.length);
+        let placedAnyMedia = false;
+        let firstSavedTextIndex = -1;
+        for (const authoredBlock of authoredSlotBlocks) {
+          if (mediaBySource?.size) {
+            const split = splitAssistantMediaText(authoredBlock.text, (source) =>
+              mediaBySource.get(normalizeMediaReferenceForComparison(source)),
+            );
+            const hasManagedSlot = (split.parsed.segments ?? []).some(
+              (segment) =>
+                segment.type === "media" &&
+                mediaBySource.has(normalizeMediaReferenceForComparison(segment.url)),
+            );
+            if (hasManagedSlot) {
+              for (const segment of split.segments ?? []) {
+                if (segment.type === "media") {
+                  const group = mediaBySource.get(
+                    normalizeMediaReferenceForComparison(segment.url),
+                  );
+                  for (const sourceBlock of group ?? []) {
+                    const media = preparedBlocks.get(sourceBlock);
+                    if (media && !consumedDisplay.has(media)) {
+                      content.push(media);
+                      consumedDisplay.add(media);
+                      placedAnyMedia = true;
+                    }
+                  }
+                } else {
+                  const segmentText = sanitizeAssistantDisplayText(segment.text, {
+                    preserveBoundaries: true,
+                  });
+                  if (segmentText) {
+                    if (firstSavedTextIndex < 0) {
+                      firstSavedTextIndex = content.length;
+                    }
+                    content.push(withPreservedPhaseTextSignature(authoredBlock, segmentText));
+                    seenText.add(segmentText);
+                  }
+                }
+              }
+              for (const source of split.kept) {
+                for (const sourceBlock of mediaBySource.get(
+                  normalizeMediaReferenceForComparison(source),
+                ) ?? []) {
+                  const media = preparedBlocks.get(sourceBlock);
+                  if (media) {
+                    consumedDisplay.add(media);
+                  }
+                }
+              }
+              continue;
+            }
+          }
+          const plainText = sanitizeAssistantDisplayText(
+            splitMediaFromOutput(authoredBlock.text).text,
+            { preserveBoundaries: true },
+          );
+          if (plainText) {
+            if (firstSavedTextIndex < 0) {
+              firstSavedTextIndex = content.length;
+            }
+            content.push(
+              plainText === authoredBlock.text
+                ? authoredBlock
+                : withPreservedPhaseTextSignature(authoredBlock, plainText),
+            );
+            seenText.add(plainText);
+            if (!placedAnyMedia && authoredBlock === authoredSlotBlocks[0]) {
+              for (const candidate of prepared.content) {
+                if (
+                  !consumedDisplay.has(candidate) &&
+                  !isAssistantTextContentBlockType(candidate.type) &&
+                  candidate.type !== "thinking" &&
+                  candidate.type !== "toolCall"
+                ) {
+                  content.push(candidate);
+                  consumedDisplay.add(candidate);
+                  placedAnyMedia = true;
+                }
+              }
+            }
+          }
+        }
+        consumedDisplay.add(editedBlock);
+        const rawPrefix = params.responsePrefix?.trimStart() ?? "";
+        const expectedPrefix =
+          rawPrefix.trim().length > 0
+            ? rawPrefix.endsWith(" ")
+              ? rawPrefix
+              : `${rawPrefix} `
+            : "";
+        const restoredResponsePrefix =
+          expectedPrefix &&
+          originalDelivered.startsWith(expectedPrefix) &&
+          !addedPrefix.startsWith(expectedPrefix)
+            ? expectedPrefix
+            : "";
+        if (restoredResponsePrefix) {
+          prependCaptionPrefix(content, restoredResponsePrefix, captionDecorationExcluded);
+        }
+        if (addedPrefix.trim()) {
+          if (firstSavedTextIndex >= 0) {
+            const firstBlock = content[firstSavedTextIndex];
+            if (firstBlock && isAssistantDisplayTextBlock(firstBlock)) {
+              content[firstSavedTextIndex] = {
+                ...firstBlock,
+                text: `${addedPrefix}${firstBlock.text}`,
+              };
+            }
+          } else {
+            const insertAt = content.findIndex((block) => !commentaryOwnedBlocks.has(block));
+            const prefixBlock = withPreservedPhaseTextSignature(
+              authoredSlotBlocks[0]!,
+              addedPrefix.trim(),
+            );
+            if (insertAt >= 0) {
+              content.splice(insertAt, 0, prefixBlock);
+            } else {
+              content.push(prefixBlock);
+            }
+          }
+        }
+        const usageLine =
+          params.responseUsageLine && params.responseUsageLine.trim().length > 0
+            ? params.responseUsageLine
+            : "";
+        const preparedUsageLine = usageLine.trimEnd();
+        const restoredUsageSuffix =
+          usageLine &&
+          (originalDelivered.endsWith(`\n${usageLine}`) ||
+            originalDelivered.endsWith(`\n${preparedUsageLine}`) ||
+            originalDelivered === usageLine ||
+            originalDelivered === preparedUsageLine) &&
+          !hasExactDisplayBlockOrLine(content, usageLine, captionDecorationExcluded)
+            ? `\n${usageLine}`
+            : "";
+        if (restoredUsageSuffix) {
+          appendCaptionUsage(content, restoredUsageSuffix, captionDecorationExcluded);
+        }
+        const trailingAddition = addedSuffix.trim();
+        if (
+          trailingAddition &&
+          !hasExactDisplayBlockOrLine(content, trailingAddition, captionDecorationExcluded)
+        ) {
+          const isInlineSuffix = !/^\r?\n/.test(addedSuffix);
+          let attachedInline = false;
+          if (isInlineSuffix) {
+            const lastOriginalLine = originalDelivered
+              .split("\n")
+              .map((line) => line.trim())
+              .findLast((line) => line.length > 0);
+            if (lastOriginalLine) {
+              for (let idx = content.length - 1; idx >= 0; idx -= 1) {
+                const block = content[idx];
+                if (
+                  !block ||
+                  captionDecorationExcluded.has(block) ||
+                  !isAssistantDisplayTextBlock(block)
+                ) {
+                  continue;
+                }
+                const trimmedEnd = block.text.trimEnd();
+                if (trimmedEnd.endsWith(lastOriginalLine)) {
+                  const trailingWs = block.text.slice(trimmedEnd.length);
+                  content[idx] = {
+                    ...block,
+                    text: `${trimmedEnd}${addedSuffix}${trailingWs}`,
+                  };
+                  attachedInline = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (!attachedInline) {
+            const tailSource = authoredSlotBlocks.at(-1)!;
+            content.push(withPreservedPhaseTextSignature(tailSource, trailingAddition));
+            seenText.add(trailingAddition);
+          }
+        }
+      } else {
+        let matchedAuthoredBlock: AssistantDisplayTextBlock | undefined;
+        let intactAuthoredCaption = false;
+        const explicitTrailingSuffix =
+          edit?.appendedSuffix && editedBlock.text.endsWith(edit.appendedSuffix)
+            ? edit.appendedSuffix
+            : undefined;
+        if (mediaBySource?.size) {
+          for (const authoredBlock of authoredSlotBlocks) {
+            const split = splitAssistantMediaText(authoredBlock.text, (source) =>
+              mediaBySource.get(normalizeMediaReferenceForComparison(source)),
+            );
+            const authoredCaption = sanitizeAssistantDisplayText(split.parsed.text);
+            const reconstructed = reconstructEditedInlineMediaSlots({
+              segments: split.segments ?? [],
+              authoredText: authoredCaption,
+              editedText: editedBlock.text,
+              explicitTrailingSuffix,
+              sourceBlock: authoredBlock,
+              resolveMedia: (source) => {
+                const group = mediaBySource.get(normalizeMediaReferenceForComparison(source));
+                const available: AssistantDisplayContentBlock[] = [];
+                for (const sourceBlock of group ?? []) {
+                  const media = preparedBlocks.get(sourceBlock);
+                  if (media && !consumedDisplay.has(media)) {
+                    available.push(media);
+                  }
+                }
+                return available;
+              },
+            });
+            if (!reconstructed) {
+              continue;
+            }
+            matchedAuthoredBlock = authoredBlock;
+            intactAuthoredCaption = Boolean(
+              authoredCaption && hasBoundaryAnchoredText(editedBlock.text, authoredCaption),
+            );
+            content.push(...reconstructed.blocks);
+            consumedDisplay.add(editedBlock);
+            for (const media of reconstructed.placedMedia) {
+              consumedDisplay.add(media);
+            }
+            for (const source of split.kept) {
+              for (const sourceBlock of mediaBySource.get(
+                normalizeMediaReferenceForComparison(source),
+              ) ?? []) {
+                const media = preparedBlocks.get(sourceBlock);
+                if (media) {
+                  consumedDisplay.add(media);
+                }
+              }
+            }
+            break;
+          }
+        }
+        if (!matchedAuthoredBlock) {
+          for (const authoredBlock of authoredSlotBlocks) {
+            const authoredCaption = sanitizeAssistantDisplayText(
+              splitMediaFromOutput(authoredBlock.text).text,
+            );
+            if (authoredCaption && hasBoundaryAnchoredText(editedBlock.text, authoredCaption)) {
+              matchedAuthoredBlock = authoredBlock;
+              intactAuthoredCaption = true;
+              content.push(editedBlock);
+              seenText.add(editedBlock.text);
+              break;
+            }
+          }
+        }
+        if (intactAuthoredCaption && matchedAuthoredBlock) {
+          for (const extraBlock of authoredSlotBlocks) {
+            if (extraBlock === matchedAuthoredBlock) {
+              continue;
+            }
+            const extraText = sanitizeAssistantDisplayText(
+              splitMediaFromOutput(extraBlock.text).text,
+              { preserveBoundaries: true },
+            );
+            if (extraText && !hasExactDisplayBlockOrLine([editedBlock], extraText)) {
+              content.push(
+                extraText === extraBlock.text
+                  ? extraBlock
+                  : withPreservedPhaseTextSignature(extraBlock, extraText),
+              );
+              seenText.add(extraText);
+            }
+          }
+        }
+      }
+    }
+  }
+  prependCaptionPrefix(content, captions.prefix, captionDecorationExcluded);
+  appendCaptionUsage(content, captions.usage, captionDecorationExcluded);
   for (const block of prepared.content) {
     if (
-      block.type === "text" &&
+      isAssistantTextContentBlockType(block.type) &&
       typeof block.text === "string" &&
-      !seenText.has(block.text) &&
+      (!seenText.has(block.text) || preservedDeliveryCaptionBlocks.has(block)) &&
       !consumedDisplay.has(block)
     ) {
       content.push(block);
@@ -510,10 +1042,14 @@ export function buildAssistantDisplayRewrite(params: {
   return {
     ...prepared,
     content: params.message.content,
-    [ASSISTANT_DISPLAY_CONTENT_FIELD]: mergeAssistantDisplayContent(
-      content,
-      prepared.content.filter((block) => !consumedDisplay.has(block)),
-      retainedCommentary,
+    [ASSISTANT_DISPLAY_CONTENT_FIELD]: finalizePhasedAssistantDisplayContent(
+      mergeAssistantDisplayContent(
+        content,
+        prepared.content.filter((block) => !consumedDisplay.has(block)),
+        commentaryOwnedBlocks,
+        preservedDeliveryCaptionBlocks,
+      ),
+      commentaryOwnedBlocks,
     ),
   };
 }
@@ -607,7 +1143,9 @@ function extractAssistantTranscriptText(message: Record<string, unknown>): strin
   const text = content
     .map((value) => {
       const block = asOptionalObjectRecord(value);
-      return block?.type === "text" && typeof block.text === "string" ? block.text.trim() : "";
+      return isAssistantTextContentBlockType(block?.type) && typeof block?.text === "string"
+        ? block.text.trim()
+        : "";
     })
     .filter(Boolean)
     .join("\n")
@@ -843,6 +1381,10 @@ export async function rewriteSourceReplyTranscriptMirrors(params: {
 export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: boolean;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
+  responsePrefix?: string;
   responseUsageLine?: string;
   idempotencyKey: string;
   managedMediaUrls?: readonly string[];
@@ -868,6 +1410,10 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
                 message: target.message,
                 displayContent: params.content,
                 mediaBySource: params.mediaBySource,
+                preservedDeliveryCaptions: params.preservedDeliveryCaptions,
+                deliveryCaptionEdited: params.deliveryCaptionEdited,
+                deliveryCaptionEdit: params.deliveryCaptionEdit,
+                responsePrefix: params.responsePrefix,
                 responseUsageLine: params.responseUsageLine,
                 managedMediaUrls: params.managedMediaUrls,
                 ttsSupplement: params.ttsSupplement,
@@ -888,6 +1434,10 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
   assistantMessageIndex: number;
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: boolean;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
+  responsePrefix?: string;
   responseUsageLine?: string;
   expectedGeneration: string | null;
   mediaUrls: readonly string[];
@@ -917,6 +1467,10 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
         message: target.message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
+        preservedDeliveryCaptions: params.preservedDeliveryCaptions,
+        deliveryCaptionEdited: params.deliveryCaptionEdited,
+        deliveryCaptionEdit: params.deliveryCaptionEdit,
+        responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
         retainOriginalText: true,
@@ -939,7 +1493,12 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
 export async function enrichAssistantTranscriptMediaForRun(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
+  deliveryCaptionEdited?: boolean;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
+  responsePrefix?: string;
   responseUsageLine?: string;
+  expectedTargetMessageId?: string;
   mediaUrls: readonly string[];
   runId: string;
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
@@ -951,17 +1510,38 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
     readSource: params.readSource,
     runId: params.runId,
     expectedLifecycleRevision: params.expectedLifecycleRevision,
-    rewriteMessage: (message) => ({
-      ...buildAssistantDisplayRewrite({
-        message,
-        displayContent: params.content,
-        mediaBySource: params.mediaBySource,
-        responseUsageLine: params.responseUsageLine,
-        managedMediaUrls: params.mediaUrls,
-        retainOriginalText: true,
-      }),
-      content: message.content,
-    }),
+    rewriteMessage: (message, messageId) => {
+      const targetRowMismatched =
+        Boolean(params.expectedTargetMessageId) &&
+        Boolean(messageId) &&
+        messageId !== params.expectedTargetMessageId;
+      const preservedDeliveryCaptions = targetRowMismatched
+        ? new Set<AssistantDisplayContentBlock>([
+            ...(params.preservedDeliveryCaptions ?? []),
+            ...params.content.filter(
+              (block) =>
+                isAssistantTextContentBlockType(block.type) &&
+                typeof block.text === "string" &&
+                block.openclawStatusNotice !== true,
+            ),
+          ])
+        : params.preservedDeliveryCaptions;
+      return {
+        ...buildAssistantDisplayRewrite({
+          message,
+          displayContent: params.content,
+          mediaBySource: params.mediaBySource,
+          preservedDeliveryCaptions,
+          deliveryCaptionEdited: targetRowMismatched ? false : params.deliveryCaptionEdited,
+          deliveryCaptionEdit: targetRowMismatched ? undefined : params.deliveryCaptionEdit,
+          responsePrefix: targetRowMismatched ? undefined : params.responsePrefix,
+          responseUsageLine: targetRowMismatched ? undefined : params.responseUsageLine,
+          managedMediaUrls: params.mediaUrls,
+          retainOriginalText: true,
+        }),
+        content: message.content,
+      };
+    },
   });
 }
 

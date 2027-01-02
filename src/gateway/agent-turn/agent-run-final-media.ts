@@ -1,11 +1,13 @@
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -181,16 +183,69 @@ export async function finalizeAgentRunMedia(
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
         return;
       }
-      const { persistedAssistantContent: content, mediaBySource } =
-        await prepareWebchatReplyMediaForDisplay({
-          scope: prepared,
-          storePath: scope.storePath,
-          inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
-          abortSignal: params.abortSignal,
-          logGateway: params.logGateway,
-          includeSensitiveMedia: false,
-          includeSensitiveDisplay: false,
-        });
+      const runPayloads = reply.payloads.filter((payload) => {
+        const meta = getReplyPayloadMetadata(payload);
+        return !meta?.sourceReplyTranscriptMirror && meta?.precedingInputAnswer !== true;
+      });
+      const targetAssistantPayload = runPayloads.findLast(
+        (payload) => getReplyPayloadMetadata(payload)?.assistantMessageIndex !== undefined,
+      );
+      const targetAssistantMessageIndex = targetAssistantPayload
+        ? getReplyPayloadMetadata(targetAssistantPayload)?.assistantMessageIndex
+        : undefined;
+      const lastRunPayload = runPayloads.at(-1);
+      const terminalPayloadOutsideMediaPlan =
+        targetAssistantMessageIndex === undefined &&
+        lastRunPayload !== undefined &&
+        createStructuredOutboundPayloadPlan([lastRunPayload]).every(
+          ({ parts }) => parts.mediaUrls.length === 0,
+        );
+      const targetOwnedEntries = terminalPayloadOutsideMediaPlan
+        ? []
+        : uncommitted.filter((entry) => {
+            const meta = getReplyPayloadMetadata(entry.payload);
+            return (
+              !meta?.sourceReplyTranscriptMirror &&
+              meta?.precedingInputAnswer !== true &&
+              (targetAssistantMessageIndex === undefined ||
+                meta?.assistantMessageIndex === undefined ||
+                meta.assistantMessageIndex === targetAssistantMessageIndex)
+            );
+          });
+      const targetCommittedMessageIds = new Set(
+        targetOwnedEntries
+          .map(
+            (entry) =>
+              getReplyPayloadMetadata(entry.payload)?.assistantTranscriptSource?.committedMessageId,
+          )
+          .filter((id): id is string => Boolean(id)),
+      );
+      const expectedTargetMessageId =
+        targetCommittedMessageIds.size === 1 ? [...targetCommittedMessageIds][0] : undefined;
+      const targetResponsePrefix = targetOwnedEntries
+        .map((entry) => getReplyPayloadMetadata(entry.payload)?.responsePrefix)
+        .find((prefix): prefix is string => Boolean(prefix));
+      const targetResponseUsageLine = targetOwnedEntries
+        .map((entry) => getReplyPayloadMetadata(entry.payload)?.responseUsageLine)
+        .findLast((usageLine): usageLine is string => Boolean(usageLine));
+      const {
+        persistedAssistantContent: content,
+        mediaBySource,
+        preservedDeliveryCaptions,
+        deliveryCaptionEdited,
+        deliveryCaptionEdit,
+      } = await prepareWebchatReplyMediaForDisplay({
+        scope: prepared,
+        storePath: scope.storePath,
+        inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
+        abortSignal: params.abortSignal,
+        logGateway: params.logGateway,
+        includeSensitiveMedia: false,
+        includeSensitiveDisplay: false,
+        targetAssistantMessageIndex,
+        preservePrecedingInputAnswers: true,
+        preserveAllDeliveryCaptions: terminalPayloadOutsideMediaPlan,
+      });
       if (!content || !hasAssistantDisplayMediaContent(content)) {
         throw new Error("WebChat final media could not be prepared");
       }
@@ -205,8 +260,14 @@ export async function finalizeAgentRunMedia(
               readSource: prepared.readSource,
               runId,
               expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+              expectedTargetMessageId,
               content,
               mediaBySource,
+              preservedDeliveryCaptions,
+              deliveryCaptionEdited,
+              deliveryCaptionEdit,
+              responsePrefix: targetResponsePrefix,
+              responseUsageLine: targetResponseUsageLine,
               mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
             }),
         );
