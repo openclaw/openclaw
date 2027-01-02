@@ -2222,13 +2222,16 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
             key(cycle, "stream"),
             sharedStore,
           );
-          if (cycle === 0 && !suspended) {
-            expect(beforeShutdown).not.toHaveProperty("resumeAfterRestart");
-          } else {
-            expect(beforeShutdown?.resumeAfterRestart).toMatchObject({
-              admittedSource: { kind: "gateway" },
+          const recovery = beforeShutdown?.resumeAfterRestart;
+          expect(recovery).toMatchObject({ admittedSource: { kind: "gateway" } });
+          expect(recovery).not.toHaveProperty("operatorSource");
+          if (mode === "SIGTERM") {
+            assert(beforeShutdown?.lifecycleRunId, "Stream must retain its active run");
+            expect(recovery).toMatchObject({
+              sourceRunId: beforeShutdown.lifecycleRunId,
+              admittedSource: { snapshot: { profileId: profile.id } },
+              route: { channel: "webchat" },
             });
-            expect(beforeShutdown?.resumeAfterRestart).not.toHaveProperty("operatorSource");
           }
           provider.restart();
           const started = Date.now();
