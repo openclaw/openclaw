@@ -1842,7 +1842,6 @@ extension OpenClawChatComposer {
             return pick
         }
         viewModel.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
-            let limits = await viewModel.transport.attachmentLimits() ?? .legacyClientFallback
             await OpenClawChatViewModel.runOrderedConcurrentBatch(
                 count: picks.count,
                 shouldContinue: { self.viewModel === viewModel && viewModel.isCurrentSession(owner.session) },
@@ -1866,7 +1865,7 @@ extension OpenClawChatComposer {
                     case .deferred:
                         await pick.load(owner: owner)
                     case let .value(prepared):
-                        pick.commitPreparedImage(prepared, limits: limits, owner: owner)
+                        await pick.commitPreparedImage(prepared, owner: owner)
                     }
                 })
             self.pickerItems = []

@@ -70,9 +70,8 @@ struct OpenClawPhotosPick {
         }
         owner.viewModel.beginAttachmentStaging()
         defer { owner.viewModel.endAttachmentStaging() }
-        let limits = await owner.viewModel.transport.attachmentLimits() ?? .legacyClientFallback
         let prepared = await Self.prepareImage(item: self.item, type: self.type, baseName: self.baseName)
-        self.commitPreparedImage(prepared, limits: limits, owner: owner)
+        await self.commitPreparedImage(prepared, owner: owner)
     }
 
     nonisolated static func prepareImage(
@@ -97,11 +96,12 @@ struct OpenClawPhotosPick {
 
     func commitPreparedImage(
         _ prepared: PreparedImage,
-        limits: GatewayAttachmentLimits,
-        owner: OpenClawChatAttachmentCaptureOwner)
+        owner: OpenClawChatAttachmentCaptureOwner) async
     {
         switch prepared {
         case let .image(outcome):
+            let limits = await owner.viewModel.transport.attachmentLimits() ?? .legacyClientFallback
+            guard !owner.viewModel.isAttachmentPreparationRemoved(self.preparation) else { return }
             owner.viewModel.commitPreparedImage(
                 outcome,
                 limits: limits,

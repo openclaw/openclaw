@@ -1005,46 +1005,65 @@ final class ChatViewModelAttachmentTests: XCTestCase {
     }
 
     @MainActor
-    func testOrderedConcurrentBatchAdvancesPastSkippedAndDeferredAndBoundsWindow() async throws {
+    func testBatchURLAttachmentsSkipRemovedLeadingPreparationAndDeferNonImages() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        // Test 1: Removed tile at index 0 inside loadAttachments(urls:) must not stall surviving files.
         let jpeg = try makeChatAttachmentJPEG(width: 400, height: 300)
-        let urls = try (0..<3).map { index -> URL in
-            let url = dir.appendingPathComponent("keep-\(index).jpg")
-            try jpeg.write(to: url)
-            return url
-        }
+        let img0 = dir.appendingPathComponent("removed-0.jpg")
+        let doc1 = dir.appendingPathComponent("note-1.txt")
+        let img2 = dir.appendingPathComponent("keep-2.jpg")
+        try jpeg.write(to: img0)
+        try Data("hello".utf8).write(to: doc1)
+        try jpeg.write(to: img2)
+
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
         defer { viewModel.detachTransport() }
-        // A non-nil preparation ID absent from preparingAttachments models a tile removed before its worker starts.
         let preps: [UUID?] = [UUID(), nil, nil]
-        await viewModel.loadAttachments(urls: urls, preparations: preps)
-        XCTAssertEqual(viewModel.attachments.map(\.fileName), ["keep-1.jpg", "keep-2.jpg"])
+        await viewModel.loadAttachments(urls: [img0, doc1, img2], preparations: preps)
+        XCTAssertEqual(viewModel.attachments.map(\.fileName), ["note-1.txt", "keep-2.jpg"])
+    }
 
-        // Test 2: Scheduler advances past deferred/skipped indices in order and caps launch window when index 0 blocks.
+    @MainActor
+    func testOrderedConcurrentBatchBoundsCompletedBufferedResultsAndChecksOwnerBeforeLaunch() async {
+        var retiredLaunches = 0
+        await OpenClawChatViewModel.runOrderedConcurrentBatch(
+            count: 3,
+            maxWindow: 2,
+            shouldContinue: { false },
+            step: { _ -> OpenClawChatViewModel.OrderedAttachmentStep<Int> in
+                retiredLaunches += 1
+                return .run { 0 }
+            },
+            commit: { _, _ in })
+        XCTAssertEqual(retiredLaunches, 0)
+
         var launched: [Int] = []
         var committed: [String] = []
         let (releaseStream, releaseGate) = AsyncStream<Void>.makeStream()
-        let (startedStream, startedGate) = AsyncStream<Void>.makeStream()
+        let (headStartedStream, headStartedGate) = AsyncStream<Void>.makeStream()
+        let (secondDoneStream, secondDoneGate) = AsyncStream<Void>.makeStream()
         let task = Task { @MainActor in
             await OpenClawChatViewModel.runOrderedConcurrentBatch(
                 count: 6,
                 maxWindow: 3,
                 shouldContinue: { true },
                 step: { index -> OpenClawChatViewModel.OrderedAttachmentStep<Int> in
-                    if index == 1 { return .deferSequential }
-                    if index == 2 { return .skip }
+                    if index == 2 { return .deferSequential }
+                    if index == 3 { return .skip }
                     launched.append(index)
                     return .run {
                         if index == 0 {
-                            startedGate.yield()
-                            startedGate.finish()
+                            headStartedGate.yield()
+                            headStartedGate.finish()
                             for await _ in releaseStream {
                                 break
                             }
+                        }
+                        if index == 1 {
+                            secondDoneGate.yield()
+                            secondDoneGate.finish()
                         }
                         return index
                     }
@@ -1057,15 +1076,19 @@ final class ChatViewModelAttachmentTests: XCTestCase {
                     }
                 })
         }
-        for await _ in startedStream {
+        for await _ in headStartedStream {
             break
         }
-        // With maxWindow == 3 and index 0 blocked, indices 3..5 must not launch before index 0 commits.
-        XCTAssertEqual(launched, [0])
+        for await _ in secondDoneStream {
+            break
+        }
+        await Task.yield()
+        XCTAssertEqual(launched, [0, 1])
+        XCTAssertEqual(committed, [])
         releaseGate.yield()
         releaseGate.finish()
         await task.value
-        XCTAssertEqual(launched, [0, 3, 4, 5])
-        XCTAssertEqual(committed, ["val-0", "defer-1", "skip-2", "val-3", "val-4", "val-5"])
+        XCTAssertEqual(launched, [0, 1, 4, 5])
+        XCTAssertEqual(committed, ["val-0", "val-1", "defer-2", "skip-3", "val-4", "val-5"])
     }
 }

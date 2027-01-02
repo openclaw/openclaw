@@ -129,9 +129,8 @@ struct OpenClawRecentPhotoPick {
         }
         owner.viewModel.beginAttachmentStaging()
         defer { owner.viewModel.endAttachmentStaging() }
-        let limits = await owner.viewModel.transport.attachmentLimits() ?? .legacyClientFallback
         let prepared = await Self.prepareImage(asset: self.asset, baseName: self.baseName)
-        self.commitPreparedImage(prepared, limits: limits, owner: owner)
+        await self.commitPreparedImage(prepared, owner: owner)
     }
 
     enum PreparedImage: Sendable {
@@ -171,11 +170,12 @@ struct OpenClawRecentPhotoPick {
 
     func commitPreparedImage(
         _ prepared: PreparedImage,
-        limits: GatewayAttachmentLimits,
-        owner: OpenClawChatAttachmentCaptureOwner)
+        owner: OpenClawChatAttachmentCaptureOwner) async
     {
         switch prepared {
         case let .image(outcome):
+            let limits = await owner.viewModel.transport.attachmentLimits() ?? .legacyClientFallback
+            guard !owner.viewModel.isAttachmentPreparationRemoved(self.preparation) else { return }
             owner.viewModel.commitPreparedImage(
                 outcome,
                 limits: limits,
@@ -210,7 +210,6 @@ extension OpenClawChatViewModel {
             return pick
         }
         self.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
-            let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
             await Self.runOrderedConcurrentBatch(
                 count: picks.count,
                 shouldContinue: { self.isCurrentSession(owner.session) },
@@ -231,7 +230,7 @@ extension OpenClawChatViewModel {
                     case .deferred:
                         await pick.load(owner: owner)
                     case let .value(prepared):
-                        pick.commitPreparedImage(prepared, limits: limits, owner: owner)
+                        await pick.commitPreparedImage(prepared, owner: owner)
                     }
                 })
         }
