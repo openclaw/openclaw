@@ -40,7 +40,7 @@ const PLUGIN_RELOAD_RECOVERY_TIMEOUT_MS = 60_000;
 
 function logRetainedReferences(
   instances: readonly PluginInstanceHandle[],
-  phase: "queued" | "timeout",
+  phase: "deferred" | "queued" | "timeout",
   log: Pick<ReturnType<typeof createSubsystemLogger>, "info" | "warn">,
 ): void {
   const selected = instances
@@ -579,6 +579,8 @@ export function createPluginReloadCleanup({
               : instance.retainedWorkCount || instance.ordinaryCallCount,
           ))
       ) {
+        // Name the holders: the deferred retry waits until every one of them goes idle.
+        logRetainedReferences(instances, "deferred", log);
         throw new PluginAdmittedWorkDeferredError(
           `Plugin ${[...pluginIds].join(", ")} reload is waiting for retained work, calls, or previous-generation cleanup; the previous plugin configuration remains active.`,
           instances,
