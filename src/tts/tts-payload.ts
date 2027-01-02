@@ -1,5 +1,6 @@
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import {
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   markReplyPayloadAsTtsSupplement,
   type ReplyPayload,
@@ -11,9 +12,15 @@ import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { resolveSendableOutboundReplyParts } from "../infra/outbound/reply-payload-parts.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
+import { trimTextPreservingCode } from "../shared/text/trim-code-text.js";
 import { truncateUtf16Safe } from "../utils.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
-import { parseTtsDirectives, resolveTtsDirectiveFacts } from "./directives.js";
+import { extractTtsDirectiveFacts } from "./directive-facts.js";
+import { resolveTtsDirectiveFacts } from "./directives.js";
+import {
+  applySpeechOffVisibleFallback,
+  stripTtsDirectivesForTextDelivery,
+} from "./payload-directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { isCodeHeavySpeechText, normalizeSpeechText } from "./speech-text.js";
@@ -136,8 +143,15 @@ export async function maybeApplyTtsToPayloadCore(
   });
   const ttsMetadata = getReplyPayloadMetadata(params.payload);
   const explicitTts = ttsMetadata?.ttsExplicit === true;
-  if (!explicitTts && (autoMode === "off" || ttsMetadata?.commandReply)) {
+  if (!explicitTts && ttsMetadata?.commandReply) {
     return params.payload;
+  }
+  if (!explicitTts && autoMode === "off") {
+    return stripTtsDirectivesForTextDelivery({
+      payload: params.payload,
+      channel: params.channel,
+      kind: params.kind,
+    });
   }
   const activeProvider = await resolveTtsProviderAsync(config, prefsPath);
 
@@ -148,34 +162,52 @@ export async function maybeApplyTtsToPayloadCore(
     providerConfigs: config.providerConfigs,
     preferredProviderId: activeProvider,
   };
-  const directives =
+  const extracted =
     ttsMetadata?.tts || ttsMetadata?.ttsDirectivesParsed
-      ? {
-          cleanedText: text,
-          ...resolveTtsDirectiveFacts(ttsMetadata.tts, config.modelOverrides, directiveOptions),
-        }
-      : parseTtsDirectives(text, config.modelOverrides, directiveOptions);
+      ? undefined
+      : extractTtsDirectiveFacts(text);
+  const effectiveFacts = extracted ? extracted.facts : ttsMetadata?.tts;
+  const directives = {
+    cleanedText: extracted ? extracted.cleanedText : text,
+    ...resolveTtsDirectiveFacts(effectiveFacts, config.modelOverrides, directiveOptions),
+  };
   if (directives.warnings.length > 0) {
     logVerbose(`TTS: ignored ${directives.warnings.length} directive override(s)`);
   }
 
-  const visibleText = directives.cleanedText.trim();
+  const visibleText = extracted?.facts
+    ? trimTextPreservingCode(directives.cleanedText, "both")
+    : directives.cleanedText.trim();
   const explicitTtsText = directives.ttsText?.trim() || "";
   const ttsText = explicitTtsText || visibleText;
+  const hadSpeechOnlyText = Boolean(effectiveFacts?.text?.trim());
 
   const nextPayload =
     visibleText === text.trim()
       ? params.payload
-      : {
+      : copyReplyPayloadMetadata(params.payload, {
           ...params.payload,
           text: visibleText.length > 0 ? visibleText : undefined,
-        };
+        });
 
-  if (params.textOnly || (!explicitTts && autoMode === "tagged" && !directives.hasDirective)) {
+  if (params.textOnly) {
     return nextPayload;
   }
+  if (!explicitTts && autoMode === "tagged" && !directives.hasDirective) {
+    return applySpeechOffVisibleFallback({
+      payload: nextPayload,
+      channel: params.channel,
+      kind: params.kind,
+      hadSpeechOnlyText,
+    });
+  }
   if (!explicitTts && autoMode === "inbound" && params.inboundAudio !== true) {
-    return nextPayload;
+    return applySpeechOffVisibleFallback({
+      payload: nextPayload,
+      channel: params.channel,
+      kind: params.kind,
+      hadSpeechOnlyText,
+    });
   }
 
   const mode = config.mode;
@@ -184,7 +216,12 @@ export async function maybeApplyTtsToPayloadCore(
   }
 
   if (!ttsText) {
-    return nextPayload;
+    return applySpeechOffVisibleFallback({
+      payload: nextPayload,
+      channel: params.channel,
+      kind: params.kind,
+      hadSpeechOnlyText,
+    });
   }
   if (reply.hasMedia || hasLegacyFinalMediaDirective(text)) {
     return nextPayload;

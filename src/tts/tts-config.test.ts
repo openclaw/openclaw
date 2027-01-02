@@ -10,6 +10,7 @@ import {
   resolveConfiguredTtsMode,
   resolveEffectiveTtsConfig,
   shouldAttemptTtsPayload,
+  shouldCleanTtsDirectiveText,
 } from "./tts-config.js";
 import { setTtsMaxLength } from "./tts-settings-writes.js";
 import * as settings from "./tts-settings.js";
@@ -97,6 +98,15 @@ describe("shouldAttemptTtsPayload", () => {
 
     expect(await attempt({ cfg, ttsAuto: "always" })).toBe(true);
     expect(await attempt({ cfg, ttsAuto: "off" })).toBe(false);
+    expect(
+      await shouldCleanTtsDirectiveText({ preparedTtsPreferences: {}, cfg, ttsAuto: "off" }),
+    ).toBe(true);
+    expect(
+      await shouldCleanTtsDirectiveText({
+        preparedTtsPreferences: {},
+        cfg: { tts: { auto: "tagged", modelOverrides: { enabled: false } } },
+      }),
+    ).toBe(true);
   });
 
   it("uses local prefs before config auto mode", async () => {

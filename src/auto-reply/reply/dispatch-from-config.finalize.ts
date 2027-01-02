@@ -310,12 +310,17 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       channelId: deliveryChannel,
       accountId: replyRoute.accountId,
     });
-    const taggedBlockSpeech =
-      autoMode === "tagged" &&
-      state.cleanBlockTtsDirectiveText &&
-      extractTtsDirectiveFacts(deferredTtsTextPending).facts;
+    const deferredBlockFacts = state.cleanBlockTtsDirectiveText
+      ? extractTtsDirectiveFacts(deferredTtsTextPending).facts
+      : undefined;
+    const taggedBlockSpeech = autoMode === "tagged" && Boolean(deferredBlockFacts);
+    const speechOnlyDeferredFallback =
+      Boolean(deferredBlockFacts?.text?.trim()) &&
+      !cleanDeferredFinalText(deferredTtsTextPending).trim() &&
+      replies.every((reply) => getReplyPayloadMetadata(reply)?.blockReplyTimeout);
     if (
       taggedBlockSpeech ||
+      speechOnlyDeferredFallback ||
       (ttsConfig.mode === "final" &&
         (deferFinalTtsText ||
           replies.every((reply) => getReplyPayloadMetadata(reply)?.blockReplyTimeout)))

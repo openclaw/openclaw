@@ -40,6 +40,7 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
 import { findCodeRegions, isInsideCode } from "../../shared/text/code-regions.js";
 import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
+import { stripTtsDirectivesForTextDelivery } from "../../tts/payload-directives.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
@@ -536,6 +537,12 @@ export async function executeMessageSend(
         ttsAuto,
         agentId,
         accountId: accountId ?? undefined,
+      });
+    } else {
+      ttsPayload = stripTtsDirectivesForTextDelivery({
+        payload: ttsPayload,
+        channel,
+        kind: "final",
       });
     }
   }

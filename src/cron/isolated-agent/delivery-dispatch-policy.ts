@@ -16,6 +16,7 @@ import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { stripTtsDirectivesForTextDelivery } from "../../tts/payload-directives.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
@@ -220,7 +221,15 @@ export async function maybeApplyTtsToCronPayloads(params: {
       accountId: params.delivery.accountId,
     }))
   ) {
-    return params.payloads;
+    return params.payloads.map((payload) =>
+      payload.isStatusNotice
+        ? payload
+        : stripTtsDirectivesForTextDelivery({
+            payload,
+            channel: params.delivery.channel,
+            kind: "final",
+          }),
+    );
   }
   const { maybeApplyTtsToPayload } = await ttsRuntimeLoader.load();
   return await Promise.all(

@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
+import { stripTtsDirectivesForTextDelivery } from "../../tts/payload-directives.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
@@ -121,6 +122,25 @@ export async function finalizeAcpTurnOutput(params: {
       }
     } catch (err) {
       logVerbose(`dispatch-acp: accumulated ACP block TTS failed: ${formatErrorMessage(err)}`);
+    }
+  } else if (
+    hasAccumulatedBlockText &&
+    !queuedFinal &&
+    !params.delivery.hasPendingFinalTtsMedia() &&
+    !params.delivery.hasDeliveredFinalTtsMedia() &&
+    !accumulatedVisibleBlockText.trim()
+  ) {
+    const fallback = stripTtsDirectivesForTextDelivery({
+      payload: { text: accumulatedBlockTtsText },
+      channel: params.ttsChannel,
+      kind: "final",
+    });
+    if (fallback.text?.trim()) {
+      const delivered = await params.delivery.deliver("final", fallback, {
+        skipTts: true,
+        transcriptSource: { kind: "blocks" },
+      });
+      queuedFinal = queuedFinal || delivered;
     }
   }
 

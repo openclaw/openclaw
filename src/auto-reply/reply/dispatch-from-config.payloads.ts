@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/reply-payload";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { stripTtsDirectivesForTextDelivery } from "../../tts/payload-directives.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import {
@@ -130,7 +131,11 @@ export async function maybeApplyTtsToReplyPayload(
       accountId: params.accountId,
     }))
   ) {
-    return params.payload;
+    return stripTtsDirectivesForTextDelivery({
+      payload: params.payload,
+      channel: params.channel,
+      kind: params.kind,
+    });
   }
   const { maybeApplyTtsToPayload } = await ttsRuntimeLoader.load();
   const ttsPayload = await maybeApplyTtsToPayload(params);

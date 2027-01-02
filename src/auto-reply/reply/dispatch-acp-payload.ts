@@ -5,6 +5,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { stripTtsDirectivesForTextDelivery } from "../../tts/payload-directives.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
@@ -44,7 +45,11 @@ export async function maybeApplyAcpTts(params: {
     accountId: params.accountId,
   });
   if (autoMode === "off" || (autoMode === "inbound" && !params.inboundAudio)) {
-    return params.payload;
+    return stripTtsDirectivesForTextDelivery({
+      payload: params.payload,
+      channel: params.channel,
+      kind: params.kind,
+    });
   }
   if (
     params.kind !== "final" &&

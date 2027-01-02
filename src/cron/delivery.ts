@@ -21,6 +21,7 @@ import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
 import type { ChatRef } from "../sessions/chat-ref.js";
+import { stripTtsDirectivesForTextDelivery } from "../tts/payload-directives.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import {
   buildDirectCronDeliveryIdempotencyKey,
@@ -185,7 +186,15 @@ export async function sendCronAnnouncePayloadStrict(params: {
         agentId: params.agentId,
         ttsAuto: params.tts.auto,
       })
-    : normalized.payload;
+    : normalized.payload.map((payload) =>
+        payload.isStatusNotice
+          ? payload
+          : stripTtsDirectivesForTextDelivery({
+              payload,
+              channel: delivery.channel,
+              kind: "final",
+            }),
+      );
   const payloads = appendCronRunInspectionLink(
     labelCronDeliveryPayloads(
       prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
