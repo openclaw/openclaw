@@ -174,6 +174,15 @@ zone-stats zone-type-stats
 `
   .trim()
   .split(/\s+/u);
+const NODE_V8_PRINT_FLAGS = `
+all-code all-exceptions ast break-location builtin-code builtin-size bytecode code code-verbose
+deopt-stress feature-flags-json flag-values gc-clearing-dependency-graph global-handles handles
+maglev-code maglev-deopt-verbose maglev-graph maglev-graphs opt-code opt-source
+regexp-bytecode regexp-code regexp-graph scopes turbolev-frontend turbolev-inline-functions
+wasm-code wasm-offheap-memory-size wasm-stub-code
+`
+  .trim()
+  .split(/\s+/u);
 const NODE_BARE_FLAGS = new Set([
   "-c",
   "--prof",
@@ -197,7 +206,7 @@ const NODE_BARE_FLAGS = new Set([
     "perf-prof",
     "perf-prof-unwinding-info",
     "predictable",
-    "print-opt-code",
+    ...NODE_V8_PRINT_FLAGS.map((name) => `print-${name}`),
     ...NODE_V8_TRACE_FLAGS.map((name) => `trace-${name}`),
     "turbo-inlining",
     "use-strict",
@@ -220,6 +229,9 @@ const NODE_RUNTIME_FLAGS = new Set([
   "--experimental-worker",
   "--napi-modules",
   "--node-memory-debug",
+  "--print-builtin-code-filter",
+  "--print-bytecode-filter",
+  "--print-opt-code-filter",
   "--trace-events-enabled",
   "--trace-ignition-dispatches-output-file",
   "--trace-turbo-cfg-file",
@@ -574,7 +586,8 @@ function readNodeOptions(argv: string[], inspectStart?: number) {
     } else if (
       NODE_RUNTIME_FLAGS.has(name) ||
       (option.hasInlineValue &&
-        (name === "--trace-allocation-stack-interval" ||
+        (name === "--print-wasm-code-function-index" ||
+          name === "--trace-allocation-stack-interval" ||
           name === "--trace-duplicate-threshold-kb") &&
         /^(?:[+-]?\d+)?$/u.test(option.inlineValue)) ||
       (option.hasInlineValue
@@ -1250,21 +1263,30 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       let options = readNodeOptions(argv);
       let index = options.index;
       if (options.test) {
-        if (argv[index] === "--") {
+        const afterSeparator = argv[index] === "--";
+        if (afterSeparator) {
           index++;
         }
-        const file = argv[index];
-        if (
-          index !== argv.length - 1 ||
-          !file ||
-          file === "-" ||
-          (file.startsWith("-") && argv[index - 1] !== "--") ||
-          (process.platform !== "win32" && file.includes("\\")) ||
-          /[*?[\]{}]|[!+@]\(/u.test(file)
-        ) {
+        if (index >= argv.length || params.expansions?.size) {
           return { ok: false, message: UNBOUND_INTERPRETER.message };
         }
-        return { ok: true, argvIndex: baseIndex + index };
+        const additionalFileIndices: number[] = [];
+        for (let i = index; i < argv.length; i++) {
+          const file = argv[i];
+          if (
+            !file ||
+            file === "-" ||
+            (file.startsWith("-") && (!afterSeparator || index !== argv.length - 1)) ||
+            (process.platform !== "win32" && file.includes("\\")) ||
+            /[*?[\]{}]|[!+@]\(/u.test(file)
+          ) {
+            return { ok: false, message: UNBOUND_INTERPRETER.message };
+          }
+          if (i > index) {
+            additionalFileIndices.push(baseIndex + i);
+          }
+        }
+        return { ok: true, argvIndex: baseIndex + index, additionalFileIndices };
       }
       const next = argv[index] ?? "";
       const diagnostic = next.startsWith("--") ? next.replaceAll("_", "-") : next;

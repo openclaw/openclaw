@@ -1366,6 +1366,16 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node --trace-opt ./report.js >report.log'", "report.js"],
           ["bash -lc 'node --trace-turbo ./report.js >report.log'", "report.js"],
           [
+            "bash -lc 'node --print-opt-code --print-opt-code-filter=buildReport ./report.js >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --print-bytecode --print_bytecode_filter=input.txt report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --print-builtin-code-filter=main report.js >out'", "report.js"],
+          ["bash -lc 'node --print-wasm-code-function-index=1 report.js >out'", "report.js"],
+          [
             "bash -lc 'node --trace-turbo --trace-turbo-filter=buildReport ./report.js >out'",
             "report.js",
           ],
@@ -1519,12 +1529,48 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
-    "rechecks every PHP lint input but leaves arguments after -- alone",
+    "rechecks each explicit Node test and PHP lint input without binding unrelated files",
     async () => {
-      await withTempDir("exec-php-lint-", async (root) => {
+      await withTempDir("exec-file-list-", async (root) => {
         const cwd = fs.realpathSync(root);
         const write = (file: string, value: string) =>
           fs.writeFileSync(path.join(cwd, file), value);
+        const checkFiles = async (
+          command: Parameters<typeof bind>[0],
+          files: readonly string[],
+        ) => {
+          for (const file of files) {
+            write(file, "original");
+          }
+          write("extra.test.js", "before");
+          const binding = await bind(command, cwd);
+          write("extra.test.js", "after");
+          await expectRevalidation(binding, cwd);
+          for (const file of files) {
+            write(file, "updated");
+            await expectRevalidation(binding, cwd, false);
+            write(file, "original");
+          }
+        };
+        for (const options of [
+          "--test",
+          "--test=true",
+          "--test --no-warnings=true",
+          "--test --test-force-exit",
+          "--test --",
+        ]) {
+          await checkFiles(
+            { kind: "shell", text: `bash -lc 'node ${options} ./one.test.js ./two.test.js >out'` },
+            ["one.test.js", "two.test.js"],
+          );
+        }
+        await checkFiles(
+          {
+            kind: "argv",
+            argv: ["bash", "-lc", "env node --test -- one.test.js two.test.js three.test.js >out"],
+          },
+          ["one.test.js", "two.test.js", "three.test.js"],
+        );
         for (const [invocation, files] of [
           ["php -n -l first.php second.php", ["first.php", "second.php"]],
           ["php8.4 -n --syntax-check first.php -second.php", ["first.php", "-second.php"]],
@@ -1532,24 +1578,11 @@ describe("mutable file operand binding", () => {
           ["php --syntax-check=1 first.php second.php", ["first.php", "second.php"]],
           ["php --file=first.php -l second.php", ["first.php", "second.php"]],
         ] as const) {
-          for (const file of files) {
-            write(file, "original");
-          }
-          const line = invocation + " -- input.txt";
-          for (const command of [
-            { kind: "argv", argv: invocation.split(" ") },
-            { kind: "shell", text: `bash -lc '${line} >lint.log'` },
-          ] as const) {
-            write("input.txt", "before");
-            const binding = await bind(command, cwd);
-            write("input.txt", "after");
-            await expectRevalidation(binding, cwd);
-            for (const file of files) {
-              write(file, "updated");
-              await expectRevalidation(binding, cwd, false);
-              write(file, "original");
-            }
-          }
+          await checkFiles({ kind: "argv", argv: invocation.split(" ") }, files);
+          await checkFiles(
+            { kind: "shell", text: `bash -lc '${invocation} -- extra.test.js >lint.log'` },
+            files,
+          );
         }
       });
     },
@@ -2192,6 +2225,9 @@ describe("mutable file operand binding", () => {
           text: `bash -lc 'node --no-warnings ${args} --version >out'`,
         });
         expect(scriptPaths(await bind(command("task.js"), cwd))).toEqual([script]);
+        expect(scriptPaths(await bind(command("--print-opt-code-filter task.js"), cwd))).toEqual([
+          script,
+        ]);
         for (const args of [
           "--require task.js",
           "--",
@@ -2199,7 +2235,9 @@ describe("mutable file operand binding", () => {
           "missing.js task.js",
           "--unknown ./missing task.js",
           "--trace-opt --require task.js",
-          "--print-opt-code-filter task.js",
+          "--print-opt-code-filter=task.js --require task.js",
+          "--print-opt-code-filter-extra=main task.js",
+          "--print-wasm-code-function-index=task.js",
           "--stack-trace-limit ./missing task.js",
           "--permission --allow-fs-read= task.js",
           "--permission --allow-fs-write -- task.js",
@@ -2849,14 +2887,23 @@ describe("mutable file operand binding", () => {
             interpreter,
           ],
           ["bash -lc 'node --test --prof=true app.ts >out'", interpreter],
-          ["bash -lc 'node --test --no-warnings=true loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --test --no-warnings=true loader.js \"*.js\" >out'", interpreter],
           ["bash -lc 'node --experimental-quic --require loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --test >out'", interpreter],
           ["bash -lc 'node --test=true >out'", interpreter],
-          ["bash -lc 'node --test=true loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --test=true loader.js - >out'", interpreter],
           ["bash -lc 'node inspect --test=true app.ts >out'", interpreter],
-          ["bash -lc 'node --test -- loader.js app.ts >out'", interpreter],
-          ["bash -lc 'node --test --test-force-exit loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --test -- >out'", interpreter],
+          ["bash -lc 'node --test -- loader.js \"{a,b}.js\" app.ts >out'", interpreter],
+          ["bash -lc 'node --test -- loader.js -se app.ts >out'", interpreter],
+          [
+            "bash -lc 'node --test loader.js missing.js app.ts >out'",
+            "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+          ],
+          [
+            "bash -lc 'node --test loader.js sub >out'",
+            "SYSTEM_RUN_DENIED: approval requires a file script operand",
+          ],
           ["bash -lc 'node --test --test-shard=1/1 >out'", interpreter],
           [
             "bash -lc 'node --test --test-reporter=tap --test-reporter-destination app.ts >out'",
