@@ -8,16 +8,14 @@ import { resolveChannelAccountEnabled } from "../../channels/account-summary.js"
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
-import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
+import type { ChannelId } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
-import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import { isConfiguredChannel } from "./channel-selection.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
-import { resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { listRuntimeVisibleChannelPlugins } from "./runtime-visible-channels.js";
 
 export type MessageBroadcastAccountPlan = {
@@ -25,53 +23,6 @@ export type MessageBroadcastAccountPlan = {
   candidateChannels: ChannelId[];
   secretChannels: ChannelId[];
 };
-
-export function resolveMessageActionAccountSelection(params: {
-  cfg: OpenClawConfig;
-  channel: ChannelId;
-  plugin: ChannelPlugin;
-  action: ChannelMessageActionName;
-  args: Record<string, unknown>;
-  accountId?: string | null;
-  inheritedAccountId?: string | null;
-  agentId?: string;
-  hasGateway: boolean;
-  gatewayOwnedDelivery?: boolean;
-}) {
-  const { cfg, channel, plugin, action, args, agentId } = params;
-  const delegatesActionToGateway =
-    params.hasGateway && plugin.actions?.resolveExecutionMode?.({ action, args }) === "gateway";
-  const selectsLocalSendAccount =
-    action === "send" &&
-    !delegatesActionToGateway &&
-    (plugin.outbound?.deliveryMode !== "gateway" || params.gatewayOwnedDelivery === true);
-  let accountId = params.accountId;
-  const inheritedAccountId = normalizeOptionalAccountId(params.inheritedAccountId);
-  if (
-    !accountId &&
-    action === "send" &&
-    inheritedAccountId &&
-    plugin.config
-      .listAccountIds(cfg)
-      .some((candidate) => normalizeOptionalAccountId(candidate) === inheritedAccountId) &&
-    !isChannelAccountExplicitlyDisabled({ cfg, channel, accountId: inheritedAccountId })
-  ) {
-    accountId = inheritedAccountId;
-  }
-  if (!accountId && agentId) {
-    accountId = resolveMessageAgentBinding(
-      cfg,
-      agentId,
-      channel,
-      plugin,
-      readTrimmedStringAlias(args, ["to", "channelId"]),
-    );
-  }
-  if (!accountId && selectsLocalSendAccount) {
-    accountId = resolveChannelDefaultAccountId({ plugin, cfg });
-  }
-  return { accountId, delegatesActionToGateway };
-}
 
 export async function validateExplicitMessageAccountSelection(params: {
   cfg: OpenClawConfig;

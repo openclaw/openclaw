@@ -21,10 +21,7 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { resolveChannelNamespaceTargetError } from "./channel-target-prefix.js";
-import {
-  resolveMessageActionAccountSelection,
-  validateExplicitMessageAccountSelection,
-} from "./message-account-selection.js";
+import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
 import type { MessageActionInput } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
@@ -33,7 +30,7 @@ import {
 } from "./message-action-normalization.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
-import { addTargetCandidates } from "./message-agent-binding.js";
+import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { enforceCrossContextPolicy } from "./outbound-policy.js";
 import {
   invalidMessageActionTargetError,
@@ -200,19 +197,27 @@ export async function prepareMessageRoute(params: {
       }
     }
   }
-  const { accountId: selectedAccountId, delegatesActionToGateway } =
-    resolveMessageActionAccountSelection({
+  let accountId = explicitAccountId ?? input.defaultAccountId;
+  if (!accountId && agentId) {
+    accountId = resolveMessageAgentBinding(
       cfg,
-      channel,
-      plugin: channelPlugin,
-      action,
-      args: actionParams,
-      accountId: explicitAccountId ?? input.defaultAccountId,
       agentId,
-      hasGateway: Boolean(input.gateway),
-      gatewayOwnedDelivery: input.gatewayOwnedDelivery,
-    });
-  let accountId = selectedAccountId;
+      channel,
+      channelPlugin,
+      readTrimmedStringAlias(actionParams, ["to", "channelId"]),
+    );
+  }
+  const delegatesActionToGateway =
+    Boolean(input.gateway) &&
+    channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
+  if (
+    !accountId &&
+    action === "send" &&
+    !delegatesActionToGateway &&
+    (channelPlugin.outbound?.deliveryMode !== "gateway" || input.gatewayOwnedDelivery === true)
+  ) {
+    accountId = resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
+  }
   let telegramPostingRestrictions: PreparedMessageRoute["telegramPostingRestrictions"];
   if (
     channel === "telegram" &&
