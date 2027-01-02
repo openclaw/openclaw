@@ -604,3 +604,62 @@ it("routes terminal reset to stderr in --follow --json so stdout stays parseable
 
   expect(stderr).toContain("\x1b[");
 });
+
+const INVALID_LOGS_TAIL_REPLY =
+  "Gateway logs.tail reply did not include a valid log page. Try again, or contact the Gateway administrator if the problem persists.";
+
+it.each([
+  { name: "null", reply: null },
+  { name: "empty object", reply: {} },
+  { name: "array", reply: [] },
+  { name: "non-array lines", reply: { file: logFile, lines: "one line" } },
+  { name: "non-string line", reply: { file: logFile, lines: [123] } },
+  { name: "numeric file", reply: { file: 123, lines: [] } },
+  { name: "blank file", reply: { file: " ", lines: [] } },
+  { name: "negative cursor", reply: { file: logFile, cursor: -1, lines: [] } },
+  { name: "fractional size", reply: { file: logFile, size: 1.5, lines: [] } },
+  { name: "negative skippedBytes", reply: { file: logFile, skippedBytes: -1, lines: [] } },
+  { name: "string truncated", reply: { file: logFile, truncated: "yes", lines: [] } },
+  { name: "string reset", reply: { file: logFile, reset: "no", lines: [] } },
+  { name: "unknown sourceKind", reply: { file: logFile, sourceKind: "stream", lines: [] } },
+  { name: "string source", reply: { file: logFile, source: 123, lines: [] } },
+  { name: "non-record service", reply: { file: logFile, service: "unit", lines: [] } },
+  { name: "string service pid", reply: { file: logFile, service: { pid: "7" }, lines: [] } },
+  { name: "numeric service unit", reply: { file: logFile, service: { unit: 7 }, lines: [] } },
+  { name: "string localFallback", reply: { file: logFile, localFallback: "yes", lines: [] } },
+])("rejects malformed logs.tail replies: $name", async ({ reply }) => {
+  callGatewayFromCli.mockResolvedValueOnce(reply);
+  const { stdout, stderr } = await runFailure(["--plain"]);
+  expect(stdout).toBe("");
+  expect(stderr).toContain(INVALID_LOGS_TAIL_REPLY);
+  expect(stderr).not.toContain("Unexpected logs.tail response");
+});
+
+it.each(["text", "json"])("rejects malformed logs.tail replies in %s mode", async (mode) => {
+  callGatewayFromCli.mockResolvedValueOnce({ file: logFile, lines: "not-an-array" });
+  const { stdout, stderr } = await runFailure([mode === "json" ? "--json" : "--plain"]);
+  expect(stdout).toBe("");
+  expect(stderr).toContain(INVALID_LOGS_TAIL_REPLY);
+});
+
+it("accepts a minimal logs.tail reply without cursor or size", async () => {
+  callGatewayFromCli.mockResolvedValueOnce({ file: logFile, lines: ["valid line"] });
+  const { stdout } = await run(["--plain", "--no-color"]);
+  expectText(stdout, ["Log file:", "valid line"]);
+});
+
+it("accepts a journal logs.tail reply with journal metadata", async () => {
+  callGatewayFromCli.mockResolvedValueOnce({
+    sourceKind: "journal",
+    localFallback: true,
+    source: "journalctl --user --boot",
+    service: { pid: 7, unit: "openclaw-gateway.service" },
+    lines: ["journal line"],
+  });
+  const { stdout } = await run(["--plain", "--no-color"]);
+  expectText(stdout, [
+    "Log source: journalctl",
+    "Service Unit: openclaw-gateway.service",
+    "journal line",
+  ]);
+});

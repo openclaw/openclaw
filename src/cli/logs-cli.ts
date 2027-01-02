@@ -9,7 +9,11 @@ import {
   resolveIntegerOption,
   resolvePositiveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import {
+  hasNonEmptyString,
+  normalizeLowercaseStringOrEmpty,
+} from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import {
   GATEWAY_CLIENT_MODES,
@@ -101,6 +105,68 @@ const JOURNAL_FALLBACK_NOTICE =
 const JOURNAL_CURSOR_PREFIX = "-- cursor: ";
 const LOGS_MAX_LIMIT = 5000;
 const LOGS_MAX_BYTES = 1_000_000;
+const INVALID_LOGS_TAIL_REPLY =
+  "Gateway logs.tail reply did not include a valid log page. Try again, or contact the Gateway administrator if the problem persists.";
+
+function isOptionalNonNegativeInteger(value: unknown): boolean {
+  return (
+    value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+  );
+}
+
+function isOptionalCursor(value: unknown): boolean {
+  return isOptionalNonNegativeInteger(value) || value === undefined || typeof value === "string";
+}
+
+function isOptionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function isLogsTailPayload(reply: unknown): reply is LogsTailPayload {
+  if (!isRecord(reply) || !isStringArray(reply.lines)) {
+    return false;
+  }
+  if (reply.file !== undefined && !hasNonEmptyString(reply.file)) {
+    return false;
+  }
+  if (
+    !isOptionalCursor(reply.cursor) ||
+    !isOptionalNonNegativeInteger(reply.size) ||
+    !isOptionalNonNegativeInteger(reply.skippedBytes) ||
+    !isOptionalBoolean(reply.truncated) ||
+    !isOptionalBoolean(reply.reset) ||
+    !isOptionalBoolean(reply.localFallback) ||
+    !isOptionalString(reply.source)
+  ) {
+    return false;
+  }
+  if (
+    reply.sourceKind !== undefined &&
+    reply.sourceKind !== "file" &&
+    reply.sourceKind !== "journal"
+  ) {
+    return false;
+  }
+  if (reply.service !== undefined) {
+    if (!isRecord(reply.service)) {
+      return false;
+    }
+    if (
+      reply.service.pid !== undefined &&
+      (typeof reply.service.pid !== "number" || !Number.isFinite(reply.service.pid))
+    ) {
+      return false;
+    }
+    if (!isOptionalString(reply.service.unit)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 async function fetchGatewayLogs(
   opts: LogsRequestOptions,
@@ -125,10 +191,10 @@ async function fetchGatewayLogs(
     params.follow,
   );
   params.signal?.throwIfAborted();
-  if (!payload || typeof payload !== "object") {
-    throw new Error("Unexpected logs.tail response");
+  if (!isLogsTailPayload(payload)) {
+    throwExpectedCliError(INVALID_LOGS_TAIL_REPLY);
   }
-  return payload as LogsTailPayload;
+  return payload;
 }
 
 function shouldUseLocalLogsFallback(opts: LogsRequestOptions, error: unknown): boolean {
