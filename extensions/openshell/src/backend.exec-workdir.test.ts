@@ -1053,7 +1053,9 @@ async function remoteRetirementFixture(workspaceAccess: "ro" | "none") {
     if (typeof result !== "object") {
       throw new Error("Expected an owned helper");
     }
-    expect(result.created).toMatch(/^[a-f0-9]{64}-[a-f0-9]{64}$/u);
+    expect(result.created.split("-")).toEqual(
+      Array(6).fill(expect.stringMatching(/^[a-f0-9]{64}$/u)),
+    );
     expect(await second.transport.publish!(request)).toBe("verified");
     return { ...request, receipt: result.created };
   };
@@ -1065,13 +1067,13 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
   async (workspaceAccess) => {
     const { open, second, publish, root } = await remoteRetirementFixture(workspaceAccess);
     const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
-    const interrupt = async (destination: string) => {
+    const interrupt = async (destination: string, step: "mv" | "rm" | "rmdir" = "mv") => {
       const request = await publish(destination);
       const before = new Set(await fs.readdir(root));
       sdkMocks.runSshSandboxCommand.mockImplementationOnce(ssh).mockImplementationOnce((params) =>
         ssh({
           ...params,
-          stdin: 'mv() { command mv "$@" || exit 1; exit 42; }\n' + String(params.stdin),
+          stdin: `${step}() { command ${step} "$@" || exit 1; exit 42; }\n` + String(params.stdin),
         }),
       );
       await expect(second.transport.retire!(request)).rejects.toThrow();
@@ -1089,6 +1091,48 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     const current = path.join(root, request.destination, "SKILL.md");
     expect(await fs.readFile(current, "utf8")).toBe("approved");
     expect(recreated.receipt).not.toBe(request.receipt);
+
+    for (const step of ["rm", "rmdir"] as const) {
+      const pending = await interrupt("after-" + step, step);
+      await expect(fs.stat(path.join(pending.held, "SKILL.md"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      if (step === "rm") {
+        await fs.access(path.join(pending.held, "scripts/demo's command"));
+      } else {
+        expect(await fs.readdir(pending.held)).toEqual([]);
+      }
+      await fs.mkdir(path.join(root, pending.request.destination));
+      const occupant = path.join(root, pending.request.destination, "operator");
+      await fs.writeFile(occupant, "keep");
+      await (
+        await open()
+      ).transport.retire!(pending.request);
+      await expect(fs.stat(pending.held)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(occupant, "utf8")).toBe("keep");
+    }
+    for (const change of ["edit", "replace", "extra", "mode"]) {
+      const pending = await interrupt("after-file-" + change, "rm");
+      const command = path.join(pending.held, "scripts/demo's command");
+      const added = path.join(pending.held, "operator");
+      if (change === "edit") {
+        await fs.writeFile(command, "operator");
+      } else if (change === "replace") {
+        await fs.rename(command, pending.held + "-original");
+        await fs.copyFile(pending.held + "-original", command);
+      } else if (change === "mode") {
+        await fs.chmod(path.dirname(command), 0o755);
+      } else {
+        await fs.writeFile(added, "keep");
+      }
+      await expect(retry(pending.request)).rejects.toThrow(
+        "/skills/" + path.basename(pending.held),
+      );
+      expect(await fs.readFile(command, "utf8")).toBe(
+        change === "edit" ? "operator" : "#!/bin/sh\nprintf working",
+      );
+      if (change === "extra") expect(await fs.readFile(added, "utf8")).toBe("keep");
+    }
 
     for (const change of ["edit", "replace", "symlink", "partial"]) {
       const pending = await interrupt(change);

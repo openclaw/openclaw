@@ -11,6 +11,7 @@ import {
 import { shellEscape } from "../../shared/shell-quote.js";
 import {
   decodeSkillLibraryFile,
+  SKILL_LIBRARY_MAX_TREE_ENTRIES,
   prepareSkillBundle,
   readSkillBundleTree,
 } from "../library/bundle.js";
@@ -48,7 +49,11 @@ export function isSkillRuntimeDestination(value: unknown): value is string {
 }
 
 export function isSkillRuntimeReceipt(value: unknown): value is string {
-  return typeof value === "string" && /^[a-f0-9]{64}-[a-f0-9]{64}$/u.test(value);
+  return (
+    typeof value === "string" &&
+    value.length <= (SKILL_LIBRARY_MAX_TREE_ENTRIES + 3) * 65 - 1 &&
+    /^[a-f0-9]{64}(?:-[a-f0-9]{64})+$/u.test(value)
+  );
 }
 
 function validSelection(row: unknown): row is SyncedSkillSelection & Record<string, unknown> {

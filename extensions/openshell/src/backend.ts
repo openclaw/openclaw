@@ -62,6 +62,7 @@ import {
   replaceDirectoryContents,
   stageDirectoryContents,
 } from "./mirror.js";
+import { prepareOpenShellSkillRetirement } from "./skill-retirement.js";
 import {
   isOpenShellRemotePathInside,
   openShellPublicationPlan,
@@ -914,7 +915,7 @@ class OpenShellSandboxBackendImpl {
         directories.add(parts.slice(0, i).join("/"));
       }
     }
-    const verify = [
+    const verify = (removed = 0) => [
       'check_root() { test ! -L "$3" && test ! -L "$2" && test . -ef "$2"; }',
       'check_root "$@" || exit 1',
       "verify() (",
@@ -922,9 +923,10 @@ class OpenShellSandboxBackendImpl {
       'cd -P "$1" || exit 1',
       "invalid=$(find . ! -type d ! -type f -print -quit) || exit 1",
       'test -z "$invalid" || exit 1',
-      `find . -type f -print | (n=0; while IFS= read -r f; do n=$((n+1)); done; test "$n" -eq ${files.length}) || exit 1`,
-      `find . -type d -print | (n=0; while IFS= read -r f; do n=$((n+1)); done; test "$n" -eq ${directories.size + 1}) || exit 1`,
+      `find . -type f -print | (n=0; while IFS= read -r f; do n=$((n+1)); done; test "$n" -eq ${Math.max(0, files.length - removed)}) || exit 1`,
+      `find . -type d -print | (n=0; while IFS= read -r f; do n=$((n+1)); done; test "$n" -eq ${directories.size + 1 - Math.max(0, removed - files.length)}) || exit 1`,
       ...files.flatMap((file, i) => {
+        if (i < removed) return [];
         const name = shellEscape("./" + file.path);
         return [
           `test -f ${name} || exit 1`,
@@ -947,7 +949,7 @@ class OpenShellSandboxBackendImpl {
     ];
     if (receipt === undefined) {
       const existing = await run([
-        ...verify,
+        ...verify(),
         'if ! test -e "$1" && ! test -L "$1"; then printf missing; exit 0; fi',
         "if ! command -v sha256sum >/dev/null; then printf compare; exit 0; fi",
         ...verifyDestination,
@@ -977,8 +979,8 @@ class OpenShellSandboxBackendImpl {
     const entrypointLast = payload.toSorted(
       (a, b) => Number(a.path === "SKILL.md") - Number(b.path === "SKILL.md"),
     );
-    const compare = [
-      ...verify,
+    const compare = (removed = 0) => [
+      ...verify(removed),
       ...payload.map((file) => file.write),
       ...(payload.some((file) => file.binary)
         ? ["command -v sha256sum >/dev/null || command -v cmp >/dev/null || exit 1"]
@@ -995,105 +997,20 @@ class OpenShellSandboxBackendImpl {
       "  fi",
       "}",
     ];
-    const paths = [...directories, ...files.map((file) => file.path)].map((name) =>
-      shellEscape("./" + name),
-    );
-    const stamp = [
-      'at_target() { test ! -L "$3" && test ! -L "$2" && test .. -ef "$2" && test ! -L "$2/$1" && test . -ef "$2/$1"; }',
-      "stamp_here() (",
-      'at_target "$@" || exit 1',
-      'if [ -z "${4:-}" ]; then stat -c %z . || exit 1; fi',
-      "stat -c %d:%i .. || exit 1",
-      "stat -c '%d:%i:%f:%h:%u:%g:%s:%y' . || exit 1",
-      `stat -c '%d:%i:%f:%h:%u:%g:%s:%y:%z' ${paths.join(" ")} || exit 1`,
-      'at_target "$@"',
-      ")",
-      "stamp() (",
-      'check_root "$@" || exit 1',
-      'test ! -L "$1" && cd "$1" || exit 1',
-      'if [ -n "${4:-}" ]; then test "$4" = "$(stat -c %d:%i .)" || exit 1; fi',
-      'stamp_here "$1" "$2" "$3"',
-      ")",
-    ];
-    const fingerprint = (state: string) =>
-      createHash("sha256")
-        .update(
-          JSON.stringify([
-            openShellRuntimeIdentityKey(this.params.execContext),
-            target,
-            files.map((file) => [file.path, file.sha256, file.executable]),
-            state,
-          ]),
-        )
-        .digest("hex");
-    const withoutDirectoryCtime = (state: string) => state.slice(state.indexOf("\n") + 1);
-    const retirementReceipt = (state: string) =>
-      fingerprint(state) + "-" + fingerprint(withoutDirectoryCtime(state));
+    const retirement = prepareOpenShellSkillRetirement({
+      runtime: openShellRuntimeIdentityKey(this.params.execContext),
+      target,
+      files,
+      directories,
+      verify: compare,
+      run,
+    });
     if (receipt !== undefined) {
-      const held = `.retiring-${fingerprint(receipt)}`;
-      const retained = () =>
-        new Error(
-          `OpenShell skill changed during cleanup. Recover its files from ${path.posix.join(root, held)}.`,
-        );
-      const snapshot = await run([
-        ...compare,
-        ...stamp,
-        `held=${held}`,
-        'if test -e "$held" || test -L "$held"; then set -- "$held" "$2" "$3"; printf moved:; fi',
-        'if ! verify "$@"; then printf occupied; exit 0; fi',
-        'stamp "$@"',
-      ]);
-      const moved = snapshot.startsWith("moved:");
-      const state = moved ? snapshot.slice("moved:".length) : snapshot;
-      const movedState = withoutDirectoryCtime(state);
-      if (moved) {
-        if (state === "occupied" || fingerprint(movedState) !== receipt.split("-")[1]) {
-          throw retained();
-        }
-      } else if (state === "occupied" || retirementReceipt(state) !== receipt) {
-        return "occupied";
-      }
-      const changed = moved ? "retained" : "occupied";
-      const retired = await run([
-        ...compare,
-        ...stamp,
-        `held=${held}`,
-        moved
-          ? 'set -- "$held" "$2" "$3"'
-          : 'if test -e "$held" || test -L "$held"; then printf retained; exit 0; fi',
-        `if ! verify "$@"; then printf ${changed}; exit 0; fi`,
-        "command -v rm >/dev/null && command -v rmdir >/dev/null || exit 1",
-        'check_root "$@" || exit 1',
-        'test ! -L "$1" && cd "$1" || exit 1',
-        'actual=$(stamp_here "$@") || exit 1',
-        `if [ "$actual" != ${shellEscape(state.trimEnd())} ]; then printf ${changed}; exit 0; fi`,
-        'at_target "$@" || exit 1',
-        ...(moved ? [] : ['mv -nT "../$1" "../$held" || exit 1']),
-        'if ! actual=$(stamp_here "$held" "$2" "$3" moved) ||',
-        `   [ "$actual" != ${shellEscape(movedState.trimEnd())} ] ||`,
-        '   ! verify . "$2/$held" "$3"; then',
-        "  printf retained; exit 0",
-        "fi",
-        'at_target "$held" "$2" "$3" || exit 1',
-        `rm ${files.map((file) => shellEscape("./" + file.path)).join(" ")}`,
-        ...Array.from(directories)
-          .toReversed()
-          .map((dir) => "rmdir " + shellEscape("./" + dir)),
-        'at_target "$held" "$2" "$3" || exit 1',
-        'rmdir "../$held"',
-        "printf verified",
-      ]);
-      if (retired === "retained") {
-        throw retained();
-      }
-      if (retired !== "verified" && retired !== "occupied") {
-        throw new Error("OpenShell did not confirm remote skill retirement");
-      }
-      return retired;
+      return retirement.retire(receipt);
     }
     const published = await run([
-      ...compare,
-      ...stamp,
+      ...compare(),
+      ...retirement.stamp,
       "owner=",
       "umask 077",
       'if mkdir "$1" 2>/dev/null; then',
@@ -1117,7 +1034,7 @@ class OpenShellSandboxBackendImpl {
       'else printf %s "$status"; fi',
     ]);
     if (published.startsWith("created:") && published.length > "created:".length) {
-      return { created: retirementReceipt(published.slice("created:".length)) };
+      return { created: retirement.receipt(published.slice("created:".length)) };
     }
     if (published !== "verified" && published !== "occupied") {
       throw new Error("OpenShell did not confirm remote skill publication");
