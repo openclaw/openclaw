@@ -52,14 +52,14 @@ export type PositionRailAssistant = {
 export type PositionRailViewParams = {
   hasEarlier?: boolean;
   onStart?: () => void;
-  onStartBlur: () => void;
+  onStartFocus: (button?: HTMLButtonElement) => void;
   assistant?: PositionRailAssistant;
   markers: Readonly<ChatPositionIndex["markers"]>;
   resolveLiveMessage?: ChatPositionIndex["resolveLiveMessage"];
   renderedIndexes: readonly number[];
   activeId: string | undefined;
   visibleIds: ReadonlySet<string>;
-  rovingId: string;
+  rovingId: string | undefined;
   previewMarker?: ChatPositionIndex["markers"][number];
   hoveredId: string | null;
   bindMarker: (id: string, element?: HTMLButtonElement) => void;
@@ -138,14 +138,15 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
             ref={(element) => (start = element)}
             class="chat-position-rail__start"
             type="button"
-            tabindex={-1}
+            tabindex={rovingId() === undefined ? 0 : -1}
             aria-label={t("chat.thread.positionStart")}
             title={t("chat.thread.positionStart")}
             onClick={(event) => {
               event.currentTarget.focus({ preventScroll: true });
               props.onStart?.();
             }}
-            onBlur={() => props.onStartBlur()}
+            onFocus={(event) => props.onStartFocus(event.currentTarget)}
+            onBlur={() => props.onStartFocus()}
             onKeyDown={(event) => {
               if (["Home", "ArrowUp", "ArrowLeft"].includes(event.key)) {
                 event.preventDefault();
@@ -162,6 +163,7 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
           ref={(element) => (scroller = element)}
           class="chat-position-rail__marks"
           role="list"
+          tabindex={-1}
           aria-label={t("chat.thread.positionRail")}
           onScroll={() => props.onScroll()}
         >

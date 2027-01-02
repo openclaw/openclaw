@@ -632,6 +632,8 @@ suite.define(() => {
           await browserExpect(thread.locator('[data-position-marker-id="entry-0"]')).toBeFocused();
           await page.keyboard.press("ArrowUp");
           await browserExpect(start).toBeFocused();
+          await page.keyboard.press("Tab");
+          expect(await thread.locator(".chat-position-rail:focus-within").count()).toBe(0);
         }
       });
     },
