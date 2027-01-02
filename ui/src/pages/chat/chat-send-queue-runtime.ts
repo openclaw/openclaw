@@ -210,13 +210,15 @@ export function settleQueuedChatSendFailure(
           sendRequestStartedAtMs: queued.sendRequestStartedAtMs,
         }
       : {};
+    const expectedWait =
+      isGatewayRestartUnavailableError(err) || isGatewaySuspendUnavailableError(err);
     if (storageMode === "memory") {
       const restore = failedBeforeTransport && restoreComposer();
       if (!restore) {
         const waiting = updateQueuedSendItem(host, storageMode, id, (item) => ({
           ...item,
           ...rollbackAttempt,
-          sendError: undefined,
+          sendError: expectedWait ? undefined : error,
           sendState: "waiting-reconnect",
         }));
         if (!waiting) {
@@ -231,8 +233,6 @@ export function settleQueuedChatSendFailure(
       }
       return restore ? "failed" : "pending";
     }
-    const expectedWait =
-      isGatewayRestartUnavailableError(err) || isGatewaySuspendUnavailableError(err);
     const waiting = updateQueuedMessage(host, id, (item) => ({
       ...item,
       ...rollbackAttempt,
