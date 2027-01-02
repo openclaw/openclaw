@@ -571,17 +571,14 @@ it("refuses internal harness wrapper IDs and oversized total markdown across a s
     }),
     "node_modules is not a skill support directory",
   );
-  const preExistingNm = skillPath("nm-budget", "references", "node_modules", "preexisting.md");
-  await fs.mkdir(path.dirname(preExistingNm), { recursive: true });
-  await fs.writeFile(preExistingNm, `${"n".repeat(25_000)}\n`);
-  await refuses(
-    lib.writeWorkshopSkillFile(ctx, {
-      name: "nm-budget",
-      filePath: "references/other.md",
-      content: `${"m".repeat(25_000)}\n`,
-    }),
-    "markdown files would total",
-  );
+  const installedNm = skillPath("nm-budget", "scripts", "node_modules", "pkg", "README.md");
+  await fs.mkdir(path.dirname(installedNm), { recursive: true });
+  await fs.writeFile(installedNm, `${"n".repeat(49_000)}\n`);
+  await lib.patchWorkshopSkill(ctx, {
+    name: "nm-budget",
+    oldText: "1. Check nm.",
+    newText: "1. Check nm.\n2. Verify output.",
+  });
   await write("scripts/helper.sh", `#!/usr/bin/env bash\n# ${"x".repeat(30_000)}\n`);
 
   await fs.writeFile(skillPath("deploy", "references", "legacy.md"), `${"l".repeat(30_000)}\n`);
