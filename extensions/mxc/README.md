@@ -227,6 +227,18 @@ command execution, MXC fails closed before launch when `workspaceAccess: "rw"`
 or a configured read-write path overlaps a protected skill root, because
 ProcessContainer cannot safely enforce the nested read-only grant.
 
+Plugins can discover a synchronized installation under a session- or agent-scoped read-only
+MXC workspace. MXC verifies the original directory identity, the file contents, and the command's
+writable paths before launching commands from a tool factory that accessed the installation.
+The source and synchronized trees must match, contain only directories and private regular files,
+and fit within 10,000 entries and 128 MiB each. Auto Review continues to require a POSIX guest.
+
+If both trees pass inspection and their contents differ, the Gateway log names the withheld installation.
+Other verified skills remain available. If MXC reports a changed installation during setup or
+command launch, wait until the sandbox is idle and verify or restore the
+trusted source. Move the sandbox workspace's generated `skills` directory outside that workspace
+to preserve the changed copies. The next turn synchronizes a new directory from the sources.
+
 Run the TUI as that agent:
 
 ```powershell

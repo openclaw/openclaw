@@ -13,7 +13,9 @@ import {
 } from "./admitted-run-context.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
+import type { SandboxInstalledSkillAttestation } from "./sandbox/backend-handle.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./sandbox/constants.js";
+import { selectedInstalledSkills } from "./sandbox/installed-skills.js";
 import { prepareSandboxProcessCleanup } from "./sandbox/process-cleanup.js";
 import { shellEscape } from "./sandbox/remote-shell-command.js";
 import { getSandboxStart } from "./sandbox/starting-context.js";
@@ -48,36 +50,33 @@ export function preparePluginToolExecutionCapabilities(params: {
     ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
     : null;
   const installedSkillRoots: Record<string, string> = {};
-  if (sandbox && backend?.capabilities?.readOnlyResourceMounts) {
-    const snapshot = params.skillsSnapshot;
-    for (const skill of snapshot?.discoverySkills ?? snapshot?.resolvedSkills ?? []) {
-      if (
-        ![
-          "openclaw-managed",
-          "openclaw-library",
-          "openclaw-bundled",
-          "agents-skills-personal",
-        ].includes(skill.source) ||
-        skill.disableModelInvocation ||
-        skill.fileHost === "workspace"
-      ) {
-        continue;
-      }
-      const source = snapshot?.skills.find((entry) => entry.name === skill.name)?.source;
-      if (source?.fileHost === "workspace") {
-        continue;
-      }
-      const selectedSourceFile = source?.filePath ?? skill.filePath;
-      const root = sandbox.fsPreparation?.protectedSkills.find(
-        (entry) => entry.name === skill.name && entry.sourceFile === selectedSourceFile,
-      )?.containerRoot;
+  const attestedSkills = sandbox?.attestedSkills;
+  const installationChecks = new Map<string, SandboxInstalledSkillAttestation["assertCommand"]>();
+  const mountedSkills = backend?.capabilities?.readOnlyResourceMounts
+    ? sandbox?.fsPreparation?.protectedSkills
+    : undefined;
+  if (attestedSkills?.length || mountedSkills?.length) {
+    for (const { name, sourceFile } of selectedInstalledSkills(params.skillsSnapshot)) {
+      const matches = (entry: { name: string; sourceFile: string }) =>
+        entry.name === name && entry.sourceFile === sourceFile;
+      const attestation = attestedSkills?.find(matches);
+      const root = attestation?.containerRoot ?? mountedSkills?.find(matches)?.containerRoot;
       if (root) {
-        installedSkillRoots[skill.name] = root;
+        installedSkillRoots[name] = root;
+      }
+      if (attestation) {
+        installationChecks.set(name, attestation.assertCommand);
       }
     }
   }
   const resultBudget = resolveToolResultBudget(params.modelContextWindowTokens);
-  return (assertInvocationCurrent, pluginSignal) => ({
+  Object.freeze(installedSkillRoots);
+  const bind = (
+    assertInvocationCurrent: () => void,
+    pluginSignal: AbortSignal | undefined,
+    roots: Readonly<Record<string, string>>,
+    checks: ReadonlySet<SandboxInstalledSkillAttestation["assertCommand"]>,
+  ): PluginToolExecutionCapabilities => ({
     runtimeContext: {
       models: authority
         ? createPluginRequesterModels({
@@ -196,7 +195,7 @@ export function preparePluginToolExecutionCapabilities(params: {
       ? {
           sandbox: {
             workspaceDir,
-            installedSkillRoots: Object.freeze(installedSkillRoots),
+            installedSkillRoots: roots,
             async run({ argv, input, signal, maxOutputBytes = 4_000_000 }) {
               const combined = AbortSignal.any(
                 [params.signal, pluginSignal, signal].filter((value): value is AbortSignal =>
@@ -242,15 +241,22 @@ export function preparePluginToolExecutionCapabilities(params: {
                   token: spec.finalizeToken,
                 });
               });
+              if (!spec.launch && input !== undefined && spec.stdinMode !== "pipe-open") {
+                throw new Error("This sandbox backend does not support piped command input.");
+              }
+              await spec.prepareCurrent?.();
+              for (const assertInstallation of checks) {
+                assertCurrent();
+                await assertInstallation(spec);
+              }
+              assertCurrent();
+              spec.assertCurrent?.();
               resources.defer(async () => {
                 if (!completed) {
                   await runOutsideCommandProcessScope(() => cleanup.terminate());
                 }
               });
               if (spec.launch) {
-                await spec.prepareCurrent?.();
-                assertCurrent();
-                spec.assertCurrent?.();
                 const remote = await spec.launch(combined);
                 resources.defer(() => remote.dispose());
                 const output = { stdout: "", stderr: "" };
@@ -297,12 +303,6 @@ export function preparePluginToolExecutionCapabilities(params: {
                 }
                 return { ...output, code: exit.code ?? 1 };
               }
-              if (input !== undefined && spec.stdinMode !== "pipe-open") {
-                throw new Error("This sandbox backend does not support piped command input.");
-              }
-              await spec.prepareCurrent?.();
-              assertCurrent();
-              spec.assertCurrent?.();
               const result = await runCommandWithTimeout(spec.argv, {
                 executionIntent: "agent-tool",
                 executionScopeKey: params.sessionKey,
@@ -333,4 +333,22 @@ export function preparePluginToolExecutionCapabilities(params: {
         }
       : {}),
   });
+  return (assertInvocationCurrent, pluginSignal) => {
+    const checks = new Set<SandboxInstalledSkillAttestation["assertCommand"]>();
+    let roots = installedSkillRoots;
+    if (installationChecks.size) {
+      roots = { ...installedSkillRoots };
+      for (const [name, check] of installationChecks) {
+        Object.defineProperty(roots, name, {
+          enumerable: true,
+          get() {
+            checks.add(check);
+            return installedSkillRoots[name];
+          },
+        });
+      }
+      Object.freeze(roots);
+    }
+    return bind(assertInvocationCurrent, pluginSignal, roots, checks);
+  };
 }

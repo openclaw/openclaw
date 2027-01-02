@@ -300,6 +300,7 @@ it("reports only the 2026.11.34 native Decision credential gap without counting 
 
 it.each([
   ["extensions/agentsapi/agentsapi-harness.live.test.ts", "OPENCLAW_LIVE_AGENTSAPI"],
+  ["test/e2e/mxc-protected-skill.live.test.ts", "OPENCLAW_E2E_MXC"],
   ["extensions/comfy/comfy.live.test.ts", "COMFY_LIVE_TEST"],
   ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
   ["test/e2e/mxc-duplex.live.test.ts", "OPENCLAW_E2E_MXC"],

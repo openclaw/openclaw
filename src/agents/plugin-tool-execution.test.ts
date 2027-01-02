@@ -10,6 +10,7 @@ import { resolveSandboxSkillRuntimeInputs } from "./embedded-agent-runner/sandbo
 import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import { resolveSandboxConfigForAgent } from "./sandbox/config.js";
 import { createSandboxFsBridge } from "./sandbox/fs-bridge.js";
+import { attestInstalledSkills } from "./sandbox/installed-skills.js";
 import { bindLocalSandboxWorkspace } from "./sandbox/local-workspace.js";
 import { createRemoteShellSandboxBackend } from "./sandbox/remote-shell-backend.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
@@ -18,7 +19,9 @@ const run = vi.hoisted(() => vi.fn());
 // mock-isolation: Keep host processes outside this command-lifecycle fixture.
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: run }));
 const roots = useAutoCleanupTempDirTracker(afterEach);
-beforeEach(() => run.mockReset());
+beforeEach(() => {
+  run.mockReset();
+});
 afterEach(() => closeSkillsWatchers(true));
 const protectedRoots = { autoreview: "/guest/repo/skills/autoreview" };
 const preferred = { model: "fixture/preferred", explicit: false };
@@ -152,6 +155,130 @@ it("retains selected installation identity after sandbox prompt remapping and bu
   expect(installedRoots(prepared.skillsSnapshot)).toEqual({});
 });
 
+it("checks a native attestation before launching a command for the selected source", async () => {
+  const { sandbox, snapshot, installedRoots, finalize, terminate } = sandboxFixture();
+  const sourceRoot = { realPath: "/managed/autoreview", dev: "1", ino: "2" };
+  snapshot.resolvedSkills![0]!.resourceRootIdentity = sourceRoot;
+  const changed = new Error("Installation changed");
+  const attestation = {
+    changed,
+    async assertCommand() {
+      throw this.changed;
+    },
+  };
+  const assertCommand = vi.spyOn(attestation, "assertCommand");
+  terminate.mockRejectedValue(new Error("No launched process"));
+  const attest = vi.fn(async () => attestation);
+  sandbox.backend!.capabilities = {};
+  sandbox.backend!.attestInstalledSkill = attest;
+  sandbox.attestedSkills = await attestInstalledSkills(sandbox, snapshot);
+  expect(attest).toHaveBeenCalledExactlyOnceWith({
+    sourceFile: snapshot.skills[0]!.source!.filePath,
+    sourceRoot,
+    synchronizedSourceFile: sandbox.skillUsagePaths![0]!.skillFile,
+    materializedFile: sandbox.skillUsagePaths![0]!.readPath,
+  });
+  const bind = preparePluginToolExecutionCapabilities({ sandbox, skillsSnapshot: snapshot });
+  const consumer = bind(() => {}).sandbox!;
+  const unrelated = bind(() => {}).sandbox!;
+  expect(consumer.installedSkillRoots.autoreview).toBe(
+    path.dirname(sandbox.skillUsagePaths![0]!.readPath),
+  );
+  expect(Object.keys(unrelated.installedSkillRoots)).toEqual(["autoreview"]);
+  run.mockResolvedValue({ termination: "exit", code: 0, stdout: "ordinary", stderr: "" });
+  await expect(unrelated.run({ argv: ["ordinary"] })).resolves.toMatchObject({
+    stdout: "ordinary",
+  });
+  expect(assertCommand).not.toHaveBeenCalled();
+  await expect(consumer.run({ argv: ["installed-helper"] })).rejects.toBe(changed);
+  expect(terminate).not.toHaveBeenCalled();
+  expect(assertCommand).toHaveBeenCalledOnce();
+  expect(run).toHaveBeenCalledOnce();
+  expect(finalize).toHaveBeenCalledTimes(2);
+  snapshot.skills[0]!.source!.fileHost = "workspace";
+  expect(installedRoots()).toEqual({});
+  expect(await attestInstalledSkills(sandbox, snapshot)).toEqual([]);
+  expect(attest).toHaveBeenCalledOnce();
+});
+
+it("stops registering selected installations when the turn is cancelled", async () => {
+  const { sandbox, snapshot } = sandboxFixture();
+  const first = snapshot.resolvedSkills![0]!;
+  first.resourceRootIdentity = { realPath: first.baseDir, dev: "1", ino: "2" };
+  const second = { ...first, name: "other", filePath: "/managed/other/SKILL.md" };
+  snapshot.resolvedSkills!.push(second);
+  snapshot.skills.push({
+    name: second.name,
+    source: { filePath: second.filePath, fileHost: "gateway" },
+  });
+  sandbox.skillUsagePaths!.push({
+    ...sandbox.skillUsagePaths![0]!,
+    skillName: second.name,
+    skillFile: second.filePath,
+  });
+  const controller = new AbortController();
+  const reason = new Error("Turn stopped");
+  const firstInspection = Promise.withResolvers<null>();
+  const attest = vi.fn(() => firstInspection.promise);
+  sandbox.backend!.attestInstalledSkill = attest;
+  const pending = attestInstalledSkills(sandbox, snapshot, () =>
+    controller.signal.throwIfAborted(),
+  );
+  expect(attest).toHaveBeenCalledOnce();
+  controller.abort(reason);
+  firstInspection.resolve(null);
+  await expect(pending).rejects.toBe(reason);
+  await expect(
+    attestInstalledSkills(sandbox, snapshot, () => controller.signal.throwIfAborted()),
+  ).rejects.toBe(reason);
+  expect(attest).toHaveBeenCalledOnce();
+});
+
+it("checks only the installations a live command consumes", async () => {
+  const { sandbox, snapshot, capabilities, finalize, terminate } = sandboxFixture();
+  const first = snapshot.resolvedSkills![0]!;
+  const second = { ...first, name: "other", filePath: "/managed/other/SKILL.md" };
+  snapshot.resolvedSkills!.push(second);
+  snapshot.skills.push({
+    name: second.name,
+    source: { filePath: second.filePath, fileHost: "gateway" },
+  });
+  const checkSelected = vi.fn().mockResolvedValue(undefined);
+  const checkOther = vi.fn().mockRejectedValue(new Error("Installation changed"));
+  sandbox.backend!.capabilities = {};
+  sandbox.attestedSkills = [first, second].map((skill) => ({
+    name: skill.name,
+    sourceFile: skill.filePath,
+    containerRoot: path.dirname(skill.filePath),
+    assertCommand: skill === first ? checkSelected : checkOther,
+  }));
+  const commands = capabilities().sandbox!;
+  run.mockResolvedValue({ termination: "exit", code: 0, stdout: "selected", stderr: "" });
+  await expect(
+    commands.run({ argv: [path.join(commands.installedSkillRoots[first.name]!, "helper")] }),
+  ).resolves.toMatchObject({ stdout: "selected" });
+  expect(checkSelected).toHaveBeenCalledOnce();
+  expect(checkOther).not.toHaveBeenCalled();
+
+  const controller = new AbortController();
+  const stopped = new Error("Invocation stopped");
+  checkSelected.mockImplementationOnce(async () => controller.abort(stopped));
+  await expect(
+    commands.run({
+      argv: [
+        path.join(commands.installedSkillRoots[first.name]!, "helper"),
+        commands.installedSkillRoots[second.name]!,
+      ],
+      signal: controller.signal,
+    }),
+  ).rejects.toBe(stopped);
+  expect(checkSelected).toHaveBeenCalledTimes(2);
+  expect(checkOther).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledOnce();
+  expect(terminate).not.toHaveBeenCalled();
+  expect(finalize).toHaveBeenLastCalledWith(expect.objectContaining({ status: "failed" }));
+});
+
 it("withholds protected installations on the SSH backend's mutable upload view", async () => {
   const fixture = sandboxFixture();
   const cfg = resolveSandboxConfigForAgent();
@@ -222,11 +349,33 @@ it.each([
   if (kind !== "cancelled") {
     expect(run).not.toHaveBeenCalled();
   }
-  if (kind !== "stdin") {
-    expect(fixture.terminate).toHaveBeenCalledOnce();
-  }
+  expect(fixture.terminate).toHaveBeenCalledTimes(kind === "cancelled" ? 1 : 0);
   expect(fixture.finalize).toHaveBeenCalledOnce();
 });
+
+it.each(["local", "backend"] as const)(
+  "reaps an attempted %s launch that rejects before returning a process",
+  async (route) => {
+    const fixture = sandboxFixture();
+    const error = new Error("Launch did not return a process");
+    const launch = vi.fn().mockRejectedValue(error);
+    if (route === "backend") {
+      fixture.sandbox.backend!.buildExecSpec = async () => ({
+        argv: [],
+        env: {},
+        stdinMode: "pipe-closed",
+        launch,
+      });
+    } else {
+      run.mockRejectedValue(error);
+    }
+    const command = fixture.capabilities().sandbox!;
+    await expect(command.run({ argv: ["helper"] })).rejects.toBe(error);
+    expect(route === "backend" ? launch : run).toHaveBeenCalledOnce();
+    expect(fixture.terminate).toHaveBeenCalledOnce();
+    expect(fixture.finalize).toHaveBeenCalledWith(expect.objectContaining({ status: "failed" }));
+  },
+);
 
 it("releases managed workspace admission while the helper waits for exchange commands", async () => {
   const fixture = sandboxFixture();

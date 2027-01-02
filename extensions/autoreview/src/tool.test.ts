@@ -345,6 +345,13 @@ it.each(["installation", "authority"])("requires protected %s", (requirement) =>
   }
   expect(createAutoReviewTool(context)).toBeNull();
 });
+it.each(["C:\\sandbox\\skills\\autoreview", "//server/share/skills/autoreview"])(
+  "withholds the POSIX guest launcher for a protected Windows installation at %s",
+  (directory) => {
+    context.sandbox!.installedSkillRoots = { autoreview: directory };
+    expect(createAutoReviewTool(context)).toBeNull();
+  },
+);
 it.each([
   [null, undefined, undefined, undefined],
   [900.25, undefined, 900_250, "901"],

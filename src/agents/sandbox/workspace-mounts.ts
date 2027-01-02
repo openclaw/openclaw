@@ -137,14 +137,13 @@ export async function ensureReadOnlyWorkspaceSkillMountSources(
         assertCurrent?.();
       },
     });
-    await directory.mkdir(path.relative(ancestor, canonicalSource));
+    const relativeSource = path.relative(ancestor, canonicalSource);
+    await directory.mkdir(relativeSource);
     assertCurrent?.();
-    for (
-      let createdDirectory = canonicalSource;
-      createdDirectory !== ancestor;
-      createdDirectory = path.dirname(createdDirectory)
-    ) {
-      created.push(createdDirectory);
+    const parts = relativeSource.split(path.sep).filter(Boolean);
+    while (parts.length) {
+      created.push(path.join(ancestor, ...parts));
+      parts.pop();
     }
   }
   return created;

@@ -239,7 +239,13 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
   const modelExecution = context.modelExecution;
   const skillRoot = sandbox?.installedSkillRoots.autoreview;
   const assertCompleteResult = context.assertCompleteResult;
-  if (!sandbox || !modelExecution || !skillRoot || !assertCompleteResult) {
+  if (
+    !sandbox ||
+    !modelExecution ||
+    !skillRoot?.startsWith("/") ||
+    skillRoot.startsWith("//") ||
+    !assertCompleteResult
+  ) {
     return null;
   }
   const helper = `${skillRoot}/scripts/autoreview`;

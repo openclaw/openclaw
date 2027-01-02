@@ -226,6 +226,22 @@ bridges, and remote-shell execution. Register a backend with
 `registerSandboxBackend(id, { factory, manager, resolveWorkdir })`, and dispose the
 registration when the plugin stops.
 
+### Expose a protected skill installation
+
+A backend with identical host and guest paths can implement
+`attestInstalledSkill({ sourceFile, sourceRoot, synchronizedSourceFile, materializedFile })`.
+This hook applies to session- and agent-scoped backends with a custom `createFsBridge`.
+Backends using the standard filesystem bridge or `readOnlyResourceMounts` use the Gateway's mount-based skill projection.
+The Gateway calls it for a skill that matched the turn's trusted installation and completed synchronization.
+Check the source directory against its recorded physical identity and the synchronized content against the source.
+Return `{ assertCommand }` when the existing command policy protects both directories from writable aliases.
+Return `null` when the backend cannot certify the synchronized directory.
+The Gateway exposes the parent of `materializedFile` through `sandbox.installedSkillRoots`. Once a tool factory
+reads that skill's directory, the Gateway calls `assertCommand(spec)` before executing commands issued through
+that factory's sandbox. Reject the command if its policy, installation identity, or content has changed.
+Attachment delivery still requires the separate
+`readOnlyResourceMounts` capability.
+
 ### Reserve a runtime ID
 
 A backend that allocates external resources can provide `reserveRuntimeId(params)`.

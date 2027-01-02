@@ -319,6 +319,23 @@ describe("syncWorkspaceSkills", () => {
     },
   );
 
+  it("restores a changed copy when the operator moves the generated skills directory aside", async () => {
+    const { source, target } = await setupSkills(["alpha"]);
+    await writeFiles(skillPath(source, "alpha"), { "resource.txt": "original" });
+    const options = { skillsSnapshot: await buildSnapshot(source), readOnlyTarget: true };
+    const targetFile = skillPath(target, "alpha", "resource.txt");
+    await sync(source, target, options);
+    await fs.writeFile(targetFile, "changed");
+    await sync(source, target, options);
+    expect(await readText(targetFile)).toBe("changed");
+
+    const preserved = path.join(await newDir("preserved"), "skills");
+    await fs.rename(skillPath(target), preserved);
+    await sync(source, target, options);
+    expect(await readText(targetFile)).toBe("original");
+    expect(await readText(preserved, "alpha", "resource.txt")).toBe("changed");
+  });
+
   it("reuses retained skills after registering the same tree and reconciles edits", async () => {
     const { source, target } = await setupSkills(["alpha"]);
     const companion = "resource.txt";

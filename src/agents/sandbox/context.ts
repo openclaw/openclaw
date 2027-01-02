@@ -49,6 +49,7 @@ import { describeContainerSandboxBackend } from "./docker-backend.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
 import { resolveSandboxContainerName } from "./docker.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
+import { attestInstalledSkills } from "./installed-skills.js";
 import { toSandboxProvisioningError } from "./provisioning-error.js";
 import {
   resolveSandboxRuntimeStatus,
@@ -439,9 +440,21 @@ async function resolveSandboxContextWithAuthority(
               (!backend.createFsBridge || backend.capabilities?.readOnlyResourceMounts
                 ? await prepareSandboxFsContext(sandboxContext)
                 : undefined);
+            const attestedSkills =
+              !fsPreparation && backend.attestInstalledSkill && resolvedCfg.scope !== "shared"
+                ? await attestInstalledSkills(sandboxContext, ownedParams.skillsSnapshot, () => {
+                    ownedParams.abortSignal?.throwIfAborted();
+                    operatorAuthority?.signal?.throwIfAborted();
+                    streamContext.assertCurrent();
+                  })
+                : undefined;
             ownedParams.assertCurrent?.();
             localWorkspace?.assertCurrent();
-            const prepared = { ...sandboxContext, ...(fsPreparation ? { fsPreparation } : {}) };
+            const prepared = {
+              ...sandboxContext,
+              ...(fsPreparation ? { fsPreparation } : {}),
+              ...(attestedSkills ? { attestedSkills } : {}),
+            };
             const fsBridge =
               backend.createFsBridge?.({ sandbox: prepared }) ??
               createSandboxFsBridge({ sandbox: prepared });
