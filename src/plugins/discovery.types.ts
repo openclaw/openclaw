@@ -53,6 +53,7 @@ type PluginResourceDeclaration = {
 
 export type PluginDirectoryDiscoveryParams = {
   dir: string;
+  configuredDir?: string;
   rootRealPath: string | undefined;
   origin: PluginOrigin;
   workspaceDir?: string;

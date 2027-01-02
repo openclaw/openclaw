@@ -63,6 +63,7 @@ import { formatPosixMode, isPathInside } from "./path-safety.js";
 import {
   parsePluginCacheJson,
   pluginCacheExistsSync,
+  pluginCacheOnDiskRealpathSync,
   pluginCacheRealpathSync,
   pluginCacheStatSync,
   readPluginCacheDirectory,
@@ -223,8 +224,8 @@ function resolvesToSameDirectory(left: string | undefined, right: string | undef
   if (!left || !right) {
     return false;
   }
-  const leftRealPath = pluginCacheRealpathSync(resolveOnDiskSpelling(left));
-  const rightRealPath = pluginCacheRealpathSync(resolveOnDiskSpelling(right));
+  const leftRealPath = pluginCacheOnDiskRealpathSync(left);
+  const rightRealPath = pluginCacheOnDiskRealpathSync(right);
   if (leftRealPath && rightRealPath) {
     return leftRealPath === rightRealPath;
   }
@@ -294,7 +295,7 @@ function prepareInstalledPluginPaths(
     if (!resolved || !present.has(resolved)) {
       continue;
     }
-    const pathKey = pluginCacheRealpathSync(resolved) ?? path.resolve(resolved);
+    const pathKey = pluginCacheOnDiskRealpathSync(resolved) ?? path.resolve(resolved);
     const requireBuiltRuntimeEntry = !(
       record.source === "path" &&
       installPath &&
@@ -330,10 +331,8 @@ function resolveManagedPluginDirKey(installedPath: string): string | null {
   if (!stat) {
     return null;
   }
-  const pluginDir = resolveOnDiskSpelling(
-    stat.isFile() ? path.dirname(installedPath) : installedPath,
-  );
-  return pluginCacheRealpathSync(pluginDir) ?? path.resolve(pluginDir);
+  const pluginDir = stat.isFile() ? path.dirname(installedPath) : installedPath;
+  return pluginCacheOnDiskRealpathSync(pluginDir) ?? path.resolve(pluginDir);
 }
 
 function isManagedPluginDir(params: {
@@ -460,7 +459,7 @@ export function resolveBundledSourceCheckoutExtensionsDir(
 
 function isHostBundledPluginRoot(dir: string, env: NodeJS.ProcessEnv): boolean {
   const bundledRoot = resolveBundledPluginsDir(env);
-  const realDir = pluginCacheRealpathSync(resolveOnDiskSpelling(dir)) ?? path.resolve(dir);
+  const realDir = pluginCacheOnDiskRealpathSync(dir) ?? path.resolve(dir);
   return [bundledRoot, resolveBundledSourceCheckoutExtensionsDir(bundledRoot)].some(
     (root) => root && isPathInside(pluginCacheRealpathSync(root) ?? path.resolve(root), realDir),
   );
@@ -589,6 +588,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     installOwnerAmbiguous?: true;
     diagnosticIdHint?: string;
     source: string;
+    configuredSource?: string;
     setupSource?: string;
     rootDir: string;
     origin: PluginOrigin;
@@ -675,10 +675,13 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     );
     candidates.push(candidate);
     attemptedSources.set(resolved, candidate);
+    if (params.configuredSource) {
+      attemptedSources.set(params.configuredSource, candidate);
+    }
   }
 
   function discoverPluginDirectory(params: PluginDirectoryDiscoveryParams): boolean {
-    const { dir, rootRealPath } = params;
+    const { dir, rootRealPath, configuredDir = dir } = params;
     const requireBuiltRuntimeEntry =
       params.requireBuiltRuntimeEntry ??
       isManagedPluginDir({
@@ -764,6 +767,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         ...entry,
         effectivePluginId: extensions.length > 1 ? entry.idHint : undefined,
         diagnosticIdHint: pluginIdHint,
+        configuredSource: path.join(configuredDir, path.relative(dir, entry.source)),
         ...(setupSource ? { setupSource } : {}),
         rootDir: dir,
         origin: params.origin,
@@ -842,7 +846,10 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       }
     }
     if (indexFile && isExtensionFile(indexFile)) {
-      addPackageCandidate({ source: indexFile, idHint: manifestId ?? path.basename(dir) });
+      addPackageCandidate({
+        source: indexFile,
+        idHint: manifestId ?? path.basename(configuredDir),
+      });
       return true;
     }
     return false;
@@ -932,6 +939,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       discoverPluginDirectory({
         ...params,
         dir: packageDir,
+        configuredDir: fullPath,
         rootRealPath: fullPathRealPath,
       });
     }
@@ -997,6 +1005,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
           ...params,
           origin,
           dir: packageDir,
+          configuredDir: resolved,
           rootRealPath: pluginCacheRealpathSync(packageDir) ?? undefined,
         })
       ) {
@@ -1035,7 +1044,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const seenDiagnostics = new Set<string>();
     const uniqueDiagnostics: PluginDiagnostic[] = [];
     for (const candidate of candidates) {
-      const key = pluginCacheRealpathSync(candidate.source) ?? path.resolve(candidate.source);
+      const key = pluginCacheOnDiskRealpathSync(candidate.source) ?? path.resolve(candidate.source);
       const existing = candidatesBySource.get(key);
       if (existing) {
         const retained = candidate.origin === "bundled" ? candidate : existing;
@@ -1045,6 +1054,12 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         }
         if (duplicate.sourcePreferred) {
           retained.sourcePreferred = true;
+        }
+        if (
+          !duplicate.packageDir &&
+          pluginCacheRealpathSync(duplicate.source) !== pluginCacheRealpathSync(retained.source)
+        ) {
+          retained.idHint = duplicate.idHint;
         }
         mergeCandidateInstallOwner(
           retained,

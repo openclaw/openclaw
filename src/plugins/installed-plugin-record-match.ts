@@ -14,7 +14,7 @@ import {
   isTrustedOfficialPluginInstallRecord,
 } from "./official-external-install-records.js";
 import { isPathInside } from "./path-safety.js";
-import { pluginCacheRealpathSync } from "./plugin-cache-files.js";
+import { pluginCacheOnDiskRealpathSync } from "./plugin-cache-files.js";
 import type { PluginTrust } from "./plugin-trust.js";
 
 function resolveCandidateInstallOwner(params: {
@@ -51,7 +51,7 @@ export function matchesInstalledPluginRecord(params: {
     .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
     .map((entry) => {
       const resolved = resolveUserPath(entry, params.env);
-      return pluginCacheRealpathSync(resolved) ?? resolved;
+      return pluginCacheOnDiskRealpathSync(resolved) ?? resolved;
     });
   const trackedPaths = (
     params.installPathOnly ? [record.installPath] : [record.installPath, record.sourcePath]
@@ -59,7 +59,7 @@ export function matchesInstalledPluginRecord(params: {
     .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
     .map((entry) => {
       const resolved = resolveUserPath(entry, params.env);
-      return pluginCacheRealpathSync(resolved) ?? resolved;
+      return pluginCacheOnDiskRealpathSync(resolved) ?? resolved;
     });
   if (candidatePaths.length === 0 || trackedPaths.length === 0) {
     return false;

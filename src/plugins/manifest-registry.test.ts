@@ -5,7 +5,10 @@ import { collectChannelSchemaMetadataCore } from "../config/channel-config-metad
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { collectBundledChannelConfigsCore } from "./bundled-channel-config-metadata.js";
 import { recordPluginCandidateInstallOwner } from "./candidate-install-owner.js";
+import { buildPluginCapabilitySummary } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import type { PluginCandidate } from "./discovery.js";
+import { CONVERSATION_ACCESS_SURFACE_ENTRY } from "./manifest-contract-keys.js";
 import { resolvePluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { loadPluginManifestRegistryCore, type PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
@@ -413,6 +416,98 @@ describe("loadPluginManifestRegistry", () => {
       expect(registry.plugins.map(({ id }) => id)).toEqual(["demo"]);
     }
   });
+
+  it.for([
+    { order: "directory first", paths: ["PLUG", "PLUG/index.js"], id: "PLUG" },
+    { order: "file first", paths: ["PLUG/index.js", "PLUG"], id: "index" },
+    { order: "directory as on disk", paths: ["plug", "PLUG/index.js"], id: "index" },
+  ])(
+    "loads a directory and its selected index once in different casing ($order)",
+    ({ paths, id }, { skip }) => {
+      const dir = makeTempDir();
+      writeTextFile(dir, "plug/index.js", "export default { register() {} };");
+      if (!fs.existsSync(path.join(dir, "PLUG"))) {
+        skip("case-sensitive temp volume");
+      }
+      const registry = loadPluginManifestRegistryCore({
+        config: { plugins: { load: { paths: paths.map((entry) => path.join(dir, entry)) } } },
+        env: { OPENCLAW_STATE_DIR: dir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      });
+      expect(registry.diagnostics).toStrictEqual([]);
+      expect(registry.plugins.map((plugin) => plugin.id)).toEqual([id]);
+    },
+  );
+
+  it("does not treat the target of a blocked file link as a selected file", ({ skip }) => {
+    const dir = makeTempDir();
+    writeTextFile(dir, "outside/demo.js", "export default { register() {} };");
+    mkdirSafe(path.join(dir, "configured"));
+    const target = path.join(dir, "OUTSIDE", "demo.js");
+    if (process.platform === "win32" || !fs.existsSync(target)) {
+      skip("requires POSIX links on a case-insensitive temp volume");
+    }
+    fs.symlinkSync(target, path.join(dir, "configured", "demo.js"));
+    const registry = loadPluginManifestRegistryCore({
+      config: {
+        plugins: {
+          load: { paths: [path.join(dir, "configured", "demo.js"), path.join(dir, "outside")] },
+        },
+      },
+      env: { OPENCLAW_STATE_DIR: dir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+    });
+    expect(registry.plugins).toEqual([]);
+    expect(registry.diagnostics.map(({ message }) => message)).toEqual([
+      expect.stringContaining("source escapes plugin root"),
+      expect.stringContaining("plugin manifest not found"),
+    ]);
+  });
+
+  it.for(["implicit", "declared"])(
+    "keeps trust and conversation access for an install recorded in different casing (%s entry)",
+    (entry, { skip }) => {
+      const dir = makeTempDir();
+      writeManifest(path.join(dir, "installs", "demo"), { id: "demo" });
+      writeTextFile(dir, "installs/demo/index.js", "export default { register() {} };");
+      writeTextFile(dir, "installs/demo/package.json", {
+        name: "demo",
+        version: "1.0.0",
+        ...(entry === "declared" ? { openclaw: { extensions: ["./index.js"] } } : {}),
+      });
+      const installPath = path.join(dir, "INSTALLS", "demo");
+      if (!fs.existsSync(installPath)) {
+        skip("case-sensitive temp volume");
+      }
+      const acceptedSurface = {
+        ...buildPluginCapabilitySummary({ manifest: {}, origin: "global" }).declared,
+        contracts: [CONVERSATION_ACCESS_SURFACE_ENTRY],
+      };
+      const registry = loadPluginManifestRegistryCore({
+        env: { OPENCLAW_STATE_DIR: dir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+        installRecords: {
+          demo: {
+            source: "npm",
+            spec: "demo@1.0.0",
+            resolvedName: "demo",
+            resolvedVersion: "1.0.0",
+            resolvedSpec: "demo@1.0.0",
+            installPath,
+            acceptedSurface,
+            acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface),
+          },
+        },
+      });
+      expect(registry.diagnostics).toStrictEqual([]);
+      expect(registry.plugins).toEqual([
+        expect.objectContaining({
+          id: "demo",
+          trust: expect.objectContaining({
+            reason: "third-party-npm",
+            conversationAccessAccepted: true,
+          }),
+        }),
+      ]);
+    },
+  );
 
   it("still requires manifests for explicitly configured directories", () => {
     const dir = makeTempDir();

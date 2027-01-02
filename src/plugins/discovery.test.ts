@@ -1026,6 +1026,25 @@ describe("discoverOpenClawPlugins", () => {
     },
   );
 
+  it.runIf(caseInsensitiveTemp && process.platform !== "win32").each(["linked", "npm"])(
+    "applies the strictest entry rule to differently cased records of one package (%s first)",
+    (first) => {
+      const packageDir = path.join(testRoot, "checkout", "shared");
+      writePackage(packageDir, "@openclaw/shared", { extensions: ["./index.ts"] });
+      writeEntry(path.join(packageDir, "index.ts"));
+      const linked = installedRecord(path.join(testRoot, "CHECKOUT", "shared"), packageDir);
+      const npm: PluginInstallRecord = { source: "npm", installPath: packageDir };
+      const result = discover({
+        installRecords: first === "linked" ? { linked, npm } : { npm, linked },
+      });
+      expect(result.candidates).toEqual([]);
+      expect(result.diagnostics).toEqual([
+        matchDiagnostic("multiple plugin install records claim the same package path"),
+        matchDiagnostic("requires compiled runtime output"),
+      ]);
+    },
+  );
+
   it.runIf(canCreateDirectorySymlinks && process.platform !== "win32")(
     "blocks an index entry symlinked outside its root in any path casing",
     () => {

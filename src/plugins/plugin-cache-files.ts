@@ -174,6 +174,10 @@ export function pluginCacheRealpathSync(targetPath: string, native = false): str
   return facts[key];
 }
 
+export function pluginCacheOnDiskRealpathSync(targetPath: string): string | null {
+  return pluginCacheRealpathSync(targetPath, process.platform !== "win32");
+}
+
 export function resolveOnDiskSpelling(targetPath: string): string {
   if (process.platform === "win32") {
     return targetPath;
