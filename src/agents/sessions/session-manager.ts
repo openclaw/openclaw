@@ -497,20 +497,6 @@ export class SessionManager extends SessionManagerBranching {
         this.boundedParentIds.delete(entry.id);
       } else {
         this.boundedParentIds.set(entry.id, entry.parentId);
-        const range = original.boundedFirstKeptById.get(source);
-        if (range) {
-          const kept =
-            entry.type === "compaction" || entry.type === "reset"
-              ? entry.firstKeptEntryId
-              : undefined;
-          this.boundedFirstKeptById.set(entry.id, {
-            ...range,
-            entryId:
-              kept && !range.truncated && this.boundedParentIds.has(kept)
-                ? kept
-                : (ids.get(range.entryId) ?? range.entryId),
-          });
-        }
         previous = entry.id;
       }
     }
@@ -569,10 +555,32 @@ export class SessionManager extends SessionManagerBranching {
       prepared.boundedContextIncomplete = false;
     }
     const lastReplayedLabel = new Map<string, string>();
+    const sourceEntry = (id: string) => this.byId.get(id) ?? suffix?.omitted.get(id);
     return {
       sessionManager: prepared,
+      replayBoundary: async (sourceId: string) => {
+        // A bounded branch exposes a clipped start. Replay the stored boundary and
+        // translate its anchor only once the full ID map includes forward references.
+        const source = sourceEntry(sourceId);
+        if (source?.type === "reset") {
+          return prepared.appendResetBoundaryAsync(source.reason, source.firstKeptEntryId);
+        }
+        if (source?.type !== "compaction") {
+          throw new Error("Expected a transcript boundary to replay");
+        }
+        const { __openclaw: identity } = source;
+        return prepared.appendCompactionAsync(
+          source.summary,
+          source.firstKeptEntryId,
+          source.tokensBefore,
+          source.details,
+          source.fromHook,
+          { runId: identity?.runId, ...identity },
+          source.tokensAfter,
+        );
+      },
       replayLabel: async (sourceId: string, targetId: string) => {
-        const source = this.byId.get(sourceId) ?? suffix?.omitted.get(sourceId);
+        const source = sourceEntry(sourceId);
         if (source?.type !== "label") {
           throw new Error("Expected a transcript label to replay");
         }
@@ -600,7 +608,7 @@ export class SessionManager extends SessionManagerBranching {
           .filter((entry) => entry.type !== "session");
         const sources = new Map<string, SessionEntry>();
         for (const [sourceId, destination] of rewrittenEntryIds) {
-          const source = this.byId.get(sourceId) ?? suffix?.omitted.get(sourceId);
+          const source = sourceEntry(sourceId);
           if (!source) {
             throw new Error("Transcript rewrite source is not in the loaded view");
           }
@@ -634,21 +642,41 @@ export class SessionManager extends SessionManagerBranching {
               (suffix ? latest?.timestamp : this.labelTimestampsById.get(targetId)) ??
               entry.timestamp;
           }
+          // SDK writers can move or clear a checkpoint. Inherit the old window only
+          // when the staged entry still names the original retention start.
           if (
             (entry.type === "compaction" || entry.type === "reset") &&
-            (original?.type === "compaction" || original?.type === "reset") &&
-            original.firstKeptEntryId !== undefined
+            original?.type === entry.type &&
+            original.firstKeptEntryId !== undefined &&
+            entry.firstKeptEntryId === original.firstKeptEntryId
           ) {
             const kept = original.firstKeptEntryId;
-            const anchor = suffix?.keptTargets.get(kept) ?? kept;
-            const start =
-              suffix && !suffix.order.has(anchor)
-                ? (resolveSessionCanonicalParentId(anchor, this.byId, this.boundedParentIds) ??
-                  anchor)
-                : anchor;
-            const copy = rewrittenEntryIds.get(start);
-            if (copy || suffix) {
-              entry.firstKeptEntryId = copy ?? start;
+            const range = this.boundedFirstKeptById.get(original.id);
+            // With no suffix, navigation resolves controls and opaque links. Never
+            // substitute the first visible message for a clipped, persisted start.
+            let start = suffix?.keptTargets.get(kept) ?? kept;
+            if (suffix && !suffix.order.has(start)) {
+              start =
+                resolveSessionCanonicalParentId(start, this.byId, this.boundedParentIds) ?? start;
+            } else if (!suffix && !range?.truncated && this.opaqueParentsById.has(kept)) {
+              const normalized = this.normalizeEntryParent(original);
+              if (normalized.type === "compaction" || normalized.type === "reset") {
+                start = normalized.firstKeptEntryId ?? kept;
+              }
+            }
+            entry.firstKeptEntryId = rewrittenEntryIds.get(start) ?? start;
+            if (range && !suffix?.omitted.has(original.id)) {
+              const visible =
+                suffix &&
+                !suffix.omitted.has(start) &&
+                (suffix.order.has(start) || this.boundedParentIds.has(start));
+              publication.boundedFirstKeptById.set(entry.id, {
+                ...range,
+                entryId:
+                  visible && !range.truncated
+                    ? entry.firstKeptEntryId
+                    : (rewrittenEntryIds.get(range.entryId) ?? range.entryId),
+              });
             }
           }
           if (

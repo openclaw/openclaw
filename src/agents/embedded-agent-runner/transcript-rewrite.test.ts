@@ -452,6 +452,104 @@ it.each([
   expect(reopened.getBranch().at(-1)?.id).toBe(replacement);
 });
 
+it.each(["full", "bounded"] as const)(
+  "honors an SDK rewrite that deliberately shortens the kept range (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget("rewrite-explicit-start");
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(await seed.appendMessageAsync(makeUserMessage("old", 1)), "first");
+    const middle = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("middle", 2)),
+      "middle",
+    );
+    const last = expectDefined(await seed.appendMessageAsync(makeUserMessage("last", 3)), "last");
+    const checkpoint = await seed.appendCompactionAsync("summary", first, 10);
+    await waitForSessionTranscriptProjection(target);
+    const bounded = mode === "bounded";
+    const owner = bounded
+      ? await SessionManager.openAsync(target, directory, { maxEvents: 3, maxBytes: 4096 })
+      : seed;
+    const start = bounded ? middle : first;
+    expect(owner.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: start });
+    const staged = await owner.prepareTranscriptRewriteAsync({ firstChangedEntryId: start });
+    const writer = staged.sessionManager;
+    await writer.resetLeafAsync();
+    const ids = new Map<string, string>();
+    if (!bounded) {
+      ids.set(
+        first,
+        expectDefined(await writer.appendMessageAsync(makeUserMessage("old", 1)), "first copy"),
+      );
+    }
+    ids.set(
+      middle,
+      expectDefined(await writer.appendMessageAsync(makeUserMessage("middle", 2)), "middle copy"),
+    );
+    const kept = expectDefined(
+      await writer.appendMessageAsync(makeUserMessage("last", 3)),
+      "last copy",
+    );
+    ids.set(last, kept);
+    ids.set(checkpoint, await writer.appendCompactionAsync("summary", kept, 10));
+    await staged.commit(ids);
+    await waitForSessionTranscriptProjection(target);
+    for (const reader of [owner, await SessionManager.openAsync(target, directory)]) {
+      expect(reader.getBranch().at(-1)).toMatchObject({
+        type: "compaction",
+        firstKeptEntryId: kept,
+      });
+      expect(
+        reader.buildSessionContext().messages.filter((message) => message.role === "user"),
+      ).toMatchObject([{ content: "last" }]);
+    }
+  },
+);
+
+it("respects an SDK rewrite that clears the reset anchor", () => {
+  const owner = SessionManager.inMemory();
+  const message = owner.appendMessage(makeUserMessage("before", 1));
+  const reset = owner.appendResetBoundary("reset", message);
+  const staged = owner.prepareTranscriptRewrite();
+  const writer = staged.sessionManager;
+  writer.resetLeaf();
+  const copied = writer.appendMessage(makeUserMessage("before", 1));
+  staged.commit(
+    new Map([
+      [message, copied],
+      [reset, writer.appendResetBoundary("reset")],
+    ]),
+  );
+  expect(owner.getBranch().at(-1)).not.toHaveProperty("firstKeptEntryId");
+  expect(owner.buildSessionContext().messages).toEqual([]);
+});
+
+it("keeps the stored start when a bounded SDK writer replays just the checkpoint", async () => {
+  const { target, directory } = await persistedTarget("rewrite-sdk-clipped-start");
+  const seed = await SessionManager.openAsync(target, directory);
+  const first = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("kept", 1)),
+    "stored start",
+  );
+  const second = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("last", 2)),
+    "visible start",
+  );
+  const checkpoint = await seed.appendCompactionAsync("summary", first, 10);
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, { maxEvents: 2, maxBytes: 4096 });
+  expect(view.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: second });
+  const staged = await view.prepareTranscriptRewriteAsync();
+  await staged.sessionManager.branchAsync(second);
+  await staged.commit(new Map([[checkpoint, await staged.replayBoundary(checkpoint)]]));
+  expect(view.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: second });
+  await waitForSessionTranscriptProjection(target);
+  const full = await SessionManager.openAsync(target, directory);
+  expect(full.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: first });
+  expect(
+    full.buildSessionContext().messages.filter((entry) => entry.role === "user"),
+  ).toMatchObject([{ content: "kept" }, { content: "last" }]);
+});
+
 it("keeps the stored compaction start even when the window starts later", async () => {
   const { target, directory } = await persistedTarget("rewrite-truncated-retention");
   const seed = await SessionManager.openAsync(target, directory);

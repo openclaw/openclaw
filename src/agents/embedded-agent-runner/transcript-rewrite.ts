@@ -58,6 +58,7 @@ async function appendBranchEntry(params: {
   entry: SessionBranchEntry;
   rewrittenEntryIds: ReadonlyMap<string, string>;
   appendMessage: RewriteMessageAppender;
+  replayBoundary: (sourceId: string) => Promise<string>;
   replayLabel: (sourceId: string, targetId: string) => Promise<string>;
   replacement?: AgentMessage;
 }): Promise<string> {
@@ -69,25 +70,9 @@ async function appendBranchEntry(params: {
       >[0];
       return appendMessage(message);
     }
-    case "compaction": {
-      const { __openclaw: identity } = entry;
-      return sessionManager.appendCompactionAsync(
-        entry.summary,
-        remapEntryId(entry.firstKeptEntryId, rewrittenEntryIds) ?? entry.firstKeptEntryId,
-        entry.tokensBefore,
-        entry.details,
-        entry.fromHook,
-        { runId: identity?.runId, ...identity },
-        entry.tokensAfter,
-      );
-    }
+    case "compaction":
     case "reset":
-      return sessionManager.appendResetBoundaryAsync(
-        entry.reason,
-        entry.firstKeptEntryId
-          ? (remapEntryId(entry.firstKeptEntryId, rewrittenEntryIds) ?? entry.firstKeptEntryId)
-          : undefined,
-      );
+      return params.replayBoundary(entry.id);
     case "thinking_level_change":
       return sessionManager.appendThinkingLevelChange(entry.thinkingLevel);
     case "model_change":
@@ -204,6 +189,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
       entry,
       rewrittenEntryIds,
       appendMessage,
+      replayBoundary: rewrite.replayBoundary,
       replayLabel: rewrite.replayLabel,
       replacement: entry.type === "message" ? selected.get(entry.id) : undefined,
     });
