@@ -36,7 +36,7 @@ export type WorkspaceFilesystemMutation =
       maxBytes: number;
     }
   | { kind: "remove-empty-input"; dir: string; directory: string }
-  | { kind: "copy"; dir: string; seed?: string; sharedNative?: boolean }
+  | { kind: "copy"; dir: string; seed?: string; sharedNative?: { user?: string } }
   | { kind: "git-init"; dir: string };
 
 export type LegacyWorkspaceResetPlan = {

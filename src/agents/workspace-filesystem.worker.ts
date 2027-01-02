@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, lstatSync } from "node:fs";
+import { closeSync, constants, lstatSync, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -110,11 +110,55 @@ print("absent")`;
   return !stderr && stdout === "absent\n";
 }
 
-async function createSharedWorkspace(dir: string, assertCurrent: () => void): Promise<boolean> {
+async function assertSharedOwnerAccess(
+  parent: Stats,
+  folder: Stats,
+  user: string | undefined,
+  existingDir?: string,
+) {
+  if (!user || folder.uid === parent.uid) {
+    return;
+  }
+  const [uid = "", gid] = user.split(":");
+  if (/^\d+$/u.test(uid) && Number(uid) !== parent.uid && Number(uid) !== folder.uid) {
+    return;
+  }
+  const sameGroup =
+    gid !== undefined &&
+    /^\d+$/u.test(gid) &&
+    Number(gid) === parent.gid &&
+    folder.gid === parent.gid;
+  const required = sameGroup ? 0o770 : 0o777;
+  if (
+    ((parent.mode | folder.mode) & 0o1000) !== 0 ||
+    (parent.mode & folder.mode & required) !== required ||
+    (existingDir &&
+      (!(await hasPlainWorkspacePermissions(path.dirname(existingDir)).catch(() => false)) ||
+        !(await hasPlainWorkspacePermissions(existingDir).catch(() => false))))
+  ) {
+    throw new Error(
+      "Cannot preserve access for the configured sandbox user. Have the parent folder's owner prepare the shared folder with the same owner, group and permissions as the parent, then retry.",
+    );
+  }
+}
+
+async function prepareSharedWorkspace(
+  dir: string,
+  user: string | undefined,
+  existing: boolean,
+  assertCurrent: () => void,
+): Promise<boolean> {
+  if (existing && !user) {
+    return false;
+  }
   const parentDir = path.dirname(dir);
   const parent = await statIfExists(parentDir);
   const uid = process.geteuid?.();
   if (!parent || uid === undefined) {
+    return false;
+  }
+  if (existing) {
+    await assertSharedOwnerAccess(parent, await fs.stat(dir), user, dir);
     return false;
   }
   const recovery =
@@ -160,6 +204,7 @@ async function createSharedWorkspace(dir: string, assertCurrent: () => void): Pr
     if (actual.uid !== owner || actual.gid !== parent.gid || (actual.mode & 0o3777) !== mode) {
       throw new Error(recovery);
     }
+    await assertSharedOwnerAccess(parent, actual, user);
     await root.move(path.basename(stage), path.basename(dir), {
       assertBeforeMutation: assertStage,
     });
@@ -517,9 +562,13 @@ export async function executeWorkspaceFilesystemOperation(
       case "copy": {
         assertCurrent();
         if (
-          original.root[1] ||
           !operation.sharedNative ||
-          !(await createSharedWorkspace(dir, assertCurrent))
+          !(await prepareSharedWorkspace(
+            dir,
+            operation.sharedNative.user?.trim(),
+            Boolean(original.root[1]),
+            assertCurrent,
+          ))
         ) {
           assertCurrent();
           await fs.mkdir(dir, { recursive: true });

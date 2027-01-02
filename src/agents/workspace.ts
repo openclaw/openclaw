@@ -453,7 +453,7 @@ export async function ensureSandboxWorkspace(
   skipBootstrap?: boolean,
   skipOptionalBootstrapFiles?: OptionalBootstrapFileName[],
   guard?: WorkspaceStateGuard,
-  sharedNative?: boolean,
+  sharedNative?: { user?: string },
 ): Promise<void> {
   const dir = resolveUserPath(workspaceDir);
   const seed = seedFrom ? resolveUserPath(seedFrom) : undefined;

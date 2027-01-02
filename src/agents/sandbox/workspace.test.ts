@@ -75,7 +75,7 @@ it.skipIf(process.platform === "win32").each([0o700, 0o755, 0o1770, 0o2775])(
   async (mode) => {
     const { root, sandbox: dir } = await workspaceFixture({}, mode);
     const parent = await fs.stat(root);
-    const prepare = () => ensureSandboxWorkspace(dir, undefined, true, undefined, undefined, true);
+    const prepare = () => ensureSandboxWorkspace(dir, undefined, true, undefined, undefined, {});
     await prepare();
     expect(await fs.stat(dir)).toMatchObject({
       uid: parent.uid,
@@ -100,7 +100,7 @@ it.skipIf(
   } else {
     execFileSync("/usr/bin/setfacl", ["-m", "d:g::r-x", root]);
   }
-  const prepare = () => ensureSandboxWorkspace(dir, undefined, true, undefined, undefined, true);
+  const prepare = () => ensureSandboxWorkspace(dir, undefined, true, undefined, undefined, {});
   await expect(prepare()).rejects.toThrow("prepare the shared folder");
   expect(await fs.readdir(root)).toEqual(["seed"]);
   await fs.mkdir(dir, { mode: 0o700 });
@@ -109,17 +109,21 @@ it.skipIf(
   expect(await fs.stat(dir)).toMatchObject({ ino: prepared.ino, mode: prepared.mode });
 });
 
-async function sharedCreationFixture(mode: number) {
+async function sharedCreationFixture(mode: number, existing = false) {
   const { executeWorkspaceFilesystemOperation } = await import("../workspace-filesystem.worker.js");
   const { captureWorkspaceFilesystemEvidence } = await import("../workspace-state-guard.js");
   const { root, sandbox: dir } = await workspaceFixture({}, mode);
+  if (existing) {
+    await fs.mkdir(dir);
+    await fs.chmod(dir, mode);
+  }
   const filesystem = [await captureWorkspaceFilesystemEvidence(dir)];
-  const prepare = () =>
+  const prepare = (user?: string) =>
     executeWorkspaceFilesystemOperation(
       {
         type: "workspace",
         nativeMode: "auto",
-        operation: { kind: "copy", dir, sharedNative: true },
+        operation: { kind: "copy", dir, sharedNative: { user } },
         filesystem,
         decision: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
       },
@@ -157,6 +161,40 @@ it.skipIf(process.platform === "win32").each([
       expect(result.type).toBe("workspace-failed");
       expect(await fs.readdir(root)).toEqual(["seed"]);
     }
+  },
+);
+
+it.skipIf(process.platform === "win32").each([false, true])(
+  "checks the selected account before sharing a group-owned folder (existing %s)",
+  async (existing) => {
+    const { root, dir, prepare } = await sharedCreationFixture(0o2775, existing);
+    const parent = await fs.stat(root);
+    const gateway = parent.uid;
+    const owner = gateway + 1;
+    const otherGroup = parent.gid + 1;
+    const open = fs.open.bind(fs);
+    using opening = vi.spyOn(fs, "open");
+    using stat = vi.spyOn(fs, "stat");
+    const run = (user: string) => {
+      if (!existing) {
+        opening.mockImplementationOnce(async (...args) =>
+          denyOwnershipTransfer(await open(...args)),
+        );
+      }
+      stat.mockResolvedValueOnce(Object.assign(parent, { uid: owner }));
+      return prepare(user);
+    };
+    for (const user of [`${gateway}:${otherGroup}`, `${owner}:${otherGroup}`, "team"]) {
+      expect(await run(user)).toMatchObject({
+        type: "workspace-failed",
+        error: { message: expect.stringContaining("prepare the shared folder") },
+      });
+      expect((await fs.readdir(root)).toSorted()).toEqual(
+        existing ? ["sandbox", "seed"] : ["seed"],
+      );
+    }
+    expect((await run(`${owner}:${parent.gid}`)).type).toBe("workspace");
+    expect(await fs.stat(dir)).toMatchObject({ uid: gateway, gid: parent.gid, mode: parent.mode });
   },
 );
 
