@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
@@ -48,6 +48,10 @@ function createProviderAddHarness() {
 }
 
 useMockCleanup({ clearBody: true, realTimers: true });
+
+beforeAll(async () => {
+  await Promise.all([import("./login-view.tsx"), import("./provider-catalog.tsx")]);
+});
 
 describe("ModelProvidersPage agent scope", () => {
   it("recovers a failed preload provider usage result on the next page activation", async () => {
