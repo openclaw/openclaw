@@ -182,6 +182,7 @@ export type UserTurnTranscriptRecorder = {
       "input_id" | "request_hash" | "message_json"
     > & { failedTask?: true };
     retryCancelled?: boolean;
+    replacesIdempotencyKey?: string;
     storageTarget?: UserTurnPersistenceOptions["storageTarget"];
     lifecycleAdmission?: SessionInputLifecycleAdmission;
     assertCurrent: () => void;

@@ -2,6 +2,7 @@ package ai.openclaw.app.gateway
 
 import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.i18n.nativeString
@@ -125,6 +126,11 @@ enum class GatewayMediaKind(
   fun acceptsMimeType(mimeType: String): Boolean =
     // Files are exported, not rendered; the Gateway owns document admission.
     if (this == File) mimeType.isNotBlank() else mimeType.startsWith("$wireValue/")
+
+  companion object {
+    /** Streamed to disk rather than buffered, so the Gateway document limit is the only ceiling. */
+    const val MAXIMUM_DOWNLOAD_BYTES: Long = 100L * 1024L * 1024L
+  }
 }
 
 sealed interface GatewayLoadedMedia {
@@ -244,6 +250,8 @@ data class GatewayHelloSummary(
   val bootId: String? = null,
   val recoveryScope: String? = null,
   val appliedConfigHash: String? = null,
+  /** More than one person signs in to this Gateway, so its chats can have an audience. */
+  val hasMultiplePeople: Boolean = false,
 )
 
 internal data class GatewaySessionRouting(
@@ -255,6 +263,7 @@ data class GatewayUpdateAvailableSummary(
   val currentVersion: String?,
   val latestVersion: String?,
   val channel: String?,
+  val commitsBehind: Long?,
 )
 
 internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpdateAvailableSummary? {
@@ -263,6 +272,7 @@ internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpda
     currentVersion = value["currentVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     latestVersion = value["latestVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     channel = value["channel"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
+    commitsBehind = value["commitsBehind"].asLongOrNull(),
   )
 }
 
@@ -862,18 +872,6 @@ class GatewaySession(
     return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
   }
 
-  internal suspend fun loadSourceFavicon(
-    expectedEndpointStableId: String,
-    config: GatewaySourcePreviewConfig,
-    hostname: String,
-    withEnqueue: (() -> Unit) -> Unit,
-  ): GatewayLoadedImage? {
-    if (!config.automaticallyFetchFavicons) return null
-    val conn = readyConnection(expectedEndpointStableId) ?: return null
-    val image = conn.loadSourceFavicon(config, hostname, guardRequestEnqueue(conn, withEnqueue))
-    return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
-  }
-
   suspend fun loadMediaArtifact(
     expectedEndpointStableId: String?,
     sessionKey: String,
@@ -881,6 +879,7 @@ class GatewaySession(
     artifactId: String,
     kind: GatewayMediaKind,
     playbackRendition: Boolean = false,
+    download: Boolean = false,
   ): GatewayLoadedMedia? {
     val conn = readyConnection(expectedEndpointStableId) ?: return null
     val params =
@@ -908,15 +907,18 @@ class GatewaySession(
     if (mimeType != null && !kind.acceptsMimeType(mimeType)) return null
     val loaded =
       payload["data"].asStringOrNull()?.let { encoded ->
-        if (kind == GatewayMediaKind.Video) return@let null
-        val maximumEncodedLength = ((kind.maximumBufferedBytes + 2L) / 3L) * 4L
+        if (kind == GatewayMediaKind.Video && !download) return@let null
+        val maximumBytes = if (download) GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES else kind.maximumBufferedBytes
+        val maximumEncodedLength = ((maximumBytes + 2L) / 3L) * 4L
         if (encoded.length.toLong() > maximumEncodedLength) return@let null
         val bytes = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull() ?: return@let null
-        if (bytes.size.toLong() > kind.maximumBufferedBytes) return@let null
+        if (bytes.size.toLong() > maximumBytes) return@let null
         val resolvedMimeType = mimeType ?: return@let null
         conn.bufferedMedia(bytes = bytes, mimeType = resolvedMimeType)
       } ?: payload["url"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty)?.let { ticketedPath ->
-        if (kind == GatewayMediaKind.Video) {
+        if (download) {
+          conn.resolveTicketedDownload(ticketedPath, kind, mimeType)
+        } else if (kind == GatewayMediaKind.Video) {
           conn.resolveTicketedMediaStream(ticketedPath, mimeType, playbackRendition)
         } else {
           conn.loadTicketedMedia(ticketedPath, kind, playbackRendition)
@@ -1341,21 +1343,27 @@ class GatewaySession(
       )
     }
 
-    suspend fun loadSourceFavicon(
-      config: GatewaySourcePreviewConfig,
-      hostname: String,
-      withEnqueue: (() -> Unit) -> Unit,
-    ): GatewayLoadedImage? =
-      imageLoader.loadFavicon(
-        gatewayUrl = "${if (tlsConfig != null) "https" else "http"}://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}",
-        basePath = config.basePath,
-        hostname = hostname,
-        headers = mediaTransportHeaders(),
-        credentials = controlUiReadCredentials,
-        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
-        preserveProxyAuthorization = hasBasicProxyAuthorization,
-        withEnqueue = withEnqueue,
+    /** Exports stream through the same ticketed route as playback, but never follow a redirect off the Gateway. */
+    fun resolveTicketedDownload(
+      ticketedPath: String,
+      kind: GatewayMediaKind,
+      mimeType: String?,
+    ): GatewayLoadedMedia.Streaming? {
+      val request = resolveTicketedMediaRequest(ticketedPath) ?: return null
+      return GatewayLoadedMedia.Streaming(
+        url = request.url,
+        headers = request.headers + ("Accept" to kind.acceptHeader),
+        client =
+          client
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build(),
+        mimeType = mimeType,
+        retryPreparingPlayback = false,
       )
+    }
 
     suspend fun loadInboundImage(
       basePath: String?,
@@ -2201,6 +2209,7 @@ class GatewaySession(
             bootId = server?.get("bootId").asJsonStringOrNull(),
             recoveryScope = authObj?.get("recoveryScope").asJsonStringOrNull(),
             appliedConfigHash = snapshot?.get("appliedConfigHash").asJsonStringOrNull(),
+            hasMultiplePeople = obj["policy"].asObjectOrNull()?.get("hasMultipleSessionSharingIdentities").asBooleanOrNull() == true,
           ),
       )
     }
@@ -2345,6 +2354,11 @@ class GatewaySession(
                 expectedProtocol = it["expectedProtocol"].asIntOrNull(),
                 minimumProbeProtocol = it["minimumProbeProtocol"].asIntOrNull(),
                 clawhubWarning = it["warning"].asStringOrNull(),
+                clawhubTrustCode = it["clawhubTrustCode"].asStringOrNull(),
+                pluginReviewRequired =
+                  it["installPolicyCode"].asStringOrNull() == "install_policy_warning_acknowledgement_required" ||
+                    it["capabilityConsentCode"].asStringOrNull() == "PLUGIN_CAPABILITY_CONSENT_REQUIRED",
+                savedPluginId = it["persistence"].asObjectOrNull()?.get("pluginId").asStringOrNull(),
                 missingScope = it["missingScope"].asStringOrNull(),
                 requiredScopes = it["requiredScopes"].asStringList(),
               )

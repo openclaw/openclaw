@@ -5,10 +5,11 @@ export const IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW = Symbol.for(
   "openclaw.toolPolicy.implicitAllowAllFromAlsoAllow",
 );
 
-type SandboxToolPolicyConfig = {
+export type SandboxToolPolicyConfig = {
   allow?: string[];
   alsoAllow?: string[];
   deny?: string[];
+  [IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW]?: boolean;
 };
 
 export function pickSandboxToolPolicy(
@@ -20,7 +21,8 @@ export function pickSandboxToolPolicy(
   const base = Array.isArray(config.allow) ? config.allow : undefined;
   const extra = Array.isArray(config.alsoAllow) ? config.alsoAllow : undefined;
   const allowFromAlsoAllowOnly =
-    !base && extra && extra.length > 0 && !extra.some((entry) => entry.trim() === "*");
+    config[IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW] ||
+    (!base && extra && extra.length > 0 && !extra.some((entry) => entry.trim() === "*"));
   const allow = extra?.length ? uniqueStrings([...(base?.length ? base : ["*"]), ...extra]) : base;
   const deny = Array.isArray(config.deny) ? config.deny : undefined;
   if (!allow && !deny) {

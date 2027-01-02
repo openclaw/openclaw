@@ -52,6 +52,7 @@ export function preparePendingInputQueueItems(
   inputs: readonly UnreadSteer[],
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
+  canEdit = true,
 ): ChatQueueDisplayItem[] {
   return inputs
     .filter(
@@ -80,6 +81,7 @@ export function preparePendingInputQueueItems(
         paused: input.paused,
         orderKey: input.order,
         editable:
+          canEdit &&
           asNullableRecord(asNullableRecord(input.message)?.["__openclaw"])?.truncated !== true &&
           !readPersistedMediaFacts(asNullableRecord(input.message) ?? {})?.length &&
           normalizedMessage.content.every((part) => part.type === "text"),

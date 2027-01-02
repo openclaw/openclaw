@@ -63,12 +63,11 @@ export async function requestChatSend(
     sessionKey?: string;
     agentId?: string;
     queueMode?: QueueMode;
+    replacesQueued?: string;
     intent?: ChatSendIntent;
     useTalkSettings?: true;
     sessionId?: string;
     expectedSessionId?: string;
-    requireIdle?: true;
-    retryAbortedAttempt?: string;
     retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
@@ -190,10 +189,6 @@ export async function requestChatSend(
           ? { agentId: selectedAgentId }
           : {}),
         ...(sessionId ? { sessionId } : {}),
-        ...(params.requireIdle ? { requireIdle: true } : {}),
-        ...(params.requireIdle && params.retryAbortedAttempt
-          ? { retryAbortedAttempt: params.retryAbortedAttempt }
-          : {}),
         ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         ...(params.recordingRunId ? { __controlUiRecordingRunId: params.recordingRunId } : {}),
@@ -206,6 +201,7 @@ export async function requestChatSend(
         deliver: false,
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
         ...(params.queueMode ? { queueMode: params.queueMode } : {}),
+        ...(params.replacesQueued ? { replacesQueued: params.replacesQueued } : {}),
         ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
         ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
         idempotencyKey: params.runId,
