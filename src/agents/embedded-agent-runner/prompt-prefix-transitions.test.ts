@@ -240,14 +240,14 @@ function conversation(sessionId = parent) {
       promptCacheKey: attempt.promptCacheKey,
       llmRuntime: defaultLlmRuntime,
       currentStreamFn: session.agent.streamFn,
-      providerStreamFn: (activeModel, context, options) => {
-        const effort = options?.reasoning;
+      providerStreamFn: (activeModel, context, streamOptions) => {
+        const effort = streamOptions?.reasoning;
         if (effort !== "low" && effort !== "high") {
           throw new Error(`Unexpected reasoning: ${effort}`);
         }
         requests.push(
           buildOpenAIResponsesParams(activeModel, context, {
-            ...options,
+            ...streamOptions,
             cacheRetention: "short",
             reasoningEffort: effort,
           }),
@@ -394,6 +394,7 @@ describe("Responses prompt prefix across embedded turns", () => {
 
 it("excludes a recently active child from recovery while keeping its parent eligible", () => {
   const entry = { sessionId: "active", updatedAt: 1000, lastActivityAt: 1000 };
+  expect(isPromptCacheRecoveryCandidate(parent, entry, 1001)).toBe(false);
   expect(isPromptCacheRecoveryCandidate(parent, entry, 900)).toBe(true);
   expect(isPromptCacheRecoveryCandidate(child, entry, 900)).toBe(false);
 });
