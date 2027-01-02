@@ -33,7 +33,6 @@ export function seedVersion(db: DatabaseSync, version: number) {
     VALUES ('primary', 'agent', ${version}, 'main', 1, 1);`);
 }
 
-// Frozen v27 plus published v28–30 DDL, independent of the candidate migration.
 const schemaV27 = OPENCLAW_AGENT_SCHEMA_V27_SQL;
 
 export function seedAgentV30Schema(database: DatabaseSync, version: number): void {
@@ -61,7 +60,6 @@ export function seedAgentV30Schema(database: DatabaseSync, version: number): voi
   `);
 }
 
-/** Frozen v27 plus released v28–37 DDL, independent of the schema-39 payload constraint. */
 export function seedAgentV38Schema(database: DatabaseSync): void {
   seedAgentV30Schema(database, 38);
   database.exec(`

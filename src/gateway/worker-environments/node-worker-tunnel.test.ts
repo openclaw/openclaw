@@ -31,7 +31,10 @@ import {
   workspaceTransfer,
   workspaceSnapshot,
 } from "./node-worker-tunnel.test-support.js";
-import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
+import {
+  WorkerEnvironmentInventoryClosedError,
+  WorkerEnvironmentMutationPendingError,
+} from "./store-errors.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { workerProjectSeedKey } from "./workspace-git-base.js";
 import { useAgedWorkspaceHashClock } from "./workspace-hash-memo.test-support.js";
@@ -86,8 +89,6 @@ describe("node worker tunnel manager", () => {
         "-c",
         "user.email=gateway-author@example.invalid",
       ];
-      // The real fallback reader must see the temporary source identity,
-      // without clearing inherited Git policy or changing process.env.
       const runCommand = runCommandWithTimeout;
       const sourceGit = vi
         .spyOn(await import("../../process/exec.js"), "runCommandWithTimeout")
@@ -163,8 +164,6 @@ describe("node worker tunnel manager", () => {
         getEnvironment: environment,
         listEnvironments: () => [environment()],
         getTransport: () => nodeTransport,
-        launchNodeWorker: vi.fn(),
-        validateWorkerTurn: () => true,
         workspaceTransfer: transfer,
       }).start(startRequest());
 
@@ -206,8 +205,6 @@ describe("node worker tunnel manager", () => {
         ).trim();
       const name = readRemoteAuthor("name");
       const email = readRemoteAuthor("email");
-      // The simulated node commits with the identity production persisted there;
-      // caller-owned author overrides must not replace that remote fixture context.
       const commitEnv = {
         ...gitEnv,
         GIT_AUTHOR_NAME: name,
@@ -289,8 +286,6 @@ describe("node worker tunnel manager", () => {
         attachedSessionIds: [environmentId === "environment-1" ? "session-1" : "session-2"],
       }),
       getTransport: transport,
-      launchNodeWorker: vi.fn(),
-      validateWorkerTurn: () => true,
       workspaceTransfer: {
         ...workspaceTransfer(),
         close,
@@ -347,7 +342,6 @@ describe("node worker tunnel manager", () => {
         workspaceTransfer: { ...workspaceTransfer(), close, closeAll },
       });
       await manager.start(startRequest());
-      // A terminal state-database failure revokes the inventory before Gateway shutdown.
       inventoryOpen = false;
 
       if (closed) {
@@ -357,6 +351,30 @@ describe("node worker tunnel manager", () => {
       }
       expect(manager.status(record.environmentId)).toBe("stopped");
       expect(close).toHaveBeenCalledWith(record.environmentId);
+      expect(closeAll).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["ordinary", "pending-without-settlement", "pending-after-settlement"] as const)(
+    "preserves %s stored-owner failures",
+    async (kind) => {
+      const record = environment();
+      const error =
+        kind === "ordinary"
+          ? new Error("Stored owner is unreadable")
+          : new WorkerEnvironmentMutationPendingError(record.environmentId);
+      const getEnvironment = vi.fn(() => {
+        throw error;
+      });
+      const closeAll = vi.fn(async () => {});
+      const manager = createManager(record, {
+        getEnvironment,
+        workspaceTransfer: workspaceTransfer({ closeAll }),
+      });
+      const settlement = kind === "pending-without-settlement" ? undefined : Promise.resolve();
+
+      await expect(manager.stopAll(settlement)).rejects.toBe(error);
+      expect(getEnvironment).toHaveBeenCalledTimes(kind === "pending-after-settlement" ? 2 : 1);
       expect(closeAll).toHaveBeenCalledOnce();
     },
   );
@@ -975,4 +993,22 @@ describe("node worker tunnel manager", () => {
       await handle.stop();
     },
   );
+
+  it("retries pending reads from a projection retained across module reloads", async () => {
+    vi.resetModules();
+    const reloaded = await import("./store-errors.js");
+    const record = environment();
+    const getEnvironment = vi
+      .fn(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new reloaded.WorkerEnvironmentMutationPendingError(record.environmentId);
+      });
+    const manager = createManager(record, {
+      getEnvironment,
+      workspaceTransfer: workspaceTransfer({ closeAll: async () => {} }),
+    });
+
+    await manager.stopAll(Promise.resolve());
+    expect(getEnvironment).toHaveBeenCalledTimes(2);
+  });
 });

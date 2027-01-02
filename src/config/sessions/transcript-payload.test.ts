@@ -45,6 +45,7 @@ import {
   deriveTranscriptPredicateFields,
   type TranscriptPredicateFields,
 } from "./transcript-predicate-fields.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type PayloadDatabase = { transcript_events: TranscriptPayloadRecord & { seq: number } };
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -54,7 +55,6 @@ const nativeFixtureEvent =
   );
 
 function createTable(database: DatabaseSync): void {
-  // Deliberately omit production constraints so reads also exercise corrupted persisted records.
   database.exec(`CREATE TABLE transcript_events (
     seq INTEGER PRIMARY KEY, event_json TEXT, event_zstd BLOB,
     event_utf8_bytes INTEGER, navigation_json TEXT,
@@ -124,6 +124,32 @@ function compressedRecord(bytes: Uint8Array, rawBytes = bytes.byteLength): Paylo
 }
 
 describe("transcript payload storage boundary", () => {
+  it.each(["transcript_events", "event", "te", "parent"] as const)(
+    "leaves queries on the %s alias unchanged when the database has no V2 storage",
+    (alias) => {
+      using database = openNodeSqliteDatabase(":memory:");
+      createTable(database);
+      admitSqliteSchema(database);
+      const db = getNodeSqliteKysely<PayloadDatabase>(database);
+      const expected = db
+        .selectFrom(`transcript_events as ${alias}` as const)
+        .selectAll()
+        .where(`${alias}.seq` as const, "=", 1)
+        .compile();
+      using prepare = vi.spyOn(database, "prepare");
+      using exec = vi.spyOn(database, "exec");
+      const actual = getTranscriptKysely<PayloadDatabase>(database)
+        .selectFrom(`transcript_events as ${alias}` as const)
+        .selectAll()
+        .where(`${alias}.seq` as const, "=", 1)
+        .compile();
+      expect(actual.sql).toBe(expected.sql);
+      expect(actual.parameters).toEqual(expected.parameters);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(exec).not.toHaveBeenCalled();
+    },
+  );
+
   it("prepares UTF-8 frames without decoding a duplicate event string", () => {
     using database = openNodeSqliteDatabase(":memory:");
     admitSqliteSchema(database);
@@ -625,7 +651,6 @@ describe("transcript payload storage boundary", () => {
       (total, backing) => total + backing.byteLength,
       0,
     );
-    // Allow pool alignment and partially filled first/last slabs, without pinning 16 KiB per row.
     expect(retainedBytes).toBeLessThanOrEqual(
       2 * original.byteLength * decoded.length + 2 * Buffer.poolSize,
     );

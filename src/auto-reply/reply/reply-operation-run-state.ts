@@ -1,6 +1,5 @@
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type {
-  FollowupRun,
   ReplyOperation,
   ReplyOperationRunState,
   ReplyPreRunRejectionCode,
@@ -11,8 +10,6 @@ export type {
   ReplyPreRunRejectionCode,
 } from "../../sessions/session-controller.contracts.js";
 
-// Carries this invocation's admission decision through reply option spreads so
-// cleanup never infers it from whichever operation is active later.
 export const REPLY_OPERATION_RUN_STATE = Symbol("openclaw.replyOperationRunState");
 
 export type ReplyOptionsWithOperationRunState = {
@@ -25,7 +22,6 @@ export function resolveReplyOperationRunState(
   return (options as ReplyOptionsWithOperationRunState | undefined)?.[REPLY_OPERATION_RUN_STATE];
 }
 
-/** Either source owner can prevent its retained background work from adding delivery. */
 export function resolveReplySessionEventDelivery(
   options: object | undefined,
   run: {
@@ -66,37 +62,6 @@ export function recordReplyOperationAgentTurn(
     }
     state.agentTurnOwner = owner;
   }
-}
-
-export function recordReplyFollowupAdmission(
-  state: ReplyOperationRunState | undefined,
-  params: {
-    explicitFollowup: boolean;
-    requesterMismatch: boolean;
-    collaborationBlocked?: boolean;
-    unavailableSteer: boolean;
-    followupRun: FollowupRun;
-  },
-): void {
-  if (!state) {
-    return;
-  }
-  state.admission = {
-    status: "accepted",
-    mode: "followup",
-    ...(params.explicitFollowup
-      ? { reason: "explicit-followup" as const }
-      : params.collaborationBlocked
-        ? { reason: "collaborative-steering-disabled" as const }
-        : params.requesterMismatch
-          ? { reason: "requester-mismatch" as const }
-          : params.unavailableSteer &&
-              params.followupRun.currentInboundEventKind !== "room_event" &&
-              (!params.followupRun.run.inputProvenance ||
-                params.followupRun.run.inputProvenance.kind === "external_user")
-            ? { reason: "steering-unavailable" as const }
-            : {}),
-  };
 }
 
 export function recordReplyPreparationFailure(

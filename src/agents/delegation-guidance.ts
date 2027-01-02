@@ -43,6 +43,7 @@ export function buildSubagentPromptGuidance(params: {
 }) {
   const { availableTools } = params;
   const hasSessionsSpawn = availableTools.has("sessions_spawn");
+  const spawnName = hasSessionsSpawn ? params.resolveToolName("sessions_spawn") : undefined;
   const hasSessionsYield = availableTools.has("sessions_yield");
   const inTurnCollectionGuidance = isCronSessionKey(params.sessionKey)
     ? [
@@ -58,20 +59,26 @@ export function buildSubagentPromptGuidance(params: {
   const delegationSection = buildDelegationGuidanceSection({
     mode: params.mode,
     isMinimal: params.isMinimal,
-    hiddenDelegationTool: hasSessionsSpawn && !params.workerPlacement ? "`sessions_spawn`" : "",
+    hiddenDelegationTool: spawnName && !params.workerPlacement ? `\`${spawnName}\`` : "",
+    sessionsSpawnToolName: spawnName,
     hasVisibleSessionSpawn: hasSessionsSpawn,
     workerPlacement: params.workerPlacement,
     hasSessionsYield,
     inTurnCollectionGuidance,
     hasSubagentsList: availableTools.has("subagents"),
     hasSessionsSend: availableTools.has("sessions_send"),
+    suggestTaskToolName:
+      availableTools.has("suggest_task") ||
+      hasSessionsSpawn ||
+      availableTools.has("sessions_create")
+        ? params.resolveToolName("suggest_task")
+        : undefined,
     sessionsCreateToolName: availableTools.has("sessions_create")
       ? params.resolveToolName("sessions_create")
       : undefined,
-    // suggest_task is run-granted: the granting turn lists it, so the cached prompt omits it.
   });
   const sessionsSpawnHint = hasSessionsSpawn
-    ? "Execute work directly by default; delegate bounded independent work via `sessions_spawn`. Keep dependent steps with one owner."
+    ? `Use \`${spawnName}\` only when asked, for independent parallel work, or if you lack the tool.`
     : "";
   return { inTurnCollectionGuidance, delegationSection, sessionsSpawnHint };
 }
@@ -81,13 +88,13 @@ export function buildDelegationGuidanceSection(params: {
   isMinimal: boolean;
   hiddenDelegationTool: string;
   hasVisibleSessionSpawn: boolean;
-  /** Worker-placed `sessions_spawn` has no hidden children: every child is visible, and its brief is `task`. */
   workerPlacement?: boolean;
   hasSessionsYield: boolean;
   inTurnCollectionGuidance?: string;
   hasSubagentsList: boolean;
   hasSessionsSend: boolean;
   sessionsCreateToolName?: string;
+  sessionsSpawnToolName?: string;
   suggestTaskToolName?: string;
 }): string[] {
   if (params.isMinimal) {
@@ -95,19 +102,22 @@ export function buildDelegationGuidanceSection(params: {
   }
   const hiddenDelegationTool = params.hiddenDelegationTool.trim();
   const createToolName = params.sessionsCreateToolName;
+  const spawnTool = `\`${params.sessionsSpawnToolName ?? "sessions_spawn"}\``;
   const sessionRouting =
     createToolName || params.suggestTaskToolName
       ? [
           "## Session routing",
           createToolName
-            ? `Explicit requests to start a session or task: \`${createToolName}\`.`
+            ? `Explicit requests to start an independent session or task: \`${createToolName}\`.`
             : "",
-          hiddenDelegationTool ? `Delegated helpers: hidden ${hiddenDelegationTool} children.` : "",
-          params.workerPlacement && params.hasVisibleSessionSpawn
-            ? "Delegated helpers: visible `sessions_spawn` children."
+          hiddenDelegationTool ? `Use hidden ${hiddenDelegationTool} children.` : "",
+          params.hasVisibleSessionSpawn
+            ? params.workerPlacement
+              ? `Delegated helpers: visible ${spawnTool} children.`
+              : `Sidebar if allowed: ${spawnTool} visible, no group.`
             : "",
           params.suggestTaskToolName
-            ? `- Proactive, unrequested follow-up proposals use \`${params.suggestTaskToolName}\`: record a suggestion card; nothing starts until the user accepts. An explicit request to start work is not a proposal.`
+            ? `For confirmed work outside the current task, proactively use \`${params.suggestTaskToolName}\` for follow-up proposals only when available this turn. Get consent.`
             : "",
         ].filter(Boolean)
       : [];
@@ -120,15 +130,15 @@ export function buildDelegationGuidanceSection(params: {
     "Stay responsive: incoming messages wait on your current turn.",
     "- Answer chat, known answers, and quick lookups directly.",
     hiddenDelegationTool
-      ? `- Parallel or long-running work (long builds/test runs, waits, broad research): delegate via ${hiddenDelegationTool}; brief each child with objective, output, write scope, verification.`
+      ? `- Only delegate via ${hiddenDelegationTool} when asked, for independent parallel work, or if you lack the tool; brief each child with objective, output, write scope, verification.`
       : "",
     hiddenDelegationTool
-      ? "- Do sequential work and its checks yourself. Keep child results in the parent task. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
+      ? "- Otherwise run your own builds, tests, and sequential work; collect long ones in the parent. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
       : "",
     params.hasVisibleSessionSpawn
       ? params.workerPlacement
-        ? "- Parallel or long-running work (long builds/test runs, waits, broad research): delegate via `sessions_spawn`; every child is a visible session in the user's sidebar, and its whole brief (objective, output, write scope, verification) goes in `task`. Reply with the link. Do sequential work and its checks yourself."
-        : "- For deliberately supervised child work the user needs to revisit or steer, spawn `sessions_spawn` with `visible=true` (persistent, in the user's sidebar); reply with the link. A request to use subagents does not request separate sessions."
+        ? `- Only delegate via ${spawnTool} when asked, for independent parallel work, or if you lack the tool; each child is a visible sidebar session with its whole brief (objective, output, write scope, verification) in \`task\`. Reply with the link. Otherwise run your own builds, tests, and sequential work; collect long ones in the parent.`
+        : `- If visible tasks are allowed and the user needs to revisit or steer a supervised child, spawn ${spawnTool} with \`visible=true\` (persistent, in the user's sidebar); reply with the link. A request to use subagents does not request separate sessions.`
       : "",
     params.inTurnCollectionGuidance
       ? ""

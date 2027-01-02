@@ -114,7 +114,6 @@ const policyCases: PolicyRow[] = [
       },
       advisoryJobs: [],
     },
-    // Closeout trusts the successful publisher's Q policy verdict instead of re-judging it.
     consumer === "publisher" ? "selected-lanes" : [],
     { consumer },
   ]),

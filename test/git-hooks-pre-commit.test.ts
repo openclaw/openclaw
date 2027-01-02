@@ -147,7 +147,6 @@ describe("git-hooks/pre-commit (integration)", () => {
 
   it("fails instead of staging empty formatter output for a partially staged file", () => {
     const dir = createContentGuardFixture(tempDirs);
-    // Drain stdin so SIGPIPE cannot preempt the hook's empty-output check.
     writeExecutable(
       path.join(dir, "node_modules/.bin"),
       "oxfmt",
@@ -273,7 +272,6 @@ describe("staged content guard", () => {
 
   it("scans beyond both path-count and path-byte batch limits", () => {
     const dir = fixture();
-    // Long paths cross the byte budget first; short paths also cross the 256-entry count budget.
     const batchPaths = [];
     for (let i = 0; i < 600; i++) {
       const suffix = i < 70 ? `/${"x".repeat(180)}/${"y".repeat(180)}` : "";
@@ -373,7 +371,6 @@ describe("staged content guard", () => {
         const oid = run(dir, "git", ["rev-parse", `:${name}`]);
         const objectPath = `.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
         if (kind === "post-format blob") {
-          // Keep git add from recreating the missing blob before the post-scan.
           write(dir, ".gitignore", "*.txt\n");
           stage(dir, "trigger.ts", "formatter trigger\n");
           installFormattingRecorder(dir, `rm -- '${objectPath}'`);

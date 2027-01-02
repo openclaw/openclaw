@@ -1,4 +1,3 @@
-/** Offline synthetic agent-store adapter for the morning replay. No production data. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -19,7 +18,6 @@ export const morningSessionMaintenance = {
   highWaterBytes: 48 * GIB,
 };
 
-/** Read only after storage owners have closed; never scan transcript payloads wholesale. */
 function inspect(stateDir: string, sessions: number) {
   const databasePath = path.join(stateDir, "agents", "fixture", "agent", "openclaw-agent.sqlite");
   using db = new DatabaseSync(databasePath, { readOnly: true });
@@ -131,7 +129,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const state = stateDb.openOpenClawStateDatabase();
   const releaseState = retainOpenClawStateDatabaseForIdle(state);
   try {
-    // The offline writer owns checkpoints; join periodic work before the bulk load.
     await agent.walMaintenance.stop();
     await state.walMaintenance.stop();
     await seedTeamShapeSessions({

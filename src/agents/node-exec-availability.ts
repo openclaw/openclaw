@@ -1,16 +1,17 @@
-import { listNodes, resolveNodeIdFromList } from "./tools/nodes-utils.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { visibleNodes } from "../shared/ssh-nodes.js";
+import { readNodeCatalog, resolveNodeIdFromList } from "./tools/nodes-utils.js";
+import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
-/** Prepares current node facts for tool discovery without caching connection state. */
 export async function loadNodeExecAvailability(signal?: AbortSignal) {
-  const nodes = await listNodes({}, signal).catch(() => {
+  const catalog = await readNodeCatalog({}, signal).catch(() => {
     signal?.throwIfAborted();
     return [];
   });
   signal?.throwIfAborted();
   return {
-    // Only matching and execution facts invalidate a cached tool catalog.
     cacheKey: JSON.stringify(
-      nodes
+      catalog
         .toSorted((a, b) => a.nodeId.localeCompare(b.nodeId))
         .map(({ nodeId, displayName, remoteIp, clientId, connected, commands }) => [
           nodeId,
@@ -21,15 +22,14 @@ export async function loadNodeExecAvailability(signal?: AbortSignal) {
           commands?.includes("system.run") === true,
         ]),
     ),
-    isAvailable: (node?: string): boolean => {
+    isAvailable: (node?: string, scope?: { config?: OpenClawConfig; agentId: string }): boolean => {
       try {
-        // Bind against the full inventory: an offline or ambiguous name must not
-        // redirect execution to another eligible device with the same name.
+        const nodes = visibleNodes(catalog, resolveAgentSshNodes(scope?.config, scope?.agentId));
         const nodeId = node?.trim() ? resolveNodeIdFromList(nodes, node) : undefined;
         return nodes.some(
           (entry) =>
             (!nodeId || entry.nodeId === nodeId) &&
-            entry.connected === true &&
+            (entry.connected === true || entry.nodeId.startsWith("ssh:")) &&
             entry.commands?.includes("system.run") === true,
         );
       } catch {

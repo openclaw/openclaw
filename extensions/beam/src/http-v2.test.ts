@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import http from "node:http";
+import { crc32 } from "node:zlib";
 import { expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { parseBeamPacket } from "../packet-contract/packet-v2.generated.js";
@@ -58,10 +59,8 @@ it("reads one publication generation and protects a visitor's snapshot across re
     controlUiBasePath: () => "/console",
   });
   await using server = http.createServer((req, res) => {
-    // The public proxy forwards /team to the Gateway root, with no mount header.
     req.url = req.url?.replace(/^\/team(?=\/)/, "");
     void handler(req, res).catch((error: unknown) => {
-      // Production HTTP maps this failure at the Gateway boundary, without exposing the row.
       hostFailure = error;
       res.destroy();
     });
@@ -130,7 +129,6 @@ it("reads one publication generation and protects a visitor's snapshot across re
     expect((await fetch(url)).status).toBe(404);
     expect((await (await fetch(headUrl)).json()).publicationId).not.toBe(head.publicationId);
 
-    // The stable receiver wrote only uploader attribution; no publication generation or owner.
     const oldRow = { ...upload, createdAt: 10, receivedAt: 10, uploaderProfileId: profile };
     await keyedStore.register(upload.beamId, oldRow);
     expect((await fetch(headUrl)).status).toBe(404);
@@ -243,8 +241,6 @@ it("conditionally publishes exact bytes, replays the original receipt and fences
     const duplicate = raw.replace('"version": 2', '"version": 2, "version": 2');
     expect((await put(duplicate, fresh, { "if-match": next.revision })).status).toBe(400);
 
-    // Model two receiver incarnations that retained the exact same content and write token.
-    // The first receiver's enrolled conditional mirror must fail against the second one.
     const row = await keyedStore.lookup(v1.beamId);
     expect(row).toBeDefined();
     await keyedStore.register(v1.beamId, { ...row!, publicationId: "e".repeat(32) });
@@ -392,7 +388,6 @@ it("shares the publishing budget between both protocol versions", async () => {
   );
   try {
     const origin = `http://127.0.0.1:${await listenOnLoopback(server)}`;
-    // Leave one admission in this IP's actual limiter. A malformed v1 JSON body still consumes it.
     for (let i = 0; i < 59; i++) {
       expect(limits.rateLimiter.isRateLimited(addr)).toBe(false);
     }
@@ -644,95 +639,221 @@ it("routes only the authenticated publication and matching instruction identity 
   }
 });
 
-it("publishes one reviewed PNG for a shared reader, preserves packet bytes and checks access on the next read", async () => {
-  const { store, close } = await persistentBeamTestStore();
-  let actor = beamTestAuthority({ personProfileId: "alice", scopes: ["operator.write"] });
-  const handler = createBeamV2Handler({
-    ...store,
-    currentAuthority: () => actor,
-    controlUiBasePath: () => undefined,
-  });
-  await using server = http.createServer((req, res) => void handler(req, res));
-  try {
-    const origin = `http://127.0.0.1:${await listenOnLoopback(server)}`;
-    const upload = sampleUpload();
-    const packet = JSON.stringify({ ...upload, version: 2 });
-    const png =
-      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGNQCGiAIwZkDgBemgeBLDSLhAAAAABJRU5ErkJggg==";
-    const target = origin + "/api/v2/beam/snapshots/" + upload.beamId;
-    const put = (name: string, key: string, revision?: string) =>
-      fetch(target, {
+it.each([false, true])(
+  "preserves the reviewed packet and checks every file read (include PDF: %s)",
+  async (withDocument) => {
+    const { store, imageStore, close } = await persistentBeamTestStore();
+    let actor = beamTestAuthority({ personProfileId: "alice", scopes: ["operator.write"] });
+    const handler = createBeamV2Handler({
+      ...store,
+      currentAuthority: () => actor,
+      controlUiBasePath: () => undefined,
+    });
+    await using server = http.createServer((req, res) => void handler(req, res));
+    try {
+      const origin = `http://127.0.0.1:${await listenOnLoopback(server)}`;
+      const upload = sampleUpload();
+      const packet = JSON.stringify({ ...upload, version: 2 });
+      const png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGNQCGiAIwZkDgBemgeBLDSLhAAAAABJRU5ErkJggg==";
+      const documentName = "résumé (final).pdf";
+      const bytes = Buffer.from("%PDF-1.5\nreviewed fixture");
+      const pdf = bytes.toString("base64");
+      const docDigest =
+        "sha256:" +
+        createHash("sha256").update(documentName).update(Buffer.of(0)).update(bytes).digest("hex");
+      const caps = await (await fetch(origin + "/api/v2/beam/capabilities")).json();
+      expect(caps.operations).toContain("publishAttachments");
+      expect(caps).toMatchObject({
+        maxScreenshotBytes: 524288,
+        maxDocumentBytes: 524288,
+        maxAttachmentBytes: 720896,
+      });
+      const target = origin + "/api/v2/beam/snapshots/" + upload.beamId;
+      const put = (name: string, key: string, revision?: string) =>
+        fetch(target, {
+          method: "PUT",
+          headers: {
+            "content-type": withDocument
+              ? "application/vnd.openclaw.beam.attachments+json"
+              : "application/vnd.openclaw.beam.screenshot+json",
+            "idempotency-key": key,
+            ...(revision ? { "if-match": revision } : { "if-none-match": "*" }),
+          },
+          body: JSON.stringify({
+            packet,
+            name,
+            png,
+            ...(withDocument ? { document: { name: documentName, pdf } } : {}),
+          }),
+        });
+      if (withDocument) {
+        const reject = async (
+          pngData: string,
+          pdfData: Buffer,
+          status: number,
+          message: string,
+        ) => {
+          const response = await fetch(target, {
+            method: "PUT",
+            headers: {
+              "content-type": "application/vnd.openclaw.beam.attachments+json",
+              "if-none-match": "*",
+              "idempotency-key": "12345678-1234-4123-abcd-000000000011",
+            },
+            body: JSON.stringify({
+              packet,
+              name: "review.png",
+              png: pngData,
+              document: { name: documentName, pdf: pdfData.toString("base64") },
+            }),
+          });
+          expect(response.status).toBe(status);
+          expect((await response.json()).error.message).toContain(message);
+        };
+        await reject(png, Buffer.from("different file format"), 400, "PDF header");
+        const paddedPdf = Buffer.alloc(512 * 1024 + 1, 32);
+        bytes.copy(paddedPdf);
+        await reject(png, paddedPdf, 413, "512 KiB");
+        // Add a valid ancillary text chunk before IEND to exceed only the combined limit.
+        const chunk = Buffer.alloc(193 * 1024, 65);
+        chunk.writeUInt32BE(chunk.length - 12, 0);
+        chunk.write("tEXtNote\0", 4, "latin1");
+        chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+        const image = Buffer.from(png, "base64");
+        await reject(
+          Buffer.concat([image.subarray(0, -12), chunk, image.subarray(-12)]).toString("base64"),
+          paddedPdf.subarray(0, -1),
+          413,
+          "704 KiB combined",
+        );
+      }
+      const id = "12345678-1234-4123-abcd-000000000007";
+      const response = await put("review.png", id);
+      expect(response.status, await response.clone().text()).toBe(200);
+      const publication = await response.json();
+      expect(await (await put("review.png", id)).json()).toEqual(publication);
+      expect((await put("renamed.png", id)).status).toBe(409);
+      const renamed = await (
+        await put("renamed.png", "12345678-1234-4123-abcd-000000000008", publication.revision)
+      ).json();
+      expect(renamed.presentationDigest).not.toBe(publication.presentationDigest);
+      expect(renamed.digest).toBe(publication.digest);
+      const resource = new URL(renamed.apiUrl, target).href;
+      if (!withDocument) {
+        // This is the row written by the shipped PNG-only receiver. It carries no document field.
+        const digest =
+          "sha256:" +
+          createHash("sha256")
+            .update("renamed.png")
+            .update(Buffer.of(0))
+            .update(Buffer.from(png, "base64"))
+            .digest("hex");
+        expect(digest).toBe(renamed.presentationDigest);
+        await imageStore.register(upload.beamId, { name: "renamed.png", png, digest });
+      }
+      const getScreenshot = vi.fn(store.getScreenshot!);
+      const catalog = createBeamSessionCatalog({ ...store, getScreenshot });
+      const request = { hostId: "gateway", threadId: upload.beamId };
+      const transcript = await catalog.read(request);
+      expect(transcript.items.length).toBeGreaterThan(0);
+      expect(transcript).not.toHaveProperty("attachments");
+      expect(getScreenshot).not.toHaveBeenCalled();
+      const firstPage = await catalog.read({ ...request, includePreviewImage: true });
+      expect(firstPage).not.toHaveProperty("downloadedAttachment");
+      if (withDocument) {
+        expect(firstPage.attachments).toEqual([
+          {
+            name: documentName,
+            mimeType: "application/pdf",
+            digest: docDigest,
+            sizeBytes: bytes.length,
+          },
+        ]);
+        expect(
+          (await catalog.read({ ...request, downloadAttachmentDigest: docDigest }))
+            .downloadedAttachment,
+        ).toEqual({ digest: docDigest, data: pdf });
+        await expect(
+          catalog.read({ ...request, downloadAttachmentDigest: "sha256:" + "0".repeat(64) }),
+        ).rejects.toThrow("changed or expired");
+      } else {
+        expect(firstPage.attachments).toBeUndefined();
+      }
+      const downloadUrl = resource + "/attachments/" + docDigest;
+      expect((await catalog.read({ ...request, includePreviewImage: true })).previewImage).toEqual({
+        mimeType: "image/png",
+        name: "renamed.png",
+        data: png,
+        digest: renamed.presentationDigest,
+      });
+      actor = beamTestAuthority({ personProfileId: "bob", scopes: ["operator.read"] });
+      expect(await (await fetch(resource + "/snapshot")).text()).toBe(packet);
+      expect(await (await fetch(resource + "/attachments")).json()).toEqual({
+        attachments: firstPage.attachments ?? [],
+      });
+      const download = await fetch(downloadUrl);
+      if (withDocument) {
+        expect(download.status).toBe(200);
+        expect(download.headers.get("content-type")).toBe("application/pdf");
+        expect(download.headers.get("content-disposition")).toContain(
+          "filename*=UTF-8''r%C3%A9sum%C3%A9%20%28final%29.pdf",
+        );
+        expect(download.headers.get("cache-control")).toContain("no-store");
+        expect(Buffer.from(await download.arrayBuffer())).toEqual(bytes);
+      } else {
+        expect(download.status).toBe(404);
+      }
+      const image = await fetch(resource + "/image");
+      expect(image.status).toBe(200);
+      expect(image.headers.get("cache-control")).toContain("no-store");
+      expect(Buffer.from(await image.arrayBuffer()).toString("base64")).toBe(png);
+      actor = beamTestAuthority({ personProfileId: "bob", scopes: [] });
+      expect((await fetch(resource + "/image")).status).toBe(404);
+      expect((await fetch(downloadUrl)).status).toBe(404);
+      expect((await fetch(resource + "/attachments")).status).toBe(404);
+      actor = beamTestAuthority({
+        personProfileId: "charlie",
+        scopes: ["operator.sessions.write"],
+        requiredGrantPluginId: "visitor-access",
+      });
+      expect((await fetch(resource + "/image")).status).toBe(404);
+      expect((await fetch(downloadUrl)).status).toBe(404);
+      actor = beamTestAuthority({ personProfileId: "alice", scopes: ["operator.write"] });
+      const removed = await fetch(target, {
         method: "PUT",
         headers: {
-          "content-type": "application/vnd.openclaw.beam.screenshot+json",
-          "idempotency-key": key,
-          ...(revision ? { "if-match": revision } : { "if-none-match": "*" }),
+          "content-type": "application/json",
+          "if-match": renamed.revision,
+          "idempotency-key": "12345678-1234-4123-abcd-000000000009",
         },
-        body: JSON.stringify({ packet, name, png }),
+        body: packet,
       });
-    const id = "12345678-1234-4123-abcd-000000000007";
-    const response = await put("review.png", id);
-    expect(response.status, await response.clone().text()).toBe(200);
-    const publication = await response.json();
-    expect(await (await put("review.png", id)).json()).toEqual(publication);
-    expect((await put("renamed.png", id)).status).toBe(409);
-    const renamed = await (
-      await put("renamed.png", "12345678-1234-4123-abcd-000000000008", publication.revision)
-    ).json();
-    expect(renamed.presentationDigest).not.toBe(publication.presentationDigest);
-    expect(renamed.digest).toBe(publication.digest);
-    const resource = new URL(renamed.apiUrl, target).href;
-    const catalog = createBeamSessionCatalog(store);
-    const request = { hostId: "gateway", threadId: upload.beamId };
-    expect(await catalog.read(request)).not.toHaveProperty("previewImage");
-    expect((await catalog.read({ ...request, includePreviewImage: true })).previewImage).toEqual({
-      mimeType: "image/png",
-      name: "renamed.png",
-      data: png,
-      digest: renamed.presentationDigest,
-    });
-    actor = beamTestAuthority({ personProfileId: "bob", scopes: ["operator.read"] });
-    expect(await (await fetch(resource + "/snapshot")).text()).toBe(packet);
-    const image = await fetch(resource + "/image");
-    expect(image.status).toBe(200);
-    expect(image.headers.get("cache-control")).toContain("no-store");
-    expect(Buffer.from(await image.arrayBuffer()).toString("base64")).toBe(png);
-    actor = beamTestAuthority({ personProfileId: "bob", scopes: [] });
-    expect((await fetch(resource + "/image")).status).toBe(404);
-    actor = beamTestAuthority({
-      personProfileId: "charlie",
-      scopes: ["operator.sessions.write"],
-      requiredGrantPluginId: "visitor-access",
-    });
-    expect((await fetch(resource + "/image")).status).toBe(404);
-    actor = beamTestAuthority({ personProfileId: "alice", scopes: ["operator.write"] });
-    const removed = await fetch(target, {
-      method: "PUT",
-      headers: {
-        "content-type": "application/json",
-        "if-match": renamed.revision,
-        "idempotency-key": "12345678-1234-4123-abcd-000000000009",
-      },
-      body: packet,
-    });
-    expect(removed.status).toBe(200);
-    const plain = await removed.json();
-    expect(plain.digest).toBe(renamed.digest);
-    expect(plain).not.toHaveProperty("presentationDigest");
-    expect(plain.revision).not.toBe(renamed.revision);
-    expect((await fetch(resource + "/image")).status).toBe(404);
-    expect(await store.getScreenshot?.(upload.beamId, renamed.presentationDigest)).toBeUndefined();
-    const restored = await put(
-      "renamed.png",
-      "12345678-1234-4123-abcd-000000000010",
-      plain.revision,
-    );
-    expect(restored.status).toBe(200);
-    expect(await store.delete(upload.beamId)).toBe(true);
-    expect(await store.getScreenshot?.(upload.beamId, renamed.presentationDigest)).toBeUndefined();
-    actor = beamTestAuthority({ personProfileId: "alice", scopes: ["operator.read"] });
-    expect((await fetch(resource + "/image")).status).toBe(404);
-  } finally {
-    await close();
-  }
-});
+      expect(removed.status).toBe(200);
+      const plain = await removed.json();
+      expect(plain.digest).toBe(renamed.digest);
+      expect(plain).not.toHaveProperty("presentationDigest");
+      expect(plain.revision).not.toBe(renamed.revision);
+      expect((await fetch(resource + "/image")).status).toBe(404);
+      expect((await fetch(downloadUrl)).status).toBe(404);
+      expect(
+        await store.getScreenshot?.(upload.beamId, renamed.presentationDigest),
+      ).toBeUndefined();
+      const restored = await put(
+        "renamed.png",
+        "12345678-1234-4123-abcd-000000000010",
+        plain.revision,
+      );
+      expect(restored.status).toBe(200);
+      expect(await store.delete(upload.beamId)).toBe(true);
+      expect(
+        await store.getScreenshot?.(upload.beamId, renamed.presentationDigest),
+      ).toBeUndefined();
+      actor = beamTestAuthority({ personProfileId: "alice", scopes: ["operator.read"] });
+      expect((await fetch(resource + "/image")).status).toBe(404);
+      expect((await fetch(downloadUrl)).status).toBe(404);
+    } finally {
+      await close();
+    }
+  },
+);

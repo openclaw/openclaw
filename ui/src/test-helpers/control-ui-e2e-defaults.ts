@@ -49,7 +49,6 @@ export const defaultControlUiFeatureMethods = [
   "sessions.patchMany",
   "sessions.branches.switch",
   "sessions.compact",
-  "sessions.companion.state",
   "sessions.create",
   "sessions.delete",
   "sessions.dispatch",
@@ -117,10 +116,9 @@ export function createControlUiDefaultResponses(scenario: {
   const now = new Date();
   const date = now.toISOString().slice(0, 10);
   return {
-    // Unbound catalog fixtures retain native identity; bound/error scenarios
-    // supply explicit outcomes without materializing sessions during a read.
     "sessions.catalog.resolve": null,
     "beam.owned.resolve": null,
+    "cron.listSuspended": { jobs: [] },
     "mcp.authStatus": { servers: [] },
     "approval.history": { items: [] } satisfies ApprovalHistoryResult,
     "exec.approval.grants.list": { grants: [] } satisfies ExecApprovalGrantsListResult,

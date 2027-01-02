@@ -12,7 +12,6 @@ const homeEnvKeys = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"];
 function setTempHome(base: string) {
   setTestEnvValue("HOME", base);
   setTestEnvValue("USERPROFILE", base);
-  // Ensure tests using HOME isolation aren't affected by leaked OPENCLAW_HOME.
   deleteTestEnvValue("OPENCLAW_HOME");
   setTestEnvValue("OPENCLAW_STATE_DIR", path.join(base, ".openclaw"));
   const match = process.platform === "win32" ? base.match(/^([A-Za-z]:)(.*)$/) : null;
@@ -40,7 +39,6 @@ export async function withTempHomeCore<T>(
   const base = await fs.mkdtemp(path.join(os.tmpdir(), opts.prefix ?? "openclaw-test-home-"));
   const stateDir = path.join(base, ".openclaw");
   const snapshot = captureEnv([...homeEnvKeys, "OPENCLAW_HOME", "OPENCLAW_STATE_DIR", ...envKeys]);
-  // A retained case must survive the runner's enclosing temp-root cleanup too.
   const releaseClaim = findVitestResourceOwner(base)?.claim();
   let initialized = false;
   let unjoinedWork = false;
@@ -65,7 +63,6 @@ export async function withTempHomeCore<T>(
       await cleanupSessionStateForTest({ stateDir, rootPath: base }).catch(() => undefined);
     }
     snapshot.restore();
-    // Retention belongs to the body; failed acquisition has no caller-owned home.
     if (!unjoinedWork && (!initialized || !opts.skipHomeCleanup)) {
       await fs
         .rm(base, {

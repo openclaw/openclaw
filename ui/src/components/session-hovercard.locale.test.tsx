@@ -4,13 +4,13 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
 import { captureI18nStateForTesting } from "../i18n/lib/translate.test-support.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
-import { waitForSolid } from "../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import type { SidebarSessionHovercardRow } from "./app-sidebar-session-types.ts";
 import { SessionHovercard } from "./session-hovercard-solid.tsx";
 
 function mountCard(
   initial: SidebarSessionHovercardRow,
-  initialProps: Omit<Parameters<typeof SessionHovercard>[0], "row"> = {},
+  initialProps: Omit<Parameters<typeof SessionHovercard>[0], "row">,
 ) {
   const [row, setRow] = createSignal<SidebarSessionHovercardRow | undefined>(initial);
   const [props, setProps] = createSignal(initialProps);
@@ -23,6 +23,23 @@ function mountCard(
   });
   return { ...view, find, parts, setRow, setProps };
 }
+
+it("keeps the age and its tooltip current while a session card stays open", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const view = mountCard(
+    { label: "Example", hasActiveRun: false, hasAutomation: false, createdAt: Date.now() - 10_000 },
+    {},
+  );
+  onTestFinished(() => view.unmount());
+  const age = view.find("__created-age");
+  expect(age).toMatchObject({ textContent: "10s", title: "just now" });
+  vi.advanceTimersByTime(60_000);
+  flush();
+  expect(age).toMatchObject({ textContent: "1m", title: "1m ago" });
+});
 
 it("preserves live hovercard content, focus, and translated actions across updates", async () => {
   const restoreI18n = captureI18nStateForTesting();

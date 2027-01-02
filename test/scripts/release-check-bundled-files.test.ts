@@ -38,8 +38,6 @@ it("checks an unpublished staged package offline after its original archive was 
   );
   await fs.writeFile(path.join(source, index), originalIndex);
   await fs.writeFile(path.join(source, native), originalNative, { mode: 0o755 });
-  // Execute the real candidate owner from its packaged location. External dependencies
-  // remain bound to this test checkout; no production decisions or I/O are mocked.
   await build({
     entryPoints: ["src/update/check-release.ts"],
     outfile: path.join(source, "dist/check-release.mjs"),
@@ -107,13 +105,13 @@ it("checks an unpublished staged package offline after its original archive was 
   await fs.writeFile(configPath, "{}");
   const result = spawnNodeEvalSync(
     `import { checkRelease } from ${JSON.stringify(pathToFileURL(path.join(candidate, "dist/check-release.mjs")).href)};
-     console.log(JSON.stringify(await checkRelease({ configPath: ${JSON.stringify(configPath)} })));`,
-    { cwd: candidate, env, timeout: 20_000 },
+     console.log(JSON.stringify(await checkRelease()));`,
+    { cwd: candidate, env: { ...env, OPENCLAW_CONFIG_PATH: configPath }, timeout: 20_000 },
   );
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout), result.stdout).toMatchObject({ ok: true });
   expect(
-    (await fs.stat(path.join(candidate, "dist/bundled-content-repair.json.gz"))).size,
+    (await fs.stat(path.join(candidate, "dist/bundled-content-repair.v1.zst"))).size,
   ).toBeGreaterThan(0);
   expect(await fs.readFile(path.join(candidate, index), "utf8")).toBe(originalIndex);
   expect(await fs.readFile(path.join(candidate, native), "utf8")).toBe(originalNative);

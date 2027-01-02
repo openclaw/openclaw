@@ -28,7 +28,6 @@ import { SessionTranscriptStorageUnavailableError } from "./session-transcript-p
 
 type PreflightEntryFact = CompactionPreparationEntryFact & { parentId: string | null };
 
-/** One extraction pass over the active branch; no model, credential or writer. */
 export async function readPreparedSessionCompaction(
   request: SessionPreparedCompactionInput,
   control: WorkerTaskControl,
@@ -106,7 +105,6 @@ export async function readPreparedSessionCompaction(
       reserveTokens: 0,
       keepRecentTokens: 0,
     });
-    // Malformed preparation still reaches the normal execution error owner.
     const reason =
       prepared.ok && !prepared.value
         ? entries.at(-1)?.type === "compaction"

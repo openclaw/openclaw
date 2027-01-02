@@ -1,6 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
-// Discord tests cover agent control plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { maybeControlDiscordVoiceAgentRun } from "./agent-control.js";
 
@@ -24,11 +23,15 @@ vi.mock("../runtime.js", () => ({
 
 function createEntry() {
   return {
-    route: { sessionKey: "discord:g1:c1" },
-    agentSessionContext: { groupId: "c1", groupSpace: "g1", groupChannel: "#target" },
+    ...session,
     sessionLifecycle: { status: "active" },
   } as Parameters<typeof maybeControlDiscordVoiceAgentRun>[0]["entry"];
 }
+
+const session = {
+  route: { sessionKey: "discord:g1:c1" },
+  agentSessionContext: { groupId: "c1", groupSpace: "g1", groupChannel: "#target" },
+} as Parameters<typeof maybeControlDiscordVoiceAgentRun>[0]["context"]["session"];
 
 const authority = {
   accountId: "default",
@@ -38,6 +41,7 @@ const authority = {
     speakerLabel: "Speaker",
     senderName: "Display",
     senderUsername: "speaker-user",
+    session,
   },
   isCurrent: () => true,
 };

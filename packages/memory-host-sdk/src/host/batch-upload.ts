@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildBatchHeaders, type BatchHttpClientConfig } from "./batch-utils.js";
 import { resolveEmbeddingEndpointUrl } from "./embeddings-remote-client.js";
 import { formatErrorMessage } from "./error-utils.js";
@@ -9,9 +10,6 @@ import {
   readResponseJsonWithLimit,
 } from "./response-snippet.js";
 
-// Uploads provider batch JSONL payloads through the shared remote HTTP guard.
-
-/** Upload embedding batch requests and return the provider file id. */
 export async function uploadBatchJsonlFile(params: {
   client: BatchHttpClientConfig;
   requests: unknown[];
@@ -50,15 +48,16 @@ export async function uploadBatchJsonlFile(params: {
         const text = await readMemoryHostResponseTextSnippet(fileRes, { signal: params.signal });
         throw new Error(`${params.errorPrefix}: ${fileRes.status} ${formatErrorMessage(text)}`);
       }
-      return (await readResponseJsonWithLimit(fileRes, {
+      return readResponseJsonWithLimit(fileRes, {
         errorPrefix: params.errorPrefix,
         maxBytes: params.maxResponseBytes,
         signal: params.signal,
-      })) as { id?: string };
+      });
     },
   });
-  if (!filePayload.id) {
+  const fileId = asOptionalRecord(filePayload)?.id;
+  if (typeof fileId !== "string" || !fileId) {
     throw new Error(`${params.errorPrefix}: missing file id`);
   }
-  return filePayload.id;
+  return fileId;
 }

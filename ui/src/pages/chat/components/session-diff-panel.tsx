@@ -23,8 +23,9 @@ import {
 import {
   createDiffPairingBudget,
   pairSessionDiffLines,
+  type SessionSplitDiffRow,
 } from "../../../lib/chat/session-diff-split.ts";
-import { parseSessionDiffPatch } from "../../../lib/chat/session-diff.ts";
+import { parseSessionDiffPatch, type ParsedFilePatch } from "../../../lib/chat/session-diff.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
 import { openEditor } from "../../../lib/editor-links.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -54,6 +55,18 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 const shellArgument = (value: string) =>
   /^[A-Za-z0-9_./:@+-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 
+function samePairing(before: SessionSplitDiffRow[], after: SessionSplitDiffRow[]) {
+  return (
+    before.length === after.length &&
+    before.every((row, index) => {
+      const next = after[index]!;
+      return row.kind === "span"
+        ? next.kind === "span" && row.line === next.line
+        : next.kind === "pair" && row.left === next.left && row.right === next.right;
+    })
+  );
+}
+
 export function SessionDiffPanel(props: SessionDiffProps) {
   const desktop = () => props.mobile === false;
   const mobile = () => props.mobile === true;
@@ -69,7 +82,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       equals: (before, after) => before.desktop === after.desktop && before.active === after.active,
     },
   );
-  // Desktop entry resets disclosure; native activity and data refreshes retain local choices.
   const [collapsedFiles, setCollapsedFiles] = createStore<Record<string, true>>(
     (draft: Record<string, true>) => {
       const entry = collapseEntry();
@@ -81,17 +93,14 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     },
     Object.create(null),
   );
-  // Prefix Git paths because Solid reserves prototype-related object keys.
   const isCollapsed = (path: string) => collapsedFiles[`file:${path}`] === true;
   const [menu, setMenu] = createSignal<SessionDiffMenuData | null>(null);
-  // Local scope choices survive until a new request from this owner arrives.
   const [scope, setScope] = createSignal<SessionDiffScope>((previous) => {
     const request = props.scopeRequest;
     return request?.owner === props.owner ? request.scope : (previous ?? { scope: "all" });
   });
   const [split, setSplit] = createSignal(preferences.split);
   const [wrap, setWrap] = createSignal(preferences.wrap);
-  // The approved mobile cards start wrapped; desktop keeps its saved preference.
   const [mobileWrap, setMobileWrap] = createSignal(true);
   const [mode, setMode] = createSignal<SessionDiffMode>(preferences.mode ?? "auto");
   const [wordDiffs, setWordDiffs] = createSignal(preferences.wordDiffs !== false);
@@ -108,7 +117,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   const effectiveSplit = () =>
     desktop() ? mode() === "split" || (mode() === "auto" && wide()) : split();
   function savePreferences(next: Partial<typeof preferences>) {
-    // Solid batches signal writes; persist the computed change before getters update.
     saveSessionDiffPreferences({
       split: split(),
       wrap: wrap(),
@@ -184,14 +192,72 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   });
   const renderMobileSync = () => <SessionDiffSyncMobile data={syncData()} />;
   const [gapRevision, setGapRevision] = createSignal(0);
+  const sourceGapRevisions = new WeakMap<
+    FileSource,
+    readonly [() => number, (update: (value: number) => number) => void]
+  >();
+  function getSourceGapRevisionPair(source: FileSource) {
+    let pair = sourceGapRevisions.get(source);
+    if (!pair) {
+      const [read, write] = createSignal(0);
+      pair = [read, write] as const;
+      sourceGapRevisions.set(source, pair);
+    }
+    return pair;
+  }
+  const sourceGapRevision = (source: FileSource) => getSourceGapRevisionPair(source)[0]();
+  function bumpGapRevision(source: FileSource) {
+    getSourceGapRevisionPair(source)[1]((revision) => revision + 1);
+    setGapRevision((revision) => revision + 1);
+  }
+  type CachedPairedRows = {
+    lines: readonly DiffLine[];
+    budgetBefore: number;
+    cost: number;
+    exhausted: boolean;
+    rows: SessionSplitDiffRow[];
+  };
+  const pairingCache = new WeakMap<FileSource, CachedPairedRows>();
   const pairedRows = createMemo(() => {
     gapRevision();
     const budget = createDiffPairingBudget();
-    return new Map(
-      (value()?.views ?? [])
-        .filter((view) => !isCollapsed(view.file.path))
-        .map((view) => [view, pairSessionDiffLines(view.source.parsed?.lines ?? [], budget)]),
-    );
+    const result = new Map<FileView, SessionSplitDiffRow[]>();
+    for (const view of value()?.views ?? []) {
+      if (isCollapsed(view.file.path)) {
+        continue;
+      }
+      const lines = view.source.parsed?.lines ?? [];
+      const cached = pairingCache.get(view.source);
+      if (
+        cached &&
+        cached.lines === lines &&
+        ((!cached.exhausted && budget.remaining >= cached.cost) ||
+          cached.budgetBefore === budget.remaining)
+      ) {
+        budget.remaining -= cached.cost;
+        if (cached.exhausted) {
+          budget.exhausted = true;
+        }
+        result.set(view, cached.rows);
+        continue;
+      }
+      const budgetBefore = budget.remaining;
+      const previouslyExhausted = budget.exhausted;
+      budget.exhausted = false;
+      const next = pairSessionDiffLines(lines, budget);
+      const rows = cached?.lines === lines && samePairing(cached.rows, next) ? cached.rows : next;
+      const exhausted = budget.exhausted;
+      budget.exhausted = previouslyExhausted || exhausted;
+      pairingCache.set(view.source, {
+        lines,
+        budgetBefore,
+        cost: budgetBefore - budget.remaining,
+        exhausted,
+        rows,
+      });
+      result.set(view, rows);
+    }
+    return result;
   });
   const codePresentations = new Map<string, DiffPresentation>();
   const fileTextCache = new WeakMap<FileSource, Promise<string[] | null>>();
@@ -200,7 +266,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   let disposed = false;
   const nativeGateways = nativeGatewaysCapability();
   onSettled(() => {
-    // Dismiss the menu at native-owner replacement before another menu action can run.
     const unsubscribe = nativeGateways?.subscribe(() => setMenu(null));
     return () => {
       disposed = true;
@@ -235,7 +300,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       return;
     }
     if (initialRequest.deferred) {
-      // Activation needs a fresh receipt so its result and errors remain observable.
       setReload({ target });
       return;
     }
@@ -257,26 +321,44 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         JSON.stringify(previous.scope) === JSON.stringify(requestedScope)
           ? previous.views
           : [];
-      const views = result.files.map((file) => ({
-        file,
-        // Retain source/presentation identity, never an old metadata snapshot.
-        source: reusable.find(
-          (view) =>
-            view.file.path === file.path &&
-            view.file.oldPath === file.oldPath &&
-            view.file.patch === file.patch &&
-            view.file.binary === file.binary &&
-            view.file.truncated === file.truncated,
-        )?.source ?? {
-          parsed: file.patch
-            ? parseSessionDiffPatch(file.patch, (count) =>
-                t("chat.sessionDiff.unmodifiedLines", { count: String(count) }),
-              )
-            : null,
-        },
-      }));
-      setValue({ owner, scope: requestedScope, result, views });
-      props.onResult?.({ owner, scope: requestedScope, result });
+      const reusableByPath = new Map(reusable.map((view) => [view.file.path, view]));
+      const createLazySource = (patch: string | undefined): FileSource => {
+        let ready = !patch;
+        let cached: ParsedFilePatch | null = null;
+        return {
+          get hasParsed() {
+            return ready;
+          },
+          get parsed() {
+            if (!ready) {
+              ready = true;
+              cached = patch
+                ? parseSessionDiffPatch(patch, (count) =>
+                    t("chat.sessionDiff.unmodifiedLines", { count: String(count) }),
+                  )
+                : null;
+            }
+            return cached;
+          },
+          set parsed(next: ParsedFilePatch | null) {
+            ready = true;
+            cached = next;
+          },
+        };
+      };
+      const views = result.files.map((file) => {
+        const prior = reusableByPath.get(file.path);
+        const reuse =
+          prior &&
+          prior.file.oldPath === file.oldPath &&
+          prior.file.patch === file.patch &&
+          prior.file.binary === file.binary &&
+          prior.file.truncated === file.truncated;
+        return {
+          file,
+          source: reuse ? prior.source : createLazySource(file.patch),
+        };
+      });
       const currentPaths = new Set(views.map((view) => view.file.path));
       setCollapsedFiles((paths) => {
         for (const key of Object.keys(paths)) {
@@ -285,14 +367,16 @@ export function SessionDiffPanel(props: SessionDiffProps) {
           }
         }
         for (const view of desktop() ? views : []) {
-          if (!reusable.some((old) => old.file.path === view.file.path)) {
+          if (!reusableByPath.has(view.file.path)) {
             paths[`file:${view.file.path}`] = true;
           }
         }
       });
+      setValue({ owner, scope: requestedScope, result, views });
       if (!currentPaths.has(selectedPath() ?? "")) {
         setSelectedPath(null);
       }
+      props.onResult?.({ owner, scope: requestedScope, result });
       setSettledRead({ request: initialRequest, error: null });
     } catch (error) {
       if (isCurrent()) {
@@ -307,8 +391,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     setCollapsedFiles((paths) => {
       delete paths[`file:${path}`];
     });
-    // Scrolling needs the expanded file's committed height, and menu return-focus
-    // must settle before focus moves to the selected file.
     onSettled(() => {
       fileElements.get(path)?.scrollIntoView({ block: "start" });
       fileToggles.get(path)?.()?.focus({ preventScroll: true });
@@ -336,12 +418,14 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       });
     }
   }
-  const collapseAll = () =>
+  const collapseAll = () => {
+    setMotionInstant(true);
     setCollapsedFiles(() =>
       Object.fromEntries<true>(
         (value()?.views ?? []).map(({ file }) => [`file:${file.path}`, true]),
       ),
     );
+  };
   function toggleTree() {
     const next = !treeOpen();
     setTreeOpen(next);
@@ -387,6 +471,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         collapseAll();
         return;
       case "expand-all":
+        setMotionInstant(true);
         setCollapsedFiles(() => Object.create(null));
         return;
       case "toggle-wrap": {
@@ -504,8 +589,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         return;
       }
       const freshFile = freshResult.files.find((file) => file.path === view.file.path);
-      // Revalidate the patch: gap-interior edits cannot be detected from visible rows.
-      // The remaining diff-to-file fetch race is accepted without shared snapshot identity.
       if (!freshFile || freshFile.patch !== view.file.patch) {
         fileTextCache.delete(view.source);
         setReload({ target: requestTarget(), result: freshResult });
@@ -527,8 +610,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
           const index = parsed.lines.indexOf(line);
           view.source.expandedGaps ??= new Map();
           view.source.expandedGaps.set(line, inserted);
-          // Keep the disclosure marker and original line identities; code folds
-          // and other expanded gaps retain their owners when this region closes.
           parsed.lines = [...expanded.slice(0, index), line, ...expanded.slice(index)];
         } else {
           parsed.lines = expanded;
@@ -536,7 +617,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       } else {
         unavailableFileText.add(view.source);
       }
-      setGapRevision((revision) => revision + 1);
+      bumpGapRevision(view.source);
     } finally {
       expandingGaps.delete(line);
     }
@@ -558,7 +639,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     if (inserted && source.parsed) {
       source.parsed.lines = source.parsed.lines.filter((entry) => !inserted.has(entry));
       source.expandedGaps?.delete(line);
-      setGapRevision((revision) => revision + 1);
+      bumpGapRevision(source);
     }
   }
   function registerPresentation(path: string, presentation: DiffPresentation) {
@@ -594,6 +675,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     value,
     syncData,
     gapRevision,
+    sourceGapRevision,
     pairedRows,
     effectiveSplit,
     toggleFile,

@@ -1,7 +1,3 @@
-// Synthetic setup probes. OCR: 1000x220, DejaVu Sans text on white.
-// Vision: 640x640, red square above a blue circle, without any text.
-// Embedded PNGs keep verification independent of installed asset paths and network access.
-
 export const LLAMA_CPP_OCR_FIXTURE = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAA+gAAADcAQAAAADL27ZvAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAA" +
     "dTAAAOpgAAA6mAAAF3CculE8AAAAAmJLR0QAAd2KE6QAAAAHdElNRQfqCQ4IFRcssbVtAAAFjElEQVR42u3Zy27mJhQAYFyk8S7u" +

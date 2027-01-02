@@ -21,11 +21,6 @@ export function htmlToPlainText(html: string): string {
   return htmlCommandSourceToPlainText(createChannelCommandSource(html)).text;
 }
 
-/**
- * Content of the first `<p ...>` whose opening tag contains `attribute`, up to the next
- * `</p>`, matching `/<p[^>]*ATTRIBUTE[^>]*>(.*?)<\/p>/is`. Opening tags, attribute
- * matches and `>` positions are all visited in one forward pass.
- */
 function findParagraphContent(html: string, attribute: RegExp): string | undefined {
   const attributes = Array.from(html.matchAll(attribute), (match) => ({
     start: match.index,
@@ -55,15 +50,10 @@ function findParagraphContent(html: string, attribute: RegExp): string | undefin
   return undefined;
 }
 
-/**
- * Extract quote info from MS Teams HTML reply attachments.
- * Teams wraps quoted content in a blockquote with itemtype="http://schema.skype.com/Reply".
- */
 export function extractMSTeamsQuoteInfo(
   attachments: Array<{ contentType?: string | null; content?: unknown }>,
 ) {
   for (const att of attachments) {
-    // Content may be a plain string or an object with .text/.body (e.g. Adaptive Card payloads).
     let content = "";
     if (typeof att.content === "string") {
       content = att.content;
@@ -87,17 +77,11 @@ export function extractMSTeamsQuoteInfo(
     const senderMatch = /<strong[^>]*itemprop=["']mri["'][^>]*>(.*?)<\/strong>/i.exec(content);
     const sender = senderMatch?.[1] ? htmlToPlainText(senderMatch[1]) : undefined;
 
-    // Extract body from <p itemprop="copy"> (full quoted text) and fall back to
-    // <p itemprop="preview"> — the truncated snippet Teams actually sends for
-    // quote replies. Prefer `copy` when both are present.
     const bodyHtml =
       findParagraphContent(content, /itemprop=["']copy["']/gi) ??
       findParagraphContent(content, /itemprop=["']preview["']/gi);
     const body = bodyHtml ? htmlToPlainText(bodyHtml) : undefined;
 
-    // Capture the blockquote `itemid` (the quoted message's Teams id) so callers
-    // can fetch the complete message text via Graph when only a preview snippet
-    // is available.
     const idMatch = /<blockquote[^>]*\bitemid=["']([^"']+)["'][^>]*>/is.exec(content);
     const id = idMatch?.[1]?.trim() || undefined;
 
@@ -145,7 +129,6 @@ export function parseMSTeamsActivityTimestamp(value: unknown): Date | undefined 
 }
 
 export function stripMSTeamsMentionTags(text: string): string {
-  // Teams wraps mentions in <at>...</at> tags
   return text.replace(/<at[^>]*>.*?<\/at>/gi, "").trim();
 }
 

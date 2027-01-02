@@ -239,7 +239,6 @@ describe("EmbeddedBlockChunker", () => {
   });
 
   it("completes Unicode code followed by a long whitespace run before force", async () => {
-    // A synchronous stalled drain needs an external deadline, not Vitest's in-process timer.
     const chunkerUrl = resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.blockChunker);
     const result = await runNodeScript(
       (workerArgv) => [
@@ -403,6 +402,37 @@ describe("EmbeddedBlockChunker", () => {
     expect(chunker.bufferedText).toBe("");
   });
 
+  it.each([
+    [
+      "Chinese",
+      "今天天气很好，适合出门。我们去公园散步吧！晚上再一起吃饭好吗？",
+      ["今天天气很好，适合出门。", "我们去公园散步吧！", "晚上再一起吃饭好吗？"],
+    ],
+    [
+      "Japanese",
+      "今日はとても良い天気です。公園を散歩しましょう！夜は一緒にご飯を食べませんか？",
+      ["今日はとても良い天気です。", "公園を散歩しましょう！", "夜は一緒にご飯を食べませんか？"],
+    ],
+    [
+      "Hindi",
+      "आज मौसम बहुत अच्छा है। चलो पार्क में टहलते हैं। बाद में खाना खाएंगे।",
+      ["आज मौसम बहुत अच्छा है।", " चलो पार्क में टहलते हैं।", " बाद में खाना खाएंगे।"],
+    ],
+    [
+      "Arabic",
+      "الطقس جميل اليوم. هل نذهب إلى الحديقة؟ سنأكل معًا في المساء.",
+      ["الطقس جميل اليوم.", " هل نذهب إلى الحديقة؟", " سنأكل معًا في المساء."],
+    ],
+  ])("breaks %s text at its own sentence ends", (_language, source, sentences) => {
+    const { chunks } = streamChunks(
+      paragraphChunker(8, 28, { breakPreference: "sentence" }),
+      source,
+      1,
+    );
+
+    expect(chunks).toEqual(sentences);
+  });
+
   it("reconciles an empty pending tail without replaying drained source", () => {
     const chunker = paragraphChunker(10, 16, { breakPreference: "sentence" });
     for (const sentence of ["Hello world.", "Next sentence."]) {
@@ -469,7 +499,6 @@ describe("EmbeddedBlockChunker", () => {
     "preserves generated dotted numbers across deltas at minChars=%i",
     (minChars) => {
       for (const { source, deltas, breakPreference, number } of numberStreamCases(minChars)) {
-        // Stay below the hard cap: only premature sentence breaks are invalid here.
         const chunker = paragraphChunker(minChars, source.length + 1, { breakPreference });
         const { chunks, metadata, emit } = captureChunks();
         const context = JSON.stringify({
@@ -524,7 +553,6 @@ describe("EmbeddedBlockChunker", () => {
     const { chunks, metadata, emit } = captureChunks();
     chunker.append(initial);
     let candidates = 0;
-    // Capture before spying; every invocation explicitly supplies the original RegExp receiver.
     // oxlint-disable-next-line typescript/unbound-method
     const nativeExec = RegExp.prototype.exec;
     const paragraphPattern = /\n[\t ]*\n+/g;
@@ -627,8 +655,6 @@ describe("EmbeddedBlockChunker", () => {
       expect(chunks).toEqual([tableAtCap]);
     });
 
-    // Opener before minChars, closer past maxChars, sentences mid-island and a
-    // literal closer in double-backtick code.
     const prose = (count: number) => "Revenue grew in every region this quarter. ".repeat(count);
     const island = (count: number) =>
       `<details><summary>By site</summary>\n\n${prose(3)}Close with \`\`</details>\`\`.\n\n${prose(count)}\n</details>`;

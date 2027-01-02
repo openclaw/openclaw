@@ -39,7 +39,6 @@ import {
   createDiscordNativeCommand,
 } from "./native-command.js";
 
-// Keep transcript persistence outside this interaction boundary fixture.
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof SessionTranscriptRuntime>()),
   recordDeliveredCommandExchange: vi.fn(async () => ({ ok: true })),
@@ -209,7 +208,6 @@ function denyThreadParent(harness: ReturnType<typeof createHarness>) {
   });
 }
 
-// REST is controlled; construction, access policy, routing and serialization are real.
 type Surface = "status" | "autocomplete" | "picker";
 function interactionFor(
   surface: Surface,
@@ -376,6 +374,105 @@ it.each<Surface>(["status", "autocomplete", "picker"])(
     }
   },
 );
+
+it.each<{
+  name: string;
+  key: string;
+  users: string[];
+  parentName?: string;
+  commands?: OpenClawConfig["commands"];
+  allowFrom?: string[];
+  expected?: string[];
+}>([
+  { name: "a # parent that lists the sender", key: "#café", users: [USER], expected: ["read"] },
+  ...["café", "#café"].flatMap((key) => {
+    const parent = { key, users: ["1"] };
+    return [
+      { ...parent, name: `a ${key} parent that lists another sender`, commands: {} },
+      {
+        ...parent,
+        name: `a ${key} parent that lists another sender than the permitted one`,
+        expected: ["read"],
+      },
+      {
+        ...parent,
+        name: `a ${key} parent that lists another sender than the owner`,
+        commands: {},
+        allowFrom: [USER],
+        expected: ["read"],
+      },
+    ];
+  }),
+  { name: "a parent matched by its full name", key: "café", users: [USER], expected: ["read"] },
+  {
+    name: "a parent named like another channel's ID",
+    key: "222222222222222222",
+    parentName: "222222222222222222",
+    users: [USER],
+    expected: ["exec"],
+  },
+  {
+    name: "a parent named like another channel's # ID",
+    key: "#222222222222222222",
+    parentName: "222222222222222222",
+    users: [USER],
+    expected: ["exec"],
+  },
+])("uses the access check's entry for a command in a thread with $name", async (row) => {
+  const cfg: OpenClawConfig = {
+    ...createConfig(),
+    ...(row.commands ? { commands: row.commands } : {}),
+    channels: {
+      discord: {
+        groupPolicy: "allowlist",
+        allowFrom: row.allowFrom,
+        guilds: {
+          [GUILD]: {
+            tools: { deny: ["exec"] },
+            channels: { "*": {}, [row.key]: { users: row.users, tools: { deny: ["read"] } } },
+          },
+        },
+      },
+    },
+  };
+  harness = createHarness(cfg);
+  harness.get.mockImplementation(async (path) =>
+    path === `/channels/${THREAD}`
+      ? { id: THREAD, type: ChannelType.PublicThread, parent_id: CHANNEL, name: "topic" }
+      : { id: CHANNEL, type: ChannelType.GuildText, name: row.parentName ?? "café" },
+  );
+  const command = harness.client.handleInteraction(
+    createInternalInteractionPayload({
+      ...interactionFor("status", THREAD),
+      type: InteractionType.ApplicationCommand,
+      data: {
+        id: "command2",
+        name: "boundary-choice",
+        type: 1,
+        options: [{ name: "choice", type: ApplicationCommandOptionType.String, value: "a" }],
+      },
+    }),
+  );
+  if (!row.expected) {
+    await command;
+    expectFollowUp(harness, "You are not authorized to use this command.");
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    return;
+  }
+  await expect(command).rejects.toThrow("Unexpected agent turn");
+  const { ctxPayload } = harness.dispatch.mock.calls[0]![0];
+  expect(
+    discordPlugin.groups?.resolveToolPolicy?.({
+      cfg,
+      accountId: ctxPayload.AccountId,
+      groupId: THREAD,
+      groupParentId: ctxPayload.ThreadParentId,
+      groupChannel: ctxPayload.GroupPolicyChannel,
+      groupSpace: ctxPayload.GroupSpace,
+      senderId: ctxPayload.SenderId,
+    }),
+  ).toEqual({ deny: row.expected });
+});
 
 it("rejects status for a thread whose parent is outside the allowlist", async () => {
   denyThreadParent(harness);

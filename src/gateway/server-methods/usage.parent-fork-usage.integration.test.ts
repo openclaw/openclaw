@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { expect, it } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { rewriteTranscriptEntriesInSessionManager } from "../../agents/embedded-agent-runner/transcript-rewrite.js";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { getRuntimeConfig } from "../../config/config.js";
+import {
+  forkSessionFromParentTranscript,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
+import { withResidentUsage } from "./usage.resident-integration.test-support.js";
+import { usageMessage } from "./usage.test-support.js";
+
+type Totals = { totalTokens: number; totalCost: number; messages: number };
+type SessionTotals = { totalTokens: number; messages: number };
+
+const EXPECTED: Totals = { totalTokens: 117, totalCost: 0.03, messages: 6 };
+
+async function withParentFork(
+  label: string,
+  run: (params: {
+    at: number;
+    child: SessionManager;
+    childReplyId: string;
+    parent: SessionManager;
+    parentReplyId: string;
+    secondReplyId: string;
+    report: () => Promise<Totals>;
+    reportSession: (sessionKey: string) => Promise<SessionTotals | undefined>;
+    recount: () => Promise<unknown>;
+    scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+  }) => Promise<void>,
+  options: { fillerTurns?: number } = {},
+) {
+  await withResidentUsage({ label }, async ({ scope, at, usage, report }) => {
+    const reportSession = async (sessionKey: string) => {
+      const row = (await usage({ limit: 50 })).sessions.find((item) => item.key === sessionKey);
+      return row?.usage
+        ? { totalTokens: row.usage.totalTokens, messages: row.usage.messageCounts?.total ?? 0 }
+        : undefined;
+    };
+    const recount = () =>
+      refreshCostUsageCacheForAgent({
+        config: getRuntimeConfig(),
+        agentId: "main",
+        waitForRefresh: true,
+      });
+
+    const parent = await SessionManager.openAsync(scope);
+    for (let turn = 0; turn < (options.fillerTurns ?? 0); turn++) {
+      await parent.appendMessageAsync(makeUserMessage(`filler ${turn}`, at - 1_000));
+    }
+    await parent.appendMessageAsync(makeUserMessage("first", at));
+    const parentReplyId = await parent.appendMessageAsync(usageMessage(100, at + 1_000));
+    assert(parentReplyId);
+    await parent.appendMessageAsync(makeUserMessage("second", at + 2_000));
+    const secondReplyId = await parent.appendMessageAsync(usageMessage(10, at + 3_000));
+    assert(secondReplyId);
+
+    const parentEntry = await readSessionEntryReadOnlyInWorker(scope);
+    assert(parentEntry);
+    const childKey = `agent:main:dashboard:${label}-child`;
+    const fork = await forkSessionFromParentTranscript({
+      ...scope,
+      parentEntry,
+      parentSessionKey: scope.sessionKey,
+      sessionKey: childKey,
+    });
+    assert(fork.status === "created");
+    const childScope = { ...scope, sessionKey: childKey, sessionId: fork.transcript.sessionId };
+    await upsertSessionEntryCore(childScope, {
+      sessionId: childScope.sessionId,
+      updatedAt: at + 4_000,
+    });
+    const child = await SessionManager.openAsync(childScope);
+    await child.appendMessageAsync(makeUserMessage("child", at + 4_000));
+    const childReplyId = await child.appendMessageAsync(usageMessage(7, at + 5_000));
+    assert(childReplyId);
+    await run({
+      at,
+      child,
+      childReplyId,
+      parent,
+      parentReplyId,
+      secondReplyId,
+      report,
+      reportSession,
+      recount,
+      scope,
+    });
+  });
+}
+
+const rewriteReply = async (manager: SessionManager, entryId: string, tokens: number) => {
+  const result = await rewriteTranscriptEntriesInSessionManager({
+    sessionManager: manager,
+    replacements: [
+      {
+        entryId,
+        message: {
+          ...usageMessage(tokens, Date.now()),
+          content: [{ type: "text", text: "Rewritten" }],
+        },
+      },
+    ],
+  });
+  expect(result.changed).toBe(true);
+};
+
+const liveAndRecounted = async (report: () => Promise<Totals>, recount: () => Promise<unknown>) => {
+  const live = await report();
+  await recount();
+  return [live, await report()];
+};
+
+it("bills a parent fork's copied history once, live and after a full recount", async () => {
+  await withParentFork("parent-fork-usage", async ({ report, recount }) => {
+    expect(await liveAndRecounted(report, recount)).toEqual([EXPECTED, EXPECTED]);
+  });
+});
+
+it("bills a forked child's rewrites of its own and copied turns once", async () => {
+  await withParentFork(
+    "parent-fork-rewrites",
+    async ({ child, childReplyId, parentReplyId, report, recount }) => {
+      await rewriteReply(child, childReplyId, 7);
+      expect(await liveAndRecounted(report, recount)).toEqual([EXPECTED, EXPECTED]);
+      let copied = parentReplyId;
+      for (let round = 0; round < 2; round++) {
+        await rewriteReply(child, copied, 100);
+        copied = child
+          .getBranch()
+          .find((entry) => entry.type === "message" && entry.message.role === "assistant")!.id;
+        expect(copied).not.toBe(parentReplyId);
+        expect(await liveAndRecounted(report, recount)).toEqual([EXPECTED, EXPECTED]);
+      }
+    },
+  );
+});
+
+it("keeps a fork's copied history skipped across insert chunks", async () => {
+  const fillerTurns = 520;
+  await withParentFork(
+    "parent-fork-chunks",
+    async ({ report, recount }) => {
+      const expected = { ...EXPECTED, messages: EXPECTED.messages + fillerTurns };
+      expect(await liveAndRecounted(report, recount)).toEqual([expected, expected]);
+    },
+    { fillerTurns },
+  );
+});
+
+it("bills a branch copied from an inactive path once, live and after a recount", async () => {
+  await withParentFork(
+    "parent-fork-inactive-branch",
+    async ({ at, parent, parentReplyId, secondReplyId, report, reportSession, recount, scope }) => {
+      await parent.branchAsync(parentReplyId);
+      await parent.appendMessageAsync(makeUserMessage("third", at + 6_000));
+      await parent.appendMessageAsync(usageMessage(20, at + 7_000));
+      const billed = { totalTokens: 137, totalCost: 0.04, messages: 8 };
+      expect(await report()).toEqual(billed);
+      const branchId = await parent.createBranchedSession(secondReplyId);
+      assert(branchId);
+      const branchScope = {
+        ...scope,
+        sessionKey: `${scope.sessionKey}-branch`,
+        sessionId: branchId,
+      };
+      await upsertSessionEntryCore(branchScope, { sessionId: branchId, updatedAt: at + 8_000 });
+      expect(await liveAndRecounted(report, recount)).toEqual([billed, billed]);
+      expect(await reportSession(branchScope.sessionKey)).toEqual({ totalTokens: 10, messages: 2 });
+    },
+  );
+});

@@ -1,5 +1,3 @@
-// Keeps child-process diagnostic tails byte-bounded without splitting UTF-8 characters.
-
 export function spawnOutputText(value: string | Buffer | null | undefined): string {
   if (typeof value === "string") {
     return value;

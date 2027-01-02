@@ -40,7 +40,6 @@ it("observes readonly worker requests without adding IPC listeners to other chil
 }) => {
   using context = fixture();
   await closeOpenClawStateDatabaseAsync();
-  // Complete the real session first so fixture disposal can verify its recorded requests.
   await withSqliteReadOnlyWorkerScope(async () => {
     const snapshot = await runSqliteReadOnlyWorker(context.database, {
       mode: "sync",
@@ -69,7 +68,6 @@ it("observes readonly worker requests without adding IPC listeners to other chil
     ],
     { env: process.env, stdio: ["ignore", "ignore", "inherit", "ipc"] },
   );
-  // An error can reject readiness, but cleanup still joins the actual close event.
   const closed = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
     child.once("close", (code, exitSignal) => resolve([code, exitSignal]));
   });
@@ -248,8 +246,6 @@ it.each(warmSources)(
         db.exec("BEGIN IMMEDIATE");
         try {
           db.exec(runningSql);
-          // Policy sees committed rows through its independent reader even when
-          // the original native source is holding the caller's write transaction.
           maintenance.assertAdmission();
         } finally {
           db.exec("ROLLBACK");
@@ -289,7 +285,6 @@ it.each(["cached-writer", "admitted-read-only", "cold-read-only"] as const)(
               let pendingCommit = true;
               using _ = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
                 const observed = observe(...args);
-                // Commit after the last file observation used to select a cached revision.
                 if (pendingCommit && args[0] === `${database}-journal`) {
                   pendingCommit = false;
                   peer.exec("COMMIT");
@@ -340,7 +335,6 @@ it("rechecks admission beside a live Gateway without copying or hashing the data
   try {
     const copies = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocationSync");
     const hashes = vi.spyOn(snapshots, "readSqliteSourceContentVersionSync");
-    // Native service inspection rechecks admission on every systemd query.
     for (let check = 0; check < 3; check += 1) {
       admission();
     }

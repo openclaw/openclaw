@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Run each installer in a fresh environment, without the developer's Git/npm config.
+
 if [[ "${1:-}" != --case ]]; then
   root="$(cd "$(dirname "$0")/.." && pwd)"
   default_installer="$root/scripts/install-cli.sh"
@@ -119,6 +119,7 @@ if [[ "$scenario" == branch || "$scenario" == main ]]; then
   [[ "$(command git -C "$repo" rev-parse HEAD)" == "$expected" ]] || exit 1
   if [[ "$scenario" == main ]]; then
     [[ "$(command git -C "$repo" symbolic-ref --short HEAD)" == main ]] || exit 1
+    [[ "$(command git -C "$repo" rev-parse --abbrev-ref '@{upstream}')" == origin/main ]] || exit 1
   elif [[ "$(command git -C "$repo" rev-parse refs/heads/release-test)" != "$local_head" ]]; then
     echo 'FAIL: reinstall moved the local release-test branch' >&2
     exit 1
@@ -134,7 +135,7 @@ else
 fi
 printf '0\n' > "$work/probes"
 
-# Keep retry tests fast without replacing any Git behavior.
+
 sleep() { :; }
 export GIT_UPDATE=0
 if [[ "$scenario" == full ]]; then
@@ -158,17 +159,30 @@ if [[ "$scenario" == full ]]; then
   done
   if [[ "$(basename "$installer")" == install-cli.sh ]]; then
     git -C "$repo" worktree add -q --detach "$work/nested" HEAD
-    set +e
-    (
+    for target in "$expected" "$original"; do
+      set +e
+      (
+        set -e
+        PREFIX="$work/nested/.openclaw"
+        install_node() {
+          mkdir -p "$(node_dir)/bin"
+          touch "$(node_bin)"
+          ln -sfn "$(node_dir)" "$PREFIX/tools/node"
+        }
+        ensure_pnpm() { exit 73; }
+        if [[ "$target" == "$original" ]]; then
+          NODE_VERSION=26.12.1
+          install_node
+        fi
+        main --git --git-dir "$work/nested" --prefix "$PREFIX" --version "$target"
+      ) > "$work/nested.log" 2>&1
+      result=$?
       set -e
-      install_node() { mkdir -p "$PREFIX/tools"; touch "$PREFIX/tools/node"; }
-      ensure_pnpm() { exit 73; }
-      main --git --git-dir "$work/nested" --prefix "$work/nested/.openclaw" --version "$expected"
-    ) > "$work/nested.log" 2>&1
-    result=$?
-    set -e
-    [[ "$result" == 73 && -f "$work/nested/.openclaw/tools/node" &&
-      "$(git -C "$work/nested" rev-parse HEAD)" == "$expected" ]] || { cat "$work/nested.log"; exit 1; }
+      [[ "$result" == 73 && -f "$work/nested/.openclaw/tools/node/bin/node" &&
+        "$(git -C "$work/nested" rev-parse HEAD)" == "$target" ]] || { cat "$work/nested.log"; exit 1; }
+    done
+    touch "$work/nested/.openclaw/tools/node/bin/personal"
+    [[ "$(git -C "$work/nested" status --porcelain --untracked-files=all)" == '?? .openclaw/tools/node-v26.12.1/bin/personal' ]] || exit 1
   fi
 fi
 requested="$ref"
@@ -195,10 +209,13 @@ case "$scenario" in
   exhausted|authentication|ssh-auth)
     [[ "$result" != 0 ]] || exit 1
     grep -Eq 'fatal:|Permission denied' "$work/output" || exit 1
+    grep -Fq 'Could not resolve requested git ref: v2026.10.5. Check your network or authentication, then retry.' "$work/output" || exit 1
     ;;
   missing)
     [[ "$result" != 0 ]] || exit 1
     grep -q 'Requested git version not found: v404' "$work/output" || exit 1
+    LC_ALL=C printf -v repo_hint '%q' "$repo"
+    grep -Fq "Check the branch, tag, or commit name (run git ls-remote --heads --tags origin in the checkout directory ${repo_hint}) or retry with --version main." "$work/output" || exit 1
     ;;
 esac || exit 1
 case "$scenario" in
@@ -206,6 +223,27 @@ case "$scenario" in
   authentication|ssh-auth|lightweight|annotated|full|retained|retained-annotated) [[ "$(cat "$work/probes")" == 1 ]] ;;
   missing) [[ "$(cat "$work/probes")" == 2 ]] ;;
 esac || exit 1
+if [[ "$scenario" == missing && "$(basename "$installer")" == install-cli.sh ]]; then
+  if mkdir "$work/"$'caf\xe9' 2>/dev/null; then
+    bad="$work/"$'caf\xe9'
+    decoy="$work/"$'caf\xc3\xa9'
+    command git clone -q --no-tags "file://$seed" "$bad"
+    command git clone -q --no-tags "file://$seed" "$decoy"
+    JSON=1
+    (set -e; exec 3>"$work/events.ndjson"; JSON_EVENT_FD=3; checkout_git_openclaw_ref "$bad" v404) >/dev/null 2>&1 || true
+    (set -e; exec 3>"$work/events-decoy.ndjson"; JSON_EVENT_FD=3; checkout_git_openclaw_ref "$decoy" v404) >/dev/null 2>&1 || true
+    JSON=0
+    command node -e 'const fs = require("fs"); const { TextDecoder } = require("util"); function check(file, want, reject) { const lines = fs.readFileSync(file).toString("latin1").split("\n").filter(Boolean); let errors = 0; for (const line of lines) { const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(line, "latin1")); const event = JSON.parse(text); if (event.event === "error") { errors++; if (!event.message.includes(want) || (reject && event.message.includes(reject))) process.exit(1); } } if (errors !== 1) process.exit(1); } check(process.argv[1], "caf\\351'"'"'", "caf\\303\\251'"'"'"); check(process.argv[2], "caf\\303\\251'"'"'", null);' "$work/events.ndjson" "$work/events-decoy.ndjson" || exit 1
+    hinted="$(command node -e 'const fs = require("fs"); for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean)) { const event = JSON.parse(line); if (event.event === "error") { const match = event.message.match(/\$'"'"'(?:[^'"'"'\\]|\\.)*'"'"'/); if (!match) process.exit(1); process.stdout.write(match[0]); } }' "$work/events.ndjson")" || exit 1
+    [[ "$(eval "printf %s $hinted")" == "$bad" ]] || exit 1
+  else
+    echo "SKIP: filesystem rejects raw non-UTF-8 directory names" >&2
+  fi
+  JSON=1
+  (set -e; exec 3>"$work/events-ref.ndjson"; JSON_EVENT_FD=3; checkout_git_openclaw_ref "$repo" v404$'\xe9') >/dev/null 2>&1 || true
+  JSON=0
+  command node -e 'const fs = require("fs"); const { TextDecoder } = require("util"); const lines = fs.readFileSync(process.argv[1]).toString("latin1").split("\n").filter(Boolean); let errors = 0; for (const line of lines) { const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(line, "latin1")); const event = JSON.parse(text); if (event.event === "error") { errors++; if (!line.includes("v404\\u00e9") || !event.message.includes("v404é")) process.exit(1); } } if (errors !== 1) process.exit(1);' "$work/events-ref.ndjson" || exit 1
+fi
 if [[ "$scenario" == full ]]; then
   node_bin="$(command -v node)"
   PREFIX="$work/prefix"

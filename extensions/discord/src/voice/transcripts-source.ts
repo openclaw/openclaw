@@ -69,9 +69,6 @@ type DiscordTranscriptsGlobalState = {
   nextRecordingEpoch: bigint;
 };
 
-// Capability publication can load the Discord source graph through a separate
-// runtime path from the channel monitor. Keep their transient ownership state
-// process-global so published providers see the live voice managers.
 const TRANSCRIPTS_STATE = resolveGlobalSingleton<DiscordTranscriptsGlobalState>(
   Symbol.for("openclaw.discordTranscriptsState"),
   () => ({
@@ -107,8 +104,6 @@ function publishAccountCaptureEpochs(accountId: string): void {
   }
 }
 
-/** Registration changes publish synchronously, before callbacks or transport awaits.
- * A worker stamps each raw packet; delayed decode can resolve only that same lease. */
 export function bindDiscordCaptureReceipts(
   source: CaptureSource,
   manager: DiscordTranscriptsManager,
@@ -128,8 +123,6 @@ export function bindDiscordCaptureReceipts(
         return undefined;
       }
       const capture = captures.get(key);
-      // Already accepted audio may finish across a manager handoff. The source
-      // registration, not the replaceable transport, owns its continuing lease.
       return capture?.recordingEpoch === epoch ? capture : undefined;
     },
     close() {
@@ -154,8 +147,6 @@ function notifyCaptureRetired(capture: CaptureRegistration | undefined): void {
     logger.warn(
       `discord voice: transcripts terminal notification failed: ${formatErrorMessage(error)}`,
     );
-  // Registration revocation owns terminal state; replaceable voice transports do not.
-  // Persistence failures remain retryable in core without blocking the next capture.
   try {
     void Promise.resolve(
       capture.onStatus({
@@ -204,7 +195,6 @@ export function setDiscordTranscriptsVoiceManager(
     const manager = params.manager;
     managersByAccountId.set(params.accountId, manager);
     publishAccountCaptureEpochs(params.accountId);
-    // Account restart replaces transport authority, not an explicitly started subscription.
     for (const capture of captures.values()) {
       if (capture.started && capture.source.accountId === params.accountId) {
         void manager
@@ -245,8 +235,6 @@ const resolveDiscordTranscriptsAccountId: NonNullable<
         resolveDiscordVoiceEnabled(account.config.voice),
       )
     : [];
-  // Configuration owns capability; the manager map is transient readiness state.
-  // Falling back to it only supports direct provider calls that have no config.
   const capableAccountIds = (
     cfg
       ? configuredVoiceAccounts
@@ -256,8 +244,6 @@ const resolveDiscordTranscriptsAccountId: NonNullable<
   ).toSorted();
 
   if (requestedAccountId) {
-    // A provider can be called directly without config while its manager is starting.
-    // With config, reject accounts that can never register a voice manager.
     if (!cfg || capableAccountIds.includes(requestedAccountId)) {
       return { ok: true, value: requestedAccountId };
     }
@@ -528,7 +514,6 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
         logger.warn(`discord voice: ${capture.warning}`);
       },
       onUtterance: (utterance) => {
-        // Received audio may finish after transport replacement, but never after source revocation.
         if (capture.isCurrent()) {
           return request.onUtterance(utterance);
         }
@@ -539,7 +524,6 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     notifyCaptureRetired(previous);
     try {
       let channelName = previous?.channelName;
-      // An admitted source transfers atomically; replacing its sink does not reacquire transport.
       if (!previous?.started) {
         const joined = await manager.startTranscriptsCapture(source);
         if (!joined.ok) {
@@ -594,7 +578,6 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     if (capture?.sessionId !== request.sessionId) {
       return { ok: false, error: "Transcripts session is not active in this voice channel." };
     }
-    // Revoke before any await: retained callbacks and pending joins lose this exact capture.
     captures.delete(key);
     publishCaptureEpoch(key);
     notifyCaptureRetired(capture);

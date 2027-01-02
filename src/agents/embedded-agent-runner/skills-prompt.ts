@@ -17,8 +17,6 @@ export async function prepareRuntimeSkillEntries(params: RuntimeSkillsPromptPara
   const preparedEntries = await resolveEmbeddedRunSkillEntries({
     assertCurrent: params.assertCurrent,
     workspaceDir: inputs.skillsWorkspaceDir,
-    // Sandbox fallbacks stay inside their materialized skill workspace;
-    // host execution skills are not mounted there.
     ...(params.sandbox?.enabled === true
       ? {}
       : {
@@ -30,6 +28,8 @@ export async function prepareRuntimeSkillEntries(params: RuntimeSkillsPromptPara
     eligibility: inputs.skillsEligibility,
     skillsSnapshot: inputs.skillsSnapshot,
     workspaceOnly: inputs.workspaceOnly,
+    selectedSkills: inputs.selectedSkills,
+    skillOverrides: inputs.skillOverrides,
   });
   return {
     ...inputs,
@@ -51,16 +51,22 @@ export async function resolveRuntimeSkillsPrompt(params: RuntimeSkillsPromptPara
   return {
     skillsSnapshot: prepared.skillsSnapshot,
     ...(params.sandbox ? { usagePaths: prepared.skillUsagePaths } : {}),
-    prompt: await resolveSkillsPrompt({
-      assertCurrent: params.assertCurrent,
-      skillsSnapshot: prepared.skillsSnapshot,
-      entries: promptSkillEntries,
-      ...(params.sandbox ? {} : { loadEntries: prepared.loadSkillEntries }),
-      workspaceDir: prepared.skillsPromptWorkspaceDir,
-      config: params.config,
-      agentId: params.agentId,
-      eligibility: prepared.skillsEligibility,
-      preserveEntryOrder: prepared.preserveEntryOrder,
-    }),
+    prompt: [
+      await resolveSkillsPrompt({
+        assertCurrent: params.assertCurrent,
+        skillsSnapshot: prepared.skillsSnapshot,
+        entries: promptSkillEntries,
+        ...(params.sandbox ? {} : { loadEntries: prepared.loadSkillEntries }),
+        workspaceDir: prepared.skillsPromptWorkspaceDir,
+        config: params.config,
+        agentId: params.agentId,
+        eligibility: prepared.skillsEligibility,
+        preserveEntryOrder: prepared.preserveEntryOrder,
+        skillOverrides: prepared.skillOverrides,
+      }),
+      prepared.skillsPending,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
   };
 }

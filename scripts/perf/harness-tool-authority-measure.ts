@@ -1,25 +1,3 @@
-/**
- * Harness/CLI authority-copy owner probe (synthetic state; no external provider).
- * OPENCLAW_STATE_DIR="$PWD/.local/authority-measure/state" \
- * OPENCLAW_HOME="$PWD/.local/authority-measure/home" \
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/harness-tool-authority-measure.ts \
- *   --iterations 3000 --mode timing|allocation|promotion --output <file.json>
- * Optional --owner <absolute module path> selects the owner to measure.
- * --baseline <module path> --pairs 5 runs counterbalanced pairs in one process;
- * output files receive pair/arm suffixes. Both owners warm up before every pass.
- * --boundary harness|cli selects the real wrapper. Baseline modules must retain
- * their relative imports (for example a temporary adjacent copy from the base).
- * 205-property attempt/internal inputs match the dispatch literal's breadth; 40 synthetic plugin
- * configs and 64 concurrent retained owners model a busy shared Gateway's input shape.
- * Each wrapper prepares and binds authority, retains it across an async turn,
- * then closes. The harness uses an empty policy-session scope to exclude storage
- * reads while retaining a routed requester. Run five counterbalanced pairs.
- * Compare timing without heap sampling; allocation includes minor- and major-collected
- * samples; promotion excludes minor-collected samples. Sampling is an estimate,
- * not V8's exact promoted-byte counter. No forced GC inside the measured workload.
- * For exact promotion/scavenge totals, add --trace-gc-nvp in a separate timing pass;
- * sum promoted= and gc=s events between each measurement's start/end markers.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -29,14 +7,11 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
-  createAdmittedRunOperatorAuthority,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../../src/agents/admitted-run-context.js";
 import type { RunCliAgentParams } from "../../src/agents/cli-runner/types.js";
-import type { ReplyToolAuthorityInput } from "../../src/auto-reply/reply/reply-tool-authority.types.js";
-import { captureRuntimeConfig } from "../../src/config/runtime-source-projection.js";
-import { decideTurnGrant } from "../../src/gateway/operator-admission.js";
+import { createToolAuthorityFixture } from "./tool-authority-fixture.js";
 
 const { values } = parseArgs({
   options: {
@@ -83,42 +58,7 @@ const baselineCli: typeof captureCliRunToolAuthority =
   values.baseline && values.boundary === "cli"
     ? (await import(pathToFileURL(values.baseline).href)).captureCliRunToolAuthority
     : captureCliRunToolAuthority;
-const route = { provider: "synthetic", model: "synthetic-model" };
-const authority = createAdmittedRunOperatorAuthority({
-  canonicalIdentity: null,
-  profileId: "synthetic-operator",
-  scopes: ["operator.read", "operator.write", "operator.admin"],
-  grant: decideTurnGrant(["operator.read", "operator.write", "operator.admin"]),
-});
-const config = captureRuntimeConfig({
-  plugins: {
-    entries: Object.fromEntries(
-      Array.from({ length: 40 }, (_, index) => [
-        `synthetic-plugin-${index}`,
-        { enabled: true, config: { allow: ["synthetic"] } },
-      ]),
-    ),
-  },
-  tools: { profile: "full", deny: ["synthetic-denied-tool"] },
-});
-const input: ReplyToolAuthorityInput = {
-  operatorAuthority: authority,
-  originatingChannel: "telegram",
-  run: {
-    ...route,
-    config,
-    sessionId: "synthetic-session",
-    sessionFile: "/synthetic/session.jsonl",
-    workspaceDir: "/synthetic/workspace",
-    senderId: "synthetic-user",
-    senderIsOwner: true,
-    messageProvider: "telegram",
-    permissionMode: "full",
-    clientCaps: ["ui-commands"],
-    gatewayUiCommandTarget: { connId: "synthetic-client", profileId: authority.profileId },
-    toolBindings: { browser: { kind: "tab", targetId: "synthetic-tab" } },
-  },
-};
+const { route, authority, config, input } = createToolAuthorityFixture();
 let fingerprint: string | undefined;
 const attempt = {
   ...input.run,
@@ -161,7 +101,6 @@ const cliAttempt: RunCliAgentParams = {
   timeoutMs: attempt.timeoutMs,
   admittedRunContext,
 };
-// Runtime attempts include optional fields even when absent; model their property cost.
 for (const params of [attempt, internal, cliAttempt]) {
   for (let index = Object.keys(params).length; index < 205; index++) {
     Reflect.set(params, `unrelatedAttemptField${index}`, undefined);
@@ -191,6 +130,7 @@ async function workload(
           agentId: "main",
           workspaceDir: input.run.workspaceDir,
           cwd: input.run.workspaceDir,
+          agentDir: "/synthetic/agent",
         });
         const bound = await owner.bindQuestions(route, () => authority);
         fingerprint ??= bound.fingerprint;

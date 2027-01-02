@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to reuse its existing mocked runtime graph.
 import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAgentCommandExecutionIdentity } from "../../agents/agent-command-execution-identity.js";
@@ -270,7 +269,6 @@ describe("gateway agent caller authority custody", () => {
     const guestRunId = "registered-guest-source";
     const staffRunId = "registered-staff-source";
     const finishCommands = createDeferredCore();
-    // The staff run stays executing until its authority has been checked.
     const finishStaff = createDeferredCore();
     const commands = new Map<string, AgentCommandGatewayIngressOpts>();
     getAgentTestMocks().agentCommand.mockImplementation(

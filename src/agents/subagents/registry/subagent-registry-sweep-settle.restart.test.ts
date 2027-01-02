@@ -72,7 +72,6 @@ it("wakes the requester with an interruption when the child has no saved final a
     setRuntimeConfigSnapshot({});
     using warning = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
     const entry = restoredRunningRow();
-    // Startup has admitted fresh completion custody; the child's outcome is unknown.
 
     const { complete, settled } = settle(entry);
 
@@ -204,9 +203,16 @@ it("recovers only the stopped run's saved answer, even after a later turn", () =
       };
       await manager.appendMessageAsync(message);
     }
-    for (const runId of ["completed", "interrupted", "checkpoint"]) {
+    for (const [runId, collect] of [
+      ["completed", false],
+      ["completed", true],
+      ["interrupted", false],
+      ["checkpoint", false],
+    ] as const) {
       const entry = restoredRunningRow({
         runId,
+        collect,
+        expectsCompletionMessage: !collect,
         execution: { status: "running", transcriptTarget: scope },
       });
       const { complete, settled } = settle(entry);
@@ -275,6 +281,50 @@ it.each([
   expect(warning).not.toHaveBeenCalled();
 });
 
+it.each(["deleted", "archived"])(
+  "keeps the question in the failure when its parent chat was %s",
+  (gone) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+      vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+      const question = "Which branch should I merge into?";
+      const requesterSessionKey = `agent:main:dashboard:${gone}-parent`;
+      if (gone === "archived") {
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey: requesterSessionKey },
+          { sessionId: "archived-parent", updatedAt: NOW, archivedAt: NOW },
+        );
+      }
+      const entry = restoredRunningRow({
+        requesterSessionKey,
+        requesterAgentId: "main",
+        waitForMessage: true,
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 0,
+          pauseNotice: { acknowledgment: question },
+        },
+      });
+      markSubagentRunPausedAfterYield({ entry, endedAt: NOW });
+      const complete = vi.fn<Parameters<typeof settleUnreachableYieldedSubagentRun>[0]["complete"]>(
+        async () => {},
+      );
+      expect(
+        await settleUnreachableYieldedSubagentRun({
+          runId: entry.runId,
+          entry,
+          complete,
+          detachRequester: vi.fn(async () => {}),
+          processStartedAt: PROCESS_STARTED_AT,
+        }),
+      ).toBe(true);
+      expect(complete.mock.calls[0]?.[0]).toMatchObject({
+        outcome: { status: "error", error: expect.stringMatching(/requester/i) },
+        completionSnapshot: { resultText: question },
+      });
+    }),
+);
+
 it("waits for fresh requester custody and restart-resume markers before settling a restored yielded child", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
@@ -292,19 +342,18 @@ it("waits for fresh requester custody and restart-resume markers before settling
       async () => {},
     );
 
-    // 1. Before prepareRestartCompletionCustody restores custody, do not settle a required notice.
     subagentRuns.retireCompletionAuthority(entry);
     expect(
       await settleUnreachableYieldedSubagentRun({
         runId: entry.runId,
         entry,
         complete,
+        detachRequester: vi.fn(async () => {}),
         processStartedAt: PROCESS_STARTED_AT,
       }),
     ).toBe(false);
     expect(complete).not.toHaveBeenCalled();
 
-    // 2. After fresh custody is restored, a child with a restart-resume marker stays open.
     subagentRuns.delete(entry.runId);
     subagentRuns.set(entry.runId, { ...entry });
     const restored = subagentRuns.get(entry.runId)!;
@@ -332,12 +381,12 @@ it("waits for fresh requester custody and restart-resume markers before settling
         runId: restored.runId,
         entry: restored,
         complete,
+        detachRequester: vi.fn(async () => {}),
         processStartedAt: PROCESS_STARTED_AT,
       }),
     ).toBe(false);
     expect(complete).not.toHaveBeenCalled();
 
-    // 3. Without a restart-resume marker (e.g. crash), fresh custody settles the unreachable yield once.
     replaceSessionEntrySync(childScope, {
       sessionId: "yielded-session",
       lifecycleRevision: "rev-1",
@@ -349,6 +398,7 @@ it("waits for fresh requester custody and restart-resume markers before settling
         runId: restored.runId,
         entry: restored,
         complete,
+        detachRequester: vi.fn(async () => {}),
         processStartedAt: PROCESS_STARTED_AT,
       }),
     ).toBe(true);
@@ -360,3 +410,67 @@ it("waits for fresh requester custody and restart-resume markers before settling
     });
     expect(complete).toHaveBeenCalledOnce();
   }));
+
+it.each([
+  ["ok", "error"],
+  ["error", "ok"],
+] as const)(
+  "closes a restored wait quietly after the follow-up that resumed it (%s), not a later one (%s)",
+  (resumed, later) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+      vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+      const child = {
+        childSessionKey: "agent:main:subagent:restored-wait",
+        childAgentId: "main",
+        childSessionIdentity: { sessionId: "restored-wait", lifecycleRevision: "rev-1" },
+      };
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: child.childSessionKey },
+        { ...child.childSessionIdentity, updatedAt: NOW },
+      );
+      const entry = restoredRunningRow({ ...child, runId: "waiting", generation: 1 });
+      markSubagentRunPausedAfterYield({ entry, endedAt: PROCESS_STARTED_AT - 5_000 });
+      const outcomes = {
+        ok: { status: "ok" },
+        error: { status: "error", error: "Request refused" },
+      } as const;
+      for (const [generation, runId, taskRunId, outcome] of [
+        [2, "resumed", "followup", resumed],
+        [3, "later", "later", later],
+      ] as const) {
+        restoredRunningRow({
+          ...child,
+          runId,
+          taskRunId,
+          generation,
+          cleanupCompletedAt: PROCESS_STARTED_AT - 1_000,
+          execution: {
+            status: "terminal",
+            startedAt: PROCESS_STARTED_AT - 4_000,
+            endedAt: PROCESS_STARTED_AT - 2_000,
+            outcome: outcomes[outcome],
+          },
+          delivery: { status: "delivered" },
+        });
+      }
+      const complete = vi.fn<Parameters<typeof settleUnreachableYieldedSubagentRun>[0]["complete"]>(
+        async () => {},
+      );
+      const detachRequester = vi.fn(async () => {});
+      expect(
+        await settleUnreachableYieldedSubagentRun({
+          runId: entry.runId,
+          entry,
+          complete,
+          detachRequester,
+          processStartedAt: PROCESS_STARTED_AT,
+        }),
+      ).toBe(true);
+      expect(detachRequester).toHaveBeenCalledOnce();
+      expect(complete.mock.calls[0]?.[0]).toMatchObject({
+        outcome: { status: "ok" },
+        sendFarewell: false,
+      });
+    }),
+);

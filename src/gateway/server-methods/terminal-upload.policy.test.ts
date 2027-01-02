@@ -3,9 +3,9 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import { stageTerminalUpload } from "../../infra/terminal-file-upload.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { TerminalSessionManager } from "../terminal/session-manager.js";
 import {
@@ -37,8 +37,7 @@ it.each(["queued", "before-write"])("rechecks upload policy at %s", async (phase
     stageUpload: (file) => stageTerminalUpload(file, { tempRoot: root }),
   });
   const opened = expectTerminalOpen(await manager.open(openRequest));
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   vi.mocked(fs.lstat).mockImplementation(
     new Proxy(actualFs.lstat, {
       async apply(target, receiver, args: Parameters<typeof actualFs.lstat>) {
@@ -48,8 +47,7 @@ it.each(["queued", "before-write"])("rechecks upload policy at %s", async (phase
           path.dirname(args[0]) === root &&
           path.basename(args[0]).startsWith("openclaw-terminal-upload-")
         ) {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
         }
         return result;
       },
@@ -67,7 +65,7 @@ it.each(["queued", "before-write"])("rechecks upload policy at %s", async (phase
       ? stageTerminalUpload({ name: "agent.bin", contentBase64: "BAUG" }, { tempRoot: root })
       : undefined;
   if (agent) {
-    await entered.promise;
+    await gate.entered;
   }
   const pending = callAgentHandler(upload, "terminal.upload", params, {
     context,
@@ -76,14 +74,14 @@ it.each(["queued", "before-write"])("rechecks upload policy at %s", async (phase
   try {
     if (!agent) {
       await Promise.race([
-        entered.promise,
+        gate.entered,
         pending.then(() => {
           throw new Error("upload never reached filesystem preparation");
         }),
       ]);
     }
     config = { gateway: { uploads: { enabled: false } } };
-    release.resolve();
+    gate.release();
     const respond = await pending;
     const disabled = { code: "FORBIDDEN", details: { code: "UPLOADS_DISABLED" } };
     expect.soft(respond).toHaveBeenCalledWith(false, undefined, expect.objectContaining(disabled));
@@ -95,7 +93,7 @@ it.each(["queued", "before-write"])("rechecks upload policy at %s", async (phase
       expect(await fs.readFile((await agent).path)).toEqual(Buffer.from([4, 5, 6]));
     }
   } finally {
-    release.resolve();
+    gate.release();
     await pending;
     await agent;
     manager.close("conn-1", opened.sessionId);

@@ -34,8 +34,6 @@ it("sweeps expired late responses before evicting fresh entries at capacity", as
   const delayed = createDeferred<{ id: string }>();
   get.mockImplementationOnce(() => delayed.promise);
   const slowFetch = client.fetchUser("delayed-expired");
-  // A slow response inserts its already-expired entry after the fresh ones.
-  // Sweeping must reclaim it before the capacity cap evicts a fresh survivor.
   vi.advanceTimersByTime(20_000);
   for (let index = 0; index < 4_999; index += 1) {
     await client.fetchUser(`fresh-${index}`);
@@ -85,4 +83,27 @@ it("invalidates member and user entries for GuildMemberUpdate", async () => {
   await client.fetchMember("g1", "u1");
   await client.fetchUser("u1");
   expect(get).toHaveBeenCalledTimes(4);
+});
+
+it.each([
+  GatewayDispatchEvents.GuildRoleCreate,
+  GatewayDispatchEvents.GuildRoleUpdate,
+  GatewayDispatchEvents.GuildRoleDelete,
+])("reloads only the server whose roles change on %s", async (event) => {
+  await client.fetchGuild("g1");
+  await client.fetchGuild("g2");
+  await client.dispatchGatewayEvent(event, { guild_id: "g1", role: { id: "r1" } });
+  await client.fetchGuild("g1");
+  await client.fetchGuild("g2");
+  expect(get).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a missing thread member for the cache TTL", async () => {
+  get.mockRejectedValueOnce(new Error("Unknown Member"));
+  for (let check = 0; check < 3; check += 1) {
+    await expect(client.fetchThreadMember("t1", "u1")).rejects.toThrow("Unknown Member");
+  }
+  expect(get).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(30_000);
+  await expect(client.fetchThreadMember("t1", "u1")).resolves.toEqual({ id: "u1" });
 });

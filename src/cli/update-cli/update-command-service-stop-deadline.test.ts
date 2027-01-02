@@ -1,4 +1,3 @@
-// Install maintained service fixtures before loading the maintenance owner.
 import "./update-command-service-maintenance.test-support.js";
 import path from "node:path";
 import { PassThrough } from "node:stream";

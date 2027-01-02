@@ -7,7 +7,6 @@ export type CompiledModelAllowlist = ReturnType<typeof compileModelAllowlist>;
 export function compileModelAllowlist(params: {
   configured: boolean;
   values?: readonly string[];
-  // Match the caller's resolved-target representation, including provider-qualified model IDs.
   formatKey: (provider: string, model: string) => string;
 }) {
   const models = new Set<string>();
@@ -22,8 +21,6 @@ export function compileModelAllowlist(params: {
     if (!parsed) {
       continue;
     }
-    // Operator allowlists already name canonical targets; keep policy setup independent
-    // of plugin metadata and provider-runtime discovery.
     const modelId = normalizeBuiltInProviderModelId(
       parsed.provider,
       stripRedundantProviderPrefix(parsed.provider, parsed.modelId),

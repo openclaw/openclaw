@@ -1,4 +1,3 @@
-// Proves saved history reaches a fresh CLI session unless a different account already ran it.
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -31,7 +30,6 @@ async function createSession(sessionId = "history") {
     timestamp: new Date(0).toISOString(),
   });
   let runs = 0;
-  /** One CLI turn: admit its account, then read the history its prompt would carry. */
   const turn = async (credential?: AuthProfileCredential, sessionTarget = target) => {
     const runId = `cli-run-${++runs}`;
     const admission = prepareSystemAgentRunAdmission({}, runId, "main", "history-test");
@@ -75,7 +73,6 @@ describe("CLI history account", () => {
     const session = await createSession();
     session.say("GOAL_TOKEN aurora-7 from Gemini");
     expect(await session.turn(key("account-a"))).toContain("GOAL_TOKEN aurora-7");
-    // An unidentified login before any account is recorded is ordinary session history too.
     const unidentified = await createSession("unidentified");
     unidentified.say("native login canary");
     expect(await unidentified.turn()).toContain("native login canary");
@@ -89,7 +86,6 @@ describe("CLI history account", () => {
     expect(await session.turn(key("account-a"))).toContain("A private canary");
     expect(await session.turn(key("account-b"))).not.toContain("A private canary");
     session.say("B private canary");
-    // Returning to A cannot launder B's turn into A's prompt.
     expect(await session.turn(key("account-a"))).not.toContain("canary");
     expect(await session.turn()).not.toContain("canary");
   });
@@ -146,7 +142,6 @@ describe("CLI history account", () => {
     const session = await createSession();
     session.say("A private canary");
     expect(await session.turn(oauth("account-a"))).toContain("A private canary");
-    // A rotated access token for the same named account keeps its history.
     expect(await session.turn(oauth("account-a", "access-2"))).toContain("A private canary");
     expect(await session.turn(oauth())).not.toContain("A private canary");
   });

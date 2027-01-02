@@ -270,7 +270,6 @@ describe("plugin registry refresh config ownership", () => {
         expect(readCommittedIndex()).toMatchObject({
           index: { installRecords: currentRecords, refreshReason: "source-changed" },
         });
-        // The outer operation still owns reads prepared before the nested source write.
         await refresh({
           configPath: state.configPath,
           env: state.env,

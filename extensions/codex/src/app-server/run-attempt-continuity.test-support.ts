@@ -38,7 +38,6 @@ export function requestParams(
   return params;
 }
 
-/** Exercise the parent-only context boundary on an actual managed turn request. */
 export function readManagedInstructions(client: CodexAppServerClient, request: unknown) {
   const route = getCodexInferenceThread(client, "thread-1");
   assert(route && isJsonObject(request) && isJsonObject(request.responsesapiClientMetadata));

@@ -1,4 +1,3 @@
-// Control UI E2E proves per-agent config writes use the canonical keyed shape.
 import { expect, it } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
@@ -32,7 +31,7 @@ async function saveParams(gateway: Awaited<ReturnType<typeof installMockGateway>
 }
 
 suite.define(() => {
-  it("recovers failed loads and resumes autosave after reloading a reconnected draft", async () => {
+  it("recovers failed loads and resumes autosave after retrying a rejected reconnect save", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const config = { agents: { entries: { main: {} } } };
       const gateway = await installMockGateway(page, {
@@ -76,7 +75,6 @@ suite.define(() => {
       await expect.poll(() => error.isVisible()).toBe(true);
       await expect.poll(() => trigger.getAttribute("disabled")).not.toBeNull();
 
-      // A failed read offers its own Retry; the panel has no Reload to fall back on.
       await gateway.setMethodResponse(
         "config.get",
         configResponse(config, "recovered-agent-config"),
@@ -99,40 +97,41 @@ suite.define(() => {
         agents: { entries: { main: { model: "openai/reconnect-draft" } } },
       });
 
-      // An unacknowledged save keeps the draft dirty without racing the debounce.
       const readsBeforeReconnect = (await gateway.getRequests("config.get")).length;
+      await gateway.deferNext("config.set");
       await reconnectMockGateway(page, gateway);
       await gateway.rejectDeferred("config.set", {
         code: "UNAVAILABLE",
         message: "Interrupted settings save",
       });
       await gateway.waitForRequest("config.get", { after: readsBeforeReconnect });
+      const replay = await saveParams(gateway, writesBeforeReconnect + 1);
+      expect(replay.baseHash).toBe(interruptedParams.baseHash);
+      expect(replay.raw).toBe(interruptedParams.raw);
+      await gateway.rejectDeferred("config.set", {
+        code: "UNAVAILABLE",
+        message: "Agent settings could not be saved",
+      });
       await expect.poll(() => trigger.isEnabled()).toBe(true);
       await expect.poll(() => pickerValue(primary)).toBe("openai/reconnect-draft");
       await expect.poll(() => indicator.textContent()).toContain("Settings save needs attention");
       expect(await indicator.getByRole("status").textContent()).toContain(
-        "OpenClaw couldn’t confirm the last settings change. Your draft is kept.",
+        "Agent settings could not be saved",
       );
       expect(await indicator.getByRole("button", { name: "Retry", exact: true }).isEnabled()).toBe(
         true,
       );
-      expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeReconnect + 1);
 
-      // The kept draft retries as is, then edits resume saving on their own.
-      await gateway.setMethodResponse(
-        "config.get",
-        configResponse(config, "reloaded-agent-config"),
-      );
+      const readsBeforeSave = (await gateway.getRequests("config.get")).length;
       const writesBeforeRetry = (await gateway.getRequests("config.set")).length;
-      expect(writesBeforeRetry).toBe(writesBeforeReconnect + 1);
+      expect(writesBeforeRetry).toBe(writesBeforeReconnect + 2);
       await gateway.deferNext("config.set");
       await indicator.getByRole("button", { name: "Retry", exact: true }).click();
       const retried = await saveParams(gateway, writesBeforeRetry);
-      // The initial read-error fixture has no stateful config store; supply its acknowledgement.
-      await gateway.resolveDeferred("config.set", {
-        config: JSON.parse(String(retried.raw)),
-        hash: "retried-agent-config",
-      });
+      expect(retried.baseHash).toBe(interruptedParams.baseHash);
+      expect(JSON.parse(String(retried.raw))).toEqual(JSON.parse(String(interruptedParams.raw)));
+      await gateway.resolveDeferred("config.set");
+      await gateway.waitForRequest("config.get", { after: readsBeforeSave });
       await expect
         .poll(() => indicator.textContent())
         .not.toContain("Settings save needs attention");
@@ -141,19 +140,19 @@ suite.define(() => {
       await gateway.deferNext("config.set");
       await selectPickerValue(primary, "openai/after-reload");
       const params = await saveParams(gateway, writesBeforeFreshEdit);
+      expect(params.baseHash).toBe("mock-config-hash-1");
       const savedConfig = {
         agents: { entries: { main: { model: "openai/after-reload" } } },
       };
       expect(JSON.parse(String(params.raw))).toEqual(savedConfig);
       expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFreshEdit + 1);
-      await gateway.resolveDeferred("config.set", {
-        config: savedConfig,
-        hash: "saved-agent-config",
-      });
+      await gateway.resolveDeferred("config.set");
       await expect.poll(() => pickerValue(primary)).toBe("openai/after-reload");
       await openMoreModelSettings(agentsPage);
       expect(await pickerValue(decision)).toBe("__openclaw_inherit_decision__");
       await expect.poll(() => indicator.textContent()).toContain("Apply changes");
+      await page.reload();
+      await expect.poll(() => pickerValue(primary)).toBe("openai/after-reload");
     });
   });
 
@@ -236,6 +235,90 @@ suite.define(() => {
       });
     },
   );
+
+  it("shows unset SSH access as none and saves All as the wildcard", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const config = {
+        agents: { entries: { main: { tools: { exec: { mode: "ask" } } } } },
+        gateway: {
+          nodes: { ssh: { Cedar: { host: "cedar.example", port: 22, user: "operator" } } },
+        },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "agents.list", "config.get"],
+        methodResponses: { "agents.list": agentRoster, "config.get": configResponse(config) },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/agents/main/tools`);
+      const cedar = page.getByRole("switch", { name: "Cedar", exact: true });
+      await expect.poll(() => cedar.isChecked()).toBe(false);
+      await expect.poll(() => page.getByText("The default allows no machines.").count()).toBe(1);
+      await gateway.deferNext("config.set");
+      await page.getByRole("button", { name: "All saved machines", exact: true }).click();
+      const { raw } = await saveParams(gateway);
+      expect(JSON.parse(String(raw))).toEqual({
+        ...config,
+        agents: {
+          entries: { main: { tools: { exec: { mode: "ask", allowMachines: ["*"] } } } },
+        },
+      });
+      await gateway.resolveDeferred("config.set", { ok: true });
+      await expect.poll(() => cedar.count()).toBe(0);
+    });
+  });
+
+  it("returns an agent to the global SSH default", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const config = {
+        agents: {
+          entries: { main: { tools: { exec: { mode: "ask", allowMachines: [] } } } },
+        },
+        gateway: {
+          nodes: { ssh: { Cedar: { host: "cedar.example", port: 22, user: "operator" } } },
+        },
+        tools: { exec: { allowMachines: ["*"] } },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "agents.list", "config.get"],
+        methodResponses: { "agents.list": agentRoster, "config.get": configResponse(config) },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/agents/main/tools`);
+      await gateway.deferNext("config.set");
+      await page.getByRole("button", { name: "Use default", exact: true }).click();
+      const { raw } = await saveParams(gateway);
+      expect(JSON.parse(String(raw))).toEqual({
+        ...config,
+        agents: { entries: { main: { tools: { exec: { mode: "ask" } } } } },
+      });
+      await gateway.resolveDeferred("config.set", { ok: true });
+      await expect
+        .poll(() => page.getByText("The default allows every saved machine").count())
+        .toBe(1);
+    });
+  });
+
+  it("keeps an empty SSH selection distinct from access to all saved machines", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const machines = { Cedar: { host: "cedar.example", port: 22, user: "operator" } };
+      const exec = { mode: "ask", allowMachines: ["Cedar"] };
+      const config = {
+        agents: { entries: { main: { tools: { exec } } } },
+        gateway: { nodes: { ssh: machines } },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "agents.list", "config.get"],
+        methodResponses: { "agents.list": agentRoster, "config.get": configResponse(config) },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/agents/main/tools`);
+      await gateway.deferNext("config.set");
+      await page.getByRole("switch", { name: "Cedar", exact: true }).click();
+      const { raw } = await saveParams(gateway);
+      expect(JSON.parse(String(raw))).toEqual({
+        ...config,
+        agents: { entries: { main: { tools: { exec: { mode: "ask", allowMachines: [] } } } } },
+      });
+      await gateway.resolveDeferred("config.set", { ok: true });
+    });
+  });
 
   it.each(["switch", "phone name"])("edits inherited skills via %s", async (target) => {
     const options = createControlUiE2eContextOptions();

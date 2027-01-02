@@ -19,7 +19,6 @@ export type CommandPalette = SolidBridgeElement<CommandPaletteProperties, Comman
 };
 
 const states = new WeakMap<HTMLElement, CommandPaletteState>();
-// A retained Lit caller can reopen immediately after reconnecting, before Solid mounts.
 const pendingOpen = new WeakMap<
   HTMLElement,
   { input?: CommandPaletteOpenInput | CommandPaletteInputHandoff }
@@ -39,7 +38,6 @@ export const CommandPalette = defineSolidBridge<CommandPaletteProperties, Comman
           () => host.updateComplete,
           () => {
             if (!draftStops.length) {
-              // Closed palettes still own pending submissions and preference acknowledgments.
               draftStops = [
                 context.agents,
                 context.agentIdentity,
@@ -52,7 +50,6 @@ export const CommandPalette = defineSolidBridge<CommandPaletteProperties, Comman
         ),
       (owner) => owner,
     );
-    // Event handlers read owner changes immediately, before Solid settles.
     const readProps = () => projection.read().readProps();
     onSettled(() => {
       states.set(host, state);
@@ -60,7 +57,6 @@ export const CommandPalette = defineSolidBridge<CommandPaletteProperties, Comman
       host.style.display = "contents";
       const stops = [
         context.gateway.subscribeEvents(state.handleGatewayEvent),
-        // Selection receipts retire the old agent's draft before another action can use it.
         context.agentSelection.subscribe(state.handleAgentSelection),
         listen(host.ownerDocument, "keydown", state.handleGlobalKeydown),
       ];

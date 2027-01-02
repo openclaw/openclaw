@@ -64,6 +64,14 @@ it("adds ordered system context only for exact selected agent IDs", async () => 
   expect(await hook(promptEvent, {})).toBeUndefined();
 });
 
+it("opts into generation overlap so a failed successor leaves the loaded snapshot serving", async () => {
+  expect(manifest.generationOverlap).toBe(true);
+  const hook = guidance();
+  write("instructions.md", "a".repeat(16385));
+  expect(() => guidance()).toThrow("instruction file 1 could not be loaded");
+  expect(await hook(promptEvent, mainContext)).toEqual({ appendSystemContext: "V1" });
+});
+
 it("retains a registration snapshot until a new registration reads edited files", async () => {
   expect(valid(config())).toBe(true);
   const hook = guidance();
@@ -130,7 +138,6 @@ it.each([" \n", "bad\0text", Buffer.from([0xff]), "a".repeat(16385)])(
   "rejects invalid file content without disclosing text or paths (%#)",
   (content) => {
     write("instructions.md", content);
-    // Allowlisted error text excludes both path separators and the payload's NUL.
     expect(() => guidance()).toThrow(
       /^agent-guidance: instruction file 1 could not be loaded; [\w ,;-]+$/,
     );

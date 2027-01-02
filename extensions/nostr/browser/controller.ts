@@ -17,12 +17,12 @@ function primaryProfile(snapshot: ControlUiChannelSettingsSnapshot) {
   const account = snapshot.accounts[0];
   // SAFETY: The plugin owns the status payload and copies its schema-validated profile to account metadata.
   const status = snapshot.status as NostrStatus | undefined;
-  const accountProfile = asNullableRecord(account)?.profile as NostrProfile | null | undefined;
+  const accountProfile = asNullableRecord(account)?.profile;
   return {
     status,
     accountId: account?.accountId ?? "default",
     configured: status?.configured ?? account?.configured ?? false,
-    profile: accountProfile ?? status?.profile ?? undefined,
+    profile: isNostrProfile(accountProfile) ? accountProfile : (status?.profile ?? undefined),
   };
 }
 
@@ -61,7 +61,6 @@ function isNostrProfile(value: unknown): value is NostrProfile {
   );
 }
 
-/** Form identity settles synchronously; rendering consumes this plugin-owned state. */
 export function createProfileController(
   context: ControlUiChannelSettingsContext,
   notify: () => void,
@@ -83,7 +82,6 @@ export function createProfileController(
     form = createNostrProfileFormState(primary.profile);
     return form;
   }
-  // A route is intent to reveal once, not a persistent override of Cancel or Hide advanced.
   let revealedSetting: string | undefined;
   function revealLinkedField() {
     const id = snapshot.linkedSettingId;
@@ -231,7 +229,6 @@ export function createProfileController(
         await context.refresh(true);
       }
     } catch (error) {
-      // A retired request cannot replace the current form's notice.
       if (!isCurrent()) {
         return;
       }

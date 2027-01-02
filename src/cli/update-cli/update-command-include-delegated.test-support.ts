@@ -18,7 +18,6 @@ const { grant, proceed } = JSON.parse(fs.readFileSync(0, "utf8")) as {
 };
 reportPhase("input-read");
 const control = path.dirname(grant.databasePath);
-// Register before effect owners can resolve and cache the process temp root.
 registerSealedRuntime({ json5, resolveSecureTempRoot: () => control });
 const { readConfigFileSnapshot } = await import("../../config/config.js");
 const { formatErrorMessage } = await import("../../infra/errors.js");

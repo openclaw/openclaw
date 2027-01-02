@@ -8,7 +8,6 @@ import type {
   AudioTranscriptionRequest,
   MediaUnderstandingProvider,
 } from "openclaw/plugin-sdk/media-understanding";
-import { transcribeOpenAiCompatibleAudio } from "openclaw/plugin-sdk/media-understanding";
 import {
   findNormalizedProviderValue,
   hasConfiguredSecretInput,
@@ -24,15 +23,18 @@ import {
   postJsonResponse,
   providerOperationRetryConfig,
   resolveProviderHttpRequestConfig,
+  transcribeOpenAiCompatibleAudio,
 } from "openclaw/plugin-sdk/provider-http";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { classifyOpenAIBaseUrl, OPENAI_API_BASE_URL } from "./base-url.js";
 import { OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL } from "./default-models.js";
+import { OPENAI_BATCH_TRANSCRIPTION_DEFAULTS } from "./model-profiles/batch-transcription.generated.js";
 
 const RESPONSES_AUDIO_MODEL = "gpt-6.3-astra";
 
-function usesResponsesAudio(model?: string) {
-  return model?.trim().replace(/^(?:openai\/)+/iu, "") === RESPONSES_AUDIO_MODEL;
+function resolveAudioModel(model?: string) {
+  const id = model?.trim() || OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL;
+  return id.replace(/^(?:openai\/)+/iu, "") === RESPONSES_AUDIO_MODEL ? RESPONSES_AUDIO_MODEL : id;
 }
 
 function unsupportedAudioEndpoint(endpoint: ReturnType<typeof classifyOpenAIBaseUrl>) {
@@ -83,7 +85,7 @@ async function transcribeWithResponses(params: AudioTranscriptionRequest, model:
     });
   const language = params.language?.trim();
   const text = [
-    "Transcribe the recording verbatim. Return only the transcript, or an empty string if there is no speech.",
+    OPENAI_BATCH_TRANSCRIPTION_DEFAULTS.prompt.text,
     language && language !== "auto" && `Language: ${language}`,
     params.prompt?.trim() && `Spelling and context: ${params.prompt.trim()}`,
   ]
@@ -142,13 +144,13 @@ async function transcribeWithResponses(params: AudioTranscriptionRequest, model:
 }
 
 export async function transcribeOpenAiAudio(params: AudioTranscriptionRequest) {
-  const model = params.model?.trim() || OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL;
-  if (usesResponsesAudio(model)) {
+  const model = resolveAudioModel(params.model);
+  if (model === RESPONSES_AUDIO_MODEL) {
     const error = unsupportedAudioEndpoint(classifyOpenAIBaseUrl(params.baseUrl));
     if (error) {
       throw error;
     }
-    return transcribeWithResponses(params, RESPONSES_AUDIO_MODEL);
+    return transcribeWithResponses(params, model);
   }
   return await transcribeOpenAiCompatibleAudio({
     ...params,
@@ -156,9 +158,7 @@ export async function transcribeOpenAiAudio(params: AudioTranscriptionRequest) {
     provider: "openai",
     defaultBaseUrl: OPENAI_API_BASE_URL,
     defaultModel: OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL,
-    // gpt-transcribe replaces the single `language` hint with a `languages` list.
     languageField: /^gpt-transcribe(?:-|$)/.test(model) ? "languages[]" : "language",
-    // Proxies such as LiteLLM can default to verbose_json, which gpt-transcribe rejects.
     responseFormat: /(?:^|\/)gpt-transcribe(?:-[^/]*)?$/.test(model) ? "json" : undefined,
   });
 }
@@ -172,13 +172,12 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
   const endpointKind = classifyOpenAIBaseUrl(context.baseUrl);
   const nativeEndpoint =
     endpointKind === "unresolved" || endpointKind === "platform" || endpointKind === "chatgpt";
-  const responses = usesResponsesAudio(context.model);
+  const modelId = resolveAudioModel(context.model);
+  const responses = modelId === RESPONSES_AUDIO_MODEL;
   const endpointError = responses && unsupportedAudioEndpoint(endpointKind);
   if (endpointError) {
     return { ok: false as const, error: endpointError };
   }
-  // Audio's authored provider key owns billing before ambient profiles. This request-local
-  // projection preserves that order without changing the agent's text-inference configuration.
   const cfg =
     !context.profile &&
     providerConfig &&
@@ -198,6 +197,7 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
   const params = {
     provider: "openai",
     capability: "audio-transcription",
+    modelId,
     cfg,
     agentDir: context.agentDir,
     workspaceDir: context.workspaceDir,
@@ -226,8 +226,6 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
       ) {
         throw error;
       }
-      // Only absent API-key credentials allow subscription selection. Failed credentials
-      // and rejected uploads never switch accounts or credential classes.
       return resolveApiKeyForProvider(params);
     });
     credential = requireApiKey(auth, "openai");
@@ -245,8 +243,6 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
       }
     }
   } catch (error) {
-    // This result is exclusively a rejection before uploading audio. HTTP failures
-    // below must throw so automatic selection cannot send the file to another provider.
     return { ok: false as const, error };
   }
   return { ok: true as const, value: { auth, credential, nativeEndpoint } };
@@ -267,7 +263,6 @@ export const transcribeOpenAiAudioWithContext: NonNullable<
   const transcribe = (apiKey: string) =>
     transcribeOpenAiAudio({
       ...context,
-      // Official text-inference bases do not select the batch-audio endpoint.
       baseUrl: nativeEndpoint ? OPENAI_API_BASE_URL : context.baseUrl,
       apiKey,
       ...(auth.mode === "api-key" ? { auth: { kind: "api-key" as const, apiKey } } : {}),

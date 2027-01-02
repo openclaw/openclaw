@@ -11,6 +11,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureToken } from "../../infra/secure-random.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   expandBundleCommandPromptTemplate,
@@ -38,7 +39,6 @@ import {
   shouldSkipMessageByAbortCutoff,
 } from "./abort-cutoff.js";
 import { getAbortMemory, isAbortRequestText } from "./abort-primitives.js";
-import { isBangCommandInput } from "./bash-command-input.js";
 import { takeCommandSessionMetadataChangesFromTargets } from "./command-session-metadata.js";
 import { matchSlashCommandToken, resolveSlashCommandName } from "./commands-slash-parse.js";
 import type { CommandDispatchParams } from "./commands-types.js";
@@ -115,6 +115,7 @@ export async function handleInlineActions(
     | "resolvedElevatedLevel"
   > & {
     sessionCtx: TemplateContext;
+    sideQuestionSelection?: Pick<CommandDispatchParams, "sessionEntry" | "sessionStore">;
     sessionScope: Parameters<typeof buildStatusReply>[0]["sessionScope"];
     typing: TypingController;
     allowTextCommands: boolean;
@@ -204,7 +205,6 @@ export async function handleInlineActions(
     ) {
       const runState = resolveReplyOperationRunState(opts);
       if (runState) {
-        // The stop owner cancelled this queued input; no answer remains due.
         runState.replyCompletion = resolveReplyCompletion(
           runState.replyCompletion?.expectation ?? "required",
           "blocked",
@@ -303,7 +303,6 @@ export async function handleInlineActions(
 
     const dispatch = skillInvocation.command.dispatch;
     if (dispatch?.kind === "tool" && !model) {
-      // Tool dispatch resolves the model's tool surface; there is no model to resolve it for.
       return {
         kind: "reply",
         reply: markCommandReplyForDelivery({ text: NO_MODEL_CONFIGURED_MESSAGE }),
@@ -385,7 +384,6 @@ export async function handleInlineActions(
                 })
               : null;
           opts.abortSignal?.throwIfAborted();
-          // Tool commands leave transcript persistence with ordinary reply dispatch.
           notifyPreparedAgentRunStart(opts, {
             runId: opts.runId,
             options: {
@@ -395,7 +393,6 @@ export async function handleInlineActions(
             transcriptStart,
           });
         }
-        // The execution owner can observe revocation while arming cancellation.
         await opts?.awaitSessionDiffBaseline?.();
         opts?.abortSignal?.throwIfAborted();
         const result = asOptionalObjectRecord(
@@ -423,6 +420,7 @@ export async function handleInlineActions(
       const rewrittenBody = expandBundleCommandPromptTemplate(
         skillInvocation.command.promptTemplate,
         skillInvocation.args,
+        skillInvocation.command.bundleFormat,
       );
       updateAgentBody(rewrittenBody);
     }
@@ -455,7 +453,6 @@ export async function handleInlineActions(
     await opts.onBlockReply(payload);
   };
 
-  // Standalone commands use ordinary dispatch even when the prompt contains extra context.
   const inlineCommand =
     !isExplicitFollowup &&
     allowTextCommands &&
@@ -510,9 +507,7 @@ export async function handleInlineActions(
     opts?.abortSignal?.throwIfAborted();
     const result = await handleCommands({
       ...params,
-      // Native directive results carry turn-local fast mode; commands resolve their own status.
       resolvedFastMode: undefined,
-      // Command handlers mutate the continuation context and retain the dispatch context.
       ctx: sessionCtx,
       rootCtx: ctx,
       command: commandInput,
@@ -522,7 +517,7 @@ export async function handleInlineActions(
         allowed: elevatedAllowed,
         failures: elevatedFailures,
       },
-      sessionEntry: targetSessionEntry,
+      ...(params.sideQuestionSelection ?? { sessionEntry: targetSessionEntry }),
       defaultGroupActivation: defaultActivation,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       skillCommands,

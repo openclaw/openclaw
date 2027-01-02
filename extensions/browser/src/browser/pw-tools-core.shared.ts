@@ -83,8 +83,6 @@ export function toAIFriendlyError(error: unknown, selector: string): Error {
     }
   }
 
-  // Playwright logs its waiting checklist before the actual failed state.
-  // Only timeout failures use the last logged state; a later transport failure must win.
   for (const line of locatorTimeout ? message.split("\n").toReversed() : [headline]) {
     const diagnostic = line.trim().replace(/^(?:-\s*|\d+\s*×\s*)/, "");
     const state = diagnostic

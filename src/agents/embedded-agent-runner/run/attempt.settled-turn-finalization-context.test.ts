@@ -87,7 +87,6 @@ it.each([
         attemptOverrides: Object.fromEntries(
           Object.entries(attempt).filter(([, value]) => value !== undefined),
         ),
-        // The session double hydrates from the manager handed to the real runner.
         sessionMessages: attempt.sessionManager?.buildSessionContext().messages ?? [],
         sessionPrompt: async (session, prompt) => {
           finalizerContexts.push([...session.messages]);

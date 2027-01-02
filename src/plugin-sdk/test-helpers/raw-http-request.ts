@@ -1,4 +1,3 @@
-// Unlike fetch, retain early rejection responses even when the upload fails mid-body.
 import net from "node:net";
 
 const CRLF = Buffer.from("\r\n");
@@ -10,7 +9,6 @@ export type RawHttpResult = {
   closedByServer: boolean;
 };
 
-// Chunk sizes count bytes, not decoded characters; scan before UTF-8 decoding.
 function decodeChunkedBody(raw: Buffer): Buffer {
   const parts: Buffer[] = [];
   let offset = 0;
@@ -33,12 +31,9 @@ export async function postRawWebhook(params: {
   url: string;
   body: string;
   headers?: Record<string, string>;
-  /** How long to keep the socket open before reporting it as retained. */
   idleTimeoutMs?: number;
-  /** Incremental upload: let the server reject before the body finishes. */
   chunk?: { bytes: number; intervalMs: number };
   contentLength?: number;
-  /** Omit Content-Length to exercise limits on received bytes, not declared length. */
   chunkedEncoding?: boolean;
 }): Promise<RawHttpResult> {
   const target = new URL(params.url);
@@ -89,7 +84,6 @@ export async function postRawWebhook(params: {
       });
     };
 
-    // Frame raw bytes without re-encoding non-ASCII payloads through a string.
     const frameChunk = (data: Buffer) =>
       Buffer.concat([Buffer.from(data.length.toString(16) + "\r\n"), data, CRLF]);
     const writeBody = (data: Buffer) =>
@@ -117,12 +111,10 @@ export async function postRawWebhook(params: {
         }
       };
       pump();
-      // Only the idle timeout reports a retained connection.
       timer = setTimeout(() => settle(false), params.idleTimeoutMs ?? 2_000);
       timer.unref?.();
     });
     socket.on("data", (chunk: Buffer) => received.push(chunk));
-    // A mid-upload error may follow buffered response bytes; settle only on close.
     socket.on("error", () => {});
     socket.on("close", () => settle(true));
   });

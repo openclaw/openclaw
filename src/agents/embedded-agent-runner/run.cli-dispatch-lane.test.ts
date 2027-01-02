@@ -1,7 +1,3 @@
-// Proves opted-in CLI-backend dispatch executes inside embedded lane
-// admission: the dispatch decision and the CLI run must happen within the
-// enqueued global-lane task, not before it, so dispatched runs obey the same
-// lifecycle, placement, and concurrency gates as native embedded runs.
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -61,14 +57,26 @@ describe("runEmbeddedAgent CLI dispatch lane admission", () => {
     runEmbeddedAgentViaCliBackendIfEligible.mockReset();
   });
 
+  it("does not fall through to the API when the selected CLI cannot run the fork", async () => {
+    runEmbeddedAgentViaCliBackendIfEligible.mockResolvedValue(undefined);
+    const params = laneRunParams();
+    setRuntimeConfigSnapshot(params.config);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    await upsertSessionEntryCore(params.sessionTarget, {
+      sessionId: params.sessionId,
+      updatedAt: 1,
+    });
+    await expect(runEmbeddedAgent({ ...params, selectedCliBackend: "claude-cli" })).rejects.toThrow(
+      "The selected CLI backend",
+    );
+  });
+
   it("resolves and executes CLI dispatch inside the global-lane task", async () => {
     const order: string[] = [];
     runEmbeddedAgentViaCliBackendIfEligible.mockImplementation(async () => {
       order.push("dispatch-run");
       return dispatchResult;
     });
-    // The custom enqueue hook stands in for the global capacity lane. Session
-    // ownership is admitted by the controller without a second command queue.
     const enqueue: CommandQueueEnqueueFn = async (task) => {
       order.push("global-lane-enter");
       const result = await task();

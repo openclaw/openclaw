@@ -1,11 +1,13 @@
 import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import {
   describeGatewayNodeVersionRepair,
   isNodeVersionChangeIssue,
 } from "../daemon/node-version-prefix.js";
 import {
+  reportableDefinitionError,
   SERVICE_AUDIT_CODES,
   type ServiceConfigAudit,
   type ServiceConfigIssue,
@@ -28,11 +30,17 @@ import type { HealthFinding } from "../flows/health-checks.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { GatewayInstallPlan } from "./daemon-install-plan.shared.js";
 
+function formatServiceCommand(command: string): string {
+  return formatRecoveryCommand(command, {
+    ...process.env,
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+  });
+}
+
 export function formatServiceConfigIssues(issues: ServiceConfigIssue[]): string[] {
   return issues.map(({ message, detail }) => `- ${message}${detail ? ` (${detail})` : ""}`);
 }
 
-/** Keep source-checkout and native audit findings in one panel. */
 export function reportGatewayServiceConfigAudit(
   audit: ServiceConfigAudit,
   layout: GatewayServiceLayoutSummary | undefined,
@@ -41,7 +49,7 @@ export function reportGatewayServiceConfigAudit(
   const sourceCheckoutWarning = layout?.entrypointSourceCheckout
     ? [
         `Gateway service entrypoint resolves to a source checkout: ${layout.packageRootReal ?? layout.packageRoot ?? layout.entrypointReal ?? layout.entrypoint}.`,
-        `Run \`${formatCliCommand("openclaw gateway install --force")}\` from the intended package install to replace the gateway service definition.`,
+        `Run \`${formatCliCommand(formatServiceCommand("openclaw gateway install --force"))}\` from the intended package install to replace the gateway service definition.`,
       ].join("\n")
     : null;
   const sourceCheckoutWarningToShow = audit.issues.some(
@@ -65,7 +73,6 @@ export function reportGatewayServiceConfigAudit(
   return sourceCheckoutWarningToShow;
 }
 
-/** Describe the selected install plan without changing runtime or launcher policy. */
 export function formatGatewayServiceRepairPreview(params: {
   command: GatewayServiceCommandConfig;
   managedDefinition: GatewayServiceCommandConfig;
@@ -120,7 +127,7 @@ export function formatGatewayServiceRepairPreview(params: {
       severity: "warning",
       category: "recommended",
       message: "This repair retains a source-checkout entrypoint.",
-      fixHint: `Run \`${formatCliCommand("openclaw gateway install --force")}\` from the intended package install to replace it.`,
+      fixHint: `Run \`${formatCliCommand(formatServiceCommand("openclaw gateway install --force"))}\` from the intended package install to replace it.`,
       docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
     });
   }
@@ -142,16 +149,16 @@ export function formatGatewayServiceRepairPreview(params: {
 }
 
 export function reportServiceDefinitionDrift(audit: ServiceConfigAudit) {
+  const definitionError = reportableDefinitionError(audit);
   const messages = [
     ...(audit.definitionDrift ?? []).map((fact) => fact.message),
-    ...(audit.definitionDriftError ? [audit.definitionDriftError] : []),
+    ...(definitionError ? [definitionError] : []),
   ];
   if (messages.length > 0) {
     note(messages.map((message) => `- ${message}`).join("\n"), "Gateway service definition");
   }
 }
 
-/** Installation repair cannot implicitly approve other service-definition changes. */
 export function isServiceInstallationOnlyRepair(audit: ServiceConfigAudit): boolean {
   return (
     !audit.definitionDriftError &&
@@ -184,7 +191,6 @@ export function isPreservedLaunchdTimeoutWarning(audit: ServiceConfigAudit): boo
   );
 }
 
-/** Native policy repair must not auto-approve unrelated command or credential changes. */
 export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolean {
   const policyCodes: ReadonlySet<string> = new Set([
     SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
@@ -203,7 +209,6 @@ export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolea
   return audit.issues.every((issue) => policyCodes.has(issue.code));
 }
 
-/** The install plan retains pins/wrappers; only a changed, owned Node runtime is repairable. */
 export async function canRepairRuntime(
   audit: ServiceConfigAudit,
   command: GatewayServiceCommandConfig,
@@ -294,8 +299,7 @@ export function reportGatewayServiceFailure(
       severity: "error",
       category: "fix-now",
       message,
-      fixHint:
-        "Run openclaw gateway status --deep from the intended install/profile. Resolve the reported permission or configuration error, then rerun openclaw doctor --fix in an interactive terminal.",
+      fixHint: `Run ${formatServiceCommand("openclaw gateway status --deep")} from the intended install/profile. Resolve the reported permission or configuration error, then rerun ${formatServiceCommand("openclaw doctor --fix")} in an interactive terminal.`,
       docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
     });
   } else {
@@ -325,13 +329,13 @@ export function noteDeclinedGatewayServiceRepair(
 ): void {
   if (needsConfigWrite) {
     note(
-      "Skipped Gateway token preservation and service repair. Rerun `openclaw doctor --fix` in an interactive terminal to approve saving a store SecretRef in gateway.auth.token.",
+      `Skipped Gateway token preservation and service repair. Rerun \`${formatServiceCommand("openclaw doctor --fix")}\` in an interactive terminal to approve saving a store SecretRef in gateway.auth.token.`,
       "Gateway service config",
     );
   }
   if (sourceCheckoutWarningToShow === null) {
     note(
-      `Run \`${formatCliCommand("openclaw gateway install --force")}\` when you want to replace the gateway service definition.`,
+      `Run \`${formatCliCommand(formatServiceCommand("openclaw gateway install --force"))}\` when you want to replace the gateway service definition.`,
       "Gateway service config",
     );
   }

@@ -75,7 +75,7 @@ function connection(index: number) {
   return socket;
 }
 
-function attach(startupDeadline: number | undefined = 61_000) {
+function attach() {
   const channel = new MessageChannel();
   ports.push(channel);
   const attachment: protocol.BrokerResourceAttachment = {
@@ -85,7 +85,7 @@ function attach(startupDeadline: number | undefined = 61_000) {
     id: 7,
     moduleUrl: "data:text/javascript,export function createNativeWorkerResource() {}",
     ownerPort: false,
-    startupDeadline,
+    startupDeadline: 61_000,
   };
   const fail = vi.fn();
   const client = attachBrokerNativeResource(attachment, channel.port1, vi.fn(), fail);

@@ -5,10 +5,11 @@ import { Option, type Command } from "commander";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { resolveCronCompletionStatus } from "../../cron/completion-status.js";
 import type { CronRunLogEntry } from "../../cron/run-log-types.js";
+import { isGatewayTransportTimeoutError } from "../../gateway/transport-error.js";
 import { danger } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
@@ -64,7 +65,6 @@ async function waitForCronRunCompletion(params: {
   pollIntervalMs: number;
   signal?: AbortSignal;
 }): Promise<CronRunLogEntry> {
-  // Poll the task ledger rather than cron.run because completion state is written asynchronously.
   const startedAt = performance.now();
   let hasPolled = false;
   for (;;) {
@@ -78,16 +78,22 @@ async function waitForCronRunCompletion(params: {
     const pollTimeoutMs =
       configuredTimeoutMs === undefined ? remainingMs : Math.min(configuredTimeoutMs, remainingMs);
     hasPolled = true;
-    // History reads share the wait deadline, but enqueue keeps its own RPC
-    // timeout and a zero-duration wait still gets one immediate ledger poll.
     const pollOpts = { ...params.opts, timeout: String(pollTimeoutMs) };
-    const page = (await callGatewayFromCli("cron.runs", pollOpts, {
-      id: params.jobId,
-      runId: params.runId,
-      limit: 1,
-    })) as { entries?: CronRunLogEntry[] };
+    let entry: CronRunLogEntry | undefined;
+    try {
+      const page = (await callGatewayFromCli("cron.runs", pollOpts, {
+        id: params.jobId,
+        runId: params.runId,
+        limit: 1,
+      })) as { entries?: CronRunLogEntry[] };
+      entry = page.entries?.[0];
+    } catch (error) {
+      if (pollTimeoutMs === remainingMs && isGatewayTransportTimeoutError(error)) {
+        break;
+      }
+      throw error;
+    }
     params.signal?.throwIfAborted();
-    const entry = page.entries?.[0];
     if (entry?.status === "ok" || entry?.status === "error" || entry?.status === "skipped") {
       return entry;
     }
@@ -101,12 +107,16 @@ async function waitForCronRunCompletion(params: {
   }
   const message = `timed out waiting for cron run ${params.runId}`;
   const historyCommand = formatCliCommand("openclaw automations runs");
+  const options = (["url", "port", "token", "password"] as const)
+    .filter((name) => params.opts[name]?.trim())
+    .map((name) => `--${name}`);
+  const reminder = options.length ? ` Reuse the same Gateway options: ${options.join(", ")}.` : "";
   throw new ExpectedCliError({
     message,
     machineOutput: message,
     humanOutput: danger(
       "OpenClaw stopped waiting, but didn’t cancel the automation run.\n" +
-        `To check the result on the same Gateway, use \`${historyCommand}\` with the automation ID and \`--run-id ${sanitizeTerminalText(params.runId)}\`.`,
+        `To check the result on the same Gateway, use \`${historyCommand}\` with the automation ID and \`--run-id ${sanitizeTerminalText(params.runId)}\`.${reminder}`,
     ),
   });
 }
@@ -117,8 +127,6 @@ export function registerCronSimpleCommands(cron: Command) {
     ["enable", "Enable an automation", "cron.update"],
     ["disable", "Disable an automation", "cron.update"],
     ["get", "Get an automation as JSON", "cron.get"],
-    // The Gateway admits bind only from the parent conversation's signed agent turn and
-    // refuses this shell caller with that instruction.
     [
       "bind",
       "Link a key-only automation to its parent conversation (ask the agent in that conversation)",
@@ -138,7 +146,7 @@ export function registerCronSimpleCommands(cron: Command) {
             printCronJson(res);
             if (name === "disable" && process.stderr.isTTY) {
               process.stderr.write(
-                `Note: 'openclaw cron list' hides disabled jobs by default. Use 'openclaw cron list --all' to see this job, or 'openclaw cron enable <id>' to re-enable it.\n`,
+                `Note: '${formatRecoveryCommand("openclaw cron list")}' hides disabled jobs by default. Use '${formatRecoveryCommand("openclaw cron list --all")}' to see this job, or '${formatRecoveryCommand("openclaw cron enable <id>")}' to re-enable it.\n`,
               );
             }
             if (method === "cron.update") {
@@ -170,7 +178,8 @@ export function registerCronSimpleCommands(cron: Command) {
             printCronJson(enrichCronJsonWithStatus(job));
             return;
           }
-          printCronShow(job, defaultRuntime, { deliveryPreview });
+          const schedulerDisabled = await warnIfCronSchedulerDisabled(opts);
+          printCronShow(job, defaultRuntime, { deliveryPreview, schedulerDisabled });
         } catch (err) {
           handleCronCliError(err);
         }
@@ -314,7 +323,6 @@ export function registerCronSimpleCommands(cron: Command) {
           exitCliAfterOutput(defaultRuntime, result?.ok && (result.ran || result.enqueued) ? 0 : 1);
         } catch (err) {
           if (signal?.aborted) {
-            // The root command signal owner records the exit status after cleanup.
             return;
           }
           handleCronCliError(err);

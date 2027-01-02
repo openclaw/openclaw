@@ -1,7 +1,6 @@
 import path from "node:path";
 import type { Plugin } from "vitest/config";
 
-// The v24 agent input combines the v21 trigger definitions with the v26 layout.
 const agentV24Tests = [
   "src/commands/doctor-agent-deletion-journal-restore.test.ts",
   "src/commands/doctor-historical-imports.process.test.ts",
@@ -20,6 +19,14 @@ const agentV24Tests = [
 const stateCorpusTests = ["test/state-upgrade.e2e.test.ts"];
 
 const historicalFixtureInputs = [
+  [
+    "test/fixtures/sqlite/telegram-home-bindings-pre-218155.sqlite.gz.base64",
+    ["src/sessions/confirmed-visible-message.integration.test.ts"],
+  ],
+  [
+    "test/fixtures/sqlite/telegram-home-bindings-v2026.12.7.sqlite.gz.base64",
+    ["src/sessions/confirmed-visible-message.integration.test.ts"],
+  ],
   [
     "test/fixtures/sqlite/openclaw-agent-schema-v21.sql",
     [
@@ -43,6 +50,7 @@ const historicalFixtureInputs = [
       "src/infra/update-candidate-rehearsal.resources.test.ts",
       "src/snapshot/local-repository.test.ts",
       "src/state/openclaw-agent-active-event-facts-migration.test.ts",
+      "src/state/openclaw-agent-cache-projection.test.ts",
       "src/state/openclaw-agent-cold-archive-chunks-migration.test.ts",
       "src/state/openclaw-agent-cold-navigation-migration.test.ts",
       "src/state/openclaw-agent-creation-operations-migration.test.ts",
@@ -74,28 +82,66 @@ const historicalFixtureInputs = [
   ["test/fixtures/state-corpus-populated/2026.10.10/manifest.json", stateCorpusTests],
 ] as const;
 
-/** Shared by CI routing and native Vitest dependency recording. */
 export const vitestDeclaredInputs = [
+  ["test/scripts/whisper-transcribe.test.ts", "skills/openai-whisper-api/scripts/transcribe.sh"],
+  ["test/scripts/tmux-find-sessions.test.ts", "skills/tmux/scripts/find-sessions.sh"],
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/find-sessions.sh"],
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/wait-for-text.sh"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
+  ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-thinking-progress.jsonl"],
+  ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl"],
+  [
+    "src/agents/cli-output-reasoning.test.ts",
+    "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
+  ],
+  ...[
+    ".github/actions/prepare-posix-git-owner/action.yml",
+    ".github/actions/prepare-posix-git-owner/owner.mts",
+    ".github/actions/prepare-posix-git-owner/stage.sh",
+    "test/scripts/fixtures/posix-git-owner.sh",
+  ].map((input) => ["test/scripts/bounded-git-bootstrap.test.ts", input] as const),
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
+  ...[
+    ".github/actions/install-security-scanners.sh",
+    ".github/workflows/windows-testbox-probe.yml",
+    ".pre-commit-config.yaml",
+    "scripts/check-workflows.mts",
+    "scripts/lib/format-command-batches.mts",
+  ].map((input) => ["test/scripts/check-workflows.test.ts", input] as const),
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   ["test/scripts/ci-git-prerequisites.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
+  [
+    "test/scripts/openshell-workflow.lifecycle.test.ts",
+    "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
+  ],
+  ["test/scripts/ci-platform-checkout.test.ts", "scripts/ios-access-restart-proof.mjs"],
+  ["test/scripts/ci-platform-checkout.test.ts", "scripts/lib/direct-run.mjs"],
   [
     "test/scripts/ci-published-driver-update-plan.test.ts",
     "scripts/e2e/published-driver-update-docker.sh",
   ],
   ["test/scripts/ci-ratchet-base.test.ts", "scripts/ci-collect-checks.sh"],
   ["test/scripts/ci-ratchet-base.test.ts", "scripts/lib/shrink-ratchet.mts"],
-  ["test/scripts/ci-security-fast-workflow.test.ts", "scripts/detect-private-keys.mts"],
+  ...[
+    ".github/actions/install-security-scanners.sh",
+    ".pre-commit-config.yaml",
+    "scripts/detect-private-keys.mts",
+  ].map((input) => ["test/scripts/ci-security-fast-workflow.test.ts", input] as const),
+  ["test/scripts/ci-workflow-guards.test.ts", ".pre-commit-config.yaml"],
   ["test/scripts/docker-e2e-observability.test.ts", "scripts/e2e/codex-npm-plugin-live-docker.sh"],
   ["test/scripts/docker-stats-resource-ceiling.test.ts", "scripts/e2e/kitchen-sink-rpc-docker.sh"],
   [
     "test/scripts/full-release-validation-nightly.test.ts",
     "test/scripts/fixtures/ci-checkout-auth.py",
   ],
+  ["test/scripts/ios-lifecycle-workflow.test.ts", "scripts/ios-access-restart-proof.mjs"],
+  ["test/scripts/ios-lifecycle-workflow.test.ts", "test/scripts/fixtures/ios-access-restart.mjs"],
   ["test/scripts/mac-elevation-host.test.ts", "scripts/codesign-mac-app.sh"],
+  ["test/scripts/model-usage.test.ts", "skills/model-usage/scripts/model_usage.mjs"],
+  ["test/scripts/model-usage.test.ts", "skills/model-usage/SKILL.md"],
+  ["test/scripts/model-usage.test.ts", "scripts/prepare-skill-helpers.mjs"],
   [
     "test/scripts/openai-chat-tools-readiness.test.ts",
     "scripts/e2e/lib/openai-chat-tools/scenario.sh",
@@ -114,6 +160,47 @@ export const vitestDeclaredInputs = [
     "scripts/validate-release-publish-approval.mjs",
   ],
   ["test/scripts/release-candidate-dispatch.test.ts", "scripts/release-candidate-checklist.mts"],
+  ...[
+    "scripts/perf/checkout-diff-index-measure.mjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/perf/fixture-random.mts",
+  ].map((input) => ["test/scripts/checkout-diff-index-measure.test.ts", input] as const),
+  ["test/scripts/transcript-facts-fixture.test.ts", "scripts/perf/fixture-random.mts"],
+  ...[
+    "scripts/perf/projection-write-cost/campaign.mjs",
+    "scripts/perf/projection-write-cost/wait-for-deletions.c",
+    "scripts/perf/sandbox-measure-samples.mts",
+  ].map((input) => ["test/scripts/projection-write-cost.test.ts", input] as const),
+  ...[
+    "scripts/perf/sandbox-container-burst-measure.mjs",
+    "scripts/perf/sandbox-podman-measure.mjs",
+    "test/scripts/sandbox-container-burst-pty.mjs",
+  ].map((input) => ["test/scripts/sandbox-container-burst-measure.test.ts", input] as const),
+  ...[
+    "scripts/perf/local-workspace-checkpoint-settlement.mjs",
+    "scripts/perf/local-workspace-checkpoint-subreaper.mjs",
+    "scripts/perf/local-workspace-snapshot-writeback.mjs",
+    "scripts/perf/local-workspace-syncfs.mjs",
+    "scripts/perf/local-workspace-syncfs.c",
+    "src/process/supervisor/linux-child-subreaper.ts",
+    "scripts/perf/sandbox-podman-measure.mjs",
+  ].map((input) => ["test/scripts/local-workspace-btrfs-probes.test.ts", input] as const),
+  ...[
+    "scripts/perf/sandbox-pnpm-home-measure.mjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/perf/sandbox-measure-samples.mts",
+  ].map((input) => ["test/scripts/sandbox-pnpm-home-measure.test.ts", input] as const),
+  ...[
+    "scripts/perf/sandbox-tmpfs-retention-measure.mjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/perf/sandbox-podman-measure.mjs",
+  ].map((input) => ["test/scripts/sandbox-tmpfs-retention-measure.test.ts", input] as const),
+  ...[
+    "scripts/perf/schema-crossing-series.mjs",
+    "scripts/perf/schema-crossing-child-observer.cjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/lib/managed-child-process.mts",
+  ].map((input) => ["test/scripts/schema-crossing-series.test.ts", input] as const),
   [
     "test/scripts/upgrade-survivor-candidate-identity.test.ts",
     "scripts/e2e/lib/upgrade-survivor/run.sh",
@@ -223,7 +310,6 @@ export const vitestDeclaredInputs = [
   ].map((input) => ["src/entry.memory-json.test.ts", input] as const),
 ] as const;
 
-/** File reads that cannot be expressed as module imports belong to their test. */
 export function createVitestDeclaredInputsPlugin(root: string): Plugin {
   const inputs = new Map<string, string[]>();
   for (const [test, input] of vitestDeclaredInputs) {

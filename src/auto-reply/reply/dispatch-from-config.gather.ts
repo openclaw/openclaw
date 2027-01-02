@@ -32,7 +32,6 @@ import { createDiagnosticMessageLifecycle } from "../../logging/message-lifecycl
 import { stripLegacyMediaContextFields } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
-import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
@@ -41,14 +40,15 @@ import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-ad
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { normalizeTtsAutoMode } from "../../tts/tts-config.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "../../tts/tts-preferences.js";
-import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedRuntimeMsgContext as FinalizedMsgContext } from "../templating.js";
 import { normalizeVerboseLevel } from "../thinking.js";
+import { throwIfDispatchInterrupted } from "./dispatch-from-config.abort.js";
 import {
   resolveBoundAcpDispatchRuntimeOwner,
   resolveBoundAcpDispatchSessionKey,
+  resolveDispatchSendPolicy,
   resolveSessionStoreLookup,
 } from "./dispatch-from-config.context.js";
 import { createShouldEmitVerboseProgress } from "./dispatch-from-config.harness-defaults.js";
@@ -67,6 +67,7 @@ import type {
 import { noteDispatchProcessedOutcome } from "./dispatch-processed-outcome.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { ReplySessionBinding } from "./get-reply.types.js";
+import { admitGroupSender } from "./group-sender-allowlist.js";
 import { finalizeInboundContext, isFinalizedInboundContext } from "./inbound-context.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { bindReplyDispatcherConversationContext } from "./reply-dispatcher.js";
@@ -90,6 +91,15 @@ export async function gatherDispatchRequest(
   const ctx = isFinalizedInboundContext(params.ctx)
     ? params.ctx
     : finalizeInboundContext(params.ctx);
+  if (!(await admitGroupSender(params.cfg, ctx))) {
+    const reason = "group-sender-not-allowed";
+    noteDispatchProcessedOutcome({ outcome: "skipped", reason });
+    messageAuditTerminal?.note("skipped", { reason });
+    return {
+      status: "complete" as const,
+      result: { queuedFinal: false, counts: params.dispatcher.getQueuedCounts() },
+    };
+  }
   const turnAdoptionLifecycle = params.replyOptions?.turnAdoptionLifecycle;
   prepareChannelParticipantObservation(ctx);
   const turnAdoptionState = { adopted: false };
@@ -103,8 +113,6 @@ export async function gatherDispatchRequest(
             turnAdoptionLifecycle: {
               ...turnAdoptionLifecycle,
               onAdopted: async () => {
-                // Adoption is durable only after this callback commits. Input
-                // already retained by another run separately forbids replay.
                 await turnAdoptionLifecycle.onAdopted();
                 turnAdoptionState.adopted = true;
               },
@@ -152,8 +160,6 @@ export async function gatherDispatchRequest(
     messageAuditTerminal,
     allowInboundHandlers: !params.replyOptions?.internalEventExecution,
     get inboundDedupeReplayUnsafe() {
-      // Read the recorded input outcome even when source adoption or cleanup fails.
-      // Queued followups have not transferred custody to the active run yet.
       const admission = replyOperationRunState.admission;
       return (
         replayUnsafeActivity ||
@@ -191,6 +197,7 @@ export async function gatherDispatchRequest(
     const reason = aborted ? "reply_operation_aborted" : refusal.code;
     noteDispatchProcessedOutcome({ outcome, reason });
     messageAuditTerminal?.note(outcome, { reason });
+    throwIfDispatchInterrupted(params.replyOptions?.abortSignal?.reason);
     return {
       status: "complete" as const,
       result: { queuedFinal, counts: dispatcher.getQueuedCounts() },
@@ -206,27 +213,17 @@ export async function gatherDispatchRequest(
   const startTime = diagnosticsEnabled ? Date.now() : 0;
   const canTrackSession = diagnosticsEnabled && Boolean(sessionKey);
   const initialSessionStoreEntry = await resolveSessionStoreLookup(ctx, cfg);
-  // resolveSessionStoreLookup is command-target-aware (it prefers
-  // resolveCommandTurnTargetSessionKey), whereas the lifecycle's sessionKey is
-  // source-first (ctx.SessionKey). On a native command turn that targets a
-  // different session, the resolved entry can belong to the *target* while the
-  // lifecycle reports the *source* key — so only carry the UUID when the entry
-  // is for the same session the lifecycle reports, to avoid mis-associating a
-  // session id with the wrong session key. When they diverge, emit sessionKey
-  // only (prior behavior).
   const lifecycleSessionId =
-    initialSessionStoreEntry.sessionKey === sessionKey
+    initialSessionStoreEntry.routedSessionKey === sessionKey
       ? initialSessionStoreEntry.entry?.sessionId
       : undefined;
   const operatorRefusal = readChannelOperatorRefusal(ctx);
   if (operatorRefusal) {
-    const entry = initialSessionStoreEntry.entry;
-    const sendPolicy = resolveSendPolicy({
+    const sendPolicy = resolveDispatchSendPolicy({
       cfg,
-      entry,
-      sessionKey: initialSessionStoreEntry.sessionKey ?? sessionKey,
-      channel: sessionDeliveryChannel(entry) ?? ctx.Surface ?? ctx.Provider,
-      chatType: entry?.chatType,
+      ctx,
+      stored: initialSessionStoreEntry,
+      sessionKey,
     });
     const queuedFinal =
       operatorRefusal.text !== undefined &&
@@ -247,8 +244,6 @@ export async function gatherDispatchRequest(
     messageId,
     sessionKey,
     sessionId: lifecycleSessionId,
-    // The target agent ingests the prompt for this turn even when a command
-    // retargets execution to another session's agent.
     agentId: targetAgentId,
     source: "dispatch",
     processingReason: "message_start",
@@ -274,8 +269,6 @@ export async function gatherDispatchRequest(
     );
   let agentDispatchStartedAt = 0;
 
-  // The model's own response is captured once, as soon as it is known, so error and
-  // aborted terminals keep it even when later delivery or finalization throws.
   let capturedFinalResponse: string | undefined;
   const noteCapturedFinalResponse = (response: string) => {
     capturedFinalResponse = response;
@@ -307,15 +300,9 @@ export async function gatherDispatchRequest(
         { beforeReplyResolver: agentDispatchStartedAt === 0 },
       );
     }
-    // Admitted session identity: the agent turn owner is the operation admitted
-    // for this turn — its sessionId is fresh when /new created a session mid-turn
-    // (the pre-admission capture above is then stale) and present on a brand-new
-    // session's first turn. Validate its key against the lifecycle's session key
-    // so a command retarget or ACP binding never pairs another session's id with
-    // this message; on divergence keep the prior captured value.
     const admittedTurnOwner = replyOperationRunState.agentTurnOwner;
     const admittedSessionId =
-      admittedTurnOwner && admittedTurnOwner.key === sessionKey
+      admittedTurnOwner && admittedTurnOwner.key === dispatchOperationSessionKey
         ? admittedTurnOwner.sessionId
         : undefined;
     messageLifecycle.markProcessed(outcome, {
@@ -325,6 +312,7 @@ export async function gatherDispatchRequest(
   };
   const finishReplyOperationAborted = () => {
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
+    throwIfDispatchInterrupted(params.replyOptions?.abortSignal?.reason);
     return {
       status: "complete" as const,
       result: {
@@ -383,27 +371,23 @@ export async function gatherDispatchRequest(
     : undefined;
   const acpDispatchSessionKey =
     boundAcpDispatchSessionKey ?? initialSessionStoreEntry.sessionKey ?? sessionKey;
-  // initialSessionStoreEntry stays command-target-aware for handler/store
-  // lookups (status/stop/model act on the target via CommandTargetSessionKey).
-  // Reply-run ownership must stay SOURCE-keyed: a native command turn must not
-  // wait on or contend with the target's active run. Bound ACP routing uses
-  // acpDispatchSessionKey separately and must not move source admission.
+  const hookSessionKey =
+    boundAcpDispatchSessionKey ?? initialSessionStoreEntry.routedSessionKey ?? sessionKey;
   const sourceSessionKey = normalizeOptionalString(ctx.SessionKey);
-  const dispatchOperationSessionKey =
-    sourceSessionKey ?? initialSessionStoreEntry.sessionKey ?? sessionKey ?? acpDispatchSessionKey;
   const operationSessionStoreEntry =
     sourceSessionKey &&
-    initialSessionStoreEntry.sessionKey &&
-    sourceSessionKey !== initialSessionStoreEntry.sessionKey
+    initialSessionStoreEntry.routedSessionKey &&
+    sourceSessionKey !== initialSessionStoreEntry.routedSessionKey
       ? await resolveSessionStoreLookup(
           {
             ...ctx,
-            // Strip target so store resolution follows the source SessionKey.
             CommandTargetSessionKey: undefined,
           },
           cfg,
         )
       : initialSessionStoreEntry;
+  const dispatchOperationSessionKey =
+    operationSessionStoreEntry.sessionKey ?? sessionKey ?? acpDispatchSessionKey;
   if (params.replyOptions?.abortSignal?.aborted) {
     return finishReplyOperationAborted();
   }
@@ -482,29 +466,19 @@ export async function gatherDispatchRequest(
   });
   const sessionAgentCfg = resolveAgentConfig(cfg, sessionAgentId);
   const replyRoute = resolveEffectiveReplyRoute({ ctx, entry: sessionStoreEntry.entry });
-  // Restore route thread context only from the active turn or the thread-scoped session key.
-  // Do not read thread ids from the normalised session store here: `origin.threadId` can be
-  // folded back into lastThreadId/deliveryContext during store normalisation and resurrect a
-  // stale route after thread delivery was intentionally cleared.
   const routeThreadId = resolveRoutedDeliveryThreadId({
     ctx,
     sessionKey: acpDispatchSessionKey,
   });
-  // Inherited sessions_send routes carry thread ids only when the stored route
-  // proves the thread came from an explicit target, not session normalization.
   const routeReplyThreadId = replyRoute.threadId ?? routeThreadId;
   const inboundAudio = hasInboundAudio(ctx);
   const sessionTtsAuto = normalizeTtsAutoMode(sessionStoreEntry.entry?.ttsAuto);
-  // A bound ACP key names an external harness, not a configured model-runtime owner.
-  // Keep the source owner for Gateway dispatch while ACP execution uses the bound target below.
   const preparedReplyDispatchAgentId = boundAcpDispatchSessionKey
     ? resolveBoundAcpDispatchRuntimeOwner({ sessionKey, cfg, ctx })
     : sessionAgentId;
   let preparedReplyDispatchRuntime: PreparedReplyDispatchRuntime | undefined;
   let preparedTtsPreferences: PreparedTtsPreferences;
   try {
-    // Channel monitors can retain an older config across hot reloads. The Gateway
-    // publication owns admission; outside its lifecycle this returns undefined.
     preparedReplyDispatchRuntime = await traceReplyPhase(
       "reply.load_prepared_dispatch_runtime",
       async () => {
@@ -605,9 +579,6 @@ export async function gatherDispatchRequest(
       return;
     }
     hookMediaPrepared = true;
-    // Plugin hooks may run in a different Codex cwd from core dispatch, so
-    // only actual hook/plugin-claim consumers get remote-cache media paths.
-    // Keep ctx unstaged for the normal get-reply single-stage path.
     const staged = await traceReplyPhase("reply.stage_remote_media_for_dispatch", () =>
       stageRemoteInboundMediaIfNeeded({
         ctx: hookCtx,
@@ -632,8 +603,6 @@ export async function gatherDispatchRequest(
       return hookContext;
     }
     const messageReceivedCtx = { ...hookCtx };
-    // message_received hooks run before normal get-reply staging, so remote
-    // host paths are not safe as live media. Keep originals as debug metadata.
     stripLegacyMediaContextFields(messageReceivedCtx);
     delete messageReceivedCtx.media;
     return {
@@ -662,7 +631,9 @@ export async function gatherDispatchRequest(
     markProcessing: () => messageLifecycle.markProcessing(),
     markIdle: (reason: string) => messageLifecycle.markIdle(reason),
     markInboundDedupeReplayUnsafe,
+    boundAcpDispatchSessionKey,
     acpDispatchSessionKey,
+    hookSessionKey,
     dispatchKind,
     markProgress,
     sessionStoreEntry,

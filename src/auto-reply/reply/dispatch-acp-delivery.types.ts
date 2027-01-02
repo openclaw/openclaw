@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -7,10 +8,12 @@ import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js
 import type { createTtsDirectiveTextStreamCleaner } from "../../tts/directive-facts.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../get-reply-options.types.js";
+import type { AcpSourceRange } from "../reply-payload.js";
 import type { FinalizedMsgContext, FinalizedRuntimeMsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import type { BlockReplySource } from "./block-reply-source.types.js";
 import type { InboundMessageAuditTerminalRecorder } from "./dispatch-from-config.types.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import type { ReplyDispatchKind, ReplyDispatcher } from "./reply-dispatcher.types.js";
 
@@ -18,7 +21,6 @@ export type AcpDispatchDeliveryMeta = {
   toolCallId?: string;
   allowEdit?: boolean;
   skipTts?: boolean;
-  /** Transport-only finals retain their runtime source instead of adding final text. */
   transcriptSource?: { kind: "blocks" } | { kind: "final"; text: string };
 };
 
@@ -34,9 +36,9 @@ export type AcpBlockText = {
   payload: ReplyPayload;
   deliver: (kind: "block" | "final", skipTts?: boolean) => Promise<boolean>;
   transcriptText?: string;
+  sourceRange?: AcpSourceRange;
   source?: BlockReplySource;
   needsFinalDelivery: boolean;
-  // A terminal-only surface can confirm a block yet still need final delivery.
   delivered?: "block" | "final";
 };
 
@@ -105,9 +107,11 @@ export type AcpDispatchAttemptParams = Omit<
   bypassForCommand: boolean;
   onAgentRunStart?: GetReplyOptions["onAgentRunStart"];
   onPreparedAgentRunStart?: GetReplyOptions["onPreparedAgentRunStart"];
+  onMediaTitleSource?: InternalGetReplyOptions["onMediaTitleSource"];
   turnAdoption?: PluginHookReplyDispatchContext["turnAdoption"];
   userTurnTranscriptRecorder?: GetReplyOptions["userTurnTranscriptRecorder"];
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   recordProcessed: InboundMessageAuditTerminalRecorder["note"];
   markIdle: (reason: string) => void;
+  chatOperatorAuthority?: AdmittedRunOperatorAuthority;
 };

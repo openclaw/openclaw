@@ -1,4 +1,3 @@
-// QA evidence for the real Gateway TLS listener and public client pinning boundary.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +11,7 @@ import {
   type QaEvidenceSummaryJson,
 } from "../../../../extensions/qa-lab/test-api.js";
 import { normalizeTlsFingerprint } from "../../../../packages/gateway-client/src/client-address-utils.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { resolveGatewayClientBootstrap } from "../../../../src/gateway/client-bootstrap.js";
 import { createConfiguredGatewayLocalProbe } from "../../../../src/gateway/local-http-probe.js";
 import { startGatewayServer } from "../../../../src/gateway/server.js";
@@ -311,7 +310,6 @@ export async function runGatewayTlsPinningProof(
   const advertisementReadyEvent = `${DISCOVERY_PLUGIN_ID}:${runtimeRoot}`;
   const advertisementReady = createDeferred();
   const gatewayLogPath = path.join(runtimeRoot, "gateway.log");
-  // Windows symlink creation requires host privileges unrelated to Gateway TLS.
   const symlinkRenewal = process.platform !== "win32";
   let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
 
@@ -381,7 +379,6 @@ export async function runGatewayTlsPinningProof(
       )}\n`,
       "utf8",
     );
-    clearConfigCache();
     clearRuntimeConfigSnapshot();
 
     const claim = await acquireTestPortBlock({ offsets: [0, 1] });
@@ -516,7 +513,6 @@ export async function runGatewayTlsPinningProof(
             raw: JSON.stringify({ gateway: { reload: { mode } } }),
           });
         } catch (error) {
-          // Off is persisted source policy; the RPC correctly reports no runtime apply.
           if (
             mode !== "off" ||
             !(error instanceof GatewayClientRequestError) ||
@@ -596,7 +592,6 @@ export async function runGatewayTlsPinningProof(
         }
         await fs.symlink(retargeted.certPath, `${certPath}.next`);
         await fs.symlink(retargeted.keyPath, `${keyPath}.next`);
-        // Retain the old target files, as certificate managers do across renewals.
         await fs.rename(`${certPath}.next`, certPath);
         await fs.rename(`${keyPath}.next`, keyPath);
         finalFingerprint = await waitForRenewalFact(async () => {
@@ -681,7 +676,6 @@ export async function runGatewayTlsPinningProof(
     },
     () => {
       process.off(advertisementReadyEvent, advertisementReady.resolve);
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       environment.restore();
     },

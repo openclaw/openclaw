@@ -465,10 +465,13 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
     editor.querySelector('.plugin-credential__dialog [role="alert"]:not(.app-toast)'),
   ).toBeNull();
   expect(id.value).toBe("CHANGED_KEY");
-  expect(button(editor, "Cancel")).toBeDefined();
   const notice = toastHost.toasts[0];
   await update();
   expect(toastHost.toasts.map((toast) => toast.id)).toEqual([notice?.id]);
+  await vi.waitFor(() => {
+    expect(button(editor, "Save").disabled).toBe(false);
+    expect(button(editor, "Cancel").disabled).toBe(false);
+  });
   editInput(id, "RETRIED_KEY");
   flush();
   expect(vi.mocked(context.onCommit).mock.calls[0]?.[1]).toEqual({

@@ -27,7 +27,6 @@ import {
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Preserve logical lookup and writable open semantics on the canonical file-backed actor. */
 export async function readSessionEntryInWorker(
   input: SessionEntryReadScope,
   assertCallerCurrent: () => void = () => {},
@@ -93,7 +92,8 @@ export async function readSessionEntryInWorker(
       let entry: SessionEntry | undefined;
       let readTarget: SessionEntryTargetPatchScope | undefined;
       try {
-        entry = await runOpenClawAgentWorkerWrite(options, async () => {
+        const reservation = { ...options, admissionScope: { chatKeys: [sessionKey] } };
+        entry = await runOpenClawAgentWorkerWrite(reservation, async () => {
           await owner.refreshBeforeDispatch(() => execution.assertCurrent());
           execution.assertCurrent();
           await execution.prepare(source);

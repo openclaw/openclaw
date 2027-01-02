@@ -430,7 +430,6 @@ describe("model runtime generation scope", () => {
         vi.spyOn(StatementSync.prototype, method),
       ),
     ];
-    // Calibrate on the real root database before measuring the complete selection.
     const negative = new DatabaseSync(databasePath, { readOnly: true });
     try {
       expect(
@@ -681,8 +680,6 @@ describe("model runtime generation scope", () => {
         mediaInput: { image: generationB.staticImagePolicy },
       });
     } finally {
-      // A resolution can reject before both hooks arrive. Release its sibling
-      // and join both owners before afterEach deletes their fixture state.
       release();
       await Promise.allSettled(resolutions);
     }

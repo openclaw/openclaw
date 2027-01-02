@@ -1,4 +1,3 @@
-// Control UI tests cover local-provider recovery against a mocked Gateway.
 import { expect, it } from "vitest";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -52,8 +51,8 @@ suite.define(() => {
           },
         });
         await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-        await page.locator("[data-models-login-discover]").click();
-        const signIn = page.locator('[data-auth-choice="provider-login"] button');
+        await page.locator("[data-models-add-provider]").click();
+        const signIn = page.locator('button[data-auth-choice="provider-login"]');
         await signIn.waitFor();
 
         await signIn.click();
@@ -63,9 +62,9 @@ suite.define(() => {
         await waitText(alert, "The model could not finish setup");
         expect(await dialog.locator("details").count()).toBe(0);
         await button(dialog, "Close").click();
-        await expectCount(page.locator(".model-setup-discovery"), 1);
+        await openModelSetup(page);
+        await expectCount(page.locator("[data-models-catalog]"), 1);
         await expect.poll(() => signIn.isDisabled()).toBe(outcome === "uncertain");
-        // Catalog sign-in cannot start a replacement attempt while the activation may commit.
         const catalogConnect = page.locator("[data-models-catalog-provider] button").first();
         await catalogConnect.waitFor({ state: "attached" });
         expect(await catalogConnect.isDisabled()).toBe(outcome === "uncertain");
@@ -97,11 +96,10 @@ suite.define(() => {
         methodResponses: { [rpc.detect]: makeDetection() },
       });
       await page.goto(`${suite.server.baseUrl}settings/model-providers?firstRun=1`);
-      await page.locator("[data-models-catalog]").waitFor();
+      await page.locator("[data-models-add-provider]").waitFor();
       await expect.poll(() => gateway.getRequests(rpc.detect).then((r) => r.length)).toBe(1);
       expect(await page.getByRole("button", { name: "Check model" }).count()).toBe(0);
 
-      // A catalog sign-in on the same page selects the agent's model.
       await gateway.setMethodResponse(
         rpc.detect,
         makeDetection({ configuredModel: "openai/gpt-5", setupComplete: true }),
@@ -122,7 +120,6 @@ suite.define(() => {
         const modelRef = "lmstudio/qwen3-8b-instruct";
         const config = {
           agents: { defaults: { model: modelRef } },
-          // LM Studio persists this non-secret placeholder for local, unauthenticated access.
           models: {
             providers: {
               lmstudio: {
@@ -171,7 +168,6 @@ suite.define(() => {
               configuredModel: modelRef,
               setupComplete: true,
             }),
-            // models.probe intentionally sanitizes raw connection errors.
             "models.probe": {
               provider: "lmstudio",
               status: "unknown",
@@ -209,9 +205,12 @@ suite.define(() => {
         const verify = await gateway.waitForRequest("models.probe");
         expect(verify.params).toEqual({ provider: "lmstudio", agentId: "main" });
         await openModelSetup(page);
-        expect(await page.locator('[data-candidate-kind="provider-auto:lmstudio"]').count()).toBe(
-          0,
-        );
+        await gateway.waitForRequest(rpc.detect);
+        await page
+          .locator("[data-models-catalog]")
+          .getByText("No providers match your search.", { exact: true })
+          .waitFor();
+        await expectCount(page.locator('[data-candidate-kind="provider-auto:lmstudio"]'), 0);
         expect(await page.locator('[data-prepare-choice="lmstudio"]').count()).toBe(0);
         await expectRequestCounts(gateway, { [rpc.prepare]: 0, [rpc.activate]: 0 });
       },

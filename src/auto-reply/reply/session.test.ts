@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, 
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import { recordInboundSession } from "../../channels/session.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -43,7 +44,10 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { resolveAgentRoute } from "../../routing/resolve-route.js";
 import { MODEL_SELECTION_LOCKED_RESET_MESSAGE } from "../../sessions/model-overrides.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
-import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
+import {
+  beginSessionEffect,
+  captureSessionTarget,
+} from "../../sessions/session-controller.lifecycle.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import { listSessionStateEventsSince } from "../../sessions/session-state-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
@@ -54,9 +58,12 @@ import {
 import { withEnvAsync } from "../../test-utils/env.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import type { MsgContext } from "../templating.js";
+import { markTranscriptCommand } from "../transcript-command.js";
 import { buildCommandContextForTest as buildCommandContext } from "./commands-context.test-support.js";
 import { maybeHandleResetCommand } from "./commands-reset.js";
 import { parseInlineSessionDirectives } from "./directive-handling.parse.js";
+import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
@@ -116,7 +123,6 @@ vi.mock("../../agents/prepared-model-catalog.js", () => ({
   ]),
 }));
 
-// Keep the fixture caller visible when a nested database admission fails.
 const previousStackTraceLimit = Error.stackTraceLimit;
 Error.stackTraceLimit = 64;
 afterAll(() => {
@@ -138,6 +144,10 @@ async function makeStorePath(prefix: string, agentId?: string): Promise<string> 
   return path.join(sessionsDir, "sessions.json");
 }
 
+function seedSession(storePath: string, sessionKey: string, entry: Record<string, unknown>) {
+  return writeSessionStoreFast(storePath, { [sessionKey]: entry });
+}
+
 const TEST_NATIVE_MODEL_PROFILE_ID = "openai:secondary@example.test";
 
 describe("resolveReplySessionPreprocessingState", () => {
@@ -150,9 +160,6 @@ describe("resolveReplySessionPreprocessingState", () => {
     });
   }
 
-  // A "missing session id" case is unrepresentable post-flip: sessions rows
-  // are NOT NULL on session_id and upsert repairs id-less patches at write
-  // time, so the store can never hand preprocessing such an entry.
   it.each([
     ["missing row", undefined],
     [
@@ -333,9 +340,7 @@ describe("initSessionState guarded initialization", () => {
       const sessionKey = "agent:main:dashboard:replaced-activity";
       const sessionId = "replaced-activity";
       const at = Date.now() - 1_000;
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: { sessionId, updatedAt: at, lastInteractionAt: at },
-      });
+      await seedSession(storePath, sessionKey, { sessionId, updatedAt: at, lastInteractionAt: at });
       const initialized = await initSessionState({
         cfg: { session: { store: storePath } } as OpenClawConfig,
         ctx: {
@@ -402,12 +407,10 @@ describe("initSessionState guarded initialization", () => {
   it("rejects inbound work for an archived session", async () => {
     const storePath = await makeStorePath("openclaw-session-init-archived-");
     const sessionKey = "agent:main:telegram:chat:archived";
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: {
-        sessionId: "archived-session",
-        archivedAt: Date.now(),
-        updatedAt: 100,
-      },
+    await seedSession(storePath, sessionKey, {
+      sessionId: "archived-session",
+      archivedAt: Date.now(),
+      updatedAt: 100,
     });
 
     await expect(
@@ -431,11 +434,9 @@ describe("initSessionState guarded initialization", () => {
     const storePath = await makeStorePath("openclaw-session-init-reset-cancel-failure-");
     const sessionKey = "agent:main:matrix:channel:cancel-failure";
     const sessionId = "committed-reset-session";
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: {
-        sessionId,
-        updatedAt: Date.now(),
-      },
+    await seedSession(storePath, sessionKey, {
+      sessionId,
+      updatedAt: Date.now(),
     });
     const cancellationAttempted = createDeferred();
     const cancel = vi.fn(() => {
@@ -560,6 +561,7 @@ describe("initSessionState thread forking", () => {
     expect(result.sessionEntry.forkSource).toEqual({
       sessionKey: parentSessionKey,
       sessionId: parentSessionId,
+      conversationScope: { channel: "slack", kind: "channel", id: "c1" },
     });
     expect(result.sessionEntry).not.toHaveProperty("sessionFile");
     expect(result.sessionEntry.permissionMode).toBeUndefined();
@@ -633,6 +635,7 @@ describe("initSessionState thread forking", () => {
     expect(first.sessionEntry.forkSource).toEqual({
       sessionKey: parentSessionKey,
       sessionId: parentSessionId,
+      conversationScope: { channel: "slack", kind: "channel", id: "c1" },
     });
     expect(first.sessionEntry.totalTokens).toBeUndefined();
     expect(first.sessionEntry.totalTokensFresh).toBe(false);
@@ -664,16 +667,13 @@ describe("initSessionState thread forking", () => {
     const storePath = path.join(root, "sessions.json");
     const parentSessionKey = "agent:main:slack:channel:c1";
     const threadSessionKey = "agent:main:slack:channel:c1:thread:456";
-    // Set totalTokens well above PARENT_FORK_MAX_TOKENS (100_000)
-    await writeSessionStoreFast(storePath, {
-      [parentSessionKey]: {
-        sessionId: parentSessionId,
-        sessionFile: parentSessionFile,
-        updatedAt: Date.now(),
-        totalTokens: 170_000,
-        totalTokensFresh: true,
-        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-      },
+    await seedSession(storePath, parentSessionKey, {
+      sessionId: parentSessionId,
+      sessionFile: parentSessionFile,
+      updatedAt: Date.now(),
+      totalTokens: 170_000,
+      totalTokensFresh: true,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
     });
 
     const cfg = {
@@ -692,12 +692,9 @@ describe("initSessionState thread forking", () => {
       cfg,
     });
 
-    // Should be marked as forked (to prevent re-attempts) but NOT actually forked from parent
     expect(result.sessionEntry.forkedFromParent).toBe(true);
     expect(result.sessionEntry.forkSource).toBeUndefined();
-    // Session ID should NOT match the parent — it should be a fresh UUID
     expect(result.sessionEntry.sessionId).not.toBe(parentSessionId);
-    // Session file should NOT be the parent's file (it was not forked)
     expect(result.sessionEntry.sessionFile).not.toBe(parentSessionFile);
     expect(result.sessionEntry.totalTokens).toBe(0);
     expect(result.sessionEntry.totalTokensFresh).toBe(true);
@@ -720,8 +717,10 @@ describe("initSessionState RawBody", () => {
       const storePath = path.join(root, "sessions.json");
       const sessionKey = "agent:main:telegram:dm:reset-boundary";
       const sessionId = "existing-reset-boundary-session";
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: { sessionId, updatedAt: Date.now(), systemSent: true },
+      await seedSession(storePath, sessionKey, {
+        sessionId,
+        updatedAt: Date.now(),
+        systemSent: true,
       });
       const previous = expectDefined(loadSessionEntry({ storePath, sessionKey }), "seeded session");
       const payload = "new task\nkeep this complete instruction";
@@ -804,6 +803,63 @@ describe("initSessionState RawBody", () => {
     },
   );
 
+  it.each([
+    { origin: "spoken", spoken: true },
+    { origin: "typed", spoken: false },
+  ])("handles $origin /reset when the audio says the same words", async ({ spoken }) => {
+    const storePath = await makeStorePath("openclaw-audio-reset-origin-");
+    const sessionKey = "agent:main:telegram:dm:reset-origin";
+    await seedSession(storePath, sessionKey, {
+      sessionId: "existing-audio-session",
+      lifecycleRevision: "before-reset",
+      updatedAt: Date.now(),
+      systemSent: true,
+    });
+    const ctx: MsgContext = {
+      Body: "/reset",
+      CommandBody: "/reset",
+      RawBody: "/reset",
+      Transcript: "/reset",
+      ChatType: "direct",
+      SessionKey: sessionKey,
+    };
+    markTranscriptCommand(ctx, spoken);
+    const result = await initSessionState({
+      ctx: { ...ctx },
+      cfg: { session: { store: storePath } },
+      commandAuthorized: true,
+    });
+
+    expect(result.resetTriggered).toBe(!spoken);
+    const persisted = expectDefined(
+      loadSessionEntry({ storePath, sessionKey, readConsistency: "latest" }),
+      "saved session",
+    );
+    expect(persisted.lifecycleRevision).toEqual(expect.any(String));
+    expect(persisted.lifecycleRevision === "before-reset").toBe(spoken);
+  });
+
+  it("preserves an authorized spoken /help for inline dispatch", async () => {
+    const store = await makeStorePath("openclaw-spoken-help-");
+    const helpCtx: MsgContext = {
+      Body: "/help",
+      CommandBody: "/help",
+      RawBody: "/help",
+      BodyForCommands: "/help",
+      Transcript: "/help",
+      CommandAuthorized: true,
+      ChatType: "direct",
+      SessionKey: "agent:main:discord:dm:audio-help",
+    };
+    markTranscriptCommand(helpCtx, true);
+    const result = await initSessionState({
+      ctx: helpCtx,
+      cfg: { session: { store } },
+    });
+    expect(result.resetTriggered).toBe(false);
+    expect(result.triggerBodyNormalized).toBe("/help");
+  });
+
   it("does not treat transcript-only or explicitly empty raw text as a reset command", async () => {
     const storePath = await makeStorePath("openclaw-audio-reset-");
     const cfg = {
@@ -820,6 +876,23 @@ describe("initSessionState RawBody", () => {
       cfg,
     });
     expect(transcriptOnly.resetTriggered).toBe(false);
+
+    const mixedCtx: MsgContext = {
+      Body: "/new spoken payload",
+      CommandBody: "/new spoken payload",
+      RawBody: "/new spoken payload",
+      BodyForCommands: "/new spoken payload",
+      Transcript: "Audio 1: /new spoken payload\n\nAudio 2: quoted speech",
+      ChatType: "direct",
+      SessionKey: "agent:main:whatsapp:dm:audio-mixed",
+    };
+    markTranscriptCommand(mixedCtx, true);
+    const mixedAudio = await initSessionState({
+      ctx: mixedCtx,
+      cfg,
+    });
+    expect(mixedAudio.resetTriggered).toBe(false);
+    expect(mixedAudio.triggerBodyNormalized).toBe("");
 
     const explicitEmptyRaw = await initSessionState({
       ctx: {
@@ -882,17 +955,10 @@ describe("initSessionState RawBody", () => {
   ])(
     "preserves $selection policy and workspace across daily rollover (#90119, #159452)",
     async ({ entry, expected }) => {
-      // Regression: a user-set /model override persisted on a session that then
-      // goes stale at the daily reset boundary must survive the implicit
-      // rollover. Previously the carryover was gated on resetTriggered, so the
-      // next non-/new turn dropped the override and reverted to the default
-      // model despite the "Model set to ... for this session" ack.
       const root = await makeCaseDir("openclaw-daily-rollover-model-");
       const storePath = path.join(root, "sessions.json");
       const sessionKey = "agent:main:discord:channel:daily-rollover";
       const existingSessionId = "session-before-daily-reset";
-      // Stale under the configured daily reset (atHour 4): started ~48h ago so
-      // sessionStartedAt < today's reset boundary.
       const staleStartedAt = Date.now() - 48 * 60 * 60 * 1000;
 
       const preserved = {
@@ -910,24 +976,16 @@ describe("initSessionState RawBody", () => {
         displayName: "Dashboard Chat",
         topicName: "Invoices",
         deviceFolder: { deviceId: "rollover-device", path: "/existing/project" },
-        pendingDeliveryNotice: {
-          createdAt: staleStartedAt,
-          context: { channel: "telegram", to: "chat-1", accountId: "default" },
-          intentId: "intent-rollover",
-          state: "owed",
-        },
       } as const;
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: {
-          sessionId: existingSessionId,
-          updatedAt: staleStartedAt,
-          sessionStartedAt: staleStartedAt,
-          lastInteractionAt: staleStartedAt,
-          systemSent: true,
-          ...preserved,
-          ...entry,
-          repositoryWorkspaceId: "repo-workspace-159452",
-        },
+      await seedSession(storePath, sessionKey, {
+        sessionId: existingSessionId,
+        updatedAt: staleStartedAt,
+        sessionStartedAt: staleStartedAt,
+        lastInteractionAt: staleStartedAt,
+        systemSent: true,
+        ...preserved,
+        ...entry,
+        repositoryWorkspaceId: "repo-workspace-159452",
       });
 
       const cfg = {
@@ -936,7 +994,6 @@ describe("initSessionState RawBody", () => {
 
       const result = await initSessionState({
         ctx: {
-          // Ordinary message — NOT a reset trigger.
           RawBody: "hello again",
           ChatType: "channel",
           SessionKey: sessionKey,
@@ -944,11 +1001,9 @@ describe("initSessionState RawBody", () => {
         cfg,
       });
 
-      // The session rolled over implicitly (stale), not via /new.
       expect(result.isNewSession).toBe(true);
       expect(result.resetTriggered).toBe(false);
       expect(result.sessionId).toBe(existingSessionId);
-      // The user override must survive.
       expectEntryFields(result.sessionEntry, expected);
       expect(result.sessionEntry.repositoryWorkspaceId).toBe("repo-workspace-159452");
 
@@ -969,17 +1024,15 @@ describe("initSessionState RawBody", () => {
       const storePath = await makeStorePath("openclaw-rollover-permissions-");
       const sessionKey = "agent:main:signal:direct:rollover-permissions";
       const updatedAt = Date.now();
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: {
-          sessionId: "permission-session",
-          updatedAt,
-          sessionStartedAt: updatedAt,
-          lastInteractionAt: updatedAt,
-          permissionMode: "full",
-          sandboxMode: "off",
-          nativeRuntimeConsent: "acp-opencode",
-          ...(required ? { sandbox: "required" } : {}),
-        },
+      await seedSession(storePath, sessionKey, {
+        sessionId: "permission-session",
+        updatedAt,
+        sessionStartedAt: updatedAt,
+        lastInteractionAt: updatedAt,
+        permissionMode: "full",
+        sandboxMode: "off",
+        nativeRuntimeConsent: "acp-opencode",
+        ...(required ? { sandbox: "required" } : {}),
       });
       const cfg: OpenClawConfig = {
         agents: { defaults: { sandbox: { mode: "all" } } },
@@ -1025,14 +1078,12 @@ describe("initSessionState RawBody", () => {
         spawnedCwd: "/work/project/packages/app",
         sessionRoot: "/work/project",
       };
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: {
-          sessionId: "project-session",
-          updatedAt,
-          sessionStartedAt: updatedAt,
-          lastInteractionAt: updatedAt,
-          ...project,
-        },
+      await seedSession(storePath, sessionKey, {
+        sessionId: "project-session",
+        updatedAt,
+        sessionStartedAt: updatedAt,
+        lastInteractionAt: updatedAt,
+        ...project,
       });
       const result = await initSessionState({
         cfg: { session: { store: storePath, reset: { mode: "idle", idleMinutes: 1 } } },
@@ -1048,27 +1099,18 @@ describe("initSessionState RawBody", () => {
   );
 
   it("preserves the session-owned worktree binding across an implicit daily stale rollover (#159452)", async () => {
-    // Regression: a worker-placed session's worktree reference was dropped at
-    // the implicit daily/idle rollover boundary even though the underlying
-    // worktree stays live, so the next worker dispatch failed with "dispatch
-    // requires a session-owned workspace". A session entry cannot carry both
-    // `worktree` and `repositoryWorkspaceId` (worker placement rejects that
-    // combination before dispatch), so this case covers the worktree binding
-    // and proves the placement boundary resolves after rollover.
     const storePath = await makeStorePath("openclaw-daily-rollover-worktree-");
     const sessionKey = "agent:main:dashboard:worktree-rollover";
     const staleStartedAt = Date.now() - 48 * 60 * 60 * 1000;
     const worktree = { id: "worktree-159452", branch: "main", repoRoot: "/repo" };
 
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: {
-        sessionId: "session-before-worktree-rollover",
-        updatedAt: staleStartedAt,
-        sessionStartedAt: staleStartedAt,
-        lastInteractionAt: staleStartedAt,
-        systemSent: true,
-        worktree,
-      },
+    await seedSession(storePath, sessionKey, {
+      sessionId: "session-before-worktree-rollover",
+      updatedAt: staleStartedAt,
+      sessionStartedAt: staleStartedAt,
+      lastInteractionAt: staleStartedAt,
+      systemSent: true,
+      worktree,
     });
 
     const cfg = {
@@ -1090,9 +1132,6 @@ describe("initSessionState RawBody", () => {
     const store = readSessionStoreFast(storePath) as Record<string, { worktree?: unknown }>;
     expect(store[sessionKey]?.worktree).toEqual(worktree);
 
-    // Boundary proof: worker placement, which failed with "dispatch requires
-    // a session-owned workspace" before the fix, now resolves the rolled-over
-    // entry against its live worktree.
     setRuntimeConfigSnapshot(cfg, cfg);
     onTestFinished(clearRuntimeConfigSnapshot);
     using placement = await resolveWorkerPlacementSessionTarget({
@@ -1242,15 +1281,13 @@ describe("initSessionState RawBody", () => {
         sandbox: "required",
       } as const;
 
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: {
-          sessionId: existingSessionId,
-          updatedAt: staleStartedAt,
-          sessionStartedAt: staleStartedAt,
-          lastInteractionAt: staleStartedAt,
-          ...threadProvenance,
-          ...spawnLineage,
-        },
+      await seedSession(storePath, sessionKey, {
+        sessionId: existingSessionId,
+        updatedAt: staleStartedAt,
+        sessionStartedAt: staleStartedAt,
+        lastInteractionAt: staleStartedAt,
+        ...threadProvenance,
+        ...spawnLineage,
       });
 
       const result = await initSessionState({
@@ -1351,16 +1388,15 @@ describe("initSessionState RawBody", () => {
       accountId: "default",
       conversationId: "user:U123",
     };
-    await writeSessionStoreFast(storePath, {
-      [sourceSessionKey]: { sessionId: sourceSessionId, updatedAt: Date.now() },
+    await seedSession(storePath, sourceSessionKey, {
+      sessionId: sourceSessionId,
+      updatedAt: Date.now(),
     });
     if (targetSessionKey.startsWith("agent:")) {
-      await writeSessionStoreFast(storePath, {
-        [targetSessionKey]: {
-          sessionId: "plugin-owned-session",
-          updatedAt: Date.now(),
-          label: "Plugin-owned state must remain untouched",
-        },
+      await seedSession(storePath, targetSessionKey, {
+        sessionId: "plugin-owned-session",
+        updatedAt: Date.now(),
+        label: "Plugin-owned state must remain untouched",
       });
     }
     const targetBefore = { ...readSessionStoreFast(storePath) }[targetSessionKey];
@@ -1405,7 +1441,6 @@ describe("initSessionState RawBody", () => {
     expect(result.sessionKey).toBe(sourceSessionKey);
     expect(result.sessionId).toBe(sourceSessionId);
     if ("reset" in scenario) {
-      // The bound ACP handler owns reset; preprocessing must not rotate its transport session.
       expect(result.resetTriggered).toBe(false);
       expect(result.isNewSession).toBe(false);
     }
@@ -1472,73 +1507,90 @@ describe("initSessionState RawBody", () => {
 describe("initSessionState reset policy", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 0, 18, 5, 30, 0));
   });
 
   afterEach(() => {
     vi.useRealTimers();
   });
 
+  async function seedIdleSession(prefix: string, sessionKey: string, sessionId: string) {
+    const storePath = await makeStorePath(prefix);
+    await seedSession(storePath, sessionKey, {
+      sessionId,
+      updatedAt: new Date(2026, 0, 18, 4, 45, 0).getTime(),
+    });
+    const reset = { mode: "daily" as const, atHour: 4, idleMinutes: 30 };
+    return { session: { store: storePath, reset } };
+  }
+
   it.each([
     {
       name: "pins a durably admitted session across an idle reset boundary",
-      now: new Date(2026, 0, 18, 5, 30, 0),
       slug: "idle-pinned-admission",
-      updatedAt: new Date(2026, 0, 18, 4, 45, 0).getTime(),
-      session: { reset: { mode: "daily" as const, atHour: 4, idleMinutes: 30 } },
-      expectedExistingSessionId: "existing",
-      pinExpectedExistingSession: true,
+      admission: (id: string) => ({
+        expectedExistingSessionId: id,
+        pinExpectedExistingSession: true,
+      }),
       expectedNew: false,
     },
     {
       name: "reuses an idle-expired session when a reconnecting client requests current session resume",
-      now: new Date(2026, 0, 18, 5, 30, 0),
       slug: "idle-requested-session",
-      updatedAt: new Date(2026, 0, 18, 4, 45, 0).getTime(),
-      session: { reset: { mode: "daily" as const, atHour: 4, idleMinutes: 30 } },
-      requestedSessionId: "existing",
-      resumeRequestedSession: true,
+      admission: (id: string) => ({ requestedSessionId: id, resumeRequestedSession: true }),
       expectedNew: false,
     },
     {
       name: "does not reuse an idle-expired session for a stale asserted session id",
-      now: new Date(2026, 0, 18, 5, 30, 0),
       slug: "idle-stale-requested-session",
-      updatedAt: new Date(2026, 0, 18, 4, 45, 0).getTime(),
-      session: { reset: { mode: "daily" as const, atHour: 4, idleMinutes: 30 } },
-      requestedSessionId: "stale",
-      resumeRequestedSession: true,
+      admission: () => ({
+        requestedSessionId: "webchat-stale-session-id",
+        resumeRequestedSession: true,
+      }),
       expectedNew: true,
     },
   ])("$name", async (scenario) => {
-    vi.setSystemTime(scenario.now);
-    const storePath = await makeStorePath(`openclaw-reset-${scenario.slug}-`);
-    const sessionKey = scenario.slug.startsWith("idle-")
-      ? "agent:main:main"
-      : `agent:main:whatsapp:dm:${scenario.slug}`;
-    const existingSessionId = `${scenario.slug}-session-id`;
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: { sessionId: existingSessionId, updatedAt: scenario.updatedAt },
-    });
-
+    const sessionKey = "agent:main:main";
+    const sessionId = `${scenario.slug}-session-id`;
+    const cfg = await seedIdleSession(`openclaw-reset-${scenario.slug}-`, sessionKey, sessionId);
     const result = await initSessionState({
       ctx: { Body: "hello", SessionKey: sessionKey, Provider: "internal", Surface: "internal" },
-      cfg: { session: { store: storePath, ...scenario.session } } as OpenClawConfig,
-      requestedSessionId:
-        "requestedSessionId" in scenario && scenario.requestedSessionId === "existing"
-          ? existingSessionId
-          : "requestedSessionId" in scenario && scenario.requestedSessionId === "stale"
-            ? "webchat-stale-session-id"
-            : undefined,
-      resumeRequestedSession:
-        "resumeRequestedSession" in scenario ? scenario.resumeRequestedSession : undefined,
-      expectedExistingSessionId:
-        "expectedExistingSessionId" in scenario ? existingSessionId : undefined,
-      pinExpectedExistingSession:
-        "pinExpectedExistingSession" in scenario ? scenario.pinExpectedExistingSession : undefined,
+      cfg,
+      ...scenario.admission(sessionId),
     });
 
     expect(result.isNewSession).toBe(scenario.expectedNew);
-    expect(result.sessionId).toBe(existingSessionId);
+    expect(result.sessionId).toBe(sessionId);
+  });
+
+  it("keeps the main conversation when a stopped reply is saved after cancellation", async () => {
+    const storePath = await makeStorePath("openclaw-stopped-reply-");
+    const sessionKey = "agent:main:main";
+    const sessionId = "stopped-session";
+    const lifecycleRevision = "before-stop";
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId,
+        lifecycleRevision,
+        updatedAt: Date.now(),
+        status: "killed",
+        abortedLastRun: true,
+      },
+    });
+    await appendTranscriptMessage(
+      { agentId: "main", storePath, sessionKey, sessionId },
+      { message: { role: "assistant", content: "Partial reply", stopReason: "aborted" } },
+    );
+
+    const result = await initSessionState({
+      ctx: { Body: "Continue here", SessionKey: sessionKey, Provider: "webchat" },
+      cfg: { session: { store: storePath } },
+    });
+
+    expect(result.isNewSession).toBe(false);
+    expect(result.sessionEntry.lifecycleRevision).toBe(lifecycleRevision);
+    expect(result.sessionEntry.status).toBeUndefined();
+    expect(result.sessionEntry.abortedLastRun).toBeUndefined();
   });
 
   it.each([
@@ -1547,7 +1599,6 @@ describe("initSessionState reset policy", () => {
       sessionKey: "agent:main:whatsapp:dm:terminal-entry",
       updatedAtOffsetMs: -5_000,
       endedAtOffsetMs: -6_000,
-      transcriptMutationOrder: "after-registry" as const,
       expectNewSession: false,
     },
 
@@ -1557,7 +1608,6 @@ describe("initSessionState reset policy", () => {
       status: "killed" as const,
       updatedAtOffsetMs: -10_000,
       endedAtOffsetMs: -11_000,
-      transcriptMutationOrder: "after-registry" as const,
       expectNewSession: true,
     },
 
@@ -1567,26 +1617,23 @@ describe("initSessionState reset policy", () => {
       status: "failed" as const,
       updatedAtOffsetMs: -10_000,
       endedAtOffsetMs: -11_000,
-      transcriptMutationOrder: "after-registry" as const,
       expectNewSession: false,
       expectRecovered: true,
     },
   ])("$name", async (scenario) => {
-    vi.setSystemTime(new Date(2026, 0, 18, 5, 30, 0));
-    const root = await makeCaseDir("openclaw-reset-terminal-entry-");
-    const storePath = path.join(root, "sessions.json");
-    const existingSessionId = "terminal-entry-old";
+    const storePath = await makeStorePath("openclaw-reset-terminal-entry-");
+    const sessionId = "terminal-entry-old";
     const now = Date.now();
     const terminalUpdatedAt = now + scenario.updatedAtOffsetMs;
     const terminalEndedAt = now + scenario.endedAtOffsetMs;
     await writeTerminalTranscriptSessionStore({
       storePath,
       sessionKey: scenario.sessionKey,
-      sessionId: existingSessionId,
+      sessionId,
       status: scenario.status,
       updatedAt: terminalUpdatedAt,
       endedAt: terminalEndedAt,
-      transcriptMutationOrder: scenario.transcriptMutationOrder,
+      transcriptMutationOrder: "after-registry",
     });
 
     if (scenario.expectRecovered) {
@@ -1605,23 +1652,20 @@ describe("initSessionState reset policy", () => {
     expect(result.isNewSession).toBe(scenario.expectNewSession);
     const persisted = readSessionStoreFast(storePath);
     const entry = persisted[scenario.sessionKey];
+    expect(result.sessionId).toBe(sessionId);
     if (scenario.expectNewSession) {
-      expect(result.sessionId).toBe(existingSessionId);
-      expect(entry?.sessionId).toBe(existingSessionId);
-      expect(entry?.status).toBeUndefined();
-      expect(entry?.startedAt).toBeUndefined();
-      expect(entry?.endedAt).toBeUndefined();
-      expect(entry?.runtimeMs).toBeUndefined();
-    } else if (scenario.expectRecovered) {
+      expect(entry?.sessionId).toBe(sessionId);
+    }
+    if (scenario.expectRecovered) {
       expect(result.abortedLastRun).toBe(false);
       expect(entry?.abortedLastRun).toBeUndefined();
-      expect(result.sessionId).toBe(existingSessionId);
+    }
+    if (scenario.expectNewSession || scenario.expectRecovered) {
       expect(entry?.status).toBeUndefined();
       expect(entry?.startedAt).toBeUndefined();
       expect(entry?.endedAt).toBeUndefined();
       expect(entry?.runtimeMs).toBeUndefined();
     } else {
-      expect(result.sessionId).toBe(existingSessionId);
       expect(entry?.status).toBe(scenario.status ?? "done");
       expect(entry?.endedAt).toBe(terminalEndedAt);
     }
@@ -1630,24 +1674,9 @@ describe("initSessionState reset policy", () => {
   it.each([true, false])(
     "applies stale /reset soft only when authorized (%s)",
     async (authorized) => {
-      vi.setSystemTime(new Date(2026, 0, 18, 5, 30, 0));
-      const storePath = await makeStorePath("openclaw-reset-soft-stale-");
       const sessionKey = "agent:main:whatsapp:dm:soft-stale";
-      const existingSessionId = "soft-stale-session-id";
-
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: {
-          sessionId: existingSessionId,
-          updatedAt: new Date(2026, 0, 18, 4, 45, 0).getTime(),
-        },
-      });
-
-      const cfg = {
-        session: {
-          store: storePath,
-          reset: { mode: "daily", atHour: 4, idleMinutes: 30 },
-        },
-      } as OpenClawConfig;
+      const sessionId = "soft-stale-session-id";
+      const cfg = await seedIdleSession("openclaw-reset-soft-stale-", sessionKey, sessionId);
       const result = await initSessionState({
         ctx: {
           Body: "/reset soft",
@@ -1662,7 +1691,7 @@ describe("initSessionState reset policy", () => {
 
       expect(result.resetTriggered).toBe(false);
       expect(result.isNewSession).toBe(!authorized);
-      expect(result.sessionId).toBe(existingSessionId);
+      expect(result.sessionId).toBe(sessionId);
     },
   );
 });
@@ -1672,11 +1701,9 @@ describe("initSessionState browser tab cleanup", () => {
     const storePath = await makeStorePath("openclaw-tab-cleanup-peer-key-");
     const canonicalKey = "agent:main:main";
     const existingSessionId = "tab-peer-key-session-id";
-    await writeSessionStoreFast(storePath, {
-      [canonicalKey]: {
-        sessionId: existingSessionId,
-        updatedAt: Date.now(),
-      },
+    await seedSession(storePath, canonicalKey, {
+      sessionId: existingSessionId,
+      updatedAt: Date.now(),
     });
 
     const cfg = { session: { store: storePath } } as OpenClawConfig;
@@ -1955,11 +1982,9 @@ describe("initSessionState reset triggers in Slack channels", () => {
     const sessionKey = "agent:main:slack:channel:c2";
     const body = "<@U123> /new take notes";
     const storePath = await makeStorePath("openclaw-slack-channel-new-");
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: {
-        sessionId: existingSessionId,
-        updatedAt: Date.now(),
-      },
+    await seedSession(storePath, sessionKey, {
+      sessionId: existingSessionId,
+      updatedAt: Date.now(),
     });
     const cfg = {
       session: { store: storePath, idleMinutes: 999 },
@@ -2006,7 +2031,7 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
         codex: { threadId: "codex-thread-1" },
       },
     };
-    await writeSessionStoreFast(storePath, { [sessionKey]: existingEntry });
+    await seedSession(storePath, sessionKey, existingEntry);
 
     await expect(
       initSessionState({
@@ -2022,15 +2047,13 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
     const storePath = await makeStorePath("openclaw-expiry-model-locked-");
     const sessionKey = "agent:main:telegram:dm:model-locked-expiry";
     const existingSessionId = "existing-model-locked-expiry-session";
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: {
-        sessionId: existingSessionId,
-        updatedAt: Date.now() - 60 * 60 * 1000,
-        agentHarnessId: "codex",
-        modelSelectionLocked: true,
-        pluginExtensions: {
-          codex: { threadId: "codex-thread-expiry" },
-        },
+    await seedSession(storePath, sessionKey, {
+      sessionId: existingSessionId,
+      updatedAt: Date.now() - 60 * 60 * 1000,
+      agentHarnessId: "codex",
+      modelSelectionLocked: true,
+      pluginExtensions: {
+        codex: { threadId: "codex-thread-expiry" },
       },
     });
 
@@ -2167,11 +2190,9 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
     const sessionKey = "agent:main:telegram:dm:provider-authoritative";
     const existingSessionId = "existing-session-provider-authoritative";
 
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: {
-        sessionId: existingSessionId,
-        updatedAt: Date.now(),
-      },
+    await seedSession(storePath, sessionKey, {
+      sessionId: existingSessionId,
+      updatedAt: Date.now(),
     });
 
     const cfg = {
@@ -2205,12 +2226,10 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
       const storePath = await makeStorePath(`openclaw-archive-old-${slug}-`);
       const sessionKey = `agent:main:telegram:dm:user-archive-${slug}`;
       const existingSessionId = `existing-session-archive-${slug}`;
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: {
-          sessionId: existingSessionId,
-          updatedAt: Date.now(),
-          verboseLevel: "on",
-        },
+      await seedSession(storePath, sessionKey, {
+        sessionId: existingSessionId,
+        updatedAt: Date.now(),
+        verboseLevel: "on",
       });
       await appendTranscriptMessage(
         { agentId: "main", sessionId: existingSessionId, sessionKey, storePath },
@@ -2253,8 +2272,9 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
     const storePath = await makeStorePath("openclaw-rollover-initiator-");
     const sessionKey = "agent:main:telegram:dm:rollover-initiator";
     const existingSessionId = "session-before-initiating-rollover";
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: { sessionId: existingSessionId, updatedAt: Date.now() },
+    await seedSession(storePath, sessionKey, {
+      sessionId: existingSessionId,
+      updatedAt: Date.now(),
     });
     const onInterrupt = vi.fn();
     const admission = await beginSessionEffect({
@@ -2283,8 +2303,9 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
     const storePath = await makeStorePath("openclaw-rollover-contenders-");
     const sessionKey = "agent:main:telegram:dm:rollover-contenders";
     const existingSessionId = "session-before-competing-rollovers";
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: { sessionId: existingSessionId, updatedAt: Date.now() },
+    await seedSession(storePath, sessionKey, {
+      sessionId: existingSessionId,
+      updatedAt: Date.now(),
     });
     const controllers = [new AbortController(), new AbortController()];
     const admissions = await Promise.all(
@@ -2343,12 +2364,10 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
     try {
       vi.setSystemTime(new Date(2026, 0, 18, 5, 0, 0));
       const storePath = await makeStorePath("openclaw-active-stale-");
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: {
-          sessionId: existingSessionId,
-          lifecycleRevision: "active-revision",
-          ...scenario.entry,
-        },
+      await seedSession(storePath, sessionKey, {
+        sessionId: existingSessionId,
+        lifecycleRevision: "active-revision",
+        ...scenario.entry,
       });
       operation = createReplyOperation({
         sessionKey,
@@ -2383,6 +2402,74 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
     }
   });
 
+  it.each(["same session", "other session", "other store"])(
+    "checks the pending reset against unfinished delivery in the %s",
+    async (scope) => {
+      const sessionId = "pending-during-delivery";
+      const sessionKey = `agent:main:telegram:dm:${sessionId}`;
+      const storePath = await makeStorePath("openclaw-pending-delivery-");
+      await seedSession(storePath, sessionKey, {
+        sessionId,
+        lifecycleRevision: "before-delivery",
+        updatedAt: 0,
+      });
+      const delivery = createDeferred();
+      const reserve = (storeScope: string, id: string) =>
+        createReplyOperation({
+          sessionKey,
+          sessionId: id,
+          target: captureSessionTarget({ storeScope, sessionKey, agentId: "main" }),
+          resetTriggered: false,
+        });
+      const init = (body: string) =>
+        initSessionState({
+          ctx: telegramTurn(sessionKey, body, "user-pending-delivery"),
+          cfg: { session: { store: storePath } },
+        });
+      const predecessor = reserve(
+        scope === "other store" ? await makeStorePath("openclaw-other-store-") : storePath,
+        scope === "other session" ? "older-session" : sessionId,
+      );
+      predecessor.setPhase("running");
+      predecessor.completeWithAfterClearBarrier(delivery.promise);
+      let concurrent: Awaited<ReturnType<typeof init>>;
+      let successor: ReturnType<typeof reserve> | undefined;
+      try {
+        expect(predecessor.admissionRetired).toBe(true);
+        expect(isSessionRunActiveForKey(sessionKey)).toBe(false);
+        successor = reserve(storePath, sessionId);
+        expect(successor.phase).toBe("queued");
+        concurrent = await runWithReplyOperationLifecycleAdmission(successor, () =>
+          init("second message"),
+        );
+        if (scope === "same session") {
+          expect(concurrent).toMatchObject({
+            sessionId,
+            isNewSession: false,
+            sessionEntry: { lifecycleRevision: "before-delivery", updatedAt: 0 },
+          });
+          expect(readSessionStoreFast(storePath)[sessionKey]?.updatedAt).toBe(0);
+        }
+      } finally {
+        delivery.resolve();
+        successor?.complete();
+        await Promise.all([predecessor.ownerSettlement, successor?.ownerSettlement]);
+      }
+
+      const reset = scope === "same session" ? await init("after delivery") : concurrent;
+      expect(reset).toMatchObject({
+        sessionId,
+        isNewSession: true,
+        sessionEntry: { lifecycleRevision: expect.any(String) },
+      });
+      expect(reset.sessionEntry.lifecycleRevision).not.toBe("before-delivery");
+      expect(readSessionStoreFast(storePath)[sessionKey]?.lifecycleRevision).toBe(
+        reset.sessionEntry.lifecycleRevision,
+      );
+      expect(readSessionStoreFast(storePath)[sessionKey]?.updatedAt).toBeGreaterThan(0);
+    },
+  );
+
   it.each([
     {
       name: "the current turn's queued reservation",
@@ -2405,11 +2492,9 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
       const sessionKey = `agent:main:telegram:dm:${slug}-user`;
       const transcriptPath = path.join(path.dirname(storePath), `${sessionId}.jsonl`);
 
-      await writeSessionStoreFast(storePath, {
-        [sessionKey]: {
-          sessionId,
-          updatedAt: new Date(2026, 0, 18, 3, 0, 0).getTime(),
-        },
+      await seedSession(storePath, sessionKey, {
+        sessionId,
+        updatedAt: new Date(2026, 0, 18, 3, 0, 0).getTime(),
       });
       await fs.writeFile(transcriptPath, '{"type":"message"}\n', "utf8");
       operation = createReplyOperation({
@@ -2465,20 +2550,18 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
           mcpResumeHash: "mcp-resume-hash",
         };
 
-        await writeSessionStoreFast(storePath, {
-          [sessionKey]: {
-            sessionId: existingSessionId,
-            updatedAt: new Date(2026, 0, 18, 3, 0, 0).getTime(),
-            modelProvider: "claude-cli",
-            model: "claude-opus-4-6",
-            cliSessionBindings: {
-              "claude-cli": cliBinding,
-            },
-            cliSessionIds: {
-              "claude-cli": cliBinding.sessionId,
-            },
-            claudeCliSessionId: cliBinding.sessionId,
+        await seedSession(storePath, sessionKey, {
+          sessionId: existingSessionId,
+          updatedAt: new Date(2026, 0, 18, 3, 0, 0).getTime(),
+          modelProvider: "claude-cli",
+          model: "claude-opus-4-6",
+          cliSessionBindings: {
+            "claude-cli": cliBinding,
           },
+          cliSessionIds: {
+            "claude-cli": cliBinding.sessionId,
+          },
+          claudeCliSessionId: cliBinding.sessionId,
         });
         await fs.writeFile(transcriptPath, '{"type":"message"}\n', "utf8");
 
@@ -2537,10 +2620,6 @@ describe("drainFormattedSystemEvents", () => {
 
   it("leaves tagged cron events queued during heartbeat runs instead of re-rendering them (#44922)", async () => {
     try {
-      // A `sessionTarget: "main"` cron systemEvent is enqueued tagged `cron:<jobId>`
-      // and is surfaced by the heartbeat's dedicated reminder prompt. The generic
-      // render must not also emit it as a raw `System:` line during that heartbeat
-      // run, or the model sees the same text twice.
       enqueueSystemEvent("Reminder: rotate API keys", {
         sessionKey: "agent:main:main",
         contextKey: "cron:rotate-keys",
@@ -2561,7 +2640,6 @@ describe("drainFormattedSystemEvents", () => {
 
       expect(result).toContain("Model switched.");
       expect(result).not.toContain("rotate API keys");
-      // The cron event stays queued so the heartbeat path remains its single owner.
       expect(peekSystemEvents("agent:main:main")).toEqual(["Reminder: rotate API keys"]);
     } finally {
       resetSystemEventsForTest();
@@ -2595,32 +2673,30 @@ describe("initSessionState stale threadId fallback", () => {
     const cfg = { session: { store: storePath } } as OpenClawConfig;
     const sessionKey = "agent:main:main";
 
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: {
-        sessionId: "session-internal-thread-route",
-        updatedAt: Date.now(),
-        delivery: {
-          kind: "external",
-          route: {
-            channel: "imessage",
-            accountId: "imessage-default",
-            target: { to: "+15551234567", chatType: "direct" },
-            thread: { id: "thread-42", kind: "thread", source: "session" },
-          },
-          context: {
-            channel: "imessage",
-            to: "+15551234567",
-            accountId: "imessage-default",
-            threadId: "thread-42",
-          },
-          origin: {
-            provider: "webchat",
-            to: "+15551234567",
-            accountId: "imessage-default",
-            threadId: "thread-42",
-            chatType: "direct",
-            surface: "webchat",
-          },
+    await seedSession(storePath, sessionKey, {
+      sessionId: "session-internal-thread-route",
+      updatedAt: Date.now(),
+      delivery: {
+        kind: "external",
+        route: {
+          channel: "imessage",
+          accountId: "imessage-default",
+          target: { to: "+15551234567", chatType: "direct" },
+          thread: { id: "thread-42", kind: "thread", source: "session" },
+        },
+        context: {
+          channel: "imessage",
+          to: "+15551234567",
+          accountId: "imessage-default",
+          threadId: "thread-42",
+        },
+        origin: {
+          provider: "webchat",
+          to: "+15551234567",
+          accountId: "imessage-default",
+          threadId: "thread-42",
+          chatType: "direct",
+          surface: "webchat",
         },
       },
     });
@@ -2660,6 +2736,87 @@ describe("initSessionState stale threadId fallback", () => {
   });
 });
 
+describe("initSessionState main DM owner pin", () => {
+  it("keeps the owner's main route when a non-owner DM shares the pinned main session", async () => {
+    const storePath = await makeStorePath("main-dm-owner-pin-");
+    const cfg = { session: { store: storePath } } as OpenClawConfig;
+    const sessionKey = "agent:main:main";
+    const ownerRoute = { channel: "slack", to: "user:U1", accountId: "default" };
+    await seedSession(storePath, sessionKey, {
+      sessionId: "sess-main-dm-owner-pin",
+      updatedAt: Date.now(),
+      deliveryContext: ownerRoute,
+    });
+    const ctx = {
+      Body: "hello from a paired user",
+      SessionKey: sessionKey,
+      ChatType: "direct",
+      Provider: "slack",
+      Surface: "slack",
+      OriginatingChannel: "slack",
+      OriginatingTo: "user:U2",
+      From: "slack:U2",
+      To: "user:U2",
+      AccountId: "default",
+    };
+
+    await recordInboundSession({
+      storePath,
+      sessionKey,
+      ctx,
+      updateLastRoute: {
+        sessionKey,
+        channel: "slack",
+        to: "user:U2",
+        accountId: "default",
+        mainDmOwnerPin: { ownerRecipient: "u1", senderRecipient: "u2" },
+      },
+      onRecordError: (err) => {
+        throw err;
+      },
+    });
+    expect(readSessionStoreFast(storePath)[sessionKey]?.deliveryContext).toEqual(ownerRoute);
+
+    const result = await initSessionState({ ctx, cfg, pinnedMainDmRouteSessionKey: sessionKey });
+    for (const entry of [result.sessionEntry, readSessionStoreFast(storePath)[sessionKey]]) {
+      expect(entry?.deliveryContext).toEqual(ownerRoute);
+    }
+  });
+
+  it("keeps the owner's main route when a non-owner DM rolls the main session over", async () => {
+    const storePath = await makeStorePath("main-dm-owner-pin-rollover-");
+    const sessionKey = "agent:main:main";
+    const ownerRoute = { channel: "slack", to: "user:U1", accountId: "default" };
+    const staleAt = Date.now() - 2 * 60 * 60 * 1000;
+    await seedSession(storePath, sessionKey, {
+      sessionId: "sess-main-dm-owner-pin-old",
+      updatedAt: staleAt,
+      sessionStartedAt: staleAt,
+      lastInteractionAt: staleAt,
+      deliveryContext: ownerRoute,
+    });
+
+    const result = await initSessionState({
+      cfg: { session: { store: storePath, reset: { mode: "idle", idleMinutes: 1 } } },
+      ctx: {
+        Body: "hello from a paired user",
+        SessionKey: sessionKey,
+        ChatType: "direct",
+        Provider: "slack",
+        OriginatingChannel: "slack",
+        OriginatingTo: "user:U2",
+        To: "user:U2",
+        AccountId: "default",
+      },
+      pinnedMainDmRouteSessionKey: sessionKey,
+    });
+    expect(result.isNewSession).toBe(true);
+    for (const entry of [result.sessionEntry, readSessionStoreFast(storePath)[sessionKey]]) {
+      expect(entry?.deliveryContext).toEqual(ownerRoute);
+    }
+  });
+});
+
 describe("initSessionState dmScope delivery migration", () => {
   it.each([
     {
@@ -2674,15 +2831,13 @@ describe("initSessionState dmScope delivery migration", () => {
     },
   ])("$name", async ({ legacyTo, expectRetired }) => {
     const storePath = await makeStorePath("dm-scope-main-route-");
-    await writeSessionStoreFast(storePath, {
-      "agent:main:main": {
-        sessionId: "legacy-main",
-        updatedAt: Date.now(),
-        lastChannel: "telegram",
-        lastTo: legacyTo,
-        lastAccountId: "default",
-        deliveryContext: { channel: "telegram", to: legacyTo, accountId: "default" },
-      },
+    await seedSession(storePath, "agent:main:main", {
+      sessionId: "legacy-main",
+      updatedAt: Date.now(),
+      lastChannel: "telegram",
+      lastTo: legacyTo,
+      lastAccountId: "default",
+      deliveryContext: { channel: "telegram", to: legacyTo, accountId: "default" },
     });
     const result = await initSessionState({
       ctx: {
@@ -2718,35 +2873,79 @@ describe("initSessionState dmScope delivery migration", () => {
   });
 });
 describe("initSessionState internal channel routing preservation", () => {
+  it.each([
+    { turn: "WebChat", sessionKey: "agent:main:build", originatingChannel: "webchat" },
+    {
+      turn: "CLI deliver",
+      sessionKey: "agent:main:telegram:direct:12345",
+      originatingChannel: "telegram",
+    },
+  ])(
+    "drops a session key stored as the Telegram target on a $turn turn (#203484)",
+    async ({ sessionKey, originatingChannel }) => {
+      const storePath = await makeStorePath("session-key-telegram-target-");
+      await writeSessionStoreFast(storePath, {
+        [sessionKey]: {
+          sessionId: "sess-session-key-telegram-target",
+          updatedAt: Date.now(),
+          lastChannel: "telegram",
+          lastTo: sessionKey,
+          deliveryContext: { channel: "telegram", to: sessionKey, threadId: 7 },
+          origin: { provider: "telegram", to: sessionKey, threadId: 7 },
+        },
+      });
+      const cfg = { session: { store: storePath } } as OpenClawConfig;
+
+      const result = await initSessionState({
+        ctx: {
+          Body: "hello",
+          SessionKey: sessionKey,
+          OriginatingChannel: originatingChannel,
+          OriginatingTo: sessionKey,
+          Provider: "webchat",
+          Surface: "webchat",
+        },
+        cfg,
+      });
+
+      const persisted = readSessionStoreFast(storePath);
+      for (const entry of [result.sessionEntry, persisted[sessionKey]]) {
+        expect(entry?.lastChannel).toBe("telegram");
+        expect(entry?.lastTo).toBeUndefined();
+        expect(entry?.deliveryContext).toEqual({ channel: "telegram" });
+        expect(entry?.origin?.to).toBeUndefined();
+        expect(entry?.origin?.threadId).toBeUndefined();
+      }
+    },
+  );
+
   it("clears stale thread routing on non-thread system-event sessions", async () => {
     const storePath = await makeStorePath("system-event-clears-stale-thread-");
     const sessionKey = "agent:main:mattermost:channel:chan1";
-    await writeSessionStoreFast(storePath, {
-      [sessionKey]: {
-        sessionId: "sess-system-event-stale-thread",
-        updatedAt: Date.now(),
-        lastChannel: "mattermost",
-        lastTo: "channel:CHAN1",
-        lastAccountId: "default",
-        lastThreadId: "stale-root",
-        deliveryContext: {
-          channel: "mattermost",
-          to: "channel:CHAN1",
-          accountId: "default",
-          threadId: "stale-root",
-        },
-        route: {
-          channel: "mattermost",
-          accountId: "default",
-          target: { to: "channel:CHAN1" },
-          thread: { id: "stale-root", kind: "thread", source: "session" },
-        },
-        origin: {
-          provider: "mattermost",
-          to: "channel:CHAN1",
-          accountId: "default",
-          threadId: "stale-root",
-        },
+    await seedSession(storePath, sessionKey, {
+      sessionId: "sess-system-event-stale-thread",
+      updatedAt: Date.now(),
+      lastChannel: "mattermost",
+      lastTo: "channel:CHAN1",
+      lastAccountId: "default",
+      lastThreadId: "stale-root",
+      deliveryContext: {
+        channel: "mattermost",
+        to: "channel:CHAN1",
+        accountId: "default",
+        threadId: "stale-root",
+      },
+      route: {
+        channel: "mattermost",
+        accountId: "default",
+        target: { to: "channel:CHAN1" },
+        thread: { id: "stale-root", kind: "thread", source: "session" },
+      },
+      origin: {
+        provider: "mattermost",
+        to: "channel:CHAN1",
+        accountId: "default",
+        threadId: "stale-root",
       },
     });
     const cfg = { session: { store: storePath } } as OpenClawConfig;
@@ -2814,12 +3013,10 @@ describe("initSessionState internal channel routing preservation", () => {
     const storePath = await makeStorePath(scenario.prefix);
     const seed = "seed" in scenario ? scenario.seed : undefined;
     if (seed) {
-      await writeSessionStoreFast(storePath, {
-        [scenario.sessionKey]: {
-          sessionId: `session-${scenario.prefix}`,
-          updatedAt: Date.now(),
-          ...seed,
-        },
+      await seedSession(storePath, scenario.sessionKey, {
+        sessionId: `session-${scenario.prefix}`,
+        updatedAt: Date.now(),
+        ...seed,
       });
     }
     const result = await initSessionState({
@@ -2835,5 +3032,200 @@ describe("initSessionState internal channel routing preservation", () => {
     if (expectedDelivery) {
       expect(result.sessionEntry.deliveryContext, scenario.name).toMatchObject(expectedDelivery);
     }
+  });
+
+  describe("when a webchat turn starts a new conversation", () => {
+    const sessionKey = "agent:main:telegram:group:-1001234567890:topic:3";
+    const identity = {
+      chatType: "group",
+      groupId: "-1001234567890:topic:3",
+      subject: "Household",
+      topicName: "Inventory",
+    };
+    const daily = { mode: "daily" as const, atHour: 4 };
+    const webchatTurn = {
+      SessionKey: sessionKey,
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      OriginatingChannel: "webchat",
+      OriginatingTo: sessionKey,
+    };
+
+    async function seedTelegramTopic(accountId = "default") {
+      const storePath = await makeStorePath("webchat-rollover-");
+      const lastActive = Date.now() - 48 * 60 * 60_000;
+      await seedSession(storePath, sessionKey, {
+        sessionId: "telegram-topic",
+        updatedAt: lastActive,
+        sessionStartedAt: lastActive,
+        lastInteractionAt: lastActive,
+        route: {
+          channel: "telegram",
+          target: { to: "telegram:-1001234567890:topic:3" },
+          accountId,
+          thread: { id: 3, source: "turn" },
+        },
+        origin: { provider: "telegram", surface: "telegram", chatType: "group" },
+        ...identity,
+      });
+      const seeded = expectDefined(loadSessionEntry({ storePath, sessionKey }), "seeded session");
+      return { storePath, seeded };
+    }
+
+    it.each([
+      { name: "/reset", Body: "/reset", reset: undefined },
+      { name: "/new with a message", Body: "/new plan dinner", reset: undefined },
+      { name: "idle expiry", Body: "hello", reset: { mode: "idle" as const, idleMinutes: 60 } },
+      { name: "daily expiry", Body: "hello", reset: daily },
+    ])("keeps the Telegram topic after $name", async ({ Body, reset }) => {
+      const { storePath, seeded } = await seedTelegramTopic();
+      const result = await initSessionState({
+        ctx: { ...webchatTurn, Body },
+        cfg: { session: { store: storePath, reset } },
+      });
+
+      expect(result.isNewSession).toBe(true);
+      expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject({
+        ...identity,
+        delivery: seeded.delivery,
+      });
+    });
+
+    it("stores the explicit thread on a webchat reset instead of the saved topic", async () => {
+      const { storePath } = await seedTelegramTopic();
+      await initSessionState({
+        ctx: {
+          ...webchatTurn,
+          Body: "/reset",
+          OriginatingTo: "telegram:-1001234567890",
+          MessageThreadId: 8,
+        },
+        cfg: { session: { store: storePath } },
+      });
+      const stored = expectDefined(loadSessionEntry({ storePath, sessionKey }), "reset session");
+      expect(stored.delivery?.kind === "external" && stored.delivery.context?.threadId).toBe(8);
+    });
+
+    it("lets a sessions_send handoff reach the saved thread after a reset", async () => {
+      const { storePath } = await seedTelegramTopic();
+      await initSessionState({
+        ctx: { ...webchatTurn, Body: "/reset" },
+        cfg: { session: { store: storePath } },
+      });
+
+      expect(
+        resolveEffectiveReplyRoute({
+          ctx: {
+            Provider: "webchat",
+            InputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+          },
+          entry: loadSessionEntry({ storePath, sessionKey }),
+        }),
+      ).toMatchObject({
+        channel: "telegram",
+        to: "telegram:-1001234567890:topic:3",
+        accountId: "default",
+        threadId: 3,
+      });
+    });
+
+    it("does not carry the saved topic into an explicit destination", async () => {
+      const { storePath } = await seedTelegramTopic();
+      await initSessionState({
+        ctx: {
+          ...webchatTurn,
+          Body: "/reset",
+          OriginatingChannel: "telegram",
+          OriginatingTo: "telegram:-1009876543210",
+          AccountId: "work",
+          ExplicitDeliverRoute: true,
+        },
+        cfg: { session: { store: storePath } },
+      });
+
+      const stored = expectDefined(loadSessionEntry({ storePath, sessionKey }), "reset session");
+      expect(stored.delivery?.kind === "external" && stored.delivery.context).toEqual({
+        channel: "telegram",
+        to: "telegram:-1009876543210",
+        accountId: "work",
+      });
+      expect(stored.groupId).toBeUndefined();
+    });
+
+    it.each([
+      { name: "transport thread", fields: { TransportThreadId: 9 }, expected: { threadId: 9 } },
+      { name: "account", fields: { AccountId: "work" }, expected: { accountId: "work" } },
+      { name: "address", fields: {}, expected: {} },
+    ])("records the $name supplied by a webchat-origin reset", async ({ fields, expected }) => {
+      const { storePath } = await seedTelegramTopic();
+      const to = "telegram:-1009876543210";
+      await initSessionState({
+        ctx: { ...webchatTurn, Body: "/reset", OriginatingTo: to, ...fields },
+        cfg: { session: { store: storePath } },
+      });
+
+      const stored = expectDefined(loadSessionEntry({ storePath, sessionKey }), "reset session");
+      expect(stored.delivery?.kind === "external" && stored.delivery.context).toEqual({
+        channel: "telegram",
+        to,
+        ...expected,
+      });
+    });
+
+    it("still takes the route from a Telegram turn", async () => {
+      const { storePath } = await seedTelegramTopic("retired");
+      const result = await initSessionState({
+        ctx: {
+          Body: "/reset",
+          SessionKey: sessionKey,
+          Provider: "telegram",
+          Surface: "telegram",
+          ChatType: "group",
+          From: "telegram:group:-1001234567890:topic:3",
+          OriginatingChannel: "telegram",
+          OriginatingTo: "telegram:-1001234567890:topic:3",
+          AccountId: "default",
+          MessageThreadId: 3,
+        },
+        cfg: { session: { store: storePath } },
+      });
+
+      expect(result.isNewSession).toBe(true);
+      expect(result.sessionEntry.deliveryContext?.accountId).toBe("default");
+    });
+
+    it.each([
+      { name: "has no target", to: undefined },
+      { name: "is the session key", to: "agent:main:build" },
+    ])("drops a stored route whose target $name", async ({ to }) => {
+      const storePath = await makeStorePath("webchat-rollover-unusable-");
+      const buildKey = "agent:main:build";
+      await seedSession(storePath, buildKey, {
+        sessionId: "build",
+        updatedAt: Date.now(),
+        deliveryContext: { channel: "telegram", to },
+      });
+      const result = await initSessionState({
+        ctx: { ...webchatTurn, SessionKey: buildKey, OriginatingTo: buildKey, Body: "/reset" },
+        cfg: { session: { store: storePath } },
+      });
+
+      expect(result.isNewSession).toBe(true);
+      expect(result.sessionEntry.delivery).toEqual({ kind: "internal" });
+    });
+
+    it("keeps a session without an external route internal", async () => {
+      const storePath = await makeStorePath("webchat-rollover-internal-");
+      const mainKey = "agent:main:main";
+      await seedSession(storePath, mainKey, { sessionId: "local", updatedAt: Date.now() });
+      const result = await initSessionState({
+        ctx: { ...webchatTurn, SessionKey: mainKey, OriginatingTo: mainKey, Body: "/reset" },
+        cfg: { session: { store: storePath } },
+      });
+
+      expect(result.isNewSession).toBe(true);
+      expect(result.sessionEntry.delivery).toEqual({ kind: "internal" });
+    });
   });
 });

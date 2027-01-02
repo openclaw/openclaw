@@ -11,7 +11,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
-import { AGENT_SESSION_RESET_COMMAND_RE } from "../agent-command-policy.js";
+import { matchAgentSessionResetCommand } from "../agent-command-policy.js";
 import { setGatewayDedupeEntries } from "../agent-turn/agent-dedupe.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../operator-scopes.js";
@@ -70,7 +70,11 @@ export async function runAgentResetPhase(params: {
     effectiveTranscriptInputText: params.effectiveTranscriptInputText,
     message: params.message,
   };
-  const resetCommandMatch = params.message.match(AGENT_SESSION_RESET_COMMAND_RE);
+  const resetCommandMatch = matchAgentSessionResetCommand(
+    params.message,
+    params.runId,
+    params.client,
+  );
   if (!resetCommandMatch || !params.requestedSessionKey) {
     return { ...base, stop: false, accepted: false };
   }
@@ -102,6 +106,7 @@ export async function runAgentResetPhase(params: {
       return await performGatewaySessionReset({
         operatorAuthority: captured?.authority,
         key: requestedSessionKey,
+        requestId: params.runId,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         reason: resetReason,
         commandSource: "gateway:agent",
@@ -162,14 +167,15 @@ export async function runAgentResetPhase(params: {
     };
   }
 
+  const repeated = "repeated" in resetResult;
+  const deliver = params.request.deliver === true && !repeated;
   try {
-    const deliverySession =
-      params.request.deliver === true
-        ? await loadBareSessionResetDeliverySession({
-            sessionKey: resetResult.key,
-            ...(params.agentId ? { agentId: params.agentId } : {}),
-          })
-        : undefined;
+    const deliverySession = deliver
+      ? await loadBareSessionResetDeliverySession({
+          sessionKey: resetResult.key,
+          ...(params.agentId ? { agentId: params.agentId } : {}),
+        })
+      : undefined;
     const resetAckResult = await resolveBareSessionResetResult({
       cfg: deliverySession?.cfg ?? params.cfg,
       context: params.context,
@@ -178,7 +184,11 @@ export async function runAgentResetPhase(params: {
       sessionKey: resetResult.key,
       agentId: deliverySession?.agentId ?? params.agentId,
       sessionEntry: deliverySession?.entry,
-      request: params.sessionKeyFromTo ? { ...params.request, to: undefined } : params.request,
+      request: {
+        ...params.request,
+        deliver,
+        ...(params.sessionKeyFromTo ? { to: undefined } : {}),
+      },
       runId: params.runId,
       assertCurrent: () => {
         params.assertAdmissionCurrent?.();
@@ -196,16 +206,16 @@ export async function runAgentResetPhase(params: {
       entry: { ts: Date.now(), ok: true, payload: responsePayload },
     });
     params.respond(true, responsePayload, undefined, { runId: params.runId });
-    emitSessionsChanged(params.context, {
-      sessionKey: resetResult.key,
-      ...(params.agentId ? { agentId: params.agentId } : {}),
-      reason: resetReason,
-    });
+    if (!repeated) {
+      emitSessionsChanged(params.context, {
+        sessionKey: resetResult.key,
+        ...(params.agentId ? { agentId: params.agentId } : {}),
+        reason: resetReason,
+      });
+    }
     return { ...next, stop: true, accepted: true };
   } catch (err) {
     const error = errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(err));
-    // The reset committed, but its requested reply failed. Cleanup and restart
-    // replay must retain that outcome without repeating either side effect.
     if (params.request.deliver === true) {
       params.setCommittedResetCompletion({ ...completion, replyError: error });
     }

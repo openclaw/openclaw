@@ -123,9 +123,7 @@ function summarizeMetrics(metrics: Record<string, Metric>) {
   );
 }
 
-/** Bounded numeric diagnostics for the benchmark's main isolate; profiles cover workers. */
 export function startGatewayBenchDiagnostics() {
-  // Heap capacity and process age expose GC phase differences without forcing collection.
   const heapSpacesBefore = getHeapSpaceStatistics();
   const uptimeBefore = process.uptime();
   const startedAt = performance.now();
@@ -154,7 +152,6 @@ export function startGatewayBenchDiagnostics() {
         droppedHistogramSamples += 1;
         return;
       }
-      // Microsecond resolution, two significant digits, and a global allocation cap.
       metric.histogram = createHistogram({
         lowest: 1,
         highest: MAX_DURATION_MS * HISTOGRAM_SCALE + 1,
@@ -166,12 +163,10 @@ export function startGatewayBenchDiagnostics() {
     if (value > MAX_DURATION_MS) {
       metric.clampedCount = (metric.clampedCount ?? 0) + 1;
     }
-    // Offset by one because histograms accept only positive integers; zero stays zero.
     metric.histogram.record(Math.round(Math.min(value, MAX_DURATION_MS) * HISTOGRAM_SCALE) + 1);
   };
   const subscriptions = sources.map(([name, source]) => {
     const listener = (message: unknown) => {
-      // Node forwards subscriber throws to uncaughtException. Keep capture failures local.
       try {
         if (!isRecord(message)) {
           return;

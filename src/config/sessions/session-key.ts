@@ -5,12 +5,6 @@ import { normalizeExplicitSessionKey } from "./explicit-session-key-normalizatio
 import { resolveGroupSessionKey } from "./group.js";
 import type { SessionScope } from "./types.js";
 
-/**
- * Derives the raw session bucket from message context before agent/main-key normalization.
- *
- * Direct chats use sender identity, groups use channel-owned group keys, and global scope bypasses
- * sender routing entirely.
- */
 export function deriveSessionKey(scope: SessionScope, ctx: MsgContext) {
   if (scope === "global") {
     return "global";
@@ -23,12 +17,6 @@ export function deriveSessionKey(scope: SessionScope, ctx: MsgContext) {
   return from || "unknown";
 }
 
-/**
- * Resolves the persisted session-store key for an inbound message.
- *
- * Explicit session keys pass through the compatibility normalizer, direct chats collapse to the
- * agent's canonical main bucket, and group/channel sessions stay isolated under the same agent.
- */
 export function resolveSessionKey(
   scope: SessionScope,
   ctx: MsgContext,
@@ -55,7 +43,5 @@ export function resolveSessionKey(
   if (!isGroup) {
     return canonical;
   }
-  // Keep channel/group sessions separate from direct main sessions while still namespacing them
-  // by agent id so multi-agent stores do not collide on provider-owned group keys.
   return `agent:${canonicalAgentId}:${raw}`;
 }

@@ -40,6 +40,7 @@ final class OnboardingFinishState {
 enum OnboardingDashboardHandoff: Equatable {
     /// Fresh primary activation: the default agent's conversation, ready for input.
     case chat
+    case welcome
     /// Utility-only activation cannot run the agent; OpenClaw help adds a primary model.
     case custodianOnboarding
     /// Live-verified pre-existing setup: reopen the normal dashboard.
@@ -565,7 +566,7 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: content)
         let window = NSWindow(contentViewController: hosting)
         window.isRestorable = false
-        window.title = "Welcome to OpenClaw"
+        window.title = String(localized: "Welcome to OpenClaw")
         window.styleMask = Self.windowStyleMask
         window.setContentSize(NSSize(width: OnboardingView.windowWidth, height: OnboardingView.windowHeight))
         if let visibleFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
@@ -934,6 +935,7 @@ struct OnboardingView: View {
         gatewaySelectionPersister: (@MainActor () -> Bool)? = nil,
         dashboardHandoffOpener: @escaping @MainActor (OnboardingDashboardHandoff) -> Void = {
             switch $0 {
+            case .welcome: AppNavigationActions.openFirstRunChat()
             case .chat: AppNavigationActions.openChat(focusComposer: true)
             case .custodianOnboarding: AppNavigationActions.openDashboardOnboarding()
             case .dashboard: AppNavigationActions.openDashboard()

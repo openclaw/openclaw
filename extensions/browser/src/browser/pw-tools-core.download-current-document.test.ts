@@ -112,7 +112,6 @@ it.for(["caller", "navigation", "close"] as const)("cancels %s save", async (rea
     await fs.writeFile(destination, "partial bytes");
     const cancel = {
       caller: () => controller.abort(new Error("caller cancelled")),
-      // A reload changes the document even when its URL is unchanged.
       navigation: () => events.emit("framenavigated", mainFrame),
       close: () => {
         closed = true;
@@ -124,7 +123,6 @@ it.for(["caller", "navigation", "close"] as const)("cancels %s save", async (rea
   await expect(start({ signal: controller.signal })).rejects.toThrow(
     reason === "caller" ? "caller cancelled" : "The tab changed",
   );
-  // Capture rejection precedes the output owner's staging cleanup.
   await withinTest(writeSettled.promise, context.signal);
   expect(await fs.readdir(rootDir)).toEqual([]);
   expect(download.cancel).toHaveBeenCalledOnce();

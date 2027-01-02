@@ -2,13 +2,11 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { controlNextRecoverySleep } from "../../../test/helpers/infra/delivery-recovery.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { drainPendingDeliveries as drainPluginPendingDeliveries } from "../../plugin-sdk/delivery-queue-runtime.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
+import { OutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
   type DeliverFn,
   drainPendingDeliveriesCore,
@@ -182,6 +180,51 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
     expect(deliver).toHaveBeenCalledTimes(channels.length);
   });
 
+  it.each(["offline", "transient", "ambiguous final text"] as const)(
+    "keeps a correction in order on %s failure without delaying another recipient",
+    async (failure) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const first = await enqueue(
+        failure === "ambiguous final text"
+          ? { retryAmbiguousFinalText: true, requiresProducerClaim: true }
+          : {},
+        { retryCount: 0, enqueuedAt: 1 },
+      );
+      const correction = await enqueue({}, { retryCount: 0, enqueuedAt: 2 });
+      const independent = await enqueue({ to: "+1666" }, { retryCount: 0, enqueuedAt: 3 });
+      deliver.mockImplementationOnce(async (params) => {
+        if (failure === "offline") {
+          throw new PlatformMessageNotDispatchedError("offline", {
+            cause: undefined,
+            retryable: "when_connected",
+          });
+        }
+        if (failure === "ambiguous final text") {
+          await markDeliveryPlatformSendAttemptStarted(
+            first,
+            tmpDir,
+            undefined,
+            params.deliveryProducerClaimId,
+          );
+          throw new OutboundDeliveryError("socket reset", {
+            cause: Object.assign(new Error("socket reset"), { code: "ECONNRESET" }),
+            sentBeforeError: true,
+          });
+        }
+        throw new Error("temporary connection failure");
+      });
+      const attempts = () => deliver.mock.calls.map(([entry]) => entry.deliveryQueueId);
+
+      await recover();
+      await drainAll();
+      expect(attempts()).toEqual([first, independent]);
+      await drain({ selectEntry: () => ({ match: true, bypassBackoff: true }) });
+      await drainAll();
+      expect(attempts()).toEqual([first, independent, first, correction]);
+      expect(await pending()).toEqual([]);
+    },
+  );
+
   it("keeps matching leased deliveries pending until reconciliation can resume", async () => {
     const onPending = vi.fn();
     const otherId = await enqueue({
@@ -199,6 +242,7 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
       undefined,
       initialProducerClaim.producerClaimId,
     );
+    const correction = await enqueue({}, { retryCount: 0, enqueuedAt: Date.now() + 1 });
     const before = await pending();
     const leased = before.find((entry) => entry.id === id);
     assert(leased, "Expected the active send lease to remain queued");
@@ -207,6 +251,9 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
       durableFinal: { capabilities: { reconcileUnknownSend: true }, reconcileUnknownSend },
     });
     deliver.mockImplementation(async (params) => {
+      if (params.deliveryQueueId !== id) {
+        return [{ channel: "directchat", messageId: "correction" }];
+      }
       assert(params.deliveryProducerClaimId, "Expected recovered producer ownership");
       await markDeliveryPlatformSendAttemptStarted(
         id,
@@ -229,15 +276,18 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
       recoveryState: "send_attempt_started",
       platformSendStartedAt: leased.platformSendStartedAt,
     });
+    reconcileUnknownSend.mockRejectedValueOnce(new Error("lookup timed out"));
     await drain({ onPending });
-    expect(reconcileUnknownSend).toHaveBeenCalledOnce();
-    expect(deliver).toHaveBeenCalledOnce();
+    expect(deliver).not.toHaveBeenCalled();
+    await drain({ selectEntry: () => ({ match: true, bypassBackoff: true }) });
+    expect(reconcileUnknownSend).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls.map(([entry]) => entry.deliveryQueueId)).toEqual([id, correction]);
     expect((await pending()).map((entry) => entry.id)).toEqual([otherId]);
 
     onPending.mockClear();
     await drain({ onPending });
     expect(onPending).not.toHaveBeenCalled();
-    expect(deliver).toHaveBeenCalledOnce();
+    expect(deliver).toHaveBeenCalledTimes(2);
   });
 
   it("bounds stop admission independently of queued backlog size", async () => {
@@ -337,12 +387,10 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
     });
     const startupRecovery = recover(startupLog);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          Promise.all([blocker.entered, healthyRecovered.promise]),
-          startupRecovery,
-          "Independent account must settle before blocked startup recovery",
-        ),
+      await waitForGate(
+        Promise.all([blocker.entered, healthyRecovered.promise]),
+        startupRecovery,
+        "Independent account must settle before blocked startup recovery",
         signal,
       );
       expect((await pending()).map((entry) => entry.id)).toEqual([blockedId]);
@@ -384,8 +432,8 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
   });
 
   it("skips entries that an in-flight live delivery has actively claimed", async () => {
-    // Reconnect must share the live sender's active claim.
-    const id = await enqueue();
+    const id = await enqueue({}, { retryCount: 0, enqueuedAt: 1 });
+    const correction = await enqueue({}, { retryCount: 0, enqueuedAt: 2 });
     const claimResult = await withActiveDeliveryClaim(id, async () => {
       await drain();
       await drain();
@@ -394,6 +442,6 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
     });
     expect(claimResult.status).toBe("claimed");
     await drain();
-    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver.mock.calls.map(([entry]) => entry.deliveryQueueId)).toEqual([id, correction]);
   });
 });

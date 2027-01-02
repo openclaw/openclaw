@@ -223,7 +223,6 @@ describe("interrupted ordinary worktree removal recovery", () => {
 
   it("refuses a live managed consumer before touching the partial checkout", async () => {
     await fs.writeFile(path.join(record.path, ".git"), `gitdir: ${admin}\n`);
-    // Model a pre-existing consumer; new admission correctly refuses a pending removal.
     await git(repo, "update-ref", "-d", `refs/openclaw/removals/${record.id}`, snapshot);
     const lease = await runLease.acquireWorktreeRunLease(record.id, { env });
     try {
@@ -394,8 +393,6 @@ describe("interrupted ordinary worktree removal recovery", () => {
       if (stage === "admission") {
         await expect(recover()).rejects.toThrow("must remain direct refs");
       } else {
-        // Git CAS compares the resolved old OID; no-deref owns only the pending
-        // ref itself even for an external writer racing after command admission.
         await expect(recover()).resolves.toMatchObject({ removed: true });
         expect(injected).toBe(true);
       }
@@ -469,7 +466,6 @@ describe("interrupted ordinary worktree removal recovery", () => {
       "filter.recovery-probe.clean",
       `${quote(process.execPath)} ${quote(script)}`,
     );
-    // Prove this repository program really runs through untrusted native status.
     await fs.unlink(path.join(record.path, "README.md"));
     await fs.writeFile(path.join(record.path, "README.md"), "base\n");
     expect(await git(record.path, "status", "--porcelain")).toBe("");

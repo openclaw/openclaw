@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { createSignal, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { subscribeNativeOverlayOcclusion } from "../lib/native-overlay-occlusion.ts";
 import { showToast } from "../lib/toast.ts";
@@ -11,7 +12,7 @@ import {
 } from "../test-helpers/modal-dialog.ts";
 import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
-import "./modal-dialog.tsx";
+import { ModalDialog } from "./modal-dialog.tsx";
 
 let container: HTMLDivElement;
 let restoreDialogPolyfill: () => void;
@@ -24,7 +25,6 @@ function expectClosed(modal: Modal) {
 }
 beforeEach(() => {
   restoreDialogPolyfill = installDialogPolyfill();
-  // A sibling may already have loaded the bridge, so stub the native host itself.
   vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
   container = document.createElement("div");
   document.body.append(container);
@@ -110,7 +110,6 @@ it("occludes native tabs through nesting, closing animations, and removal", asyn
     modal.hide();
     await commit(modal);
     expectClosed(modal);
-    // Native views remain hidden until the dialog leaves the top layer.
     check([true, false], [false, true]);
     await hidden;
     expect(changes.mock.calls).toEqual([[false], [true], [false]]);
@@ -190,7 +189,6 @@ it.each(
         return;
       }
       const video = container.querySelector<HTMLVideoElement>("video")!;
-      // Input targets slotted content only after the open attribute commits.
       video.dispatchEvent(
         interaction === "pointer"
           ? new PointerEvent("pointerdown", { bubbles: true, composed: true })
@@ -224,7 +222,6 @@ it.each(["hide", "remove"] as const)(
     document.body.append(shell);
     try {
       const { modal } = await renderModal();
-      // Keep the toast active through the cold lazy import.
       showToast({ severity: "success", message: "Saved", durationMs: 60_000 });
       await commit(appHost);
       await vi.dynamicImportSettled();
@@ -245,6 +242,60 @@ it.each(["hide", "remove"] as const)(
       expect(modal.querySelector(".app-toast")).toBeNull();
     } finally {
       shell.remove();
+    }
+  },
+);
+
+it.each([true, false])(
+  "settles a Solid-owned modal toast when the app survives: %s",
+  async (keepApp) => {
+    const [open, setOpen] = createSignal(true);
+    const host = document.createElement("openclaw-toast-host");
+    const dismissed = vi.fn();
+    mountSolid(
+      () => (
+        <div class="shell">
+          {host}
+          <Show when={open()}>
+            <ModalDialog label="Synthetic setup">
+              <button type="button">Setup action</button>
+            </ModalDialog>
+          </Show>
+        </div>
+      ),
+      { container },
+    );
+    const shell = container.querySelector(".shell");
+    const { modal } = await getRenderedModalDialog(container);
+    await commit(host);
+    showToast({
+      severity: "error",
+      message: "Synthetic setup load failed",
+      durationMs: 60_000,
+      onDismiss: dismissed,
+    });
+    await commit(host);
+    await vi.dynamicImportSettled();
+    flush();
+    expect(host.parentElement).toBe(modal.getOverlayContainer());
+    if (keepApp) {
+      setOpen(false);
+      flush();
+    } else {
+      cleanupSolid();
+    }
+    await commit(host);
+    await vi.dynamicImportSettled();
+    flush();
+    if (keepApp) {
+      expect(host.parentElement).toBe(shell);
+      expect(host.querySelector(".app-toast__message")?.textContent).toBe(
+        "Synthetic setup load failed",
+      );
+      expect(dismissed).not.toHaveBeenCalled();
+    } else {
+      expect(host.isConnected).toBe(false);
+      expect(dismissed).toHaveBeenCalledExactlyOnceWith("disconnected");
     }
   },
 );

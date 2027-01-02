@@ -1,8 +1,3 @@
-/**
- * Normalizes model-facing tool parameter schemas across provider quirks.
- * Handles local JSON Schema refs, OpenAPI nullable syntax, top-level unions,
- * and provider-specific unsupported keyword stripping.
- */
 import {
   isRecord as isSchemaRecord,
   isStringArray,
@@ -38,11 +33,6 @@ import {
   SCHEMA_ARRAY_KEYS,
 } from "./tool-schema-refs.js";
 
-/**
- * Narrow structural view of the host's model compat config. packages/ai must stay
- * config-agnostic, so only tool-schema-relevant fields are modeled here; the host's
- * ModelCompatConfig remains structurally assignable.
- */
 export type ToolSchemaModelCompat = {
   toolSchemaProfile?: string;
   geminiToolSchema?: GeminiToolSchemaPolicy;
@@ -50,7 +40,6 @@ export type ToolSchemaModelCompat = {
   omitEmptyArrayItems?: boolean;
 };
 
-/** Extracts the compat record whether callers pass a model (`{ compat }`) or the compat itself. */
 export function extractToolSchemaModelCompat(
   modelOrCompat: { compat?: unknown } | ToolSchemaModelCompat | undefined,
 ): ToolSchemaModelCompat | undefined {
@@ -64,7 +53,6 @@ export function extractToolSchemaModelCompat(
   return modelOrCompat as ToolSchemaModelCompat;
 }
 
-/** JSON Schema keywords this model/provider rejects in tool schemas. */
 export function resolveUnsupportedToolSchemaKeywords(
   modelOrCompat: { compat?: unknown } | ToolSchemaModelCompat | undefined,
 ): ReadonlySet<string> {
@@ -76,7 +64,6 @@ export function resolveUnsupportedToolSchemaKeywords(
   );
 }
 
-/** Whether empty `items: {}` on array schemas must be omitted for this model/provider. */
 export function shouldOmitEmptyArrayItems(
   modelOrCompat: { compat?: unknown } | ToolSchemaModelCompat | undefined,
 ): boolean {
@@ -158,8 +145,6 @@ function mergePropertySchemas(
         }
       }
     }
-    // The caller checks every alternative before allowing a free string to
-    // absorb presets, so a later non-string branch cannot discard those presets.
     if (allowUnconstrainedString) {
       if (isStringArray(existingEnum) && isUnconstrainedStringSchema(incoming)) {
         return { ...incoming, ...merged };
@@ -183,8 +168,6 @@ type ArrayItemsMode = "add" | "omit" | "normalize";
 
 function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unknown {
   if (Array.isArray(schema)) {
-    // Only omission descends through a malformed array used as a schema node.
-    // Addition visits direct tuple/composition entries through normalizeValue below.
     if (mode === "add") {
       return schema;
     }
@@ -202,7 +185,6 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
     if (mode === "add") {
       normalized.items = {};
     } else {
-      // The former add-then-omit flow also removed an explicitly undefined items key.
       delete normalized.items;
     }
   }
@@ -237,8 +219,6 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
         next = Object.fromEntries(entries);
       }
     } else if (SCHEMA_OBJECT_KEYS.has(key) || SCHEMA_ARRAY_KEYS.has(key)) {
-      // Addition historically accepts a schema object in a composition slot;
-      // omission only traverses composition arrays. Keep that malformed-input boundary.
       const valueMode = SCHEMA_OBJECT_KEYS.has(key) || Array.isArray(value) ? mode : "add";
       if (valueMode === mode || mode !== "omit") {
         next = normalizeValue(value, valueMode);
@@ -303,6 +283,73 @@ export function normalizeToolParameterSchema(
   return options?.modelProvider || options?.modelId || options?.modelCompat
     ? prepareToolParameterSchemaNormalizer(options)(schema)
     : defaultToolParameterNormalizer(schema, options?.toolName);
+}
+
+const objectAnnotations = new Set([
+  "title",
+  "description",
+  "default",
+  "examples",
+  "$comment",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+]);
+
+function isDirectObject(schema: Record<string, unknown>, variantKey?: string) {
+  const { type, additionalProperties } = schema;
+  return (
+    (type === undefined || type === "object" || (Array.isArray(type) && type.includes("object"))) &&
+    (additionalProperties === undefined || typeof additionalProperties === "boolean") &&
+    Object.keys(schema).every(
+      (key) =>
+        key === variantKey ||
+        objectAnnotations.has(key) ||
+        ["type", "properties", "required", "additionalProperties"].includes(key),
+    )
+  );
+}
+
+function commonRequiredKeys(branches: Record<string, unknown>[]) {
+  const [first, ...rest] = branches.map((branch) => new Set(filterStringEntries(branch.required)));
+  return first ? [...first].filter((key) => rest.every((keys) => keys.has(key))) : [];
+}
+
+function projectedRequiredKeys(
+  root: Record<string, unknown>,
+  keyword: "anyOf" | "oneOf",
+  variants: unknown[],
+  properties: Record<string, unknown>,
+) {
+  const required = filterStringEntries(root.required);
+  const objects = variants.map((entry) => (entry === true ? {} : entry)).filter(isSchemaRecord);
+  const withProperties = objects.filter((entry) => isSchemaRecord(entry.properties));
+  const withoutProperties = objects.filter((entry) => !isSchemaRecord(entry.properties));
+  function isAvailableRootKey(key: string) {
+    if (!Object.hasOwn(properties, key)) {
+      return root.additionalProperties !== false;
+    }
+    const field = properties[key];
+    return (
+      field === true ||
+      (isSchemaRecord(field) &&
+        Object.keys(field).every((name) => name === "type" || objectAnnotations.has(name)))
+    );
+  }
+  if (
+    !withoutProperties.length ||
+    !isDirectObject(root, keyword) ||
+    !objects.every((entry) => isDirectObject(entry)) ||
+    (keyword === "oneOf" && withoutProperties.length > 1 && withProperties.length > 0) ||
+    withoutProperties.some(
+      (entry) =>
+        entry.additionalProperties === false ||
+        !filterStringEntries(entry.required).every(isAvailableRootKey),
+    )
+  ) {
+    return required.length ? required : commonRequiredKeys(withProperties);
+  }
+  return uniqueValues([...required, ...commonRequiredKeys(objects)]);
 }
 
 function normalizeToolParameterSchemaForPolicy(
@@ -399,29 +446,20 @@ function normalizeToolParameterSchemaForPolicy(
   }
 
   if (!flattenableVariantKey) {
-    // MCP's empty no-parameter schema needs an object root; preserve explicit allOf schemas.
     return applyProviderCleaning(
       Object.keys(schemaRecord).length === 0 ? { type: "object", properties: {} } : inlinedSchema,
     );
   }
   const variants = schemaRecord[flattenableVariantKey] as unknown[];
-  // Root-required properties must survive branch merging when additionalProperties is false.
   const rootProperties = isSchemaRecord(schemaRecord.properties) ? schemaRecord.properties : {};
   const mergedProperties: Record<string, unknown> = { ...rootProperties };
   const propertyAlternatives = new Map<string, unknown[]>();
-  const requiredCounts = new Map<string, number>();
-  let objectVariants = 0;
 
   for (const entry of variants) {
-    if (!entry || typeof entry !== "object") {
+    if (!isSchemaRecord(entry) || !isSchemaRecord(entry.properties)) {
       continue;
     }
-    const props = (entry as { properties?: unknown }).properties;
-    if (!props || typeof props !== "object") {
-      continue;
-    }
-    objectVariants += 1;
-    for (const [key, value] of Object.entries(props as Record<string, unknown>)) {
+    for (const [key, value] of Object.entries(entry.properties)) {
       const alternatives = propertyAlternatives.get(key);
       if (alternatives) {
         alternatives.push(value);
@@ -429,19 +467,9 @@ function normalizeToolParameterSchemaForPolicy(
         propertyAlternatives.set(key, [value]);
       }
     }
-    const required = Array.isArray((entry as { required?: unknown }).required)
-      ? (entry as { required: unknown[] }).required
-      : [];
-    for (const key of required) {
-      if (typeof key !== "string") {
-        continue;
-      }
-      requiredCounts.set(key, (requiredCounts.get(key) ?? 0) + 1);
-    }
   }
 
   for (const [key, alternatives] of propertyAlternatives) {
-    // Root properties constrain every branch and retain the existing merge policy.
     const allowUnconstrainedString =
       !Object.hasOwn(rootProperties, key) &&
       alternatives.every(
@@ -456,15 +484,12 @@ function normalizeToolParameterSchemaForPolicy(
     setOwnSchemaProperty(mergedProperties, key, merged);
   }
 
-  const baseRequired = filterStringEntries(schemaRecord.required);
-  const mergedRequired =
-    baseRequired.length > 0
-      ? baseRequired
-      : objectVariants > 0
-        ? Array.from(requiredCounts.entries())
-            .filter(([, count]) => count === objectVariants)
-            .map(([key]) => key)
-        : undefined;
+  const mergedRequired = projectedRequiredKeys(
+    schemaRecord,
+    flattenableVariantKey,
+    variants,
+    rootProperties,
+  );
 
   const flattenedSchema = {
     type: "object",
@@ -474,11 +499,10 @@ function normalizeToolParameterSchemaForPolicy(
       : {}),
     properties:
       Object.keys(mergedProperties).length > 0 ? mergedProperties : (schemaRecord.properties ?? {}),
-    ...(mergedRequired && mergedRequired.length > 0 ? { required: mergedRequired } : {}),
+    ...(mergedRequired.length > 0 ? { required: mergedRequired } : {}),
     additionalProperties:
       "additionalProperties" in schemaRecord ? schemaRecord.additionalProperties : true,
   };
 
-  // Gemini and OpenAI require an object root; retain discriminator enums while flattening.
   return applyProviderCleaning(flattenedSchema);
 }

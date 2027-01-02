@@ -1,3 +1,4 @@
+import { voyageEmbeddingRequestFields } from "openclaw/plugin-sdk/embedding-native-runtime";
 import {
   buildBatchHeaders,
   buildEmbeddingBatchGroupOptions,
@@ -26,10 +27,6 @@ import {
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/**
- * Voyage Batch API Input Line format.
- * See: https://docs.voyageai.com/docs/batch-inference
- */
 type VoyageBatchRequest = {
   custom_id: string;
   body: {
@@ -39,8 +36,6 @@ type VoyageBatchRequest = {
 
 const VOYAGE_BATCH_COMPLETION_WINDOW = "12h";
 const VOYAGE_BATCH_MAX_REQUESTS = 50000;
-// Successful status/error-file responses are untrusted external bodies. Cap
-// them at 16 MiB; non-OK diagnostics use the shared bounded provider prefix.
 const VOYAGE_BATCH_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 
 async function fetchVoyageBatchResource<T>(params: {
@@ -68,10 +63,12 @@ async function fetchVoyageBatchResource<T>(params: {
 async function readVoyageBatchError(params: {
   client: RemoteEmbeddingClient;
   errorFileId: string;
+  signal?: AbortSignal;
 }): Promise<string | undefined> {
   try {
     return await fetchVoyageBatchResource({
       client: params.client,
+      signal: params.signal,
       path: `files/${params.errorFileId}/content`,
       label: "voyage.batch-error-file-content",
       parse: async (res) => {
@@ -90,6 +87,7 @@ async function readVoyageBatchError(params: {
       },
     });
   } catch (err) {
+    params.signal?.throwIfAborted();
     return formatUnavailableBatchError(err);
   }
 }
@@ -97,6 +95,7 @@ async function readVoyageBatchError(params: {
 export async function runVoyageEmbeddingBatches(
   params: {
     client: RemoteEmbeddingClient;
+    dimensions?: number;
     agentId: string;
     requests: VoyageBatchRequest[];
   } & EmbeddingBatchExecutionParams,
@@ -113,6 +112,7 @@ export async function runVoyageEmbeddingBatches(
         client,
         requests: group,
         errorPrefix: "voyage batch file upload failed",
+        signal: params.signal,
       });
       return await postJsonWithRetry<EmbeddingBatchStatus>({
         url: resolveEmbeddingEndpointUrl(client.baseUrl, "batches"),
@@ -125,7 +125,7 @@ export async function runVoyageEmbeddingBatches(
           completion_window: VOYAGE_BATCH_COMPLETION_WINDOW,
           request_params: {
             model: client.model,
-            input_type: "document",
+            ...voyageEmbeddingRequestFields("document", params.dimensions),
           },
           metadata: {
             source: "clawdbot-memory",
@@ -133,12 +133,15 @@ export async function runVoyageEmbeddingBatches(
           },
         },
         errorPrefix: "voyage batch create failed",
+        signal: params.signal,
       });
     },
-    readError: (errorFileId) => readVoyageBatchError({ client: params.client, errorFileId }),
+    readError: (errorFileId) =>
+      readVoyageBatchError({ client: params.client, errorFileId, signal: params.signal }),
     readOutput: (fileId, read) =>
       fetchVoyageBatchResource({
         client: params.client,
+        signal: params.signal,
         path: `files/${fileId}/content`,
         label: "voyage.batch-file-content",
         parse: read,
@@ -153,6 +156,7 @@ export async function runVoyageEmbeddingBatches(
         timeoutMs,
       });
       return await waitForEmbeddingBatch({
+        signal: params.signal,
         provider: "voyage",
         batchId,
         wait,
@@ -174,8 +178,13 @@ export async function runVoyageEmbeddingBatches(
         resolveTimeoutMs: () =>
           resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: timeoutMs }),
         waitForPoll: (delayMs) =>
-          waitProviderOperationPollInterval({ deadline, pollIntervalMs: delayMs }),
-        readError: async (errorFileId) => await readVoyageBatchError({ client, errorFileId }),
+          waitProviderOperationPollInterval({
+            deadline,
+            pollIntervalMs: delayMs,
+            signal: params.signal,
+          }),
+        readError: async (errorFileId) =>
+          await readVoyageBatchError({ client, errorFileId, signal: params.signal }),
       });
     },
   });

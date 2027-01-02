@@ -1,4 +1,3 @@
-// OpenRouter failover tests keep vendor error policy at its owning plugin boundary.
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeAll, describe, expect, it } from "vitest";
 import openrouterPlugin from "./index.js";
@@ -25,12 +24,16 @@ describe("OpenRouter failover classification", () => {
     ["API key budget limit reached", "billing"],
     ["API key budget limit hit", "billing"],
     ["Provider returned error", "timeout"],
+    [
+      "404 No endpoints found matching your data policy (Free model publication). Configure: https://openrouter.ai/settings/privacy",
+      "route_unavailable",
+    ],
+    ["404 No endpoints found for example/missing.", undefined],
   ] as const)("maps %s to %s", (errorMessage, expected) => {
     expect(classifyOpenRouterFailure(errorMessage, "openrouter")).toBe(expected);
   });
 
   it("recognizes documented spending budgets without treating other 403s as billing", () => {
-    // https://openrouter.ai/docs/api_reference/errors-and-debugging#budget-errors
     for (const limitSource of [
       "openrouter_guardrail_budget",
       "openrouter_workspace_budget",
@@ -41,7 +44,6 @@ describe("OpenRouter failover classification", () => {
         message: "Request rejected",
         metadata: { limit_source: limitSource },
       };
-      // The transport preserves both a full response and its inner error as body details.
       for (const body of [error, { error }]) {
         const text = JSON.stringify(body);
         expect(classifyOpenRouterFailure(text, "openrouter", 403)).toBe("billing");

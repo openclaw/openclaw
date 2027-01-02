@@ -26,7 +26,6 @@ const dispatch = vi.hoisted(() => ({
 }));
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const installUnhandledRejectionHandlerMock = vi.hoisted(() => vi.fn());
-// Bootstrap/dispatch and process identity are replaced; entry, registry scopes and cleanup are real.
 // mock-isolation: One Vitest process simulates both CLI and Gateway entries; subprocess tests own role immutability.
 vi.mock("../infra/database-engine/admission-scope.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/database-engine/admission-scope.js")>()),
@@ -150,7 +149,6 @@ function resourceHarness(id: string) {
     },
     snapshot: () => ({ disposeCalls, exitCode: child?.exitCode, signalCode: child?.signalCode }),
     async closeAndJoin() {
-      // Setup can fail before spawn; teardown must preserve that original error.
       if (!child) {
         return;
       }
@@ -182,7 +180,6 @@ let originalTitle: string;
 let originalListeners: ReturnType<typeof process.listeners>;
 
 beforeEach(async () => {
-  // Keep both executable entrypoints in this process; cache respawn has separate coverage.
   vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", "1");
   vi.resetModules();
   registryApi = await import("../agents/harness/registry.js");
@@ -295,7 +292,6 @@ describe("CLI process harness cleanup", () => {
     const { PluginInstance } = await import("../plugins/plugin-instance.js");
     const { capturePluginGenerationArtifact } =
       await import("../plugins/plugin-generation-artifact.js");
-    // Initialize WAL maintenance before we observe the command scheduler.
     await import("../infra/sqlite-wal.js");
     const clock = createGatewaySchedulerClock(Date.now());
     const scheduler = createTestGatewayScheduler(clock.clock);
@@ -579,7 +575,6 @@ describe("CLI process harness cleanup", () => {
       returned = true;
     });
     try {
-      // Early command return must fail the assertion and still reach fixture teardown.
       await Promise.race([entered.promise, command]);
       expect(returned).toBe(false);
       await resource.ping();
@@ -703,7 +698,6 @@ describe("CLI process harness cleanup", () => {
       };
       registerHarness(target, resource.harness);
     }
-    // The same exact registration can also be visible from the current registry.
     runtime.getActivePluginRegistry()!.agentHarnesses.push(registry.agentHarnesses[0]!);
     dispatch.run = async () => {
       for (const [index, target] of [registry, second].entries()) {

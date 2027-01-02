@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import type { WAMessage } from "baileys";
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { enrichWhatsAppInboundMessage } from "./message-enrichment.js";
 
@@ -73,4 +74,54 @@ describe("enrichWhatsAppInboundMessage document media kind", () => {
     );
     expect(JSON.stringify(warn.mock.calls)).not.toContain(marker);
   });
+
+  it("keeps the message when the media server cuts the body short", async () => {
+    const actual = await vi.importActual<typeof import("./runtime-api.js")>("./runtime-api.js");
+    downloadMediaMessage.mockImplementation(actual.downloadMediaMessage);
+    let interruptedStream: unknown;
+    await withServer(
+      (_request, response) => {
+        const download: unknown = downloadMediaMessage.mock.results.at(-1)?.value;
+        response.writeHead(200, { "content-length": "1000000" });
+        response.write(Buffer.alloc(16), (error) => {
+          if (error) {
+            response.destroy();
+            return;
+          }
+          void Promise.resolve(download).then(
+            (stream) => {
+              interruptedStream = stream;
+              response.destroy();
+            },
+            () => response.destroy(),
+          );
+        });
+      },
+      async (baseUrl) => {
+        const enriched = await enrichWhatsAppInboundMessage({
+          msg: {
+            key: { id: "img-1", remoteJid: "15550001111@s.whatsapp.net", fromMe: false },
+            message: {
+              imageMessage: {
+                mimetype: "image/jpeg",
+                caption: "look at this",
+                url: `${baseUrl}/media`,
+                mediaKey: Buffer.alloc(32, 1),
+              },
+            },
+          } as WAMessage,
+          sock: { updateMediaMessage: vi.fn(), logger: {} } as never,
+        });
+
+        expect(interruptedStream).toBeInstanceOf(Readable);
+        expect(enriched?.body).toContain("look at this");
+        expect(enriched?.mediaPath).toBeUndefined();
+        expect(enriched?.body).toContain("[whatsapp attachment unavailable]");
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          "WhatsApp inbound media materialization failed",
+          expect.objectContaining({ failureStage: "direct", mediaKind: "image" }),
+        );
+      },
+    );
+  }, 30_000);
 });

@@ -23,13 +23,17 @@ import {
 
 type ReplayIdentity = NonNullable<Parameters<typeof buildProviderReplayContext>[1]>;
 
-/** Save only admitted settings and hashes, never another copy of the conversation. */
 export function recordResponsesReasoningState(
   message: AssistantMessage,
   model: Model,
   identity: ReplayIdentity | undefined,
   request: ResponsesContinuationRequest,
   output: readonly unknown[],
+  fingerprint?: (
+    request: ResponsesContinuationRequest,
+    input: readonly unknown[],
+    output: readonly unknown[],
+  ) => string,
 ): void {
   if (!isRecord(request.reasoning)) {
     return;
@@ -61,7 +65,9 @@ export function recordResponsesReasoningState(
     ),
     inputLength: request.input.length,
     outputLength: output.length,
-    prefixHash: responsesContinuationPrefixFingerprint(request.input, output),
+    prefixHash: fingerprint
+      ? fingerprint(request, request.input, output)
+      : responsesContinuationPrefixFingerprint(request.input, output),
     requestHash: responsesContinuationRequestFingerprint(request),
   };
   Object.assign(message, {
@@ -69,7 +75,6 @@ export function recordResponsesReasoningState(
   });
 }
 
-/** A cold transport can replay controls, but cannot resurrect a server response handle. */
 export function restoreResponsesReasoningState(
   context: Context,
   model: Model,
@@ -100,6 +105,7 @@ export function restoreResponsesReasoningState(
     outputLength < 0 ||
     !Array.isArray(controls) ||
     controls.length > inputLength ||
+    (controls.length === 0 && effort === request.reasoning.effort) ||
     inputLength + outputLength > request.input.length + controls.length
   ) {
     return request;

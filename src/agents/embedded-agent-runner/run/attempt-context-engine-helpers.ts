@@ -5,10 +5,6 @@ import { hasNonzeroUsage, normalizeUsage, type NormalizedUsage } from "../../usa
 import type { PromptCacheChange } from "../prompt-cache-observability.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-/**
- * Builds the compact prompt-cache metadata stored on an attempt result. Empty
- * inputs return undefined so callers do not serialize meaningless cache fields.
- */
 export function buildContextEnginePromptCacheInfo(params: {
   retention?: "none" | "short" | "long";
   lastCallUsage?: NormalizedUsage;
@@ -31,8 +27,6 @@ export function buildContextEnginePromptCacheInfo(params: {
     promptCache.lastCallUsage = { ...params.lastCallUsage };
   }
   if (params.observation) {
-    // Copy only the stable, serializable observation fields into attempt
-    // results; runtime-only diagnostic objects stay out of persisted metadata.
     promptCache.observation = {
       broke: params.observation.broke,
       ...(typeof params.observation.previousCacheRead === "number"
@@ -60,7 +54,6 @@ export function buildContextEnginePromptCacheInfo(params: {
   return Object.keys(promptCache).length > 0 ? promptCache : undefined;
 }
 
-/** Excludes history that predates this attempt's prompt submission. */
 export function findCurrentAttemptAssistantMessage(params: {
   messagesSnapshot: AgentMessage[];
   prePromptMessageCount: number;
@@ -72,7 +65,6 @@ export function findCurrentAttemptAssistantMessage(params: {
   );
 }
 
-/** Finds the newest usable per-call usage without letting a zero-usage abort erase it. */
 function findLatestCurrentAttemptUsageSnapshot(params: {
   messagesSnapshot: AgentMessage[];
   prePromptMessageCount: number;
@@ -91,7 +83,6 @@ function findLatestCurrentAttemptUsageSnapshot(params: {
   return undefined;
 }
 
-/** Prevents transcript fallback from crossing a compaction-owned context boundary. */
 export function findLatestUncompactedAttemptUsageSnapshot(params: {
   messagesSnapshot: AgentMessage[];
   prePromptMessageCount: number;
@@ -100,11 +91,6 @@ export function findLatestUncompactedAttemptUsageSnapshot(params: {
   return params.compactionOccurred ? undefined : findLatestCurrentAttemptUsageSnapshot(params);
 }
 
-/**
- * Resolves the effective prompt-cache touch timestamp for the current assistant
- * turn. Cache-read/write usage is required before an assistant timestamp can
- * advance the touch time; otherwise the previous touch is carried forward.
- */
 export function resolvePromptCacheTouchTimestamp(params: {
   lastCallUsage?: NormalizedUsage;
   assistantTimestamp?: unknown;

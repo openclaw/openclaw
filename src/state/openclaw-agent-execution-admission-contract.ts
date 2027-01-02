@@ -7,15 +7,14 @@ import type {
 } from "../infra/sqlite-worker-operation-admission.js";
 import type { AgentDatabaseRegistryChange } from "./openclaw-agent-db-contract.js";
 
-/** A borrowed native generation, never a file locator that can adopt a later open. */
 export type AgentDatabaseGenerationClaim = {
   readonly identity: string;
   readonly incarnation: string;
+  readonly postgresWriter?: number;
   readonly authority: SqliteWorkerExecutionAuthority;
   assertCurrent(): void;
 };
 
-/** A request owner composes its retained admission with the native owner's validation. */
 export type AgentDatabaseRequestExecutionSource = {
   readCustody?: readonly SessionStoreReadCustody[];
   workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
@@ -24,8 +23,8 @@ export type AgentDatabaseRequestExecutionSource = {
   createAdmission(params: {
     attachment: {
       kind: "agent-execution";
+      transcriptStorage?: "v1" | "v2";
       startupJournal: boolean;
-      startupIntegrityRequired: boolean;
       readCustody?: readonly SessionStoreReadCustody[];
       workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
     };
@@ -39,7 +38,6 @@ export type OpenClawAgentDatabaseAdmissionExecution = {
   readonly agentId: string;
   readonly path: string;
   assertCurrent(): void;
-  captureGenerationClaim(): AgentDatabaseGenerationClaim;
-  /** Reuse the native owner's published preparation and schema proof. */
+  captureGenerationClaim(previous?: AgentDatabaseGenerationClaim): AgentDatabaseGenerationClaim;
   prepare(source: AgentDatabaseRequestExecutionSource, signal?: AbortSignal): Promise<void>;
 };

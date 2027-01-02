@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PreparedPostSessionPluginMigration } from "../infra/state-migrations.types.js";
+import type {
+  LegacyStateMigrationStepReceipt,
+  PreparedPostSessionPluginMigration,
+} from "../infra/state-migrations.types.js";
 
 const note = vi.hoisted(() => vi.fn());
 const reconcileSubagentArchivePage = vi.hoisted(() => vi.fn());
@@ -80,6 +83,8 @@ import { runSessionTranscriptsHealth } from "../flows/doctor-health-contribution
 import type { DoctorHealthFlowContext } from "../flows/doctor-health-contribution-types.js";
 import { showDoctorHealthSummary } from "../flows/doctor-health-contribution.js";
 import { GatewayLockError } from "../infra/gateway-lock.js";
+import { DoctorStateMigrationRefusalError } from "../infra/state-migrations.messages.js";
+import { createOpenClawStateLeaseLostError } from "../state/openclaw-state-lease-error.js";
 import { createDoctorPrompter } from "./doctor-prompter.js";
 import type { DoctorSessionSqliteReport } from "./doctor-session-sqlite-types.js";
 import { noteSessionTranscriptHealth } from "./doctor-session-transcripts.js";
@@ -313,7 +318,7 @@ describe("doctor session transcript repair", () => {
         throw new Error("Unexpected Doctor exit");
       },
     };
-    const options = { nonInteractive: true };
+    const options = { nonInteractive: true, integrityCheck: "quick" as const };
     const ctx: DoctorHealthFlowContext = {
       cfg,
       env,
@@ -422,12 +427,40 @@ describe("doctor session transcript repair", () => {
     expect(receipts).toEqual([first, replay]);
   });
 
+  it("completes planned plugin repair during startup without historical session repair", async () => {
+    runPostSessionPluginDoctorStateRepairs.mockResolvedValueOnce({
+      changes: ["repaired plugin state"],
+      warnings: [],
+    });
+
+    await expect(
+      repair({
+        invocationPurpose: "startup",
+        postSessionPluginMigration: preparedPostSessionPluginMigration,
+        postSessionPluginMigrationPlanBound: true,
+      }),
+    ).resolves.toMatchObject({ outcome: "completed", changes: ["repaired plugin state"] });
+    expectOrder(runDoctorSessionSqlite, runPostSessionPluginDoctorStateRepairs);
+    expect(repairCanonicalSessionKeys).not.toHaveBeenCalled();
+    expect(repairLegacySessionWorktreeWorkspaces).not.toHaveBeenCalled();
+  });
+
   it.each([
-    { code: "step-threw", shouldRepair: true },
-    { code: "repair-not-authorized", shouldRepair: false },
-  ])("records only a refused receipt for $code", async ({ code, shouldRepair }) => {
+    { code: "step-threw", shouldRepair: true, loss: undefined },
+    { code: "step-threw", shouldRepair: true, loss: { reason: "replaced", owner: "[redacted]" } },
+    { code: "repair-not-authorized", shouldRepair: false, loss: undefined },
+  ] as const)("records one $code receipt ($loss)", async ({ code, shouldRepair, loss }) => {
     if (shouldRepair) {
-      runPostSessionPluginDoctorStateRepairs.mockRejectedValueOnce(new Error("writer failed"));
+      const cause = loss
+        ? createOpenClawStateLeaseLostError(
+            { scope: "core:agent-database-maintenance", key: "global" },
+            undefined,
+            loss,
+          )
+        : undefined;
+      runPostSessionPluginDoctorStateRepairs.mockRejectedValueOnce(
+        new Error("writer failed", { cause }),
+      );
     }
     const receipts: unknown[] = [];
     const receipt = await repair({
@@ -445,6 +478,11 @@ describe("doctor session transcript repair", () => {
       refusal: { code },
     });
     expect(receipts).toEqual([receipt]);
+    expect(receipt?.leaseLoss).toEqual(loss);
+    const refusal = new DoctorStateMigrationRefusalError([
+      expectDefined(receipt, "plugin receipt"),
+    ]);
+    expect(refusal.failureFacts[0]?.leaseLoss).toEqual(loss);
   });
 
   it("skips a not-required post-session step before checking repair authorization", async () => {
@@ -497,6 +535,50 @@ describe("doctor session transcript repair", () => {
     expectNote("ENOSYS");
     expectNote('run "openclaw doctor --fix" for session-store maintenance');
   });
+
+  it.each([
+    {
+      name: "a store that is not a database",
+      seed: (storePath: string) => fs.writeFile(storePath, "not a database"),
+      cause: /cannot read legacy session store for agent ops: .*file is not a database/u,
+    },
+    {
+      name: "a store behind a dangling link",
+      seed: (storePath: string) => fs.symlink(`${storePath}.missing`, storePath),
+      cause: /cannot read legacy session store for agent ops: .*ENOENT/u,
+    },
+  ])(
+    "keeps the agent and cause of $name in the public refusal without its path",
+    async ({ seed, cause }) => {
+      const storePath = path.join(root, "private stores", "sessions.sqlite");
+      await fs.mkdir(path.dirname(storePath));
+      await seed(storePath);
+      const actual = await vi.importActual<
+        typeof import("../config/sessions/legacy-main-session-migration.js")
+      >("../config/sessions/legacy-main-session-migration.js");
+      migrateLegacyMainSessionKeys.mockImplementationOnce(actual.migrateLegacyMainSessionKeys);
+      const receipts: LegacyStateMigrationStepReceipt[] = [];
+
+      await expect(
+        repair({
+          cfg: { agents: { entries: { ops: {} } }, session: { store: storePath } },
+          postSessionPluginMigration: preparedPostSessionPluginMigration,
+          onStepReceipt: (receipt) => receipts.push(receipt),
+        }),
+      ).rejects.toThrow(cause);
+
+      const refusal = new DoctorStateMigrationRefusalError(receipts);
+      expect(refusal.failureFacts).toEqual([
+        expect.objectContaining({
+          check: "plugin-doctor-post-session-state",
+          code: "blocked-by-session-repair-failure",
+          message: expect.stringMatching(cause),
+        }),
+      ]);
+      expect(refusal.message).not.toContain(root);
+      expect(refusal.message).not.toContain("private stores");
+    },
+  );
 
   it("keeps non-lock session SQLite import failures fatal", async () => {
     runDoctorSessionSqlite.mockRejectedValueOnce(new Error("SQLite import failed"));

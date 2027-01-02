@@ -9,7 +9,7 @@ import { prepareChatHistoryFixture } from "../../../test-helpers/chat-activity-f
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { attachHistoryActivity } from "../chat-history-snapshot.ts";
-import { groupsOf } from "../chat-thread-fixtures.test-support.ts";
+import { groupsOf, nativeMessage } from "../chat-thread-fixtures.test-support.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import {
   createChatMessageHarness,
@@ -72,7 +72,6 @@ describe("grouped chat rendering", () => {
     const collect = createToolCall("collect", "agents_wait", {});
     const call = at(createAssistantMessage([collect]), 10);
     const result = at(createToolResultMessage("collect", "agents_wait", output), 30);
-    // Results carried inside the call message, including bounded ones that keep only receipts.
     const block = { type: "tool_result", id: "collect", name: "agents_wait", timestamp: 30 };
     const inline = (text: string, extra?: TestMessage) =>
       at(createAssistantMessage([collect, { ...block, text, ...extra }]), 10);
@@ -100,12 +99,10 @@ describe("grouped chat rendering", () => {
         { role: "user", content: "Collect the workers", timestamp: 1 },
         execution[0]!,
         say("Waiting here.", 20),
-        {
-          role: "user",
-          content: "Also check the summary.",
-          timestamp: 25,
-          __openclaw: { id: "steer", steerTargetRunId: "parent" },
-        },
+        nativeMessage("user", "Also check the summary.", 25, {
+          id: "steer",
+          steerTargetRunId: "parent",
+        }),
         ...execution.slice(1),
         receipt(worker.runId, 31),
         say("Read after collection.", 32),
@@ -113,12 +110,10 @@ describe("grouped chat rendering", () => {
         at(createAssistantMessage([createToolCall("collect-again", "agents_wait", {})]), 34),
         at(createToolResultMessage("collect-again", "agents_wait", output), 35),
         say("All collected.", 40, "final_answer"),
-        {
-          role: "user",
-          content: "Queued later request.",
-          timestamp: 28,
-          __openclaw: { id: "pending-next", kind: "pending-send" },
-        },
+        nativeMessage("user", "Queued later request.", 28, {
+          id: "pending-next",
+          kind: "pending-send",
+        }),
       ]);
       const text = harness.view.textContent!;
       const positions = [
@@ -162,7 +157,6 @@ describe("grouped chat rendering", () => {
           messages: [
             { role: "user", content: "Fix the composer", timestamp: 1 },
             createAssistantMessage("Handed off.", { timestamp: 2, runId: "ask" }),
-            // The first settle wakes the parent's run; the next one steers into it.
             receipt("child-one", 10, { runId: "announce:child-one" }),
             receipt("child-two", 11, { runId: "announce:child-one" }),
           ],
@@ -531,12 +525,15 @@ describe("grouped chat rendering", () => {
     expectCount(".chat-tool-msg-summary", 4);
   });
 
-  it("keeps one readable label for standalone tool results with duplicate names", async () => {
-    const message = createToolResultMessage("call-heartbeat", "heartbeat_respond", [
-      { type: "tool_result", name: "heartbeat_respond", text: "Acknowledged" },
-    ]);
+  function renderStandaloneResult(id: string, name: string, text: string, ...media: object[]) {
+    return renderToolMessage(
+      createToolResultMessage(id, name, [{ type: "tool_result", name, text }, ...media]),
+      { isToolMessageExpanded: () => false },
+    );
+  }
 
-    await renderToolMessage(message, { isToolMessageExpanded: () => false });
+  it("keeps one readable label for standalone tool results with duplicate names", async () => {
+    await renderStandaloneResult("call-heartbeat", "heartbeat_respond", "Acknowledged");
 
     const summary = requireElement(".chat-tool-msg-summary", HTMLButtonElement);
     expect(summary.textContent?.trim()).toBe("Heartbeat Respond");
@@ -588,15 +585,14 @@ describe("grouped chat rendering", () => {
     },
   );
 
+  function previewImage(alt: string) {
+    return { type: "image", data: "cG5n", mimeType: "image/png", alt };
+  }
+
   it.each(["image only", "text then image", "image then text"])(
     "keeps inspected images in tool details with %s",
     async (order) => {
-      const images = ["one", "two", "three"].map((alt) => ({
-        type: "image",
-        data: "cG5n",
-        mimeType: "image/png",
-        alt,
-      }));
+      const images = ["one", "two", "three"].map(previewImage);
       const imageCall = createToolCall("inspect", "view_image", {
         path: "/tmp/avatar-previews.png",
       });
@@ -671,10 +667,7 @@ describe("grouped chat rendering", () => {
       createToolResultMessage(
         id,
         "view_image",
-        [
-          { type: "text", text: "Inspection completed" },
-          { type: "image", data: "cG5n", mimeType: "image/png", alt: id },
-        ],
+        [{ type: "text", text: "Inspection completed" }, previewImage(id)],
         { timestamp: ++timestamp, isError: false },
       ),
     ];
@@ -700,8 +693,6 @@ describe("grouped chat rendering", () => {
   });
 
   it.each([false, true])("names subagent lifecycle rows (tool search: %s)", async (dispatched) => {
-    // Tool search records each call twice: the dispatch envelope and the nested call
-    // that carries the activity. Rows present the nested call, never the envelope.
     const runId = "run-1";
     const text = (value: unknown) => [{ type: "text", text: JSON.stringify(value) }];
     const messages = (
@@ -799,7 +790,6 @@ describe("grouped chat rendering", () => {
   it.each([false, true])(
     "keeps a collection wait visible when an ID returned an error (persisted: %s)",
     async (persisted) => {
-      // A capped result keeps only the compact error count recorded before the cap.
       const worker = {
         runId: "done",
         sessionKey: "agent:main:subagent:worker",
@@ -839,7 +829,7 @@ describe("grouped chat rendering", () => {
       [
         toolResultGroup("call-image", "image", [
           { type: "text", text: "Generated image" },
-          { type: "image", data: "cG5n", mimeType: "image/png", alt: "Generated preview" },
+          previewImage("Generated preview"),
         ]),
       ],
       { isToolMessageExpanded: () => true },
@@ -853,13 +843,8 @@ describe("grouped chat rendering", () => {
   });
 
   it("keeps omitted media visible beside a standalone tool result", async () => {
-    await renderToolMessage(
-      createToolResultMessage("call-history-image", "read_file", [
-        { type: "tool_result", name: "read_file", text: "Read completed" },
-        { type: "image", omitted: true, bytes: 2048 },
-      ]),
-      { isToolMessageExpanded: () => false },
-    );
+    const omitted = { type: "image", omitted: true, bytes: 2048 };
+    await renderStandaloneResult("call-history-image", "read_file", "Read completed", omitted);
     expectPresent(".chat-tool-msg-summary");
     expect(harness.view.textContent).toContain("Omitted from history");
     expect(harness.view.textContent).toContain("2.0 KB");

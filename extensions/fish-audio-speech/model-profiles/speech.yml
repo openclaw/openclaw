@@ -1,0 +1,15 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: fish-audio-speech
+extends: openclaw/base
+appliesTo:
+  providers: [fish-audio]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        outputFormat: mp3

@@ -56,7 +56,6 @@ it.each([false, true])(
     vi.spyOn(Atomics, "wait").mockImplementation((_array, _index, _value, timeout) => {
       if (stage === "commit" && !delayed) {
         delayed = true;
-        // Delay the host decision, not SQL; no wall-clock wait is needed.
         expect(() => competitor.exec("BEGIN IMMEDIATE")).toThrow("database is locked");
         now += 20_537_000_000n;
         if (timeout === undefined) {

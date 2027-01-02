@@ -1,5 +1,3 @@
-// Transcript projection reconciliation owner. Startup maintenance runs after ready;
-// request paths may wait boundedly for their session's projection.
 import { randomUUID } from "node:crypto";
 import { setImmediate as yieldToGateway, setTimeout as delay } from "node:timers/promises";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
@@ -13,8 +11,11 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { recordWorkerMessage } from "../../infra/worker-message-metrics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
-import { AgentDatabaseExecutionAdmissionClosedError } from "../../state/agent-database-admission-error.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import {
+  AgentDatabaseExecutionAdmissionClosedError,
+  AgentDatabaseExecutionCaptureRetiredError,
+} from "../../state/agent-database-admission-error.js";
 import { TRANSCRIPT_PLANNER_LEASE_PREFIX } from "../../state/openclaw-agent-db-contract.js";
 import {
   borrowOpenClawAgentDatabase,
@@ -61,6 +62,7 @@ import {
   type ReconcileDatabaseOptions,
 } from "./session-transcript-projection-writer.js";
 import {
+  TranscriptLeaseCleanupError,
   finishSessionTranscriptReconcileTask,
   isSessionTranscriptReconcileWorkerPoolClosing,
   runSessionTranscriptReconcileOperation,
@@ -82,13 +84,24 @@ const RECONCILE_RETRY_BACKOFF_MS: readonly number[] = [0, 50, 200, 500, 1_000];
 type RunningReconcile = {
   assertCurrent?: () => void;
   pending: boolean;
-  projections: Map<string, Deferred>;
+  projectionWaiters: Map<string, Set<() => void>>;
   signal?: AbortSignal;
   preferredSessionId?: string;
   promise?: Promise<SessionTranscriptReconcileResult>;
 };
 
 const runningReconciles = new Map<string, RunningReconcile>();
+
+function publishProjectionReady(running: RunningReconcile | undefined, sessionId: string): void {
+  const waiters = running?.projectionWaiters.get(sessionId);
+  if (!waiters) {
+    return;
+  }
+  running?.projectionWaiters.delete(sessionId);
+  for (const resolve of waiters) {
+    resolve();
+  }
+}
 
 export type SessionTranscriptReconcileResult = {
   reconciledSessions: number;
@@ -101,11 +114,13 @@ export function reconcileRewrittenTranscriptIndex(
   database: OpenClawAgentDatabase,
   sessionId: string,
   rebuildSynchronously: boolean,
+  onProjectionReconcileNeeded?: () => void,
 ): void {
-  // Dirty state revokes prepared claims and hides old rows; reconcile alone owns their deletion.
   markSessionTranscriptIndexDirtyInTransaction(database.db, sessionId);
   if (rebuildSynchronously) {
     reconcileSessionTranscriptIndexInTransaction(database.db, sessionId);
+  } else if (onProjectionReconcileNeeded) {
+    onProjectionReconcileNeeded();
   } else {
     scheduleTranscriptProjectionReconcile(database, sessionId, true, {});
   }
@@ -120,7 +135,6 @@ export function scheduleTranscriptProjectionReconcile(
   if (!projectionNeedsRebuild || options.scheduleProjectionReconcile === false) {
     return;
   }
-  // Dirty state is durable: a missed post-commit kick is recovered by startup/search reconciliation.
   deferOpenClawAgentPostCommitPublication(database, (databaseOptions) =>
     startSessionTranscriptIndexReconcile({
       ...databaseOptions,
@@ -129,7 +143,6 @@ export function scheduleTranscriptProjectionReconcile(
   );
 }
 
-/** Prepares full trees off-thread, then commits bounded chunks through the runtime writer owner. */
 export async function reconcileSessionTranscriptIndexes(
   params: SessionTranscriptReconcileParams,
 ): Promise<SessionTranscriptReconcileResult> {
@@ -157,10 +170,7 @@ export async function reconcileSessionTranscriptIndexes(
         prepared.assertCurrent?.();
         execution?.assertCurrent();
         startPreparedSessionTranscriptIndexReconcile(prepared);
-      } catch {
-        // Refused continuation admission cannot replace acknowledged publication receipts.
-        // The next owner rediscovers the remaining durable projection work.
-      }
+      } catch {}
     }
     return { reconciledSessions: result.reconciledSessions };
   } finally {
@@ -174,9 +184,38 @@ async function reconcilePreparedTranscriptIndexes(
   execution?: OpenClawAgentDatabaseExecution,
 ): Promise<PreparedReconcileResult> {
   let reconciledSessions = 0;
+  let backlog: "backlog" | "defer-rebuilt" | "retry-last" = "backlog";
+  if (params.preferredSessionId) {
+    try {
+      const result = await reconcilePreparedTranscriptIndexesPass(
+        params,
+        operation,
+        "opened",
+        execution,
+      );
+      reconciledSessions += result.reconciledSessions;
+      if (result.reconciledSessions > 0) {
+        backlog = "defer-rebuilt";
+      }
+    } catch (error) {
+      if (error instanceof TranscriptLeaseCleanupError) {
+        throw error;
+      }
+      operation.signal.throwIfAborted();
+      params.assertCurrent?.();
+      execution?.assertCurrent();
+      backlog = "retry-last";
+      log.warn("Opened session transcript rebuild failed; continuing with other sessions");
+    }
+  }
   while (true) {
     operation.signal.throwIfAborted();
-    const result = await reconcilePreparedTranscriptIndexesPass(params, operation, execution);
+    const result = await reconcilePreparedTranscriptIndexesPass(
+      params,
+      operation,
+      backlog,
+      execution,
+    );
     reconciledSessions += result.reconciledSessions;
     if (!result.yielded) {
       return { reconciledSessions, pending: result.pending };
@@ -187,6 +226,7 @@ async function reconcilePreparedTranscriptIndexes(
 async function reconcilePreparedTranscriptIndexesPass(
   params: PreparedReconcileParams,
   operation: SessionTranscriptReconcileOperation,
+  phase: "opened" | "backlog" | "defer-rebuilt" | "retry-last",
   execution?: OpenClawAgentDatabaseExecution,
 ): Promise<ReconcilePassResult> {
   operation.signal.throwIfAborted();
@@ -210,6 +250,7 @@ async function reconcilePreparedTranscriptIndexesPass(
     | undefined;
   let publication: ProjectionPublisher | undefined;
   let releaseDatabase: (() => void) | undefined;
+  const opened = phase === "opened" ? params.preferredSessionId : undefined;
   let sessionIds: string[];
   let pending = false;
   try {
@@ -231,11 +272,17 @@ async function reconcilePreparedTranscriptIndexesPass(
       publication = {
         execute: (command) => client.execute(command, assertCurrent, { signal: operation.signal }),
       };
-      const status = await readTranscriptIndexBacklog(client, assertCurrent, operation.signal);
-      sessionIds = status.sessionIds;
-      pending = status.hasMore;
-      if (sessionIds.length === 0) {
-        return { reconciledSessions: 0, pending, yielded: false };
+      if (opened !== undefined) {
+        sessionIds = [opened];
+      } else {
+        const status = await readTranscriptIndexBacklog(
+          databaseOptions,
+          client,
+          assertCurrent,
+          operation.signal,
+        );
+        sessionIds = status.sessionIds;
+        pending = status.hasMore;
       }
     } else {
       operation.signal.throwIfAborted();
@@ -243,25 +290,37 @@ async function reconcilePreparedTranscriptIndexesPass(
         databaseOptions,
         "sessions.transcript-index.preflight",
         (database) => {
-          deleteOrphanedTranscriptIndexRowsInTransaction(database.db);
-          const candidates = listSessionsNeedingTranscriptIndexReconcile(database.db);
+          let candidates: string[];
+          if (opened !== undefined) {
+            candidates = [opened];
+          } else {
+            deleteOrphanedTranscriptIndexRowsInTransaction(database.db);
+            candidates = listSessionsNeedingTranscriptIndexReconcile(database.db);
+          }
           if (candidates.length > 0) {
             releaseDatabase = borrowOpenClawAgentDatabase(databaseOptions).release;
           }
           return candidates;
         },
       );
-      if (sessionIds.length === 0) {
-        return { reconciledSessions: 0, pending, yielded: false };
-      }
     }
     const preferred = params.preferredSessionId;
-    if (preferred && sessionIds.includes(preferred)) {
-      sessionIds = [preferred, ...sessionIds.filter((sessionId) => sessionId !== preferred)];
+    if (preferred && phase !== "opened" && sessionIds.includes(preferred)) {
+      const others = sessionIds.filter((id) => id !== preferred);
+      if (phase === "defer-rebuilt") {
+        sessionIds = others;
+        pending = true;
+      } else {
+        sessionIds = phase === "retry-last" ? [...others, preferred] : [preferred, ...others];
+      }
+    }
+    if (sessionIds.length === 0) {
+      return { reconciledSessions: 0, pending, yielded: false };
     }
     const input: SessionTranscriptReconcileWorkerInput = {
       mode: "disk",
       sessionIds,
+      skipCurrent: opened !== undefined,
       leaseId: `${TRANSCRIPT_PLANNER_LEASE_PREFIX}${randomUUID()}`,
       agentId: params.agentId,
       path: databasePath,
@@ -302,9 +361,11 @@ async function reconcilePreparedTranscriptIndexesPass(
               settle(() => reject(new Error("session transcript reconcile worker ended mid-plan")));
               return;
             }
+            if (opened !== undefined) {
+              settle(() => resolve({ reconciledSessions, pending, yielded: false }));
+              return;
+            }
             try {
-              // Finalized receipts survive retirement before new cleanup admission.
-              // A later preflight still detects and removes derived orphan rows.
               if (publicationClient) {
                 if (!operation.signal.aborted) {
                   const status = await drainTranscriptIndexStatus(() =>
@@ -322,7 +383,6 @@ async function reconcilePreparedTranscriptIndexesPass(
                 );
               }
             } catch (error) {
-              // Only a refused cleanup admission preserves earlier receipts; SQL failures still fail.
               if (
                 !operation.signal.aborted ||
                 error instanceof AggregateError ||
@@ -345,6 +405,7 @@ async function reconcilePreparedTranscriptIndexesPass(
                 databaseOptions,
                 message.plan,
                 publication,
+                task.noteProgress,
               );
               worker.postMessage({ accepted: active !== undefined, type: "continue" }, []);
               recordWorkerMessage("admission", "to_worker");
@@ -364,9 +425,7 @@ async function reconcilePreparedTranscriptIndexesPass(
               active = undefined;
               if (finalized) {
                 reconciledSessions += 1;
-                const projections = runningReconciles.get(databasePath)?.projections;
-                projections?.get(message.sessionId)?.resolve();
-                projections?.delete(message.sessionId);
+                publishProjectionReady(runningReconciles.get(databasePath), message.sessionId);
               }
               worker.postMessage(
                 {
@@ -408,7 +467,6 @@ async function reconcilePreparedTranscriptIndexesPass(
         });
         void task.completion.then(
           async () => {
-            // Port closure follows its queued messages, unlike the pool's separate result port.
             await task.closed;
             if (!terminalReceived) {
               settle(() =>
@@ -437,7 +495,6 @@ async function reconcilePreparedTranscriptIndexesPass(
   }
 }
 
-/** Starts one deferred reconcile. No transcript rows are read on the caller's stack. */
 export function startSessionTranscriptIndexReconcile(
   input: SessionTranscriptReconcileParams,
 ): void {
@@ -459,15 +516,13 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
   const key = resolveOpenClawAgentSqlitePath(params);
   const running = runningReconciles.get(key);
   if (running) {
-    // The active pass snapshots dirty sessions. Latch later writes so it
-    // rescans before ownership is released instead of losing their work.
     running.pending = true;
     running.preferredSessionId ??= params.preferredSessionId;
     return;
   }
   const state: RunningReconcile = {
     pending: false,
-    projections: new Map(),
+    projectionWaiters: new Map(),
     ...(params.preferredSessionId ? { preferredSessionId: params.preferredSessionId } : {}),
   };
   state.assertCurrent = () => {
@@ -493,12 +548,10 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
           const result = await reconcilePreparedTranscriptIndexes(pass, operation, execution);
           reconciledSessions += result.reconciledSessions;
           state.pending ||= result.pending;
-          // Sustained writes can outpace rebuilding; bound the repeated parsing cost.
           if (state.pending) {
             await delay(computeBackoffSchedule(RECONCILE_RETRY_BACKOFF_MS, ++retryCount));
           }
         } while (state.pending);
-        // New work gets its own operation while the completed one releases its resources.
         runningReconciles.delete(key);
         return { reconciledSessions };
       } finally {
@@ -514,24 +567,23 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
     }
     const projection = readFinalSessionTranscriptProjection(change);
     if (projection) {
-      state.projections.get(projection.sessionId)?.resolve();
-      state.projections.delete(projection.sessionId);
+      publishProjectionReady(state, projection.sessionId);
     }
   });
   const pending = accepted
     .catch((error: unknown) => {
-      // Failed background work is rediscovered by the next request or restart.
       log.warn(
-        `session transcript reconcile failed agent=${params.agentId} error=${error instanceof Error ? error.message : String(error)}`,
+        error instanceof TranscriptLeaseCleanupError
+          ? error.message
+          : "Session transcript reconcile failed",
       );
       return { reconciledSessions: 0 };
     })
     .finally(() => {
       stopProjection();
-      for (const projection of state.projections.values()) {
-        projection.resolve();
+      for (const sessionId of state.projectionWaiters.keys()) {
+        publishProjectionReady(state, sessionId);
       }
-      state.projections.clear();
       if (runningReconciles.get(key) === state) {
         runningReconciles.delete(key);
       }
@@ -554,7 +606,6 @@ export function isSessionTranscriptIndexReconcileRunning(
   return runningReconciles.has(resolveOpenClawAgentSqlitePath(params));
 }
 
-/** Test and maintenance wait hook for an already-scheduled reconcile. */
 export async function waitForSessionTranscriptIndexReconcile(
   params: OpenClawAgentDatabaseOptions,
 ): Promise<void> {
@@ -569,7 +620,6 @@ export async function waitForSessionTranscriptIndexReconcile(
   await runningReconciles.get(resolveOpenClawAgentSqlitePath(params))?.promise;
 }
 
-/** Test and maintenance drain for scheduled reconciles owned by one state directory. */
 export async function waitForSessionTranscriptIndexReconcilesInStateDir(
   stateDir: string,
 ): Promise<void> {
@@ -580,12 +630,10 @@ export async function waitForSessionTranscriptIndexReconcilesInStateDir(
     if (owners.length === 0) {
       return;
     }
-    // Handoffs and other fixture databases may register owners while this batch settles.
     await Promise.all(owners);
   }
 }
 
-/** Waits only until the requested session's scheduled projection rebuild settles. */
 export async function waitForSessionTranscriptProjection(
   scope: SessionTranscriptReadScope,
   abortSignal?: AbortSignal,
@@ -595,12 +643,27 @@ export async function waitForSessionTranscriptProjection(
     return;
   }
   const resolved = resolveSqliteTranscriptReadScope(scope);
+  if (runningReconciles.size === 0) {
+    return;
+  }
   const databaseOptions = prepareReconcileParams(toDatabaseOptions(resolved));
   return waitForPreparedSessionTranscriptProjection(
     resolved.sessionId,
     databaseOptions,
     abortSignal,
   );
+}
+
+export async function catchUpSessionTranscriptIndexes(
+  input: OpenClawAgentDatabaseOptions,
+  sessionIds: readonly string[],
+  signal: AbortSignal,
+): Promise<void> {
+  const params = prepareReconcileParams(input);
+  for (const sessionId of sessionIds) {
+    startSessionTranscriptIndexReconcile({ ...params, preferredSessionId: sessionId });
+    await waitForPreparedSessionTranscriptProjection(sessionId, params, signal);
+  }
 }
 
 export async function waitForPreparedSessionTranscriptProjection(
@@ -613,27 +676,44 @@ export async function waitForPreparedSessionTranscriptProjection(
   if (!running) {
     return;
   }
-  // Subscribe before the initial read so a committed projection cannot be missed during it.
-  let projection = running.projections.get(sessionId);
-  if (!projection) {
-    projection = createDeferredCore();
-    running.projections.set(sessionId, projection);
+  let waiters = running.projectionWaiters.get(sessionId);
+  if (!waiters) {
+    waiters = new Set();
+    running.projectionWaiters.set(sessionId, waiters);
   }
+  const { promise, resolve } = createDeferredCore();
+  waiters.add(resolve);
   try {
     abortSignal?.throwIfAborted();
-    // Revoked work retains its close fence until settlement; wait before admitting a reader.
     if (!running.signal?.aborted) {
       running.assertCurrent?.();
-      if (!(await readSessionTranscriptProjectionStatus(databaseOptions, sessionId, abortSignal))) {
-        return;
+      try {
+        if (
+          !(await readSessionTranscriptProjectionStatus(databaseOptions, sessionId, abortSignal))
+        ) {
+          return;
+        }
+      } catch (error) {
+        // Closing the database can revoke this pass during the async identity check.
+        // Join its existing waiter without opening a successor or losing caller cancellation.
+        if (
+          !running.signal?.aborted ||
+          !(error instanceof AgentDatabaseExecutionCaptureRetiredError)
+        ) {
+          throw error;
+        }
       }
     }
-    await racePromiseWithAbortSignal(projection.promise, abortSignal);
+    await racePromiseWithAbortSignal(promise, abortSignal);
   } catch (error) {
-    // Worker reads and publication waits expose the same cancellation shape.
     if (abortSignal?.aborted && error === abortSignal.reason) {
       throw createAbortError("Operation aborted", { cause: error });
     }
     throw error;
+  } finally {
+    waiters.delete(resolve);
+    if (waiters.size === 0 && running.projectionWaiters.get(sessionId) === waiters) {
+      running.projectionWaiters.delete(sessionId);
+    }
   }
 }

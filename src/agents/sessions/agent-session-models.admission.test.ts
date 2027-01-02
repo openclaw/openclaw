@@ -200,7 +200,6 @@ describe("model transitions after SQLite write admission", () => {
     releases.push(gate.release);
     const done = track(runOpenClawAgentWriteAdmission(options, gate.wait));
     await gate.entered;
-    // Callers resume in their own async context, not the reserved owner's reentrant context.
     return { release: gate.release, done };
   }
 
@@ -699,7 +698,6 @@ describe("model transitions after SQLite write admission", () => {
     await hookEntered.promise;
     await reservation.done;
 
-    // A separate caller must finish while the first transition's extension hook is still pending.
     await track(session.setModel(startModel));
     expect(session.thinkingLevel).toBe("off");
     expect(readModelChanges()).toEqual([startModel.id, nextModel.id, startModel.id]);

@@ -26,20 +26,29 @@ import {
   nativeWorktreeFilesystem,
   prepareWorktreeFilesystemMutation,
 } from "../../agents/worktrees/filesystem-native.js";
-import { requireGit, runGit } from "../../agents/worktrees/git.js";
+import { requireGit, runGit, worktreePathExists } from "../../agents/worktrees/git.js";
 import {
   recordWorktreeTemplateProbeFailure,
   setWorktreePreparationTemplate,
   timeWorktreePreparationPhase,
 } from "../../agents/worktrees/preparation-timing.js";
 import { acquireWorktreeRunLease } from "../../agents/worktrees/run-lease.js";
-import { prepareWorktreeTemplate } from "../../agents/worktrees/template-cache.js";
 import {
+  prepareWorktreeTemplate,
+  retainWorktreeTemplate,
+  type PreparedWorktreeTemplate,
+} from "../../agents/worktrees/template-cache.js";
+import {
+  listTemplatesAsync,
+  readTemplateAsync,
   readTemplateManifest,
   prepareTemplateManifest,
   type TemplateManifest,
 } from "../../agents/worktrees/template-registry-async.js";
-import type { WorktreeTemplateRecord } from "../../agents/worktrees/template-registry.js";
+import {
+  worktreeTemplateMutationKey,
+  type WorktreeTemplateRecord,
+} from "../../agents/worktrees/template-registry.js";
 import { prepareSessionSourceEffect } from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { root as fsRoot } from "../../infra/fs-safe.js";
@@ -50,12 +59,25 @@ import {
   prepareLocalWorkspaceCheckout,
   type LocalWorkspaceTemplateCloneOptions,
 } from "./local-workspace-checkout.js";
+import { requestLocalWorkspaceTemplate } from "./local-workspace-prewarm.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { captureTemplateWorkspaceManifest } from "./workspace-manifest-worker.js";
 import { buildCacheInputPaths, WORKSPACE_PATH_EXCLUSIONS_JS } from "./workspace-path-exclusions.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 const TEMPLATE_PHASE = "attempt.setup.sandbox.workspace_selection.prepare.reconcile.template";
+const DEPENDENCY_INPUTS = [
+  ":(glob)**/pnpm-lock.yaml",
+  ":(glob)**/pnpm-workspace.yaml",
+  ":(glob)**/package.json",
+  ":(glob)**/package.json5",
+  ":(glob)**/package.yaml",
+  ":(glob)**/.npmrc",
+  ":(glob)**/.pnpmfile.*",
+  ":(glob)**/.gitattributes",
+  ":(glob)**/*.patch",
+  ":(glob)**/*.diff",
+];
 
 async function hasContainedVirtualStore(directory: string, workdir: string): Promise<boolean> {
   try {
@@ -68,7 +90,6 @@ async function hasContainedVirtualStore(directory: string, workdir: string): Pro
     if (!isRecord(manifest) || typeof manifest.virtualStoreDir !== "string") {
       return false;
     }
-    // pnpm records this relative to node_modules, or as an absolute guest path.
     const modules = path.posix.resolve(workdir, "node_modules");
     const relative = path.posix.relative(
       modules,
@@ -80,7 +101,6 @@ async function hasContainedVirtualStore(directory: string, workdir: string): Pro
   }
 }
 
-/** Only dependencies may survive installation; repository setup outputs remain private. */
 async function validateTemplate(
   directory: string,
   commit: string,
@@ -136,7 +156,6 @@ async function validateTemplate(
         if (field.startsWith("# ")) {
           continue;
         }
-        // Tracked source, including the frozen lockfile and ignore rules, is immutable.
         if (!field.startsWith("! ") && !field.startsWith("? ")) {
           return false;
         }
@@ -152,8 +171,6 @@ async function validateTemplate(
         const modulesIndex = parts.indexOf("node_modules");
         if (modulesIndex !== -1 && mode !== "source-only") {
           const modules = await fs.lstat(path.join(directory, ...parts.slice(0, modulesIndex + 1)));
-          // Git can report the directory, ignored children, or unignored packages.
-          // The generated directory boundary owns eligibility, not its ignore spelling.
           if (!modules.isDirectory()) {
             return false;
           }
@@ -176,6 +193,7 @@ type LocalWorkspaceTemplateParams = {
   sandbox: SandboxConfig;
   identity?: SandboxDependencyTemplateIdentity;
   backgroundUsedAt?: number;
+  requestForAgent?: string;
   buildCacheInputs: string[];
   guard: Pick<WorktreeAllocationGuard, "commitGuard" | "waitBudget"> &
     Pick<WorktreeFilesystemOptions, "workerAuthority" | "idleIoPriority"> & {
@@ -187,7 +205,6 @@ function sandboxTemplateCacheKey(commonDir: string, templateRoot: string, identi
   return digest(`sandbox-v1\n${commonDir}\n${templateRoot}\n${identity}`);
 }
 
-/** The returned template retains its generation until the caller settles its clone. */
 export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTemplateParams) {
   using _ = observeDiagnosticsTimelinePhases(`${TEMPLATE_PHASE}.select`);
   return await timeWorktreePreparationPhase("templatePrepare", () => selectTemplate(params));
@@ -225,6 +242,7 @@ export async function prepareLocalWorkspaceProjectionTemplate(
     }
     prepared = await prepareLocalWorkspaceTemplate({
       ...inputs,
+      requestForAgent: owner.agentId,
       source: owner.worktree.path,
       repoRoot: owner.worktree.repoRoot,
       temporaryRoot,
@@ -254,6 +272,256 @@ export async function prepareLocalWorkspaceProjectionTemplate(
   }
 }
 
+async function retainReadyDependencyTemplate(
+  params: LocalWorkspaceTemplateParams,
+  selection: {
+    cacheKey: string;
+    backend: string;
+    contentKey: (commit: string) => string;
+    templates: readonly WorktreeTemplateRecord[];
+  },
+  gitOptions: NonNullable<Parameters<typeof runGit>[2]>,
+) {
+  const { env, guard, source, baseCommit } = params;
+  const { cacheKey, backend, contentKey } = selection;
+  const exactKey = contentKey(baseCommit);
+  const preferred = await readTemplateAsync(
+    env,
+    cacheKey,
+    guard.commitGuard,
+    exactKey,
+    guard.workerAuthority,
+  );
+  const exact =
+    preferred?.status === "ready" &&
+    preferred.backend === backend &&
+    preferred.contentKey === exactKey &&
+    (await worktreePathExists(path.join(preferred.path, "node_modules", ".modules.yaml")))
+      ? preferred
+      : undefined;
+  const generations = selection.templates
+    .filter((row) => worktreeTemplateMutationKey(row.cacheKey) === cacheKey)
+    .toSorted((left, right) => right.createdAt - left.createdAt);
+  const candidates = generations.filter(
+    (row) => row.contentKey === contentKey(row.sourceCommit) && row.contentKey !== exactKey,
+  );
+  const retain = (candidate: WorktreeTemplateRecord) => {
+    guard.signal.throwIfAborted();
+    return retainWorktreeTemplate(
+      env,
+      { cacheKey, backend, contentKey: candidate.contentKey, now: Date.now() },
+      guard.commitGuard,
+      undefined,
+      guard.workerAuthority,
+    );
+  };
+  // Any ready generation beats a full copy: the clone moves its source to the selected commit.
+  // Accepted: its node_modules can predate the selected commit until the agent reinstalls. A
+  // changed lockfile triggers the turn's reinstall notice; a changed install input the lockfile
+  // does not record (for example .npmrc) does not.
+  // Checking out across a .gitattributes change leaves unchanged files in their old form, so
+  // those generations are skipped.
+  const newest = async () => {
+    for (const generation of generations) {
+      const attributes = await withWorktreeGitConfig(source, true, gitOptions, (git) =>
+        git.run(
+          source,
+          [
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--no-renames",
+            "--name-only",
+            generation.sourceCommit,
+            baseCommit,
+            "--",
+            ":(glob)**/.gitattributes",
+          ],
+          gitOptions,
+        ),
+      );
+      if (
+        attributes.code !== 0 ||
+        attributes.termination !== "exit" ||
+        attributes.stdoutTruncatedBytes ||
+        attributes.stdout.trim()
+      ) {
+        continue;
+      }
+      const record = await retain(generation);
+      if (record) {
+        return { record, stale: true };
+      }
+    }
+    return undefined;
+  };
+  if (!exact && candidates.length === 0) {
+    return await newest();
+  }
+  const [sourceDependentInstall, installFiles] = await Promise.all([
+    runGit(
+      source,
+      [
+        "grep",
+        "-q",
+        "-i",
+        "-E",
+        "-e",
+        "pnpm[-_]?file|patched[-_]?dependencies|only[-_]?built[-_]?dependencies[-_]?file|(^|[^[:alnum:]_])file:",
+        "-e",
+        `(^|[[:space:]"'{,])(directories|pnpm:devPreinstall|preinstall|install|postinstall|preprepare|prepare|postprepare)["']?[[:space:]]*:`,
+        baseCommit,
+        "--",
+        ":(glob)**/.npmrc",
+        "pnpm-workspace.yaml",
+        ":(glob)**/package.json",
+        ":(glob)**/package.json5",
+        ":(glob)**/package.yaml",
+        ":(glob)**/pnpm-lock.yaml",
+      ],
+      gitOptions,
+    ),
+    runGit(
+      source,
+      [
+        "ls-tree",
+        baseCommit,
+        "--",
+        "pnpm-lock.yaml",
+        ".pnpmfile.cjs",
+        ".pnpmfile.mjs",
+        ".pnpmfile.js",
+      ],
+      gitOptions,
+    ),
+  ]);
+  const requireUnchangedSource =
+    sourceDependentInstall.code !== 1 ||
+    sourceDependentInstall.termination !== "exit" ||
+    installFiles.code !== 0 ||
+    installFiles.termination !== "exit" ||
+    !/^100(?:644|755) blob [0-9a-f]+\tpnpm-lock\.yaml$/u.test(installFiles.stdout.trimEnd());
+  const paths = requireUnchangedSource ? [] : DEPENDENCY_INPUTS;
+  const diff = ["diff", "--quiet", "--no-ext-diff", "--no-textconv"];
+  const [tracked, untracked] = await withWorktreeGitConfig(source, true, gitOptions, (git) =>
+    Promise.all([
+      git.run(source, ["--no-optional-locks", ...diff, baseCommit, "--", ...paths], gitOptions),
+      git.run(
+        source,
+        [
+          "ls-files",
+          "-z",
+          "--others",
+          "--exclude-standard",
+          "--",
+          ...paths,
+          ":(glob,exclude)**/node_modules/**",
+        ],
+        gitOptions,
+      ),
+    ]),
+  );
+  if (
+    tracked.code !== 0 ||
+    tracked.termination !== "exit" ||
+    untracked.code !== 0 ||
+    untracked.termination !== "exit" ||
+    untracked.stdout ||
+    untracked.stdoutTruncatedBytes
+  ) {
+    return await newest();
+  }
+  if (exact) {
+    const record = await retain(exact);
+    if (record) {
+      return { record, stale: false };
+    }
+  }
+  for (const candidate of candidates) {
+    if (!(await worktreePathExists(path.join(candidate.path, "node_modules", ".modules.yaml")))) {
+      continue;
+    }
+    const older = await runGit(
+      source,
+      ["merge-base", "--is-ancestor", candidate.sourceCommit, baseCommit],
+      gitOptions,
+    );
+    if (older.code !== 0 || older.termination !== "exit") {
+      continue;
+    }
+    const unchanged = await runGit(
+      source,
+      [
+        ...diff,
+        candidate.sourceCommit,
+        baseCommit,
+        "--",
+        ...paths,
+        ...(requireUnchangedSource ? [] : [":(glob)**/node_modules/**"]),
+      ],
+      gitOptions,
+    );
+    if (unchanged.code === 0 && unchanged.termination === "exit") {
+      const record = await retain(candidate);
+      if (record) {
+        return { record, stale: false };
+      }
+    }
+  }
+  return await newest();
+}
+
+async function probeTemplateChanges(
+  source: string,
+  previousCommit: string,
+  baseCommit: string,
+  guard: WorktreeFilesystemOptions,
+) {
+  const result = await withWorktreeGitConfig(
+    source,
+    true,
+    {
+      signal: guard.signal,
+      beforeRun: guard.commitGuard,
+      idleIoPriority: guard.idleIoPriority,
+      stateOwnerPath: guard.workerAuthority?.stateOwnerPath,
+      env: { GIT_NO_REPLACE_OBJECTS: "1" },
+    },
+    (git) =>
+      git.run(
+        source,
+        [
+          "diff-tree",
+          "--no-commit-id",
+          "-r",
+          "--no-renames",
+          "--name-only",
+          "-z",
+          previousCommit,
+          baseCommit,
+          "--",
+        ],
+        { signal: guard.signal, killProcessTree: true },
+      ),
+  );
+  if (result.code !== 0 || result.termination !== "exit" || result.stdoutTruncatedBytes) {
+    return { failure: result };
+  }
+  const paths = result.stdout.split("\0");
+  if (paths.pop() !== "") {
+    return { failure: result };
+  }
+  return {
+    changedPaths: paths.some((entry) => path.posix.basename(entry) === ".gitattributes")
+      ? undefined
+      : paths,
+  };
+}
+
+function previousManifest({ rawManifest, manifestRef }: TemplateManifest, changedPaths: string[]) {
+  return { rawManifest, manifestRef, changedPaths };
+}
+
 async function selectTemplate(params: LocalWorkspaceTemplateParams) {
   const { guard } = params;
   const buildCacheInputs = [...buildCacheInputPaths(params.buildCacheInputs)].toSorted();
@@ -274,7 +542,6 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
         const prior =
           previousGeneration &&
           changedPaths &&
-          !changedPaths.some((entry) => path.posix.basename(entry) === ".gitattributes") &&
           (await readTemplateManifest(previousGeneration, policyKey));
         return await timeWorktreePreparationPhase("snapshot", () =>
           captureTemplateWorkspaceManifest(
@@ -283,7 +550,7 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
               baseCommit: record.sourceCommit,
               buildCacheInputs,
               captureFingerprints: record.backend === "sandbox-btrfs",
-              previous: prior && changedPaths ? { ...prior, changedPaths } : undefined,
+              previous: prior && changedPaths ? previousManifest(prior, changedPaths) : undefined,
             },
             options.signal,
             guard.idleIoPriority,
@@ -305,6 +572,7 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     beforeRun: guard.commitGuard,
     stateOwnerPath: guard.workerAuthority?.stateOwnerPath,
     killProcessTree: true,
+    env: { GIT_NO_REPLACE_OBJECTS: "1" },
   };
   const lockfile = await runGit(
     params.source,
@@ -317,6 +585,40 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     );
     return undefined;
   }
+  const commonDir = path.resolve(
+    params.source,
+    await requireGit(params.source, ["rev-parse", "--git-common-dir"], gitOptions),
+  );
+  const templateBackend = `sandbox-${backend.id}`;
+  const requestTemplate = (agentId: string, identityKey?: string) =>
+    requestLocalWorkspaceTemplate(
+      JSON.stringify([commonDir, params.templateRoot, params.baseCommit, agentId, identityKey]),
+      {
+        agentId,
+        repoRoot: params.repoRoot,
+        templateRoot: params.templateRoot,
+        baseCommit: params.baseCommit,
+        identityKey,
+      },
+    );
+  const templates =
+    params.requestForAgent === undefined
+      ? []
+      : (await listTemplatesAsync(params.env, guard.commitGuard, guard.workerAuthority)).filter(
+          (row) => row.status === "ready" && row.backend === templateBackend,
+        );
+  if (params.requestForAgent !== undefined) {
+    // The image identity needs the container engine, which can be slow to answer.
+    if (
+      !templates.some(
+        (row) => row.commonDir === commonDir && row.worktreeRoot === params.templateRoot,
+      )
+    ) {
+      requestTemplate(params.requestForAgent);
+      setWorktreePreparationTemplate("unavailable", { reason: "no-ready" });
+      return undefined;
+    }
+  }
   const identity =
     params.identity ??
     (await resolveSandboxDependencyTemplateIdentity(params.sandbox, {
@@ -327,12 +629,48 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     log.debug("sandbox dependency template skipped: local image identity unavailable");
     return undefined;
   }
-  const commonDir = path.resolve(
-    params.source,
-    await requireGit(params.source, ["rev-parse", "--git-common-dir"], gitOptions),
-  );
   const cacheKey = sandboxTemplateCacheKey(commonDir, params.templateRoot, identity.key);
-  const contentKey = digest(`${params.baseCommit}\n${digest(lockfile.stdout)}\n${identity.key}`);
+  const lockfileDigest = digest(lockfile.stdout);
+  const contentKeyFor = (commit: string) => digest(`${commit}\n${lockfileDigest}\n${identity.key}`);
+  const contentKey = contentKeyFor(params.baseCommit);
+  const selectedTemplate = async (record: PreparedWorktreeTemplate) => {
+    try {
+      const selected = {
+        record,
+        backend,
+        manifest: manifest ?? (await prepareManifest(record, guard)),
+      };
+      return {
+        record,
+        clone: (options: LocalWorkspaceTemplateCloneOptions) =>
+          cloneLocalWorkspaceTemplate(selected, options, buildCacheInputs),
+      };
+    } catch (error) {
+      await record.release(error);
+      throw error;
+    }
+  };
+  if (params.requestForAgent !== undefined) {
+    const selected = await retainReadyDependencyTemplate(
+      params,
+      { cacheKey, backend: templateBackend, contentKey: contentKeyFor, templates },
+      gitOptions,
+    );
+    const record = selected?.record;
+    if (!record || selected.stale) {
+      requestTemplate(params.requestForAgent, identity.key);
+    }
+    setWorktreePreparationTemplate(record ? "warm" : "unavailable", {
+      reason: !record
+        ? "no-ready"
+        : selected.stale
+          ? "stale-ready"
+          : record.sourceCommit === params.baseCommit
+            ? "ready"
+            : "compatible-ready",
+    });
+    return record && (await selectedTemplate(record));
+  }
   const prepareSource = async (
     directory: string,
     templateGuard: typeof guard,
@@ -371,7 +709,6 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     const result = await prepareSandboxDependencyTemplate({
       directory,
       cfg: params.sandbox,
-      // Refreshes retain the template row, but must not reuse its retired builder.
       scopeKey: randomUUID(),
       identity,
       idleIoPriority: templateGuard.idleIoPriority,
@@ -403,8 +740,6 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
         : "pnpm virtual store is outside node_modules or unavailable"
       : result.reason;
     log.warn(`sandbox dependency template using source-only fallback: ${reason}`);
-    // The builder has retired. Reuse its clean source only after removing every
-    // generated output; changed or unverified tracked bytes still need a fresh checkout.
     if (valid) {
       return;
     }
@@ -423,50 +758,29 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     commonDir,
     worktreeRoot: params.templateRoot,
     sourceCommit: params.baseCommit,
-    backend: `sandbox-${backend.id}`,
+    backend: templateBackend,
     requireSpace: (options) =>
       options.requireDiskSpace(
         [{ path: params.templateRoot, bytes: WORKTREE_SETUP_HEADROOM_BYTES }],
         "sandbox dependency template",
       ),
-    // Ready generations were validated after the builder stopped and have no writers.
     refresh: async (existing, preparing, templateOptions) => {
-      previousGeneration = existing;
-      // Retain exact commit identity: lifecycle scripts and local packages can consume
-      // any source file. Reinstall after advancing; only the full checkout is skipped.
-      const changed = await withWorktreeGitConfig(
+      const probe = await probeTemplateChanges(
         params.source,
-        true,
-        { ...gitOptions, signal: templateOptions.signal, beforeRun: templateOptions.commitGuard },
-        (git) =>
-          git.run(
-            params.source,
-            [
-              "diff-tree",
-              "--no-commit-id",
-              "-r",
-              "--no-renames",
-              "--name-only",
-              "-z",
-              existing.sourceCommit,
-              params.baseCommit,
-              "--",
-            ],
-            { signal: templateOptions.signal, killProcessTree: true },
-          ),
+        existing.sourceCommit,
+        params.baseCommit,
+        templateOptions,
       );
-      changedPaths =
-        changed.code === 0 && changed.termination === "exit" && !changed.stdoutTruncatedBytes
-          ? changed.stdout.split("\0").filter(Boolean)
-          : undefined;
+      changedPaths = probe.changedPaths;
       if (!changedPaths) {
-        recordWorktreeTemplateProbeFailure("diff-probe-failed", changed);
+        if (probe.failure) {
+          recordWorktreeTemplateProbeFailure("diff-probe-failed", probe.failure);
+        } else {
+          setWorktreePreparationTemplate(undefined, { refreshRejectReason: "attributes-changed" });
+        }
         return false;
       }
-      if (changedPaths.some((entry) => path.posix.basename(entry) === ".gitattributes")) {
-        setWorktreePreparationTemplate(undefined, { refreshRejectReason: "attributes-changed" });
-        return false;
-      }
+      previousGeneration = existing;
       await timeWorktreePreparationPhase("templateClone", () =>
         backend.cloneTemplate(existing.path, preparing.path, templateOptions),
       );
@@ -479,34 +793,17 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
       manifest = await prepareManifest(preparing, templateOptions);
     },
   });
-  if (!record) {
-    return undefined;
-  }
-  try {
-    const selected = {
-      record,
-      backend,
-      manifest: manifest ?? (await prepareManifest(record, guard)),
-    };
-    return {
-      ...selected,
-      clone: (options: LocalWorkspaceTemplateCloneOptions) =>
-        cloneLocalWorkspaceTemplate(selected, options),
-    };
-  } catch (error) {
-    await record.release(error);
-    throw error;
-  }
+  return record && (await selectedTemplate(record));
 }
 
-/** The caller holds worktree mutation before projection custody, matching removal's lock order. */
-export async function cloneLocalWorkspaceTemplate(
+async function cloneLocalWorkspaceTemplate(
   prepared: {
-    record: Pick<WorktreeTemplateRecord, "path">;
+    record: Pick<WorktreeTemplateRecord, "path" | "sourceCommit">;
     backend: WorktreeFilesystemBackend;
     manifest: TemplateManifest;
   },
   params: LocalWorkspaceTemplateCloneOptions,
+  buildCacheInputs: string[],
 ) {
   using _ = observeDiagnosticsTimelinePhases(`${TEMPLATE_PHASE}.clone`);
   const { record, backend } = prepared;
@@ -534,18 +831,43 @@ export async function cloneLocalWorkspaceTemplate(
     log.warn("sandbox dependency snapshot unavailable; using source-only checkout");
     return false;
   }
-  // This .git was host-created and read-only throughout installation; guests only
-  // receive the independent cloned metadata after its session branch is selected.
+  const clonedDevice =
+    backend.id === "btrfs" ? (await fs.stat(params.destination, { bigint: true })).dev : undefined;
   await requireGit(params.destination, ["branch", "-m", params.branch], {
     signal: guard.signal,
     beforeRun: guard.commitGuard,
     stateOwnerPath: guard.workerAuthority?.stateOwnerPath,
     killProcessTree: true,
   });
-  return {
-    ...prepared.manifest,
-    ...(backend.id === "btrfs"
-      ? { clonedDevice: (await fs.stat(params.destination, { bigint: true })).dev }
-      : {}),
-  };
+  if (record.sourceCommit === params.baseCommit) {
+    return { ...prepared.manifest, clonedDevice };
+  }
+  const { changedPaths } = await probeTemplateChanges(
+    params.source,
+    record.sourceCommit,
+    params.baseCommit,
+    guard,
+  );
+  await timeWorktreePreparationPhase("checkout", () =>
+    prepareLocalWorkspaceCheckout({
+      ...params,
+      retainedCommit: record.sourceCommit,
+      signal: guard.signal,
+      assertCurrent: guard.commitGuard,
+      workerAuthority: guard.workerAuthority,
+    }),
+  );
+  const manifest = await timeWorktreePreparationPhase("snapshot", () =>
+    captureTemplateWorkspaceManifest(
+      {
+        root: params.destination,
+        baseCommit: params.baseCommit,
+        buildCacheInputs,
+        captureFingerprints: clonedDevice !== undefined,
+        previous: changedPaths ? previousManifest(prepared.manifest, changedPaths) : undefined,
+      },
+      guard.signal,
+    ),
+  );
+  return { ...manifest, clonedDevice };
 }

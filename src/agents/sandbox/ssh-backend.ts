@@ -1,4 +1,3 @@
-/** Static SSH adapter and management hooks for the shared remote-shell workspace owner. */
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import type {
   CreateSandboxBackendParams,
@@ -6,6 +5,8 @@ import type {
   SandboxBackendManager,
 } from "./backend.types.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { retainSandboxContainerUsage } from "./container-usage.js";
+import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
   createRemoteShellSandboxBackend,
   resolveRemoteShellRuntimePaths as resolveSshRuntimePaths,
@@ -55,7 +56,6 @@ async function runSshRuntimeManagement(
   }
 }
 
-/** SSH backend lifecycle hooks for probing and removing remote sandbox copies. */
 export const sshSandboxBackendManager: SandboxBackendManager = {
   async describeRuntime(params) {
     const { cfg, result } = await runSshRuntimeManagement(params, "describe");
@@ -92,9 +92,24 @@ async function createSshSandboxBackendInternal(
     preprovisionedWorkdir,
     prepareCurrent: guard?.prepareHost,
     createSession: async (): Promise<RemoteShellSandboxSession> => {
-      const session = await createSshSandboxSessionFromSettings({ ...params.cfg.ssh, target });
+      await using resources = new AsyncDisposableStack();
+      if (
+        !preprovisionedWorkdir &&
+        params.cfg.workspaceAccess === "rw" &&
+        params.skillsWorkspaceDir
+      ) {
+        const { scopeKey, workspaceDir } = params;
+        resources.use(await acquireSandboxRuntimeUse({ scopeKey, workspaceDir }));
+        resources.defer(retainSandboxContainerUsage(scopeKey));
+        params.assertRuntimeCurrent?.();
+      }
+      const session = resources.adopt(
+        await createSshSandboxSessionFromSettings({ ...params.cfg.ssh, target }),
+        disposeSshSandboxSession,
+      );
       session.assertCurrent = params.assertRuntimeCurrent;
       session.prepareCurrent = guard?.prepareHost;
+      const lifetime = resources.move();
       return {
         runCommand: (command) => runSshSandboxCommand({ ...command, session }),
         uploadDirectory: (upload) => uploadDirectoryToSshTarget({ ...upload, session }),
@@ -102,13 +117,12 @@ async function createSshSandboxBackendInternal(
           ...(await prepareSshSandboxExec({ ...exec, session })),
           env: sanitizeEnvVars(process.env).allowed,
         }),
-        dispose: () => disposeSshSandboxSession(session),
+        dispose: () => lifetime.disposeAsync(),
       };
     },
   });
 }
 
-/** Create a static SSH sandbox using the shared remote workspace lifecycle. */
 export async function createSshSandboxBackend(
   params: CreateSandboxBackendParams,
   guard?: WorkspaceStateGuard,
@@ -116,7 +130,6 @@ export async function createSshSandboxBackend(
   return createSshSandboxBackendInternal(params, undefined, guard);
 }
 
-/** Adopt a placement-owned worktree without mirroring local files into it. */
 export async function createPreprovisionedSshSandboxBackend(
   params: CreateSandboxBackendParams,
   preprovisionedWorkdir: { runtimeId: string; remoteWorkspaceDir: string },

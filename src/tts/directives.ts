@@ -21,7 +21,6 @@ type ParseTtsDirectiveOptions = {
   preferredProviderId?: string;
 };
 
-/** Resolve persisted TTS facts against the active model/provider policy. */
 export function resolveTtsDirectiveFacts(
   facts: AssistantDeliveryTtsFacts | undefined,
   policy: SpeechModelOverridePolicy,
@@ -132,7 +131,6 @@ export function resolveTtsDirectiveFacts(
   };
 }
 
-/** Parse TTS directives from final message text, leaving markdown code spans unchanged. */
 export function parseTtsDirectives(
   text: string,
   policy: SpeechModelOverridePolicy,

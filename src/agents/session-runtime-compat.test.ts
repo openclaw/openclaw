@@ -108,6 +108,49 @@ it.each([
   },
 );
 
+it.each([
+  [["openclaw", "fixture-native"], "fixture-native"],
+  [["openclaw"], undefined],
+] as const)(
+  "keeps a provider-approved override %j while its harness refuses or is unloaded",
+  (compatibleIds, expected) => {
+    const snapshot = captureActivePluginRegistrySnapshot();
+    onTestFinished(() => restoreActivePluginRegistrySnapshot(snapshot));
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    const routes = vi.spyOn(providerRoutes, "resolveProviderModelRoutes");
+    onTestFinished(() => routes.mockRestore());
+    routes.mockReturnValue({
+      kind: "routes",
+      routes: [
+        {
+          api: "openai-completions",
+          baseUrl: "https://shared.example.test/v1",
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+          runtimePolicy: { compatibleIds },
+        },
+      ],
+    });
+    registerAgentHarness({
+      id: "fixture-native",
+      label: "Fixture native",
+      supports: () => ({ supported: false, reason: "disabled in Models settings" }),
+      runAttempt: async () => {
+        throw new Error("not dispatched");
+      },
+    });
+    const resolve = () =>
+      resolveSessionRuntimeOverrideForProvider({
+        provider: "shared",
+        entry: { agentRuntimeOverride: "fixture-native" },
+      });
+    expect(resolve()).toBe(expected);
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    expect(getRegisteredAgentHarness("fixture-native")).toBeUndefined();
+    expect(resolve()).toBe(expected);
+  },
+);
+
 describe("resolveManualCompactionCliTarget", () => {
   const compact = (
     entry: Parameters<typeof resolveManualCompactionCliTarget>[0]["entry"],

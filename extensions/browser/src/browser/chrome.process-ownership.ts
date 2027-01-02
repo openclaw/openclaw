@@ -1,4 +1,3 @@
-/** Live process, listener, and exact-profile ownership proof for managed Chromium. */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { getFileLockProcessStartTime, isPidAlive } from "openclaw/plugin-sdk/process-runtime";
@@ -16,8 +15,6 @@ function readLinuxProcessArgv(pid: number): string[] | null {
       .split("\0")
       .filter(Boolean);
     const [title] = argv;
-    // Chromium rewrites argv as one title. Only split its managed launch prefix
-    // when the title names the kernel-reported executable; leave real argv intact.
     if (argv.length === 1 && title?.includes(" --remote-debugging-port=")) {
       const executable = fs.readlinkSync(`/proc/${pid}/exe`);
       if (!title.startsWith(`${executable} --remote-debugging-port=`)) {
@@ -82,7 +79,6 @@ export function processCommandHasFlag(
   name: "remote-debugging-port" | "user-data-dir",
   value: string,
 ): boolean {
-  // macOS ps flattens argv; a sibling path or a duplicate flag is not ownership proof.
   const values = processCommandFlagValues(command, name);
   return values.length === 1 && values[0] === value;
 }
@@ -113,9 +109,7 @@ function readLinuxTcpListenInodesForPort(port: number): Set<string> {
       )) {
         inodes.add(inode);
       }
-    } catch {
-      // Missing proc tables mean this platform cannot prove listener ownership.
-    }
+    } catch {}
   }
   return inodes;
 }
@@ -193,9 +187,7 @@ export function readPortListenerPids(port: number): number[] {
       });
       return [...new Set([...output.matchAll(/^p(\d+)$/gm)].map((match) => Number(match[1])))];
     }
-  } catch {
-    // Discovery failure never proves absence; callers must still probe the port.
-  }
+  } catch {}
   return [];
 }
 
@@ -204,7 +196,6 @@ export function isHeadlessShellExecutable(executable: string): boolean {
 }
 
 function headlessShellExecutable(command: { argv: string[] | null; text: string }): string | null {
-  // Managed launch arguments are flags; preserve spaces in macOS executable paths.
   const executable = command.argv?.[0] ?? command.text.split(/\s--/, 1)[0] ?? "";
   return isHeadlessShellExecutable(executable) ? executable : null;
 }
@@ -214,7 +205,6 @@ function readHeadlessShellProfilePids(userDataDir: string): number[] | null {
   const addProfileOwner = (pid: number, command: { argv: string[] | null; text: string }) => {
     if (
       headlessShellExecutable(command) &&
-      // Ambiguous duplicate flags cannot prove ownership, but must preserve data.
       processCommandFlagValues(command, "user-data-dir").includes(userDataDir) &&
       isPidAlive(pid)
     ) {
@@ -237,7 +227,6 @@ function readHeadlessShellProfilePids(userDataDir: string): number[] | null {
       const output = execFileSync("ps", ["-axww", "-o", "pid=,command="], {
         encoding: "utf8",
         timeout: 1000,
-        // Match the browser MCP census budget for a host-wide argument listing.
         maxBuffer: 4 * 1024 * 1024,
       });
       for (const line of output.split(/\r?\n/)) {
@@ -303,7 +292,6 @@ export function readOwnedManagedChromeIdentity(params: {
   };
 }
 
-/** A live shell remains owned even when launch discovery changes or its cache is removed. */
 export function readOwnedManagedHeadlessShell(params: {
   pid: number;
   profile: ResolvedBrowserProfile;

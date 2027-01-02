@@ -1,4 +1,3 @@
-// Real provider discovery through the admitted OpenClaw runner; no response or tool-choice mocks.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
@@ -48,8 +47,6 @@ type Receipt = {
   executedAtMs: number;
 };
 
-// Different argument names and enums make these genuinely distinct schemas, not
-// thirty aliases of the target. The fixture is intentionally read-only.
 const departments = (
   "invoices returns suppliers shipments bins pallets docks drivers routes customs insurance " +
   "weights labels barcodes batches expiry temperature humidity inventory reservations allocations " +
@@ -133,8 +130,6 @@ async function runLane(
           contracts: { tools: fixtureToolNames },
         }),
       );
-      // The nonce is created only INSIDE execution, never in config, source,
-      // schemas or the prompt. No file/shell tools are allowed to read receipts.
       await fs.writeFile(
         pluginFile,
         `
@@ -175,8 +170,6 @@ module.exports = {
           ...(lane === "default"
             ? {}
             : { toolSearch: lane === "direct" ? false : { enabled: true, mode: lane } }),
-          // Scope the session listing, not just execution on this turn. The denied decoy
-          // stays in the allowlist so tools.deny must remove it from the provider surface.
           allow: [...fixtureToolNames, ...CONTROLS],
           deny: [DENIED],
         },
@@ -221,7 +214,6 @@ module.exports = {
                   );
                   throw wireFailure;
                 }
-                // Responses bodies are pre-encoded bytes; decode without consuming init.
                 const body = await new Request(input, init).text();
                 const request = JSON.parse(body) as ResponseCreateParamsStreaming;
                 const toolNames = (request.tools ?? []).flatMap((tool) =>
@@ -255,12 +247,9 @@ module.exports = {
                     ).toBe(false);
                   }
                 } catch (error) {
-                  // The runner may turn fetch errors into reply payloads. Preserve
-                  // the original assertion so a surface regression remains legible.
                   wireFailure = error instanceof Error ? error : new Error(String(error));
                   throw error;
                 }
-                // Inspect a bounded clone; the runner consumes the original stream.
                 const response = await fetchModel(input, init);
                 responses.push(summarizeToolSearchResponse(response, diagnosticToolNames));
                 return response;
@@ -346,12 +335,8 @@ module.exports = {
               "denied decoy entered transcript",
             ).toBe(false);
             if (lane !== "direct") {
-              // Full target schema is deferred; capability names in the directory are allowed.
               expect(requests[0]?.toolNames).not.toContain(TARGET);
               const bridge = result.meta.agentMeta?.bridgeCalls;
-              // A directory name is already discoverable. Valid calls may use it
-              // immediately or recover its input signature from a contract error.
-              // Require actual bridged execution, not a particular model strategy.
               if (lane !== "directory") {
                 expect(bridge?.call).toBeGreaterThan(0);
               }
@@ -409,7 +394,6 @@ module.exports = {
             );
             throw wireFailure ?? error;
           } finally {
-            // Exclude fixture creation and teardown; include run admission/lease setup.
             const wallElapsedMs = Math.round(performance.now() - runStartedAtMs);
             configureAiTransportHost(host);
             admission.close();
@@ -463,8 +447,6 @@ describeLive("tool-search real-provider default-readiness probe", { concurrent: 
         if (!direct) {
           throw new Error(`Direct baseline with ${distractorCount} distractors must pass first`);
         }
-        // Small catalogs can cost more behind discovery controls. Measure that
-        // overhead instead of presupposing that default enablement would help.
         logLiveProgress(
           JSON.stringify({
             suite: "tool-search-comparison",

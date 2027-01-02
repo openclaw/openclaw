@@ -361,7 +361,6 @@ export async function createQaLabApp(root: HTMLDivElement) {
       state.error = formatErrorMessage(error);
     }
 
-    /* Auto-switch to chat when a run starts so user can watch live */
     const currentRunnerStatus = state.bootstrap?.runner.status ?? null;
     if (currentRunnerStatus === "running" && previousRunnerStatus !== "running") {
       state.activeTab = "chat";
@@ -369,7 +368,6 @@ export async function createQaLabApp(root: HTMLDivElement) {
     }
     previousRunnerStatus = currentRunnerStatus;
 
-    /* Only re-render when data actually changed; defer if a <select> is open */
     const fp = stateFingerprint(state);
     if (fp !== lastFingerprint) {
       lastFingerprint = fp;
@@ -394,9 +392,7 @@ export async function createQaLabApp(root: HTMLDivElement) {
       if (payload.version && payload.version !== currentUiVersion) {
         window.location.reload();
       }
-    } catch {
-      // Ignore transient rebuild windows while the dist dir is being rewritten.
-    }
+    } catch {}
   }
 
   function updateRunnerDraft(mutator: (draft: RunnerSelection) => RunnerSelection) {

@@ -91,7 +91,6 @@ export function projectDraftSessionPlacementRecovery(recovery: SessionPlacementR
   };
 }
 
-/** Transfer startup custody before retiring the source draft or navigating. */
 export async function completeDraftSessionPlacement(params: {
   context: ApplicationContext;
   client: GatewayBrowserClient;
@@ -120,8 +119,6 @@ export async function completeDraftSessionPlacement(params: {
     submittedRecovery.phase === "creating" &&
     (!params.isLifecycleCurrent() || !ownsSubmissionRecovery())
   ) {
-    // A remounted surface can claim the same idempotent creating record.
-    // Its live retry, not this departed submitter, now owns settlement.
     if (pending.hasOtherLiveOwner(gatewayUrl, recoveryScope, submittedRecovery.sessionKey)) {
       return;
     }
@@ -134,6 +131,10 @@ export async function completeDraftSessionPlacement(params: {
       if (ownsSubmissionRecovery()) {
         pending.promoteToDispatching(sessionKey);
         pending.retryAllowed = true;
+        const captured = pending.capture();
+        if (captured) {
+          pauseSessionPlacementRecovery(captured, cleanupError, pending.persistent);
+        }
       }
       params.setError(t("newSession.placementStartFailed", { error: cleanupError }));
     } else if (ownsSubmissionRecovery()) {

@@ -1,6 +1,5 @@
 import { shouldAckReaction } from "openclaw/plugin-sdk/channel-feedback";
 import { createTypingCallbacks } from "openclaw/plugin-sdk/channel-outbound";
-// Matrix tests cover the handler's reply presentation wiring.
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -162,6 +161,28 @@ describe("matrix monitor handler reply presentation", () => {
     });
   });
 
+  it.each(["on", "off"] as const)("delivers reasoning only when it is %s", async (level) => {
+    let deliver: DeliverFn | undefined;
+    const { handler } = createMatrixHandlerTestHarness({
+      cfg: {
+        agents: { defaults: { reasoningDefault: level } },
+        channels: { matrix: { dm: { allowFrom: ["*"] } } },
+      },
+      createReplyDispatcherWithTyping: (params) => {
+        deliver = (params as { deliver: DeliverFn }).deliver;
+        return { dispatcher: {}, replyOptions: {}, markDispatchIdle() {}, markRunComplete() {} };
+      },
+      dispatchInboundMessage: vi.fn(async ({ replyOptions }) => {
+        expect(replyOptions?.reasoningPayloadsEnabled).toBe(level === "on");
+        await deliver?.({ text: "why", isReasoning: true }, { kind: "block" });
+        return { queuedFinal: false, counts: { final: 0, block: 1, tool: 0 } };
+      }) as never,
+    });
+    await handler("!room:example.org", createMatrixTextMessageEvent({ eventId: "$r", body: "q" }));
+    const sent = sendMessageMatrixMock.mock.calls.map((call) => call[1]);
+    expect(sent).toEqual(level === "on" ? ["Thinking\n\n_why_"] : []);
+  });
+
   it.each(["controls", "answer"] as const)("edits a live preview for %s", async (kind) => {
     const context = {
       cfg: { channels: { matrix: {} } },
@@ -279,6 +300,18 @@ function pairingHarness(
 }
 
 describe("matrix monitor handler pairing", () => {
+  it("retries a paired DM without caching a failed read or requesting pairing", async () => {
+    const error = new Error("approval list unavailable");
+    const f = pairingHarness({
+      readAllowFromStore: vi.fn(async () => ["@user:example.org"]).mockRejectedValueOnce(error),
+    });
+
+    await expect(f.send("$message")).rejects.toBe(error);
+    await f.send("$message");
+    expect(f.upsertPairingRequest).not.toHaveBeenCalled();
+    expect(f.runPrepared).toHaveBeenCalledOnce();
+  });
+
   it("does not send pairing reminders when the pending queue is full", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-01T10:00:00.000Z"));

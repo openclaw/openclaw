@@ -17,20 +17,36 @@ describe("model profile policy", () => {
     ).toEqual(["caller-class", "openclaw:openai-gpt-5"]);
   });
 
-  it.each(["gpt-6", "gpt-6.2-sol", "gpt-50"])("selects the OpenAI leaf for %s", (modelId) => {
+  it.each(["gpt-6", "gpt-6.2-sol-preview", "gpt-6.9-astra", "gpt-50"])(
+    "keeps the broad OpenAI leaf for %s",
+    (modelId) => {
+      expect(
+        resolveModelProfileClasses({
+          provider: "openai",
+          modelId,
+          runtime: "embedded",
+          task: "chat",
+          classes: ["caller-class"],
+        }),
+      ).toEqual(["caller-class", "openclaw:openai"]);
+    },
+  );
+
+  it("replaces the broad class on a catalog flagship while preserving unrelated classes", () => {
     expect(
       resolveModelProfileClasses({
         provider: "openai",
-        modelId,
+        modelId: "GPT-6.2-SOL",
         runtime: "embedded",
         task: "chat",
-        classes: ["caller-class"],
+        classes: ["caller-class", "openclaw:openai"],
       }),
-    ).toEqual(["caller-class", "openclaw:openai"]);
+    ).toEqual(["caller-class", "openclaw:openai-gpt-6-sol"]);
   });
 
   it.each([
     ["openrouter", "gpt-5.4"],
+    ["clawrouter", "gpt-6.2-sol"],
     ["OpenAI", "gpt-5.4"],
     ["openai", " gpt-5.4"],
     ["openai", "vendor/gpt-5.4"],

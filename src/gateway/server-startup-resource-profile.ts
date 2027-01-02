@@ -18,17 +18,11 @@ async function readStartupSourceConfig(): Promise<OpenClawConfig> {
       import("../infra/dotenv.js"),
     ],
   );
-  // Bootstrap reads the authoritative snapshot later and applies dotenv to process env.
-  // Resolve the same dotenv values here without changing process env.
   const env = cloneEnvWithPlatformSemantics(process.env);
   loadDotEnv({ env });
   return await createConfigIO({ env, observe: false }).readSourceConfigBestEffort();
 }
 
-/**
- * The profile bootstrap will resolve for this start, for owners that start before it.
- * In-process restarts and direct callers bring no CLI snapshot, so read the config file.
- */
 export async function predictGatewayStartupResourceProfile(
   startupConfigSnapshotRead: GatewayServerOptions["startupConfigSnapshotRead"],
   readSourceConfig: () => Promise<OpenClawConfig> = readStartupSourceConfig,

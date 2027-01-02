@@ -49,7 +49,6 @@ it("lets the slot owner open a passive backend under its own caller authority", 
   });
   expect(backendApi.registrationMode).toBe("memory-backend");
   backendApi.registerMemoryCapability({ providerRuntime: { open: backendOpen } });
-  // Only the provider registrar is live; every other surface stays inert.
   backendApi.registerTool({ name: "store_tool" } as never);
   backendApi.on("agent_end", () => {});
   backendApi.registerService({ id: "store-worker", start() {} });
@@ -61,7 +60,6 @@ it("lets the slot owner open a passive backend under its own caller authority", 
     providerRuntime: {
       open: async (params) => {
         access = params.backends;
-        // The owner cannot rewrite the authority a backend receives, in place or by replacement.
         Object.assign(params.context.authority, { operation: "forged" });
         params.context.authority = { kind: "operator", scopes: ["operator.admin"] };
         return { provider: ownerProvider.handle };
@@ -112,7 +110,6 @@ it("lets the slot owner open a passive backend under its own caller authority", 
     await expect(opened.provider!.search({ query: "q" })).resolves.toMatchObject({
       hits: [{ reference: backendProvider.reference }],
     });
-    // Backend references keep the backend's own provider id; the owner cannot pass them off.
     await expect(
       opened.provider!.get({ reference: { providerId: "memory-fusion", id: "x" } }),
     ).rejects.toThrow("different provider");

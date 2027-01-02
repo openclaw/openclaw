@@ -1,5 +1,10 @@
 import { EventEmitter } from "node:events";
-import type { CopilotClient, SessionEvent } from "@github/copilot-sdk";
+import type {
+  CopilotClient,
+  CreateSessionOptions,
+  ResumeSessionOptions,
+  SessionEvent,
+} from "@microsoft/copilot-sdk";
 import {
   agentHarnessAttemptTerminal,
   type AgentHarnessAttemptParamsV2,
@@ -87,7 +92,7 @@ type SendAndWaitFn = (options?: unknown) => Promise<SessionEventShape | undefine
 
 export type FakeSession = ReturnType<typeof createFakeSession>;
 export type FakeSdk = ReturnType<typeof makeFakeSdk>;
-type SdkConfig = Record<string, unknown>;
+export type SdkConfig = CreateSessionOptions & ResumeSessionOptions;
 type SessionHook = (session: FakeSession, cfg: SdkConfig) => void | Promise<void>;
 type ResumeHook = (session: FakeSession, id: string, cfg: SdkConfig) => ReturnType<SessionHook>;
 type SessionHooks = { onCreateSession?: SessionHook; onResumeSession?: ResumeHook };

@@ -1,4 +1,3 @@
-// Control UI test helper supports control ui e2e setup.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { cp, stat } from "node:fs/promises";
@@ -9,10 +8,7 @@ import type { Locator, Page } from "playwright";
 import type { InlineConfig, Plugin, PreviewServer, ViteDevServer } from "vite";
 import type { MigrationsMemoryPlanResult } from "../../../packages/gateway-protocol/src/schema/migrations.ts";
 import type { SessionsProcessesListResult } from "../../../packages/gateway-protocol/src/schema/session-processes.ts";
-import type {
-  SessionsCompanionResetResult,
-  SessionsDiffResult,
-} from "../../../packages/gateway-protocol/src/schema/sessions.ts";
+import type { SessionsDiffResult } from "../../../packages/gateway-protocol/src/schema/sessions.ts";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-contract.js";
 import { normalizeControlUiBuildInfo } from "../build-info-normalizers.ts";
@@ -95,8 +91,6 @@ export function createControlUiMockSameOriginGatewayScript(): string {
 }
 
 function installControlUiMockSameOriginGateway() {
-  // Standalone mock pages emulate Gateway-served UI so same-origin security
-  // checks exercise package assets instead of falling back to initials.
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   (
     window as Window & {
@@ -115,14 +109,8 @@ type ControlUiRouteTarget = {
   search?: string;
 };
 
-// Cold Vite route chunks can monopolize Chromium on loaded CI hosts. Keep the
-// wait browser-local, but allow enough time for the router to finish committing.
 const CONTROL_UI_ROUTE_TIMEOUT_MS = 60_000;
 
-/**
- * Wait for the browser router to commit a route, not merely update the URL.
- * Browser-local polling keeps readiness independent of host-side CDP scheduling.
- */
 export async function waitForControlUiRoute(page: Page, target: ControlUiRouteTarget) {
   try {
     const handle = await page.waitForFunction(
@@ -130,8 +118,6 @@ export async function waitForControlUiRoute(page: Page, target: ControlUiRouteTa
         const snapshot = window.openclawControlUi?.snapshot();
         const state = snapshot?.route;
         const pathname = window.location.pathname;
-        // Router paths retain literal characters that browser history percent-encodes.
-        // Serialize as a pathname; decoding would alias encoded delimiters and percent data.
         const browserPathname = (value: string) => {
           const url = new URL(window.location.href);
           url.pathname = value;
@@ -173,9 +159,9 @@ export async function waitForControlUiRoute(page: Page, target: ControlUiRouteTa
 
 export async function waitForControlUiSettingsTakeover(
   page: Page,
-  pathname = "/settings/appearance",
+  routeId: "appearance" | "profile" = "appearance",
 ): Promise<{ search: Locator; sidebar: Locator }> {
-  await waitForControlUiRoute(page, { pathname, routeId: "appearance" });
+  await waitForControlUiRoute(page, { pathname: `/settings/${routeId}`, routeId });
   const sidebar = page.locator(".settings-sidebar");
   const search = sidebar.getByRole("searchbox", { name: "Search settings" });
   await page.locator(".sidebar-shell").waitFor({ state: "hidden" });
@@ -216,8 +202,6 @@ const DEFAULT_CONTROL_UI_E2E_BUILD_INFO: ControlUiBuildInfo = {
   buildId: "e2e",
 };
 
-// Transport transitions are awaited in real time; callers that pause the virtual
-// clock resume it first so backoff and opening deadlines track these waits.
 export async function reconnectMockGateway(
   page: Page,
   gateway: MockGatewayControls,
@@ -227,7 +211,6 @@ export async function reconnectMockGateway(
   if (bootId) {
     await gateway.setGatewayBootId(bootId);
   }
-  await gateway.closeLatest(1001, "mock Gateway restart");
   await gateway.setOnline(false);
   await page.waitForFunction(
     () => {
@@ -258,19 +241,12 @@ function resolveRepoRoot(): string {
   return path.resolve(here, "../../..");
 }
 
-// Many UI tests and proof scripts import Chromium selection through this helper.
 export {
   canRunPlaywrightChromium,
   resolvePlaywrightChromiumExecutablePath,
   systemChromiumExecutableCandidates,
 } from "./playwright-chromium.ts";
 
-// Pause an installed virtual clock slightly ahead of its current time so
-// elapsed time advances only through clock.runFor/fastForward. Without this,
-// page.clock.install() keeps ticking at real-time rate, and slow runners break
-// assertions that a virtual deadline has or has not elapsed yet. The
-// headroom keeps the pauseAt target ahead of the still-ticking clock between
-// the Date.now() read and the pause; jumping to it fires nothing relevant.
 export async function pauseVirtualClock(page: Page): Promise<void> {
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000);
 }
@@ -279,8 +255,6 @@ export async function startControlUiE2eServer(
   buildInfo?: ControlUiBuildInfo,
   options: ControlUiE2eServerOptions = {},
 ): Promise<ControlUiE2eServer> {
-  // Ordinary E2E files exercise the shipped bundle. Source-module and custom
-  // build-info tests retain a private Vite server through the same lease API.
   const sharedPreview = getSharedControlUiE2ePreview();
   if (sharedPreview && buildInfo === undefined && options.source !== true) {
     return {
@@ -292,8 +266,6 @@ export async function startControlUiE2eServer(
   const resolvedBuildInfo = normalizeControlUiBuildInfo(
     buildInfo ?? DEFAULT_CONTROL_UI_E2E_BUILD_INFO,
   );
-  // Shared browser fixtures import this helper; load filesystem-bound Vite
-  // configuration only when its Node-owned development server actually starts.
   const [
     { createServer },
     { controlUiLocaleModulesPlugin },
@@ -354,13 +326,7 @@ export async function startControlUiE2eServer(
   };
 }
 
-// Mirror the Gateway's depth-insensitive asset resolution
-// (src/gateway/control-ui.ts): any "/assets/" segment serves the bundled
-// asset. The built index.html uses portable relative asset URLs, so a
-// document reloaded on a deep link like /chat/research requests
-// /chat/assets/*.js; without this contract Vite's SPA fallback answers with
-// index.html and the module never executes, bricking the page.
-function controlUiE2eGatewayAssetPathPlugin(outDir: string): Plugin {
+function controlUiE2eGatewayAssetPathPlugin(outDir: string, assetEncoding?: "identity"): Plugin {
   const assetRoot = `${path.resolve(outDir, "assets")}${path.sep}`;
   return {
     name: "control-ui-e2e-gateway-asset-paths",
@@ -373,10 +339,12 @@ function controlUiE2eGatewayAssetPathPlugin(outDir: string): Plugin {
         }
         const assetPath = path.resolve(outDir, `.${(req.url ?? "").split("?")[0]}`);
         if (assetPath.startsWith(assetRoot)) {
-          // Match bundled Gateway assets without caching missing files or SPA fallbacks.
           void stat(assetPath).then(
             (file) => {
               if (file.isFile()) {
+                if (assetEncoding) {
+                  req.headers["accept-encoding"] = assetEncoding;
+                }
                 res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
               }
               next();
@@ -417,7 +385,6 @@ function createBundledControlUiE2eConfig(
   }) => InlineConfig,
   outDir: string,
 ): InlineConfig {
-  // Keep identity in the document so copied deployment fixtures can refresh it.
   const config = controlUiViteConfig({ outDir, buildInfo: DEFAULT_CONTROL_UI_E2E_BUILD_INFO });
   const uiRoot = path.join(resolveRepoRoot(), "ui");
   return {
@@ -443,8 +410,6 @@ async function buildControlUiE2e(
   options: ControlUiE2eBuildOptions,
   command: "--production-build" | "--production-preview-build" | "--bundled-build",
 ): Promise<void> {
-  // Compile outside Vitest so its NODE_ENV=test cannot disable production
-  // behavior or select development dependencies in the shared browser artifact.
   const repoRoot = resolveRepoRoot();
   const uiRoot = path.join(repoRoot, "ui");
   const env: NodeJS.ProcessEnv = {
@@ -474,7 +439,6 @@ async function buildControlUiE2e(
       cwd: uiRoot,
       encoding: "utf8",
       env,
-      // Forward build activity while spawnSync waits; retain stderr for failures.
       stdio: ["ignore", "inherit", "pipe"],
       maxBuffer: 10 * 1024 * 1024,
     },
@@ -490,7 +454,6 @@ export async function refreshProductionControlUiE2e(
   outDir: string,
   buildId: string,
 ): Promise<void> {
-  // Refresh release identity in a caller-owned copy without recompiling its assets.
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_ENV: "production",
@@ -542,7 +505,6 @@ async function runProductionControlUiBuild(
     buildKind === "bundled"
       ? createBundledControlUiE2eConfig(controlUiViteConfig, outDir)
       : controlUiViteConfig({ outDir });
-  // Vite preview serves raw assets; direct production builds retain sidecar proof.
   const plugins =
     buildKind === "production"
       ? config.plugins
@@ -552,7 +514,20 @@ async function runProductionControlUiBuild(
         );
   await build({
     ...config,
-    plugins: [plugins, ...(await controlUiE2eBuildPlugins(options))],
+    plugins: [
+      plugins,
+      ...(await controlUiE2eBuildPlugins(options)),
+      ...(buildKind !== "bundled"
+        ? []
+        : [
+            {
+              name: "control-ui-e2e-source-maps",
+              outputOptions(output) {
+                return { ...output, sourcemapExcludeSources: true };
+              },
+            } satisfies Plugin,
+          ]),
+    ],
     configFile: false,
     logLevel: "info",
     root: path.join(resolveRepoRoot(), "ui"),
@@ -563,6 +538,7 @@ export async function startBuiltControlUiE2eServer(
   outDir: string,
   bootstrapConfig?: Record<string, unknown>,
   port?: number,
+  assetEncoding?: "identity",
 ): Promise<ControlUiE2eProductionServer> {
   const [{ preview }, { default: controlUiViteConfig }] = await Promise.all([
     import("vite"),
@@ -575,7 +551,7 @@ export async function startBuiltControlUiE2eServer(
     plugins: [
       publication.plugin,
       ...(sharedConfig.plugins ?? []),
-      controlUiE2eGatewayAssetPathPlugin(outDir),
+      controlUiE2eGatewayAssetPathPlugin(outDir, assetEncoding),
       controlUiE2ePreviewConfigPlugin(bootstrapConfig),
     ],
     preview: {
@@ -598,7 +574,7 @@ export async function startBuiltControlUiE2eServer(
 
 export async function startBundledControlUiE2eServer(outDir: string): Promise<ControlUiE2eServer> {
   await buildControlUiE2e(outDir, DEFAULT_CONTROL_UI_E2E_BUILD_INFO.buildId, {}, "--bundled-build");
-  return startBuiltControlUiE2eServer(outDir);
+  return startBuiltControlUiE2eServer(outDir, undefined, undefined, "identity");
 }
 
 export async function startProductionControlUiE2eServer(
@@ -617,8 +593,6 @@ export async function startCopiedProductionControlUiE2eServer(
   buildId: string,
   bootstrapConfig?: Record<string, unknown>,
 ): Promise<ControlUiE2eProductionServer> {
-  // A private copy lets deployment fixtures change identity and replace workers
-  // without mutating the producer artifact or another fixture's active build.
   await cp(sourceRoot, outDir, { recursive: true, dereference: true });
   await refreshProductionControlUiE2e(outDir, buildId);
   return startBuiltControlUiE2eServer(outDir, bootstrapConfig);
@@ -671,6 +645,7 @@ function installControlUiMockGateway(
 ) {
   const NativeWebSocket = window.WebSocket;
   type DeferredResponse = {
+    isOpen: () => boolean;
     method: string;
     params?: unknown;
     respond: (response: unknown, defaultResponse?: boolean) => void;
@@ -696,11 +671,10 @@ function installControlUiMockGateway(
     scenario.gatewayBootId;
   try {
     serverBuildId = window.sessionStorage.getItem(serverBuildIdStateKey)?.trim() || serverBuildId;
-  } catch {
-    // The scenario value remains authoritative when browser storage is unavailable.
-  }
+  } catch {}
   (window as MockGatewayWindow)["__OPENCLAW_CONTROL_UI_BASE_PATH__"] = scenario.basePath;
   const protocolVersion = input.protocolVersion;
+  const hasStartupConfig = hasOwn(scenario.methodResponses, "config.get");
   const methodResponseOverridesStorageKey = "openclaw.control-ui-e2e.method-responses.v1";
   const canonicalSessionsStorageKey = "openclaw.control-ui-e2e.canonical-sessions.v1";
   const methodResponseOverrides: Record<string, unknown> = {};
@@ -711,9 +685,7 @@ function installControlUiMockGateway(
       Object.assign(methodResponseOverrides, parsedOverrides);
       Object.assign(scenario.methodResponses, parsedOverrides);
     }
-  } catch {
-    // Opaque initial documents may not expose storage; the target page will.
-  }
+  } catch {}
   const requests: MockGatewayRequest[] = [];
   const requestHandlers = new Map<string, ControlUiMockRequestHandler>();
   const methodDelays = createMethodDelays(scenario.methodDelays);
@@ -729,9 +701,7 @@ function installControlUiMockGateway(
       canonicalSessionRows = parsedCanonicalSessions as ControlUiSessionFixture[];
       hasCanonicalSessionsOverride = true;
     }
-  } catch {
-    // The scenario remains authoritative when browser storage is unavailable.
-  }
+  } catch {}
   const sessions = createSessions(
     {
       rows: canonicalSessionRows,
@@ -741,7 +711,6 @@ function installControlUiMockGateway(
         if (typeof row.key !== "string") {
           return undefined;
         }
-        // Inspect the configured initial read without advancing wire-response sequences.
         for (const method of ["chat.startup", "chat.history"]) {
           const { value } = responseFixtures.select(method, { sessionKey: row.key }, false);
           if (isRecord(value) && Array.isArray(value.messages)) {
@@ -754,17 +723,13 @@ function installControlUiMockGateway(
     isRecord,
   );
   if (hasCanonicalSessionsOverride) {
-    // Persisted explicit snapshots bypass scenario-default enrichment so reload
-    // preserves the same exact owner rows used by CAS, describe, and startup.
     sessions.replaceCanonicalList(canonicalSessionRows);
   }
   function persistCanonicalSessions(rows: unknown[]): void {
     hasCanonicalSessionsOverride = true;
     try {
       window.sessionStorage.setItem(canonicalSessionsStorageKey, JSON.stringify(rows));
-    } catch {
-      // The current document still observes the canonical state.
-    }
+    } catch {}
   }
   const subscriptionRouting = createSubscriptions(scenario, isRecord);
   const terminalSessions = new Map<string, MockTerminalSession>();
@@ -786,10 +751,6 @@ function installControlUiMockGateway(
   let sessionMessageEventIndex = 0;
   let sessionMessageEventTimer: number | null = null;
   const offlineStateKey = "openclaw.control-ui-e2e.gatewayOffline";
-  // Gateway-owned custom group catalog (sessions.groups.*). Persisted in
-  // sessionStorage so a page reload keeps the catalog the way the real
-  // gateway's SQLite store does; renames replay onto static sessions.list
-  // fixtures because the real gateway rewrites member categories server-side.
   const groupsStateKey = "openclaw.control-ui-e2e.sessionGroups";
   let groupsState: {
     names: string[];
@@ -821,9 +782,7 @@ function installControlUiMockGateway(
   let online = true;
   try {
     online = window.sessionStorage.getItem(offlineStateKey) !== "1";
-  } catch {
-    // Storage-disabled browser contexts still get the in-memory mock default.
-  }
+  } catch {}
   try {
     const rawGroups = window.sessionStorage.getItem(groupsStateKey);
     if (rawGroups) {
@@ -831,75 +790,384 @@ function installControlUiMockGateway(
       groupsState.sectionOrder ??= [];
       groupsState.defaults ??= {};
     }
-  } catch {
-    // Storage-disabled browser contexts still get the scenario catalog.
-  }
+  } catch {}
   let seq = 0;
-  // Stateful config store: config.set/config.apply persist the submitted raw
-  // and advance the hash so autosave -> reload flows round-trip edits the way
-  // the real gateway does. Active only when the scenario ships a config.get
-  // fixture with a raw string; persisted in sessionStorage like groupsState.
   const configStateKey = "openclaw.control-ui-e2e.configState";
-  const baseConfigResponse: Record<string, unknown> | null = (() => {
-    const configured = scenario.methodResponses["config.get"];
-    return isRecord(configured) && typeof configured.raw === "string" ? configured : null;
-  })();
-  const initialConfigHash =
-    typeof baseConfigResponse?.hash === "string" ? baseConfigResponse.hash : "mock-config-hash-0";
-  const initialAppliedConfigHash =
-    typeof baseConfigResponse?.appliedConfigHash === "string"
-      ? baseConfigResponse.appliedConfigHash
-      : initialConfigHash;
-  let lastConfiguredConfigHash = initialConfigHash;
-  let configState: {
-    raw: string;
-    revision: number;
+  type MockConfigSnapshot = Record<string, unknown> & {
+    raw: string | null;
+    config: unknown;
     hash: string;
-    appliedHash: string;
-  } | null = baseConfigResponse
-    ? {
-        raw: baseConfigResponse.raw as string,
-        revision: 0,
-        hash: initialConfigHash,
-        appliedHash: initialAppliedConfigHash,
-      }
-    : null;
+    configRevisionHash: string | null;
+    appliedConfigHash: string | null;
+  };
+  let configRevision = 0n;
+  let configFixture = scenario.methodResponses["config.get"];
+  const configScriptOnLoad = isConfigScript(configFixture);
+  let rawFileOnLoad = hasRawConfig(configFixture) ? configFixture : null;
+  let configState: MockConfigSnapshot | null = null;
+  let refreshedDefaults: { config: unknown; runtimeConfig: unknown } | undefined;
+  let configReadbackIndexes = new Set<number>();
   try {
-    const rawConfigState = configState ? window.sessionStorage.getItem(configStateKey) : null;
-    if (rawConfigState) {
-      const stored = JSON.parse(rawConfigState) as unknown;
+    const raw = window.sessionStorage.getItem(configStateKey);
+    const stored: unknown = raw ? JSON.parse(raw) : null;
+    if (isRecord(stored) && typeof stored.revision === "string") {
+      configRevision = BigInt(stored.revision);
+      configState = readMockSnapshot(stored.snapshot, true);
       if (
-        isRecord(stored) &&
-        typeof stored.raw === "string" &&
-        typeof stored.revision === "number"
+        configScriptOnLoad ||
+        fixtureRejected(configFixture) ||
+        (configHash(configFixture) &&
+          hasOwn(methodResponseOverrides, "config.get") &&
+          (configState || (hasStartupConfig && sameConfigFile(configFixture, stored.fixture)))) ||
+        projectsConfigFile(configFixture, stored.fixture)
       ) {
-        configState = {
-          raw: stored.raw,
-          revision: stored.revision,
-          hash: typeof stored.hash === "string" ? stored.hash : initialConfigHash,
-          appliedHash:
-            typeof stored.appliedHash === "string" ? stored.appliedHash : initialAppliedConfigHash,
+        if (
+          configScriptOnLoad &&
+          Array.isArray(stored.readbacks) &&
+          preferenceFixtures.sameValue(configFixture, stored.readScript)
+        ) {
+          configReadbackIndexes = new Set<number>(stored.readbacks);
+        }
+        configFixture = stored.fixture;
+        rawFileOnLoad = hasRawConfig(stored.rawFileOnLoad) ? stored.rawFileOnLoad : null;
+      } else if (!sameConfigFile(configFixture, stored.fixture)) {
+        configState = null;
+      }
+      if (configState && isRecord(stored.defaults)) {
+        refreshedDefaults = {
+          config: stored.defaults.config,
+          runtimeConfig: stored.defaults.runtimeConfig,
         };
       }
     }
-  } catch {
-    // Storage-disabled browser contexts still get the scenario fixture.
+  } catch {}
+
+  function reserveConfigRevisions(file: unknown) {
+    if (!isRecord(file)) {
+      return false;
+    }
+    const before = configRevision;
+    for (const label of [file.hash, file.configRevisionHash, file.appliedConfigHash]) {
+      const digits = typeof label === "string" && /^mock-config-hash-([1-9]\d*)$/.exec(label)?.[1];
+      if (digits) {
+        const revision = BigInt(digits);
+        if (revision > configRevision) {
+          configRevision = revision;
+        }
+      }
+    }
+    return configRevision > before;
   }
 
-  function persistConfigState(): void {
-    try {
-      window.sessionStorage.setItem(configStateKey, JSON.stringify(configState));
-    } catch {
-      // In-memory config still serves the current page.
+  function persistMockConfig(snapshot: MockConfigSnapshot | null = configState) {
+    configState = snapshot;
+    if (!snapshot) {
+      refreshedDefaults = undefined;
     }
+    try {
+      window.sessionStorage.setItem(
+        configStateKey,
+        JSON.stringify({
+          snapshot,
+          revision: configRevision.toString(),
+          fixture: configFixture,
+          readbacks: [...configReadbackIndexes],
+          readScript: configReadbackIndexes.size
+            ? scenario.methodResponses["config.get"]
+            : undefined,
+          defaults: refreshedDefaults,
+          rawFileOnLoad,
+        }),
+      );
+    } catch {}
+  }
+
+  function isConfigScript(value: unknown): boolean {
+    return responseFixtures.sequence(value) !== null || responseFixtures.cases(value) !== null;
+  }
+
+  function hasRawConfig(value: unknown) {
+    return isRecord(value) && typeof value.raw === "string";
+  }
+
+  function structuredConfigFields(value: Record<string, unknown>) {
+    return ["parsed", "sourceConfig", "resolved"].filter((key) => isRecord(value[key]));
+  }
+
+  function hasFileContents(value: unknown) {
+    return (
+      hasRawConfig(value) ||
+      (isRecord(value) && isRecord(value.config) && structuredConfigFields(value).length > 0)
+    );
+  }
+
+  function authoredConfig(value: Record<string, unknown>) {
+    const fallback = value.parsed ?? value.sourceConfig ?? value.resolved ?? value.config;
+    return typeof value.raw === "string" ? parseMockConfig(value.raw, fallback) : fallback;
+  }
+
+  function sameConfigFile(view: unknown, file: unknown) {
+    const hash = configHash(view);
+    if (!hash || !isRecord(view) || !isRecord(file)) {
+      return preferenceFixtures.sameValue(file, view);
+    }
+    if (hash !== configHash(file)) {
+      return false;
+    }
+    if (hasRawConfig(view) && hasRawConfig(file)) {
+      return view.raw === file.raw;
+    }
+    return (
+      preferenceFixtures.sameValue(authoredConfig(view), authoredConfig(file)) &&
+      ["config", "sourceConfig", "resolved"].every((key) =>
+        preferenceFixtures.sameValue(view[key], file[key]),
+      )
+    );
+  }
+
+  function fullSaveFixture(value: unknown) {
+    const versionedConfig = isRecord(value) && isRecord(value.config) && configHash(value) !== null;
+    return readMockSnapshot(value, versionedConfig);
+  }
+
+  function isLimitedView(view: unknown, file: unknown = configFixture) {
+    return (
+      isRecord(view) &&
+      view.raw === null &&
+      (view.parsed === null || (view.exists === false && !hasOwn(view, "parsed"))) &&
+      (hasFileContents(file) ||
+        (hasFileContents(configState) && !preferenceFixtures.sameValue(view, file)))
+    );
+  }
+
+  function isConfigStatusFor(view: Record<string, unknown>, file: Record<string, unknown>) {
+    return (
+      configHash(view) !== null &&
+      view.hash === file.hash &&
+      isRecord(view.config) &&
+      (hasOwn(view, "configRevisionHash") || hasOwn(view, "appliedConfigHash")) &&
+      isRecord(file.config ?? readMockSnapshot(file)?.config)
+    );
+  }
+
+  function projectsConfigFile(view: unknown, file: unknown) {
+    if (isLimitedView(view, file)) {
+      return true;
+    }
+    const hash = configHash(view);
+    if (!hash || !isRecord(view)) {
+      return false;
+    }
+    const current = hash === configState?.hash ? configState : file;
+    if (!isRecord(current) || hash !== configHash(current)) {
+      return false;
+    }
+    const status = isConfigStatusFor(view, current);
+    if (!hasFileContents(current) && !status) {
+      return false;
+    }
+    if (hasOwn(view, "raw") && view.raw !== current.raw && !(status && view.raw === null)) {
+      return false;
+    }
+    const fields = structuredConfigFields(view);
+    const confirmed = current === configState && (hasRawConfig(view) || fields.length > 0);
+    if (!confirmed && !status) {
+      if (current !== configState && hasOwn(view, "raw")) {
+        return false;
+      }
+      if (hasRawConfig(current) && fields.length === 0) {
+        return true;
+      }
+      if (hasOwn(view, "config") && !preferenceFixtures.sameValue(view.config, current.config)) {
+        return false;
+      }
+    }
+    const authored = authoredConfig(current);
+    const source = current.sourceConfig ?? current.resolved ?? authored;
+    return fields.every((key) =>
+      preferenceFixtures.sameValue(
+        view[key],
+        key === "parsed" ? authored : (current[key] ?? source),
+      ),
+    );
+  }
+
+  function configDefaults() {
+    if (refreshedDefaults) {
+      return refreshedDefaults;
+    }
+    const fixture = readMockSnapshot(configFixture, true);
+    const source = fixture ? mockConfigSource(fixture) : {};
+    const config = fixture?.config ?? {};
+    return {
+      config: withFixtureDefaults(source, {}, config),
+      runtimeConfig: withFixtureDefaults(source, {}, fixture?.runtimeConfig ?? config),
+    };
+  }
+
+  function refreshConfigView(saved: Record<string, unknown>, view: Record<string, unknown>) {
+    const updated = { ...saved, ...view };
+    if (view.raw === null && hasRawConfig(saved)) {
+      updated.raw = saved.raw;
+    }
+    if (!hasFileContents(saved) && !preferenceFixtures.sameValue(saved.config, updated.config)) {
+      updated.sourceConfig = authoredConfig(saved);
+    }
+    if (!hasOwn(view, "runtimeConfig") && isRecord(saved.runtimeConfig)) {
+      updated.runtimeConfig = withFixtureDefaults(
+        saved.config,
+        updated.config,
+        saved.runtimeConfig,
+      );
+    }
+    return updated;
+  }
+
+  function refreshSavedConfig(saved: MockConfigSnapshot, view: Record<string, unknown>) {
+    const updated = refreshConfigView(saved, view);
+    const before = saved.runtimeConfig ?? saved.config;
+    const after = updated.runtimeConfig ?? updated.config;
+    if (
+      !preferenceFixtures.sameValue(saved.config, updated.config) ||
+      !preferenceFixtures.sameValue(before, after)
+    ) {
+      const defaults = configDefaults();
+      const source = mockConfigSource(saved);
+      const inherited = (value: unknown) => withFixtureDefaults(source, {}, value);
+      const refresh = (oldValue: unknown, newValue: unknown, baseline: unknown) =>
+        withFixtureDefaults(inherited(oldValue), inherited(newValue), baseline);
+      refreshedDefaults = {
+        config: refresh(saved.config, updated.config, defaults.config),
+        runtimeConfig: refresh(before, after, defaults.runtimeConfig),
+      };
+    }
+    return readMockSnapshot(updated, true);
+  }
+
+  function selectConfigFixture(next: unknown, scriptIndex?: number) {
+    if (
+      scriptIndex !== undefined &&
+      configReadbackIndexes.has(scriptIndex) &&
+      configHash(next) !== configState?.hash
+    ) {
+      return false;
+    }
+    if (projectsConfigFile(next, configFixture)) {
+      const current = configState ?? (isRecord(configFixture) ? { ...configFixture } : null);
+      if (current && isRecord(next) && next.hash === current.hash && !isLimitedView(next)) {
+        for (const key of ["configRevisionHash", "appliedConfigHash"] as const) {
+          const value = next[key];
+          if (value === null || typeof value === "string") {
+            current[key] = value;
+          }
+        }
+        for (const key of ["valid", "issues", "warnings", "legacyIssues", "writeError"]) {
+          if (hasOwn(next, key)) {
+            current[key] = next[key];
+          }
+        }
+        if (typeof next.applyFailed === "boolean") {
+          current.applyFailed = next.applyFailed;
+        } else if (hasOwn(next, "applyFailed") || hasOwn(next, "appliedConfigHash")) {
+          delete current.applyFailed;
+        }
+        const status = isConfigStatusFor(next, current);
+        if (!configState) {
+          configFixture = status ? refreshConfigView(current, next) : current;
+        } else {
+          if (hasOwn(next, "raw") || structuredConfigFields(next).length > 0 || status) {
+            configState = refreshSavedConfig(configState, next);
+          }
+          if (scriptIndex !== undefined) {
+            configReadbackIndexes.add(scriptIndex);
+          }
+        }
+      }
+      persistMockConfig();
+      return false;
+    }
+    if (rawFileOnLoad && (!configHash(next) || !hasFileContents(next))) {
+      return false;
+    }
+    const sameConfiguredFile = sameConfigFile(next, configFixture);
+    configFixture = next;
+    persistMockConfig(sameConfiguredFile ? configState : null);
+    return isRecord(next) && isRecord(next.config);
+  }
+
+  function mockConfigSource(snapshot: MockConfigSnapshot) {
+    return (
+      snapshot.sourceConfig ??
+      snapshot.resolved ??
+      parseMockConfig(snapshot.raw, isRecord(snapshot.parsed) ? snapshot.parsed : snapshot.config)
+    );
+  }
+
+  function withFixtureDefaults(before: unknown, after: unknown, effective: unknown): unknown {
+    if (preferenceFixtures.sameValue(before, after)) {
+      return effective;
+    }
+    if ((!isRecord(effective) && !isRecord(before)) || (after !== undefined && !isRecord(after))) {
+      return after;
+    }
+    const previous = isRecord(before) ? before : {};
+    const projected: Record<string, unknown> = isRecord(effective) ? { ...effective } : {};
+    for (const key of Object.keys({ ...previous, ...after })) {
+      const next = withFixtureDefaults(previous[key], after?.[key], projected[key]);
+      if (next === undefined) {
+        delete projected[key];
+      } else {
+        projected[key] = next;
+      }
+    }
+    return after === undefined && Object.keys(projected).length === 0 ? undefined : projected;
+  }
+
+  function writeMockConfig(
+    snapshot: MockConfigSnapshot,
+    method: "config.set" | "config.apply" | "config.patch",
+    config: Record<string, unknown>,
+    raw: string | null,
+    previous: unknown,
+    parsed: Record<string, unknown>,
+  ) {
+    reserveConfigRevisions(snapshot);
+    const hash = `mock-config-hash-${++configRevision}`;
+    const defaults = configDefaults();
+    const project = (effective: unknown, inherited: unknown) =>
+      withFixtureDefaults({}, withFixtureDefaults(previous, parsed, effective), inherited);
+    const wasApplied =
+      snapshot.appliedConfigHash === (snapshot.configRevisionHash ?? snapshot.hash);
+    const appliesRevision = method === "config.apply" || (method === "config.patch" && wasApplied);
+    const saved: MockConfigSnapshot = {
+      ...snapshot,
+      exists: true,
+      raw,
+      ...(isRecord(snapshot.parsed) || (snapshot.valid === false && snapshot.parsed === null)
+        ? { parsed }
+        : {}),
+      config: project(snapshot.config, defaults.config),
+      ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
+      ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
+      ...(isRecord(snapshot.runtimeConfig)
+        ? { runtimeConfig: project(snapshot.runtimeConfig, defaults.runtimeConfig) }
+        : {}),
+      valid: true,
+      issues: [],
+      hash,
+      configRevisionHash: hash,
+      appliedConfigHash: appliesRevision ? hash : snapshot.appliedConfigHash,
+    };
+    delete saved.applyFailed;
+    delete saved.writeError;
+    persistMockConfig(saved);
+    return saved;
   }
 
   function persistGroupsState(): void {
     try {
       window.sessionStorage.setItem(groupsStateKey, JSON.stringify(groupsState));
-    } catch {
-      // In-memory catalog still serves the current page.
-    }
+    } catch {}
   }
 
   function groupsPayload(): {
@@ -934,8 +1202,6 @@ function installControlUiMockGateway(
     return names;
   }
 
-  // This function is serialized with installControlUiMockGateway.toString().
-  // Keep the guard local so the generated script captures no module imports.
   function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
   }
@@ -957,9 +1223,7 @@ function installControlUiMockGateway(
     if (stored) {
       committedChatInputs = JSON.parse(stored) as CommittedChatInput[];
     }
-  } catch {
-    // The current page's mock still works without persistent browser storage.
-  }
+  } catch {}
 
   function sourceIdempotencyKey(message: unknown): unknown {
     if (!isRecord(message) || message.role !== "user") {
@@ -1042,9 +1306,7 @@ function installControlUiMockGateway(
       },
     };
     committedChatInputs.push(source);
-    if (media.length) {
-      // Attachment turns ACK before their source receipt; publish actual source
-      // consumption as a separate event after the response reaches the browser.
+    if (media.length || params.queueMode === "followup" || params.queueMode === "collect") {
       window.queueMicrotask(() => {
         const currentSession = sessions.read(row.key);
         if (currentSession.sessionId !== source.sessionId) {
@@ -1066,10 +1328,178 @@ function installControlUiMockGateway(
     }
     try {
       window.sessionStorage.setItem(chatInputsStorageKey, JSON.stringify(committedChatInputs));
-    } catch {
-      // Committed fixture source remains available in the current page.
-    }
+    } catch {}
     return source;
+  }
+
+  type WaitingChatInput = {
+    sessionKey: string;
+    runId: string;
+    params: Record<string, unknown>;
+    acceptedAt: number;
+    paused?: true;
+  };
+  let waitingChatInputs: WaitingChatInput[] = [];
+  const queuedSessionKeys = new Set<string>();
+
+  function emitChatInputChange(sessionKey: string, reason: string): void {
+    window.queueMicrotask(() => {
+      const session = sessions.read(sessionKey);
+      emitGatewayEvent(MockWebSocket.latest, "sessions.changed", {
+        ...session,
+        sessionKey,
+        reason,
+        ts: Date.now(),
+        session,
+      });
+    });
+  }
+
+  function holdChatInput(params: unknown): boolean {
+    if (
+      !isRecord(params) ||
+      typeof params.idempotencyKey !== "string" ||
+      (params.queueMode !== "followup" && params.queueMode !== "collect")
+    ) {
+      return false;
+    }
+    const runId = params.idempotencyKey;
+    if (waitingChatInputs.some((waiting) => waiting.runId === runId)) {
+      return true;
+    }
+    const replaced = waitingChatInputs.find((waiting) => waiting.runId === params.replacesQueued);
+    if (replaced) {
+      Object.assign(replaced, { runId, params });
+      emitChatInputChange(replaced.sessionKey, "agent.input.queued");
+      return true;
+    }
+    const row = sessions.read(
+      typeof params.sessionKey === "string" ? params.sessionKey : scenario.sessionKey,
+    );
+    if (
+      !row.hasActiveRun ||
+      (Array.isArray(row.activeRunIds) && row.activeRunIds.includes(runId)) ||
+      committedChatInputs.some((waiting) => waiting.runId === runId)
+    ) {
+      return false;
+    }
+    waitingChatInputs.push({ sessionKey: row.key, runId, params, acceptedAt: Date.now() });
+    queuedSessionKeys.add(row.key);
+    emitChatInputChange(row.key, "agent.input.queued");
+    return true;
+  }
+
+  function startWaitingChatInput(key: string): void {
+    const row = sessions.read(key);
+    const next = waitingChatInputs.find(
+      (waiting) => waiting.sessionKey === row.key && !waiting.paused,
+    );
+    if (!next || row.hasActiveRun) {
+      return;
+    }
+    waitingChatInputs = waitingChatInputs.filter((waiting) => waiting !== next);
+    commitDefaultChatInput(next.params);
+    sessions.trackRun(row.key, next.runId, "running");
+    emitChatInputChange(row.key, "agent.run.started");
+  }
+
+  function pendingChatInputs(sessionKey: string) {
+    const held = waitingChatInputs.filter((waiting) => waiting.sessionKey === sessionKey);
+    return {
+      total: held.length,
+      queuedCount: held.length,
+      items: held.map(({ runId, params, acceptedAt, paused }, order) => ({
+        id: `mock-input:${runId}`,
+        runId,
+        acceptedAt,
+        state: "queued",
+        queued: true,
+        order,
+        paused,
+        message: {
+          role: "user",
+          content: params.message,
+          timestamp: acceptedAt,
+          __openclaw: { id: `pending:mock-input:${runId}`, idempotencyKey: `${runId}:user` },
+        },
+      })),
+    };
+  }
+
+  function pauseWaitingChatInputs(params: unknown): void {
+    if (!isRecord(params) || params.pauseQueued !== true || typeof params.key !== "string") {
+      return;
+    }
+    const { key, activeRunIds } = sessions.read(params.key);
+    if (
+      typeof params.runId === "string" &&
+      !(Array.isArray(activeRunIds) && activeRunIds.includes(params.runId))
+    ) {
+      return;
+    }
+    for (const waiting of waitingChatInputs) {
+      if (waiting.sessionKey === key) {
+        waiting.paused = true;
+      }
+    }
+    emitChatInputChange(key, "agent.input.settled");
+  }
+
+  function commitQueueRequest(method: string, params: unknown, response: unknown): unknown {
+    if (!isRecord(params)) {
+      return response;
+    }
+    if (method === "chat.steerNow" && params.retryQueued === true) {
+      const waiting = waitingChatInputs.find(({ runId }) => runId === params.runId);
+      if (!waiting) {
+        return response;
+      }
+      waitingChatInputs = waitingChatInputs.filter((candidate) => candidate !== waiting);
+      commitDefaultChatInput(waiting.params);
+      emitChatInputChange(waiting.sessionKey, "agent.input.settled");
+      return { status: "accepted" };
+    }
+    if (method === "chat.abort") {
+      const waiting = waitingChatInputs.find(({ runId }) => runId === params.runId);
+      if (!waiting) {
+        return response;
+      }
+      waitingChatInputs = waitingChatInputs.filter((candidate) => candidate !== waiting);
+      emitChatInputChange(waiting.sessionKey, "agent.input.settled");
+      return { ok: true, aborted: true, runIds: [] };
+    }
+    const key = typeof params.key === "string" ? sessions.read(params.key).key : undefined;
+    if (method === "sessions.abort" && key && params.pauseQueued === true && isRecord(response)) {
+      if (waitingChatInputs.some((waiting) => waiting.runId === params.runId)) {
+        return { ...response, status: "no-active-run", abortedRunId: null, queuePaused: false };
+      }
+      return {
+        ...response,
+        queuePaused: waitingChatInputs.some(
+          (waiting) => waiting.sessionKey === key && waiting.paused,
+        ),
+      };
+    }
+    if (method === "sessions.patch" && key) {
+      if (Array.isArray(params.queueOrder)) {
+        const order = params.queueOrder;
+        const place = (waiting: WaitingChatInput) => {
+          const index = order.indexOf(waiting.runId);
+          return index < 0 ? order.length : index;
+        };
+        waitingChatInputs = waitingChatInputs.toSorted((left, right) => place(left) - place(right));
+        emitChatInputChange(key, "patch");
+      }
+      if (params.queuePausedAt === null) {
+        for (const waiting of waitingChatInputs) {
+          if (waiting.sessionKey === key) {
+            delete waiting.paused;
+          }
+        }
+        window.queueMicrotask(() => startWaitingChatInput(key));
+      }
+    }
+    return response;
   }
 
   function recordSessionsPatchMany(params: unknown, response: unknown): unknown {
@@ -1090,8 +1520,6 @@ function installControlUiMockGateway(
           return outcome;
         }
         const result = sessions.patch(target.key, patch);
-        // Explicit outcomes remain wire injections; generated outcomes report the
-        // same validation that decides whether the canonical row was committed.
         return (
           outcome ?? {
             key: target.key,
@@ -1118,8 +1546,31 @@ function installControlUiMockGateway(
     isRecord,
   );
 
-  // Immediate and explicitly resolved deferred replies share one commit point.
-  // Wire errors and rejected deferrals must leave canonical fixture state untouched.
+  const configMethods = new Set(["config.get", "config.set", "config.apply", "config.patch"]);
+  const defaultRejection = { code: "INVALID_REQUEST", message: "mock Gateway rejected request" };
+
+  function fixtureRejected(response: unknown) {
+    return isRecord(response) && (Boolean(response["__mockError"]) || response.ok === false);
+  }
+
+  function configReplySnapshot(method: string, payload: unknown) {
+    const error = isRecord(payload) ? payload["__mockError"] : null;
+    if (!isRecord(error)) {
+      return payload;
+    }
+    const details = error.details;
+    return method !== "config.get" &&
+      error.code === "UNAVAILABLE" &&
+      isRecord(details) &&
+      details.publication !== "partial" &&
+      details.publication !== "complete" &&
+      isRecord(details.persistedConfig) &&
+      isRecord(details.persistedConfig.config) &&
+      configHash(details.persistedConfig)
+      ? details.persistedConfig
+      : null;
+  }
+
   function commitFixtureResponse(
     method: string,
     params: unknown,
@@ -1127,12 +1578,26 @@ function installControlUiMockGateway(
     socket?: MockWebSocket,
     preferenceScope: ControlUiMockPreferenceScope | null = socket?.preferenceScope ?? null,
   ): unknown {
-    if (isRecord(inputResponse) && (inputResponse["__mockError"] || inputResponse.ok === false)) {
+    if (fixtureRejected(inputResponse)) {
+      if (
+        isRecord(inputResponse) &&
+        inputResponse.ok === false &&
+        !isRecord(inputResponse["__mockError"]) &&
+        configMethods.has(method)
+      ) {
+        return {
+          __mockError: isRecord(inputResponse.error) ? inputResponse.error : defaultRejection,
+        };
+      }
       return inputResponse;
     }
-    const response = socket
-      ? preferenceFixtures.commit(socket, preferenceScope, method, params, inputResponse)
-      : inputResponse;
+    const response = commitQueueRequest(
+      method,
+      params,
+      socket
+        ? preferenceFixtures.commit(socket, preferenceScope, method, params, inputResponse)
+        : inputResponse,
+    );
     if (method === "session.reactions.set" && isRecord(params)) {
       return reactionFixtures.set(params);
     }
@@ -1150,7 +1615,8 @@ function installControlUiMockGateway(
       typeof params.sessionKey === "string" &&
       isRecord(response) &&
       response.status === "started" &&
-      typeof response.runId === "string"
+      typeof response.runId === "string" &&
+      !holdChatInput(params)
     ) {
       sessions.trackRun(params.sessionKey, response.runId, "running");
     }
@@ -1194,6 +1660,19 @@ function installControlUiMockGateway(
     if (
       (method === "chat.history" || method === "chat.startup") &&
       isRecord(params) &&
+      isRecord(response) &&
+      !hasOwn(response, "pendingInputs")
+    ) {
+      const { key } = sessions.read(
+        typeof params.sessionKey === "string" ? params.sessionKey : scenario.sessionKey,
+      );
+      if (queuedSessionKeys.has(key)) {
+        response.pendingInputs = pendingChatInputs(key);
+      }
+    }
+    if (
+      (method === "chat.history" || method === "chat.startup") &&
+      isRecord(params) &&
       Array.isArray(params.inputRunIds) &&
       isRecord(response) &&
       !hasOwn(response, "inputReceipts")
@@ -1205,11 +1684,16 @@ function installControlUiMockGateway(
         ...response,
         inputReceipts: committedChatInputs
           .filter((source) => source.sessionId === sessionId && inputRunIds.includes(source.runId))
-          .map((source) => ({
+          .map((source): Record<string, unknown> => ({
             runId: source.runId,
             state: "consumed",
             consumedByEventId: source.message["__openclaw"].id,
-          })),
+          }))
+          .concat(
+            waitingChatInputs
+              .filter((waiting) => inputRunIds.includes(waiting.runId))
+              .map(({ runId }) => ({ runId, state: "pending", queued: true })),
+          ),
       };
     }
     if (method === "sessions.patch" && isRecord(params) && typeof params.key === "string") {
@@ -1265,8 +1749,6 @@ function installControlUiMockGateway(
     }
     const approval = /^(exec|plugin|openclaw)\.approval\.(requested|resolved)$/u.exec(event);
     if (approval && isRecord(payload) && typeof payload.id === "string") {
-      // The Gateway registers pending state before publishing its event. A later
-      // bootstrap/reconnect list must describe the same approval as the live stream.
       const method = `${approval[1]}.approval.list`;
       const queue = pendingApprovals.get(method) ?? new Map<string, Record<string, unknown>>();
       if (approval[2] === "requested") {
@@ -1280,6 +1762,14 @@ function installControlUiMockGateway(
       return;
     }
     socket?.deliver(presence.eventFrame(socket.sessionMessageSubscriptions, event, payload, ++seq));
+    if (
+      event === "chat" &&
+      isRecord(payload) &&
+      typeof payload.sessionKey === "string" &&
+      (payload.state === "final" || payload.state === "error" || payload.state === "aborted")
+    ) {
+      startWaitingChatInput(payload.sessionKey);
+    }
   }
 
   function stopRepeatingSessionEvents(): void {
@@ -1311,33 +1801,123 @@ function installControlUiMockGateway(
     sessionMessageEventTimer = window.setInterval(emitRepeatingSessionEvent, intervalMs);
   }
 
-  function parseMockConfig(raw: string, fallback: unknown): { value: unknown; parsed: boolean } {
+  function parseMockConfig(raw: string | null, fallback: unknown): unknown {
+    if (raw === null) {
+      return fallback;
+    }
     try {
-      return { value: parseJson5(raw), parsed: true };
+      return parseJson5(raw);
     } catch {
-      // Invalid raw keeps the caller's last valid fixture object.
-      return { value: fallback, parsed: false };
+      return fallback;
     }
   }
 
-  function adoptConfiguredConfig(configuredConfig: Record<string, unknown>): void {
-    if (
-      configState &&
-      typeof configuredConfig.raw === "string" &&
-      typeof configuredConfig.hash === "string" &&
-      configuredConfig.hash !== lastConfiguredConfigHash
-    ) {
-      lastConfiguredConfigHash = configuredConfig.hash;
-      Object.assign(configState, {
-        raw: configuredConfig.raw,
-        hash: configuredConfig.hash,
-        appliedHash:
-          typeof configuredConfig.appliedConfigHash === "string"
-            ? configuredConfig.appliedConfigHash
-            : configuredConfig.hash,
-      });
-      persistConfigState();
+  function configHash(value: unknown) {
+    return isRecord(value) && typeof value.hash === "string" && value.hash ? value.hash : null;
+  }
+
+  function readMockSnapshot(value: unknown, allowParsed = false): MockConfigSnapshot | null {
+    if (!isRecord(value)) {
+      return null;
     }
+    const raw =
+      typeof value.raw === "string" ||
+      (value.raw === null && (allowParsed || value.valid === false))
+        ? value.raw
+        : allowParsed && isRecord(value.config)
+          ? JSON.stringify(authoredConfig(value))
+          : undefined;
+    if (raw === undefined) {
+      return null;
+    }
+    const hash = configHash(value) ?? "mock-config-hash-0";
+    const revision =
+      value.configRevisionHash === null || typeof value.configRevisionHash === "string"
+        ? value.configRevisionHash
+        : hash;
+    const snapshot: MockConfigSnapshot = {
+      ...value,
+      raw,
+      config: value.config ?? parseMockConfig(raw, value.config),
+      hash,
+      configRevisionHash: revision,
+      appliedConfigHash:
+        value.appliedConfigHash === null || typeof value.appliedConfigHash === "string"
+          ? value.appliedConfigHash
+          : revision,
+    };
+    if (!isRecord(value.sourceConfig) && !isRecord(value.resolved)) {
+      const source = mockConfigSource(snapshot);
+      if (isRecord(source) && !preferenceFixtures.sameValue(source, snapshot.config)) {
+        snapshot.sourceConfig = source;
+      }
+    }
+    return snapshot;
+  }
+
+  function patchPreferences(params: unknown) {
+    if (
+      !isRecord(params) ||
+      typeof params.raw !== "string" ||
+      hasOwn(params, "baseHash") ||
+      params.response === "summary"
+    ) {
+      return undefined;
+    }
+    const patch = parseMockConfig(params.raw, null);
+    if (
+      !isRecord(patch) ||
+      Object.keys(patch).length !== 1 ||
+      !isRecord(patch.ui) ||
+      Object.keys(patch.ui).length !== 1 ||
+      !isRecord(patch.ui.prefs)
+    ) {
+      return undefined;
+    }
+    const seed =
+      configState ??
+      (hasOwn(scenario.methodResponses, "config.get")
+        ? configFixture
+        : { config: {}, valid: true, issues: [] });
+    if (isRecord(seed) && seed.valid === false) {
+      return {
+        __mockError: { code: "INVALID_REQUEST", message: "Fix invalid config before patching" },
+      };
+    }
+    const snapshot = configState ?? readMockSnapshot(seed, true);
+    if (!snapshot) {
+      return undefined;
+    }
+    const source = mockConfigSource(snapshot);
+    if (!isRecord(source)) {
+      return undefined;
+    }
+    const before = isRecord(source.ui) && isRecord(source.ui.prefs) ? source.ui.prefs : {};
+    const changes = Object.entries(patch.ui.prefs).filter(([key, value]) =>
+      value === null ? hasOwn(before, key) : !preferenceFixtures.sameValue(before[key], value),
+    );
+    if (changes.length === 0) {
+      if (!configHash(seed)) {
+        persistMockConfig(snapshot);
+      }
+      return { ok: true, noop: true, changedPaths: [], config: snapshot.config };
+    }
+    function updatePreferences(target: Record<string, unknown>) {
+      const ui = isRecord(target.ui) ? target.ui : {};
+      const prefs = { ...(isRecord(ui.prefs) ? ui.prefs : {}), ...Object.fromEntries(changes) };
+      for (const [key, value] of changes) {
+        if (value === null) {
+          delete prefs[key];
+        }
+      }
+      return { ...target, ui: { ...ui, prefs } };
+    }
+    const config = updatePreferences(source);
+    const authored = authoredConfig(snapshot);
+    const parsed = updatePreferences(isRecord(authored) ? authored : {});
+    const raw = snapshot.raw === null && snapshot.exists !== false ? null : JSON.stringify(parsed);
+    const { hash } = writeMockConfig(snapshot, "config.patch", config, raw, authored, parsed);
+    return { ok: true, config, hash };
   }
 
   function buildResponse(method: string, params: unknown): unknown {
@@ -1345,39 +1925,15 @@ function installControlUiMockGateway(
     if (pending) {
       return pending;
     }
-    if (configState && baseConfigResponse) {
-      if (method === "config.get") {
-        const configured = responseFixtures.select(method, params);
-        const configuredConfig = isRecord(configured.value) ? configured.value : baseConfigResponse;
-        adoptConfiguredConfig(configuredConfig);
-        const parsedConfig = parseMockConfig(configState.raw, configuredConfig.config);
-        const parsedSource =
-          parsedConfig.parsed &&
-          typeof configuredConfig.raw === "string" &&
-          configState.raw !== configuredConfig.raw &&
-          isRecord(parsedConfig.value)
-            ? parsedConfig.value
-            : undefined;
-        return {
-          ...configuredConfig,
-          ...(parsedSource && isRecord(configuredConfig.sourceConfig)
-            ? { sourceConfig: parsedSource }
-            : {}),
-          ...(parsedSource && isRecord(configuredConfig.resolved)
-            ? { resolved: parsedSource }
-            : {}),
-          config: parsedConfig.value,
-          hash: configState.hash,
-          configRevisionHash: configState.hash,
-          appliedConfigHash: configState.appliedHash,
-          raw: configState.raw,
-        };
-      }
-      if (method === "config.set" || method === "config.apply") {
-        // Enforce the production CAS contract: stale base hashes are rejected
-        // (same code/message as the gateway) so conflict recovery is testable.
+    if (method === "config.set" || method === "config.apply") {
+      const snapshot = configState ?? fullSaveFixture(configFixture);
+      if (snapshot) {
+        const scripted = rawFileOnLoad ? undefined : responseFixtures.select(method, params);
+        if (scripted?.found) {
+          return scripted.value;
+        }
         const baseHash = isRecord(params) ? params.baseHash : undefined;
-        if (baseHash !== configState.hash) {
+        if (baseHash !== snapshot.hash) {
           return {
             __mockError: {
               code: "INVALID_REQUEST",
@@ -1385,34 +1941,87 @@ function installControlUiMockGateway(
             },
           };
         }
-        const raw = isRecord(params) && typeof params.raw === "string" ? params.raw : null;
-        if (raw !== null) {
-          const revision = configState.revision + 1;
-          const hash = `mock-config-hash-${revision}`;
-          configState = {
-            raw,
-            revision,
-            hash,
-            appliedHash:
-              method === "config.apply"
-                ? hash
-                : (configState.appliedHash ?? initialAppliedConfigHash),
-          };
-          persistConfigState();
+        const configured = scripted ?? responseFixtures.select(method, params);
+        if (fixtureRejected(configured.value)) {
+          return configured.value;
         }
-        const configured = responseFixtures.select(method, params);
-        const configuredAck = isRecord(configured.value) ? configured.value : {};
-        // Like the real gateway, return the persisted config and its new hash.
+        const raw = isRecord(params) ? params.raw : undefined;
+        const parsed = typeof raw === "string" ? parseMockConfig(raw, null) : null;
+        if (typeof raw !== "string" || !isRecord(parsed)) {
+          return {
+            __mockError: { code: "INVALID_REQUEST", message: "Expected a config object in raw" },
+          };
+        }
+        const previous = authoredConfig(snapshot);
+        const projected =
+          snapshot.valid !== false && isRecord(previous)
+            ? withFixtureDefaults(previous, parsed, mockConfigSource(snapshot))
+            : parsed;
+        const config = isRecord(projected) ? projected : parsed;
+        const saved = writeMockConfig(snapshot, method, config, raw, previous, parsed);
         return {
-          ...configuredAck,
+          ...(isRecord(configured.value) ? configured.value : {}),
           ok: true,
-          path: baseConfigResponse.path,
-          hash: configState.hash,
-          config: parseMockConfig(configState.raw, baseConfigResponse.config).value,
+          path: saved.path,
+          hash: saved.hash,
+          config,
         };
       }
     }
-    const configured = responseFixtures.select(method, params);
+    const configured = responseFixtures.selectEntry(method, params);
+    if (method === "config.get") {
+      const view = configured.value;
+      if (fixtureRejected(view) || isLimitedView(view)) {
+        return view;
+      }
+      const scripted = isConfigScript(scenario.methodResponses[method]);
+      if (scripted && configState && !configHash(view)) {
+        return configState;
+      }
+      if (scripted && !configured.found && !rawFileOnLoad) {
+        return {};
+      }
+      const selectedFile =
+        scripted &&
+        (configured.found || !sameConfigFile(rawFileOnLoad, configFixture)) &&
+        selectConfigFixture(configured.found ? view : rawFileOnLoad, configured.scriptIndex);
+      const literalFile = configScriptOnLoad && configured.found && selectedFile;
+      const scriptedFile = scripted && (!rawFileOnLoad || literalFile);
+      const snapshot = configState ?? (scriptedFile ? null : readMockSnapshot(configFixture));
+      if (scriptedFile || snapshot || rawFileOnLoad || hasFileContents(configFixture)) {
+        const file = snapshot ?? configFixture;
+        if (
+          isRecord(view) &&
+          view.raw === null &&
+          isRecord(file) &&
+          isConfigStatusFor(view, file)
+        ) {
+          return { ...file, raw: null };
+        }
+        return file;
+      }
+    }
+    if (!configured.found && method === "approval.resolve" && isRecord(params)) {
+      const denied = params.decision === "deny";
+      return {
+        applied: true,
+        approval: {
+          id: params.id,
+          urlPath: `/approve/${String(params.id)}`,
+          createdAtMs: Date.now(),
+          expiresAtMs: Date.now() + 60_000,
+          resolvedAtMs: Date.now(),
+          presentation: {
+            kind: "exec",
+            commandText: "mock command",
+            allowedDecisions: ["allow-once", "allow-always", "deny"],
+          },
+          status: denied ? "denied" : "allowed",
+          decision: params.decision,
+          reason: "user",
+        },
+      };
+    }
     if (configured.found) {
       const configuredValue = responseFixtures.applyAgentModel(method, configured.value);
       return method === "sessions.list"
@@ -1427,6 +2036,8 @@ function installControlUiMockGateway(
       return sessionResponse;
     }
     switch (method) {
+      case "config.patch":
+        return patchPreferences(params) ?? {};
       case "users.prefs.get":
       case "users.prefs.set":
         return preferenceFixtures.usesDefault(method) ? { status: "ok" } : {};
@@ -1667,7 +2278,6 @@ function installControlUiMockGateway(
         return {
           ...(resolution ? { resolution } : {}),
           sessionId: row.sessionId,
-          // Committed lifecycle writes, such as Stop, outrank the static scenario row.
           ...(info || override
             ? { sessionInfo: sessions.list([{ ...info, ...override }])[0] }
             : {}),
@@ -1698,9 +2308,7 @@ function installControlUiMockGateway(
           realtime: { ready: true, providers: [] },
         };
       case "chat.send": {
-        // The default fixture starts execution. Its original source is canonical
-        // before ACK; explicit responses and held requests model other outcomes.
-        const source = commitDefaultChatInput(params);
+        const source = holdChatInput(params) ? undefined : commitDefaultChatInput(params);
         return {
           runId:
             isRecord(params) && typeof params.idempotencyKey === "string"
@@ -1716,6 +2324,25 @@ function installControlUiMockGateway(
                 messageSeq: source.message["__openclaw"].seq,
               }
             : {}),
+        };
+      }
+      case "sessions.abort": {
+        const key =
+          isRecord(params) && typeof params.key === "string" ? params.key : scenario.sessionKey;
+        const row = sessions.read(key);
+        const abortedRunId =
+          isRecord(params) && typeof params.runId === "string"
+            ? params.runId
+            : Array.isArray(row.activeRunIds)
+              ? (row.activeRunIds[0] ?? null)
+              : null;
+        return {
+          ok: true,
+          status:
+            abortedRunId || row.hasActiveRun || row.hasActiveSubagentRun
+              ? "aborted"
+              : "no-active-run",
+          abortedRunId,
         };
       }
       case "chat.abort":
@@ -1786,8 +2413,6 @@ function installControlUiMockGateway(
           renames: groupsState.renames,
           archiveFiltering: scenario.sessionArchiveFiltering,
         });
-      case "sessions.companion.reset":
-        return { ok: true } satisfies SessionsCompanionResetResult;
       case "sessions.diff": {
         const key =
           isRecord(params) && typeof params.sessionKey === "string"
@@ -1849,7 +2474,6 @@ function installControlUiMockGateway(
           const sourceIndex = groupsState.names.indexOf(from);
           const names = groupsState.names.filter((name) => name !== from);
           if (!names.includes(to)) {
-            // Renames keep the source position, like the real catalog.
             names.splice(sourceIndex < 0 ? names.length : sourceIndex, 0, to);
           }
           groupsState.names = names;
@@ -2027,6 +2651,7 @@ function installControlUiMockGateway(
     };
     if (deferredRequests.shouldDefer(method, params)) {
       deferredRequests.responses.push({
+        isOpen: () => socket.readyState === MockWebSocket.OPEN,
         method,
         params,
         respond: (response, defaultResponse) => complete(response, true, defaultResponse),
@@ -2077,7 +2702,10 @@ function installControlUiMockGateway(
       super();
       this.url = String(url);
       this.record = { url: this.url, socket: this };
-      MockWebSocket.latest = this;
+      const { latest } = MockWebSocket;
+      if (latest?.readyState !== MockWebSocket.OPEN || latest.url !== this.url) {
+        MockWebSocket.latest = this;
+      }
       sockets.push(this.record);
       window.setTimeout(() => {
         this.openConnection();
@@ -2094,7 +2722,6 @@ function installControlUiMockGateway(
         event: "connect.challenge",
         payload: {
           nonce: "control-ui-e2e-nonce",
-          // Playwright can expose fractional Date.now() inside virtual timer callbacks.
           ts: Math.trunc(Date.now()),
           capabilities: scenario.connectCapabilities,
         },
@@ -2127,7 +2754,6 @@ function installControlUiMockGateway(
       }
       this.sessionMessageSubscriptions.clear();
       stopRepeatingSessionEvents();
-      // Keep connection history without retaining the closed transport's listeners.
       delete this.record.socket;
       this.dispatchEvent(new CloseEvent("close", { code, reason }));
     }
@@ -2143,6 +2769,12 @@ function installControlUiMockGateway(
         return;
       }
       requests.push({ id, method, params: frame.params });
+      if (method === "connect") {
+        MockWebSocket.latest = this;
+      }
+      if (method === "sessions.abort") {
+        pauseWaitingChatInputs(frame.params);
+      }
       const preferenceScope = this.preferenceScope;
       const respond = (response: unknown, deferred = false) => {
         const payload = commitFixtureResponse(
@@ -2152,6 +2784,13 @@ function installControlUiMockGateway(
           this,
           preferenceScope,
         );
+        if (
+          this.readyState === MockWebSocket.OPEN &&
+          configMethods.has(method) &&
+          reserveConfigRevisions(configReplySnapshot(method, payload))
+        ) {
+          persistMockConfig();
+        }
         const mockError = responseFixtures.deliver(
           { id, method, params: frame.params },
           payload,
@@ -2162,7 +2801,6 @@ function installControlUiMockGateway(
           emitTerminalOutput(this, method, frame.params, payload);
           preferenceFixtures.publish(this, method, frame.params, payload);
         }
-        // A held reply acknowledges the RPC; its test owns later lifecycle events.
         if (deferred) {
           return;
         }
@@ -2171,16 +2809,22 @@ function installControlUiMockGateway(
             this.deliver({ event: "tick", payload: {}, seq: ++seq, type: "event" });
           }, 30_000);
         }
+        if (mockError || !isRecord(frame.params) || !isRecord(payload)) {
+          return;
+        }
+        const sessionAbort = method === "sessions.abort" && payload.status === "aborted";
+        const sessionKey = sessionAbort ? frame.params.key : frame.params.sessionKey;
         if (
-          !mockError &&
-          method === "chat.abort" &&
-          isRecord(frame.params) &&
-          typeof frame.params.sessionKey === "string" &&
-          isRecord(payload) &&
-          payload.aborted === true
+          typeof sessionKey === "string" &&
+          (sessionAbort || (method === "chat.abort" && payload.aborted === true))
         ) {
-          const sessionKey = frame.params.sessionKey;
-          const runIds = Array.isArray(payload.runIds) ? payload.runIds : [];
+          const runIds = sessionAbort
+            ? payload.abortedRunId
+              ? [payload.abortedRunId]
+              : []
+            : Array.isArray(payload.runIds)
+              ? payload.runIds
+              : [];
           for (const runId of runIds) {
             emitGatewayEvent(this, "chat", { runId, sessionKey, state: "aborted" });
           }
@@ -2240,7 +2884,6 @@ function installControlUiMockGateway(
     emit(event, payload) {
       emitGatewayEvent(MockWebSocket.latest, event, payload);
     },
-    // Capture and deferral must select the same RPC scope; child lists share the roster method.
     findRequests: (method, match, options) =>
       requests.filter(
         (request) =>
@@ -2251,8 +2894,8 @@ function installControlUiMockGateway(
       for (const response of deferredRequests.take(method, options)) {
         response.respond({
           __mockError: {
-            code: error?.code ?? "INVALID_REQUEST",
-            message: error?.message ?? "mock Gateway rejected request",
+            code: error?.code ?? defaultRejection.code,
+            message: error?.message ?? defaultRejection.message,
             ...(error?.details ? { details: error.details } : {}),
             ...(error?.retryable ? { retryable: true } : {}),
           },
@@ -2262,6 +2905,9 @@ function installControlUiMockGateway(
     requests,
     resolveDeferred(method, payload, options) {
       for (const response of deferredRequests.take(method, options)) {
+        if (response.method === "config.get" && !response.isOpen()) {
+          continue;
+        }
         const responsePayload = payload ?? buildResponse(response.method, response.params);
         response.respond(
           responseFixtures.applyAgentModel(response.method, responsePayload),
@@ -2280,11 +2926,7 @@ function installControlUiMockGateway(
         } else {
           window.sessionStorage.setItem(offlineStateKey, "1");
         }
-      } catch {
-        // The current document can still toggle the in-memory mock.
-      }
-      // Close handlers can synchronously construct replacements. Snapshot the
-      // transition members so an offline replacement stays ready for recovery.
+      } catch {}
       const transitionSockets = sockets.flatMap(({ socket }) => (socket ? [socket] : []));
       if (!online) {
         for (const socket of transitionSockets) {
@@ -2303,9 +2945,7 @@ function installControlUiMockGateway(
       serverBuildId = nextBuildId;
       try {
         window.sessionStorage.setItem(serverBuildIdStateKey, nextBuildId);
-      } catch {
-        // The current document still observes the new identity.
-      }
+      } catch {}
     },
     setOperatorScopes(scopes) {
       scenario.operatorScopes = [...scopes];
@@ -2317,24 +2957,31 @@ function installControlUiMockGateway(
     },
     setMethodDelay: methodDelays.set,
     setMethodResponse(method, payload) {
+      if (
+        method === "config.get" &&
+        configReadbackIndexes.size > 0 &&
+        !preferenceFixtures.sameValue(scenario.methodResponses[method], payload)
+      ) {
+        configReadbackIndexes.clear();
+      }
       scenario.methodResponses[method] = payload;
       responseFixtures.resetSequence(method);
       methodResponseOverrides[method] = payload;
-      if (method === "config.get" && isRecord(payload)) {
-        adoptConfiguredConfig(payload);
+      if (method === "config.get") {
+        if (isConfigScript(payload) || fixtureRejected(payload)) {
+          persistMockConfig();
+        } else {
+          selectConfigFixture(payload);
+        }
       }
       try {
         window.sessionStorage.setItem(
           methodResponseOverridesStorageKey,
           JSON.stringify(methodResponseOverrides),
         );
-      } catch {
-        // Current-document responses still work if browser storage is unavailable.
-      }
+      } catch {}
     },
     setSessionsListResponse(payload) {
-      // Generic method responses may be stale or delayed. Only this explicit
-      // owner transition advances the canonical rows used by mutation CAS.
       sessions.replaceCanonicalList(payload.sessions);
       persistCanonicalSessions(payload.sessions);
       this.setMethodResponse("sessions.list", responseFixtures.sessionList(payload));
@@ -2342,8 +2989,6 @@ function installControlUiMockGateway(
     setSessionVisibility(key, expectedSessionId, visibility) {
       const result = sessions.setVisibility(key, expectedSessionId, visibility);
       if (!("__mockError" in result)) {
-        // Snapshot the canonical owner, including sessions created since the seed.
-        // Unlike replacement, this preserves materialization and pending run bookkeeping.
         const rows = sessions.list();
         persistCanonicalSessions(rows);
         this.setMethodResponse("sessions.list", responseFixtures.sessionList({ sessions: rows }));
@@ -2357,8 +3002,6 @@ function installControlUiMockGateway(
     setHistoryMessages(messages) {
       historyMessagesOverridden = true;
       scenario.historyMessages = Array.isArray(messages) ? messages : [];
-      // Static startup and history responses describe the same overridden transcript.
-      // Case tables remain intentional query-specific fixtures.
       for (const method of ["chat.startup", "chat.history"]) {
         const configuredHistory = scenario.methodResponses[method];
         if (isRecord(configuredHistory) && !responseFixtures.cases(configuredHistory)) {
@@ -2391,9 +3034,6 @@ function installControlUiMockGateway(
   (window as MockGatewayWindow).openclawControlUiE2eGateway = exposed;
   const RoutedWebSocket = function (url: string | URL, protocols?: string | string[]) {
     const resolvedUrl = String(url);
-    // Vite's dev client must keep its real socket: the mock would fake the
-    // open handshake, and a later setOnline(false) close would make the client
-    // believe the dev server restarted and reload the page mid-test.
     const isViteHmr = Array.isArray(protocols)
       ? protocols.includes("vite-hmr")
       : protocols === "vite-hmr";

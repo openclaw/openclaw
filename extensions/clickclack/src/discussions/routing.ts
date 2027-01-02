@@ -15,7 +15,6 @@ import { discussionSessionKey } from "./naming.js";
 import { prepareClickClackDiscussionChannelRevocation } from "./revoked-channel-store.js";
 import { prepareDiscussionSessionEntry } from "./session-authority.js";
 
-// The plugin child logger never reaches stdout, where container operators look.
 const discussionsLog = createSubsystemLogger("clickclack/discussions");
 
 export async function resolveClickClackDiscussionRoute(params: {
@@ -136,7 +135,6 @@ export async function resolveClickClackDiscussionRoute(params: {
       },
     };
   } catch {
-    // Pending or unknown binding settlement cannot authorize a bound message.
     return { state: "revoked" };
   } finally {
     session?.release();

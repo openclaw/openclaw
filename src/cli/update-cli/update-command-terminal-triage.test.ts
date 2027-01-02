@@ -96,7 +96,6 @@ it.each([
       });
       process.send("assigned");
       `;
-  // The helper really acquires and assigns the lease; no borrowed-owner method is mocked.
   const helper = trial.releaseDenied
     ? undefined
     : spawn(process.execPath, ["-e", helperCode], {
@@ -127,7 +126,6 @@ it.each([
     const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     const human = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
-    // Observe publication through the real filesystem.
     const renamed = vi.spyOn(fs, "rename");
     const result = resultFixture(undefined, {
       status: "error",
@@ -168,7 +166,6 @@ it.each([
               );
             }
             if (trial.releaseDenied) {
-              // Only final lease deletion is denied; admission and inner unwind stay real.
               withDatabase(databasePath, (db) =>
                 db.exec(
                   "CREATE TRIGGER deny_terminal_release BEFORE DELETE ON managed_update_handoffs BEGIN SELECT RAISE(FAIL, 'fixture final lease delete denied'); END",
@@ -209,7 +206,6 @@ it.each([
       expect(human.mock.calls.filter(([line]) => String(line).includes(summary))).toHaveLength(1);
     }
     expect(recorded?.status).toBe("failed");
-    // Direct release denial retains the local lease; borrowing retains the helper's lease.
     expect(store.read(root)).toMatchObject({
       kind: "current",
       lease: trial.releaseDenied

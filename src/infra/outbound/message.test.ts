@@ -271,6 +271,12 @@ describe("sendMessage", () => {
       to: plugin === forumPlugin ? "prepared:123456" : "wrong-plugin",
     }));
 
+    await expect(
+      send({ cfg: { channels: { forum: { enabled: false } } }, preparedPlugin: forumPlugin }),
+    ).rejects.toThrow("Channel forum is disabled");
+    expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
+    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+
     const result = await send({
       cfg: { channels: { forum: { token: "test-token" } } },
       preparedPlugin: forumPlugin,
@@ -283,6 +289,31 @@ describe("sendMessage", () => {
     const targetParams = mocks.resolveOutboundTarget.mock.calls[0]![0];
     expect(targetParams.plugin).toBe(forumPlugin);
     expectDeliveryCallFields({ to: "prepared:123456" });
+  });
+
+  it("prepares a typed failure for the resolved adapter before raw delivery", async () => {
+    const preparedPlugin = {
+      ...createChannelTestPluginBase({
+        id: "telegram",
+        config: { listAccountIds: () => [] },
+      }),
+      outbound: { deliveryMode: "direct" as const, sendText: vi.fn() },
+    };
+    await send({
+      preparedPlugin,
+      payloads: [
+        {
+          text: "Provider diagnostic fixture",
+          isError: true,
+          failure: { provider: "openai", failoverReason: "billing" },
+        },
+      ],
+    });
+
+    expectDeliveryCallFields({ channel: "telegram" });
+    expect(expectDeliveryCallFields().payloads[0]?.text).toBe(
+      "> OpenAI reported a billing problem with the account OpenClaw uses.",
+    );
   });
 
   it("preserves aggregate suppression reason", async () => {

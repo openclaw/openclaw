@@ -1,4 +1,3 @@
-// Subscription-auth callers opt into CLI latency to avoid metered direct-API passthrough.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   getCliSessionBinding,
@@ -8,14 +7,20 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { exactToolGrant, toolGrantNames, isExactToolGrant } from "../../shared/tool-grant.js";
 import { resolvePreparedRunAdmission } from "../admitted-run-context.js";
 import { resolveAgentRunCwd } from "../agent-scope.js";
+import { CLI_AUTH_EPOCH_VERSION, resolveCliAuthEpoch } from "../cli-auth-epoch.js";
 import {
   cliBackendSupportsSessionFork,
   resolveCliRuntimeCanonicalProvider,
 } from "../cli-backends.js";
+import { resolveCliSessionAuthMismatch } from "../cli-session.js";
 import { claudeCliSessionTranscriptHasContent } from "../command/attempt-execution.helpers.js";
+import { findModelInCatalog } from "../model-catalog-lookup.js";
+import { resolveThinkingSelection } from "../model-thinking-default.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { createRuntimeToolMatcher } from "../tool-policy-match.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { resolveEmbeddedCliBackendDispatchEligibilityAsync } from "./cli-backend-dispatch-eligibility.js";
@@ -24,6 +29,24 @@ import type { RunEmbeddedAgentInternalParams } from "./run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 const log = createSubsystemLogger("agents/embedded-cli-dispatch");
+
+async function resolveForkThinkLevel(params: CliBackendDispatchParams, agentRuntime: string) {
+  const ref = params.sessionForkRequest?.modelRef;
+  if (!ref) {
+    return params.thinkLevel;
+  }
+  const turn = { ...ref, agentId: params.agentId, agentRuntime };
+  const cfg = params.config ?? {};
+  const { loadProviderScopedThinkingCatalog } = await import("../model-catalog.runtime.js");
+  const catalog = await loadProviderScopedThinkingCatalog({ ...turn, config: cfg });
+  const listed = findModelInCatalog(catalog, ref.provider, ref.model);
+  return resolveThinkingSelection({
+    ...turn,
+    cfg,
+    level: params.thinkLevel,
+    catalog: listed && catalog,
+  }).level;
+}
 
 type CliBackendDispatchParams = RunEmbeddedAgentInternalParams & {
   sessionTarget: SessionTranscriptRuntimeTarget;
@@ -35,22 +58,15 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   if (params.cliBackendDispatch !== "subscription-auth") {
     return undefined;
   }
-  // The one-shot bridge cannot carry authenticated source-channel delivery
-  // context; private source replies must stay with their embedded owner.
   if (params.sourceReplyDeliveryMode === "message_tool_only") {
     return undefined;
   }
-  // The CLI runner needs the caller-owned transcript path or the caller's in-memory session;
-  // runs without either stay on the passthrough where session targets are resolved internally.
   const sessionFile =
     params.sessionFile?.trim() ||
     (params.sessionManager ? `in-memory:${params.sessionManager.getSessionId()}` : undefined);
   if (!sessionFile) {
     return undefined;
   }
-  // The CLI bridge supports only a named allowlist bounded by its loopback grant.
-  // Other policies stay on the embedded path so dispatch cannot widen tool access.
-  // A plugin's own tools and a caller output cap do not reach a CLI process either.
   if (
     params.disableTools ||
     params.modelRun ||
@@ -59,31 +75,35 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   ) {
     return undefined;
   }
-  // Only tools that may execute reach the CLI: a session fork lists every session tool but runs
-  // only its own. An empty list is a tool-free run.
-  const allowed =
-    params.toolExecutionAllow?.filter(
-      (tool) => !params.toolsAllow || params.toolsAllow.includes(tool),
-    ) ?? params.toolsAllow;
+  const cap = params.toolsAllow;
+  const exact = isExactToolGrant(cap);
+  const runNames = toolGrantNames(cap);
+  const matches = exact
+    ? createRuntimeToolMatcher(cap)
+    : (name: string) => !runNames || runNames.includes(name);
+  const allowed = params.toolExecutionAllow?.filter(matches) ?? runNames;
   if (!allowed) {
     return undefined;
   }
-  const names = allowed.map(normalizeToolPolicyName);
+  const names = exact
+    ? allowed.map((name) => name.trim().toLowerCase())
+    : allowed.map(normalizeToolPolicyName);
   if (names.some((name) => !name || name.includes("*"))) {
     return undefined;
   }
   const toolsAllow = [...new Set(names)];
-  const eligibility = await resolveEmbeddedCliBackendDispatchEligibilityAsync(params);
+  const eligibility = params.selectedCliBackend
+    ? { provider: params.selectedCliBackend }
+    : await resolveEmbeddedCliBackendDispatchEligibilityAsync(params);
   if (!eligibility) {
     return undefined;
   }
   const { runCliAgent } = await import("../cli-runner.runtime.js");
   const { cliBackendAcceptsAuthProfileForwarding, resolveCliExecutionAuthProfileId } =
     await import("../cli-execution-auth.js");
+  const thinkLevel = await resolveForkThinkLevel(params, eligibility.provider);
   const { config, agentDir } = params;
   const { storePath, expectedLifecycleRevision, expectedWriterRunId } = params.sessionTarget;
-  // A run under another session's policy (a session fork) reads that session's permission
-  // ceiling, sandbox and exec placement, as the CLI's grant takes them from the session entry.
   const policySessionKey =
     params.sandboxSessionKey && params.sandboxSessionKey !== params.sessionKey
       ? params.sandboxSessionKey
@@ -95,10 +115,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
         storePath,
       })
     : undefined;
-  // A session fork whose conversation ends on a reply of the source's native CLI session
-  // branches that session there, so it reads the session's prompt cache; the source session is
-  // never written. Otherwise, or when the native session file is gone, it starts a fresh CLI
-  // session with the conversation as context.
   const sourceBinding =
     params.toolExecutionAllow &&
     params.sessionManager &&
@@ -108,11 +124,10 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   const resumeAt =
     sourceBinding &&
     resolveCliTranscriptEndCheckpoint(params.sessionManager!.getBranch(), sourceBinding);
-  // The source's native session lives in its turns' cwd.
   const sourceCwd =
     policySessionEntry?.spawnedCwd?.trim() ||
     (config && params.agentId ? resolveAgentRunCwd(config, params.agentId) : undefined);
-  const nativeFork =
+  let nativeFork =
     sourceBinding &&
     resumeAt &&
     (await claudeCliSessionTranscriptHasContent({
@@ -121,8 +136,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     }))
       ? { binding: sourceBinding, resumeAt }
       : undefined;
-  // The CLI uses the account order the session's own turns use: a native fork keeps its source's
-  // account, and a fresh session takes the account new CLI sessions select.
   const authProfileId =
     config &&
     agentDir &&
@@ -136,20 +149,41 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
           authProfileProvider: params.provider ?? eligibility.provider,
           config,
           agentDir,
-          selected: { authProfileId: params.authProfileId },
-          ...(nativeFork ? { sessionBinding: nativeFork.binding } : {}),
+          selected: {
+            authProfileId: params.authProfileId,
+            ...(params.selectedCliBackend
+              ? { authProfileIdSource: params.authProfileIdSource }
+              : {}),
+          },
+          ...(params.selectedCliBackend
+            ? { sessionBinding: sourceBinding }
+            : nativeFork
+              ? { sessionBinding: nativeFork.binding }
+              : {}),
         })
       : params.authProfileId;
+  if (
+    params.selectedCliBackend &&
+    nativeFork &&
+    resolveCliSessionAuthMismatch({
+      binding: nativeFork.binding,
+      authProfileId,
+      authEpoch: await resolveCliAuthEpoch({
+        provider: eligibility.provider,
+        agentDir,
+        authProfileId,
+      }),
+      authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+    })
+  ) {
+    nativeFork = undefined;
+  }
   const admittedRunContext = await resolvePreparedRunAdmission({
     runId: params.runId,
     runtimeKind: "embedded",
     admittedRunContext: params.admittedRunContext,
     preparedRunAdmission: params.preparedRunAdmission,
   });
-  // A native fork lists the source session's tools, so its request prefix matches the session's
-  // turns, and runs only its own: the Gateway grant refuses other tools and every native tool.
-  // A fresh session lists only the granted loopback tools; native tools, message sends, and
-  // user/plugin MCP servers remain unavailable.
   const toolSurface = nativeFork
     ? {
         controlOperation: "fork" as const,
@@ -158,29 +192,26 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
         forkCliSessionOnResume: true,
         cliSessionResumeAt: nativeFork.resumeAt,
         toolExecutionAllow: toolsAllow,
+        ...(exact && { toolsAllow: exactToolGrant(toolsAllow) }),
         cwd: sourceCwd,
       }
     : {
-        cliToolAvailability: { native: [], openClaw: toolsAllow },
-        // No implicit message sends without an explicit target.
+        ...(exact
+          ? { toolsAllow: exactToolGrant(toolsAllow) }
+          : { cliToolAvailability: { native: [], openClaw: toolsAllow } }),
         requireExplicitMessageTarget: true,
       };
   const onAgentToolResult = params.onAgentToolResult;
-  // Durable turns mirror CLI output for transcript readers and timeout salvage.
-  // Detached runs may borrow the identity without owning its transcript.
   const transcript =
     params.sessionManager || params.sessionPersistence === "detached"
       ? undefined
       : createCliDispatchTranscriptRecorder({
           ...params,
           storePath,
-          sessionFile,
           provider: eligibility.provider,
-          cwd: params.cwd ?? params.workspaceDir,
           expectedLifecycleRevision,
           expectedWriterRunId,
         });
-  // Match native embedded tool names and soft-error signals after CLI transport decoding.
   const unsubscribe = onAgentEventForRun(params.runId, (evt) => {
     if (evt.stream === "assistant" && typeof evt.data.text === "string") {
       transcript?.noteAssistantText(evt.data.text);
@@ -226,10 +257,8 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       isError,
     });
   });
-  // Timeout salvage reads before the killed CLI child settles; flush on abort.
   const flushOnAbort = () => transcript?.flushAssistantSnapshot();
   params.abortSignal?.addEventListener("abort", flushOnAbort, { once: true });
-  // Match native post-admission lifecycle and watchdog activation.
   log.info(
     `dispatching embedded run through CLI backend: runId=${params.runId} provider=${eligibility.provider} model=${params.model ?? ""} nativeFork=${nativeFork !== undefined}`,
   );
@@ -243,7 +272,9 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     const result = await runCliAgent({
       admittedRunContext,
       sessionManager: params.sessionManager,
+      sessionReadScopeKey: params.sessionReadScopeKey,
       cliForkHistorySource: params.sessionForkRequest?.cliHistorySource,
+      enforceKnownForkAccount: params.selectedCliBackend ? true : undefined,
       disableTrajectory: params.disableTrajectory,
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
@@ -265,8 +296,9 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       media: params.media,
       provider: eligibility.provider,
       model: params.model,
-      // A runtime alias (a session fork's `claude-cli` turn model) names the model its turns
-      // name, so the fork's system prompt matches theirs.
+      ...(Object.hasOwn(params, "preparedModelProfile")
+        ? { preparedModelProfile: params.preparedModelProfile }
+        : {}),
       ...(params.requestedRouteResolution === "resolved" && params.provider && params.model
         ? {
             requesterModel: {
@@ -280,7 +312,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       authProfileId,
       modelHasVision: params.modelHasVision,
       contextWindow: params.contextWindow,
-      thinkLevel: params.thinkLevel,
+      thinkLevel,
       fastMode: params.fastMode,
       fastModeStartedAtMs: params.fastModeStartedAtMs,
       fastModeAutoOnSeconds: params.fastModeAutoOnSeconds,
@@ -292,7 +324,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       extraSystemPrompt: params.extraSystemPrompt,
       messageChannel: params.messageChannel,
       messageProvider: params.messageProvider,
-      // The requester and policy the embedded run would check its tools against.
       ...(policySessionKey ? { runtimePolicySessionKey: policySessionKey } : {}),
       ...(policySessionEntry ? { sessionEntry: policySessionEntry } : {}),
       agentAccountId: params.agentAccountId,
@@ -300,6 +331,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
       spawnedBy: params.spawnedBy,
+      toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
       senderId: params.senderId,
       senderName: params.senderName,
       senderUsername: params.senderUsername,
@@ -314,7 +346,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       onExecutionPhase: params.onExecutionPhase,
       onToolResultTaint: transcript?.noteToolResultTaint,
       ...toolSurface,
-      // One-shot helper run: fresh CLI process and no warm live session left behind.
       disableCliLiveSession: true,
       cleanupCliLiveSessionOnRunEnd: true,
       runtimeFactsInTurn: true,
@@ -323,7 +354,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     finalAssistantText = result.payloads?.find(
       (payload) => payload.isReasoning !== true && typeof payload.text === "string",
     )?.text;
-    // A one-shot dispatch has no session owner for a returned CLI binding.
     const agentMeta = result.meta.agentMeta;
     if (!agentMeta?.cliSessionBinding && agentMeta?.clearCliSessionBinding !== true) {
       return result;
@@ -342,8 +372,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   } finally {
     params.abortSignal?.removeEventListener("abort", flushOnAbort);
     unsubscribe();
-    // Flush before the promise settles: timeout salvage reads the session
-    // file as soon as the caller observes the rejection.
     await transcript?.finalize(finalAssistantText);
   }
 }

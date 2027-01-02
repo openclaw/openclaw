@@ -1,0 +1,16 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: gradium-speech
+extends: openclaw/base
+appliesTo:
+  providers: [gradium]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: YTpq7expH9539ERJ
+        outputFormat: wav
