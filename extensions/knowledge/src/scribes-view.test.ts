@@ -673,6 +673,44 @@ it("offers an edited run message the current one and replaces it on confirm", as
   expect(load).toHaveBeenCalled();
 });
 
+it("offers Replace with new, not Reset, for a differs message an upgrade keeps", async () => {
+  const differing = `${earlierReview()}\nAlso tidy page titles.`;
+  const turnCreated = {
+    ...reviewJob,
+    sessionKey: "s-review",
+    sessionTarget: "current",
+    scheduledToolPolicy: { mode: "account" },
+    payload: { kind: "agentTurn", message: differing },
+  };
+  const { render, calls, ui, page } = fixture({ sessions: reviewSession, jobs: [turnCreated] });
+  expect((await render()).querySelector(".scribe-row")?.textContent).toContain("Upgrade available");
+  ui.s.scribe = "claim-consolidation";
+  const view = await render();
+  buttonNamed(view, "Upgrade automation…").click();
+  const confirm = page.querySelector("dialog")!;
+  buttonNamed(confirm, "Upgrade").click();
+  await vi.waitFor(() => expect(confirm.open).toBe(false));
+  const added = calls.findLast(([method]) => method === "cron.add")![1] as {
+    payload: { message: string };
+  };
+  expect(added.payload.message).toBe(differing);
+
+  const owned = {
+    ...reviewJob,
+    sessionKey: "s-review",
+    sessionTarget: "current",
+    payload: { kind: "agentTurn", message: differing },
+  };
+  const after = fixture({ sessions: reviewSession, jobs: [owned] });
+  after.ui.s.scribe = "claim-consolidation";
+  const upgraded = await after.render();
+  expect(upgraded.querySelector(".scribe-update")?.textContent).toContain(
+    "differs from what this version of Knowledge generates",
+  );
+  expect(buttonNamed(upgraded, "Replace with new…")).toBeTruthy();
+  expect(upgraded.querySelector('button[aria-label="Reset run message"]')).toBeNull();
+});
+
 it("reports a skipped run that could not complete as failed", async () => {
   const { render, ui } = fixture({
     sessions: reviewSession,

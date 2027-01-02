@@ -1982,7 +1982,9 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const refusal = await fin(s4, []).catch((error: unknown) => String(error));
   expect(refusal).toContain("source settings don't match a supported option");
   expect(refusal).toContain("use Upgrade automation when the run shows Upgrade available");
-  expect(refusal).toContain("then Reset the run message it keeps");
+  expect(refusal).toContain(
+    "then reopen the Scribe and choose Replace with new or Reset according to the controls shown",
+  );
   expect(await plan(await open("codex-scribe-5", undefined, undefined, unreadableStore))).toEqual({
     pending: [src],
     covered: [],
