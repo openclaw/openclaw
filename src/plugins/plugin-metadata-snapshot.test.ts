@@ -28,6 +28,7 @@ import {
   loadPluginMetadataSnapshot,
   projectPluginMetadataSnapshot,
   resolvePluginMetadataSnapshot,
+  resolvePluginMetadataSnapshotInput,
   restorePluginMetadataSnapshot,
 } from "./plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
@@ -445,4 +446,68 @@ describe("plugin metadata snapshot", () => {
       }).toThrow();
     },
   );
+
+  it("caches per-workspace metadata inputs on miss across repeated and interleaved lookups", () => {
+    const config: OpenClawConfig = {};
+    const alphaWorkspace = "/workspace/alpha";
+    const betaWorkspace = "/workspace/beta";
+    const policyHash = resolveInstalledPluginIndexPolicyHash(config, {});
+    const registryReader = vi.fn((workspaceDir: string | undefined) => {
+      const id = workspaceDir === alphaWorkspace ? "alpha" : "beta";
+      const index = makeIndex(id);
+      index.policyHash = policyHash;
+      index.workspaceDir = workspaceDir;
+      return {
+        source: "derived" as const,
+        snapshot: index,
+        diagnostics: [],
+      };
+    });
+    loadPluginRegistrySnapshotWithMetadata.mockImplementation(
+      ({ workspaceDir }: { workspaceDir?: string }) => registryReader(workspaceDir),
+    );
+    loadPluginManifestRegistryForInstalledIndex.mockImplementation(
+      ({ workspaceDir }: { workspaceDir?: string }) =>
+        makeManifestRegistry(workspaceDir === alphaWorkspace ? "alpha" : "beta"),
+    );
+
+    const alphaFirst = resolvePluginMetadataSnapshotInput(
+      { config, env: {}, workspaceDir: alphaWorkspace },
+      registryReader,
+    );
+    const betaFirst = resolvePluginMetadataSnapshotInput(
+      { config, env: {}, workspaceDir: betaWorkspace },
+      registryReader,
+    );
+    const alphaSecond = resolvePluginMetadataSnapshotInput(
+      { config, env: {}, workspaceDir: alphaWorkspace },
+      registryReader,
+    );
+
+    expect(alphaSecond).toBe(alphaFirst);
+    expect(registryReader).toHaveBeenCalledTimes(2);
+    expect(loadPluginManifestRegistryForInstalledIndex).toHaveBeenCalledTimes(2);
+
+    const betaSecond = resolvePluginMetadataSnapshot({
+      config,
+      env: {},
+      workspaceDir: betaWorkspace,
+    });
+
+    expect(betaSecond).toBe(betaFirst);
+    expect(alphaFirst.index.plugins.map((plugin) => plugin.pluginId)).toEqual(["alpha"]);
+    expect(betaFirst.index.plugins.map((plugin) => plugin.pluginId)).toEqual(["beta"]);
+    expect(registryReader).toHaveBeenCalledTimes(2);
+    expect(loadPluginManifestRegistryForInstalledIndex).toHaveBeenCalledTimes(2);
+    expect(loadPluginRegistrySnapshotWithMetadata).not.toHaveBeenCalled();
+
+    clearPluginMetadataLifecycleCaches();
+    const alphaAfterInvalidation = resolvePluginMetadataSnapshotInput(
+      { config, env: {}, workspaceDir: alphaWorkspace },
+      registryReader,
+    );
+    expect(alphaAfterInvalidation).not.toBe(alphaFirst);
+    expect(registryReader).toHaveBeenCalledTimes(3);
+    expect(loadPluginManifestRegistryForInstalledIndex).toHaveBeenCalledTimes(3);
+  });
 });
