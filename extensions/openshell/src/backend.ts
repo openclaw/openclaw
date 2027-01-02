@@ -928,9 +928,9 @@ class OpenShellSandboxBackendImpl {
       "umask 077",
       "tmp=$(mktemp -d ./.openclaw-skill.XXXXXXXX)",
       'stage="$tmp/$1"',
-      "claim=",
+      "reservedDirectory=",
       "cleanup() {",
-      '  if test -n "$claim" && test -d "$stage" && test "$(stat -c %d:%i "$1")" = "$claim"; then',
+      '  if test -n "$reservedDirectory" && test -d "$stage" && test "$(stat -c %d:%i "$1")" = "$reservedDirectory"; then',
       '    rmdir "$1" 2>/dev/null || :',
       "  fi",
       '  rm -rf -- "$tmp"',
@@ -947,10 +947,8 @@ class OpenShellSandboxBackendImpl {
         ];
       }),
       'verify "$stage"',
-      // Standard mv has no atomic no-clobber flag. Reserve the basename with mkdir,
-      // replace our own empty directory, then check whichever tree won publication.
       'if mkdir "$1" 2>/dev/null; then',
-      '  claim=$(stat -c %d:%i "$1")',
+      '  reservedDirectory=$(stat -c %d:%i "$1")',
       '  mv "$stage" .',
       "fi",
       'verify "$1"',

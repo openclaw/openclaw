@@ -1092,6 +1092,18 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         winner === "changed" ? "guest copy" : "approved",
       );
     }
+    const interrupted = { ...request, destination: "interrupted" };
+    sdkMocks.runSshSandboxCommand
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce((params) =>
+        ssh({ ...params, stdin: "mv() { return 1; }\n" + String(params.stdin) }),
+      );
+    await expect(g.publish!(interrupted)).rejects.toThrow();
+    await expect(
+      fs.lstat(path.join(guest, "skills", interrupted.destination)),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     await fs.writeFile(path.join(dir, "SKILL.md"), "locally changed");
     await expect(g.publish!(request)).rejects.toThrow();
     expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("locally changed");
