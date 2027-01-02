@@ -2,11 +2,14 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { resolveActiveEmbeddedRunSessionId } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
+  createMockPluginRegistry,
   createPluginRecord,
   createPluginRegistry,
   createPluginRuntimeMock,
   disposePluginRegistryInstances,
+  resetGlobalHookRunner,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
@@ -197,6 +200,7 @@ beforeEach(async () => {
   await f.start();
 });
 afterEach(async () => {
+  resetGlobalHookRunner();
   await cleanup();
 });
 
@@ -369,13 +373,17 @@ async function streamDraft() {
 async function expectTextsAroundTool(before: string[], after: string) {
   await f.run;
   const messages = await f.readMessages();
-  const texts = messages.map(messageText);
-  const call = messages.findIndex(({ content }) => JSON.stringify(content).includes('"toolCall"'));
-  const tool = messages.findIndex((message) => message.role === "toolResult");
-  expect(call).toBeGreaterThan(0);
-  expect(tool).toBeGreaterThan(call);
-  expect(texts.slice(0, call).filter((text) => [...before, after].includes(text))).toEqual(before);
-  expect(texts.slice(tool).filter((text) => [...before, after].includes(text))).toEqual([after]);
+  const order = messages.flatMap((message) => {
+    const text = messageText(message);
+    return message.role === "toolResult"
+      ? ["result"]
+      : JSON.stringify(message.content).includes('"toolCall"')
+        ? ["call"]
+        : [...before, after].includes(text)
+          ? [text]
+          : [];
+  });
+  expect(order).toEqual([...before, "call", "result", after]);
 }
 
 it.each([false, true])(
@@ -561,6 +569,147 @@ describe("when nobody sees the reply", () => {
       expect(answer).toMatchObject({ display: false, excludeFromContext: true });
     }
   });
+});
+
+function dropSteps(drops: (text: string) => boolean = () => true) {
+  const dropped: string[] = [];
+  const handler = (event: unknown) => {
+    const { message } = event as { message: Record<string, unknown> };
+    const text = messageText(message);
+    if (message.role !== "assistant" || message.stopReason !== "toolUse" || !drops(text)) {
+      return undefined;
+    }
+    dropped.push(text);
+    return { block: true };
+  };
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_message_write", handler }]),
+  );
+  return dropped;
+}
+
+it.each(["before", "during"])(
+  "keeps an answer a plugin dropped %s a steer out of the next reply",
+  async (when) => {
+    const dropped = dropSteps();
+    if (when === "before") {
+      await f.item({ id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." });
+      await vi.waitFor(() => expect(dropped).toContain(prefixText), fastWait);
+    }
+    expect(f.queue()).toBe(true);
+    await vi.waitFor(() => expect(f.accepted).toHaveBeenCalledExactlyOnceWith(true), fastWait);
+    const coda = { ...prefix, id: "coda", text: codaText };
+    await f.item(coda);
+    await f.complete([prefix, coda]);
+    expect((await f.run).assistantTexts).toEqual([codaText]);
+    const texts = (await f.readMessages())
+      .map(messageText)
+      .filter((text) => [prefixText, steerText, codaText].includes(text));
+    expect(texts).toEqual([steerText, codaText]);
+    expect(dropped.filter((text) => text === prefixText)).toHaveLength(1);
+  },
+);
+
+it("saves the rest of a draft whose first part a plugin dropped", async () => {
+  const dropped = dropSteps((text) => text === "Half a draft");
+  await streamDraft();
+  expect(f.queue()).toBe(true);
+  await vi.waitFor(() => expect(f.accepted).toHaveBeenCalledExactlyOnceWith(true), fastWait);
+  expect(dropped).toEqual(["Half a draft"]);
+  const whole = { ...draft, text: "Half a draft, now whole." };
+  const coda = { ...prefix, id: "coda", text: codaText };
+  for (const item of [whole, command, coda]) {
+    await f.item(item);
+  }
+  await f.complete([prefix, whole, command, coda]);
+  await f.run;
+  const texts = (await f.readMessages()).map(messageText);
+  expect(texts.join("\n")).not.toContain("Half a draft");
+  expect(texts.filter((text) => text.includes("now whole."))).toHaveLength(1);
+  expect(texts.filter((text) => text === codaText)).toHaveLength(1);
+});
+
+it("saves a dropped draft whole and once when its steer cannot be saved", async () => {
+  const dropped = dropSteps((text) => text === "Half a draft");
+  await streamDraft();
+  const message = { role: "user" as const, content: steerText, timestamp: 1 };
+  const failing = createSteeringRecorder(
+    { ...message, idempotencyKey: "failed-steer:user" },
+    async () => {
+      throw new Error("disk full");
+    },
+    () => false,
+  );
+  expect(f.queue({ userTurnTranscriptRecorder: failing })).toBe(true);
+  await vi.waitFor(() => expect(f.accepted).toHaveBeenCalledExactlyOnceWith(false), fastWait);
+  expect(dropped).toEqual(["Half a draft"]);
+  const whole = { ...draft, text: "Half a draft, now whole." };
+  const note = { id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." };
+  await f.item(whole);
+  await f.item(note);
+  await f.complete([prefix, whole, note]);
+  await f.run;
+  const texts = (await f.readMessages())
+    .filter((entry) => entry.role === "assistant" && entry.display !== false)
+    .map(messageText);
+  expect(texts.filter((text) => /Half a draft|now whole/.test(text))).toEqual([whole.text]);
+});
+
+it.each([
+  { plugin: "half texts", saved: true, expected: ["Half a draft, now whole."] },
+  { plugin: "half texts", saved: false, expected: ["Half a draft, now whole."] },
+  { plugin: "all steps", saved: true, expected: [", now whole."] },
+  { plugin: "all steps", saved: false, expected: [`${prefixText}\n\nHalf a draft, now whole.`] },
+])(
+  "saves a draft that ends while its steer is pending (drops $plugin, steer saved: $saved)",
+  async ({ plugin, saved, expected }) => {
+    dropSteps((text) => plugin === "all steps" || text === "Half a draft");
+    await streamDraft();
+    const gate = createDeferred<void>();
+    let persisted = false;
+    const pending = createSteeringRecorder(
+      { role: "user", content: steerText, timestamp: 1, idempotencyKey: "pending-steer:user" },
+      async () => {
+        await gate.promise;
+        if (!saved) {
+          throw new Error("disk full");
+        }
+        persisted = true;
+        return undefined;
+      },
+      () => persisted,
+    );
+    expect(f.queue({ userTurnTranscriptRecorder: pending })).toBe(true);
+    await vi.waitFor(() => expect(pending.persistApproved).toHaveBeenCalled(), fastWait);
+    const whole = { ...draft, text: "Half a draft, now whole." };
+    const note = { id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." };
+    await f.item(whole);
+    await f.item(note);
+    gate.resolve();
+    await vi.waitFor(() => expect(f.accepted).toHaveBeenCalledExactlyOnceWith(saved), fastWait);
+    await f.complete([prefix, whole, note]);
+    await f.run;
+    const texts = (await f.readMessages())
+      .filter((entry) => entry.role === "assistant" && entry.display !== false)
+      .map(messageText);
+    expect(texts.filter((text) => /Half a draft|now whole/.test(text))).toEqual(expected);
+  },
+);
+
+it("keeps an answer when a plugin drops the steps of a turn", async () => {
+  const dropped = dropSteps();
+  const note = { id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." };
+  const second = { ...note, id: "second-note", text: "Another note." };
+  await f.item(note);
+  await f.item(second);
+  await f.complete([prefix, note, second]);
+  expect((await f.run).assistantTexts).toEqual([prefixText]);
+  const answers = (await f.readMessages()).filter(
+    (message) => messageText(message) === prefixText && message.display !== false,
+  );
+  expect(answers).toHaveLength(1);
+  expect(answers[0]).toMatchObject({ stopReason: "stop" });
+  expect(dropped.filter((text) => text === prefixText)).toHaveLength(1);
 });
 
 it("keeps an answer whose save was skipped", async () => {

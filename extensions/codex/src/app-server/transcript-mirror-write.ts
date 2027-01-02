@@ -386,8 +386,15 @@ async function save(params: MirrorParams, messages: MirroredAgentMessage[], grou
       candidates.set(candidate.idempotencyKey, candidate);
     }
   }
-  const prepare = (message: AgentMessage & { idempotencyKey: string }) =>
-    prepareMirrorMessage(params, candidates.get(message.idempotencyKey)!);
+  const prepare = (message: AgentMessage & { idempotencyKey: string }) => {
+    const candidate = candidates.get(message.idempotencyKey)!;
+    const prepared = prepareMirrorMessage(params, candidate);
+    const identity = readMirrorIdentity(candidate.message);
+    if (!prepared && identity && isSavedAnswerIdentity(identity, params.runMirrorIdentityPrefix)) {
+      params.omittedMirrorIdentities?.add(identity);
+    }
+    return prepared;
+  };
   const itemIds = (message: unknown) => {
     const candidate = candidates.get(asOptionalRecord(message)?.idempotencyKey);
     return candidate &&

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { INTERNAL_RUNTIME_CONTEXT_BEGIN } from "../../internal-runtime-context.js";
 import {
   appendCurrentInboundContext,
+  INTERNAL_RUNTIME_CONTEXT_BEGIN,
+} from "../../internal-runtime-context.js";
+import {
   attachSteeringRuntimeContext,
   buildCurrentInboundPrompt,
   buildRuntimeContextCustomMessage,
