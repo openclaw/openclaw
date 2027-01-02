@@ -1,5 +1,5 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createAuthProfileUsageStore as makeStore } from "./credential-fixtures.test-support.js";
@@ -8,6 +8,7 @@ import type { ProfileUsageStats as Stats } from "./types.js";
 import { computeNextProfileUsageStats } from "./usage-failure-state.js";
 import {
   clearExpiredCooldowns,
+  clearTransientCooldowns,
   hasPermanentSignInFailure,
   resetAuthProfileFailureState,
   getSoonestCooldownExpiry,
@@ -430,4 +431,141 @@ it.each([
     nowSpy.mockRestore();
   }
   expect(store.usageStats).toEqual({ primary: after });
+});
+
+describe("clearTransientCooldowns", () => {
+  it("clears only the rate-limit windows and keeps other model restrictions", () => {
+    const laterEnd = Date.now() + 120_000;
+    const sooner = Date.now() + 60_000;
+    const rateLimit = (model: string, at: number) => ({
+      model,
+      at,
+      reason: "rate_limit" as const,
+      reset: { at, model },
+    });
+    const notFound = (model: string, at: number) => ({
+      model,
+      at,
+      reason: "model_not_found" as const,
+    });
+    const window = (
+      first: ReturnType<typeof rateLimit | typeof notFound>,
+      second: typeof first,
+    ) => ({
+      cooldownModel: first.model,
+      cooldownUntil: first.at,
+      cooldownReason: first.reason,
+      rateLimitReset: "reset" in first ? first.reset : undefined,
+      otherModelCooldowns: [second],
+      errorCount: 2,
+    });
+    const store = makeStore({
+      limitedFirst: window(rateLimit("a", laterEnd), notFound("b", sooner)),
+      limitedSecond: window(notFound("b", laterEnd), rateLimit("a", sooner)),
+    });
+
+    expect(clearTransientCooldowns(store, new Set(["limitedFirst", "limitedSecond"]))).toBe(true);
+    for (const [id, at] of [
+      ["limitedFirst", sooner],
+      ["limitedSecond", laterEnd],
+    ] as const) {
+      expect(store.usageStats?.[id]).toMatchObject({
+        cooldownModel: "b",
+        cooldownReason: "model_not_found",
+        cooldownUntil: at,
+        errorCount: 2,
+      });
+      expect(store.usageStats?.[id]?.rateLimitReset).toBeUndefined();
+      expect(store.usageStats?.[id]?.otherModelCooldowns).toBeUndefined();
+    }
+  });
+
+  it("keeps a profile whose model-scoped limit carries an active shared floor", () => {
+    const at = Date.now() + 120_000;
+    const floored = { at, model: "a", sharedUntil: Date.now() + 60_000 };
+    const primary = {
+      cooldownModel: "a",
+      cooldownUntil: at,
+      cooldownReason: "rate_limit" as const,
+      rateLimitReset: floored,
+    };
+    const secondary = {
+      cooldownModel: "b",
+      cooldownUntil: at,
+      cooldownReason: "model_not_found" as const,
+      otherModelCooldowns: [{ model: "a", at, reason: "rate_limit" as const, reset: floored }],
+    };
+    const store = makeStore({ primary, secondary });
+
+    expect(clearTransientCooldowns(store, new Set(["primary", "secondary"]))).toBe(false);
+    expect(store.usageStats).toEqual({ primary, secondary });
+  });
+
+  it("clears active rate_limit and overloaded cooldowns while preserving billing and auth", () => {
+    const store = makeStore({
+      rl: {
+        cooldownUntil: Date.now() + 60_000,
+        cooldownReason: "rate_limit",
+        cooldownModel: "m1",
+        errorCount: 2,
+        failureCounts: { timeout: 1 },
+      },
+      ol: {
+        cooldownUntil: Date.now() + 60_000,
+        cooldownReason: "overloaded",
+        errorCount: 3,
+      },
+      bill: {
+        disabledUntil: Date.now() + 60_000,
+        disabledReason: "billing",
+      },
+      authPerm: {
+        disabledUntil: Date.now() + 60_000,
+        disabledReason: "auth_permanent",
+      },
+    });
+
+    expect(clearTransientCooldowns(store, new Set(["rl", "ol", "bill", "authPerm"]))).toBe(true);
+    expect(store.usageStats?.rl?.cooldownUntil).toBeUndefined();
+    expect(store.usageStats?.rl?.cooldownReason).toBeUndefined();
+    expect(store.usageStats?.rl?.errorCount).toBe(0);
+    expect(store.usageStats?.ol?.cooldownUntil).toBeUndefined();
+    expect(store.usageStats?.ol?.cooldownReason).toBeUndefined();
+    expect(store.usageStats?.ol?.errorCount).toBe(0);
+    expect(store.usageStats?.bill?.disabledReason).toBe("billing");
+    expect(store.usageStats?.bill?.disabledUntil).toBeDefined();
+    expect(store.usageStats?.authPerm?.disabledReason).toBe("auth_permanent");
+  });
+
+  it("keeps an active known shared limit and clears an expired or model-scoped one", () => {
+    const at = Date.now() + 60_000;
+    const limited = (rateLimitReset: { at: number; model?: string }) => ({
+      cooldownUntil: rateLimitReset.at,
+      cooldownReason: "rate_limit" as const,
+      rateLimitReset,
+    });
+    const store = makeStore({
+      shared: limited({ at }),
+      scoped: limited({ at, model: "m1" }),
+      expired: limited({ at: Date.now() - 1 }),
+    });
+    expect(clearTransientCooldowns(store, new Set(["shared", "scoped", "expired"]))).toBe(true);
+    expect(store.usageStats?.shared).toEqual(limited({ at }));
+    expect(store.usageStats?.scoped?.cooldownUntil).toBeUndefined();
+    expect(store.usageStats?.scoped?.rateLimitReset).toBeUndefined();
+    expect(store.usageStats?.expired?.cooldownReason).toBeUndefined();
+    expect(
+      clearTransientCooldowns(makeStore({ shared: limited({ at }) }), new Set(["shared"])),
+    ).toBe(false);
+  });
+
+  it("returns false when no transient cooldowns exist", () => {
+    const store = makeStore({
+      bill: {
+        disabledUntil: Date.now() + 60_000,
+        disabledReason: "billing",
+      },
+    });
+    expect(clearTransientCooldowns(store, new Set(["bill"]))).toBe(false);
+  });
 });
