@@ -135,7 +135,9 @@ function formatMiB(bytes: number): string {
   return `${Math.round(bytes / 1024 ** 2)} MiB`;
 }
 
-export async function admitExecSpawn(): Promise<ExecAdmission> {
+export type ExecAdmissionOptions = { signal?: AbortSignal };
+
+export async function admitExecSpawn(opts?: ExecAdmissionOptions): Promise<ExecAdmission> {
   const current = policy;
   if (!current?.enabled) {
     return { release: () => {} };
@@ -143,6 +145,11 @@ export async function admitExecSpawn(): Promise<ExecAdmission> {
   const floor = current.floorBytes;
   let waitedMs = 0;
   for (;;) {
+    // Cancellation wins over admission: yield immediately and let the caller's
+    // existing cancellation path handle the run; nothing is registered.
+    if (opts?.signal?.aborted) {
+      return { release: () => {} };
+    }
     sweepReservations(current.maxWaitMs);
     const available = readMemAvailableBytes();
     if (available == null) {

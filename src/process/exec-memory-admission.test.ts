@@ -131,3 +131,45 @@ it("exposes the configured policy", () => {
   expect(policy?.floorBytes).toBe(DEFAULT_ADMISSION_FLOOR_BYTES);
   expect(policy?.reserveBytes).toBe(0);
 });
+
+it("yields immediately to an already-aborted signal without registering", async () => {
+  installMocks();
+  memAvailableBytes = 100 * 1024 ** 2; // would defer if admission ran
+  const controller = new AbortController();
+  controller.abort();
+  const admission = await admitExecSpawn({ signal: controller.signal });
+  admission.release(); // no-op: nothing was registered
+  expect(sleepMs).toEqual([]);
+});
+
+it("yields mid-wait when the signal aborts during the bounded wait", async () => {
+  installMocks();
+  memAvailableBytes = 100 * 1024 ** 2;
+  const controller = new AbortController();
+  configureExecMemoryAdmission({
+    floorMiB: 512,
+    maxWaitMs: 5000,
+    readMemAvailableBytes: () => 100 * 1024 ** 2,
+    sleep: async () => {
+      controller.abort();
+    },
+  });
+  const pending = admitExecSpawn({ signal: controller.signal });
+  const admission = await pending;
+  admission.release();
+});
+
+it("aggregate accounting: headroom fitting one admission refuses a concurrent second", async () => {
+  installMocks();
+  memAvailableBytes = 1024 * 1024 ** 2; // 1 GiB, floor 512 MiB
+  const first = await admitExecSpawn();
+  // Second concurrent admission: 1 GiB - 256 MiB pending = 768 MiB >= 512: admits.
+  const second = await admitExecSpawn();
+  // Third: 1 GiB - 512 MiB pending = 512 MiB >= 512: admits.
+  const third = await admitExecSpawn();
+  // Fourth: 1 GiB - 768 MiB pending = 256 MiB < 512: refuses.
+  await expect(admitExecSpawn()).rejects.toThrow(ExecAdmissionError);
+  first.release();
+  second.release();
+  third.release();
+});

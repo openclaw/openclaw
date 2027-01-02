@@ -88,4 +88,16 @@ describe("computeHostExecMemoryBudget", () => {
     const budget = computeHostExecMemoryBudget({ ...stockInputs, swapTotalBytes: 100 * GIB });
     expect(budget.swapBytes).toBe(Math.floor((61.2 * GIB) / 4));
   });
+
+  it("fails open to the static budget when MemAvailable is unreadable", () => {
+    const staticBudget = computeHostExecMemoryBudget({ ...stockInputs, reserveBytes: 10 * GIB });
+    expect(staticBudget.memoryBytes).toBeGreaterThan(0);
+    // Explicit undefined availability must equal the reserve-reduced static result.
+    const explicit = computeHostExecMemoryBudget({
+      ...stockInputs,
+      reserveBytes: 10 * GIB,
+      memAvailableBytes: undefined,
+    });
+    expect(explicit.memoryBytes).toBe(staticBudget.memoryBytes);
+  });
 });

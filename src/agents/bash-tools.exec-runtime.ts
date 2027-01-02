@@ -22,7 +22,7 @@ import { findPathKey, mergePathPrepend } from "../infra/path-prepend.js";
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { admitExecSpawn } from "../process/exec-memory-admission.js";
+import { admitExecSpawn, type ExecAdmission } from "../process/exec-memory-admission.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../process/gateway-work-admission.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context-state.js";
 import { withChildProcessOperation } from "../process/spawn-diagnostics.js";
@@ -648,9 +648,6 @@ export async function runExecProcess({
     };
     assertCurrent();
     assertHostPolicyCurrent();
-    // Co-tenant memory admission: defer when host free RAM is below the floor.
-    // Sandbox runs live in their own resource domain and are not gated here.
-    const memoryAdmission = opts.sandbox ? undefined : await admitExecSpawn();
     const grant = opts.secretEgressBindings
       ? await registerSecretEgressProxyProcess(opts.secretEgressBindings)
       : undefined;
@@ -689,7 +686,13 @@ export async function runExecProcess({
         }),
       );
     };
+    let memoryAdmission: ExecAdmission | undefined;
     try {
+      // Co-tenant memory admission: defer when host free RAM is below the floor.
+      // Sandbox runs live in their own resource domain and are not gated here.
+      // Taken inside the try: a failure here (or at grant registration) can never
+      // orphan a reservation, and cancellation yields via the signal.
+      memoryAdmission = opts.sandbox ? undefined : await admitExecSpawn({ signal: startupSignal });
       return await runInProcessContext(() => (launchAdmission ? launchAdmission.run(run) : run()));
     } catch (error) {
       grant?.revoke();
