@@ -85,9 +85,13 @@ disabling auth checks.
 From your workstation:
 
 ```bash
-openclaw gateway probe --url https://openclaw.example.com --token <token>
-openclaw gateway status --url https://openclaw.example.com --token <token>
+openclaw gateway probe --url wss://openclaw.example.com --token <token>
+openclaw gateway status --url wss://openclaw.example.com --token <token>
 ```
+
+In the `gateway probe` output, look under `URL (explicit)`. `Connect: ok` means
+your server was reached. `unauthorized` after `Read check` means it rejected the
+token.
 
 From the EasyRunner host, `GET /healthz` (liveness) and `GET /readyz`
 (readiness) need no auth and back the image's built-in container health
