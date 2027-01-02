@@ -92,18 +92,16 @@ it("opens inherited files through each fork until the last chat showing them is 
         expect(await attachManagedOutgoingMediaToMessage({ messageId: id, blocks })).toBe(true);
         return { artifactId: String(blocks[0]?.artifactId), body };
       };
-      const fork = async (parentSessionKey: string, surface?: "side-chat") =>
-        (
-          await owner.request<{ key: string }>("sessions.create", {
-            parentSessionKey,
-            fork: true,
-            surface,
-          })
-        ).key;
+      const fork = (parentSessionKey: string, surface?: "side-chat") =>
+        owner.request<{ key: string; sessionId: string }>("sessions.create", {
+          parentSessionKey,
+          fork: true,
+          surface,
+        });
 
       const first = await send("first", null, 40);
-      const sideChat = await fork(key, "side-chat");
-      const nested = await fork(sideChat);
+      const { key: sideChat, sessionId: sideChatId } = await fork(key, "side-chat");
+      const { key: nested } = await fork(sideChat);
       const later = await send("later", "first", 80);
       const { sessionKey: cut } = await owner.request<{ sessionKey: string }>("sessions.fork", {
         sessionKey: key,
@@ -133,6 +131,11 @@ it("opens inherited files through each fork until the last chat showing them is 
       await expectForksOpen();
       expect((await open(owner, key, later.artifactId)).body).toEqual(later.body);
 
+      await owner.request("sessions.patch", {
+        key: sideChat,
+        expectedSessionId: sideChatId,
+        sidebarRoot: true,
+      });
       await admin.request("sessions.delete", { key });
       await expectForksOpen();
       await sweep();
