@@ -32,6 +32,7 @@ export type CronModelProviderPreflightResult =
   | {
       status: "unavailable";
       reason: string;
+      skippedReason: string;
       provider: string;
       model: string;
       baseUrl: string;
@@ -123,17 +124,16 @@ function buildUnavailableResult(params: {
   baseUrl: string;
   error: unknown;
 }): CronModelProviderPreflightResult {
+  const diagnosis = `This automation uses ${params.provider}/${params.model} but the local provider preflight failed at ${params.baseUrl}. Start the local provider or correct its configured endpoint.`;
+  const lastError = `Last error: ${formatPreflightError(params.error)}`;
   return {
     status: "unavailable",
     provider: params.provider,
     model: params.model,
     baseUrl: params.baseUrl,
     retryAfterMs: PREFLIGHT_CACHE_TTL_MS,
-    reason: [
-      `This automation uses ${params.provider}/${params.model} but the local provider preflight failed at ${params.baseUrl}.`,
-      `Start the local provider or correct its configured endpoint; OpenClaw will retry its provider preflight on a later scheduled run.`,
-      `Last error: ${formatPreflightError(params.error)}`,
-    ].join(" "),
+    reason: `${diagnosis} ${lastError}`,
+    skippedReason: `${diagnosis} If this automation has no further scheduled run, use Run Now. ${lastError}`,
   };
 }
 

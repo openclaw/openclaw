@@ -1,4 +1,9 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import * as clocks from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "./agent-id.js";
@@ -14,7 +19,7 @@ import type { CronJob } from "./types.js";
 
 const { makeStorePath } = setupCronServiceSuite({ fakeTimers: false });
 
-it.each(["startup", "reload"] as const)(
+it.each(["startup", "reload", "trigger reload"] as const)(
   "records the unowned job and keeps its owned sibling running during %s",
   async (phase) => {
     const { storePath } = await makeStorePath();
@@ -28,15 +33,36 @@ it.each(["startup", "reload"] as const)(
       state: { nextRunAtMs: dueAt },
     });
     const owned: CronJob = { ...structuredClone(unowned), id: "owned", agentId: "ops" };
+    const record =
+      vi.fn<(trace: DiagnosticTraceContext, start: number, duration: number) => void>();
+    const enqueue = vi.fn(() => getActiveDiagnosticTraceContext());
+    if (phase === "trigger reload") {
+      unowned.payload = { kind: "agentTurn", message: "check" };
+      unowned.trigger = { script: "return {fire: true}" };
+      unowned.sessionTarget = "session:agent:ops:main";
+      unowned.failureAlert = { after: 1, includeSkipped: true };
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          prepareEvent: () => {},
+          recordCronFailure: record,
+          resolveTraceContext: (trace) => trace,
+        }),
+      );
+    }
     await saveCronStore(storePath, { version: 1, jobs: [unowned, owned] });
     const runCommandJob = vi.fn(async (_params: { job: CronJob }) => ({ status: "ok" as const }));
     const onEvent = vi.fn();
-    let currentOwner: string | undefined = phase === "reload" ? "main" : undefined;
+    let currentOwner: string | undefined = phase === "startup" ? undefined : "main";
     const { cron, state } = createCronServiceWithStateForTest({
       ...cronTestDeps({ storePath }),
       scheduler: clocks.createTestGatewayScheduler(clock.clock),
       nowMs: () => clock.clock.now(),
-      ...(phase === "reload" ? { defaultAgentId: "main" } : {}),
+      ...(phase !== "startup" ? { defaultAgentId: "main" } : {}),
+      cronConfig: { triggers: { enabled: true } },
+      enqueueSessionEvent: async () => {
+        enqueue();
+        return { ok: true };
+      },
       resolveDefaultAgentId: () => currentOwner,
       runIsolatedAgentJob: vi.fn(),
       runCommandJob,
@@ -76,6 +102,22 @@ it.each(["startup", "reload"] as const)(
         }),
       );
 
+      if (phase === "trigger reload") {
+        expect(record).toHaveBeenCalledExactlyOnceWith(
+          expect.anything(),
+          dueAt,
+          0,
+          "run",
+          unowned.id,
+        );
+        const parent = record.mock.calls[0]![0];
+        expect(enqueue).toHaveReturnedWith(
+          expect.objectContaining({
+            traceId: parent.traceId,
+            parentSpanId: parent.spanId,
+          }),
+        );
+      }
       await clock.advanceBy(60_000);
       await onTimer(state);
       expect(runCommandJob).toHaveBeenCalledTimes(2);

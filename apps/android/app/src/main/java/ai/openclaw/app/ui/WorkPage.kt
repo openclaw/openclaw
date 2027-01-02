@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.vectorResource
@@ -244,9 +245,14 @@ internal fun WorkBodyText(
 }
 
 @Composable
+internal fun WorkNote(text: String) {
+  WorkNote(text, Modifier.padding(12.dp))
+}
+
+@Composable
 internal fun WorkNote(
   text: String,
-  modifier: Modifier = Modifier.padding(12.dp),
+  modifier: Modifier,
 ) {
   Text(text, modifier, style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal), color = ClawTheme.colors.textMuted)
 }
@@ -276,6 +282,30 @@ internal fun WorkCopyRow(
     }
     Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
       Icon(ImageVector.vectorResource(R.drawable.ic_symbol_content_copy), contentDescription = null, modifier = Modifier.size(19.dp), tint = ClawTheme.colors.textMuted)
+    }
+  }
+}
+
+@Composable
+internal fun WorkFab(
+  text: String,
+  icon: ImageVector,
+  onClick: () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(17.dp),
+    color = ClawTheme.colors.accentSoft.compositeOver(ClawTheme.colors.canvas),
+    contentColor = ClawTheme.colors.selectedText,
+    shadowElevation = 3.dp,
+  ) {
+    Row(
+      Modifier.heightIn(min = 56.dp).padding(horizontal = 18.dp, vertical = 8.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+      Text(text, style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold))
     }
   }
 }

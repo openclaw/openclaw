@@ -528,6 +528,7 @@ export async function handleAcpSteerAction(
               ctx,
               config: params.cfg,
               sessionKey: params.sessionKey,
+              userTurnTranscriptRecorder: params.opts?.userTurnTranscriptRecorder,
             });
           const toolLoopback = toolsDisabled
             ? undefined

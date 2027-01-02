@@ -8,7 +8,7 @@ import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.node.NodePresenceAliveBeacon
 import ai.openclaw.app.ui.chat.chatThinkingOptionLabel
-import ai.openclaw.app.ui.formatApprovalDuration
+import ai.openclaw.app.ui.languageName
 import android.content.res.Configuration
 import android.os.Build
 import androidx.appcompat.app.AppCompatActivity
@@ -87,9 +87,10 @@ class AppLanguageTest {
   }
 
   @Test
-  fun systemSubtitleReportsTheActualSystemLocale() {
-    assertEquals("Follow Android · en-US", appLanguageRowSubtitle(AppLanguage.System, "en-US"))
-    assertEquals("OpenClaw translations · ja", appLanguageRowSubtitle(AppLanguage.Japanese, "en-US"))
+  fun languageNamesFollowTheLanguageTheAppIsShownIn() {
+    assertEquals("Portuguese (Brazil)", languageName(AppLanguage.PortugueseBrazil, Locale.ENGLISH))
+    assertEquals("Chinese (Simplified)", languageName(AppLanguage.ChineseSimplified, Locale.ENGLISH))
+    assertEquals("Allemand", languageName(AppLanguage.German, Locale.FRENCH))
   }
 
   @Test
@@ -136,7 +137,6 @@ class AppLanguageTest {
         "Impossible de charger les approbations.",
         gatewayExecApprovalTextForDisplay("Could not load approvals."),
       )
-      assertEquals("1 min", formatApprovalDuration(60_000))
     } finally {
       setAppLanguage(previous)
       activity.destroy()

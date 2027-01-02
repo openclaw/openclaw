@@ -311,6 +311,27 @@ export function registerCommandCliAdmissionTests({
     expect(runCliAgentMock).toHaveBeenCalledOnce();
   });
 
+  it("carries a direct RPC user request into a previously spawned CLI session", async () => {
+    const sessionKey = "agent:main:subagent:prior-child";
+    const spawnedBy = "agent:main:main";
+    const sessionEntry = { ...makeSessionEntry("existing-child"), spawnedBy };
+    const sessionStore = await seedSessionStore(sessionKey, sessionEntry);
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("Done"));
+    await runStoredAttempt({
+      providerOverride: "claude-cli",
+      modelOverride: "opus",
+      sessionEntry,
+      sessionKey,
+      sessionStore,
+      spawnedBy,
+      runContext: { currentInboundEventKind: "user_request" },
+    });
+    expect(firstRunCliAgentArg()).toMatchObject({
+      spawnedBy,
+      currentInboundEventKind: "user_request",
+    });
+  });
+
   it("keeps CLI admission separate from observed assistant output", async () => {
     const { runCli } = await createCliSession(
       "agent:main:direct:cli-execution-started",
@@ -326,6 +347,9 @@ export function registerCommandCliAdmissionTests({
     );
     runCliAgentMock.mockImplementationOnce(async (run) => {
       await run.onExecutionStarted?.();
+      expect(order).toEqual([]);
+      await run.onCommandStart?.();
+      await run.onCommandStart?.();
       order.push("executing");
       return makeCliResult("started");
     });

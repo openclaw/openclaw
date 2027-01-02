@@ -137,7 +137,8 @@ data class GatewayUsageReport(
     if (metric == UsageMetric.Cost && (current.pricing != UsagePricing.Known || before.pricing != UsagePricing.Known)) return null
     val base = before.value(metric)?.takeIf { it > 0.0 } ?: return null
     val value = current.value(metric) ?: return null
-    return Math.round((value - base) / base * 100.0).toInt().takeIf { it != 0 }
+    val percent = Math.round((value - base) / base * 100.0).coerceAtMost(Int.MAX_VALUE.toLong())
+    return percent.toInt().takeIf { it != 0 }
   }
 }
 

@@ -85,9 +85,7 @@ internal fun UsageSettingsScreen(
 
   fun loadAgentReport(id: String) =
     viewModel.loadUsageReport(
-      viewModel.usageSelection.period
-        .query()
-        .copy(agentId = id),
+      (reportState.report?.query ?: viewModel.usageSelection.period.query()).copy(agentId = id),
     )
 
   fun selectMetric(metric: UsageMetric) {
@@ -173,7 +171,7 @@ internal fun UsageSettingsScreen(
       usagePlanLimitItems(limitsState.summary, limitsRefreshing, limitsState.errorText != null, viewModel::refreshUsage)
       return@WorkPage
     }
-    reportState.report?.let { report -> item(key = "range") { UsageRange(selection.period, report.query) { page = UsagePage.Period } } }
+    item(key = "range") { UsageRange(selection.period, reportState.report?.query ?: selection.period.query()) { page = UsagePage.Period } }
     usageReportItems(
       state = reportState,
       metric = selection.metric,

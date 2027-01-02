@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, renameSync, writeFileSync } from "node:fs";
+import { getPriority } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { parentPort, threadId } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -74,6 +75,7 @@ export type FixtureOperations = {
   append: Operation<Value, Receipt>;
   "database.domain.execute": Operation<{ command: DomainCommand }, Receipt>;
   read: Operation<undefined, string[]>;
+  priority: Operation<undefined, number>;
   takeReplyOwnership: Operation<undefined, ReplyOwnership[]>;
   commitThenExit: Operation<Value, never>;
   commitWithoutReceipt: Operation<Value & { mode: "native" | "schema-maintenance" }, never>;
@@ -194,6 +196,9 @@ function createFixtureBackend(
       });
     },
     execute(command) {
+      if (command.type === "priority") {
+        return getPriority(0);
+      }
       if (command.type === "takeReplyOwnership") {
         return replyOwnership.splice(0);
       }

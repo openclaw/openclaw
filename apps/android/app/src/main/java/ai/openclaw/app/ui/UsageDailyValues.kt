@@ -88,7 +88,9 @@ internal class UsageSeries(
   ): Double? {
     if (metric == UsageMetric.Cost && provider in unpricedProviders) return null
     val rows = day.providers.filter { if (provider == OTHER_PROVIDERS) it.provider !in providers else it.provider == provider }
-    return rows.sumOf { if (metric == UsageMetric.Cost) it.cost else it.tokens.toDouble() }
+    val total = rows.sumOf { if (metric == UsageMetric.Cost) it.cost else it.tokens.toDouble() }
+    val unpriced = metric == UsageMetric.Cost && total == 0.0 && day.totals.missingCostEntries > 0L && rows.any { it.tokens > 0L }
+    return total.takeUnless { unpriced }
   }
 
   fun name(provider: String): String = if (provider == OTHER_PROVIDERS) nativeString("Other") else providerDisplayName(provider)
@@ -296,6 +298,7 @@ internal fun UsageDailyValuesScreen(
   ) {
     item {
       WorkNote(listOfNotNull(scopeName, formatUsageRange(series.report.query)).joinToString(" · "))
+      if (series.report.incomplete) WorkNote(nativeString("Some totals are still being calculated."), Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
       if (series.providers.isEmpty()) WorkNote(nativeString("Provider breakdown unavailable."), Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
     }
     itemsIndexed(series.days.asReversed(), key = { _, day -> day.date.toString() }) { index, day ->

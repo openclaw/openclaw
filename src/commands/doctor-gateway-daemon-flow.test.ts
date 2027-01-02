@@ -492,7 +492,7 @@ describe("maybeRepairGatewayDaemon", () => {
         category: "fix-now",
         message: "Gateway health check failed: health failed",
         fixHint:
-          "Run openclaw gateway status --deep using the same profile and account, inspect the reported startup errors, then rerun Doctor.",
+          "Run openclaw gateway call status using the same profile and account, inspect the reported startup errors, then rerun Doctor.",
         docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
       },
     ]);
@@ -502,7 +502,7 @@ describe("maybeRepairGatewayDaemon", () => {
     expect(output).toEqual([
       "Fix now:",
       "- Gateway health check failed: health failed",
-      "  Next step: Run openclaw gateway status --deep using the same profile and account, inspect the reported startup errors, then rerun Doctor.",
+      "  Next step: Run openclaw gateway call status using the same profile and account, inspect the reported startup errors, then rerun Doctor.",
       "  Docs: https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
     ]);
     expect(ctx.updateWarnings).toEqual([

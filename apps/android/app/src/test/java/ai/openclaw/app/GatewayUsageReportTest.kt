@@ -61,6 +61,8 @@ class GatewayUsageReportTest {
     val before = requireNotNull(report.totals).copy(totalTokens = 40L)
     assertEquals(-25, report.copy(previousTotals = before).change(UsageMetric.Tokens))
     assertNull(report.copy(previousTotals = before.copy(missingCostEntries = 1L)).change(UsageMetric.Cost))
+    val large = report.copy(totals = before.copy(totalTokens = 250_000_000L), previousTotals = before.copy(totalTokens = 10L))
+    assertEquals(Int.MAX_VALUE, large.change(UsageMetric.Tokens))
     assertEquals(UsageQuery(LocalDate.of(2026, 12, 25), LocalDate.of(2026, 12, 27)), report.query.previous())
   }
 

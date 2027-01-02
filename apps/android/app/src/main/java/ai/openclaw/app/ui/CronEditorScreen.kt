@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.CronEditField
 import ai.openclaw.app.CronEditorDraftState
+import ai.openclaw.app.GatewayCronAction
 import ai.openclaw.app.GatewayCronActionState
 import ai.openclaw.app.GatewayCronJobDetail
 import ai.openclaw.app.GatewayCronJobEdit
@@ -10,10 +11,13 @@ import ai.openclaw.app.GatewayCronPayloadEdit
 import ai.openclaw.app.GatewayCronScheduleEdit
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.cronExpressionLabel
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.invalidFields
+import ai.openclaw.app.providerQualifiedRef
+import ai.openclaw.app.ui.chat.chatThinkingOptionLabel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
@@ -32,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,7 +52,6 @@ private const val NO_STAGGER = "0"
 private enum class CronEditorDialog {
   Discard,
   Revert,
-  Delete,
 }
 
 @Composable
@@ -62,13 +66,14 @@ internal fun CronEditorScreen(
   gatewayName: String?,
   onSave: (GatewayCronJobEdit) -> Unit,
   onReconnect: () -> Unit,
-  onDelete: () -> Unit,
   onBack: () -> Unit,
 ) {
   val edit = draft.edit
   val busy = actionState is GatewayCronActionState.Running || draft.savePending
   val editable = canEdit && !busy
-  val invalid = edit.invalidFields(commandFolderRequired = job.payloadCommandCwd != null)
+  val folderRequired = job.payloadCommandCwd != null
+  var invalid by remember(edit, folderRequired) { mutableStateOf(edit.invalidFields(folderRequired)) }
+  val canSave = connected && editable && invalid.isEmpty() && !draft.hasIncomingConflict
   val notice = (actionState as? GatewayCronActionState.Notice)?.takeIf { it.id == job.id && it.kind == GatewayCronNoticeKind.Error }
   var dialog by rememberSaveable(job.id) { mutableStateOf<CronEditorDialog?>(null) }
   var customSchedule by rememberSaveable(job.id) { mutableStateOf(false) }
@@ -77,11 +82,21 @@ internal fun CronEditorScreen(
   fun change(value: GatewayCronJobEdit) = onDraftChange(draft.withEdit(value))
 
   fun save() {
-    if (draft.isDirty) {
-      onDraftChange(draft.saveStarted())
-      onSave(edit)
-    } else {
-      onBack()
+    invalid = edit.invalidFields(folderRequired)
+    if (invalid.isNotEmpty()) return
+    when {
+      draft.isDirty -> {
+        onDraftChange(draft.saveStarted())
+        onSave(edit)
+      }
+
+      draft.requiresResolution -> {
+        dialog = CronEditorDialog.Discard
+      }
+
+      else -> {
+        onBack()
+      }
     }
   }
 
@@ -95,7 +110,6 @@ internal fun CronEditorScreen(
   BackHandler(onBack = { goBack() })
 
   CronEditorDialogs(
-    job = job,
     dialog = dialog,
     onDismiss = { dialog = null },
     onDiscard = {
@@ -107,10 +121,6 @@ internal fun CronEditorScreen(
       dialog = null
       onDraftChange(CronEditorDraftState.from(job))
     },
-    onDelete = {
-      dialog = null
-      onDelete()
-    },
   )
 
   WorkPage(
@@ -119,7 +129,7 @@ internal fun CronEditorScreen(
     footer = {
       CronEditorActions(
         label = nativeString("Save"),
-        enabled = connected && editable && invalid.isEmpty() && !draft.hasIncomingConflict,
+        enabled = canSave,
         loading = draft.savePending,
         onRevert = { dialog = CronEditorDialog.Revert }.takeIf { !draft.hasIncomingConflict },
         onCommit = { save() },
@@ -148,10 +158,12 @@ internal fun CronEditorScreen(
       }
     } else if (notice != null) {
       item {
+        val saveFailed = notice.action == GatewayCronAction.Save
+        val reason = notice.message.resolveNativeText()
         CronEditorStrip(
-          text = nativeString("Couldn’t save automation. \${reason}", notice.message.resolveNativeText()),
+          text = if (saveFailed) nativeString("Couldn’t save automation. \${reason}", reason) else reason,
           icon = R.drawable.ic_symbol_error_outline,
-          actionLabel = nativeString("Retry"),
+          actionLabel = nativeString("Retry").takeIf { saveFailed && canSave },
           onAction = { save() },
           status = ClawStatus.Danger,
         )
@@ -165,14 +177,6 @@ internal fun CronEditorScreen(
           CronDestinationFields(edit, editable, { change(it) })
           if (cron != null && !customSchedule) CronModelFields(edit, models, editable, { change(it) })
         }
-        ClawTextButton(
-          nativeString("Delete automation"),
-          { dialog = CronEditorDialog.Delete },
-          Modifier.padding(top = 8.dp),
-          enabled = connected && editable && !draft.requiresResolution,
-          icon = ImageVector.vectorResource(R.drawable.ic_symbol_delete),
-          color = ClawTheme.colors.danger,
-        )
       }
       if (cron != null && !customSchedule) {
         WorkPair(
@@ -216,12 +220,10 @@ internal fun CronEditorScreen(
 
 @Composable
 private fun CronEditorDialogs(
-  job: GatewayCronJobDetail,
   dialog: CronEditorDialog?,
   onDismiss: () -> Unit,
   onDiscard: () -> Unit,
   onRevert: () -> Unit,
-  onDelete: () -> Unit,
 ) {
   when (dialog) {
     CronEditorDialog.Discard -> {
@@ -246,18 +248,6 @@ private fun CronEditorDialogs(
       )
     }
 
-    CronEditorDialog.Delete -> {
-      WorkDialog(
-        title = nativeString("Delete \${name}?", job.name),
-        text = nativeString("This permanently removes the automation and its schedule from the gateway."),
-        dismissLabel = nativeString("Cancel"),
-        onDismiss = onDismiss,
-        detail = job.id,
-        confirmLabel = nativeString("Delete"),
-        onConfirm = onDelete,
-      )
-    }
-
     null -> {}
   }
 }
@@ -266,7 +256,7 @@ private fun CronEditorDialogs(
 internal fun CronEditorStrip(
   text: String,
   icon: Int,
-  actionLabel: String,
+  actionLabel: String?,
   onAction: () -> Unit,
   status: ClawStatus = ClawStatus.Neutral,
 ) {
@@ -553,7 +543,13 @@ private fun CronModelFields(
   onChange: (GatewayCronJobEdit) -> Unit,
 ) {
   val payload = edit.payload as? GatewayCronPayloadEdit.AgentTurn ?: return
-  val names = models.associate { "${it.provider}/${it.id}" to it.name }
+  val names = models.associate { it.providerQualifiedRef() to it.name }
+  val thinkingLevels =
+    models
+      .firstOrNull { it.providerQualifiedRef() == payload.model }
+      ?.thinkingLevels
+      ?.takeIf { it.isNotEmpty() }
+      ?: defaultThinkingLevels
   WorkPicker(
     label = nativeString("Model"),
     options = (listOf("", payload.model) + names.keys).distinct(),
@@ -564,19 +560,18 @@ private fun CronModelFields(
   )
   WorkPicker(
     label = nativeString("Thinking"),
-    options = listOf("", payload.thinking, "low", "medium", "high").distinct(),
+    options = (listOf("", payload.thinking) + thinkingLevels.map { it.id }).distinct(),
     selected = payload.thinking,
     onSelect = { onChange(edit.copy(payload = payload.copy(thinking = it))) },
     enabled = enabled,
-    optionLabel = ::cronThinkingLabel,
+    optionLabel = { level ->
+      if (level.isEmpty()) {
+        nativeString("Agent default")
+      } else {
+        chatThinkingOptionLabel(thinkingLevels.firstOrNull { it.id == level } ?: ChatThinkingLevelOption(level, level))
+      }
+    },
   )
 }
 
-private fun cronThinkingLabel(level: String): String =
-  when (level) {
-    "" -> nativeString("Agent default")
-    "low" -> nativeString("Low")
-    "medium" -> nativeString("Medium")
-    "high" -> nativeString("High")
-    else -> level
-  }
+private val defaultThinkingLevels = listOf("off", "minimal", "low", "medium", "high").map { ChatThinkingLevelOption(it, it) }

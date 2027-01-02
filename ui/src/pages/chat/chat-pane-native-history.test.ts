@@ -12,7 +12,8 @@ import {
 } from "./chat-pane-history.test-support.ts";
 import { recordNonTranscriptInputHistory } from "./input-history.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
-import { createSnapshotRecord, parseSnapshotRecord } from "./session-snapshot-record.ts";
+import { createSnapshotRecord } from "./session-snapshot-projection.ts";
+import { parseSnapshotRecord } from "./session-snapshot-record.ts";
 
 type Selector = { cursor?: string; offset?: number; messageId?: string; limit?: number };
 

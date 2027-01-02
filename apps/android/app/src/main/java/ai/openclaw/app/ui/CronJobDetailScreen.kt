@@ -61,6 +61,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+
+private const val RUNNING_JOB_POLL_MS = 2_000L
 
 private enum class CronDetailPage {
   Overview,
@@ -134,6 +140,25 @@ internal fun CronJobDetailScreen(
   val failure = (detailState as? GatewayCronJobDetailState.Error)?.takeIf { it.id == jobId }?.reason
   val job = loaded ?: lastJob?.takeIf { failure != GatewayCronJobDetailFailure.Missing && failure != GatewayCronJobDetailFailure.AccessDenied }
 
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  val watchRun = connected && page == CronDetailPage.Overview && jobId !in pendingRunJobIds
+  val running = job?.runningAtMs != null
+  var watchedRun by remember(jobId) { mutableStateOf(false) }
+  LaunchedEffect(watchRun, running) {
+    if (watchRun && running) {
+      watchedRun = true
+      lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        while (true) {
+          delay(RUNNING_JOB_POLL_MS)
+          viewModel.refreshCronJobDetail(jobId)
+        }
+      }
+    } else if (watchedRun && !running) {
+      watchedRun = false
+      viewModel.refreshCronRunHistory(jobId)
+    }
+  }
+
   var draft by remember(viewModel, jobId) { mutableStateOf(viewModel.cronEditorDraftMemory.get(jobId)) }
   var restoredDraftNeedsActionCheck by remember(viewModel, jobId) { mutableStateOf(draft?.savePending == true) }
 
@@ -168,16 +193,25 @@ internal fun CronJobDetailScreen(
   val context = LocalContext.current
   LaunchedEffect(notice) {
     when {
-      notice?.deleted == true -> {
-        leave()
-      }
-
-      notice?.kind == GatewayCronNoticeKind.Success && page == CronDetailPage.Edit -> {
+      notice?.kind == GatewayCronNoticeKind.Success && !notice.deleted && page == CronDetailPage.Edit -> {
         Toast.makeText(context, nativeString("Changes saved"), Toast.LENGTH_SHORT).show()
         page = CronDetailPage.Overview
         viewModel.dismissCronActionNotice(jobId)
       }
     }
+  }
+
+  if (notice?.deleted == true) {
+    WorkPage(title = nativeString("Automation"), onNavigate = ::leave) {
+      item {
+        ClawEmptyState(
+          title = nativeString("Automation deleted"),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_event_busy),
+          action = { ClawSecondaryButton(nativeString("Automations"), ::leave) },
+        )
+      }
+    }
+    return
   }
 
   if (job == null) {
@@ -253,7 +287,6 @@ internal fun CronJobDetailScreen(
         gatewayName = gatewayName,
         onSave = { edit -> viewModel.updateCronJob(original = job, edit = edit) },
         onReconnect = viewModel::refreshGatewayConnection,
-        onDelete = { viewModel.deleteCronJob(job.id) },
         onBack = { page = CronDetailPage.Overview },
       )
     }
@@ -358,13 +391,41 @@ private fun CronOverviewPage(
   val sessions by viewModel.chatSessions.collectAsState()
   val active = queued || job.runningAtMs != null
   val writable = canEdit && connected
+  val jobs by viewModel.cronJobs.collectAsState()
+  var moreOpen by rememberSaveable(job.id) { mutableStateOf(false) }
+  var deleteOpen by rememberSaveable(job.id, job.configRevision, writable) { mutableStateOf(false) }
+
+  if (moreOpen && writable) {
+    CronMoreActionsSheet(
+      job = job,
+      running = active,
+      onDelete = {
+        moreOpen = false
+        deleteOpen = true
+      },
+      onDismiss = { moreOpen = false },
+    )
+  }
+  if (deleteOpen && writable) {
+    CronDeleteDialog(
+      job = job,
+      running = active,
+      nameRepeats = jobs.any { it.id != job.id && it.name == job.name },
+      gatewayName = gatewayName ?: nativeString("the gateway"),
+      onDelete = {
+        deleteOpen = false
+        viewModel.deleteCronJob(job.id, job.configRevision)
+      },
+      onDismiss = { deleteOpen = false },
+    )
+  }
 
   WorkPage(
     title = nativeString("Automation"),
     onNavigate = onBack,
     actions = {
       if (writable && !active && job.scheduleEditable) {
-        ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_edit), nativeString("Edit automation"), onEdit)
+        ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_edit), nativeString("Edit automation"), onEdit, enabled = !busy)
       }
     },
     footer =
@@ -376,9 +437,11 @@ private fun CronOverviewPage(
             job = job,
             active = active,
             enabled = !active && !busy && !unsavedChanges,
+            moreEnabled = !busy,
             runFailure = notice?.takeIf { it.runNotStarted }?.message?.resolveNativeText(),
             onRun = { viewModel.runCronJob(job.id) },
             onToggleEnabled = { viewModel.setCronJobEnabled(id = job.id, enabled = !job.enabled, configRevision = job.configRevision) },
+            onMore = { moreOpen = true }.takeIf { !queued || job.runningAtMs != null },
           )
         }
       },
@@ -519,9 +582,11 @@ private fun CronActionBar(
   job: GatewayCronJobDetail,
   active: Boolean,
   enabled: Boolean,
+  moreEnabled: Boolean,
   runFailure: String?,
   onRun: () -> Unit,
   onToggleEnabled: () -> Unit,
+  onMore: (() -> Unit)?,
 ) {
   runFailure?.let {
     Text(
@@ -557,6 +622,7 @@ private fun CronActionBar(
       ClawSecondaryButton(runLabel, onRun, enabled = enabled, icon = runIcon, contentPadding = runPadding)
     }
     if (job.enabled) toggle()
+    onMore?.let { ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_more_vert), nativeString("More actions"), it, enabled = moreEnabled) }
   }
 }
 

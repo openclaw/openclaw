@@ -164,6 +164,7 @@ it.each([
         await run("run-1", "Check the record, then answer.");
         const answered = JSON.stringify(requests.at(-1)?.payload);
         await run("run-2", "And now?");
+        const next = JSON.stringify(requests.at(-1)?.payload);
         expect(sent).toMatchObject(
           corrections.map(() => ({ ok: true, targetDisposition: "steered" })),
         );
@@ -189,6 +190,7 @@ it.each([
         // The turn that received them answers with both in view, each once.
         for (const text of corrections) {
           expect(answered.split(text)).toHaveLength(2);
+          expect(next.split(text), "the next turn still sees it").toHaveLength(2);
         }
       } finally {
         cleanupSessionResources(sessionId);

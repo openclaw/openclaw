@@ -15,6 +15,7 @@ import { retireSavedCronLogin } from "./saved-login-retirement.js";
 
 export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Record<string, unknown> {
   const {
+    failureDeliveryIntent,
     streamSandbox: rawStreamSandbox,
     runtimeAuthority: _runtimeAuthority,
     runtimeAuthorityRecoveryRequired: _runtimeAuthorityRecoveryRequired,
@@ -74,7 +75,7 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
       ? { payload: { kind: "pluginCommand", toolsAllow: storedToolsAllow ?? toolsAllow } }
       : {}),
     ...(rest.delivery && hasCanonicalCronDeliveryMode(rest.delivery)
-      ? { delivery: deliveryToJson(rest.delivery) }
+      ? { delivery: deliveryToJson(rest.delivery, failureDeliveryIntent) }
       : {}),
     state: {},
   };
@@ -98,6 +99,9 @@ export function resolveCronJobGrantDefinitionRevision(
     guestLimit: _guestLimit,
     ...definition
   } = storedDefinition;
+  if (isRecord(definition.delivery) && isRecord(definition.delivery.failureDestination)) {
+    delete definition.delivery.failureDestination.failureDeliveryIntent;
+  }
   return hashCronJobDefinition(definition);
 }
 

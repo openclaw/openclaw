@@ -11,7 +11,6 @@ import ai.openclaw.app.ui.design.ClawTheme
 import android.text.format.DateFormat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -76,7 +75,7 @@ internal fun CronIntervalFields(
   }
   WorkPicker(
     label = nativeString("Unit"),
-    options = CronIntervalUnit.entries.filter { it.ms >= CronIntervalUnit.Minutes.ms || it == schedule.unit },
+    options = CronIntervalUnit.entries.filter { it.ms >= CronIntervalUnit.Seconds.ms || it == schedule.unit },
     selected = schedule.unit,
     onSelect = { onChange(schedule.copy(unit = it)) },
     enabled = enabled,
@@ -246,7 +245,7 @@ internal fun WorkTimeField(
       confirmButton = {
         ClawTextButton(nativeString("OK"), {
           open = false
-          onValueChange(LocalTime.of(state.hour, state.minute))
+          if (state.hour != value.hour || state.minute != value.minute) onValueChange(LocalTime.of(state.hour, state.minute))
         })
       },
       dismissButton = { ClawTextButton(nativeString("Cancel"), { open = false }) },

@@ -32,12 +32,40 @@ export class GatewayDrainingError extends Error {
 
 const admissionLog = createSubsystemLogger("gateway/admission");
 
+export function createGatewayReloadWaiters() {
+  const waits = new WeakMap<GatewayRootWorkAdmission, Set<Promise<unknown>>>();
+  return {
+    track(result: Promise<unknown>) {
+      const root = currentRootWork.getStore();
+      if (!root) {
+        return;
+      }
+      const pending = waits.get(root) ?? new Set<Promise<unknown>>();
+      waits.set(root, pending);
+      pending.add(result);
+      const release = () => {
+        pending.delete(result);
+      };
+      void result.then(release, release);
+    },
+    run<T>(run: () => T): T {
+      const outer = reloadWaitingRoots.getStore();
+      return runWithAsyncStore(
+        reloadWaitingRoots,
+        (root) => Boolean(waits.get(root)?.size || outer?.(root)),
+        run,
+      );
+    },
+  };
+}
+
 export function runWithGatewayReloadWaitingRoot<T>(run: () => T): T {
   const current = currentRootWork.getStore();
+  const outer = reloadWaitingRoots.getStore();
   return current
     ? runWithAsyncStore(
         reloadWaitingRoots,
-        new Set([...(reloadWaitingRoots.getStore() ?? []), current]),
+        (root) => root === current || Boolean(outer?.(root)),
         run,
       )
     : run();
