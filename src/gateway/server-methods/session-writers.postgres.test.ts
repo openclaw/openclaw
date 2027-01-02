@@ -686,35 +686,38 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect((await client.query(sql, [to])).rows).toEqual([{ label: "new label" }]);
     expect(saved).toMatchObject({ result: { goal: { objective: "Review" } } });
   });
-  it("takes exclusive access before a goal repairs a mismatched conversation scope", async () => {
-    const b = chat();
-    const { sessionId } = b.scope;
-    const table = `${b.schema}.session_windows`;
-    const change = `update ${table} set session_scope='group' where session_id=$1`;
-    expect((await client.query(change, [sessionId])).rowCount).toBe(1);
-    const blocked = await hold();
-    await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
-    let admissions = 0;
-    using _ = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, callback) => {
-      if (
-        request.stage === "transaction" &&
-        isRecord(request.facts) &&
-        request.facts.publication === undefined
-      ) {
-        admissions++;
-      }
-      callback(request, grant);
-    });
-    const goal = track(startGoal(b));
-    await poll(blocked).toBe(1);
-    await gate!.query("ROLLBACK");
-    expect((await goal).result.goal?.objective).toBe("Review");
-    expect(admissions).toBe(1);
-    const sql = `select session_scope from ${table} where session_id=$1`;
-    expect((await client.query(sql, [sessionId])).rows).toEqual([
-      { session_scope: "conversation" },
-    ]);
-  });
+  it.each([null, "group"])(
+    "takes exclusive access before a goal repairs a mismatched conversation scope (window type: %s)",
+    async (chatType) => {
+      const b = chat();
+      const { sessionId } = b.scope;
+      const table = `${b.schema}.session_windows`;
+      const change = `update ${table} set session_scope='group', chat_type=$2 where session_id=$1`;
+      expect((await client.query(change, [sessionId, chatType])).rowCount).toBe(1);
+      const blocked = await hold();
+      await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+      let admissions = 0;
+      using _ = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, callback) => {
+        if (
+          request.stage === "transaction" &&
+          isRecord(request.facts) &&
+          request.facts.publication === undefined
+        ) {
+          admissions++;
+        }
+        callback(request, grant);
+      });
+      const goal = track(startGoal(b));
+      await poll(blocked).toBe(1);
+      await gate!.query("ROLLBACK");
+      expect((await goal).result.goal?.objective).toBe("Review");
+      expect(admissions).toBe(1);
+      const sql = `select session_scope from ${table} where session_id=$1`;
+      expect((await client.query(sql, [sessionId])).rows).toEqual([
+        { session_scope: "conversation" },
+      ]);
+    },
+  );
   it.each(["flush", "first seen"])(
     "commits tool usage (%s) while another chat is blocked",
     async (mode) => {

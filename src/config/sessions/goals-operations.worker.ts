@@ -18,10 +18,10 @@ import {
   writeSessionEntry,
   type ResolvedSessionEntryRow,
 } from "./session-accessor.sqlite-entry-store.js";
-import { normalizeSessionRowChatType } from "./session-accessor.sqlite-normalize.js";
 import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { resolveSqliteSessionScope } from "./session-accessor.sqlite-session-row.js";
+import { parseCanonicalSqliteSessionEntry } from "./session-entry-json.js";
 import {
   bindSessionWorkerBackend,
   transferSessionEntryWorkerCandidate,
@@ -110,19 +110,22 @@ export function bindSqliteWorkerBackend(
             ? executeSqliteQueryTakeFirstSync(
                 database.db,
                 getSessionKysely(database.db)
-                  .selectFrom("session_windows")
-                  .select(["session_scope", "chat_type"])
-                  .where("session_id", "=", request.expectedSessionId)
-                  .where("session_key", "=", sessionKey),
+                  .selectFrom("session_nodes as n")
+                  .innerJoin("session_windows as w", "w.session_id", "n.current_session_id")
+                  .select([
+                    "w.session_scope",
+                    "n.entry_json",
+                    "n.current_session_id",
+                    "n.updated_at",
+                  ])
+                  .where("n.session_key", "=", sessionKey)
+                  .where("w.session_key", "=", sessionKey)
+                  .where("w.session_id", "=", request.expectedSessionId),
               )
             : undefined;
+        const entry = window && parseCanonicalSqliteSessionEntry(window);
         const keyed =
-          window &&
-          window.session_scope ===
-            resolveSqliteSessionScope(
-              { chatType: normalizeSessionRowChatType(window.chat_type) ?? undefined },
-              sessionKey,
-            );
+          window && entry && window.session_scope === resolveSqliteSessionScope(entry, sessionKey);
         return writeTransaction(
           "session.goal.mutate",
           "Goal transaction",
