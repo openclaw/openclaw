@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { authProfilesLog } from "../../agents/auth-profiles/constants.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
 import { getActiveNativeAttempt } from "../../agents/embedded-agent-runner/run-state.js";
 import {
@@ -10,10 +12,17 @@ import {
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
+import * as logger from "../../logger.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { parseInlineSessionDirectives } from "./directive-handling.parse.js";
 import { prepareReplyRunAdmission } from "./get-reply-run-admission.js";
 import { prepareReplyRunContext } from "./get-reply-run-context.js";
@@ -410,4 +419,215 @@ describe("prepared reply transcript identity", () => {
       expect(entry.authProfileOverride).toBe("fixture:shared");
     },
   );
+
+  const nativeProfileId = "anthropic:claude-cli";
+  const pin = (authProfileOverride: string): Partial<SessionEntry> => ({
+    authProfileOverride,
+    authProfileOverrideSource: "user",
+  });
+  const useSavedAccounts = async (state: OpenClawTestState) => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        "anthropic:saved": { type: "token", provider: "anthropic", token: "synthetic-saved" },
+        "openai:saved": { type: "api_key", provider: "openai", key: "synthetic-openai" },
+      },
+    });
+    const { resolveSessionAuthSelection: select } = await vi.importActual<
+      typeof import("../../agents/auth-profiles/session-override.js")
+    >("../../agents/auth-profiles/session-override.js");
+    vi.mocked(resolveSessionAuthSelection).mockImplementation(select);
+    onTestFinished(() => {
+      vi.mocked(resolveSessionAuthSelection).mockResolvedValue(undefined);
+    });
+  };
+
+  it.each([
+    { name: "pinned to the chat", entry: pin(nativeProfileId), primary: "anthropic/claude" },
+    {
+      name: "on the configured model",
+      entry: {},
+      primary: `anthropic/claude@${nativeProfileId}`,
+    },
+  ])("runs a chat turn on the native login $name without a warning", ({ entry, primary }) =>
+    withOpenClawTestState({ layout: "state-only" }, async (state) => {
+      await useSavedAccounts(state);
+      const warn = vi.spyOn(authProfilesLog, "warn").mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
+      const fixture = await createAdmissionFixture();
+      Object.assign(fixture.entry, entry);
+      const prepared = await prepareReplyRunAdmission({
+        ...fixture.context,
+        params: {
+          ...fixture.context.params,
+          agentDir: state.agentDir(),
+          cfg: {
+            agents: {
+              defaults: {
+                model: { primary },
+                models: { "anthropic/claude": { agentRuntime: { id: "claude-cli" } } },
+              },
+            },
+          },
+        },
+      });
+      const { authProfileId, authProfileIdSource } = ready(prepared);
+      expect([authProfileId, authProfileIdSource]).toEqual([nativeProfileId, "user"]);
+      expect(warn).not.toHaveBeenCalled();
+    }),
+  );
+
+  const admitRecordedNativeJob = async (
+    state: OpenClawTestState,
+    options: {
+      entry?: Partial<SessionEntry>;
+      jobPin?: string;
+      isNewSession?: boolean;
+      ownerProfileId?: string;
+      beforeAdmission?: (
+        fixture: Awaited<ReturnType<typeof createAdmissionFixture>>,
+      ) => Partial<Parameters<typeof prepareReplyRunAdmission>[0]>;
+    },
+  ) => {
+    await useSavedAccounts(state);
+    const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const fixture = await createAdmissionFixture();
+    const { context, entry } = fixture;
+    Object.assign(entry, options.entry);
+    const prepared = await prepareReplyRunAdmission({
+      ...context,
+      ...options.beforeAdmission?.(fixture),
+      params: {
+        ...context.params,
+        agentDir: state.agentDir(),
+        isNewSession: options.isNewSession ?? false,
+        cfg: {
+          agents: {
+            defaults: { models: { "anthropic/claude": { agentRuntime: { id: "claude-cli" } } } },
+          },
+        },
+        configuredProfileId: options.jobPin,
+        opts: {
+          ...context.params.opts,
+          scheduledAutomation: {
+            job: {
+              ...makeCronJob({
+                payload: {
+                  kind: "agentTurn",
+                  message: "report",
+                  model: ["anthropic/claude", options.jobPin].filter(Boolean).join("@"),
+                },
+              }),
+              inferenceBinding: {
+                source: "user",
+                provider: "anthropic",
+                profileId: nativeProfileId,
+              },
+              ownerProfileId: options.ownerProfileId,
+            },
+            occurrence: TEST_SCHEDULED_OCCURRENCE,
+            admissionSource: "operator-schedule",
+            assertCurrent: () => {},
+          },
+        },
+      },
+    });
+    const { authProfileId, authProfileIdSource } = ready(prepared);
+    return {
+      account: [authProfileId, authProfileIdSource],
+      notices: warn.mock.calls.filter(([message]) =>
+        message.includes(
+          `Recorded inference account ${nativeProfileId} no longer exists; selecting the account like a chat turn.`,
+        ),
+      ).length,
+    };
+  };
+
+  it.each([
+    { name: "without a pin", options: {} },
+    { name: "pinned to another provider", options: { entry: pin("openai:saved") } },
+    {
+      name: "pinned to a missing account of another provider",
+      options: { entry: pin("openai:gone") },
+    },
+    {
+      name: "that starts a new session",
+      options: { entry: pin("openai:saved"), isNewSession: true },
+    },
+    {
+      name: "pinned to another person's account",
+      options: {
+        entry: pin(`personal:${randomUUID()}:${randomUUID()}`),
+        ownerProfileId: "automation-owner",
+      },
+    },
+  ])(
+    "replaces a job's recorded native login with the saved account and a notice in a chat $name",
+    ({ options }) =>
+      withOpenClawTestState({ layout: "state-only" }, async (state) => {
+        expect(await admitRecordedNativeJob(state, options)).toEqual({
+          account: ["anthropic:saved", "auto"],
+          notices: 1,
+        });
+      }),
+  );
+
+  it.each([
+    {
+      name: "the chat's native pin",
+      options: { entry: pin(nativeProfileId) },
+      winner: nativeProfileId,
+    },
+    {
+      name: "the chat's missing account of the same provider",
+      options: { entry: pin("anthropic:gone") },
+      winner: "anthropic:gone",
+    },
+    {
+      name: "the job's own native pin",
+      options: { jobPin: nativeProfileId, entry: pin("openai:saved") },
+      winner: nativeProfileId,
+    },
+  ])("lets $name win over a job's recorded native login", ({ options, winner }) =>
+    withOpenClawTestState({ layout: "state-only" }, async (state) => {
+      expect(await admitRecordedNativeJob(state, options)).toEqual({
+        account: [winner, "user"],
+        notices: 0,
+      });
+    }),
+  );
+
+  it("selects the account again when the chat's pin is cleared while a job waits", () =>
+    withOpenClawTestState({ layout: "state-only" }, async (state) => {
+      const result = await admitRecordedNativeJob(state, {
+        entry: pin(nativeProfileId),
+        beforeAdmission: ({ entry, sessionKey, sessionId, storePath }) => {
+          const target = captureSessionTarget({
+            storeScope: storePath,
+            sessionKey,
+            incarnation: sessionId,
+            agentId: "main",
+          });
+          const operation = createReplyOperation({
+            sessionKey,
+            sessionId,
+            target,
+            resetTriggered: false,
+          });
+          const native = nativeRun({
+            abort: vi.fn(() => {
+              delete entry.authProfileOverride;
+              delete entry.authProfileOverrideSource;
+              detachActiveEmbeddedRun(sessionId, native, sessionKey);
+              operation.complete();
+            }),
+          });
+          attachActiveEmbeddedRun(sessionId, native, sessionKey, undefined, "main", operation);
+          return { effectiveQueueMode: "interrupt" };
+        },
+      });
+      expect(resolveSessionAuthSelection).toHaveBeenCalledTimes(3);
+      expect(result).toEqual({ account: ["anthropic:saved", "auto"], notices: 1 });
+    }));
 });

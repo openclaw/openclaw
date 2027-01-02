@@ -455,6 +455,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         modelId: model,
         agentId,
         configuredProfileId: selectedProfileId,
+        recordedProfileId: hasJobPin ? legacyProfileId : undefined,
+        nativeLoginFromRoute: true,
         agentDir,
         reader:
           providedReplyOperation?.key === authSessionKey
