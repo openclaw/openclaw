@@ -26,6 +26,7 @@ const structuralFields = [
   "compactionStatus",
   "locale",
   "projectAutomations",
+  "projectQuestions",
   "messages",
   "toolMessages",
   "guardianNotices",

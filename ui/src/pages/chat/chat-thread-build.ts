@@ -43,7 +43,7 @@ import {
 } from "./chat-progress.ts";
 import { projectResolvedQuestionPrompts } from "./chat-question-placement.ts";
 import { activeChatReasoning } from "./chat-reasoning.ts";
-import { hasFinishedQuestion, readRecordedQuestions } from "./chat-recorded-questions-loader.ts";
+import { hasFinishedQuestion } from "./chat-recorded-questions-loader.ts";
 import {
   hasHandoffToolCall,
   pendingSessionsYield,
@@ -201,13 +201,14 @@ export function buildChatItems(
       ? props.projectAutomations(history, tools, facts?.firsts)
       : undefined;
   const historyItems = buildMessageItems(history);
-  const recordedQuestions = history.some(hasFinishedQuestion)
-    ? readRecordedQuestions().createRecordedQuestionProjector(
-        history,
-        props.questionPrompts,
-        searchFiltering ? matchesSearch : undefined,
-      )
-    : undefined;
+  const recordedQuestions =
+    props.projectQuestions && history.some(hasFinishedQuestion)
+      ? props.projectQuestions(
+          history,
+          props.questionPrompts,
+          searchFiltering ? matchesSearch : undefined,
+        )
+      : undefined;
   const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
   const compaction = props.compactionStatus;
   const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;
@@ -530,7 +531,7 @@ export function buildChatItems(
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
     }
-    items.push(...(recordedQuestions?.(i) ?? []));
+    items.push(...(recordedQuestions?.project(i) ?? []));
   }
   if (facts) {
     facts.end = { model: projectSubmittedModel.state(), fallback: lastModelTransition };
@@ -765,10 +766,11 @@ export function buildChatItems(
   }
 
   const resetAt = latestResetAt;
-  const questionPrompts =
-    resetAt === undefined
-      ? props.questionPrompts
-      : props.questionPrompts?.filter((prompt) => prompt.createdAtMs >= resetAt);
+  const questionPrompts = props.questionPrompts?.filter(
+    (prompt) =>
+      (resetAt === undefined || prompt.createdAtMs >= resetAt) &&
+      !recordedQuestions?.replaced.has(prompt.id),
+  );
   projections.push(...projectResolvedQuestionPrompts(questionPrompts, resolveProjectionBounds));
 
   const visibleText = trimAccumulatedStreamPrefix(

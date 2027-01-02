@@ -49,6 +49,11 @@ import {
 import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import {
+  hasFinishedQuestion,
+  recoverRecordedQuestions,
+  type RecordedQuestionProjection,
+} from "../chat-recorded-questions-loader.ts";
+import {
   getExpandedToolCards,
   getExpandedUserMessages,
   getExpansionStateVersion,
@@ -164,6 +169,10 @@ export function ChatThread(input: ChatThreadInput) {
     () => (needsAutomation() ? loadAutomationProjection().catch(() => undefined) : undefined),
     { loadingValue: undefined },
   );
+  const needsQuestions = createMemo(() => input.props.messages.some(hasFinishedQuestion));
+  const projectQuestions = createMemo(() =>
+    needsQuestions() ? recoverRecordedQuestions() : undefined,
+  );
   const isPresented = usePanePresentation(() => input.props.transcriptVisible ?? true);
   const reveal = createTimeout(() => {
     if (isPresented()) {
@@ -199,6 +208,7 @@ export function ChatThread(input: ChatThreadInput) {
                     {...input}
                     presented={isPresented()}
                     projectAutomations={projectAutomations()}
+                    projectQuestions={projectQuestions()}
                   />
                 </ChatErrorBoundary>
               ) : (
@@ -231,7 +241,11 @@ export function ChatThread(input: ChatThreadInput) {
 }
 
 function ChatThreadContent(
-  input: ChatThreadInput & { presented: boolean; projectAutomations?: AutomationProjection },
+  input: ChatThreadInput & {
+    presented: boolean;
+    projectAutomations?: AutomationProjection;
+    projectQuestions?: RecordedQuestionProjection;
+  },
 ) {
   const mobile = useContext(ChatConversationMobile);
   const [templateIntent, setTemplateIntent] = createSignal<TemplateReference | null>(null);
@@ -347,6 +361,7 @@ function ChatThreadContent(
       session,
       searchState,
       input.projectAutomations,
+      input.projectQuestions,
     );
     expansionVersions();
     if (projection.isEmpty || projection.isLoading) {

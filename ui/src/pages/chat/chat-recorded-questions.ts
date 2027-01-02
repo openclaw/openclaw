@@ -77,8 +77,9 @@ export function createRecordedQuestionProjector(
   prompts: readonly QuestionPrompt[] = [],
   matchesSearch?: (message: unknown) => boolean,
 ) {
-  const shownLive = new Set<string>();
-  return (index: number): Extract<ChatItem, { kind: "question" }>[] =>
+  const matched = new Set<string>();
+  const replaced = new Set<string>();
+  const project = (index: number): Extract<ChatItem, { kind: "question" }>[] =>
     extractToolCardsCached(history[index]).flatMap((result) => {
       const { callId, runId } = result;
       const outcome = isFinishedQuestion(result)
@@ -92,7 +93,7 @@ export function createRecordedQuestionProjector(
       const finishedAt = rawMessageTimestamp(history[index]);
       const live = prompts.find(
         (prompt) =>
-          !shownLive.has(prompt.id) &&
+          !matched.has(prompt.id) &&
           (!runId || !prompt.runId || prompt.runId === runId) &&
           (finishedAt === null || prompt.createdAtMs <= finishedAt) &&
           prompt.questions.length === questions.length &&
@@ -103,8 +104,11 @@ export function createRecordedQuestionProjector(
           ),
       );
       if (live) {
-        shownLive.add(live.id);
-        return [];
+        matched.add(live.id);
+        if (live.status !== "unavailable") {
+          return [];
+        }
+        replaced.add(live.id);
       }
       const recorded: RecordedQuestion = { ...outcome, questions, answeredElsewhere: false };
       const answers = questions.flatMap(
@@ -136,4 +140,5 @@ export function createRecordedQuestionProjector(
         },
       ];
     });
+  return { project, replaced };
 }

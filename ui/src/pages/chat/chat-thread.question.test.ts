@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   createQuestionHarness,
   recordQuestionResolution,
@@ -8,13 +8,22 @@ import {
 } from "../../app/question-prompt.test-support.ts";
 import type { QuestionPrompt } from "../../app/question-prompt.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerQuestionPrompt } from "./chat-composer.test-support.ts";
+import { ChatQuestionSummary as ChatQuestionSummaryLoader } from "./chat-recorded-questions-loader.ts";
 import { message, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
 import { coalesceStreamRuns } from "./chat-turn-presentation.ts";
 import { StreamGroupParts } from "./components/chat-message-stream-view.tsx";
 import { ChatQuestionSummary } from "./components/chat-question-summary.tsx";
+import { threadFixture } from "./components/chat-transcript-fixture.test-support.tsx";
+import {
+  installTranscriptDomMocks,
+  resetTranscriptTestDom,
+  threadProps,
+} from "./components/chat-transcript.test-support.ts";
+import { render } from "./test-helpers/chat-transcript-native.tsx";
 
 function prompt(status: QuestionPrompt["status"]): QuestionPrompt {
   return {
@@ -239,6 +248,44 @@ it("shows a question once while the page still holds the live card", () => {
   );
 
   expect(shown).toMatchObject([{ questionId: live.id }]);
+});
+
+it("shows the saved answer when the live card lost its outcome", () => {
+  const shown = savedItems(savedQuestion(answeredText), [prompt("unavailable")]).filter(
+    (item) => item.kind === "question",
+  );
+
+  expect(shown).toMatchObject([{ recorded: { answers: { answers: { choice: ["Yes"] } } } }]);
+});
+
+it("keeps messages readable when the question card fails to load, then adds the card", async () => {
+  installTranscriptDomMocks();
+  const retry = Promise.withResolvers<void>();
+  const load = ChatQuestionSummaryLoader.preload;
+  const preload = vi
+    .spyOn(ChatQuestionSummaryLoader, "preload")
+    .mockRejectedValueOnce(new Error("card unavailable"))
+    .mockImplementation(() => retry.promise.then(load));
+  const { container, transcript, rerender } = threadFixture(
+    threadProps("failed-question", "agent:main:main", savedQuestion(answeredText), {
+      restoring: true,
+    }),
+  );
+  onTestFinished(() => {
+    render(null, container);
+    transcript.dispose();
+    resetTranscriptTestDom();
+    preload.mockRestore();
+  });
+  rerender();
+
+  await waitForSolid(() => expect(container.textContent).toContain("First reply"));
+  expect(container.querySelector(".chat-question-summary")).toBeNull();
+
+  retry.resolve();
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-question-summary")?.textContent).toContain("Yes"),
+  );
 });
 
 it.each([

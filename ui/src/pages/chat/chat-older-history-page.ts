@@ -56,6 +56,9 @@ import { yieldChatTask } from "./yield-chat-task.ts";
 
 function prepareOlderHistory(messages: unknown[]) {
   const automation = messages.some(hasAutomationActivity) ? loadAutomationProjection() : undefined;
+  const questions = messages.some(hasFinishedQuestion)
+    ? loadRecordedQuestions().catch(() => undefined)
+    : undefined;
   const notices =
     !loadNoticeContent.peek() &&
     messages.some((message) => {
@@ -65,14 +68,11 @@ function prepareOlderHistory(messages: unknown[]) {
         row?.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER ||
         asOptionalRecord(row?.provenance)?.kind === "internal_system"
       );
-    });
-  const questions = !loadRecordedQuestions.peek() && messages.some(hasFinishedQuestion);
+    })
+      ? loadNoticeContent.preload()
+      : undefined;
   if (notices || questions) {
-    return Promise.all([
-      automation,
-      notices ? loadNoticeContent.preload() : undefined,
-      questions ? loadRecordedQuestions.preload() : undefined,
-    ]).then(([projector]) => projector);
+    return Promise.all([automation, notices, questions]).then(([projector]) => projector);
   }
   return automation;
 }
@@ -347,6 +347,7 @@ function hasVisibleOlderHistoryPage(
       sessionKey: state.sessionKey,
       messages,
       projectAutomations,
+      projectQuestions: loadRecordedQuestions.peek(),
       toolMessages: [],
       streamSegments: [],
       stream: null,

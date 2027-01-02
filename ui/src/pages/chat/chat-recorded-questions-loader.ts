@@ -3,22 +3,35 @@ import { lazy, lazyModule } from "solid-js";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { ToolCard } from "../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
-import { createContentReader } from "./system-notice-kinds.ts";
 
-export const ChatQuestionSummary = lazy(
-  () => retryControlUiImport(() => import("./components/chat-question-summary.tsx")),
-  { export: "ChatQuestionSummary" },
-);
+export type RecordedQuestionProjection =
+  typeof import("./chat-recorded-questions.ts").createRecordedQuestionProjector;
 
-export const loadRecordedQuestions = lazyModule(async () => {
-  const [questions] = await Promise.all([
-    retryControlUiImport(() => import("./chat-recorded-questions.ts")),
-    ChatQuestionSummary.preload(),
-  ]);
-  return questions;
+export const ChatQuestionSummary = lazy(() => import("./components/chat-question-summary.tsx"), {
+  export: "ChatQuestionSummary",
 });
 
-export const readRecordedQuestions = createContentReader(loadRecordedQuestions);
+export const loadRecordedQuestions = lazyModule(async () => {
+  const [{ createRecordedQuestionProjector }] = await Promise.all([
+    import("./chat-recorded-questions.ts"),
+    ChatQuestionSummary.preload(),
+  ]);
+  return createRecordedQuestionProjector;
+});
+
+export async function* recoverRecordedQuestions(): AsyncGenerator<
+  RecordedQuestionProjection | undefined
+> {
+  try {
+    yield await loadRecordedQuestions();
+  } catch {
+    yield undefined;
+    const recovered = await retryControlUiImport(loadRecordedQuestions).catch(() => undefined);
+    if (recovered) {
+      yield recovered;
+    }
+  }
+}
 
 export const isFinishedQuestion = (card: ToolCard) =>
   card.outputText !== undefined &&
