@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -270,7 +271,11 @@ async function pruneSandboxBrowsers(
         ) {
           return;
         }
+        const signal = AbortSignal.timeout(
+          resolveTimeoutMs("sandbox.browser-idle-stop", 30_000, config),
+        );
         const assertStopCurrent = () => {
+          signal.throwIfAborted();
           assertCurrent?.();
           assertPruneCurrent();
           assertSandboxRegistryRetirementCurrent("browser", entry);
@@ -282,6 +287,7 @@ async function pruneSandboxBrowsers(
         const state = await containerState(DOCKER_SANDBOX_ENGINE, containerName, {
           strict: true,
           includePaused: true,
+          signal,
         });
         if (
           !state.exists ||
@@ -294,6 +300,11 @@ async function pruneSandboxBrowsers(
         }
         await guard?.prepareHost?.();
         assertStopCurrent();
+        const options = {
+          signal,
+          assertCurrent: assertStopCurrent,
+          prepareCurrent: guard?.prepareHost,
+        };
         const { stdout } = await execContainer(
           DOCKER_SANDBOX_ENGINE,
           [
@@ -311,7 +322,7 @@ async function pruneSandboxBrowsers(
               'case "$state:${addr##*:}" in "01:$cdp"|"01:$viewer") exit 0;; esac; ' +
               'done < "$table"; done; echo idle',
           ],
-          { assertCurrent: assertStopCurrent, prepareCurrent: guard?.prepareHost },
+          options,
         );
         assertStopCurrent();
         if (stdout.trim() !== "idle") {
@@ -319,13 +330,9 @@ async function pruneSandboxBrowsers(
         }
         await stopCachedBrowserBridgesForContainer(containerName, assertStopCurrent);
         assertStopCurrent();
-        await execContainer(DOCKER_SANDBOX_ENGINE, ["stop", state.id], {
-          assertCurrent: assertStopCurrent,
-          prepareCurrent: guard?.prepareHost,
-        });
-        if (pendingDockerIdleStop(current) === pending) {
-          clearDockerIdleStop(current);
-        }
+        await execContainer(DOCKER_SANDBOX_ENGINE, ["stop", state.id], options);
+        assertStopCurrent();
+        clearDockerIdleStop(current);
       }),
     remove: async (entry, prune, assertPruneCurrent) => {
       const assertRemovalCurrent = () => {

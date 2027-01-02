@@ -146,6 +146,7 @@ function entry(
 
 beforeEach(async () => {
   vi.resetModules();
+  browserDocker.clearDockerIdleStop.mockReset();
   browserDocker.pendingDockerIdleStop.mockReset();
   browserDocker.containerState.mockReset();
   browserDocker.execContainer.mockReset();
@@ -392,11 +393,8 @@ describe("maybePruneSandboxes", () => {
     }
   });
 
-  it("waits for workspace use, commands and CDP clients before stopping a headless browser", async () => {
-    const { acquireSandboxRuntimeUse } = await import("./registry-lifecycle.js");
+  function idleBrowser(timeoutMs?: number) {
     const browser = { ...browserEntry(), workspaceDir: "/synthetic/legacy-workspace" };
-    let now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now);
     const pending = {
       id: "a".repeat(64),
       startedAt: "2026-01-01T00:00:00Z",
@@ -407,10 +405,62 @@ describe("maybePruneSandboxes", () => {
     registryMocks.readRegistry.mockResolvedValue({ entries: [] });
     registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
     configMocks.getRuntimeConfig.mockReturnValue({
+      timeouts: timeoutMs === undefined ? {} : { "sandbox.browser-idle-stop": timeoutMs },
       agents: { defaults: { sandbox: { mode: "all", prune: { idleHours: 0, maxAgeDays: 0 } } } },
     });
+    return { browser, pending, observed };
+  }
+
+  it.each([
+    ["inspect", undefined, 30_000, []],
+    ["exec", 400, 400, ["exec"]],
+    ["bridge", 0, 30_000, ["exec"]],
+    ["stop", 60_000, 60_000, ["exec", "stop"]],
+  ] as const)(
+    "keeps the browser refusal when the idle deadline expires during %s",
+    async (step, configured, budget, commands) => {
+      const { pending, observed } = idleBrowser(configured);
+      browserDocker.pendingDockerIdleStop.mockReturnValue(pending);
+      const deadline = new AbortController();
+      using timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+      if (step === "inspect") {
+        browserDocker.containerState.mockImplementationOnce(async () => {
+          deadline.abort();
+          return observed;
+        });
+      }
+      if (step === "bridge") {
+        cacheBrowser();
+        bridgeMocks.stopBrowserBridgeServer.mockImplementationOnce(async () => deadline.abort());
+      }
+      browserDocker.execContainer.mockImplementation(async (_engine, [command]: string[]) => {
+        if (command === step) {
+          deadline.abort();
+        }
+        return { stdout: "idle\n" };
+      });
+      await maybePruneSandboxes();
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(budget);
+      expect(deadline.signal.aborted).toBe(true);
+      expect(browserDocker.execContainer.mock.calls.map(([, args]) => args[0])).toEqual(commands);
+      for (const call of [
+        ...browserDocker.containerState.mock.calls,
+        ...browserDocker.execContainer.mock.calls,
+      ]) {
+        expect(call[2].signal).toBe(deadline.signal);
+      }
+      expect(browserDocker.clearDockerIdleStop).not.toHaveBeenCalled();
+    },
+  );
+
+  it("waits for workspace use, commands and CDP clients before stopping a headless browser", async () => {
+    const { acquireSandboxRuntimeUse } = await import("./registry-lifecycle.js");
+    const { browser, pending, observed } = idleBrowser();
+    let now = Date.now();
+    using clock = vi.spyOn(Date, "now");
     const prune = () => {
       now += 5 * 60 * 1000;
+      clock.mockReturnValue(now);
       return maybePruneSandboxes();
     };
     await prune();
@@ -439,6 +489,7 @@ describe("maybePruneSandboxes", () => {
       ["stop", pending.id],
       expect.objectContaining({ assertCurrent: expect.any(Function) }),
     );
+    expect(browserDocker.clearDockerIdleStop).toHaveBeenCalledExactlyOnceWith(browser);
     expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
     expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
   });
