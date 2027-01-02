@@ -1,13 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isMissingPathError } from "../../infra/errno.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import {
   isRetiredCheckoutName,
+  isWorktreeRepositoryFingerprint,
+  retiredCheckoutInventoryKey,
   type RetiredCheckoutBacklog,
 } from "./retired-worktree-cleanup-contract.js";
 
-export function scanRetiredCheckoutBacklog(root: string): RetiredCheckoutBacklog {
-  const directories: string[] = [];
+export function scanRetiredCheckoutBacklog(
+  root: string,
+  customRoot?: string,
+): RetiredCheckoutBacklog {
+  const directories = new Map<string, string>();
   const listingDeadline = performance.now() + 500;
   let directoriesComplete = true;
   function visitDirectories(directory: string, visit: (name: string) => void): void {
@@ -28,23 +33,32 @@ export function scanRetiredCheckoutBacklog(root: string): RetiredCheckoutBacklog
         handle.closeSync();
       }
     } catch (error) {
-      if (!isMissingPathError(error)) {
+      if (!hasErrnoCode(error, "ENOENT")) {
         directoriesComplete = false;
       }
     }
   }
-  visitDirectories(root, (parent) => {
-    if (!parent.startsWith(".")) {
-      const parentPath = path.join(root, parent);
+  for (const storage of customRoot ? [customRoot, root] : [root]) {
+    visitDirectories(storage, (parent) => {
+      if (
+        storage === customRoot ? !isWorktreeRepositoryFingerprint(parent) : parent.startsWith(".")
+      ) {
+        return;
+      }
+      const parentPath = path.join(storage, parent);
       visitDirectories(parentPath, (entry) => {
         if (isRetiredCheckoutName(entry)) {
-          directories.push(path.join(parentPath, entry));
+          const directory = path.join(parentPath, entry);
+          const stat = fs.lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+          if (stat?.isDirectory()) {
+            directories.set(retiredCheckoutInventoryKey(directory, stat), directory);
+          }
         }
       });
-    }
-  });
+    });
+  }
   const result = {
-    directories: directories.length,
+    directories: directories.size,
     directoriesComplete,
     bytes: 0,
     bytesComplete: true,
@@ -81,7 +95,7 @@ export function scanRetiredCheckoutBacklog(root: string): RetiredCheckoutBacklog
       result.bytesComplete = false;
     }
   }
-  for (const directory of directories) {
+  for (const directory of directories.values()) {
     measure(directory);
     if (exhausted) {
       break;

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isMissingPathError } from "../../infra/errors.js";
+import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
 import { listGitWorktrees, worktreePathExists } from "./git.js";
@@ -36,6 +36,30 @@ export async function canonicalPathKey(target: string): Promise<string> {
 
 export function defaultWorktreeRootKey(env: NodeJS.ProcessEnv): Promise<string | undefined> {
   return existingCanonicalPathKey(resolveManagedWorktreeRoot(env));
+}
+
+export async function resolveWorktreeGcRoots(defaultPath: string, configuredPath?: string) {
+  const errors = new Map<string, unknown>();
+  const resolve = (root: string) =>
+    canonicalPathKey(root).catch((error: unknown) => {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        errors.set(root, error);
+      }
+      return undefined;
+    });
+  const defaultRoot = await resolve(defaultPath);
+  const customPath =
+    configuredPath && worktreePathKey(configuredPath) !== worktreePathKey(defaultPath)
+      ? configuredPath
+      : undefined;
+  const customRoot = customPath ? await resolve(customPath) : undefined;
+  const customError = customPath ? errors.get(customPath) : undefined;
+  return {
+    defaultRoot,
+    customRoot: customRoot === defaultRoot ? undefined : customRoot,
+    reportOnly: customError !== undefined && !isMissingPathError(customError),
+    errors,
+  };
 }
 
 async function existingCanonicalPathKey(target: string): Promise<string | undefined> {
@@ -76,6 +100,7 @@ export function createOrphanPathProtection(
   ) {
     const next = new Map<string, ManagedWorktreeRecord>();
     const roots = new Set([configuredRoot]);
+    let unreadable: ManagedWorktreeRecord | undefined;
     for (const record of [...records, ...pending]) {
       next.set(record.id, record);
       const previous = observed.get(record.id);
@@ -92,7 +117,8 @@ export function createOrphanPathProtection(
         managedPaths.add(await canonicalPathKey(record.path));
       } catch (error) {
         if (isWorktreePermissionError(error)) {
-          return undefined;
+          unreadable ??= record;
+          continue;
         }
         if (!isMissingPathError(error)) {
           throw error;
@@ -103,14 +129,21 @@ export function createOrphanPathProtection(
       if (!root || worktreePathKey(root) === defaultPath) {
         continue;
       }
-      const canonical = await existingCanonicalPathKey(root);
+      const canonical = await existingCanonicalPathKey(root).catch((error: unknown) => {
+        if (unreadable && isWorktreePermissionError(error)) {
+          return undefined;
+        }
+        throw error;
+      });
       if (canonical && canonical !== defaultRoot) {
         customRoots.add(canonical);
         storageRoots.add(canonical);
       }
     }
-    observed = next;
-    return next;
+    if (!unreadable) {
+      observed = next;
+    }
+    return { byId: next, unreadable };
   }
 
   async function protects(target: string, customParent?: string): Promise<boolean> {
