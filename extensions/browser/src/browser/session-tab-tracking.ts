@@ -24,6 +24,7 @@ import {
   activeDurableStorageKeys,
   deleteVolatileSessionTab,
   forgetColdNativeActivity,
+  noteUntrackedDurableTab,
   readColdNativeActivity,
   rememberColdNativeActivity,
   type SessionTabInteractionIdentity as InteractionIdentity,
@@ -542,6 +543,7 @@ export async function untrackSessionBrowserTab(input: SessionTabParams): Promise
     const volatile = resolveVolatile(identity);
     const deleteSelected = async () => {
       if (tab && record) {
+        noteUntrackedDurableTab(record.sessionKey, record.trackedAt);
         await tab.deleteIf((current) => {
           const selected = parseBrowserSessionTabRecord(current);
           return Boolean(selected && sameBrowserSessionTabRecord(selected, record));

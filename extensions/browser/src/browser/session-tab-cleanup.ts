@@ -9,6 +9,7 @@ import {
   type ResolvedBrowserConfig,
   type ResolvedBrowserTabCleanupConfig,
 } from "./config.js";
+import { startCapCarriedSessions, stopCapCarriedSessions } from "./session-tab-process-state.js";
 import { sweepTrackedBrowserTabs } from "./session-tab-registry.js";
 
 const MIN_SWEEP_INTERVAL_MS = 60_000;
@@ -23,6 +24,10 @@ function isPrimaryTrackedBrowserSessionKey(sessionKey: string): boolean {
     !isCronSessionKey(sessionKey) &&
     !isAcpSessionKey(sessionKey)
   );
+}
+
+function isCapTrackedBrowserSessionKey(sessionKey: string): boolean {
+  return isPrimaryTrackedBrowserSessionKey(sessionKey) || isSubagentSessionKey(sessionKey);
 }
 
 function resolveBrowserTabCleanupRuntimeConfig(): ResolvedBrowserTabCleanupConfig {
@@ -40,6 +45,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
 }): () => Promise<void> {
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
+  const carried = startCapCarriedSessions(Date.now());
   let running: Promise<unknown> | null = null;
 
   const schedule = () => {
@@ -66,6 +72,9 @@ export function startTrackedBrowserTabCleanupTimer(params: {
         maxTabsPerSession: cleanup.enabled ? cleanup.maxTabsPerSession : undefined,
         ordinaryCleanup: cleanup.enabled,
         sessionFilter: isPrimaryTrackedBrowserSessionKey,
+        capSessionFilter: isCapTrackedBrowserSessionKey,
+        capTrackedSince: carried.since,
+        capCarriedSessions: carried.sessions,
         ...params,
       });
     })()
@@ -82,6 +91,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
   return async () => {
     stopped = true;
     clearTimeout(timer);
+    stopCapCarriedSessions(carried);
     await running?.catch(() => {});
   };
 }

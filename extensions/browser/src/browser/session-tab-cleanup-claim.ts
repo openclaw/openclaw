@@ -144,7 +144,8 @@ async function deleteClaimedTab(
   tab: DurableTab,
   authority: BrowserSessionTabAuthority,
   onWarn?: (message: string) => void,
-): Promise<void> {
+  unchanged = false,
+): Promise<boolean> {
   forgetDeferredTabDiagnostic(tab);
   try {
     if (tab.dashboard?.state === "stopping") {
@@ -162,15 +163,21 @@ async function deleteClaimedTab(
         },
         authority,
       );
-      return;
+      return true;
     }
-    await deleteBrowserSessionTabIf(
+    return await deleteBrowserSessionTabIf(
       tab.storageKey,
-      (current) => matchesCleanupAttempt(parseBrowserSessionTabRecord(current), tab),
+      (current) => {
+        const record = parseBrowserSessionTabRecord(current);
+        return unchanged
+          ? Boolean(record && sameBrowserSessionTabRecord(record, tab))
+          : matchesCleanupAttempt(record, tab);
+      },
       authority,
     );
   } catch (error) {
     onWarn?.(`failed to delete tracked browser tab ${tab.nativeTargetId}: ${String(error)}`);
+    return false;
   }
 }
 
@@ -220,7 +227,7 @@ async function closeCurrentDurableTab(
 
 export async function closeDurableTab(
   candidate: DurableTab,
-  params: CloseParams,
+  params: CloseParams & { capRecheck?: () => Promise<boolean> },
   now: number,
   cleanupKind: CleanupKind,
 ): Promise<number> {
@@ -238,23 +245,31 @@ export async function closeDurableTab(
     ...params.authority,
     runtime: params.authority?.runtime ?? getBrowserStateRuntime(),
   };
-  const tab = await claimCleanup(candidate, now, cleanupKind, {
-    ...authority,
-    sessionEntryCurrent: params.sessionEntryCurrent,
-    assertCurrent: () => {
-      authority.assertCurrent?.();
-      if (params.isCurrent?.() === false) {
-        throw new Error("Browser tab cleanup caller changed");
-      }
-    },
-  });
+  const capRecheck = params.capRecheck;
+  const tab = capRecheck
+    ? candidate
+    : await claimCleanup(candidate, now, cleanupKind, {
+        ...authority,
+        sessionEntryCurrent: params.sessionEntryCurrent,
+        assertCurrent: () => {
+          authority.assertCurrent?.();
+          if (params.isCurrent?.() === false) {
+            throw new Error("Browser tab cleanup caller changed");
+          }
+        },
+      });
   if (!tab) {
     return 0;
   }
   const closeIfCurrent: CloseIfCurrent = async (dispatch) =>
     (await dispatchBrowserSessionTabIfCurrent(
       tab.storageKey,
-      (current) => matchesCleanupAttempt(parseBrowserSessionTabRecord(current), tab),
+      async (current) => {
+        const record = parseBrowserSessionTabRecord(current);
+        return capRecheck
+          ? Boolean(record && sameBrowserSessionTabRecord(record, tab)) && (await capRecheck())
+          : matchesCleanupAttempt(record, tab);
+      },
       dispatch,
       authority,
     )) ?? { status: "cancelled" };
@@ -290,6 +305,16 @@ export async function closeDurableTab(
       return 0;
     }
     if (!tab.dashboard && now - tab.lastUsedAt >= BROWSER_TAB_UNREACHABLE_RETIRE_MS) {
+      if (capRecheck) {
+        if (await deleteClaimedTab(tab, authority, params.onWarn, true)) {
+          params.onWarn?.(
+            `retired unreachable tracked browser tab ${tab.nativeTargetId}: ${outcome.reason}`,
+          );
+        } else {
+          reportDeferredTab(params, tab, outcome.reason);
+        }
+        return 0;
+      }
       params.onWarn?.(
         `retired unreachable tracked browser tab ${tab.nativeTargetId}: ${outcome.reason}`,
       );
