@@ -74,51 +74,29 @@ internal fun agentPickerLabel(state: AgentPickerState): String? = state.selected
 internal fun AgentPicker(
   state: AgentPickerState,
   onSelectAgent: (String) -> Unit,
-  onManageAgents: () -> Unit,
   modifier: Modifier = Modifier,
+  onManageAgents: (() -> Unit)? = null,
+  trigger: @Composable (open: () -> Unit) -> Unit = { open -> AgentPickerButton(state, open) },
 ) {
   val selectedAgentId = state.selectedAgentId ?: return
-  val label = agentPickerLabel(state) ?: return
   var expanded by rememberSaveable { mutableStateOf(false) }
 
   Box(modifier = modifier) {
-    Row(
-      modifier =
-        Modifier
-          .heightIn(min = ClawTheme.spacing.touchTarget)
-          .clip(RoundedCornerShape(ClawTheme.radii.button))
-          .clickable(role = Role.Button) { expanded = true }
-          .padding(horizontal = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      state.selected?.let { selected -> AgentPickerAvatar(agent = selected, size = 34) }
-      Text(
-        text = label,
-        modifier = Modifier.weight(1f, fill = false),
-        style = ClawTheme.type.body.copy(fontWeight = FontWeight.Bold),
-        color = ClawTheme.colors.text,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Icon(
-        imageVector = ImageVector.vectorResource(R.drawable.ic_symbol_arrow_drop_down),
-        contentDescription = null,
-        modifier = Modifier.size(20.dp),
-        tint = ClawTheme.colors.text,
-      )
-    }
+    trigger { expanded = true }
   }
   if (expanded) {
     ClawSheet(
       title = nativeString("Agent"),
       onDismissRequest = { expanded = false },
-      footer = {
-        ClawTextButton(nativeString("Manage agents"), onClick = {
-          expanded = false
-          onManageAgents()
-        })
-      },
+      footer =
+        onManageAgents?.let { manage ->
+          {
+            ClawTextButton(nativeString("Manage agents"), onClick = {
+              expanded = false
+              manage()
+            })
+          }
+        },
     ) {
       state.agents.forEach { agent ->
         val current = agent.id == selectedAgentId
@@ -140,6 +118,40 @@ internal fun AgentPicker(
         )
       }
     }
+  }
+}
+
+@Composable
+private fun AgentPickerButton(
+  state: AgentPickerState,
+  open: () -> Unit,
+) {
+  val label = agentPickerLabel(state) ?: return
+  Row(
+    modifier =
+      Modifier
+        .heightIn(min = ClawTheme.spacing.touchTarget)
+        .clip(RoundedCornerShape(ClawTheme.radii.button))
+        .clickable(role = Role.Button, onClick = open)
+        .padding(horizontal = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    state.selected?.let { selected -> AgentPickerAvatar(agent = selected, size = 34) }
+    Text(
+      text = label,
+      modifier = Modifier.weight(1f, fill = false),
+      style = ClawTheme.type.body.copy(fontWeight = FontWeight.Bold),
+      color = ClawTheme.colors.text,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    Icon(
+      imageVector = ImageVector.vectorResource(R.drawable.ic_symbol_arrow_drop_down),
+      contentDescription = null,
+      modifier = Modifier.size(20.dp),
+      tint = ClawTheme.colors.text,
+    )
   }
 }
 

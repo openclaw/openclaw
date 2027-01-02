@@ -7,6 +7,7 @@
  * A turn that fails before it reads the row changes nothing; the loop tries again later.
  * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
  */
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
@@ -46,6 +47,7 @@ import {
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { fold, mayOweAgain, owe, readPendingOwed, withhold, type Owed } from "./owed.js";
+import { isSubagentSessionKey } from "./session-key-utils.js";
 import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
@@ -54,19 +56,23 @@ import {
 /** Results that finish close together share one turn. */
 const SETTLE_MS = 1_000;
 const MAX_RETRY_MS = 60_000;
-const MAX_TURN_CHARS = 8_000;
+const MAX_TURN_CHARS = 32_000;
 const MAX_FAILED_TURN_RETRIES = 5;
 const FAILED_TURN_RETRY_ID = /:retry-(\d+)$/u;
 
 type Admission = { target: SessionEventTarget; release?: () => void };
 /** Results of one requester that need a new permission check share it within an attempt. */
-type ShareAdmission = (requester: object, check: () => Promise<Admission>) => Promise<Admission>;
+type ShareAdmission = (
+  requester: object | string,
+  check: () => Promise<Admission>,
+) => Promise<Admission>;
 
 export type OwedWake = {
   owed: Owed;
   diagnosticTrace?: DiagnosticTraceContext;
-  /** Whose permission the turn needs. One requester's results always keep their order. */
+  /** Whose permission the turn needs. Results that share a turn keep their order. */
   requester: string;
+  model?: ModelRef;
   /**
    * Checks permission and returns where the turn may run. Called again for every attempt.
    * Results that pass the same function share one check.
@@ -112,7 +118,7 @@ type Waiting = Omit<OwedWake, "admit"> & {
 /** The permissions one attempt holds. */
 export function openAdmissions() {
   const held: Admission[] = [];
-  const shared = new Map<object, Promise<Admission>>();
+  const shared = new Map<object | string, Promise<Admission>>();
   const hold = async (check: Promise<Admission>) => {
     const admission = await check;
     held.push(admission);
@@ -417,7 +423,7 @@ async function gather(
   let restartTraceparent = head.owed.restartTraceparent;
   for (const item of waiting.filter((candidate) => candidate !== head)) {
     if (!sharesTurn(head, item)) {
-      break;
+      continue;
     }
     if (!(await refresh(waiting, item))) {
       continue;
@@ -446,7 +452,16 @@ async function gather(
     others.push(item);
   }
   if (others.length > 0) {
-    const combined = { ...head.owed, text, restartTraceparent };
+    const facts = [head, ...others].map((item) => item.owed.originFacts);
+    const sharedRuns =
+      facts.some((fact) => fact?.sharedRuns) ||
+      new Set(facts.map((fact) => fact?.sourceRunId)).size > 1;
+    const combined = {
+      ...head.owed,
+      ...(sharedRuns ? { originFacts: { ...head.owed.originFacts, sharedRuns } } : {}),
+      text,
+      restartTraceparent,
+    };
     await fold(
       combined,
       others.map((item) => item.owed),
@@ -462,11 +477,11 @@ async function gather(
   return target;
 }
 
-/** Results of one run, of one kind and for one destination. */
-const turnKey = ({ owed, options }: Waiting) =>
+const turnKey = ({ owed, options, standIn, model }: Waiting) =>
   JSON.stringify([
     owed.kind,
-    owed.originFacts?.sourceRunId,
+    model,
+    standIn || isSubagentSessionKey(owed.to.sessionKey) ? owed.originFacts?.sourceRunId : undefined,
     options?.resumesRunId,
     owed.originFacts?.mcpTask,
     owed.originFacts?.sourcePolicy,
@@ -503,6 +518,7 @@ export function enqueueOwedTurn(
             sessionKey: owed.to.sessionKey,
             source: owed.kind,
             sourceRunId: owed.originFacts?.sourceRunId,
+            sharedRuns: owed.originFacts?.sharedRuns,
             restartTraceparent: owed.restartTraceparent,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: stored,

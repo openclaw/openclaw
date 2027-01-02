@@ -4,6 +4,7 @@ import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatArtifact
+import ai.openclaw.app.chat.ChatPullRequest
 import ai.openclaw.app.chat.ChatSessionDevice
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
@@ -19,7 +20,6 @@ import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
 import ai.openclaw.app.ui.design.agentAvatarSource
-import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -36,12 +36,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +92,7 @@ internal data class ChatInfoState(
   /** Zero on a Gateway that only one person uses. */
   val people: Int = 0,
   val changes: ChatInfoChanges = ChatInfoChanges.None,
+  val pullRequests: List<ChatPullRequest> = emptyList(),
 )
 
 internal class ChatInfoActions(
@@ -105,6 +103,7 @@ internal class ChatInfoActions(
   val onOpenDevice: () -> Unit,
   val onOpenDashboard: () -> Unit,
   val onOpenChanges: () -> Unit,
+  val onOpenPullRequest: (ChatPullRequest) -> Unit,
   val onRetryChanges: () -> Unit,
   val onMove: () -> Unit,
   val onSetArchived: (Boolean) -> Unit,
@@ -119,6 +118,7 @@ internal fun ChatInfoScreen(
   sessionActions: SessionActions,
   onBack: () -> Unit,
   onOpenDashboard: (String) -> Unit,
+  onOpenAutomation: (String) -> Unit,
 ) {
   val sessionKey by viewModel.chatSessionKey.collectAsState()
   val mainSessionKey by viewModel.mainSessionKey.collectAsState()
@@ -172,10 +172,11 @@ internal fun ChatInfoScreen(
   var deviceOpen by remember(owner) { mutableStateOf(false) }
   val deviceName = rememberChatDeviceName(viewModel, owner, session?.device, connection.isConnected)
   val pendingRuns by viewModel.pendingRunCount.collectAsState()
-  val reviewDiff = rememberChatPicker(viewModel)
-  rememberWindowDisplayFeatureState { publication -> reviewDiff.publishFeatures(publication) }
-  SideEffect { reviewDiff.refreshTarget() }
-  DisposableEffect(reviewDiff) { onDispose { reviewDiff.dispose() } }
+  var changesOpen by remember(owner) { mutableStateOf(false) }
+  val pullRequestFeed by viewModel.chatPullRequests.collectAsState()
+  val pullRequests = pullRequestFeed.forChat(owner)
+  val hiddenPullRequests by viewModel.hiddenChatPullRequests.collectAsState()
+  var openPullRequest by remember(owner, pullRequestFeed.readerRevision) { mutableStateOf<String?>(null) }
   var contextOpen by remember(owner) { mutableStateOf(false) }
 
   ChatInfoContent(
@@ -197,6 +198,7 @@ internal fun ChatInfoScreen(
         connected = connection.isConnected,
         people = people.people.size,
         changes = changes,
+        pullRequests = pullRequests,
       ),
     actions =
       ChatInfoActions(
@@ -206,7 +208,8 @@ internal fun ChatInfoScreen(
         onOpenPeople = { peopleOpen = true },
         onOpenDevice = { deviceOpen = true },
         onOpenDashboard = { onOpenDashboard(sessionKey) },
-        onOpenChanges = { reviewDiff.open(owner, sessionKey) },
+        onOpenChanges = { changesOpen = true },
+        onOpenPullRequest = { openPullRequest = it.reference },
         onRetryChanges = { changesRefresh++ },
         onMove = { session?.let(sessionActions::move) },
         onExport = { exportOpen = true },
@@ -226,6 +229,7 @@ internal fun ChatInfoScreen(
         connected = connection.isConnected,
       )
     },
+    automations = { ChatInfoAutomations(viewModel, owner, connection.isConnected, onOpenAutomation) },
   )
 
   if (filesOpen) {
@@ -246,7 +250,7 @@ internal fun ChatInfoScreen(
     ChatExportSheet(title, agentName, messages, hasOlderMessages = historyPaging.hasOlder, onDismiss = { exportOpen = false })
   }
 
-  if (contextOpen) ChatInfoContextSheet(viewModel, resolveChatContextUsage(sessionKey, mainSessionKey, sessions)) { contextOpen = false }
+  if (contextOpen) ChatContextSheet(viewModel, onDismiss = { contextOpen = false })
   resetSessionId?.let { expectedSessionId ->
     ChatResetSheet(
       resetting = resetting,
@@ -283,25 +287,35 @@ internal fun ChatInfoScreen(
   }
   if (peopleOpen) ChatSharingSheet(viewModel, ChatSharingPage.People, onDismiss = { peopleOpen = false })
   val context = LocalContext.current
-  reviewDiff.visible?.let { opening ->
-    key(opening) {
-      SessionDiffSheet(
-        viewModel = viewModel,
-        opening = opening,
-        admit = { reviewDiff.admit(opening) },
-        onDismiss = {
-          if (reviewDiff.admit(opening)) reviewDiff.retire(opening)
-          changesRefresh++
-        },
-        onReference = { reference ->
-          if (reviewDiff.admit(opening) && viewModel.addChatReference(opening.composerOwner, reference)) {
-            reviewDiff.retire(opening)
-            Toast.makeText(context, nativeString("Reference added to chat"), Toast.LENGTH_SHORT).show()
-            onBack()
-          }
-        },
-      )
+  val quoteReference: (String) -> Unit = { reference ->
+    if (viewModel.addChatReference(owner, reference)) {
+      Toast.makeText(context, nativeString("Reference added to chat"), Toast.LENGTH_SHORT).show()
+      onBack()
     }
+  }
+  if (changesOpen) {
+    SessionDiffSheet(
+      viewModel = viewModel,
+      owner = owner,
+      onDismiss = {
+        changesOpen = false
+        changesRefresh++
+      },
+      onReference = quoteReference,
+    )
+  }
+  openPullRequest?.let { opened ->
+    val current = pullRequests.firstOrNull { it.reference == opened } ?: return@let
+    val id = hiddenPullRequestId(owner, current)
+    ChatPullRequestSheet(
+      viewModel = viewModel,
+      owner = owner,
+      pullRequest = current,
+      hidden = id in hiddenPullRequests,
+      onSetHidden = { viewModel.setChatPullRequestHidden(id, it) },
+      onReference = quoteReference,
+      onDismiss = { openPullRequest = null },
+    )
   }
 }
 
@@ -329,6 +343,7 @@ internal fun ChatInfoContent(
   actions: ChatInfoActions,
   modifier: Modifier = Modifier,
   files: @Composable () -> Unit = {},
+  automations: @Composable () -> Unit = {},
 ) {
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
     Column(modifier.fillMaxSize()) {
@@ -346,6 +361,7 @@ internal fun ChatInfoContent(
           ChatInfoControls(state, actions)
           ChatInfoCode(state, actions)
           files()
+          automations()
           ChatInfoManagement(state, actions)
         }
       }
@@ -439,7 +455,7 @@ private fun ChatInfoCode(
   state: ChatInfoState,
   actions: ChatInfoActions,
 ) {
-  if (state.changes == ChatInfoChanges.None) return
+  if (state.changes == ChatInfoChanges.None && state.pullRequests.isEmpty()) return
   ClawSectionLabel(nativeString("Code"), Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
   when (val changes = state.changes) {
     ChatInfoChanges.None -> {}
@@ -463,6 +479,7 @@ private fun ChatInfoCode(
       )
     }
   }
+  state.pullRequests.forEach { pullRequest -> ChatPullRequestRow(pullRequest) { actions.onOpenPullRequest(pullRequest) } }
 }
 
 @Composable
@@ -511,14 +528,4 @@ internal fun chatInfoContextPercent(usage: ChatContextUsage?): String? {
   val limit = usage.contextTokens?.takeIf { it > 0 } ?: return null
   val approximate = if (usage.totalTokensFresh == false) "~" else ""
   return approximate + (used * 100.0 / limit).roundToInt() + "%"
-}
-
-@Composable
-private fun ChatInfoContextSheet(
-  viewModel: MainViewModel,
-  usage: ChatContextUsage,
-  onDismiss: () -> Unit,
-) {
-  val messages by viewModel.chatMessages.collectAsState()
-  ChatContextSheet(viewModel, onDismiss = onDismiss)
 }

@@ -11,6 +11,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSheet
+import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
@@ -67,10 +68,12 @@ internal fun ChatWorkspaceNotice(
       ?.displayName
       ?.takeIf(String::isNotBlank) ?: placement.machineLabel
   val notice = chatPlacementNotice(placement, starts[sessionId])
+  // The chat replaces its message field instead.
+  if (notice == ChatPlacementNotice.Unavailable) return
   val conflict = placement.conflict?.takeIf { it.stagedResultRef !in dismissed }
   when {
     notice != null && notice != ChatPlacementNotice.Ready -> {
-      PlacementStrip(notice, canRetry = connected && writable && viewModel.canRestartChatWorkspace(), onRetry = viewModel::restartChatWorkspace, onDismiss = {})
+      PlacementStrip(notice, canRetry = connected && writable && viewModel.canRestartChatWorkspace(), onRetry = viewModel::restartChatWorkspace)
     }
 
     conflict != null -> {
@@ -82,7 +85,7 @@ internal fun ChatWorkspaceNotice(
     }
 
     notice != null -> {
-      PlacementStrip(notice, canRetry = false, onRetry = {}, onDismiss = { viewModel.dismissChatWorkspaceStart(sessionId) })
+      PlacementStrip(notice, onDismiss = { viewModel.dismissChatWorkspaceStart(sessionId) })
     }
   }
 }
@@ -90,15 +93,17 @@ internal fun ChatWorkspaceNotice(
 @Composable
 internal fun PlacementStrip(
   notice: ChatPlacementNotice,
-  canRetry: Boolean,
-  onRetry: () -> Unit,
-  onDismiss: () -> Unit,
+  canRetry: Boolean = false,
+  onRetry: () -> Unit = {},
+  onDismiss: () -> Unit = {},
+  onOpenSessions: () -> Unit = {},
 ) {
   when (notice) {
     ChatPlacementNotice.Starting -> DockStrip(nativeString("Starting the workspace"), icon = null)
-    ChatPlacementNotice.Ready -> DockStrip(nativeString("Workspace ready"), R.drawable.ic_symbol_check_circle, nativeString("Dismiss"), onDismiss)
-    ChatPlacementNotice.Failed -> DockStrip(nativeString("Couldn’t start the workspace"), R.drawable.ic_symbol_error_outline)
-    ChatPlacementNotice.FailedWithRetry -> DockStrip(nativeString("Couldn’t start the workspace"), R.drawable.ic_symbol_error_outline, nativeString("Retry").takeIf { canRetry }, onRetry)
+    ChatPlacementNotice.Ready -> DockStrip(nativeString("Workspace ready"), R.drawable.ic_symbol_check_circle, ClawStatus.Success, nativeString("Dismiss"), onDismiss)
+    ChatPlacementNotice.Failed -> DockStrip(nativeString("Couldn’t start the workspace"), R.drawable.ic_symbol_error_outline, ClawStatus.Danger)
+    ChatPlacementNotice.FailedWithRetry -> DockStrip(nativeString("Couldn’t start the workspace"), R.drawable.ic_symbol_error_outline, ClawStatus.Danger, nativeString("Retry").takeIf { canRetry }, onRetry)
+    ChatPlacementNotice.Unavailable -> DockStrip(nativeString("Workspace unavailable"), R.drawable.ic_symbol_folder_off, actionLabel = nativeString("Sessions"), onAction = onOpenSessions)
   }
 }
 
@@ -110,7 +115,7 @@ internal fun DiskNotice(
   val disk = placement.disk ?: return
   var open by rememberSaveable { mutableStateOf(false) }
   val message = machine?.let { nativeString("\$machine is low on disk space", it) } ?: nativeString("This workspace is low on disk space")
-  DockStrip(message, R.drawable.ic_symbol_storage, nativeString("Details")) { open = true }
+  DockStrip(message, R.drawable.ic_symbol_storage, actionLabel = nativeString("Details")) { open = true }
   if (open) {
     val context = LocalContext.current
     ClawSheet(title = nativeString("Storage"), onDismissRequest = { open = false }) {
@@ -127,12 +132,14 @@ internal fun DiskNotice(
 private fun DockStrip(
   text: String,
   @DrawableRes icon: Int?,
+  status: ClawStatus = ClawStatus.Neutral,
   actionLabel: String? = null,
   onAction: () -> Unit = {},
 ) = ClawStatusStrip(
   text,
   Modifier.border(1.dp, ClawTheme.colors.hairline, RoundedCornerShape(ClawTheme.radii.card)),
   icon = icon?.let { symbol(it) },
+  status = status,
   actionLabel = actionLabel,
   onAction = onAction,
 )
@@ -155,7 +162,7 @@ internal fun ConflictStrip(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      Icon(symbol(R.drawable.ic_symbol_difference), contentDescription = null, modifier = Modifier.size(20.dp))
+      Icon(symbol(R.drawable.ic_symbol_difference), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.warning)
       Text(
         nativeString("Conflicts in \$chat", chatTitle),
         Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 8.dp),

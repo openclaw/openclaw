@@ -156,18 +156,21 @@ class ShellScreenLogicTest {
     assertEquals(Tab.Settings, restored.activeTab)
     assertEquals(SettingsRoute.CronJobs, restored.settingsRoute)
 
-    nav.selectTab(Tab.Overview)
+    nav.selectTab(Tab.Settings)
+    nav.openNestedSettingsRoute(SettingsRoute.Advanced)
     nav.openDashboardPages()
     nav.openDashboardPage(DashboardPage("/systems", "Systems"))
     nav.openDetailTab(Tab.Chat)
-    nav.back()
-    assertEquals(Tab.DashboardPages, nav.activeTab)
-    assertEquals("/systems", nav.dashboardPage?.path)
-    nav.back()
-    assertEquals(Tab.DashboardPages, nav.activeTab)
-    assertNull(nav.dashboardPage)
-    nav.back()
-    assertEquals(Tab.Overview, nav.activeTab)
+    val behindChat = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!)!!
+    behindChat.back()
+    assertEquals(Tab.DashboardPages, behindChat.activeTab)
+    assertEquals("/systems", behindChat.dashboardPage?.path)
+    behindChat.back()
+    assertEquals(Tab.DashboardPages, behindChat.activeTab)
+    assertNull(behindChat.dashboardPage)
+    behindChat.back()
+    assertEquals(Tab.Settings, behindChat.activeTab)
+    assertEquals(SettingsRoute.Advanced, behindChat.settingsRoute)
   }
 
   @Test
@@ -175,11 +178,16 @@ class ShellScreenLogicTest {
     val nav = ShellNavigation()
     nav.selectTab(Tab.Chat)
     nav.openChatInfo()
-    nav.openSessionDashboard("agent:main:phone")
+    nav.openAutomation("weekly-review", "east")
 
     val saveAnything = SaverScope { true }
     val restored = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { saveAnything.save(nav) }!!)!!
+    assertEquals("weekly-review", restored.automationJobId)
+    assertTrue(restored.automationMatchesGateway("east"))
+    assertFalse(restored.automationMatchesGateway("west"))
+    assertFalse(restored.automationMatchesGateway(null))
     restored.back()
+    assertEquals(null, restored.automationJobId)
     assertEquals(Tab.Chat, restored.activeTab)
     assertTrue(restored.chatInfoOpen)
     restored.back()
