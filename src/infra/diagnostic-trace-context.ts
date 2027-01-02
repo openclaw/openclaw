@@ -8,6 +8,9 @@ import {
   withDiagnosticParent,
   withSpanOrigin,
 } from "./diagnostic-trace-origin.js";
+import type { DiagnosticTraceContext } from "./diagnostic-trace-types.js";
+
+export type { DiagnosticTraceContext };
 
 const TRACEPARENT_VERSION = "00";
 const DEFAULT_TRACE_FLAGS = "01";
@@ -17,15 +20,6 @@ const SPAN_ID_RE = /^[0-9a-f]{16}$/;
 const TRACE_FLAGS_RE = /^[0-9a-f]{2}$/;
 const TRACEPARENT_VERSION_RE = /^[0-9a-f]{2}$/;
 const DIAGNOSTIC_TRACE_SCOPE_STATE_KEY = Symbol.for("openclaw.diagnosticTraceScope.state.v1");
-
-export type DiagnosticTraceContext = {
-  readonly traceId: string;
-  readonly spanId?: string;
-  readonly parentSpanId?: string;
-  readonly parentKind?: "local" | "http";
-  readonly httpRequest?: true;
-  readonly traceFlags?: string;
-};
 
 type DiagnosticTraceContextInput = Partial<DiagnosticTraceContext> & {
   traceparent?: string;
@@ -201,7 +195,14 @@ export function createChildDiagnosticTraceContext(
     parentKind,
     traceFlags: input.traceFlags ?? parent.traceFlags,
   });
-  return withDiagnosticParent(child, diagnosticTraceHandoff(parent)?.span);
+  const binding = diagnosticTraceHandoff(parent)?.span;
+  return withDiagnosticParent(
+    child,
+    binding ??
+      (!parentKind && parent.spanId && !parent.parentSpanId && !isLocalDiagnosticSpan(parent)
+        ? { traceId: parent.traceId, spanId: parent.spanId, remote: true }
+        : undefined),
+  );
 }
 
 export function createDiagnosticTraceContextFromActiveScope(

@@ -1,7 +1,7 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { DiagnosticTraceContext } from "./diagnostic-trace-context.js";
+import type { DiagnosticTraceContext } from "./diagnostic-trace-types.js";
 
-type ExportedSpan = { traceId: string; spanId?: string; exported?: unknown };
+type ExportedSpan = { traceId: string; spanId?: string; exported?: unknown; remote?: true };
 type LocalSpan = { span: ExportedSpan; parent?: ExportedSpan };
 
 const localSpans = resolveGlobalSingleton(
@@ -37,7 +37,7 @@ export function withDiagnosticParent(
   if (
     origin &&
     parent &&
-    child.parentKind === "local" &&
+    child.parentKind === (parent.remote ? undefined : "local") &&
     child.traceId === parent.traceId &&
     child.parentSpanId === parent.spanId
   ) {
@@ -53,7 +53,7 @@ export function diagnosticTraceHandoff(context: DiagnosticTraceContext) {
   }
   if (
     origin.parent &&
-    (context.parentKind !== "local" ||
+    (context.parentKind !== (origin.parent.remote ? undefined : "local") ||
       origin.parent.traceId !== context.traceId ||
       origin.parent.spanId !== context.parentSpanId)
   ) {

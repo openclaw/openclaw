@@ -27,7 +27,10 @@ import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 import type { HarnessRunDiagnosticEvent } from "./service-types.js";
 
-type TurnBinding = { exported?: { owner: symbol; context: SpanContext; tracked: boolean } };
+type TurnBinding = {
+  exported?: { owner: symbol; context: SpanContext; tracked: boolean };
+  remote?: true;
+};
 type TraceMetadata = DiagnosticEventMetadata & {
   traceHandoff?: { span?: TurnBinding; parent?: TurnBinding };
 };
@@ -282,7 +285,9 @@ export function createDiagnosticsTraceRuntime(
         trustedSpanAliasOwner(evt),
       ) ?? carriedSpan(metadata.traceHandoff?.parent);
     if (!spanContext) {
-      return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
+      return metadata.traceHandoff?.parent?.remote
+        ? (internalOrTrustedExplicitParentContext(evt, metadata) ?? null)
+        : null;
     }
     return trace.setSpanContext(otelContextApi.active(), spanContext);
   };
