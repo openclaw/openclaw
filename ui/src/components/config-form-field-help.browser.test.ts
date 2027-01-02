@@ -57,12 +57,49 @@ describe("config field help", () => {
     expect((await openHelp("Mode")).textContent).toBe(LONG_HELP);
   });
 
+  it("shows one sentence and the help button for a Chinese description", async () => {
+    const help =
+      "缓存跟踪日志设置，用于观察嵌入式运行中的缓存决策和载荷上下文。请仅在调试时临时启用，并在调试结束后禁用，以减少日志中留存的敏感信息。";
+    render({ cacheTrace: { type: "string", title: "缓存跟踪", description: help } });
+    expect(container.querySelector(".settings-row__desc")?.textContent?.trim()).toBe(
+      "缓存跟踪日志设置，用于观察嵌入式运行中的缓存决策和载荷上下文。",
+    );
+    expect(container.textContent).not.toContain("请仅在调试时临时启用");
+    expect((await openHelp("缓存跟踪")).textContent).toBe(help);
+  });
+
   it("offers nothing more when the row already shows all of it", () => {
     render({ mode: { type: "string", title: "Mode", description: "Queue mode for runs." } });
     expect(container.querySelector(".settings-row__desc")?.textContent?.trim()).toBe(
       "Queue mode for runs.",
     );
     expect(container.querySelector(".config-field-help")).toBeNull();
+  });
+
+  it("clamps the summary only when the row can reveal the rest on demand", () => {
+    render({ mode: { type: "string", title: "Mode", description: LONG_HELP } });
+    expect(container.querySelector(".config-field__summary--clamped")).not.toBeNull();
+
+    container.remove();
+    container = document.createElement("div");
+    document.body.append(container);
+    renderAnalyzedFormFixture(
+      container,
+      analyzeConfigSchema({
+        type: "object",
+        properties: {
+          lab: {
+            type: "object",
+            properties: {
+              mode: { type: "string", title: "Mode", description: "Queue mode for runs." },
+            },
+          },
+        },
+      }),
+      { value: { lab: {} }, onPatch: vi.fn() },
+    );
+    expect(container.querySelector(".config-field-help")).toBeNull();
+    expect(container.querySelector(".config-field__summary--clamped")).toBeNull();
   });
 
   it("keeps the default on demand instead of in the row", async () => {

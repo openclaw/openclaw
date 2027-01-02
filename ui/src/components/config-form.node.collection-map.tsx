@@ -262,7 +262,14 @@ export function ConfigMapField(props: MapProps & { heading?: MapHeading }): JSX.
                     </Show>
                   </span>
                   <Show when={copy().summary}>
-                    <span class="settings-row__desc config-field__summary">{copy().summary}</span>
+                    <span
+                      class={[
+                        "settings-row__desc",
+                        { "config-field__summary--clamped": copy().hasHelp },
+                      ]}
+                    >
+                      {copy().summary}
+                    </span>
                   </Show>
                 </div>
               );
