@@ -7231,6 +7231,7 @@ class ChatComposerLayoutTest {
                       onOpenChatInfo = {},
                       onCloseChatInfo = {},
                       onOpenDashboard = {},
+                      onOpenAutomation = {},
                       onOpenGatewaySettings = {},
                       onOpenProvidersModels = onOpenProvidersModels,
                       chatUnobscured = true,

@@ -31,10 +31,10 @@ internal fun UnifiedChatShellScreen(
   onOpenChatInfo: () -> Unit,
   onCloseChatInfo: () -> Unit,
   onOpenDashboard: (String) -> Unit,
+  onOpenAutomation: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit,
   onOpenSessions: () -> Unit = {},
-  onOpenAutomation: ((jobId: String) -> Unit)? = null,
   chatUnobscured: Boolean,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
@@ -88,6 +88,7 @@ internal fun UnifiedChatShellScreen(
       viewModel = viewModel,
       sessionActions = sessionActions,
       onBack = onCloseChatInfo,
+      onOpenAutomation = onOpenAutomation,
       onOpenDashboard = onOpenDashboard,
     )
   }

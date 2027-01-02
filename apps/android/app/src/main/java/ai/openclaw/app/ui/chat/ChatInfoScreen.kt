@@ -119,6 +119,7 @@ internal fun ChatInfoScreen(
   sessionActions: SessionActions,
   onBack: () -> Unit,
   onOpenDashboard: (String) -> Unit,
+  onOpenAutomation: (String) -> Unit,
 ) {
   val sessionKey by viewModel.chatSessionKey.collectAsState()
   val mainSessionKey by viewModel.mainSessionKey.collectAsState()
@@ -226,6 +227,7 @@ internal fun ChatInfoScreen(
         connected = connection.isConnected,
       )
     },
+    automations = { ChatInfoAutomations(viewModel, owner, connection.isConnected, onOpenAutomation) },
   )
 
   if (filesOpen) {
@@ -329,6 +331,7 @@ internal fun ChatInfoContent(
   actions: ChatInfoActions,
   modifier: Modifier = Modifier,
   files: @Composable () -> Unit = {},
+  automations: @Composable () -> Unit = {},
 ) {
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
     Column(modifier.fillMaxSize()) {
@@ -346,6 +349,7 @@ internal fun ChatInfoContent(
           ChatInfoControls(state, actions)
           ChatInfoCode(state, actions)
           files()
+          automations()
           ChatInfoManagement(state, actions)
         }
       }

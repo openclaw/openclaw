@@ -1286,6 +1286,10 @@ class NodeRuntime internal constructor(
   val cronStatus: StateFlow<GatewayCronStatus> = _cronStatus.asStateFlow()
   private val _cronJobs = MutableStateFlow<List<GatewayCronJobSummary>>(emptyList())
   val cronJobs: StateFlow<List<GatewayCronJobSummary>> = _cronJobs.asStateFlow()
+  private val _cronJobRevisions = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+  /** Changes the Gateway has announced per automation, for views that show only a few of them. */
+  val cronJobRevisions: StateFlow<Map<String, Int>> = _cronJobRevisions.asStateFlow()
   private val _cronRefreshing = MutableStateFlow(false)
   val cronRefreshing: StateFlow<Boolean> = _cronRefreshing.asStateFlow()
   private val _cronErrorText = MutableStateFlow<NativeText?>(null)
@@ -6314,6 +6318,9 @@ class NodeRuntime internal constructor(
     }
     if (event == "update.available") {
       _gatewayUpdateAvailable.value = parseGatewayUpdateAvailable(payloadJson)
+    }
+    if (event == "cron") {
+      parseJsonParamsObject(payloadJson).nonBlankString("jobId")?.let { id -> _cronJobRevisions.update { it + (id to (it[id] ?: 0) + 1) } }
     }
     if (event == GatewayEvent.VoicewakeChanged.rawValue) {
       applyVoiceWakeWords(payloadJson)
