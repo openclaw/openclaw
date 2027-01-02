@@ -1,12 +1,29 @@
 import { untilAborted } from "./telegram-client.mjs";
 import { messageRequest, normalizeMessage } from "./telegram-message.mjs";
 
+export async function verifyReplyTarget(request, chatId, replyTo, forumTopicId) {
+  if (replyTo == null) {
+    return;
+  }
+  const target = { chat_id: chatId, message_id: replyTo };
+  const message = await request({ _: "getMessage", ...target });
+  if (
+    message.chat_id !== chatId ||
+    message.id !== replyTo ||
+    (forumTopicId != null && message.topic_id?.forum_topic_id !== forumTopicId) ||
+    !(await request({ _: "getMessageProperties", ...target })).can_be_replied
+  ) {
+    throw new Error("Telegram reply target is unavailable in the selected chat or topic");
+  }
+}
+
 export async function confirmedMessages({
   client,
   chatId,
   count,
   submissionMs,
   forumTopicId,
+  replyTo,
   knownIds,
   send,
   clock,
@@ -103,6 +120,14 @@ export async function confirmedMessages({
             final.topic_id.forum_topic_id !== forumTopicId))
       ) {
         throw new Error("Cannot bind visible reply to an invalid native send receipt");
+      }
+      if (
+        replyTo != null &&
+        (final.reply_to?._ !== "messageReplyToMessage" ||
+          final.reply_to.chat_id !== chatId ||
+          final.reply_to.message_id !== replyTo)
+      ) {
+        throw new Error("Telegram did not confirm the requested reply target");
       }
       knownIds.add(final.id);
       confirmed.push(final);

@@ -1,7 +1,7 @@
 import { EventEmitter, on, once } from "node:events";
 import { createInterface } from "node:readline";
 import { duringWindow } from "./telegram-client.mjs";
-import { confirmedMessages } from "./telegram-delivery.mjs";
+import { confirmedMessages, verifyReplyTarget } from "./telegram-delivery.mjs";
 import { messageRequest, normalizeMessage } from "./telegram-message.mjs";
 import {
   authorizeTelegramUser,
@@ -136,17 +136,24 @@ async function observe({ chats, users, request }, update) {
   }
   const edit = update._ === "updateMessageContent";
   const original = edit ? state.messages.get(update.message_id) : update.message;
-  if (!original) {
+  if (!original || original.sending_state) {
     return;
   }
   const message = edit ? { ...original, content: update.new_content } : original;
-  return {
-    type: "update",
-    update: {
-      kind: edit ? "edit" : "message",
-      ...(await snapshot(state, message, request, users)),
-    },
-  };
+  try {
+    return {
+      type: "update",
+      update: {
+        kind: edit ? "edit" : "message",
+        ...(await snapshot(state, message, request, users)),
+      },
+    };
+  } catch (error) {
+    if (error.code !== 400 || error.message !== "Message not found") {
+      throw error;
+    }
+    state.messages.delete(message.id);
+  }
 }
 
 async function respond({ chats, request, ready, client, username, signal, users }, line) {
@@ -178,11 +185,13 @@ async function respond({ chats, request, ready, client, username, signal, users 
         ? ready.chatId
         : await resolveTelegramChat(request, command.chatId);
     const state = await select(chats, request, chatId, ready.user.id);
+    await verifyReplyTarget(request, chatId, replyToMessageId, forumTopicId);
     const [message] = await confirmedMessages({
       client,
       chatId,
       count: 1,
       forumTopicId,
+      replyTo: replyToMessageId,
       signal,
       knownIds: state.sent,
       submissionMs: 30000,

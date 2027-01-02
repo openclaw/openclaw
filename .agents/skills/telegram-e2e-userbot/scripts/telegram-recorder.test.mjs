@@ -1268,7 +1268,13 @@ function burstPhoto(id, unique_id = "upload") {
   });
 }
 function burstReceipt() {
-  return { chatId, textDate: sourceDate, photoDate: sourceDate, photoIds: new Set(["upload"]) };
+  return {
+    chatId,
+    text: "here",
+    textDate: sourceDate,
+    photoDate: sourceDate,
+    photoIds: new Set(["upload"]),
+  };
 }
 
 test("forwards only the published pair despite delayed SUT messages and confirms both origins", async (t) => {

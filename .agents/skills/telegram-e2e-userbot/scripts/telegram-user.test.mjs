@@ -681,7 +681,7 @@ function burst(t, fault) {
   writeFileSync(photo, "test bytes");
   writeFileSync(
     scenario,
-    JSON.stringify({ actions: [{ type: "forwardBurst", text: "here", photo }] }),
+    JSON.stringify({ actions: [{ type: "forwardBurst", text: " here ", photo }] }),
   );
   writeFileSync(join(root, "credentials.local.json"), JSON.stringify({ sutBotToken: "synthetic" }));
   const calls = [];
@@ -745,7 +745,7 @@ function burst(t, fault) {
           if (method === "sendMessage") {
             assert.deepEqual(JSON.parse(init.body), {
               chat_id: 43,
-              text: "here",
+              text: " here ",
               disable_notification: true,
             });
             emit({ _: "updateNewMessage", message: { ...delivered(35, "here"), date: date - 1 } });
@@ -832,12 +832,21 @@ function liveDriver(t) {
       topic_id: q.topic_id,
       date: 150,
     };
+    if (message.reply_to) {
+      message.reply_to.chat_id = q.chat_id;
+    }
     emit({ _: "updateMessageSendSucceeded", old_message_id: 7, message });
     return { ...message, id: 7, sending_state: { _: "messageSendingStatePending" } };
   });
   const invoke = f.client.invoke;
   const seen = new Set();
   const handle = {
+    getMessage: (q) => ({
+      ...delivered(q.message_id, "target"),
+      chat_id: q.chat_id,
+      topic_id: { _: "messageTopicForum", forum_topic_id: 56 },
+    }),
+    getMessageProperties: () => ({ can_be_replied: true }),
     getChat: (q) =>
       q.chat_id > 0
         ? { id: q.chat_id, type: { _: "chatTypePrivate", user_id: q.chat_id } }
@@ -873,6 +882,91 @@ function liveDriver(t) {
   t.after(() => assert.equal(f.client.closed, 1));
   return { ...f, handle, seen, rows, log, run, send, input, ready: done.promise };
 }
+
+test("serve keeps temporary sends and stale rich updates out of the transcript", async (t) => {
+  const f = liveDriver(t);
+  f.handle.getFullRichMessage = () => {
+    throw Object.assign(new Error("Message not found"), { code: 400 });
+  };
+  const running = f.run();
+  await f.ready;
+  function add(message) {
+    f.emit({ _: "updateNewMessage", message: { ...message, chat_id: -100 } });
+  }
+  add({
+    ...delivered(7, "pending"),
+    is_outgoing: true,
+    sending_state: { _: "messageSendingStatePending" },
+  });
+  add({
+    ...delivered(8, "failed"),
+    is_outgoing: true,
+    sending_state: { _: "messageSendingStateFailed" },
+  });
+  add({
+    ...delivered(9, "gone"),
+    content: { _: "messageRichMessage", message: { _: "richMessage", is_full: false } },
+  });
+  add(delivered(11, "next"));
+  f.send("ok", "still active");
+  f.input.end();
+  await running;
+  assert.deepEqual(
+    f.rows.filter((row) => row.type === "update").map((row) => row.update.messageId),
+    [11],
+  );
+  assert.equal(f.rows.at(-1).result.text, "still active");
+});
+
+test("serve rejects an unavailable reply target before dispatch and a dropped reply after delivery", async (t) => {
+  const f = liveDriver(t);
+  const running = f.run();
+  await f.ready;
+  const sent = [];
+  f.handle.getMessage = (q) => ({
+    ...delivered(q.message_id, "target"),
+    chat_id: q.chat_id,
+    topic_id: { _: "messageTopicForum", forum_topic_id: q.message_id === 11 ? 8 : 9 },
+  });
+  f.handle.getMessageProperties = (q) => ({ can_be_replied: q.message_id !== 12 });
+  f.handle.sendMessage = (q) => {
+    sent.push(q.reply_to.message_id);
+    return {
+      ...delivered(q.reply_to.message_id + 100, "body", 43, null),
+      chat_id: q.chat_id,
+      topic_id: q.topic_id,
+    };
+  };
+  for (const id of [11, 12, 13]) {
+    f.send(String(id), "body", { replyToMessageId: id, forumTopicId: 9 });
+  }
+  f.input.end();
+  await running;
+  assert.deepEqual(sent, [13]);
+  assert.match(f.rows[1].error, /target/u);
+  assert.match(f.rows[2].error, /target/u);
+  assert.match(f.rows[3].error, /reply/u);
+});
+
+test("serve preserves real TDLib failures while dropping a deleted rich message", async (t) => {
+  const f = liveDriver(t);
+  f.handle.getFullRichMessage = () => {
+    throw Object.assign(new Error("unrelated error"), { code: 400 });
+  };
+  const running = f.run();
+  await f.ready;
+  f.emit({
+    _: "updateNewMessage",
+    message: {
+      ...delivered(13, ""),
+      chat_id: -100,
+      content: { _: "messageRichMessage", message: { _: "richMessage", is_full: false } },
+    },
+  });
+  f.input.end();
+  await assert.rejects(running, /unrelated error/u);
+  assert.equal(f.rows.length, 1);
+});
 
 test("serve uses one leased client for DM, group and forum sends through EOF", async (t) => {
   const f = liveDriver(t);

@@ -71,7 +71,7 @@ export async function forwardPublisher(ctx) {
       signal,
     );
     verify(first);
-    if (first.text !== text) {
+    if (typeof first.text !== "string" || !first.text) {
       throw new Error("Unexpected forward source text");
     }
     const second = await call("sendPhoto", upload, signal);
@@ -85,6 +85,6 @@ export async function forwardPublisher(ctx) {
     if (!photoIds.size) {
       throw new Error("Missing forward source photo identifier");
     }
-    return { chatId, textDate: first.date, photoDate: second.date, photoIds };
+    return { chatId, text: first.text, textDate: first.date, photoDate: second.date, photoIds };
   };
 }

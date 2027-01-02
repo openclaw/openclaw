@@ -481,9 +481,11 @@ class TelegramRecorder {
       deadline - this.#clock(),
       signal,
     );
-    const { chatId, textDate, photoDate, photoIds } = receipt ?? {};
+    const { chatId, text, textDate, photoDate, photoIds } = receipt ?? {};
     if (
       chatId !== this.#chatId ||
+      typeof text !== "string" ||
+      !text ||
       !Number.isInteger(textDate) ||
       !Number.isInteger(photoDate) ||
       !photoIds?.size
@@ -508,7 +510,7 @@ class TelegramRecorder {
         }
         if (
           event.contentType === "messageText" &&
-          event.text === action.text &&
+          event.text === text &&
           message.date === textDate
         ) {
           if (textId && textId !== id) {
