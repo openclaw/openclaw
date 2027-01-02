@@ -25,7 +25,7 @@ import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/s
 import { resolveGatewayTerminalCliInstallationPaths } from "../daemon/terminal-cli.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
-import { movePathToTrash } from "../infra/fs-safe.js";
+import { movePathToTrash, readRegularFile } from "../infra/fs-safe.js";
 import {
   acquireGatewayLock,
   GatewayLockError,
@@ -855,14 +855,42 @@ async function resolveStateCleanupWorkspaces(
   const tools = path.join(stateDir, "tools");
   const node = path.join(tools, "node");
   const prefix = await realpathOrResolve(node);
-  if (
-    path.dirname(prefix) === tools &&
-    isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
-    (await lstatIfExists(launcher).catch(ignoreUnavailableLauncher))?.isFile() &&
-    (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) === "openclaw"
-  ) {
-    paths.add(launcher);
-    paths.add(node);
+  const launcherStat =
+    path.dirname(prefix) === tools && isOpenClawOwnedPackagePrefix(prefix, stateDir)
+      ? await lstatIfExists(launcher).catch(ignoreUnavailableLauncher)
+      : undefined;
+  if (launcherStat?.isFile()) {
+    const npmInstalled =
+      (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) ===
+      "openclaw";
+    let gitCheckout: string | undefined;
+    if (!npmInstalled && launcherStat.size <= 4096) {
+      const { parseStandaloneGitWrapper } = await import("../update/git-wrapper.js");
+      const script = await readRegularFile({ filePath: launcher, maxBytes: 4096 });
+      const wrapper = parseStandaloneGitWrapper(script.buffer.toString("utf8"));
+      if (
+        wrapper &&
+        path.isAbsolute(wrapper.entry) &&
+        path.basename(wrapper.entry) === "entry.js" &&
+        path.basename(path.dirname(wrapper.entry)) === "dist" &&
+        (await realpathOrResolve(wrapper.node)) === path.join(prefix, "bin", "node")
+      ) {
+        const checkout = path.dirname(path.dirname(wrapper.entry));
+        if (
+          (await readPackageName(checkout)) === "openclaw" &&
+          (await lstatIfExists(path.join(checkout, ".git")))
+        ) {
+          gitCheckout = checkout;
+        }
+      }
+    }
+    if (npmInstalled || gitCheckout) {
+      paths.add(launcher);
+      paths.add(node);
+      if (gitCheckout) {
+        paths.add(gitCheckout);
+      }
+    }
   }
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
   present.push(...(await existingPaths(kept?.preserveEntries ?? [])));
