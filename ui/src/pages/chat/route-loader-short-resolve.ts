@@ -9,8 +9,6 @@ import type { SessionPathTarget } from "../../app-session-route-paths.ts";
 import { waitForGatewayClient } from "../../app/gateway-readiness.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
-import { showToast } from "../../lib/toast.ts";
-import { holdMovedOfflineMessages } from "./composer-queue-persistence.ts";
 import type { SessionRouteContext as ApplicationContext } from "./route-loader-context.ts";
 import { sessionKeyUuid } from "./route-loader-short-cache.ts";
 export type SessionRoutePresentation = Pick<
@@ -58,7 +56,6 @@ export async function resolveShortSessionReference(
     gateway.snapshot.client === client &&
     gateway.snapshot.hello === hello &&
     gateway.snapshot.selfUser?.id === profileId;
-  let canonicalizationPending = false;
   const resolution = Promise.resolve().then(async () => {
     signal.throwIfAborted();
     const result = await client.request<SessionsResolveResult>("sessions.resolve", {
@@ -68,38 +65,13 @@ export async function resolveShortSessionReference(
       allowMissing: true,
     });
     signal.throwIfAborted();
-    if (result.ok && !canonicalizationPending && isCurrent()) {
-      const session = parseAgentSessionKey(result.key);
-      if (
-        session &&
-        session.agentId !== target.agentId &&
-        sessionKeyUuid(result.key)?.startsWith(
-          sessionKeyUuid(target.literalSessionKey) ?? target.shortId.toLowerCase(),
-        ) &&
-        holdMovedOfflineMessages(
-          { client, connected: true, settings: gateway.connection },
-          { sessionKey: `agent:${target.agentId}:${session.rest}`, agentId: target.agentId },
-        )
-      ) {
-        showToast({
-          severity: "error",
-          placement: "top-right",
-          message: "The conversation changed. Review this message before retrying.",
-        });
-      }
-    }
     return { ...sessionReferenceResolution(result), isCurrent };
   });
-  const currentResolution = async () => {
-    const result = await resolution;
-    return result.isCurrent()
-      ? result
-      : resolveShortSessionReference(context, target, location, signal);
-  };
   if (target.namespace !== "chat" || location.search || location.hash || !hello) {
-    return currentResolution();
+    return resolution;
   }
   const prepared = createDeferredCore<PreparedShortSessionReference>();
+  let canonicalizationPending = false;
   let stopEvents = () => {};
   let stopGateway = () => {};
   const listeners = new AbortController();
@@ -163,12 +135,10 @@ export async function resolveShortSessionReference(
     const result = await Promise.race([resolution, prepared.promise]);
     if (result.kind === "prepared") {
       if (!isCurrent()) {
-        return await currentResolution();
+        return await resolution;
       }
       canonicalizationPending = true;
       void resolution.then(stop, stop);
-    } else if (!isCurrent()) {
-      return await currentResolution();
     }
     return result;
   } finally {

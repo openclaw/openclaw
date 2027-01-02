@@ -57,39 +57,6 @@ function writeStoredComposerSession(
   };
 }
 
-export function holdMovedOfflineMessages(state: ChatComposerScope, scope: StoredChatOutboxScope) {
-  const storage = getSafeSessionStorage();
-  if (!storage) {
-    throw new Error("Chat outbox storage is unavailable. Try again.");
-  }
-  const store = readStore(storage, storageTargetForComposer(state));
-  const updates = (store.sessions[storedChatOutboxScopeKey(scope)]?.queue ?? [])
-    .filter(
-      (item) =>
-        item.offlineTarget &&
-        !item.sendAttempts &&
-        item.sendRequestStartedAtMs === undefined &&
-        item.retryLifecycleRevision === undefined &&
-        (item.sendState === "waiting-reconnect" || item.sendState === "waiting-idle") &&
-        outboxPayloadMatchesOwner(state, item),
-    )
-    .map((expected) => ({
-      expected,
-      next: {
-        ...expected,
-        sendState: "failed" as const,
-        sendError: "The conversation changed. Review this message before retrying.",
-      },
-    }));
-  if (
-    updateStoredChatComposerQueueItems(state, scope.sessionKey, updates, scope.agentId) !==
-    "committed"
-  ) {
-    throw new Error("Chat outbox storage is unavailable. Try again.");
-  }
-  return updates.length;
-}
-
 export function serializeQueueItemForScope(
   item: ChatQueueItem,
   scope: StoredChatOutboxScope,

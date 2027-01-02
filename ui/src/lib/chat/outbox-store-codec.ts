@@ -357,12 +357,6 @@ export function normalizeStoredQueueItem(
     item.sendAttempts = entry.sendAttempts;
   }
   if (
-    typeof entry.sendRequestStartedAtMs === "number" &&
-    Number.isFinite(entry.sendRequestStartedAtMs)
-  ) {
-    item.sendRequestStartedAtMs = entry.sendRequestStartedAtMs;
-  }
-  if (
     item.sendState === "failed" &&
     typeof entry.sendSubmittedAtMs === "number" &&
     Number.isFinite(entry.sendSubmittedAtMs)

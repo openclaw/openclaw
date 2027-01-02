@@ -17,7 +17,6 @@ import {
   isUiGlobalSessionKey,
   resolveUiGlobalAliasAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { showToast } from "../../lib/toast.ts";
 import { currentRouteLocation, stillOwnsCanonicalLocation } from "./chat-canonical-location.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { ChatPageCloseFocus } from "./chat-page-close-focus.ts";
@@ -222,29 +221,12 @@ export function createChatPageState(
       }
       void data?.canonicalLocationReady?.then((location) => {
         if (
+          location &&
           !disposed &&
           props.presented &&
           paneData() === data &&
           stillOwnsCanonicalLocation(data.canonicalLocationSource, state.consumedDraftData === data)
         ) {
-          if (!location) {
-            if (data.routeLoadingSkeleton) {
-              showToast({
-                severity: "error",
-                message: "The conversation could not be confirmed.",
-                actionLabel: "Retry",
-                durationMs: null,
-                onAction: () =>
-                  void context()
-                    .revalidate(data.face ?? "chat")
-                    .catch(() => {}),
-                signal: context()
-                  .router.getState()
-                  .matches.find((match) => match.data === data)?.abortController.signal,
-              });
-            }
-            return;
-          }
           const canonical =
             state.consumedDraftData === data ? locationWithoutDraft(location) : location;
           context().replace(data.face ?? "chat", canonical, currentRouteLocation());

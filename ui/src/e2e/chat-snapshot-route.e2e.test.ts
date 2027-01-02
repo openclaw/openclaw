@@ -14,7 +14,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
-import { polledClipboard, twoFrames } from "./chat-presentation.test-support.ts";
+import { polledClipboard } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
@@ -31,14 +31,7 @@ const historyReply = {
   sessionInfo: row,
   messages: [{ role: "assistant", content: transcript }],
 };
-const moved = createControlUiSessionRow(`agent:other:chat:${id}`, "Live snapshot conversation", 2, {
-  agentId: "other",
-});
-
-async function openCachedRoute(
-  page: Page,
-  mode?: "writer" | "prepared" | "identity" | "prepared-identity",
-) {
+async function openCachedRoute(page: Page, mode?: "writer" | "prepared") {
   const bootstrapPreferences = mode === "writer" ? { profileId: writerId, entries: {} } : undefined;
   if (bootstrapPreferences) {
     await installControlUiMockBootstrapDocument(
@@ -50,11 +43,8 @@ async function openCachedRoute(
     ...(bootstrapPreferences
       ? { bootstrapPreferences, presenceUsers: [{ id: writerId, self: true }] }
       : {}),
-    ...(mode === "prepared" || mode === "prepared-identity"
+    ...(mode === "prepared"
       ? { connectCapabilities: [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] }
-      : {}),
-    ...(mode === "identity" || mode === "prepared-identity"
-      ? { presenceUsers: [], deferredMethods: ["users.self"] }
       : {}),
     subscriptionInitialHistory: false,
     sessionKey,
@@ -68,10 +58,6 @@ async function openCachedRoute(
     },
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-  if (mode === "identity" || mode === "prepared-identity") {
-    await gateway.waitForRequest("users.self");
-    await gateway.resolveDeferred("users.self");
-  }
   await gateway.waitForRequest("chat.startup");
   await gateway.resolveDeferred("chat.startup", historyReply);
   await page.getByText(transcript, { exact: true }).waitFor();
@@ -113,186 +99,59 @@ async function typeStartupDraft(page: Page, draft: string) {
 }
 
 suite.define(() => {
-  it.each(["identity", "conflict"] as const)(
-    "retries a null prepared confirmation after %s",
-    async (change) => {
-      await suite.withPage(
-        { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
-        async ({ page }) => {
-          const gateway = await openCachedRoute(
-            page,
-            change === "identity" ? "prepared-identity" : "prepared",
-          );
-          const target = { agentId: "main", shortId: id.replaceAll("-", "") };
-          await page.goto(new URL(`/chat/main/${target.shortId}`, suite.server.baseUrl).href);
-          await expectRoutePending(page, gateway);
-          await gateway.emitGatewayEvent("models.snapshot", {
-            target,
-            scope: { agentId: "main", sessionKey },
-            catalog: { models: [] },
-          });
-          await expectHistoryPending(page, gateway);
-          await gateway.resolveDeferred("chat.startup", historyReply);
-          await page.getByText(transcript, { exact: true }).waitFor();
-          if (change === "identity") {
-            await gateway.waitForRequest("users.self");
-            await gateway.resolveDeferred("users.self", {
-              profile: {
-                id: "profile-1",
-                displayName: "Confirmed viewer",
-                emails: [],
-                updatedAt: 1,
-              },
-            });
-            await expect
-              .poll(() => evaluateControlUiContext(page, (c) => c.gateway.snapshot.selfUser?.id))
-              .toBe("profile-1");
-          }
-          const pane = page.locator(".chat-pane-cache__pane--active");
-          const editor = pane.locator(".agent-chat__composer-combobox textarea");
-          const text = "Sent after current confirmation";
-          await editor.fill(text);
-          await editor.press("Enter");
-          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-          await gateway.resolveDeferred("sessions.resolve", {
-            ok: true,
-            ...row,
-            ...(change === "conflict"
-              ? { key: "agent:main:chat:87654321-1234-4321-9876-123456789abc" }
-              : {}),
-          });
-          const retry = page.getByRole("button", { name: "Retry", exact: true });
-          await retry.waitFor();
-          expect(await editor.inputValue()).toBe(text);
-          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-          const after = await gateway.deferNext("sessions.resolve");
-          await retry.click();
-          await gateway.waitForRequest("sessions.resolve", { after });
-          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-          await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
-          await pane.getByText(transcript, { exact: true }).waitFor();
-          await expect.poll(() => gateway.getRequests("chat.send")).toHaveLength(1);
-          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
-            sessionKey,
-            message: text,
-          });
-          await expect.poll(() => editor.inputValue()).toBe("");
-        },
-      );
-    },
-  );
-
-  it("releases a literal conversation send after the first connection", async () => {
+  it("keeps live metadata actions available while current history loads", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
       async ({ page }) => {
-        const gateway = await installMockGateway(page, {
-          sessionKey,
-          sessions: [row],
-          subscriptionInitialHistory: false,
-          heldMethods: ["connect", "chat.startup", "chat.send"],
+        const gateway = await openCachedRoute(page, "prepared");
+        const target = { agentId: "main", shortId: id.replaceAll("-", "") };
+        await page.goto(new URL(`/chat/main/${target.shortId}`, suite.server.baseUrl).href);
+        await expectRoutePending(page, gateway);
+        expect((await gateway.waitForRequest("connect")).params).toMatchObject({
+          modelCatalog: target,
         });
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-        await gateway.waitForRequest("connect");
+        await gateway.emitGatewayEvent("models.snapshot", {
+          target,
+          scope: { agentId: "main", sessionKey },
+          catalog: { models: [] },
+        });
+        await expectHistoryPending(page, gateway);
         const pane = page.locator(".chat-pane-cache__pane--active");
-        await pane.waitFor();
-        await gateway.resolveDeferred("connect");
-        await gateway.waitForRequest("chat.startup");
-        await gateway.resolveDeferred("chat.startup", historyReply);
-        await pane.getByText(transcript, { exact: true }).waitFor();
-        const editor = pane.locator(".agent-chat__composer-combobox textarea");
-        const text = "A message on the literal route";
-        await editor.fill(text);
-        await editor.press("Enter");
-        await expect.poll(() => gateway.getRequests("chat.send")).toHaveLength(1);
-        expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
-          sessionKey,
-          message: text,
+        await pane
+          .getByText("Snapshot conversation", { exact: true })
+          .filter({ visible: true })
+          .first()
+          .waitFor();
+        expect(new URL(page.url()).pathname).toBe(`/chat/main/${target.shortId}`);
+        await pane.locator(".chat-header-session-menu__trigger").click();
+        const rename = page.getByRole("menuitem", { name: "Rename…", exact: true });
+        expect(await rename.isEnabled()).toBe(true);
+        await rename.click();
+        const name = pane.locator(".chat-pane__session-title-input");
+        await name.fill("Renamed from live metadata");
+        await name.press("Enter");
+        const patch = await gateway.waitForRequest("sessions.patch");
+        expect(patch.params).toMatchObject({
+          key: sessionKey,
+          expectedSessionId: row.sessionId,
+          label: "Renamed from live metadata",
         });
+        const send = pane.locator(".chat-send-btn--send");
+        expect(await send.isDisabled()).toBe(true);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await gateway.resolveDeferred("chat.startup", {
+          ...historyReply,
+          sessionInfo: { ...row, unread: true, sharingRole: "owner" },
+        });
+        await pane.getByText(transcript, { exact: true }).waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
+        await page.waitForFunction(() => window.openclawControlUi?.snapshot().routeReady === true);
+        await pane.locator(".chat-header-session-menu__trigger").click();
+        expect(await rename.isEnabled()).toBe(true);
       },
     );
   });
-
-  it.each(["confirmed", "reconnected"] as const)(
-    "keeps live metadata actions available while the short link is %s",
-    async (timing) => {
-      await suite.withPage(
-        { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
-        async ({ page }) => {
-          const gateway = await openCachedRoute(page, "prepared");
-          const target = { agentId: "main", shortId: id.replaceAll("-", "") };
-          await page.goto(new URL(`/chat/main/${target.shortId}`, suite.server.baseUrl).href);
-          await expectRoutePending(page, gateway);
-          expect((await gateway.waitForRequest("connect")).params).toMatchObject({
-            modelCatalog: target,
-          });
-          await gateway.emitGatewayEvent("models.snapshot", {
-            target,
-            scope: { agentId: "main", sessionKey },
-            catalog: { models: [] },
-          });
-          await expectHistoryPending(page, gateway);
-          const pane = page.locator(".chat-pane-cache__pane--active");
-          await pane
-            .getByText("Snapshot conversation", { exact: true })
-            .filter({ visible: true })
-            .first()
-            .waitFor();
-          expect(new URL(page.url()).pathname).toBe(`/chat/main/${target.shortId}`);
-          await pane.locator(".chat-header-session-menu__trigger").click();
-          const rename = page.getByRole("menuitem", { name: "Rename…", exact: true });
-          expect(await rename.isEnabled()).toBe(true);
-          await rename.click();
-          const name = pane.locator(".chat-pane__session-title-input");
-          await name.fill("Renamed from live metadata");
-          await name.press("Enter");
-          const patch = await gateway.waitForRequest("sessions.patch");
-          expect(patch.params).toMatchObject({
-            key: sessionKey,
-            expectedSessionId: row.sessionId,
-            label: "Renamed from live metadata",
-          });
-          expect(await pane.locator(".chat-send-btn--send").isDisabled()).toBe(true);
-          expect(await pane.getByText(transcript, { exact: true }).count()).toBe(0);
-          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-          await gateway.resolveDeferred("chat.startup", {
-            ...historyReply,
-            sessionInfo: { ...row, unread: true, sharingRole: "owner" },
-          });
-          await pane.getByText(transcript, { exact: true }).waitFor();
-          const editor = pane.locator(".agent-chat__composer-combobox textarea");
-          const text = "Wait for route confirmation";
-          await editor.fill(text);
-          await editor.press("Enter");
-          await twoFrames(page);
-          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-          expect(await editor.inputValue()).toBe(text);
-          expect(await pane.locator(".agent-chat__input--submit-queued").count()).toBe(1);
-          if (timing === "reconnected") {
-            const connectAfter = await gateway.deferNext("connect");
-            await gateway.closeLatest(4000, "synthetic reconnect while resolving a prepared route");
-            await gateway.waitForRequest("connect", { after: connectAfter });
-            await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
-            const after = await gateway.deferNext("sessions.resolve");
-            await gateway.resolveDeferred("connect");
-            await gateway.waitForRequest("sessions.resolve", { after });
-            expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-          }
-          await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
-          await expect.poll(() => gateway.getRequests("chat.send")).toHaveLength(1);
-          const sent = await gateway.waitForRequest("chat.send");
-          expect(sent.params).toMatchObject({ sessionKey, message: text });
-          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-          await expect.poll(() => editor.inputValue()).toBe("");
-          await page.waitForFunction(
-            () => window.openclawControlUi?.snapshot().routeReady === true,
-          );
-          await pane.locator(".chat-header-session-menu__trigger").click();
-          expect(await rename.isEnabled()).toBe(true);
-        },
-      );
-    },
-  );
 
   it("rejects stale route confirmation and preserves the draft across reconnect", async () => {
     await suite.withPage(
@@ -343,26 +202,13 @@ suite.define(() => {
     );
   });
 
-  it.each([
-    "same",
-    "deleted",
-    "moved",
-    "background",
-    "identity",
-    "reconnect",
-    "reload",
-    "storage-failure",
-    "attempted",
-  ] as const)(
-    "holds a restored outbox across reload until %s route confirmation",
+  it.each(["same", "missing"] as const)(
+    "keeps restored input private until current %s route admission",
     async (outcome) => {
       await suite.withPage(
         { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
         async ({ page }) => {
-          const gateway = await openCachedRoute(
-            page,
-            outcome === "identity" ? "identity" : undefined,
-          );
+          const gateway = await openCachedRoute(page);
           await gateway.setOnline(false);
           await page.locator(".agent-chat__input--offline").waitFor();
           const message = "Restore this queued message only after route confirmation";
@@ -372,38 +218,19 @@ suite.define(() => {
           const [queued] = await readOutboxQueue(page);
           expect(queued?.sendAttempts).toBe(0);
           expect(queued?.sendRunId).toBeTruthy();
-          if (outcome === "attempted") {
-            await page.addInitScript((runId) => {
-              for (const key of Object.keys(sessionStorage).filter((k) =>
-                k.startsWith("openclaw.control.chatComposer.v4:"),
-              )) {
-                const data = JSON.parse(sessionStorage.getItem(key)!);
-                let changed = false;
-                for (const session of Object.values(data.sessions) as Array<{
-                  queue?: Array<Record<string, unknown>>;
-                }>) {
-                  const entry = session.queue?.find((item) => item.sendRunId === runId);
-                  if (entry) {
-                    Object.assign(entry, {
-                      sendState: "sending",
-                      sendAttempts: 0,
-                      sendRequestStartedAtMs: 1234,
-                    });
-                    changed = true;
-                  }
-                }
-                if (changed) {
-                  sessionStorage.setItem(key, JSON.stringify(data));
-                }
-              }
-            }, queued!.sendRunId);
-          }
-          const requestedAgent = outcome === "background" ? "other" : "main";
-          await page.goto(new URL(`/chat/${requestedAgent}/${id}`, suite.server.baseUrl).href);
+          await page.goto(
+            new URL(`/chat/main/${id.replaceAll("-", "")}`, suite.server.baseUrl).href,
+          );
           await gateway.setOnline(true);
           await expectRoutePending(page, gateway);
+          expect((await gateway.getRequests("sessions.resolve"))[0]?.params).toEqual({
+            shortId: id.replaceAll("-", ""),
+            agentId: "main",
+            allowMissing: true,
+          });
           const [restored] = await readOutboxQueue(page);
           expect(restored).toMatchObject({
+            id: queued?.id,
             text: message,
             sendRunId: queued?.sendRunId,
             sendAttempts: 0,
@@ -411,146 +238,39 @@ suite.define(() => {
           const queueEntry = page.locator(".chat-queue").getByText(message, { exact: true });
           expect(await queueEntry.count()).toBe(0);
           const recovery = { sessionKey, limit: 1 };
-          const redirected = [
-            "moved",
-            "identity",
-            "reconnect",
-            "reload",
-            "storage-failure",
-          ].includes(outcome);
-          const waitsForRecovery = outcome === "same" || outcome === "background";
-          if (waitsForRecovery) {
+          if (outcome === "same") {
             await gateway.deferNext("chat.history", recovery);
           }
-          await gateway.setMethodResponse("chat.history", {
-            messages: [],
-            sessionId: row.sessionId,
-            sessionInfo: row,
-          });
-          const destination = {
-            ...row,
-            key: `agent:other:chat:${id}`,
-            agentId: "other",
-            sessionId: outcome === "background" ? "independent-session" : row.sessionId,
-          };
           const resolution =
-            outcome === "deleted"
-              ? { ok: false }
-              : { ok: true, ...(outcome === "same" ? row : destination) };
-          if (outcome === "identity") {
-            await gateway.waitForRequest("users.self");
-            await gateway.resolveDeferred("users.self");
-            await expect
-              .poll(() =>
-                evaluateControlUiContext(page, (c) => c.gateway.snapshot.selfUser !== undefined),
-              )
-              .toBe(true);
-          }
-          if (outcome === "storage-failure") {
-            await page.evaluate(() => {
-              const previous = Storage.prototype.setItem;
-              Reflect.set(window, "restoreQueueWrite", () => {
-                Storage.prototype.setItem = previous;
-              });
-              Storage.prototype.setItem = function (key, value) {
-                if (
-                  this === sessionStorage &&
-                  key.startsWith("openclaw.control.chatComposer.v4:")
-                ) {
-                  throw new DOMException("Synthetic unavailable storage", "QuotaExceededError");
-                }
-                return previous.call(this, key, value);
-              };
-            });
-          }
+            outcome === "missing" ? { ok: false } : { ok: true, ...row, agentId: "main" };
           await gateway.setMethodResponse("sessions.resolve", resolution);
           await gateway.resolveDeferred("sessions.resolve", resolution);
-          if (outcome === "storage-failure") {
-            const failure = page.getByText("Chat outbox storage is unavailable. Try again.", {
-              exact: true,
-            });
-            await page.getByText("Show details", { exact: true }).click();
-            await failure.waitFor();
+          if (outcome === "missing") {
+            await page.locator(".session-route-not-found").waitFor();
             expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+            expect(await queueEntry.count()).toBe(0);
             expect((await readOutboxQueue(page))[0]).toMatchObject({
+              id: queued?.id,
               text: message,
               sendRunId: queued?.sendRunId,
               sendAttempts: 0,
             });
-            await page.evaluate(() => Reflect.get(window, "restoreQueueWrite")());
-            await page.getByRole("button", { name: "Retry", exact: true }).click();
-          }
-
-          if (outcome === "deleted") {
-            await page.locator(".session-route-not-found").waitFor();
-            expect(await gateway.getRequests("chat.send")).toHaveLength(0);
             return;
           }
-          const target = outcome === "same" ? row : destination;
-          if (outcome !== "same") {
-            await page.waitForURL((url) => url.pathname.startsWith("/chat/other/"));
-          }
-          await expectHistoryPending(page, gateway, target.key);
-          const retained = {
-            sessionKey,
-            sessionId: row.sessionId,
-            text: message,
-            sendRunId: queued?.sendRunId,
-            sendAttempts: 0,
-            sendState: "failed",
-            sendError: expect.stringContaining("Review this message"),
-          };
-          if (redirected) {
-            await expect.poll(async () => (await readOutboxQueue(page))[0]).toMatchObject(retained);
-            expect(await gateway.getRequests("chat.history", recovery)).toHaveLength(0);
-          }
-          if (outcome === "reconnect") {
-            const after = await gateway.deferNext("connect");
-            await gateway.closeLatest(4000, "synthetic reconnect after moved link");
-            await gateway.waitForRequest("connect", { after });
-            await gateway.resolveDeferred("connect");
-          } else if (outcome === "reload") {
-            await page.reload();
-            await gateway.waitForRequest("sessions.resolve");
-            await gateway.setMethodResponse("chat.history", {
-              messages: [],
-              sessionId: row.sessionId,
-              sessionInfo: row,
-            });
-            await gateway.resolveDeferred("sessions.resolve", resolution);
-          }
-          if (outcome === "same") {
-            await gateway.resolveDeferred("chat.startup", { messages: [], sessionInfo: row });
-            await queueEntry.waitFor();
-          }
-          if (waitsForRecovery) {
-            await gateway.waitForRequest("chat.history", { match: recovery });
-            expect((await readOutboxQueue(page))[0]?.sendRunId).toBe(queued?.sendRunId);
-            expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-            await gateway.resolveDeferred("chat.history", undefined, { match: recovery });
-          }
-          if (outcome !== "same") {
-            await gateway.waitForRequest("chat.startup", {
-              match: { sessionKey: destination.key },
-            });
-            await gateway.resolveDeferred("chat.startup", {
-              sessionId: destination.sessionId,
-              sessionInfo: destination,
-              messages: [{ role: "assistant", content: "Conversation at the new address" }],
-            });
-            await page.getByText("Conversation at the new address", { exact: true }).waitFor();
-            expect(await queueEntry.count()).toBe(0);
-          }
+          await expectHistoryPending(page, gateway);
+          await gateway.resolveDeferred("chat.startup", { messages: [], sessionInfo: row });
+          await gateway.waitForRequest("chat.history", { match: recovery });
+          await queueEntry.waitFor();
+          expect((await readOutboxQueue(page))[0]?.sendRunId).toBe(queued?.sendRunId);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await gateway.resolveDeferred(
+            "chat.history",
+            { messages: [], sessionId: row.sessionId, sessionInfo: row },
+            { match: recovery },
+          );
           await page.waitForFunction(
             () => window.openclawControlUi?.snapshot().routeReady === true,
           );
-          if (redirected) {
-            expect((await readOutboxQueue(page))[0]).toMatchObject(retained);
-            expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-            expect(await gateway.getRequests("chat.history", recovery)).toHaveLength(0);
-            return;
-          }
-          await expect.poll(() => gateway.getRequests("chat.send")).toHaveLength(1);
           const sent = await gateway.waitForRequest("chat.send");
           expect(sent.params).toMatchObject({
             sessionKey,
@@ -563,7 +283,7 @@ suite.define(() => {
     },
   );
 
-  it.each(["same", "deleted", "moved", "mismatch"] as const)(
+  it.each(["same", "deleted", "mismatch"] as const)(
     "withholds off-roster saved rows until the Gateway resolves a %s link",
     async (outcome) => {
       await suite.withPage(
@@ -585,10 +305,8 @@ suite.define(() => {
                   2,
                   { agentId: "main" },
                 )
-              : outcome === "moved"
-                ? moved
-                : row;
-          if (outcome === "moved" || outcome === "mismatch") {
+              : row;
+          if (outcome === "mismatch") {
             await gateway.setMethodResponse("sessions.describe", { session: destination });
           }
           const resolution = outcome === "deleted" ? { ok: false } : { ok: true, ...destination };
@@ -599,8 +317,8 @@ suite.define(() => {
             await page.locator(".session-route-not-found").waitFor();
             expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
             expect(await page.getByText(transcript, { exact: true }).count()).toBe(0);
-          } else if (outcome === "moved" || outcome === "mismatch") {
-            const movedAgent = outcome === "moved" ? "other" : "main";
+          } else if (outcome === "mismatch") {
+            const movedAgent = "main";
             const movedKey = destination.key;
             const targetPath = pathForSession(
               "chat",
@@ -655,13 +373,6 @@ suite.define(() => {
             });
             const pane = page.locator(paneSelector).filter({ visible: true });
             await pane.getByText(liveText, { exact: true }).waitFor();
-            if (outcome === "moved") {
-              await pane
-                .getByText("Live snapshot conversation", { exact: true })
-                .filter({ visible: true })
-                .first()
-                .waitFor();
-            }
             await pane.getByText(transcript, { exact: true }).waitFor({ state: "hidden" });
           } else {
             await expectHistoryPending(page, gateway);
