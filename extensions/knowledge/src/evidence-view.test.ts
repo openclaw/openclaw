@@ -104,3 +104,48 @@ it("does not fetch or report success after the save picker is canceled", async (
   expect(invoke).not.toHaveBeenCalled();
   expect(status.textContent).toBe("Download canceled.");
 });
+
+it("prefetches multi-chunk downloads and writes bytes strictly in offset order", async () => {
+  const parts = ["AAAA", "BBBB", "CCCC", "DD"];
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const gates = parts.map(() => Promise.withResolvers<void>());
+  const written: string[] = [];
+  const writer = {
+    write: vi.fn(async (chunk: Uint8Array) => {
+      written.push(new TextDecoder().decode(chunk));
+    }),
+    close: vi.fn(async () => {}),
+    abort: vi.fn(async () => {}),
+  };
+  Object.defineProperty(window, "showSaveFilePicker", {
+    configurable: true,
+    value: vi.fn(async () => ({ createWritable: async () => writer })),
+  });
+  const { download, status, invoke } = control();
+  invoke.mockImplementation(async (_name, payload) => {
+    const offset = (payload as { offset?: number }).offset ?? 0;
+    const index = offset / 4;
+    const text = parts[index]!;
+    await gates[index]!.promise;
+    const nextOffset = offset + text.length < total ? offset + text.length : null;
+    return {
+      data: btoa(text),
+      offset,
+      nextOffset,
+      size: total,
+      sha256: source.sha256,
+      filename: source.filename,
+      mediaType: "text/plain",
+    } satisfies FeatureOutput<FullOutputContract, "attachment">;
+  });
+  download.click();
+  gates[0]!.resolve();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
+  gates[3]!.resolve();
+  gates[2]!.resolve();
+  gates[1]!.resolve();
+  await vi.waitFor(() => expect(download.disabled).toBe(false));
+  expect(written).toEqual(parts);
+  expect(writer.close).toHaveBeenCalledOnce();
+  expect(status.textContent).toBe("Original file saved.");
+});
