@@ -1202,6 +1202,7 @@ span.new-session-page__select {
   max-height: 240px;
   padding: 4px;
   overflow-y: auto;
+  border-bottom: 1px solid var(--border);
 }
 
 .new-session-page__browser-entry {
@@ -1246,10 +1247,11 @@ span.new-session-page__select {
 
 .new-session-page__browser-actions {
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
+  width: fit-content;
+  margin-inline-start: auto;
   padding: 8px 10px;
-  border-top: 1px solid var(--border);
 }
 
 .new-session-page__project-popover .new-session-page__browser > .new-session-page__error {
@@ -1272,6 +1274,7 @@ span.new-session-page__select {
 
 .new-session-page__browser-use,
 .new-session-page__browser-register {
+  flex: auto;
   padding: 6px 14px;
   border-radius: var(--radius-md);
   font-size: 13px;
@@ -1411,6 +1414,16 @@ span.new-session-page__select {
   container: new-session / size;
   max-height: var(--shell-visible-height);
   margin-top: auto;
+}
+
+@media (pointer: coarse) and (orientation: landscape) {
+  :root[data-shell-keyboard] .new-session-page__scroll {
+    padding-block: 0;
+  }
+
+  :root[data-shell-keyboard] .new-session-page .agent-chat__welcome-secondary {
+    display: none;
+  }
 }
 
 @container new-session (max-width: 932px) and (max-height: 500px) {
@@ -2077,6 +2090,7 @@ span.new-session-page__select {
   gap: var(--menu-item-gap);
   min-height: 0;
   padding: 0 var(--picker-inset);
+  border: 0;
 }
 
 .new-session-page__picker-popover .new-session-page__browser-entry {

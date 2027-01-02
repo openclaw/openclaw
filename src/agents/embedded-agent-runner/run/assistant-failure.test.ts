@@ -1314,6 +1314,17 @@ describe("assistant failure fallback guards", () => {
     }
     return failure;
   }
+
+  it("keeps a provider abort retryable without turning the formatted reply into HTTP 408", async () => {
+    const input = makeAssistantFailureInput({
+      errorMessage: "This operation was aborted",
+      content: [],
+    });
+    const failure = await failureFor(input);
+    expect(failure.reason).toBe("timeout");
+    expect(failure.status).toBeUndefined();
+  });
+
   it.each([
     { errorMessage: "Model prompt projection lost its canonical user turn" },
     { errorMessage: "Request rejected by content policy", errorType: "invalid_request_error" },

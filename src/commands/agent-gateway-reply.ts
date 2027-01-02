@@ -44,7 +44,7 @@ function formatInFlightGatewayAgentMessage(response: GatewayAgentResponse): stri
 
 export function readAcceptedRunContext(payload: unknown) {
   const accepted = asOptionalRecord(payload);
-  if (accepted?.status !== "accepted") {
+  if (accepted?.status !== "accepted" && accepted?.status !== "in_flight") {
     return undefined;
   }
   return {
@@ -59,9 +59,33 @@ export function formatGatewayAgentJsonEnvelope(reply: GatewayAgentResponse): obj
   return deliveryStatus === undefined ? reply : { ...reply, deliveryStatus };
 }
 
+function printDeliveryFailure(
+  reply: GatewayAgentResponse,
+  channel: string | undefined,
+  runtime: RuntimeEnv,
+) {
+  const delivery = asOptionalRecord(reply.result?.deliveryStatus);
+  const outcome =
+    delivery?.status === "failed"
+      ? "not delivered"
+      : delivery?.status === "partial_failed"
+        ? "only partly delivered"
+        : undefined;
+  const reason =
+    normalizeOptionalString(delivery?.errorMessage) ??
+    (delivery?.attempted === false
+      ? "no valid channel or recipient. Check --reply-channel and --reply-to."
+      : (normalizeOptionalString(delivery?.reason) ?? "unknown error"));
+  if (!outcome || reply.result?.payloads?.at(-1)?.text === reason) {
+    return;
+  }
+  const target = channel ? ` to ${channel}` : "";
+  runtime.error?.(sanitizeTerminalText(`Reply ${outcome}${target}: ${reason}`));
+}
+
 export async function printGatewayAgentReply(
   reply: GatewayAgentResponse,
-  opts: { json?: boolean },
+  opts: { json?: boolean; channel?: string },
   runtime: RuntimeEnv,
 ): Promise<void> {
   if (opts.json) {
@@ -87,9 +111,10 @@ export async function printGatewayAgentReply(
     } else if (acknowledgment) {
       runtime.log(acknowledgment);
     }
-    return;
+  } else {
+    await printAgentReplyPayloads(payloads, runtime);
   }
-  await printAgentReplyPayloads(payloads, runtime);
+  printDeliveryFailure(reply, opts.channel, runtime);
 }
 
 export async function printAgentReplyPayloads(payloads: AgentReplyPayloads, runtime: RuntimeEnv) {
@@ -387,6 +412,14 @@ export function createYieldFollower(params: {
           event.sessionKey === input.sessionKey
         ) {
           followUp.add(runId);
+        } else if (
+          phase === "error" &&
+          followUp.size === 0 &&
+          event.sessionKey === input.sessionKey &&
+          Array.isArray(data?.subagentCompletionRunIds) &&
+          data.subagentCompletionRunIds.some((id) => children.has(id))
+        ) {
+          void settle(runId, phase);
         } else if (ended && followUp.delete(runId)) {
           if (data?.yielded === true) {
             yieldedRunId = runId;

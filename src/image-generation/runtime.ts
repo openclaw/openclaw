@@ -230,6 +230,23 @@ async function runImageGeneration(
             `Image generation provider returned an empty image buffer at index ${emptyImageIndex}.`,
           );
         }
+        const providerAspectRatio = result.metadata?.normalizedAspectRatio;
+        if (
+          sanitized.size &&
+          result.metadata?.requestedSize === sanitized.size &&
+          typeof providerAspectRatio === "string" &&
+          (result.metadata?.aspectRatioDerivedFromSize === true ||
+            providerAspectRatio === sanitized.aspectRatio)
+        ) {
+          if (!sanitized.aspectRatio) {
+            sanitized.normalization.aspectRatio = {
+              applied: providerAspectRatio,
+              derivedFrom: "size",
+            };
+          }
+          delete sanitized.normalization.size;
+          sanitized.size = undefined;
+        }
         const providerSize = result.metadata?.normalizedSize;
         if (
           sanitized.size &&

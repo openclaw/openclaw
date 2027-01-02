@@ -554,6 +554,28 @@ describe("createManagedOutgoingImageBlocks", () => {
     expect(result.headers["content-disposition"]).toContain(`filename="${expectedName}"`);
   });
 
+  it("prepares a managed MP4 and an inline video under the webchat limit", async () => {
+    const root = path.join(stateDir, "media");
+    const file = path.join(root, "clip.mp4");
+    const bytes = Buffer.alloc(2 * 1024 * 1024);
+    bytes.write("000000186674797069736f6d0000020069736f6d6d703431", "hex");
+    await writeSource(file, bytes);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      stateDir,
+      localRoots: [root],
+      items: [
+        { url: pathToFileURL(file).href, mimeType: "video/mp4", trustedLocal: true },
+        {
+          url: `data:video/mp4;base64,${bytes.toString("base64")}`,
+          mimeType: "video/mp4",
+          trustedLocal: false,
+        },
+      ],
+    });
+    expect(blocks.map((block) => block.type)).toEqual(["video", "video"]);
+  });
+
   it("caps managed video data URLs by media kind", async () => {
     const oversized = Buffer.alloc(maxBytesForKind("video") + 1).toString("base64");
     await expect(createImages([`data:video/mp4;base64,${oversized}`])).rejects.toThrow(

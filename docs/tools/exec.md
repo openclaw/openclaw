@@ -31,8 +31,8 @@ Terminal (`pty`) commands are tracked less completely; for long work with child 
 
 ## Host I/O isolation
 
-On Linux, commands also share a disk I/O limit when the Gateway service has CPU, I/O, and memory delegation. If it does not, startup shows
-a warning with instructions. On file systems such as ZFS, only the I/O limit is skipped.
+On Linux, systemd CPU delegation alone lets the Gateway lower CPU weight for ordinary host commands.
+The Gateway warns when it cannot [limit disk I/O](/platforms/linux#agent-exec-resource-isolation).
 
 Commands on a Linux host need `prlimit` from util-linux. They do not write core dumps. Docker sandboxes also default to no core dumps;
 change this with `docker.ulimits`.
@@ -80,7 +80,7 @@ On Linux, processes of the same user can read the service's environment with `sy
 </ParamField>
 
 <ParamField path="replyOnExit" type="boolean" default="false">
-After a private worker handoff, deliver the final answer about this command to the original messaging channel. Other commands and WebChat-only sessions stay private. A changed or removed route leaves the answer unsent. Ordinary chats, commands awaiting approval and node commands ignore this setting.
+After a private worker handoff, send this command's final answer to the original messaging channel, unless its route changed. WebChat-only sessions stay private. In chats, queued messages wait for this result; leave unset for long-running services. Commands awaiting approval and node commands ignore this.
 </ParamField>
 
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">
@@ -362,17 +362,22 @@ Foreground:
 { "tool": "exec", "command": "ls -la" }
 ```
 
-Wait for a test or build:
+Wait for completion:
 
 ```json
 { "tool": "exec", "command": "npm run build", "awaitResults": true, "timeoutSeconds": 120 }
 ```
 
-Follow a command that is still running (`timeout` is at most 30000 ms):
+Run a build:
 
 ```json
-{"tool":"exec","command":"npm run build"}
-{"tool":"process","action":"poll","sessionId":"<id>","timeout":30000}
+{ "tool": "exec", "command": "npm run build" }
+```
+
+If `exec` returns a `sessionId`, poll that session (maximum 30000 ms):
+
+```json
+{ "tool": "process", "action": "poll", "sessionId": "<id>", "timeout": 30000 }
 ```
 
 Start background work:
@@ -381,15 +386,13 @@ Start background work:
 { "tool": "exec", "command": "npm run build", "background": true }
 ```
 
-Send keys. Wait for the first output before you send arrow keys, Home, or End:
+Interactive sessions accept `["Enter"]` or `["C-c"]`. Wait for output before sending arrow keys, Home, or End:
 
 ```json
-{"tool":"process","action":"send-keys","sessionId":"<id>","keys":["Enter"]}
-{"tool":"process","action":"send-keys","sessionId":"<id>","keys":["C-c"]}
-{"tool":"process","action":"send-keys","sessionId":"<id>","keys":["Up","Up","Enter"]}
+{ "tool": "process", "action": "send-keys", "sessionId": "<id>", "keys": ["Up", "Up", "Enter"] }
 ```
 
-Use `literal` for text and `hex` for exact bytes. They are sent in the order text, bytes, keys:
+Input order: text (`literal`), bytes (`hex`), then keys:
 
 ```json
 {

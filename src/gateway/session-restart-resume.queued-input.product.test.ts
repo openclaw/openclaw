@@ -172,6 +172,7 @@ it.for([false, true])(
               return start(params);
             });
           }
+          using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
           await fixture.restart();
           const lastInput = humanFirst ? wake : human;
           const order = [human, answer, wake, wakeAnswer];
@@ -201,6 +202,13 @@ it.for([false, true])(
             { timeout: 30_000, interval: 250 },
           );
           expect(routeRefused).toBe(true);
+          expect(enqueue).toHaveBeenCalledWith(
+            wake,
+            expect.objectContaining({
+              recoverScriptWake: expect.anything(),
+              replyExpectation: "allow-silence",
+            }),
+          );
           expect(await readSessionPendingInput(session, queuedWake.id)).toBeUndefined();
           expect(
             await findTranscriptEvent(session, { kind: "idempotency", key: inputKey }),

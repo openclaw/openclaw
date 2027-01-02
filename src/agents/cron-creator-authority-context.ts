@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readPersonalScopes } from "../cron/personal-management.js";
 import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 import {
   CRON_MANAGEMENT_GRANT_METHODS,
@@ -47,7 +48,10 @@ export function createCronCreatorAuthorityCapability(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  personal?: Pick<
+    CronCreatorAuthorityRunScope,
+    "personalProfileId" | "personalScopes" | "personalEditsOnly"
+  >,
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
   return normalizedRunId
@@ -135,6 +139,7 @@ export function captureActiveCronManagementAuthority(params: {
       lifecycleGeneration: string;
       managementEntitlement?: CronManagementEntitlement;
       personalProfileId?: string;
+      personalScopes?: readonly string[];
       isActive: () => boolean;
     }
   | undefined {
@@ -177,6 +182,9 @@ export function captureActiveCronManagementAuthority(params: {
         lifecycleGeneration: authority.lifecycleGeneration,
         managementEntitlement: scope.managementEntitlement,
         personalProfileId: scope.personalProfileId,
+        personalScopes:
+          scope.personalScopes ??
+          readPersonalScopes(scope.personalProfileId, caller.operatorAuthority),
         isActive,
       }
     : undefined;

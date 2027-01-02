@@ -89,6 +89,7 @@ type EmbeddedAttemptSessionRuntimeState = {
   systemPromptSeries?: ReturnType<typeof prepareSessionSystemPrompt>["seriesStatus"];
   /** Saved tool definitions that this turn reuses unchanged. */
   restoredTools?: { names: ReadonlySet<string>; savedAt?: string };
+  toolPolicy?: string;
 };
 
 export async function prepareEmbeddedAttemptSessionRuntime(input: {
@@ -257,6 +258,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             await import("../../../config/sessions/tool-usage.js");
           const usage = await readAgentToolUsageForRanking({
             agentId: sessionAgentId,
+            sessionKey: attempt.sessionKey,
             config: attempt.config,
             sightings,
             now,
@@ -470,6 +472,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
           tools,
+          mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
+          absentPluginNodeOffers: input.bundleTools.absentPluginNodeOffers,
           sessionToolDenylist: toolBase.runtimeCapabilityProfile.policy.sessionToolDenylist,
           legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
           clientTools,
@@ -482,6 +486,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       }
     : undefined;
   const state: EmbeddedAttemptSessionRuntimeState = {
+    toolPolicy: toolPolicyDigest,
     currentTurnImageFailureCount: 0,
     prePromptMessageCount: 0,
     promptCache: undefined,
@@ -508,6 +513,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               codeModeControlsEnabledForRun,
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
+              mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
+              absentPluginNodeOffers: input.bundleTools.absentPluginNodeOffers,
               pinTools,
               readReservedMcpNames: usesSystemPromptSeries
                 ? () => readReservedMcpNames(forkPin ?? toolScope())

@@ -14,13 +14,13 @@ import {
   operatorRefusalText,
   refuseMissingCronPinnedAccount,
 } from "../../gateway/operator-refusal.js";
-import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
 import { buildScheduledExecutionContext } from "../execution-context.js";
-import { CronOperatorSourceError } from "../operator-source-error.js";
+import { cronHostRefusal, CronHostRefusalError } from "../host-refusal.js";
+import { CronTokenBudgetReachedError } from "../isolated-agent/run-token-budget.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
@@ -95,7 +95,7 @@ it("keeps a command trigger's consecutive failure count when paused-parent wordi
           return {
             result: buildScheduledExecutionContext(job, {
               trigger: "cron",
-              occurrence: { runId: run.runId, executionRevision: "" },
+              occurrence: { runId: run.runId },
               agentId: run.agentId,
               runSessionKey: run.runSessionKey,
               agentMainSessionKey: "agent:main:main",
@@ -267,12 +267,12 @@ it.each(["trigger", "payload"] as const)(
   "keeps the legacy hash for a source refusal inside a typed %s failure",
   (source) => {
     const { job, apply } = outcomeFixture(startedAt);
-    const legacy = new CronOperatorSourceError(
+    const legacy = new CronHostRefusalError(
       new Error(
         "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
       ),
     ).message;
-    const current = new CronOperatorSourceError(new OperatorRefusalError("sign-in-ended")).message;
+    const current = new CronHostRefusalError(new OperatorRefusalError("sign-in-ended")).message;
     const details = cronScriptFailureMetadata(source, "internal_error");
     const diagnostic = " | Synthetic detail";
     const legacyError = formatCronScriptFailure(source, "internal_error", legacy + diagnostic);
@@ -347,14 +347,14 @@ it.each([
   },
   {
     name: "operator-source recovery envelope with an unrelated cause",
-    error: new CronOperatorSourceError(
+    error: new CronHostRefusalError(
       new Error("OpenClaw did not start this request. Provider unavailable."),
     ).message,
     metadata: { errorClassification: { kind: "permanent" } as const },
   },
   {
     name: "unrelated leading text before a real operator-source envelope",
-    error: "Provider failed. " + new CronOperatorSourceError(new Error(sandboxRefusal)).message,
+    error: "Provider failed. " + new CronHostRefusalError(new Error(sandboxRefusal)).message,
     metadata: { errorClassification: { kind: "permanent" } as const },
   },
   {
@@ -422,13 +422,45 @@ it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
   },
 );
 
+it.each(["done", "blocked"] as const)(
+  "only starts temporary expiry on a completed stop: %s",
+  (outcome) => {
+    const { job, apply } = outcomeFixture(startedAt, { lifetime: "temporary" });
+    const result = { outcome, summary: "Status" };
+    apply({ status: "ok", result, delivered: true });
+    expect(job.enabled).toBe(true);
+    expect(job.state.retiredAtMs).toBeUndefined();
+    apply({ status: "ok", result, nextCheck: { delayMs: Infinity }, delivered: true });
+    expect(job.enabled).toBe(false);
+    expect(job.state.retiredAtMs).toBe(outcome === "done" ? startedAt + 10 : undefined);
+  },
+);
+
+it("retires a paused temporary job only on explicit successful completion", () => {
+  const { job, apply } = outcomeFixture(startedAt, { lifetime: "temporary", enabled: false });
+  apply({ status: "ok" }, { scheduleMode: "preserve" });
+  expect(job.state.retiredAtMs).toBeUndefined();
+  apply(
+    {
+      status: "ok",
+      completionStatus: "succeeded",
+      result: { outcome: "done", summary: "Finished" },
+      nextCheck: { delayMs: Infinity },
+    },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.retiredAtMs).toBe(startedAt + 10);
+});
+
 it("keeps an automation on when its final report could not be delivered", () => {
   const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    lifetime: "temporary",
     delivery: { mode: "webhook", to: "https://example.com/hook" },
   });
   const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
   apply({ status: "ok", result, nextCheck: { delayMs: Infinity }, completionStatus: "failed" });
   expect(job.enabled).toBe(true);
+  expect(job.state.retiredAtMs).toBeUndefined();
   expect(JSON.stringify(deferredNotifications)).not.toContain("now off");
 });
 
@@ -560,36 +592,12 @@ it("preserves a deferred one-shot restart retry through schedule maintenance", (
   expect(isRunnableJob({ job, nowMs: retryAtMs })).toBe(true);
 });
 
-const operatorSource: RestartRecoveryOperatorSource = {
-  version: 1,
-  agentId: "main",
-  sessionKey: "agent:main:watcher-owner",
-  sourceRunId: "creator-run",
-  snapshot: {
-    profileId: "fixture-operator",
-    scopes: ["operator.write"],
-    assignedRole: null,
-    githubLogin: null,
-    grant: null,
-    aliasBindingIds: [],
-    authPolicy: {
-      generation: "",
-      grantGeneration: "fixture-generation",
-      role: "operator",
-      authMethod: "token",
-    },
-    controlUiAdmin: true,
-    localOperator: false,
-    sourceIngress: "control-ui",
-  },
-};
-
 it.each(["aborted", "internal_error"] as const)(
   "a key-linked watcher whose condition ends with %s stays enabled",
   (code) => {
     const { job, apply } = outcomeFixture(startedAt, {
       trigger: { script: "return { fire: false }" },
-      operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+      ownerProfileId: "fixture-operator",
     });
     apply({
       status: "error",
@@ -1120,7 +1128,7 @@ it.each([
     for (const text of texts) {
       expect(text).not.toContain("in a row");
     }
-    const refusalText = texts.find((text) => text?.includes("Cause: automation-account-missing"));
+    const refusalText = texts.find((text) => text?.includes("pinned inference account"));
     expect(refusalText).toContain("Its pinned inference account no longer exists.");
     expect(refusalText).not.toContain("Cause: unknown");
 
@@ -1146,11 +1154,11 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
 it.each([
   { failure: "command exited with code 1", argv: [process.execPath, "-e", "process.exit(1)"] },
   { failure: "ENOENT", argv: ["openclaw-command-that-does-not-exist"] },
-])("rearms a source-bound one-shot on Enable after $failure", async ({ argv, failure }) => {
+])("rearms a one-shot on Enable after $failure", async ({ argv, failure }) => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
     payload: { kind: "command", argv },
-    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    ownerProfileId: "fixture-operator",
   });
   const result = await runCronCommandJob({ job });
   expect(result.error).toContain(failure);
@@ -1170,13 +1178,198 @@ it.each([
   expect(nextJob.state.nextRunAtMs).toBe(now);
 });
 
+it.each<{ name: string; overrides: Partial<CronStoredJob> }>([
+  {
+    name: "an operator-owned event subscription",
+    overrides: {
+      schedule: { kind: "event", source: "mcp-events", options: {} },
+      ownerProfileId: "fixture-operator",
+    },
+  },
+  {
+    name: "a conversation scribe after its third stopped run",
+    overrides: {
+      declarationKey: "knowledge:scribe:conversations",
+      schedule: { kind: "cron", expr: "0 12 * * *", tz: "UTC" },
+      payload: {
+        kind: "agentTurn",
+        message:
+          "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+      },
+      state: { consecutiveErrors: 2 },
+    },
+  },
+])("keeps $name on after a token budget stops one run", ({ overrides }) => {
+  const { job, apply } = outcomeFixture(startedAt, overrides);
+  apply({
+    status: "error",
+    error: "This run used at least 6,000 tokens and reached its token budget of 5,000.",
+    errorClassification: new CronTokenBudgetReachedError(5_000, 6_000).errorClassification,
+  });
+  expect(job.enabled).toBe(true);
+  expect(job.state.lastRunStatus).toBe("error");
+});
+
+it.each<CronStoredJob["schedule"]>([
+  { kind: "event", source: "mcp-events", options: {} },
+  { kind: "every", everyMs: 60_000 },
+])("keeps an automation on $kind and reports once while its owner has no access", (kept) => {
+  let now = startedAt;
+  const { job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    {
+      schedule: kept,
+      ownerProfileId: "gateway-owner",
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+    },
+    { nowMs: () => now },
+  );
+  const error = operatorRefusalText("channel-access-ended", "run this automation");
+  for (const atMs of [startedAt, startedAt + 60_000, startedAt + 2 * 3_600_000]) {
+    now = atMs;
+    apply({ ...cronHostRefusal(new CronHostRefusalError(error)), startedAt: atMs, endedAt: atMs });
+    expect(job.enabled).toBe(true);
+    expect(job.state.lastError).toBe(error);
+    expect(deferredNotifications.map(({ kind }) => kind)).toEqual(["failure-alert"]);
+  }
+});
+
+const withdrawn = operatorRefusalText("requester-access-ended", "run this automation");
+it.each([
+  [
+    "a script whose creator left the chat",
+    cronHostRefusal(
+      new CronHostRefusalError(operatorRefusalText("channel-access-ended", "run this automation")),
+    ),
+  ],
+  ["a reminder or agent task", { status: "error", error: withdrawn, executionStarted: false }],
+  ["a command", cronHostRefusal(new CronHostRefusalError(withdrawn, true))],
+] as const)("keeps a due one-time automation waiting for access: %s", (_name, refusal) => {
+  let now = startedAt;
+  const { job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    {
+      schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+      deleteAfterRun: true,
+      ownerProfileId: "gateway-owner",
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+    },
+    { nowMs: () => now },
+  );
+  const waits: number[] = [];
+  for (let refused = 0; refused < 6; refused++) {
+    expect(apply({ ...refusal, startedAt: now, endedAt: now })).toBe(false);
+    expect(job).toMatchObject({ enabled: true, state: { lastError: refusal.error } });
+    expect(job.state.oneShotEnded).toBeUndefined();
+    const nextRunAtMs = job.state.nextRunAtMs!;
+    const afterRestart = { job: structuredClone(job), skipAtIfAlreadyRan: true };
+    expect(isRunnableJob({ ...afterRestart, nowMs: nextRunAtMs - 1 })).toBe(false);
+    expect(isRunnableJob({ ...afterRestart, nowMs: nextRunAtMs })).toBe(true);
+    waits.push(nextRunAtMs - now);
+    now = nextRunAtMs;
+  }
+  expect(waits).toEqual([30_000, 60_000, 300_000, 900_000, 3_600_000, 3_600_000]);
+  expect(deferredNotifications.map(({ kind }) => kind)).toEqual(["failure-alert"]);
+
+  const switchedOff = { ...structuredClone(job), enabled: false };
+  finalizeUpdatedJob({
+    job,
+    nextJob: switchedOff,
+    now,
+    schedulingInputsRequested: true,
+    scheduleChanged: false,
+  });
+  expect(switchedOff.state.nextRunAtMs).toBeUndefined();
+  expect(isRunnableJob({ job: switchedOff, nowMs: now + 3_600_000 })).toBe(false);
+
+  apply({ status: "error", error: "network timeout", startedAt: now, endedAt: now });
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: now + 30_000 } });
+
+  now += 30_000;
+  expect(apply({ status: "ok", delivered: true, startedAt: now, endedAt: now })).toBe(true);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+});
+
+it.each([
+  ["at once", 0],
+  ["after waiting past the scheduled time", 7_201_000],
+])("keeps a future one-time run when a second Run now starts %s", (_name, queuedMs) => {
+  const dueAtMs = startedAt + 7_200_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(dueAtMs).toISOString() },
+    ownerProfileId: "gateway-owner",
+    deleteAfterRun: true,
+  });
+  job.state.nextRunAtMs = dueAtMs;
+  const runNow = { scheduleMode: "preserve", scheduleOwnershipAtMs: startedAt } as const;
+  apply(
+    { status: "error", error: withdrawn, executionStarted: false, startedAt, endedAt: startedAt },
+    runNow,
+  );
+  const ranAt = startedAt + queuedMs;
+  expect(apply({ status: "ok", delivered: true, startedAt: ranAt, endedAt: ranAt }, runNow)).toBe(
+    false,
+  );
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: dueAtMs } });
+});
+
+it("ends a one-time automation once an unavailable user list used up its retries", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    ownerProfileId: "gateway-owner",
+  });
+  const unavailable = {
+    status: "error",
+    error: operatorRefusalText("automation-owner-catalog-unavailable", "run this automation"),
+    executionStarted: false,
+    errorClassification: { kind: "transient-preflight" },
+  } as const;
+  for (const enabled of [true, true, true, false]) {
+    apply(unavailable);
+    expect(job.enabled).toBe(enabled);
+  }
+});
+
+it("ends a one-time automation at once when its owner was removed", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    ownerProfileId: "removed-owner",
+  });
+  apply(
+    cronHostRefusal(
+      new CronHostRefusalError(
+        operatorRefusalText("automation-owner-removed", "run this automation"),
+      ),
+    ),
+  );
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+});
+
+it("ends a waiting one-time automation after a successful Run now", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    ownerProfileId: "gateway-owner",
+  });
+  const refusal = { status: "error", error: withdrawn, executionStarted: false } as const;
+  apply({ ...refusal, startedAt, endedAt: startedAt });
+  const retryAtMs = job.state.nextRunAtMs!;
+  const manual = { startedAt: startedAt + 1_000, endedAt: startedAt + 1_000 };
+  apply({ ...refusal, ...manual }, { scheduleMode: "preserve" });
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: retryAtMs } });
+  apply({ status: "ok", delivered: true, ...manual }, { scheduleMode: "preserve" });
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  expect(job.state.forcePreservedNextRunAtMs).toBeUndefined();
+});
+
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt + 60_000).toISOString() },
-    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    ownerProfileId: "fixture-operator",
   });
   apply(
-    { status: "error", errorClassification: { kind: "permanent" } },
+    { status: "error", errorClassification: { kind: "permanent" }, executionStarted: false },
     { scheduleMode: "preserve" },
   );
   expect(job.enabled).toBe(false);
@@ -1499,6 +1692,14 @@ it.each(["at", "every"] as const)(
       return nextJob;
     };
 
+    const labeled = mutate(
+      { ...base, deleteAfterRun: kind === "at" },
+      { lifetime: "lasting", deleteAfterRun: false },
+      startedAt + 1_000,
+      false,
+    );
+    expect(labeled.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+    expect(labeled.state.nextRunAtMs).toBe(atMs);
     const paused = mutate(base, { enabled: false }, startedAt + 1_000);
     if (kind === "at") {
       expect(paused.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });

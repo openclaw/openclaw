@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","การส่งงานล่าสุด","2026-10-14T14:24:17.043Z"]
 ["workboard.detailLastSeen","Last seen {time}","พบล่าสุด {time}","2026-10-14T14:24:08.724Z"]
 ["workboard.detailNoSessionYet","No session yet","ยังไม่มีเซสชัน","2026-10-14T14:24:08.724Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","ยังไม่ได้ยืนยันบันทึก ตรวจสอบกิจกรรมก่อนโพสต์อีกครั้ง","2027-01-01T04:33:48.874Z"]
 ["workboard.detailNotifications","Notifications","การแจ้งเตือน","2026-10-14T14:24:08.724Z"]
 ["workboard.detailOccurrences","{count} occurrences","เกิดขึ้น {count} ครั้ง","2026-10-14T14:24:08.724Z"]
 ["workboard.detailOpenManually","Open a session manually","เปิดเซสชันด้วยตนเอง","2026-10-14T14:24:08.724Z"]

@@ -102,9 +102,14 @@ describe.skipIf(!connection)("PostgreSQL shared-state opening", () => {
       const reply = await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), read);
       expect(reply?.row?.value_json).toBe('["private-trigger"]');
       expect(JSON.stringify(reply)).not.toContain(exported.traceId);
+      expect(JSON.stringify(reply)).not.toContain("backendPid");
       expect(await read()).toEqual(reply);
       await waitForDiagnosticEventsDrained();
+      const backendPid = batches[0]?.statements[0]?.backendPid;
+      expect(Number.isInteger(backendPid)).toBe(true);
+      expect(backendPid).toBeGreaterThan(0);
       const timing = {
+        backendPid,
         store: "state",
         namespace,
         outcome: "ok",
@@ -115,6 +120,9 @@ describe.skipIf(!connection)("PostgreSQL shared-state opening", () => {
         {
           traceparent: formatDiagnosticTraceparent(exported),
           dropped: 0,
+          roundTrips: 3,
+          bridgeMs: expect.any(Number),
+          statementMs: expect.any(Number),
           statements: [
             { ...timing, operation: "BEGIN" },
             { ...timing, operation: "SELECT", collection: "config_machine_state" },

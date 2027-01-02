@@ -87,7 +87,7 @@ enum CleanChatComposerMetrics {
     }
 
     static var sendFill: Color {
-        OpenClawChatTheme.accent
+        OpenClawChatTheme.composerAction
     }
 
     static var disabledSendFill: Color {
@@ -95,7 +95,7 @@ enum CleanChatComposerMetrics {
     }
 
     static func sendInk(enabled: Bool) -> Color {
-        enabled ? .white : .white.opacity(0.7)
+        OpenClawChatTheme.composerActionInk.opacity(enabled ? 1 : 0.7)
     }
     #endif
 
@@ -321,9 +321,10 @@ struct CleanChatContextUsageLabel: View {
                 format: String(localized: "%@ percent of the context window used"),
                 percent.formatted())
         }
+        guard let used = self.usage.usedTokens else { return String(localized: "Unavailable") }
         return String(
             format: String(localized: "%@ tokens used"),
-            self.usage.usedTokens.formatted())
+            used.formatted())
     }
 }
 
@@ -392,7 +393,8 @@ public struct OpenClawChatContextUsageMenuItems: View {
     }
 
     var tokensLine: String {
-        let used = ChatContextUsageFormatter.tokens(self.usage.usedTokens)
+        guard let usedTokens = self.usage.usedTokens else { return String(localized: "Unavailable") }
+        let used = ChatContextUsageFormatter.tokens(usedTokens)
         guard let window = self.usage.contextWindowTokens else {
             return String(format: String(localized: "%@ tokens used"), used)
         }

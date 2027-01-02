@@ -41,6 +41,7 @@ import {
 } from "./lib/arg-utils.mts";
 import {
   getChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
   normalizeChangedPath,
 } from "./lib/changed-path-facts.mjs";
@@ -52,6 +53,7 @@ import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import { readNativeTypeScriptConfig } from "./lib/native-typescript-config.mts";
 import { isRecord } from "./lib/record-shared.mjs";
+import { isSourceCommentPath } from "./lib/source-comment-paths.mts";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
 import { resolveChangedCiTsgoInputs, TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import { createSparseTsgoSkipEnv } from "./lib/tsgo-sparse-guard.mts";
@@ -490,14 +492,27 @@ export function createChangedCheckPlan(
   const typechecks = new Map<ChangedCheckCommand, readonly string[]>();
   const lintChecks = new Set<ChangedCheckCommand>();
   const baseEnv = resolveLocalCheckEnv(options.env ?? process.env);
-  const controllerGuardArgs = [
-    "check:control-ui-controllers",
+  const ratchetArgs = [
     ...(options.staged ? ["--staged"] : []),
     ...(!options.staged && baseEnv.CHECKOUT_BASE_SHA
       ? ["--base", baseEnv.CHECKOUT_BASE_SHA, "--no-merge-base"]
       : options.base
         ? ["--base", options.base]
         : []),
+  ];
+  const controllerGuardArgs = ["check:control-ui-controllers", ...ratchetArgs];
+  const hostedProfileInventory =
+    options.lintOnly &&
+    options.lintSelection?.central &&
+    !options.staged &&
+    !options.base &&
+    baseEnv.GITHUB_ACTIONS === "true" &&
+    baseEnv.PROFILE_RATCHET_JOB === "true";
+  const profileGuardArgs = [
+    "exec",
+    "node",
+    "scripts/check-model-profiles-lint.mts",
+    ...(options.base && !options.staged ? ["--base", options.base] : ratchetArgs),
   ];
   const cwd = process.cwd();
   const lanes = result.lanes;
@@ -637,6 +652,9 @@ export function createChangedCheckPlan(
             }
             if (command.args[0] === "lint") {
               return [
+                ...(hostedProfileInventory
+                  ? []
+                  : [{ ...command, name: "model profile lint", args: profileGuardArgs }]),
                 { ...command, name: "Control UI controller guard", args: controllerGuardArgs },
                 {
                   ...command,
@@ -784,6 +802,14 @@ export function createChangedCheckPlan(
     ]);
     add("blanket lint disables", ["check:lint-disables", ...(options.staged ? ["--staged"] : [])]);
   }
+  if (!runAll && result.paths.some(isSourceCommentPath)) {
+    add("source comment ratchet", [
+      "check:source-comments",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
+  }
   if (
     result.paths.some(
       (filePath) =>
@@ -814,14 +840,21 @@ export function createChangedCheckPlan(
       options.base ?? (options.staged ? "HEAD" : "origin/main"),
     ]);
   }
-  if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        filePath === "config/test-timeout-race-baseline.txt" ||
-        (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
-    )
-  ) {
+  const checkTimeoutRaces = result.paths.some(
+    (filePath) =>
+      filePath === SHRINK_RATCHET_OWNER_PATH ||
+      filePath === "config/test-timeout-race-baseline.txt" ||
+      (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
+  );
+  if (checkTimeoutRaces || result.paths.some(isConfigurableTimeoutSource)) {
+    add("configurable timeouts", [
+      "check:configurable-timeouts",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
+  }
+  if (checkTimeoutRaces) {
     add("test timeout race ratchet", [
       "check:test-timeout-race-ratchet",
       ...(options.staged ? ["--staged"] : []),
@@ -846,6 +879,20 @@ export function createChangedCheckPlan(
       "--base",
       options.base ?? (options.staged ? "HEAD" : "origin/main"),
     ]);
+  }
+  if (
+    !runAll &&
+    !hostedProfileInventory &&
+    result.paths.some(
+      (file) =>
+        file === SHRINK_RATCHET_OWNER_PATH ||
+        file === "config/model-profiles-lint-baseline.txt" ||
+        file === "scripts/check-model-profiles-lint.mts" ||
+        file === "scripts/lib/model-profile-scope.mjs" ||
+        /model-profiles\/|profile.*\.generated\.ts$/u.test(file),
+    )
+  ) {
+    addLint("model profile lint", profileGuardArgs);
   }
   add("changelog attributions", ["check:changelog-attributions"]);
   add("doctor deprecation registry", ["check:doctor-deprecation-registry"]);

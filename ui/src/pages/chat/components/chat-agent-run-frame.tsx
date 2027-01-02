@@ -16,22 +16,18 @@ import {
   untrack,
   type Accessor,
 } from "solid-js";
-import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
-import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
+import { extractText } from "../../../lib/chat/message-extract.ts";
+import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   agentRunFrameActiveStatusParts,
   chatItemGroups,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
-import { readHandoffDisplay } from "../chat-sessions-yield.ts";
+import { agentRunFrameResumes, type PartResume } from "../chat-agent-run-resumes.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
-import {
-  readProjectedContinuation,
-  type ProjectedContinuationSource,
-} from "../chat-turn-boundary.ts";
-import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
+import { hasForwardedSource } from "../chat-turn-boundary.ts";
 import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
@@ -39,9 +35,11 @@ import {
   ActivityGroup,
   MessageGroup,
   MessageGroupContent,
+  PreparedMessage,
   type NativeMessageGroupOptions,
 } from "./chat-message-group-view.tsx";
 import {
+  prepareStreamMessage,
   StreamGroup,
   StreamPartView,
   type StreamGroupOptions,
@@ -53,7 +51,7 @@ import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import "../../../styles/chat/source-previews.css";
 
 const ChatSourcePreviews = lazy(() => import("./chat-source-previews.tsx"), {
-  export: "ChatSourcePreviews",
+  export: "AnswerSourcePreviews",
 });
 
 type AgentRunFrameOptions = {
@@ -69,13 +67,16 @@ type FrameProps = { frame: AgentRunFrameRenderItem; options: AgentRunFrameOption
 type BodyPart =
   | Exclude<AgentRunFrameRenderItem["parts"][number], { kind: "stream-run" }>
   | StreamGroupPart;
-type PartResume = {
-  elapsed: number;
-  source: ProjectedContinuationSource;
-  receipt?: { key: string; elapsed: number };
+type StreamBubble = { key: string; text: string };
+type PartInput = {
+  part: BodyPart;
+  options: AgentRunFrameOptions;
+  resume?: PartResume;
+  messageIndex?: number;
+  bubble?: StreamBubble;
 };
-type PartInput = { part: BodyPart; options: AgentRunFrameOptions; resume?: PartResume };
 type PartRange = {
+  bubble?: StreamBubble;
   dependencies: readonly unknown[];
   start: Comment;
   end: Comment;
@@ -93,20 +94,43 @@ type FrameBodyProps = {
 function FrameBody(props: FrameBodyProps & { completedFragment: boolean }): JSX.Element {
   return (
     <Show when={props.completedFragment} fallback={<RetainedFrameBody {...props} />}>
-      <For each={props.parts} keyed={(part) => `${part.kind}:${part.key}`}>
-        {(part) =>
-          props.children(() => {
-            const value = part();
-            return {
-              part: value,
-              options: props.options,
-              resume: props.resumes.get(`${value.kind}:${value.key}`),
-            };
-          })
-        }
-      </For>
+      <div class="chat-agent-run-body" style={{ display: "contents" }}>
+        <For
+          each={props.parts}
+          keyed={(part) => (props.parts.length === 1 ? part.kind : `${part.kind}:${part.key}`)}
+        >
+          {(part) =>
+            props.children(() => {
+              const value = part();
+              return {
+                part: value,
+                options: props.options,
+                resume: props.resumes.get(`${value.kind}:${value.key}`),
+              };
+            })
+          }
+        </For>
+      </div>
     </Show>
   );
+}
+
+type FrameSlot = { key: string; part: BodyPart; messageIndex?: number };
+
+function frameSlots(part: BodyPart): FrameSlot[] {
+  if (
+    part.kind === "group" &&
+    part.role === "assistant" &&
+    !part.recipientSession &&
+    !hasForwardedSource(part)
+  ) {
+    return part.messages.map((message, messageIndex) => ({
+      key: `message:${message.key}`,
+      part,
+      messageIndex,
+    }));
+  }
+  return [{ key: `${part.kind}:${part.key}`, part }];
 }
 
 function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
@@ -145,29 +169,77 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
     resumes: ReadonlyMap<string, PartResume>;
     render: typeof props.children;
   }) => {
-    const keys = new Set(parts.map((part) => `${part.kind}:${part.key}`));
+    const slots = parts.flatMap(frameSlots);
+    const nextParts = new Map(slots.map(({ key, part }) => [key, part]));
+    const retiring = new Map<string, string | null>();
+    const continuing = new Map<string, string | null>();
     for (const [key, range] of ranges) {
-      if (!keys.has(key)) {
+      const text = range.bubble?.text.trim();
+      if (!text || !key.startsWith("stream:")) {
+        continue;
+      }
+      const next = nextParts.get(key);
+      if (next && (next.kind !== "stream" || !next.isStreaming || next.text.trim() === text)) {
+        continue;
+      }
+      const sources = next ? continuing : retiring;
+      sources.set(text, sources.has(text) ? null : key);
+    }
+    if (retiring.size || continuing.size) {
+      const transfers = new Map<string, string | null>();
+      for (const { key, part, messageIndex } of slots) {
+        if (ranges.has(key)) {
+          continue;
+        }
+        const text =
+          part.kind === "stream" && !part.isStreaming
+            ? part.text.trim()
+            : part.kind === "group" && messageIndex !== undefined
+              ? extractText(part.messages[messageIndex]?.message)?.trim()
+              : undefined;
+        if (text) {
+          const from = retiring.has(text) ? retiring.get(text) : continuing.get(text);
+          if (from) {
+            transfers.set(from, transfers.has(from) ? null : key);
+          }
+        }
+      }
+      for (const [from, to] of transfers) {
+        if (to) {
+          ranges.set(to, ranges.get(from)!);
+          ranges.delete(from);
+        }
+      }
+    }
+    for (const [key, range] of ranges) {
+      if (!nextParts.has(key)) {
         retire(range);
         ranges.delete(key);
       }
     }
     let insertionPoint = parent.firstChild;
-    const ordered = parts.map((value) => {
-      const key = `${value.kind}:${value.key}`;
-      const resume = resumes.get(key);
+    const ordered = slots.map(({ key, part: value, messageIndex }) => {
+      const resume = messageIndex ? undefined : resumes.get(`${value.kind}:${value.key}`);
+      const item =
+        value.kind === "group" && messageIndex !== undefined
+          ? value.messages[messageIndex]
+          : undefined;
       const dependencies = [
-        ...options.partDependencies(value),
+        ...options.partDependencies(
+          value.kind === "group" && item ? { ...value, messages: [item] } : value,
+        ),
+        messageIndex,
+        value.kind === "group" && value.isStreaming && value.messages.at(-1) === item,
         resume?.source,
         resume?.elapsed,
         resume?.receipt?.key,
       ];
-      const input = { part: value, options, resume };
+      const input = { part: value, options, resume, messageIndex };
       const existing = ranges.get(key);
       if (existing) {
         if (!transcriptArraysEqual(existing.dependencies, dependencies)) {
           existing.dependencies = dependencies;
-          existing.write(input);
+          existing.write({ ...input, bubble: existing.bubble });
         }
         insertionPoint = existing.end.nextSibling;
         return existing;
@@ -178,9 +250,14 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
       parent.insertBefore(end, insertionPoint);
       const range = runWithOwner(owner, () =>
         createRoot((dispose): PartRange => {
-          const [readInput, write] = createSignal<PartInput>(input, { ownedWrite: true });
+          const bubble: StreamBubble | undefined =
+            value.kind === "stream" ? { key: value.key, text: value.text } : undefined;
+          const [readInput, write] = createSignal<PartInput>(
+            { ...input, bubble },
+            { ownedWrite: true },
+          );
           insert(parent, render(readInput), end);
-          return { dependencies, start, end, write, dispose };
+          return { bubble, dependencies, start, end, write, dispose };
         }),
       );
       ranges.set(key, range);
@@ -250,6 +327,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     isStreaming: frame.outcome.kind === "active",
     runId: frame.runId,
   };
+  const viewer = opts.renderGroupOptions(shell);
   const frameReplyLine =
     fragment && !fragment.first
       ? NO_REPLY_LINE
@@ -260,8 +338,9 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
               shell),
             replyPreviousMessageId: shell.replyPreviousMessageId,
           },
-          opts.renderGroupOptions(shell).resolveReplyPreview,
+          viewer.resolveReplyPreview,
           groups.flatMap((group) => group.messages),
+          viewer,
         );
   const bodyParts = frame.parts.flatMap<BodyPart>((part) =>
     part.kind === "stream-run" ? part.parts : [part],
@@ -282,77 +361,49 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         )
         .at(0) ?? null);
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
-  const sourcePreviews = actionOwner
-    ? extractChatSourcePreviews({
-        groups: replyGroups,
-        answer: actionOwner.message,
-        runId: frame.runId,
-        basePath: opts.basePath,
-        sessionPublicOrigin: opts.sessionPublicOrigin,
-      })
-    : [];
-  const resumes = new Map<string, PartResume>();
-  let stopped: unknown;
-  for (const framePart of source.parts) {
-    const part = framePart.kind === "stream-run" ? framePart.parts[0] : framePart;
-    if (!part) {
-      continue;
-    }
-    const partGroups = chatItemGroups(framePart);
-    const firstItem = partGroups[0]?.messages[0];
-    const first = firstItem?.message;
-    const wake = source.wakes?.get(framePart);
-    const wokenBy = readProjectedContinuation(first) ?? wake?.source;
-    const resumedAt = rawMessageTimestamp(first) ?? wake?.timestamp;
-    const yieldedAt = rawMessageTimestamp(stopped);
-    if (
-      wokenBy &&
-      resumedAt &&
-      yieldedAt &&
-      yieldedAt < resumedAt &&
-      !readHandoffDisplay(stopped)
-    ) {
-      const elapsed = resumedAt - yieldedAt;
-      const receipt =
-        firstItem && wokenBy === "subagent" && messageSubagentCompletions(first).length > 0
-          ? { key: firstItem.key, elapsed }
-          : undefined;
-      resumes.set(`${part.kind}:${part.key}`, { elapsed, source: wokenBy, receipt });
-    }
-    stopped = partGroups.at(-1)?.messages.at(-1)?.message ?? stopped;
-  }
+  const hasWebSources =
+    actionOwner &&
+    replyGroups.some((group) =>
+      group.messages.some(
+        ({ message }) =>
+          message !== actionOwner.message &&
+          extractToolCardsCached(message).some(
+            (card) => card.name === "web_search" || card.name === "web_fetch",
+          ),
+      ),
+    );
   return {
     shell,
     actionOwner,
     frameReplyLine,
     bodyParts,
     firstBubbleKey,
-    sourcePreviews,
+    hasWebSources,
     replyGroups,
-    resumes,
+    resumes: agentRunFrameResumes(source),
   };
 }
 
 function FrameOutcome(props: FrameProps & { state: ReturnType<typeof prepareFrame> }) {
+  const last = () => props.frame.fragment?.last ?? true;
   return (
     <>
-      <Show
-        when={
-          props.frame.outcome.kind !== "active" &&
-          !(props.frame.fragment && !props.frame.fragment.last)
-        }
-      >
+      <Show when={props.frame.outcome.kind !== "active" && last()}>
         <McpConnectCards groups={props.state.replyGroups} />
       </Show>
-      <Show when={props.state.sourcePreviews.length > 0}>
+      <Show when={props.state.hasWebSources}>
         <ChatLazyBoundary>
           <ChatSourcePreviews
-            sources={props.state.sourcePreviews}
+            groups={props.state.replyGroups}
+            answer={props.state.actionOwner?.message}
+            runId={props.frame.runId}
+            basePath={props.options.basePath}
+            sessionPublicOrigin={props.options.sessionPublicOrigin}
             fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
           />
         </ChatLazyBoundary>
       </Show>
-      <Show when={props.frame.outcome.kind === "interrupted"}>
+      <Show when={props.frame.outcome.kind === "interrupted" && last()}>
         <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">
           {t("chat.composer.runInterrupted")}
         </div>
@@ -372,25 +423,16 @@ function PeerReplyFrame(props: FrameProps & { reply: MessageGroupData }) {
       outcome: outcome.kind === "completed" ? { kind: "completed", actionOwner: null } : outcome,
     };
   });
-  const showsWork = createMemo(() =>
-    work().parts.some(
-      (part) =>
-        part.kind !== "activity-run" ||
-        Boolean(
-          collectRenderableActivityGroup(part.groups, {
-            showToolCalls: replyOptions().showToolCalls,
-            showReasoning: false,
-          }),
-        ),
-    ),
-  );
   const frameOutcome = <FrameOutcome frame={props.frame} options={props.options} state={state()} />;
   return (
     <>
-      <Show when={showsWork()}>
+      <Show when={!props.frame.peerReplyOnly && work().parts.length > 0}>
         <RunFrame frame={work()} options={props.options} continues />
       </Show>
-      <MessageGroup group={props.reply} options={{ ...replyOptions(), frameOutcome }} />
+      <MessageGroup
+        group={props.reply}
+        options={{ ...replyOptions(), frameOutcome, frameFooter: !props.frame.sendContinues }}
+      />
     </>
   );
 }
@@ -458,11 +500,50 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
           ...options().renderGroupOptions(group),
           firstBubbleKey: firstBubbleKey(),
         });
+        const message = createMemo(() => {
+          const value = part();
+          const bubble = input().bubble;
+          if (value.kind !== "stream") {
+            const index = input().messageIndex;
+            return value.kind === "group" && index !== undefined
+              ? {
+                  group: value,
+                  item: value.messages[index]!,
+                  index,
+                  options: { ...groupOptions(value), markdownKey: bubble?.key },
+                  prepared: undefined,
+                }
+              : undefined;
+          }
+          const { part: stream, source, actions } = prepareStreamMessage(value, streamOptions);
+          if (bubble) {
+            bubble.text = stream.text;
+          }
+          const item = { key: stream.key, message: source.message, hasVisibleContent: true };
+          const group: MessageGroupData = {
+            kind: "group",
+            role: "assistant",
+            key: stream.key,
+            messages: [item],
+            timestamp: stream.startedAt,
+            isStreaming: stream.isStreaming,
+            visibleContent: "text",
+          };
+          return {
+            group,
+            item,
+            index: 0,
+            options: {
+              ...streamOptions,
+              markdownKey: bubble?.key,
+              showReasoning: Boolean(stream.thinking),
+            },
+            prepared: { item, source, actions, ownsActions: true, pendingSend: null },
+          };
+        });
         const streamPart = () => {
           const value = part();
-          return value.kind === "stream" ||
-            value.kind === "reading-indicator" ||
-            value.kind === "question"
+          return value.kind === "reading-indicator" || value.kind === "question"
             ? value
             : undefined;
         };
@@ -486,6 +567,21 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
               )}
             </Show>
             <Switch>
+              <Match when={message()}>
+                {(current) => (
+                  <PreparedMessage
+                    group={current().group}
+                    item={current().item}
+                    index={current().index}
+                    options={current().options}
+                    prepared={current().prepared}
+                    completionDelay={input().resume?.receipt?.elapsed}
+                    bubbleReactions={
+                      !current().prepared && footerReactionMessageKey() !== current().item.key
+                    }
+                  />
+                )}
+              </Match>
               <Match when={streamPart()}>
                 {(stream) => (
                   <StreamPartView
@@ -565,8 +661,9 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
         frameContent,
         frameReplyLine: state().frameReplyLine,
         frameActionOwner: state().actionOwner,
-        frameHeader: props.frame.fragment?.first,
-        frameFooter: props.frame.fragment?.last,
+        frameHeader: props.frame.continuesAfterSend ? false : props.frame.fragment?.first,
+        frameFooter: props.continues ? false : props.frame.fragment?.last,
+        frameGap: props.frame.fragment?.gap,
       }}
     />
   );

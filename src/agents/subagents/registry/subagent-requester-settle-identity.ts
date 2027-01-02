@@ -5,7 +5,7 @@ import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js
 import { isTerminalDiscardedSubagentRun } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_KILLED,
-  subagentWorkerOutcomeStatus,
+  subagentCompletionStatus,
 } from "./subagent-lifecycle-events.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
@@ -14,6 +14,7 @@ import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
+import { isRequesterSettleMemberReady } from "./subagent-run-liveness.js";
 
 type RequesterSettleWakeBatch = {
   requesterSessionKey: string;
@@ -327,7 +328,7 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
       wake.rearmGeneration !== params.rearmGeneration ||
       (params.pause
         ? !isSubagentPausedByYield(entry) || !wake.pauseNotice
-        : isSubagentPausedByYield(entry))
+        : !isRequesterSettleMemberReady(entry))
     ) {
       return undefined;
     }
@@ -337,11 +338,14 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
 }
 
 export function settledCompletions(rows: readonly SubagentRunRecord[]) {
-  return rows.flatMap((entry) => {
-    const completion = subagentCompletionForOutcome(
-      { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label },
-      subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome),
+  return rows.map((entry) => {
+    const child = { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label };
+    const status = subagentCompletionStatus(entry.endedReason, entry.execution.outcome);
+    return (
+      subagentCompletionForOutcome(child, status) ?? {
+        ...child,
+        outcome: status === "interrupted" ? ("interrupted" as const) : ("update" as const),
+      }
     );
-    return completion ? [completion] : [];
   });
 }

@@ -126,7 +126,7 @@ export function omitIdentityAvatarDataUrls(content: string): string {
   });
 }
 
-function parseIdentityMarkdown(content: string): AgentIdentityFile | null {
+export function parseIdentityMarkdown(content: string): AgentIdentityFile | null {
   const identity: AgentIdentityFile = {};
   for (const line of content.split(/\r?\n/)) {
     const parsed = parseIdentityLine(line);

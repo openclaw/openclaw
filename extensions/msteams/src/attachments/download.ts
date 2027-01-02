@@ -17,12 +17,10 @@ import {
 import { getMSTeamsRuntime } from "../runtime.js";
 import { ensureUserAgentHeader } from "../user-agent.js";
 import {
-  extractInlineImageReferences,
-  isAdvertisedFileAttachment,
   isDownloadableAttachment,
+  mapMSTeamsAttachmentMedia,
   normalizeContentType,
   resolveMSTeamsMediaKind,
-  resolveUnrepresentedHtmlAttachmentIds,
 } from "./html.js";
 import { downloadAndStoreMSTeamsRemoteMedia } from "./remote-media.js";
 import {
@@ -174,9 +172,10 @@ export async function downloadMSTeamsAttachments(params: {
   const allowHosts = policy.allowHosts;
   const graphOrigin = resolveGraphOrigin(params.tokenProvider);
 
-  const candidates: DownloadCandidate[] = list
-    .filter(isAdvertisedFileAttachment)
-    .map((attachment) => {
+  const maxInlineBytes = params.maxBytes;
+  const inlineCopyUrls = new Map<string, string[]>();
+  const candidates = mapMSTeamsAttachmentMedia<DownloadCandidate>(list, {
+    file: (attachment) => {
       const candidate = isDownloadableAttachment(attachment)
         ? resolveDownloadCandidate(attachment, graphOrigin, params.graphReferenceToken)
         : null;
@@ -190,30 +189,30 @@ export async function downloadMSTeamsAttachments(params: {
           sourceId: attachment.id?.trim() || undefined,
         }
       );
-    });
-  const maxInlineBytes = params.maxBytes;
-  candidates.push(
-    ...extractInlineImageReferences(list).map((candidate): DownloadCandidate => {
-      if (candidate.kind === "url") {
-        return {
-          kind: "remote",
-          mediaKind: "image",
-          url: candidate.url,
-          fileHint: candidate.fileHint,
-          contentTypeHint: candidate.contentType,
-          sourceId: candidate.sourceId,
-        };
+    },
+    inlineImage: (candidate) => {
+      if (candidate.kind !== "url") {
+        return Object.assign(candidate, { mediaKind: "image" as const });
       }
-      return Object.assign(candidate, { mediaKind: "image" as const });
-    }),
-  );
-  for (const sourceId of resolveUnrepresentedHtmlAttachmentIds(list)) {
-    candidates.push({
-      kind: "unavailable",
-      mediaKind: "document",
-      sourceId,
-    });
-  }
+      return {
+        kind: "remote",
+        mediaKind: "image",
+        url: candidate.url,
+        fileHint: candidate.fileHint,
+        contentTypeHint: candidate.contentType,
+        sourceId: candidate.sourceId,
+      };
+    },
+    htmlAttachment: (sourceId) => ({ kind: "unavailable", mediaKind: "document", sourceId }),
+    onInlineCopy: (nativeUrl, copyUrl) => {
+      const copies = inlineCopyUrls.get(nativeUrl);
+      if (copies) {
+        copies.push(copyUrl);
+      } else {
+        inlineCopyUrls.set(nativeUrl, [copyUrl]);
+      }
+    },
+  });
   if (candidates.length === 0) {
     return [];
   }
@@ -358,7 +357,13 @@ export async function downloadMSTeamsAttachments(params: {
   };
   const out: MSTeamsInboundMedia[] = [];
   for (const candidate of candidates) {
-    const media = (await downloadCandidate(candidate)) ?? { kind: candidate.mediaKind };
+    let downloaded = await downloadCandidate(candidate);
+    if (candidate.kind === "remote") {
+      for (const url of inlineCopyUrls.get(candidate.url) ?? []) {
+        downloaded ??= await downloadCandidate({ ...candidate, url });
+      }
+    }
+    const media = downloaded ?? { kind: candidate.mediaKind };
     out.push(candidate.sourceId ? { ...media, sourceId: candidate.sourceId } : media);
   }
   return out;

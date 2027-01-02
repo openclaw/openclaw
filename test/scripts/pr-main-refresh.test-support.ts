@@ -7,14 +7,15 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll } from "vitest";
+import { afterAll, afterEach, describe, expect } from "vitest";
 import type { RollupPayload } from "../../scripts/lib/watch-pr-ci-rollup.mjs";
 import { copyTreeCloseOnExec } from "../helpers/close-on-exec-copy.js";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { cleanupTempDirs, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createPrivateHandoffStoreFixture } from "./pr-private-handoff.test-support.js";
 import { validReview } from "./pr-review-artifact-fixture.js";
 import { copyPrWrapperSources, linkPrWrapperDependencies } from "./pr-wrapper.test-support.js";
@@ -23,6 +24,7 @@ type FixtureEvent = {
   kind: string;
   sha?: string;
   shared?: string;
+  cwd?: string;
   args?: string[];
   localObject?: boolean;
 };
@@ -249,6 +251,7 @@ export function createMainRefreshFixture(
     unsupportedNoLazy: false,
     prIdentityDriftAfterAcquisition: "" as "" | "oid" | "branch" | "repository",
     prHeadDriftsAfterCheckout: false,
+    moveReviewWorktreeOnMetadata: false,
     wrongPrAcquisition: false,
     failDetach: false,
     failFetchAt: 0,
@@ -418,7 +421,7 @@ exec ${shellQuote(realGit)} "$@"
     join(bin, "gh"),
     prelude +
       `
-event({ kind: 'gh', args });
+event({ kind: 'gh', args, cwd: process.cwd() });
 function commitAuthor(oid, linked = false) {
   const [name, email] = runGit(['-C', origin, 'show', '-s', '--format=%an%n%ae', oid + '^{commit}']).split('\\n');
   return { commit: { author: { name, email } }, author: linked ? { ...control.metadata.author, type: 'User' } : null };
@@ -611,6 +614,11 @@ if (args[0] === 'pr' && args[1] === 'view') {
       status: file.changeType === 'DELETED' ? 'removed' : file.changeType.toLowerCase(),
     }))];
   } else if (endpoint === 'repos/fixture/repo/pulls/' + control.metadata.number) {
+    if (control.moveReviewWorktreeOnMetadata) {
+      runGit(['-C', canonical, 'worktree', 'move', ${JSON.stringify(worktree)}, ${JSON.stringify(join(root, "moved-review"))}]);
+      control.moveReviewWorktreeOnMetadata = false;
+      writeFileSync(controlFile, JSON.stringify(control));
+    }
     const baseSha = control.remoteOnlyBase || control.metadata.baseRefOid;
     value = {
       ...pick(control.metadata, ['number', 'title', 'body', 'labels', 'assignees', 'additions', 'deletions']),
@@ -876,4 +884,64 @@ console.log(args.slice(2).join('\\n'));
       );
     },
   };
+}
+
+export const describePosix = process.platform === "win32" ? describe.skip : describe;
+
+export function useMainRefreshFixture() {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const setupSnapshots = useAutoCleanupTempDirTracker(afterAll);
+  const restoredRoots = new Set<string>();
+  afterEach(() => cleanupTempDirs(restoredRoots));
+  let completedSetup:
+    | {
+        fixture: ReturnType<typeof createMainRefreshFixture>;
+        snapshot: string;
+        env: NodeJS.ProcessEnv;
+      }
+    | undefined;
+
+  return function fixture() {
+    if (!completedSetup) {
+      const f = createMainRefreshFixture(tempDirs.make("openclaw-pr-main-refresh-"));
+      const snapshot = setupSnapshots.make("openclaw-pr-main-refresh-setup-");
+      copyTreeCloseOnExec(f.root, snapshot);
+      completedSetup = { fixture: f, snapshot, env: { ...f.env } };
+      return f;
+    }
+    const { fixture: f, snapshot, env } = completedSetup;
+    rmSync(f.root, { recursive: true, force: true });
+    copyTreeCloseOnExec(snapshot, f.root);
+    restoredRoots.add(f.root);
+    for (const key of Object.keys(f.env)) {
+      delete f.env[key];
+    }
+    Object.assign(f.env, env);
+    return f;
+  };
+}
+
+export function expectWorkflowBinding(
+  f: ReturnType<typeof createMainRefreshFixture>,
+  source: string,
+) {
+  const ref = "refs/openclaw/pr-workflow-bindings/42";
+  const binding = f.git(f.canonical, "rev-parse", ref);
+  expect(JSON.parse(f.git(f.canonical, "show", `${ref}:binding.json`))).toEqual({
+    version: 1,
+    repository: realpathSync(f.origin),
+    owner: realpathSync(join(f.canonical, ".git")),
+    pr: "42",
+    source,
+  });
+  expect(f.git(f.canonical, "rev-parse", `${binding}^`)).toBe(source);
+  expect(
+    f.git(
+      f.canonical,
+      "for-each-ref",
+      "--format=%(refname)",
+      "refs/openclaw/pr-workflow-qualification",
+    ),
+  ).toBe("");
+  return binding;
 }
