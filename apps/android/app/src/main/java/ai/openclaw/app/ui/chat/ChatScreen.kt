@@ -1,6 +1,5 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayConnectionDisplay
@@ -33,6 +32,7 @@ import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.draftAccess
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
@@ -55,6 +55,7 @@ import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.TabletopPaneBounds
+import ai.openclaw.app.ui.agentPickerState
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -68,6 +69,7 @@ import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.voiceGatewayName
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -304,6 +306,11 @@ internal fun ChatScreen(
       messages = messages,
     )
   val stoppableUploadIds by viewModel.chatStoppableUploadIds.collectAsState()
+  val lastDisconnectedReply by viewModel.chatDisconnectedReply.collectAsState()
+  val disconnectedReply = lastDisconnectedReply?.takeIf { it.owner == composerOwner && !healthOk }
+
+  // A longer outage has its own panel with ways to fix the connection.
+  val replyInterrupted = disconnectedReply != null && offlineNotice != ChatOfflineNoticeKind.Panel
   var openDelivery by remember(composerOwner) { mutableStateOf<ChatOutboxItem?>(null) }
   val sendingMessageIds = remember(outboxItems) { chatSendingMessageIds(outboxItems) }
   val steeringMessages =
@@ -449,6 +456,8 @@ internal fun ChatScreen(
   val voiceNoteCommitCheckpoint = remember { ChatComposerMediaCheckpoint() }
   var reopenAdd by remember(composerOwner) { mutableStateOf(false) }
   val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey, onBack = { reopenAdd = true })
+  val replies by composerState.replies.targets.collectAsState()
+  var originalRequest by remember(composerOwner) { mutableStateOf<ChatOriginalRequest?>(null) }
   val attachmentsByOwner by composerState.attachments.collectAsState()
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
@@ -728,7 +737,6 @@ internal fun ChatScreen(
     val merged =
       mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    if (claimed.placement == ChatDraftPlacement.BeforeExisting) focusComposer(ComposerFocus.End)
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -766,6 +774,7 @@ internal fun ChatScreen(
     }
   }
 
+  val findIcon = ImageVector.vectorResource(R.drawable.ic_symbol_search)
   val newChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_edit_square)
   val sideChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_forum)
   val dashboardIcon = ImageVector.vectorResource(R.drawable.ic_symbol_dashboard)
@@ -780,6 +789,7 @@ internal fun ChatScreen(
   val worktreeLabel = stringResource(R.string.new_chat_in_worktree)
   val unsavedChat = activeSession == null && messages.isEmpty()
   val sessionItems = if (activeSession != null && sessionActions != null) sessionMenuItems(sessionActions, viewModel, activeSession) else emptyList()
+  var findQuery by rememberSaveable(composerOwner) { mutableStateOf<String?>(null) }
   val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { jumpMenuAction, dismissDetails ->
     fun item(
       id: String,
@@ -835,6 +845,7 @@ internal fun ChatScreen(
         } else {
           buildList {
             add(item("new-chat", nativeString("New chat"), newChatIcon, enabled = newChatEnabled) { startNewChat(false) })
+            add(item("find", nativeString("Find in chat"), findIcon) { findQuery = "" })
             onOpenSideChat?.let { add(item("side-chat", nativeString("Side Chat"), sideChatIcon, action = it)) }
             add(item("dashboard", nativeString("Dashboard"), dashboardIcon) { onOpenDashboard(sessionKey) })
             if (browserTabs.isNotEmpty() && composerOwnerReady) add(item("browser", nativeString("Browser"), browserIcon) { openBrowserTab = browserTabs.first() })
@@ -987,6 +998,7 @@ internal fun ChatScreen(
       }
     }
   }
+  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId, fallbackToFirst = gatewayAgents.isNotEmpty()) }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -1005,6 +1017,8 @@ internal fun ChatScreen(
     subagents = subagents,
     onOpenSubagent = { child -> subagentRoute = if (child == null) ChatSubagentRoute(list = true) else ChatSubagentRoute(child = child) },
     origins = origins,
+    findQuery = findQuery,
+    onFindClose = { findQuery = null },
     onReact =
       if (canReact) {
         { messageId, emoji, remove ->
@@ -1048,7 +1062,7 @@ internal fun ChatScreen(
         is ChatCommandReceipt.Automatic -> automaticReview = receipt
       }
     },
-    streamingAssistant = streamingAssistant,
+    streamingAssistant = streamingAssistant ?: disconnectedReply?.asStreamingAssistant(),
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
@@ -1070,8 +1084,17 @@ internal fun ChatScreen(
         desktopPromptOwner = prompt.promptOwner
       }
     },
-    onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
-    onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
+    newChat = { modifier ->
+      NewChatAgent(
+        state = newChatAgents,
+        canChange = isUnsavedLocalChat(sessionKey, activeSession),
+        onSelectAgent = viewModel::changeNewChatAgent,
+        modifier = modifier,
+      )
+    },
+    onReplyMessage = { target -> if (viewModel.setChatReply(target, composerOwner)) focusComposer(ComposerFocus.End) },
+    onReplyInNewChat = viewModel::replyInNewChat.takeIf { newChatEnabled && composerOwnerReady },
+    originalRequest = originalRequest,
     onQuoteText = { value -> viewModel.quoteInChatDraft(value, composerOwner) },
     sessionActionsEnabled =
       pendingRunCount == 0 &&
@@ -1101,7 +1124,13 @@ internal fun ChatScreen(
     turnAutomations = turnAutomations,
     automationReceipts = { ids -> ChatAutomationReceipts(viewModel, composerOwner, ids, onOpenAutomation) },
     header = { jumpMenuAction, compactHeight, tabletop ->
-      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(jumpMenuAction) { detailsExpanded = false }
+      val query = findQuery
+      if (query != null) {
+        BackHandler { findQuery = null }
+        ChatFindHeader(query) { findQuery = it }
+      } else if ((!compactHeight || tabletop) && !detailsExpanded) {
+        headerContent(jumpMenuAction) { detailsExpanded = false }
+      }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     val hasShareDraft by remember(composerOwner, inputDrafts, attachments) {
@@ -1123,6 +1152,7 @@ internal fun ChatScreen(
         onEdit = viewModel::editQueuedChatMessage,
         onDiscard = viewModel::discardQueuedChatMessage,
       )
+      if (disconnectedReply != null && replyInterrupted) ChatInterruptedReplyStatus(disconnectedReply, viewModel::refreshGatewayConnection)
       if (inputDrafts.isRestored(composerOwner)) {
         ClawStatusStrip(
           text = nativeString("Draft restored"),
@@ -1207,7 +1237,16 @@ internal fun ChatScreen(
             ) { Text(nativeString("Jump to latest")) }
           }
         },
-        composerNotices = composerNotices,
+        composerNotices = {
+          composerNotices()
+          replies[composerOwner]?.let { target ->
+            ChatReplyPill(
+              target = target,
+              onOpenOriginal = target.entryId?.let { id -> { originalRequest = ChatOriginalRequest(id) } },
+              onCancel = { viewModel.setChatReply(null, composerOwner) },
+            )
+          }
+        },
         workspaceBlocksSend = workspaceBlocksSend,
         activityPills = {
           val live = if (subagentRoster?.current == true) subagents.filter { !it.state.finished } else emptyList()
@@ -1259,7 +1298,7 @@ internal fun ChatScreen(
         modelPickerEnabled = canWriteSessionSettings && (gatewayConnectionDisplay.isConnected || thinkingSupported),
         permissionLabel = if (permissionModePending) nativeString("Applying permissions…") else chatPermissionModeLabel(activeSession?.permissionMode),
         permissionsEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-        offlineNotice = connectionNotice,
+        offlineNotice = if (replyInterrupted) ChatOfflineNoticeKind.None else connectionNotice,
         gatewayName = pairedGateways.firstOrNull { it.stableId == activeGatewayStableId }?.displayName ?: nativeString("Gateway"),
         offlineStatus = offlineStatus,
         activeRunCount = selectedActiveRun.count,

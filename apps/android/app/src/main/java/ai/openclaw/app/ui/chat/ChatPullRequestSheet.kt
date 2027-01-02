@@ -16,6 +16,7 @@ import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import ai.openclaw.app.ui.design.agentAvatarSource
 import android.content.Intent
 import android.text.format.DateUtils
@@ -116,7 +117,7 @@ internal fun ChatLineCounts(
   deletions: Int,
   large: Boolean = false,
 ) {
-  val style = ClawTheme.type.caption.copy(fontSize = if (large) 14.sp else 13.sp, lineHeight = if (large) 21.sp else 19.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+  val style = ClawTheme.type.caption.copy(fontSize = if (large) 14.sp else 13.sp, lineHeight = if (large) 21.sp else 19.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = TABULAR_TEXT_FEATURES)
   val label = nativeString("\${added} lines added, \${removed} lines removed", additions, deletions)
   Text(
     buildAnnotatedString {

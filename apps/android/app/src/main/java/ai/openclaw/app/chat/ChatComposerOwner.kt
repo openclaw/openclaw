@@ -29,6 +29,11 @@ internal fun newLocalChatKey(agentId: String): String = "agent:$agentId:android-
 
 internal fun isLocalChatKey(sessionKey: String): Boolean = resolveAgentIdFromMainSessionKey(sessionKey)?.let { sessionKey.startsWith("agent:$it:android-") } == true
 
+internal fun isUnsavedLocalChat(
+  sessionKey: String,
+  session: ChatSessionEntry?,
+): Boolean = isLocalChatKey(sessionKey) && session?.sessionId == null
+
 /** Last routing owner proven for one gateway, retained while that gateway reconnects. */
 internal data class GatewayDefaultAgentOwner(
   val gatewayStableId: String,

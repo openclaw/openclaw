@@ -157,6 +157,7 @@ fun ChatOutboxBubble(
   item: ChatOutboxItem,
   retryEnabled: Boolean = true,
   loadImagePreview: suspend (ChatOutboxAttachment) -> ByteArray? = { null },
+  reference: @Composable () -> Unit = {},
   onRetry: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -204,6 +205,7 @@ fun ChatOutboxBubble(
     user = true,
     speaker = nativeString("You"),
   ) {
+    reference()
     // Same shape as the sent bubble: photo, the author's text (no "See attached."), voice row.
     val parts = remember(item.text, item.attachments) { chatOutboxBubbleParts(item.text, item.attachments) }
     // Page queued photos like the sent bubble so only one window of stored previews is decoded at once.
@@ -335,11 +337,15 @@ internal const val CHAT_MESSAGE_IMAGE_WINDOW = 4
 /** Players remain in their existing playback owner; only passive attachments detach. */
 internal fun ChatMessageContent.isDetachedChatAttachment(): Boolean = (type == "image" || type == "file") && !isAudioAttachment() && !isVideoAttachment()
 
+internal fun ChatMessageContent.isPluginPart(): Boolean = pluginRecommendation != null || pluginInstall != null
+
+private fun ChatMessageContent.sharesGroupWith(other: ChatMessageContent): Boolean = isDetachedChatAttachment() == other.isDetachedChatAttachment() && isPluginPart() == other.isPluginPart()
+
 /** Adjacent runs only: authored assistant text/image order must not change. */
 internal fun chatMessageContentGroups(content: List<ChatMessageContent>): List<List<ChatMessageContent>> {
   val groups = mutableListOf<MutableList<ChatMessageContent>>()
   content.forEach { part ->
-    if (groups.lastOrNull()?.last()?.isDetachedChatAttachment() != part.isDetachedChatAttachment()) groups.add(mutableListOf())
+    if (groups.lastOrNull()?.last()?.sharesGroupWith(part) != true) groups.add(mutableListOf())
     groups.last().add(part)
   }
   return groups

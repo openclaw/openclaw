@@ -155,15 +155,16 @@ openclaw gateway call node.list --params "{}"
 
 ## Chat
 
-**Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar shows **Home**, then **Sessions**, **Automations**, and **Usage**. Tap **More** to open any other page, or **Edit pages** to pin, unpin, and reorder them.
+**Home** opens the selected agent’s main chat. **Overview → Chat** resumes yours. Sidebar: **Home**, **Sessions**, **Automations**, **Usage**. **More** opens other pages; **Edit pages** pins, unpins, or reorders them.
 
-- **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
-- **Offline queue**: sends go through a per-Gateway outbox in order. It holds 50 messages and 48 MB of attachments; unsent rows expire after 48 hours. If delivery is unclear, the app resends a message missing from the chat. Slash commands and older Gateways show **Retry** and **Delete** instead. **Delete** can't undo an accepted message.
-- **Long replies**: tap **Show full message** on older previews (limit: 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
-- **Table and code readers** open when the keyboard closes. Timeout: 1 second × **Animator duration scale** (1 second if disabled).
-- **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
-- **Chat actions** (⋮): **New chat**, [**Dashboard**](/web/dashboards), **Browser**, **Pin**, **Rename**, **Move to folder**, **Archive**. **More**: **Context** usage, review, branch and worktree actions where available. **Chat not ready**? Recheck with **More → Refresh chat**.
-- **New chat** creates an independent chat for the selected agent without stopping the current response.
+- During replies, **Send** (`chat.send`) follows [queue mode](/concepts/queue). Empty drafts show **Stop**. Hold **Send** for **Send now**, **Wait for reply**, or **Stop response**. Tap waiting messages above the field to edit or discard.
+- **Offline queue** saves locally, delivering in order on reconnect. Per Gateway: 50 messages, 48 MB of attachments. Unsent messages expire after 48 hours. **Not sent**? Hold to retry, edit, or discard. Missing messages resend automatically. **Delivery unconfirmed** (slash commands, older Gateways)? Hold and check before resending. **Discard** cannot undo delivery.
+- **Long replies**: tap **Show full message** on older previews. Above 1,000,000 characters per field: **The full message is too large to display.**
+- **Table and code readers** wait for keyboard dismissal (1 second × **Animator duration scale**, 1 second if disabled).
+- Tap the model name to search and switch session models. **Default model** follows the Gateway.
+- **Chat actions** (⋮): **New chat**, **Find in chat**, [**Dashboard**](/web/dashboards), **Browser**, **Pin**, **Rename**, **Move to folder**, **Archive**. **More**: **Context** usage, review, branch and worktree actions where available. **Chat not ready**? Recheck with **More → Refresh chat**.
+- **Find in chat** searches loaded messages. Tap a result or **Load earlier messages** to search further back.
+- **New chat** doesn't interrupt replies. Before sending, tap the selected agent’s name to switch, keeping drafts and attachments. Offline chats are created on reconnect.
 - To delete a chat, archive it, filter **Sessions** by **Archived**, long-press it, and choose **Delete**.
 - Mermaid code blocks render as zoomable diagrams, offline.
 - **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS.
@@ -210,7 +211,7 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
 - **Settings → Voice & Talk → Listen for wake words** enables on-device Voice Wake, including in the background. Say a wake word and your request together. OpenClaw shows **Voice command heard** and opens the reply chat after sending. If the app is in the background, the chat opens when you return.
 - Additional Android command families (availability depends on device, permissions, and user settings):
   - `device.status`, `device.info`, `device.permissions`, `device.health`
-  - `device.apps` only when **Settings → Phone Capabilities → Installed Apps** is enabled; it lists launcher-visible apps by default (pass `includeNonLaunchable` for the full list).
+  - `device.apps` only when **Settings → Phone permissions → Installed apps** is enabled; it lists launcher-visible apps by default (pass `includeNonLaunchable` for the full list).
   - `notifications.list`, `notifications.actions` (see [Notification forwarding](#notification-forwarding) below)
   - `photos.latest`
   - `contacts.search`, `contacts.add`

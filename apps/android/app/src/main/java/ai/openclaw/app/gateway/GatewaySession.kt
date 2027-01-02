@@ -2323,6 +2323,11 @@ class GatewaySession(
                 expectedProtocol = it["expectedProtocol"].asIntOrNull(),
                 minimumProbeProtocol = it["minimumProbeProtocol"].asIntOrNull(),
                 clawhubWarning = it["warning"].asStringOrNull(),
+                clawhubTrustCode = it["clawhubTrustCode"].asStringOrNull(),
+                pluginReviewRequired =
+                  it["installPolicyCode"].asStringOrNull() == "install_policy_warning_acknowledgement_required" ||
+                    it["capabilityConsentCode"].asStringOrNull() == "PLUGIN_CAPABILITY_CONSENT_REQUIRED",
+                savedPluginId = it["persistence"].asObjectOrNull()?.get("pluginId").asStringOrNull(),
                 missingScope = it["missingScope"].asStringOrNull(),
                 requiredScopes = it["requiredScopes"].asStringList(),
               )

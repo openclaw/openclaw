@@ -729,6 +729,9 @@ class ChatController internal constructor(
   internal val selectedActiveRunPresentation: StateFlow<ChatActiveRunPresentation> =
     selectedActiveRunPresentationState.asStateFlow()
 
+  private val disconnectedReplyState = MutableStateFlow<ChatDisconnectedReply?>(null)
+  internal val disconnectedReply: StateFlow<ChatDisconnectedReply?> = disconnectedReplyState.asStateFlow()
+
   private val streamingAssistantState = MutableStateFlow<StreamingAssistant?>(null)
   internal val streamingAssistant: StateFlow<StreamingAssistant?> = streamingAssistantState.asStateFlow()
   private val refreshingRepliesState = MutableStateFlow<List<ReplyRefresh>>(emptyList())
@@ -1284,6 +1287,15 @@ class ChatController internal constructor(
     retireMainSessionReadiness()
     clearOutboxBranchReconciliation()
     synchronized(gatewayScopeApplyLock) {
+      val interrupted = selectedActiveRunPresentationState.value.takeIf { it.count > 0 && !it.stopping }
+      val interruptedOwner = currentChatComposerRoutingOwner()
+      val interruptedText = streamingAssistantState.value?.text.orEmpty()
+      // Each refused reconnect lands here again, after the live reply was cleared. Keep what the first drop saved.
+      val alreadySaved = interruptedText.isBlank() && disconnectedReplyState.value?.owner == interruptedOwner
+      if (interrupted != null && interruptedOwner != null && !alreadySaved) {
+        disconnectedReplyState.value =
+          ChatDisconnectedReply(interruptedOwner, interrupted.runId, interruptedText, turnToolCallsById.values.count { it.isComplete })
+      }
       clearSessionWindowWake()
       // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
       gatewayClockSample = null
@@ -1419,6 +1431,7 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       if (retireRunState) {
         restoreRunStateOnReconnect = false
+        disconnectedReplyState.value = null
         clearPendingRuns()
         clearLiveRunUi()
       }
@@ -2863,6 +2876,14 @@ class ChatController internal constructor(
     }
   }
 
+  private data class NewChatOrigin(
+    val gatewayId: String,
+    val agentId: String,
+    val sessionKey: String,
+  )
+
+  private var newChatOrigin: NewChatOrigin? = null
+
   internal fun takeNewChatFocus(generation: Long): Boolean =
     synchronized(gatewayScopeApplyLock) {
       if (generation != chatSelectionGeneration.value || generation != newChatFocusGeneration) return@synchronized false
@@ -2871,31 +2892,43 @@ class ChatController internal constructor(
     }
 
   fun startNewChat(worktree: Boolean = false): Boolean {
-    val gateway = currentCacheScope()
-    if (!worktree && captureRequestLease(gateway) == null) {
-      synchronized(gatewayScopeApplyLock) {
-        if (gateway == null || gateway != currentCacheScope() || _isCreatingSession.value) return false
-        val parent = currentSessionActionSnapshot(_sessionKey.value) ?: return false
-        val agent = parent.ownerAgentId
-        val key = newLocalChatKey(agent)
-        if (!isSessionModelSelectionLocked(sessionSettingsKey(parent.sessionKey, gateway, agent))) {
-          // A chat the Gateway does not have yet cannot be a parent, so its own origin stands in.
-          scope.launch { runCatchingCancellable { commandOutbox.rememberChatOrigin(key, commandOutbox.chatOrigin(parent.sessionKey) ?: parent.sessionKey) } }
-        }
-        beginHistoryLoad(
-          key = key,
-          ownerAgentId = agent,
-          markLoading = false,
-          rememberSelection = true,
-          refreshHealth = false,
-        )
-        newChatFocusGeneration = chatSelectionGeneration.value
-      }
-    } else {
-      scope.launch { startNewChatAwait(worktree = worktree) }
+    if (worktree) {
+      scope.launch { startNewChatAwait(worktree = true) }
+      return true
     }
-    return true
+    return synchronized(gatewayScopeApplyLock) {
+      val gateway = currentCacheScope() ?: return false
+      val parent = currentSessionActionSnapshot(_sessionKey.value) ?: return false
+      val agent = parent.ownerAgentId
+      if (!isUnsentLocalChat()) {
+        newChatOrigin =
+          NewChatOrigin(gateway.gatewayId, agent, parent.sessionKey)
+            .takeUnless { isSessionModelSelectionLocked(sessionSettingsKey(parent.sessionKey, gateway, agent)) }
+      }
+      openLocalChat(agent)
+    }
   }
+
+  internal fun isUnsentLocalChat(): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      val key = _sessionKey.value
+      isUnsavedLocalChat(key, currentSelectedSession()) && _messages.value.isEmpty() && _outboxItems.value.none { it.sessionKey == key }
+    }
+
+  internal fun openLocalChat(agentId: String): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      val gateway = currentCacheScope()
+      if (gateway == null || _isCreatingSession.value) return false
+      val key = newLocalChatKey(agentId)
+      newChatOrigin?.takeIf { it.gatewayId == gateway.gatewayId && it.agentId == agentId }?.let { origin ->
+        scope.launch { runCatchingCancellable { commandOutbox.rememberChatOrigin(key, commandOutbox.chatOrigin(origin.sessionKey) ?: origin.sessionKey) } }
+      }
+      val connected = captureRequestLease(gateway) != null
+      val generation = beginHistoryLoad(key = key, ownerAgentId = agentId, markLoading = connected, rememberSelection = true, refreshHealth = connected)
+      newChatFocusGeneration = chatSelectionGeneration.value
+      if (connected) bootstrap(sessionKey = key, generation = generation)
+      true
+    }
 
   /**
    * Creates a chat started on this phone with the model, effort and tools of the chat it came from.
@@ -3345,6 +3378,9 @@ class ChatController internal constructor(
         updateErrorText(null)
       }
       val capturedLease = lease ?: throw GatewayRequestNotEnqueued("not connected")
+      settingsKey.ownerAgentId?.let { agentId ->
+        if (!createLocalChat(settingsKey.sessionKey, agentId, settingsKey.gatewayScope)) throw GatewayRequestNotEnqueued("chat not created")
+      }
       val params =
         buildJsonObject {
           put("key", JsonPrimitive(settingsKey.sessionKey))
@@ -4229,7 +4265,7 @@ class ChatController internal constructor(
     val projection =
       PendingRunProjection(
         owner = capturedOwner,
-        optimisticMessage = optimisticUserMessage(runId = runId, text = text, attachments = attachments),
+        optimisticMessage = optimisticUserMessage(journaled, attachments),
         outboxItem = journaled.copy(status = ChatOutboxStatus.Sending, sentSessionId = sentSessionId),
       )
     pendingRunProjectionsByRunId[runId] = projection
@@ -4564,13 +4600,12 @@ class ChatController internal constructor(
   }
 
   private fun optimisticUserMessage(
-    runId: String,
-    text: String,
+    item: ChatOutboxItem,
     attachments: List<OutgoingAttachment>,
   ): ChatMessage {
     val userContent =
       buildList {
-        add(ChatMessageContent(type = "text", text = text))
+        add(ChatMessageContent(type = "text", text = item.text))
         for (att in attachments) {
           add(
             ChatMessageContent(
@@ -4588,9 +4623,10 @@ class ChatController internal constructor(
       role = "user",
       content = userContent,
       timestampMs = System.currentTimeMillis(),
-      idempotencyKey = "$runId:user",
-      runId = runId,
+      idempotencyKey = "${item.id}:user",
+      runId = item.id,
       sender = ChatMessageSender(local = true),
+      replyTo = item.delivery.replyToId?.let { ChatMessageReply(it) },
     )
   }
 
@@ -6816,7 +6852,10 @@ class ChatController internal constructor(
           publishGatewayState(lease, ::isCurrent) {
             pendingHealthRefresh = null
             if (healthy == true) {
-              if (historyGeneration != null) restoreRunStateOnReconnect = false
+              if (historyGeneration != null) {
+                restoreRunStateOnReconnect = false
+                disconnectedReplyState.value = null
+              }
               markHealthOk()
             } else if (healthy == false) {
               _healthOk.value = false
@@ -7662,7 +7701,7 @@ class ChatController internal constructor(
     val projection =
       PendingRunProjection(
         owner = ChatComposerOwner(flushScope.gatewayId, ownerAgentId, normalizeRequestedSessionKey(item.sessionKey)),
-        optimisticMessage = optimisticUserMessage(item.id, item.text, attachments),
+        optimisticMessage = optimisticUserMessage(item, attachments),
         outboxItem = item,
       )
     dispatchingFlushProjection = projection
@@ -8035,7 +8074,7 @@ class ChatController internal constructor(
     if (row.status != ChatOutboxStatus.Failed || row.lastError != OUTBOX_DELIVERY_UNCONFIRMED_ERROR) return null
     if (row.gatedEpoch != scope.connectionGeneration || row.branchEpoch != row.scopeBranchEpoch) return null
     val owner = ChatComposerOwner(scope.gatewayId, row.ownerAgentId ?: return null, normalizeRequestedSessionKey(row.sessionKey))
-    return PendingRunProjection(owner, optimisticUserMessage(runId, row.text, emptyList()).copy(id = row.id, timestampMs = row.createdAtMs), row)
+    return PendingRunProjection(owner, optimisticUserMessage(row, emptyList()).copy(id = row.id, timestampMs = row.createdAtMs), row)
   }
 
   private fun handleSideResult(payloadJson: String) {
@@ -10077,6 +10116,11 @@ class ChatController internal constructor(
           } else {
             normalizeChatRunId(obj["runId"]) ?: normalizeChatRunId(obj["openclawStreamFallback"].asObjectOrNull()?.get("runId"))
           },
+      replyTo =
+        metadata?.nonBlankString("replyToId")?.let { id ->
+          val preview = metadata["replyToPreview"].asObjectOrNull()
+          ChatMessageReply(id, preview?.nonBlankString("senderLabel"), preview?.nonBlankString("text"))
+        },
       steerTargetRunId =
         metadata
           ?.get("steerTargetRunId")
@@ -10981,10 +11025,52 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
       parseToolActivityContent(obj, resultBlock = type == "toolResult")
     }
 
+    "clawhub" -> {
+      parsePluginRecommendation(obj)?.let { ChatMessageContent(type = "clawhub", pluginRecommendation = it) }
+    }
+
+    "template_plugin_install" -> {
+      parsePluginInstallReceipt(obj)?.let { ChatMessageContent(type = rawType, pluginInstall = it) }
+    }
+
     else -> {
       null
     }
   }
+}
+
+private val pluginCatalogIdPattern = Regex("ch_[A-Za-z0-9_-]{1,509}")
+
+private fun parsePluginRecommendation(obj: JsonObject): ChatPluginRecommendation? {
+  if (obj["kind"].asJsonStringOrNull() != "plugin") return null
+  val id = obj["id"].asJsonStringOrNull()?.takeIf(pluginCatalogIdPattern::matches) ?: return null
+  val name = obj["name"].asJsonStringOrNull()?.trim()?.takeIf { it.length in 1..120 } ?: return null
+  return ChatPluginRecommendation(id = id, name = name, official = obj.boolean("official"), pluginId = obj.nonBlankString("pluginId"))
+}
+
+private fun parsePluginInstallReceipt(obj: JsonObject): ChatPluginInstallReceipt? {
+  val status = obj["status"].asJsonStringOrNull()
+  if (status != "installed" && status != "error") return null
+  return ChatPluginInstallReceipt(
+    pluginId = obj.nonBlankString("pluginId") ?: return null,
+    name = obj.nonBlankString("displayName") ?: return null,
+    installed = status == "installed",
+    error = obj.nonBlankString("error"),
+  )
+}
+
+private fun parseChatPluginResult(
+  details: JsonElement?,
+  toolCallId: String?,
+  toolName: String,
+): ChatPluginResult? {
+  val view = details.asObjectOrNull()?.get("pluginView").asObjectOrNull() ?: return null
+  if (view["type"].asJsonStringOrNull() != "plugin_view" || "payload" !in view) return null
+  if (toolCallId == null || view["toolCallId"].asJsonStringOrNull() != toolCallId || view["toolName"].asJsonStringOrNull() != toolName) return null
+  return ChatPluginResult(
+    pluginId = view.nonBlankString("pluginId") ?: return null,
+    summary = boundedToolText(view.nonBlankString("summary"), CHAT_TOOL_RESULT_MAX_CHARS) ?: return null,
+  )
 }
 
 private fun parseChatAssistantPhase(obj: JsonObject): String? {
@@ -11127,6 +11213,7 @@ private fun parseToolActivityContent(
         arguments = toolPresentationArguments(displayCall.args),
         exitCode = listOfNotNull(obj.takeIf { resultBlock }, details).firstNotNullOfOrNull { (it["exitCode"] ?: it["exit_code"]).asLongOrNull() }?.toInt(),
         durationMs = details?.get("durationMs").asLongOrNull(),
+        pluginResult = if (resultBlock && !isChatToolError(obj)) parseChatPluginResult(obj["details"], id, name) else null,
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
         connectorSignIn = if (resultBlock) parseChatConnectorSignIn(obj["details"]) else null,
         nodePermission = if (resultBlock) parseChatNodePermission(obj["details"]) else null,

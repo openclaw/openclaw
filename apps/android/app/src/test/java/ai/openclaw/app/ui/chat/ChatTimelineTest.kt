@@ -24,6 +24,31 @@ import org.junit.Test
 
 class ChatTimelineTest {
   @Test
+  fun findInChatListsVisibleMatchesOldestFirst() {
+    fun saved(
+      id: String,
+      role: String,
+      text: String,
+    ) = ChatTimelineItem.Message(ChatMessage(id, role, listOf(ChatMessageContent(text = text)), 0, entryId = id))
+    val question = saved("question", "user", "Find the launch date.")
+    val cached = ChatTimelineItem.Message(question.message.copy(id = "cache", entryId = null))
+    val note = saved("note", "assistant", "Launch notes")
+    val answer = saved("answer", "assistant", "word ".repeat(80) + "The Launch is on Friday.")
+    val messages = listOf(question, cached, note, answer).map { it.message }
+    val work = ChatTimelineItem.WorkedSummary("summary", null, emptyMap(), work = listOf(note))
+    val newestFirst = listOf(answer, cached, work, question)
+
+    val matches = findInChat(newestFirst, messages, " launch ")
+
+    assertEquals(listOf("question", "cache", "note", "answer"), matches.map { it.message.id })
+    assertEquals(listOf("launch", "launch", "Launch", "Launch"), matches.map { it.text.substring(it.start, it.end) })
+    assertEquals("message:cache", matches[1].rowKey)
+    assertTrue(matches[2].insideWork)
+    assertTrue(matches.last().text.startsWith("…") && matches.last().text.length < 200)
+    assertTrue(findInChat(newestFirst, messages, " ").isEmpty())
+  }
+
+  @Test
   fun preparedQuietHistoryKeepsRawDetailsAndUnknownOutcomes() {
     val quiet = ChatToolActivity("wait", "process", "action: poll", "raw result", false)
     val unknown = ChatAgentActivity("tool:unknown", "tool", "end", "Outcome unknown", toolCallId = "unknown")
