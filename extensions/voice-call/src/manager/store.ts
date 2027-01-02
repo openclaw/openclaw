@@ -29,6 +29,7 @@ type CallRecordEventMeta = {
   persistedAt?: number;
   sequence?: number;
   requesterCallId?: string;
+  preparing?: true;
   settled?: boolean;
 };
 
@@ -278,9 +279,27 @@ async function readCallRecordEvents(
   stores: CallRecordStateStores,
   requireRecovery = false,
 ): Promise<CallRecord[]> {
-  const entries = (await stores.events.entries()).toSorted(
-    (a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key),
-  );
+  const rows = (await stores.events.entries()).filter((entry) => !entry.value?.preparing);
+  const latest = new Map<string, CallRecordEventRow>();
+  if (requireRecovery) {
+    for (const row of rows) {
+      const id = row.value?.requesterCallId;
+      if (id) {
+        const prior = latest.get(id);
+        if (!prior || compareCallRecordOrder(prior, row) < 0) {
+          latest.set(id, row);
+        }
+      }
+    }
+  }
+  const entries = rows
+    .filter(
+      (row) =>
+        !requireRecovery ||
+        !row.value?.requesterCallId ||
+        latest.get(row.value.requesterCallId) === row,
+    )
+    .toSorted((a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key));
   const sqliteCalls: { call: CallRecord; entry: CallRecordEventRow }[] = [];
   let batchEnd = 0;
   let chunkOffset = 0;
@@ -313,10 +332,18 @@ async function readCallRecordEvents(
     if (chunkRecords) {
       chunkOffset += entry.value.chunkCount;
     }
+    if (
+      requireRecovery &&
+      entry.value.requesterCallId &&
+      (!call ||
+        call.callId !== entry.value.requesterCallId ||
+        call.metadata?.requesterConsult !== true ||
+        TerminalStates.has(call.state) !== entry.value.settled)
+    ) {
+      throw new Error("Unreadable requester recovery snapshot");
+    }
     if (call) {
       sqliteCalls.push({ call, entry });
-    } else if (requireRecovery && entry.value.requesterCallId) {
-      throw new Error("Unreadable requester recovery snapshot");
     }
   }
   return sqliteCalls
@@ -331,7 +358,7 @@ export async function persistCallRecord(
   storePath: string,
   call: CallRecord,
   stateRuntime?: VoiceCallStateRuntime["state"],
-  options?: { assertCurrent?: () => void },
+  options?: { assertCurrent?: () => void; prepareRequester?: boolean },
 ): Promise<void> {
   try {
     const stores = createCallRecordStateStores(storePath, stateRuntime);
@@ -362,6 +389,13 @@ export async function persistCallRecord(
       if (prePrune) {
         await pruneCallRecordEvents(stores, 1);
       }
+      if (options?.prepareRequester && encoded.meta.requesterCallId) {
+        await stores.events.register(
+          eventKey,
+          { ...encoded.meta, ...order, preparing: true, settled: true },
+          options,
+        );
+      }
       await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
     } catch (error) {
       if (!encoded.meta.requesterCallId) {
@@ -375,6 +409,7 @@ export async function persistCallRecord(
             await stores.chunks.delete(buildChunkKey(eventKey, index));
           }
         } else if (
+          !saved.preparing &&
           saved.requesterCallId === encoded.meta.requesterCallId &&
           saved.sequence === order.sequence &&
           saved.persistedAt === order.persistedAt &&

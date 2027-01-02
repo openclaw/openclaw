@@ -107,6 +107,7 @@ async function createDelayedStore(
   let failPrune = false;
   let loseReceipt = false;
   let failReceiptLookup = false;
+  let failCompensation = false;
   let readFault: "events" | "chunks" | undefined;
   let faultsRemaining = 0;
   setVoiceCallStateRuntime({
@@ -159,6 +160,10 @@ async function createDelayedStore(
               const hold = nextWrite;
               nextWrite = undefined;
               await hold();
+            }
+            if (options.namespace === "call-record-events" && failCompensation && !loseReceipt) {
+              failCompensation = false;
+              throw new Error("Synthetic compensation failure");
             }
             await store.register(...args);
             if (options.namespace === "call-record-events" && loseReceipt) {
@@ -221,7 +226,8 @@ async function createDelayedStore(
       readFault = kind;
       faultsRemaining = count;
     },
-    loseNextReceipt(failRead = false) {
+    loseNextReceipt(failRead = false, failTerminal = false) {
+      failCompensation = failTerminal;
       failReceiptLookup = failRead;
       loseReceipt = true;
     },
@@ -441,37 +447,46 @@ it("releases only the matching leg and never grants callback admission retroacti
   expect((await store.read("held"))?.providerCallId).toBe("prov-held");
 });
 
-it("does not restore a carrier hold for an unsent dial after a lost initial receipt and readback", async () => {
-  const store = await createDelayedStore({ provider: new FakeProvider("twilio") });
-  const dial = vi.spyOn(store.provider, "initiateCall");
-  store.loseNextReceipt(true);
-  await expect(
-    store.manager.initiateCall("+15550000001", undefined, {
-      mode: "conversation",
-      requesterConsult: {
-        sessionKey: "agent:main:project",
-        sessionId: "original",
-        lifecycleRevision: null,
-        bindCall: vi.fn(),
-        run: vi.fn(),
-      },
-    }),
-  ).rejects.toThrow("Synthetic lost event acknowledgement");
-  expect(dial).not.toHaveBeenCalled();
-  const events = await store.manager.getCallHistory();
-  expect(events.at(-1)).toMatchObject({
-    state: "failed",
-    endReason: "failed",
-    callId: events[0]?.callId,
-  });
-  await store.manager.stop();
-  const restored = new CallManager(store.config, store.storePath);
-  onTestFinished(() => restored.stop());
-  await restored.initialize(store.provider, "https://fixture.invalid/voice/webhook");
-  expect(await restored.getPendingRecoveries()).toEqual([]);
-  expect((await restored.initiateCall("+15550000002")).success).toBe(true);
-  expect(dial).toHaveBeenCalledOnce();
-});
+it.each([true, false])(
+  "does not restore an unsent dial after lost receipt and readback (failed compensation: %s)",
+  async (failTerminal) => {
+    const store = await createDelayedStore({ provider: new FakeProvider("twilio") });
+    const dial = vi.spyOn(store.provider, "initiateCall");
+    store.loseNextReceipt(true, failTerminal);
+    await expect(
+      store.manager.initiateCall("+15550000001", undefined, {
+        mode: "conversation",
+        requesterConsult: {
+          sessionKey: "agent:main:project",
+          sessionId: "original",
+          lifecycleRevision: null,
+          bindCall: vi.fn(),
+          run: vi.fn(),
+        },
+      }),
+    ).rejects.toThrow(
+      failTerminal ? "Synthetic compensation failure" : "Synthetic lost event acknowledgement",
+    );
+    expect(dial).not.toHaveBeenCalled();
+    const events = await store.manager.getCallHistory();
+    if (failTerminal) {
+      expect(events).toEqual([]);
+    } else {
+      expect(events.at(-1)).toMatchObject({
+        state: "failed",
+        endReason: "failed",
+        callId: events[0]?.callId,
+      });
+    }
+    await store.manager.stop();
+    const restored = new CallManager(store.config, store.storePath);
+    onTestFinished(() => restored.stop());
+    await restored.initialize(store.provider, "https://fixture.invalid/voice/webhook");
+    expect(await restored.getPendingRecoveries()).toEqual([]);
+    expect((await restored.initiateCall("+15550000002")).success).toBe(true);
+    expect(dial).toHaveBeenCalledOnce();
+  },
+);
 
 it.each(["events", "chunks"] as const)(
   "keeps dial admission closed until recovery can read %s",

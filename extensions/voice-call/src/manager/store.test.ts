@@ -384,6 +384,38 @@ it("retains requester recovery and callback exclusion when metadata is truncated
   });
 });
 
+it.each(["obsolete", "latest"] as const)(
+  "reads only current requester chunks on restart (%s damage)",
+  async (damaged) => {
+    const first = await saveCall("recover", {
+      metadata: { requesterConsult: true },
+      state: "initiated",
+    });
+    const next =
+      damaged === "obsolete"
+        ? {
+            ...first,
+            state: "completed" as const,
+            endReason: "completed" as const,
+            endedAt: Date.now(),
+          }
+        : first;
+    await persistCallRecord(storePath, next);
+    const entries = (await openStore<{ sequence: number }>(EVENTS, 1100).entries()).toSorted(
+      (a, b) => a.value.sequence - b.value.sequence,
+    );
+    const row = expectDefined(entries[damaged === "obsolete" ? 0 : 1], "requester row");
+    await openStore(CHUNKS, CHUNK_LIMIT).delete(row.key + ":chunk:0000");
+    await closeStore();
+    const read = restore(storePath, undefined, { requireRecovery: true });
+    if (damaged === "obsolete") {
+      expect((await read).activeCalls.size).toBe(0);
+    } else {
+      await expect(read).rejects.toThrow("Unreadable requester recovery snapshot");
+    }
+  },
+);
+
 it("keeps only the latest unsettled requester snapshot under history pressure", async () => {
   const held = await saveCall("held", {
     metadata: { requesterConsult: true },

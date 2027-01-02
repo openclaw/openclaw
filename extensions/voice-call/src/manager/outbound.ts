@@ -206,7 +206,12 @@ export async function initiateCall(
     }
     await ctx.mutationQueue.enqueue("state", async () => {
       try {
-        await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
+        await persistCallRecord(
+          ctx.storePath,
+          callRecord,
+          ctx.stateRuntime,
+          opts.requesterConsult ? { prepareRequester: true } : undefined,
+        );
       } catch (error) {
         if (opts.requesterConsult) {
           await persistCallRecord(
