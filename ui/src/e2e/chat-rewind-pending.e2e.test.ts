@@ -304,6 +304,38 @@ suite.define(() => {
     },
   );
 
+  it.each(["visible", "pending", "hidden"] as const)(
+    "drops the offer when the connection ends: %s",
+    async (when) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const chat = await openChatWithHeldRewind(page);
+        await chat.composer.fill("N");
+        if (when !== "pending") {
+          await chat.finish();
+          await chat.offer.waitFor();
+        }
+        if (when === "hidden") {
+          await navigateToControlUiSession(page, otherSession);
+          await expect.poll(() => chat.offer.count()).toBe(0);
+        }
+        const connects = (await chat.gateway.getRequests("connect")).length;
+        await chat.gateway.closeLatest();
+        await expect
+          .poll(async () => (await chat.gateway.getRequests("connect")).length)
+          .toBeGreaterThan(connects);
+        if (when === "pending") {
+          await chat.finish(false);
+        }
+        if (when === "hidden") {
+          await navigateToControlUiSession(page, rewoundSession);
+        }
+        await expect.poll(() => chat.composer.inputValue()).toBe("N");
+        await page.waitForTimeout(500);
+        expect(await chat.offer.count()).toBe(0);
+      });
+    },
+  );
+
   it("keeps trailing spaces in the draft when adding the message", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const chat = await openChatWithHeldRewind(page);

@@ -24,15 +24,11 @@ export type ChatRewindNotice =
 
 class ChatRewindRecoveries {
   private entries: RewindRecovery[] = [];
-  private stopEvents?: () => void;
+  private stopGateway?: () => void;
   private readonly revision = createSignal(0, { ownedWrite: true });
 
   begin(gateway: ApplicationContext["gateway"], state: ChatPageHost, agentId: string | undefined) {
-    this.stopEvents ??= gateway.subscribeEvents((event) => {
-      if (event.event === "sessions.changed") {
-        this.retireChangedSession(gateway, event.payload);
-      }
-    });
+    this.stopGateway ??= this.followGateway(gateway);
     const { client, sessionKey } = state;
     let entry = this.find(state);
     if (!entry) {
@@ -102,10 +98,33 @@ class ChatRewindRecoveries {
   }
 
   clear(): void {
-    this.stopEvents?.();
-    this.stopEvents = undefined;
-    this.entries = [];
-    this.publish();
+    this.stopGateway?.();
+    this.stopGateway = undefined;
+    this.keepEntries([]);
+  }
+
+  private followGateway(gateway: ApplicationContext["gateway"]): () => void {
+    const stopConnection = gateway.subscribe(({ phase }) => {
+      if (phase !== "connected") {
+        this.keepEntries([]);
+      }
+    });
+    const stopEvents = gateway.subscribeEvents((event) => {
+      if (event.event === "sessions.changed") {
+        this.retireChangedSession(gateway, event.payload);
+      }
+    });
+    return () => {
+      stopConnection();
+      stopEvents();
+    };
+  }
+
+  private keepEntries(entries: RewindRecovery[]): void {
+    if (entries.length !== this.entries.length) {
+      this.entries = entries;
+      this.publish();
+    }
   }
 
   private retireChangedSession(gateway: ApplicationContext["gateway"], payload: unknown): void {
@@ -115,18 +134,16 @@ class ChatRewindRecoveries {
       return;
     }
     const { hello } = gateway.snapshot;
-    const entries = this.entries.filter(
-      ({ sessionKey, agentId }) =>
-        !uiSessionEventMatches(
-          { hello, assistantAgentId: agentId, sessionKey },
-          changed.key,
-          changed.agentId,
-        ),
+    this.keepEntries(
+      this.entries.filter(
+        ({ sessionKey, agentId }) =>
+          !uiSessionEventMatches(
+            { hello, assistantAgentId: agentId, sessionKey },
+            changed.key,
+            changed.agentId,
+          ),
+      ),
     );
-    if (entries.length !== this.entries.length) {
-      this.entries = entries;
-      this.publish();
-    }
   }
 
   private find(state: ChatPageHost): RewindRecovery | undefined {
