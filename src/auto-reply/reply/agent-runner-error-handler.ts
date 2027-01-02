@@ -29,6 +29,7 @@ import {
   isAgentHarnessPreflightError,
   isAgentHarnessThreadBusyRefusal,
 } from "../../agents/harness/errors.js";
+import { ConversationScribeScopeError } from "../../agents/knowledge-scribe-scope.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
@@ -252,6 +253,9 @@ export async function handleAgentExecutionError(params: {
   const replyOperationAbortAction = resolveReplyOperationAbortAction(err);
   if (replyOperationAbortAction) {
     return replyOperationAbortAction;
+  }
+  if (err instanceof ConversationScribeScopeError) {
+    return settleFailure({ text: err.message, summaryAsTitle: true });
   }
   if (err instanceof SessionReplayAdmissionConflictError) {
     defaultRuntime.error(`Embedded agent failed before reply: ${err.code}: ${err.message}`);

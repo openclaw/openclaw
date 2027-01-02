@@ -21,6 +21,10 @@ import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import {
+  createConversationScribeToolBindings,
+  type ConversationScribeWork,
+} from "../agents/knowledge-conversation-scribe.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
@@ -95,6 +99,7 @@ type McpLoopbackScopeParams = {
   preparedSandbox?: SandboxContext;
   messageActionTurnCapability?: string;
   memoryAudience?: MemoryAudience;
+  conversationScribe?: ConversationScribeWork;
   observeMemoryImport?: MemoryScribeWork["observe"];
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   isGrantCurrent?: () => boolean;
@@ -366,14 +371,24 @@ async function constructMcpLoopbackTools(
     messageActionTurnCapability: params.messageActionTurnCapability,
     memoryAudience: params.memoryAudience,
     getCurrentUserMessages: params.getCurrentUserMessages,
-    ...(params.observeMemoryImport
+    ...(params.conversationScribe
       ? {
           toolBindings: {
             ...context.toolBindings,
-            knowledge_memory_import_progress: params.observeMemoryImport,
+            ...createConversationScribeToolBindings(
+              () => params.conversationScribe,
+              () => history,
+            ),
           },
         }
-      : {}),
+      : params.observeMemoryImport
+        ? {
+            toolBindings: {
+              ...context.toolBindings,
+              knowledge_memory_import_progress: params.observeMemoryImport,
+            },
+          }
+        : {}),
     toolsAllow,
     disablePluginTools:
       toolsAllow?.length === 0 &&
@@ -422,6 +437,7 @@ async function constructMcpLoopbackTools(
           return markAgentToolExecutionUnavailable(refused, true);
         })
       : [...allowedTools.values()];
+  const history = tools.find((tool) => tool.name === "sessions_history");
   const toolSchema = buildMcpToolSchema(tools);
   const schemaNames = new Set(toolSchema.map((tool) => tool.name));
   scoped.captureFinalToolAllowlists?.(

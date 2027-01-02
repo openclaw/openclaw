@@ -62,10 +62,7 @@ import {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
-import {
-  getGatewayContextResolver,
-  withPluginRuntimeGatewayContextResolver,
-} from "../../plugins/runtime/gateway-request-scope.js";
+import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -104,6 +101,7 @@ import {
 } from "./session-event-automation.js";
 import {
   buildSessionEventContext,
+  runSessionEventDispatch,
   prepareSessionEventOccurrence,
   stageSessionEventInput,
 } from "./session-event-context.js";
@@ -979,10 +977,10 @@ export function enqueueSessionEventForHost(
     const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
     const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) => {
-      const dispatch = () => dispatchInboundMessageWithRoutedChannelDispatcher(params);
-      const run = requesterGateway
-        ? () => withPluginRuntimeGatewayContextResolver(requesterGateway, dispatch)
-        : dispatch;
+      const run = () =>
+        runSessionEventDispatch(ctx, requesterGateway, () =>
+          dispatchInboundMessageWithRoutedChannelDispatcher(params),
+        );
       if (!hasDiagnosticTracePropagationConsumer()) {
         return run();
       }

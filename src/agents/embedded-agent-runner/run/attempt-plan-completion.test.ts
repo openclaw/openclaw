@@ -368,7 +368,8 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
   const sessionKey = replyOperation.key;
   const remaining = "agent:main:remaining";
   const missing = "agent:main:cron:removed";
-  const previous = { key: "agent:main:already-learned", updatedAt: Date.now() };
+  const key = "agent:main:already-learned",
+    updatedAt = Date.now();
   const result = (details: Record<string, unknown>) => ({
     content: [{ type: "text" as const, text: JSON.stringify(details) }],
     details,
@@ -410,7 +411,7 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
           result({
             sessions: [
               { key: "agent:main:old", updatedAt: Date.now() - 90 * 86_400_000 },
-              previous,
+              { key, updatedAt },
               { key: missing, updatedAt: Date.now() },
               { key: remaining, updatedAt: Date.now() },
             ],
@@ -422,13 +423,7 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
         execute: async () =>
           result({
             pending: [missing, remaining],
-            covered: [
-              {
-                sessionKey: previous.key,
-                updatedAt: previous.updatedAt,
-                through: previous.updatedAt - 46,
-              },
-            ],
+            covered: [{ sessionKey: key, updatedAt, through: updatedAt - 46 }],
           }),
       },
       {
@@ -440,7 +435,10 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
     ],
   });
   const prompt =
-    "- Conversations: active only, from the last 30 days.\nUse knowledge_plan_conversations and finish all pending sources.";
+    "```md\nSettings:\n  - Conversations: active and archived, from any time.\n- Each run: learn up to 2 pending conversations.\n```\nSettings:\nMonthly review.\n \t\n - Conversations: active only, from the last 30 days. \t\nSteps:\nUse knowledge_plan_conversations and finish all pending sources.";
+  const work = ConversationScribeWork.fromPrompt(sessionKey, prompt, "UTC", 40 * 86_400_000);
+  expect(work.requiredAfter()).toBe(10 * 86_400_000 - 1);
+  expect(work.batch).toBe(0);
   const completionCheck = { unfinishedPlan: false };
   const prepared = prepare({
     activeSession: session,
@@ -478,16 +476,53 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
   expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([final]);
 });
 
-it("does not checkpoint a final history page reached across a gap", () => {
-  const key = "agent:main:source";
+it.each([
+  "- Conversations: active only, from the last 30 days.\n\nSettings:\n- Example:\n  - Conversations: active and archived, from any time.\n  - Each run: learn up to 4 pending conversations.\nSteps:",
+  "Settings:",
+  "    - Conversations: active only, from any time.\n    - Each run: learn up to 2 pending conversations.",
+  "~~~md\n    ~~~\n~~~\nSettings:",
+  "    - Conversations: active only, from any time.\nSteps:",
+  "- Sample:\n     ~~~md\n     sample\n    ~~~\nSettings:",
+  "- Each run: report the remaining chat count.",
+  "\n    Settings:\n    - Conversations: active and archived, from any time.\n    Steps:\n\nSettings:",
+  "- Conversations: active only, from the last 30 days. \t",
+  "- Each run: learn up to 08 pending conversations.",
+  "- Each run: learn up to 4 pending conversations.",
+  "- Sample:\n  Settings:\n  - Conversations: active and archived, from any time.\n  Steps:\n\nSettings:",
+  "- Sample:\n    ~~~md\n    Settings:\n    - Conversations: active and archived, from any time.\n    Steps:\n    ~~~\nSettings:",
+])("keeps edited Scribe limits with %s", (heading) => {
+  const prompt = `- Each run: learn up to 8 pending conversations.\n${heading}\n- Conversations: active only, from the last 30 days.`;
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
-  )!;
+    prompt,
+    "UTC",
+    40 * 86_400_000,
+  );
+  expect(work.requiredAfter()).toBe(10 * 86_400_000 - 1);
+  expect(work.batch).toBe(8);
+});
+
+function conversationWork(scope = "from any time") {
+  const prompt = `Follow the skill.\n- Conversations: active only, ${scope}.`;
+  return ConversationScribeWork.fromPrompt("agent:main:scribe", prompt);
+}
+
+it.each(["since 1970-01-01", "from the last 7 days"])("rejects scope %s", (scope) => {
+  expect(() => conversationWork(scope)).toThrow("Knowledge → Scribes");
+});
+
+function plannedConversation(updatedAt: number) {
+  const key = "agent:main:source";
+  const work = conversationWork();
   const observe = (name: string, details: Record<string, unknown>) =>
     work.observe(name, { details }, false);
-  observe("sessions_list", { sessions: [{ key, updatedAt: 1046 }], hasMore: false });
+  observe("sessions_list", { sessions: [{ key, updatedAt }], hasMore: false });
   observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  return { key, work, observe };
+}
+
+it("does not checkpoint a final history page reached across a gap", () => {
+  const { key, work, observe } = plannedConversation(1046);
   const page = (offset: number, hasMore: boolean) =>
     observe("sessions_history", {
       sessionKey: key,
@@ -717,15 +752,7 @@ it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRe
 });
 
 it("does not skip a terminal empty page after readable messages", () => {
-  const key = "agent:main:source";
-  const work = ConversationScribeWork.fromPrompt(
-    "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
-  )!;
-  const observe = (name: string, details: Record<string, unknown>) =>
-    work.observe(name, { details }, false);
-  observe("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false });
-  observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  const { key, work, observe } = plannedConversation(2000);
   observe("sessions_history", {
     sessionKey: key,
     messages: [{ timestamp: 1000 }],
@@ -740,10 +767,7 @@ it("does not skip a terminal empty page after readable messages", () => {
 
 it("rejects repeated Scribe success with an unread planned source", async () => {
   const key = "agent:main:unfinished";
-  const work = ConversationScribeWork.fromPrompt(
-    "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
-  )!;
+  const work = conversationWork();
   for (const nextOffset of [200, 400, 600]) {
     work.observe("sessions_list", { details: { sessions: [], hasMore: true, nextOffset } }, false);
     expect(work.check()).toContain(`offset ${nextOffset}`);

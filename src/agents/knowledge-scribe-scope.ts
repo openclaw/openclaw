@@ -1,7 +1,73 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import MarkdownIt from "markdown-it";
 import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { AsyncContext } from "../shared/async-context.js";
+
+export class ConversationScribeScopeError extends Error {
+  constructor() {
+    super(
+      scheduledScribe.getStore()
+        ? "Unsupported conversation scope. Open Knowledge → Scribes. If Upgrade automation… is shown, use it first. Then use Settings → Reset… or Replace with new… to restore a supported time range."
+        : "Unsupported conversation scope. Open Knowledge → Scribes and choose Start again… with a supported time range.",
+    );
+  }
+}
+
+export function readConversationScribeScope(prompt: string) {
+  const lines = prompt.split(/\r\n?|\n/);
+  const standalone: string[] = [];
+  const section: string[] = [];
+  const legacy: string[] = [];
+  let inSettings = false;
+  for (const token of new MarkdownIt().parse(prompt, {})) {
+    if (!token.map) {
+      continue;
+    }
+    const [start, end] = token.map;
+    if (token.type === "list_item_open" && token.level === 1) {
+      (inSettings ? section : standalone).push(lines[start].trim());
+    } else if (token.type === "paragraph_open" && token.level === 0) {
+      for (const line of lines.slice(start, end)) {
+        if (line.trim() === "Settings:") {
+          inSettings = true;
+        } else if (line.trim() === "Steps:") {
+          inSettings = false;
+        }
+      }
+    } else if (token.type === "code_block" && token.level === 0) {
+      const block = token.content.trimEnd().split("\n");
+      if (block.every((line) => /^- (Conversations|Each run):/.test(line) || !line.trim())) {
+        legacy.push(...block.map((line) => line.trim()));
+      }
+    }
+  }
+  function entries(pattern: RegExp) {
+    for (const group of [section, standalone, legacy]) {
+      const matches = group.filter((line) => pattern.test(line));
+      if (matches.length) {
+        return matches;
+      }
+    }
+    return [];
+  }
+  const scopes = [...new Set(entries(/^- Conversations:/))];
+  const settings =
+    /^- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.$/.exec(
+      scopes.length === 1 ? scopes[0] : "",
+    );
+  if (!settings) {
+    throw new ConversationScribeScopeError();
+  }
+  const limit = /^- Each run: learn up to (\d+) pending conversations\.[ \t]*$/;
+  const firstLimit = entries(limit)[0];
+  return {
+    activeOnly: settings[1] === "active only",
+    range: settings[2],
+    days: settings[3],
+    batch: firstLimit ? Number(limit.exec(firstLimit)?.[1]) : 0,
+  };
+}
 
 export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?: string) => void>(
   Symbol.for("openclaw.memoryImportResult"),

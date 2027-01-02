@@ -4,6 +4,7 @@ import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
   conversationReadActivity,
   learningProgress,
+  readConversationScribeScope,
   scribeStatusLine,
 } from "./knowledge-scribe-scope.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -147,20 +148,11 @@ export class ConversationScribeWork {
     timezone?: string,
     now = Date.now(),
     startedAtMs?: number,
-  ): ConversationScribeWork | undefined {
-    if (!prompt.includes("knowledge_plan_conversations")) {
-      return undefined;
-    }
-    const settings =
-      /^- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.$/m.exec(
-        prompt,
-      );
-    if (!settings) {
-      return undefined;
-    }
-    const activeOnly = settings[1] === "active only";
-    const earliest = settings[3] ? now - Number(settings[3]) * 86_400_000 : undefined;
-    const day = settings[2]?.startsWith("from today")
+    settings = readConversationScribeScope(prompt),
+  ): ConversationScribeWork {
+    const { activeOnly } = settings;
+    const earliest = settings.days ? now - Number(settings.days) * 86_400_000 : undefined;
+    const day = settings.range?.startsWith("from today")
       ? new Intl.DateTimeFormat("en-CA", {
           timeZone: timezone,
           year: "numeric",
@@ -197,7 +189,7 @@ export class ConversationScribeWork {
           : undefined;
     return new ConversationScribeWork(
       sessionKey,
-      Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
+      settings.batch,
       activeOnly,
       (row) => {
         if (activeOnly && row.archived === true) {
