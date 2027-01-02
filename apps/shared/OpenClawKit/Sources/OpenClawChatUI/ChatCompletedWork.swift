@@ -27,33 +27,26 @@ extension ChatTranscriptRow {
         }
     }
 
-    static func preparingWorkRows(
+    #if os(iOS)
+    /// Removes progress updates before rows are grouped, so one never bounds or joins the work around it.
+    /// A row the reader still sees stays, and counts as work only while its reasoning is shown.
+    static func hidingProgressUpdates(
         in rows: [Self],
         options: OpenClawChatDisplayOptions,
         activeRunIDs: Set<String> = []) -> [Self]
     {
         rows.compactMap { row in
-            guard case let .message(message) = row, !row.startsTurn else { return row }
-            let reasoningOnly = message.role == "assistant" && !message.content.isEmpty &&
-                message.content.allSatisfy { $0.type?.lowercased() == "thinking" }
-            #if os(iOS)
-            guard reasoningOnly || message.recordsOnlyHiddenCalls else { return row }
-            #else
-            guard reasoningOnly else { return row }
-            #endif
+            guard case var .message(message) = row, !row.startsTurn, message.recordsOnlyHiddenCalls
+            else { return row }
+            // A row that ended its run or resumed the turn still bounds the work on each side of it.
             if !message.endsRunInFailure, !message.resumesProjectedTurn,
                !options.isMessageVisible(message, activeRunIDs: activeRunIDs) { return nil }
-            #if os(iOS)
-            if !reasoningOnly {
-                var projected = message
-                projected.presentationHidesWork = !options.contains(.reasoning) ||
-                    !ChatMessageVisibleText.hasReasoning(in: message)
-                return .message(projected)
-            }
-            #endif
-            return row
+            message.presentationHidesWork = !options.contains(.reasoning) ||
+                !ChatMessageVisibleText.hasReasoning(in: message)
+            return .message(message)
         }
     }
+    #endif
 
     private var startsWorkTurn: Bool {
         if case let .historyDivider(divider) = self, case .projectMove = divider.kind { return true }
@@ -63,6 +56,7 @@ extension ChatTranscriptRow {
     static func collapseCompletedWork(
         _ rows: [Self],
         runWorking: Bool,
+        isMessageVisible: (OpenClawChatMessage) -> Bool = { _ in true },
         activeRunIDs: Set<String> = [],
         searchActive: Bool = false,
         liveToolRunIDs: Set<String> = [],
@@ -138,6 +132,7 @@ extension ChatTranscriptRow {
                     }
                     return Self.coalescingActivityRuns(
                         parts,
+                        isMessageVisible: isMessageVisible,
                         finished: false,
                         liveToolRunIDs: liveToolRunIDs,
                         narratedRunID: index == turns.count - 1 ? narratedRunID : nil,
@@ -151,9 +146,10 @@ extension ChatTranscriptRow {
                           message.content.contains(where: { $0.isToolCall || $0.isToolResult })
                     else { return [row] }
                     return message.workPresentationParts.map(Self.message)
-                })
+                }, isMessageVisible: isMessageVisible)
                 #else
-                return Self.coalescingActivityRuns(turn, finished: !liveTurns.contains(index))
+                return Self.coalescingActivityRuns(
+                    turn, isMessageVisible: isMessageVisible, finished: !liveTurns.contains(index))
                 #endif
             }
             let continuationID = continuations[index].flatMap { turns[$0].first?.id }
@@ -169,7 +165,7 @@ extension ChatTranscriptRow {
                 in: turn,
                 finalIndex: finalIndexes[index],
                 continuationID: continuationID,
-                runDurations: runDurations))
+                runDurations: runDurations), isMessageVisible: isMessageVisible)
         }
     }
 
@@ -178,6 +174,7 @@ extension ChatTranscriptRow {
     /// run (web coalesceActivityRuns and isActivityGroup, chat-turn-presentation.ts:494-582).
     static func coalescingActivityRuns(
         _ rows: [Self],
+        isMessageVisible: (OpenClawChatMessage) -> Bool = { _ in true },
         finished: Bool = true,
         liveToolRunIDs: Set<String> = [],
         narratedRunID: String? = nil,
@@ -233,6 +230,15 @@ extension ChatTranscriptRow {
                 isActivityRun: true)))
         }
         for row in rows {
+            if !run.isEmpty, case let .message(message) = row, message.role == "assistant", !row.startsTurn,
+               !message.endsRunInFailure, !message.resumesProjectedTurn, !message.content.isEmpty,
+               message.content.allSatisfy({ block in
+                   block.type?.lowercased() == "thinking" ||
+                       ChatMessageVisibleText.isVisibleContentType(block.type, role: message.role)
+               }), !isMessageVisible(message)
+            {
+                continue
+            }
             #if os(iOS)
             if case let .message(message) = row, !row.startsTurn, message.isActivityRow,
                message.recordsSessionLaunch

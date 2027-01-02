@@ -585,6 +585,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
           {"role":"toolResult","toolCallId":"stop","toolName":"process","content":"Stopped","__openclaw":{"runId":"r"}},
           {"role":"toolResult","toolCallId":"wait","toolName":"exec","content":"Done","__openclaw":{"runId":"r"}},
           {"role":"assistant","__openclaw":{"runId":"r"},"content":[{"type":"thinking","thinking":"Check the map."}]},
+          {"role":"assistant","__openclaw":{"runId":"r"},"content":"<think>Check the labels.</think>"},
           {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
            "__openclaw":{"runId":"r"},"content":[
             {"type":"thinking","thinking":""},{"type":"text","text":"<think>List the sections.</think>"},
@@ -614,7 +615,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
 
         let shown = self.checked(self.inputs(model, options: .assistantTrace))
         XCTAssertEqual(shown.rows.map { $0.workMessage?.content.first?.type ?? "activity" }, [
-            "text", "text", "activity", "thinking", "activity", "text",
+            "text", "text", "activity", "thinking", "text", "activity", "text",
         ])
         let transcript = self.checked(self.inputs(model, options: .toolActivity))
         XCTAssertEqual(transcript.rows.map { row in
@@ -1311,6 +1312,12 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let corrected = self.checked(self.inputs(model, search: true))
         XCTAssertEqual(corrected.rows.map(\.id), searching.rows.map(\.id))
         XCTAssertEqual(corrected.toolItems(for: "route", live: []).map(\.resultText), ["Hill trail"])
+
+        messages[1].provider = "anthropic"
+        messages[1].model = "claude"
+        model.replaceMessages(messages)
+        let mixed = self.checked(self.inputs(model, options: .toolActivity))
+        XCTAssertEqual(mixed.rows.map(\.id), [ids[0], ids[2], ids[4]])
     }
 
     func testSplitActionsUseTheFullMessageWhileReadingTrimmedHistory() throws {
