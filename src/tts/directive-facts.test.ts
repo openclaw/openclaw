@@ -152,4 +152,35 @@ describe("createTtsDirectiveTextStreamCleaner", () => {
     expect(chunks.map((chunk) => cleaner.push(chunk)).join("")).toBe("``open``voice after");
     expect(cleaner.flush()).toBe("");
   });
+
+  it("holds unfinished brackets only while they can become a directive", () => {
+    const cleaner = createTtsDirectiveTextStreamCleaner();
+    expect(cleaner.push("Run [[ -f notes.txt")).toBe("Run [[ -f notes.txt");
+    expect(cleaner.hasBufferedDirectiveText()).toBe(false);
+    expect(cleaner.push(" or [[")).toBe(" or ");
+    expect(cleaner.push(" tts:voice=alloy]] go")).toBe(" go");
+    expect(cleaner.flush()).toBe("");
+  });
+
+  it.each([
+    { chunks: ["Run [[ -f x [[tts:text]]hidden[[/tts:text]] now"], visible: "Run [[ -f x  now" },
+    { chunks: ["A [[[tts:te", "xt]]hidden[[/tts:text]] B"], visible: "A [ B" },
+    { chunks: ["[[tts:text]]hidden [[ x [[/tts:text]]shown"], visible: "shown" },
+    { chunks: ["See [[Home]] and [[", "Guide]]"], visible: "See [[Home]] and [[Guide]]" },
+  ])("finds directives after ordinary brackets: $chunks", ({ chunks, visible }) => {
+    const cleaner = createTtsDirectiveTextStreamCleaner();
+    const shown = chunks.map((chunk) => cleaner.push(chunk)).join("");
+    expect(shown + cleaner.flush()).toBe(visible);
+  });
+
+  it.each([
+    { chunks: ["Hi. [[tts:text]]The ", "answer [[/t"], visible: "Hi. The answer [[/t" },
+    { chunks: ["[[tts:text]]The answer[[/tts]] goes on"], visible: "The answer goes on" },
+    { chunks: ["[[tts:text]]one[[/tts:text]] two [[tts:text]]three"], visible: " two three" },
+    { chunks: ["[[tts:text]]hidden[[/tts:text]] shown"], visible: " shown" },
+  ])("can keep the words of an unclosed speech block: $chunks", ({ chunks, visible }) => {
+    const cleaner = createTtsDirectiveTextStreamCleaner({ keepUnclosedText: true });
+    const shown = chunks.map((chunk) => cleaner.push(chunk)).join("");
+    expect(shown + cleaner.flush()).toBe(visible);
+  });
 });

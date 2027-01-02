@@ -10,10 +10,12 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
+import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
-import { markReplyPayloadAsTtsSupplement } from "../reply-payload.js";
+import { renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
+import { markReplyPayloadAsTtsSupplement, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { AcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";
 import { needsTtsFallback } from "./dispatch-from-config.finalize.js";
 
@@ -51,11 +53,19 @@ export async function finalizeAcpTurnOutput(params: {
     channelId: params.ttsChannel,
     accountId: params.ttsAccountId,
   });
+  const speechSkipped = autoMode === "off" || (autoMode === "inbound" && !params.inboundAudio);
+  const ttsInput = setReplyPayloadMetadata(
+    { text: accumulatedBlockTtsText },
+    { responsePrefix: params.delivery.getResponsePrefix() },
+  );
   const canAttemptFinalTts =
-    ttsMode === "final" &&
     hasAccumulatedBlockText &&
-    autoMode !== "off" &&
-    !(autoMode === "inbound" && !params.inboundAudio);
+    !speechSkipped &&
+    (ttsMode === "final" ||
+      Boolean(
+        !params.delivery.getAccumulatedVisibleBlockText().trim() &&
+        extractTtsDirectiveFacts(accumulatedBlockTtsText).facts,
+      ));
   const shouldDeferVisibleTextForTts = params.shouldDeferVisibleTextForTts && canAttemptFinalTts;
   const accumulatedVisibleBlockText = shouldDeferVisibleTextForTts
     ? cleanDeferredFinalText(accumulatedBlockTtsText)
@@ -83,7 +93,7 @@ export async function finalizeAcpTurnOutput(params: {
       }
       const ttsSyntheticReply = await maybeApplyTtsToPayload({
         preparedTtsPreferences: params.preparedTtsPreferences,
-        payload: { text: accumulatedBlockTtsText },
+        payload: ttsInput,
         cfg: params.cfg,
         channel: params.ttsChannel,
         kind: "final",
@@ -110,7 +120,7 @@ export async function finalizeAcpTurnOutput(params: {
         queuedFinal = queuedFinal || delivered;
       } else if (
         (shouldDeferVisibleTextForTts && ttsSyntheticReply.text?.trim()) ||
-        needsTtsFallback(true, accumulatedVisibleBlockText, ttsSyntheticReply.text)
+        needsTtsFallback(accumulatedVisibleBlockText, ttsSyntheticReply.text)
       ) {
         const delivered = await params.delivery.deliver(
           "final",
@@ -121,6 +131,18 @@ export async function finalizeAcpTurnOutput(params: {
       }
     } catch (err) {
       logVerbose(`dispatch-acp: accumulated ACP block TTS failed: ${formatErrorMessage(err)}`);
+    }
+  }
+
+  if (speechSkipped) {
+    const { text } = renderReplyWithoutSpeech(ttsInput, params.ttsChannel);
+    if (needsTtsFallback(accumulatedVisibleBlockText, text)) {
+      const delivered = await params.delivery.deliver(
+        "final",
+        { text },
+        { skipTts: true, transcriptSource: { kind: "blocks" } },
+      );
+      queuedFinal = queuedFinal || delivered;
     }
   }
 

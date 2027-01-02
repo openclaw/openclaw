@@ -20,6 +20,7 @@ import type { ReplyPayload } from "../types.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { createDefaults, createTurn } from "./followup-delivery.test-helpers.js";
 import { collectRuntimeMetadata } from "./queue/delivery-context.js";
+import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
 import { createMockReplyOperation } from "./test-helpers.js";
 
 const STALLED_TURN_NOTICE_TEXT =
@@ -99,6 +100,7 @@ async function send(
   turn = createTurn(),
   payload: ReplyPayload = { text: speech },
   originFails = false,
+  kind?: ReplyDispatchKind,
 ) {
   turn.config = { tts: { auto: "always", provider: providerId }, ...turn.config };
   if (originFails) {
@@ -110,6 +112,7 @@ async function send(
     decision: { kind: "deliver", payloads: [payload] },
     defaults: createDefaults(fallback),
     runId: "queued-tts-run",
+    ...(kind ? { kind } : {}),
     runFollowup: vi.fn(async () => {}),
   });
   return { result, fallback };
@@ -178,6 +181,23 @@ it.each<{
     expect(Boolean(sent.mediaUrl)).toBe(expectedAudio);
   },
 );
+
+it.each<{ mode: TtsAutoMode; text: string; expected: string }>([
+  { mode: "off", text: `[[tts:text]]${speech}[[/tts:text]]\nDone.`, expected: "Done." },
+  { mode: "off", text: `[[tts:text]]${speech}[[/tts:text]]`, expected: speech },
+  { mode: "inbound", text: `[[tts:text]]${speech}[[/tts:text]]`, expected: speech },
+])("delivers queued text without speech tags: $mode $text", async ({ mode, text, expected }) => {
+  await send(createTurn({ config: { tts: { auto: mode, provider: providerId } } }), { text });
+  expect(synthesize).not.toHaveBeenCalled();
+  expect(outbound.mock.calls[0]?.[0].payloads).toEqual([{ text: expected }]);
+});
+
+it("leaves queued tool output as written when speech is off", async () => {
+  const text = `Use [[tts:text]]${speech}[[/tts:text]] here.`;
+  const turn = createTurn({ config: { tts: { auto: "off", provider: providerId } } });
+  await send(turn, { text }, false, "tool");
+  expect(outbound.mock.calls[0]?.[0].payloads).toEqual([{ text }]);
+});
 
 it.each<ReplyPayload>([
   { text: speech, mediaUrl: "https://example.com/existing.ogg", audioAsVoice: true },

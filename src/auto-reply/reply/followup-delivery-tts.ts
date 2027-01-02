@@ -2,6 +2,7 @@ import { logVerbose } from "../../globals.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReplyPayloadStatusNotice, type ReplyPayload } from "../reply-payload.js";
 import { maybeApplyTtsToReplyPayload } from "./dispatch-from-config.payloads.js";
@@ -36,7 +37,7 @@ export function createFollowupSpeechPreparer({
         route === "origin" ? turn.queued.originatingAccountId : turn.queued.run.agentAccountId,
     };
     if (!(await shouldAttemptTtsPayload(context))) {
-      return payload;
+      return kind === "tool" ? payload : renderReplyWithoutSpeech(payload, context.channelId);
     }
     turn.operation.abortSignal.throwIfAborted();
     const finish = beginReplyOperationFinalizationWork(turn.operation, RUN_STALE_TAKEOVER_MS);

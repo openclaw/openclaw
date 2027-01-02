@@ -103,6 +103,26 @@ it.each(["whatsapp", "telegram", "slack"] as const)(
   },
 );
 
+it("announces speech as plain text when speech is off", async () => {
+  const spokenText = "Three orders are due today.";
+  const notice = { text: "Workspace conflict", isStatusNotice: true };
+  const result = await maybeApplyTtsToCronPayloads({
+    cfg: createTtsConfig(`openclaw-cron-speech-${randomUUID()}`),
+    payloads: [
+      notice,
+      { text: `[[tts:text]]${spokenText}[[/tts:text]]\nDone.` },
+      { text: `[[tts:text]]${spokenText}[[/tts:text]]` },
+      setReplyPayloadMetadata({ text: "" }, { tts: { tagged: true, text: spokenText } }),
+    ],
+    delivery: { channel: "telegram" },
+    agentId: "main",
+    ttsAuto: "off",
+  });
+
+  expect(synthesizeMock).not.toHaveBeenCalled();
+  expect(result).toEqual([notice, { text: "Done." }, { text: spokenText }, { text: spokenText }]);
+});
+
 const labelsOn = { cron: { labelResults: true } };
 
 it.each([undefined, {}, { cron: {} }, { cron: { labelResults: false } }])(

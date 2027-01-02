@@ -42,6 +42,7 @@ import { findCodeRegions, isInsideCode } from "../../shared/text/code-regions.js
 import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { formatErrorMessage } from "../errors.js";
 import { isPathInside } from "../path-guards.js";
@@ -537,6 +538,12 @@ export async function executeMessageSend(
         agentId,
         accountId: accountId ?? undefined,
       });
+    } else {
+      ttsPayload = renderReplyWithoutSpeech(
+        ttsPayload,
+        channel,
+        responsePrefix && `${responsePrefix} `,
+      );
     }
   }
   if (ttsPayload !== sendPayload.payload) {

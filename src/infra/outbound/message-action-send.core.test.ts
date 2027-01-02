@@ -449,6 +449,26 @@ describe("runMessageAction core send routing", () => {
     expect(mockFirstRecordArg(sendText, "send text").text).toBe(testCase.text);
   });
 
+  it.each([
+    { message: "[[tts:text]]Read this aloud.[[/tts:text]]Done.", text: "[Bot] Done." },
+    { message: "[[tts:text]]Read this aloud.[[/tts:text]]", text: "[Bot] Read this aloud." },
+  ])("sends $text without speech tags when automatic TTS is off", async ({ message, text }) => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "t1", "c1"));
+    registerTestChatPlugin({ deliveryMode: "direct", sendText });
+
+    await runMessageAction({
+      cfg: {
+        channels: { testchat: { enabled: true } },
+        messages: { responsePrefix: "[Bot]" },
+        tts: { auto: "off" },
+      },
+      params: { message },
+    });
+
+    expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalled();
+    expect(mockFirstRecordArg(sendText, "send text").text).toBe(text);
+  });
+
   it("preserves structured speech through response prefixes when automatic TTS is off", async () => {
     const sendMedia = vi.fn().mockResolvedValue(receipt("testchat", "voice-1", "c1"));
     ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({

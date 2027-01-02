@@ -632,7 +632,6 @@ vi.mock("../../tts/tts-config.js", async (importOriginal) => ({
   normalizeTtsAutoMode: (value: unknown) => ttsMocks.normalizeTtsAutoMode(value),
   resolveConfiguredTtsMode: (cfg: OpenClawConfig) => ttsMocks.resolveTtsConfig(cfg).mode,
   resolveEffectiveTtsConfig: (cfg: OpenClawConfig) => cfg.tts ?? {},
-  shouldCleanTtsDirectiveText: () => true,
   shouldAttemptTtsPayload: () => true,
 }));
 // mock-isolation: Dispatch fixtures supply prepared preferences without opening the shared-state worker.

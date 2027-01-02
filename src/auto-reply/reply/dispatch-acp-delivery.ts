@@ -20,7 +20,8 @@ import {
   appendTtsBlockSource,
   createTtsDirectiveTextStreamCleaner,
 } from "../../tts/directive-facts.js";
-import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
+import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
+import { dropBareResponsePrefix } from "../../tts/tts-visible-text.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -107,16 +108,16 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     accumulatedFinalText: "",
     accumulatedDeliveredFinalText: "",
     pendingTranscriptOutcomes: [],
-    cleanBlockTtsDirectiveText: (await shouldCleanTtsDirectiveText({
-      cfg: params.cfg,
-      preparedTtsPreferences: params.preparedTtsPreferences,
-      ttsAuto: params.sessionTtsAuto,
-      agentId: params.agentId,
-      channelId: params.ttsChannel,
-      accountId: resolvedAccountId,
-    }))
-      ? createTtsDirectiveTextStreamCleaner()
-      : undefined,
+    cleanBlockTtsDirectiveText: createTtsDirectiveTextStreamCleaner({
+      keepUnclosedText: !(await shouldAttemptTtsPayload({
+        cfg: params.cfg,
+        preparedTtsPreferences: params.preparedTtsPreferences,
+        ttsAuto: params.sessionTtsAuto,
+        agentId: params.agentId,
+        channelId: params.ttsChannel,
+        accountId: resolvedAccountId,
+      })),
+    }),
     deliveredFinalReply: false,
     pendingAnswerDelivery: false,
     pendingFinalTtsMedia: false,
@@ -291,22 +292,25 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         cleanerInput,
       );
 
-      if (state.cleanBlockTtsDirectiveText) {
-        if (!visiblePayload.isCommentary && !visiblePayload.isReasoning) {
-          blockSource = pendingBlockSource ?? createBlockReplySource();
-        }
-        const text = state.cleanBlockTtsDirectiveText.push(cleanerInput);
-        if (blockSource) {
-          const hasPendingText = state.cleanBlockTtsDirectiveText.hasBufferedDirectiveText();
-          blockSource.setComplete(!hasPendingText);
-          pendingBlockSource = hasPendingText ? blockSource : undefined;
-        }
-        visiblePayload = copyReplyPayloadMetadata(visiblePayload, {
-          ...visiblePayload,
-          text: text.trim() ? text : undefined,
-        });
-        setReplyPayloadMetadata(visiblePayload, { ttsDirectivesParsed: true });
+      if (!visiblePayload.isCommentary && !visiblePayload.isReasoning) {
+        blockSource = pendingBlockSource ?? createBlockReplySource();
       }
+      const responsePrefix = getReplyPayloadMetadata(visiblePayload)?.responsePrefix;
+      state.responsePrefix ??= responsePrefix;
+      const text = dropBareResponsePrefix(
+        state.cleanBlockTtsDirectiveText.push(cleanerInput),
+        responsePrefix,
+      );
+      if (blockSource) {
+        const hasPendingText = state.cleanBlockTtsDirectiveText.hasBufferedDirectiveText();
+        blockSource.setComplete(!hasPendingText);
+        pendingBlockSource = hasPendingText ? blockSource : undefined;
+      }
+      visiblePayload = copyReplyPayloadMetadata(visiblePayload, {
+        ...visiblePayload,
+        text: text.trim() ? text : undefined,
+      });
+      setReplyPayloadMetadata(visiblePayload, { ttsDirectivesParsed: true });
     }
     const rawFinalText =
       kind === "final" && !isStatusNotice
@@ -378,7 +382,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         skipTts,
       });
       const finalVisibleTextSource =
-        sendKind === "final" && params.suppressBlockUserDelivery && state.cleanBlockTtsDirectiveText
+        sendKind === "final" && params.suppressBlockUserDelivery
           ? skipTts || outgoingPayload.isError || isReplyPayloadTtsSupplement(outgoingPayload)
             ? outgoingPayload.text
             : mergeDeferredFinalText(state.accumulatedBlockTtsText, outgoingPayload.text)
@@ -633,7 +637,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       return block;
     };
     const blockText = rawBlockPayloadText ? recordBlock(visiblePayload, rawBlockText) : undefined;
-    if (state.cleanBlockTtsDirectiveText && rawBlockText) {
+    if (rawBlockText) {
       drainBlockText = state.cleanBlockTtsDirectiveText.hasBufferedDirectiveText()
         ? async (text) => {
             const tailPayload = buildAcpTextContinuation(visiblePayload, text);
@@ -658,7 +662,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       if (params.abortSignal?.aborted) {
         return;
       }
-      const text = state.cleanBlockTtsDirectiveText?.flush();
+      const text = state.cleanBlockTtsDirectiveText.flush();
       const drain = drainBlockText;
       drainBlockText = undefined;
       pendingBlockSource?.setComplete(true);
@@ -683,6 +687,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       });
     },
     getAccumulatedBlockTtsText: () => state.accumulatedBlockTtsText,
+    getResponsePrefix: () => state.responsePrefix,
     getAccumulatedTranscriptText: () =>
       state.accumulatedFinalText || getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource),
     resolveAccumulatedDeliveredTranscriptText: async () => {

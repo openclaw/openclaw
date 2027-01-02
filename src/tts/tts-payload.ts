@@ -5,14 +5,11 @@ import {
   type ReplyPayload,
   setReplyPayloadMetadata,
 } from "../auto-reply/reply-payload.js";
-import { getChannelPlugin } from "../channels/plugins/registry.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { resolveSendableOutboundReplyParts } from "../infra/outbound/reply-payload-parts.js";
-import { hasReplyPayloadContent } from "../interactive/payload.js";
 import { truncateUtf16Safe } from "../utils.js";
-import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import { parseTtsDirectives, resolveTtsDirectiveFacts } from "./directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
@@ -31,6 +28,10 @@ import {
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
 import { textToSpeechCore, type TtsAudioPersistence } from "./tts-synthesis.js";
+import {
+  applyExplicitSpeechVisibleFallback,
+  renderReplyWithoutSpeech,
+} from "./tts-visible-text.js";
 
 let lastTtsAttempt: TtsStatusEntry | undefined;
 
@@ -83,21 +84,6 @@ function hasLegacyFinalMediaDirective(text: string): boolean {
   return /(?:^|\n)\s*MEDIA\s*:/i.test(text);
 }
 
-function applyExplicitSpeechVisibleFallback(
-  payload: ReplyPayload,
-  channel?: string,
-  explicitText = getReplyPayloadMetadata(payload)?.tts?.text?.trim(),
-): ReplyPayload {
-  const channelId = explicitText && payload.channelData ? normalizeMessageChannel(channel) : null;
-  const hasChannelData = channelId
-    ? getChannelPlugin(channelId)?.messaging?.hasStructuredReplyPayload?.({ payload })
-    : undefined;
-  if (!explicitText || hasReplyPayloadContent(payload, { hasChannelData })) {
-    return payload;
-  }
-  return { ...payload, text: explicitText };
-}
-
 export async function maybeApplyTtsToPayloadCore(
   params: {
     payload: ReplyPayload;
@@ -114,7 +100,7 @@ export async function maybeApplyTtsToPayloadCore(
   persistTtsAudio: TtsAudioPersistence,
 ): Promise<ReplyPayload> {
   if (!isSpeechRuntimeAvailable()) {
-    return applyExplicitSpeechVisibleFallback(params.payload, params.channel);
+    return renderReplyWithoutSpeech(params.payload, params.channel);
   }
   if (params.payload.isCompactionNotice) {
     return params.payload;
@@ -137,11 +123,15 @@ export async function maybeApplyTtsToPayloadCore(
   const ttsMetadata = getReplyPayloadMetadata(params.payload);
   const explicitTts = ttsMetadata?.ttsExplicit === true;
   if (!explicitTts && (autoMode === "off" || ttsMetadata?.commandReply)) {
-    return params.payload;
+    return renderReplyWithoutSpeech(params.payload, params.channel);
   }
+  const payload =
+    explicitTts || config.modelOverrides.enabled
+      ? params.payload
+      : renderReplyWithoutSpeech(params.payload, params.channel);
   const activeProvider = await resolveTtsProviderAsync(config, prefsPath);
 
-  const reply = resolveSendableOutboundReplyParts(params.payload);
+  const reply = resolveSendableOutboundReplyParts(payload);
   const text = reply.text;
   const directiveOptions = {
     cfg,
@@ -165,17 +155,25 @@ export async function maybeApplyTtsToPayloadCore(
 
   const nextPayload =
     visibleText === text.trim()
-      ? params.payload
+      ? payload
       : {
-          ...params.payload,
+          ...payload,
           text: visibleText.length > 0 ? visibleText : undefined,
         };
+
+  const speechFallback = () =>
+    applyExplicitSpeechVisibleFallback(
+      nextPayload,
+      params.channel,
+      explicitTtsText,
+      ttsMetadata?.responsePrefix,
+    );
 
   if (params.textOnly || (!explicitTts && autoMode === "tagged" && !directives.hasDirective)) {
     return nextPayload;
   }
   if (!explicitTts && autoMode === "inbound" && params.inboundAudio !== true) {
-    return nextPayload;
+    return speechFallback();
   }
 
   const mode = config.mode;
@@ -228,11 +226,7 @@ export async function maybeApplyTtsToPayloadCore(
       } catch (error) {
         if (error instanceof AgentHarnessModelRequestPolicyError) {
           logVerbose("TTS: a policy blocked this text; skipping audio.");
-          const fallback = applyExplicitSpeechVisibleFallback(
-            nextPayload,
-            params.channel,
-            explicitTtsText,
-          );
+          const fallback = speechFallback();
           return fallback === nextPayload
             ? nextPayload
             : setReplyPayloadMetadata(fallback, { ttsTextFallback: true });
@@ -298,5 +292,5 @@ export async function maybeApplyTtsToPayloadCore(
 
   const latency = Date.now() - ttsStart;
   logVerbose(`TTS: conversion failed after ${latency}ms.`);
-  return applyExplicitSpeechVisibleFallback(nextPayload, params.channel, explicitTtsText);
+  return speechFallback();
 }

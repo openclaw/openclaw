@@ -119,7 +119,7 @@ const ttsMocks = vi.hoisted(() => ({
   }),
 }));
 
-const ttsCapabilityMocks = vi.hoisted(() => ({ captionedFinalText: false }));
+const ttsCapabilityMocks = vi.hoisted(() => ({ captionedFinalText: false, autoMode: "always" }));
 
 const mediaUnderstandingMocks = vi.hoisted(() => ({
   attachmentRoots: vi.fn<(roots: readonly string[] | undefined) => void>(),
@@ -214,7 +214,7 @@ vi.mock("../../tts/captioned-final-eligibility.js", async () => {
 vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../tts/tts-settings.js")>()),
   resolveTtsSettingsSnapshot: () => ({
-    autoMode: "always",
+    autoMode: ttsCapabilityMocks.autoMode,
   }),
 }));
 
@@ -395,6 +395,7 @@ describe("tryDispatchAcpReplyCore", () => {
     messageActionMocks.runMessageAction.mockReset();
     ttsMocks.maybeApplyTtsToPayload.mockReset();
     ttsCapabilityMocks.captionedFinalText = false;
+    ttsCapabilityMocks.autoMode = "always";
     mediaUnderstandingMocks.attachmentRoots.mockClear();
     mediaUnderstandingMocks.applyMediaUnderstanding.mockReset();
     acpAttachmentBuffers.clear();
@@ -2001,6 +2002,114 @@ describe("tryDispatchAcpReplyCore", () => {
     });
     expect(dispatcherCall(dispatcher.sendFinalReply).text).toBe("Private ACP speech.");
     expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      autoMode: "off",
+      mode: "final",
+      text: "[[tts:text]]Private.[[/tts:text]]",
+      final: "Private.",
+    },
+    { autoMode: "off", mode: "all", text: "[[tts:text]]Private.[[/tts:text]]", final: "Private." },
+    {
+      autoMode: "inbound",
+      mode: "final",
+      text: "[[tts:text]]Private.[[/tts:text]]",
+      final: "Private.",
+    },
+    {
+      autoMode: "off",
+      mode: "final",
+      text: "[[tts:text]]Private.[[/tts:text]]Done.",
+      block: "Done.",
+    },
+  ] as const)(
+    "delivers ACP text without tags when speech does not run: $autoMode $mode",
+    async ({ autoMode, mode, text, ...expected }) => {
+      ttsCapabilityMocks.autoMode = autoMode;
+      mockVisibleTextTurn(text);
+      const { dispatcher } = createDispatcher();
+      await runDispatch({
+        bodyForAgent: "reply",
+        cfg: liveConfig({
+          auto: autoMode,
+          mode,
+        }),
+        dispatcher,
+        ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+      });
+      const sent = (send: typeof dispatcher.sendFinalReply) =>
+        vi.mocked(send).mock.calls.map(([payload]) => payload.text);
+      expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalled();
+      expect(sent(dispatcher.sendBlockReply)).toEqual("block" in expected ? [expected.block] : []);
+      expect(sent(dispatcher.sendFinalReply)).toEqual("final" in expected ? [expected.final] : []);
+    },
+  );
+
+  it("speaks a speech-only ACP block in all mode", async () => {
+    ttsCapabilityMocks.autoMode = "tagged";
+    mockVisibleTextTurn("[[tts:text]]Private.[[/tts:text]]");
+    ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
+      mediaUrl: "https://example.com/private.opus",
+      spokenText: "Private.",
+    });
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "tagged", mode: "all" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ kind: "final" }),
+    );
+    expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
+    expect(vi.mocked(dispatcher.sendFinalReply).mock.calls.map(([payload]) => payload)).toEqual([
+      expect.objectContaining({ mediaUrl: "https://example.com/private.opus" }),
+    ]);
+  });
+
+  it("puts the response prefix before the words of a speech-only ACP reply", async () => {
+    ttsCapabilityMocks.autoMode = "off";
+    mockVisibleTextTurn("[[tts:text]]Private.[[/tts:text]]");
+    const delivered: Array<string | undefined> = [];
+    const dispatcher = createReplyDispatcher({
+      responsePrefix: "[Bot]",
+      deliver: async (payload) => {
+        delivered.push(payload.text);
+      },
+    });
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "off" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+    expect(delivered).toEqual(["[Bot] Private."]);
+  });
+
+  it("keeps every word of an unclosed ACP speech block when speech is off", async () => {
+    ttsCapabilityMocks.autoMode = "off";
+    mockVisibleTextTurn("Intro. [[tts:text]]The answer.");
+    const delivered: string[] = [];
+    const dispatcher = createReplyDispatcher({
+      deliver: async (payload) => {
+        delivered.push(payload.text ?? "");
+      },
+    });
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "off" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+    expect(delivered.join("")).toBe("Intro. The answer.");
   });
 
   const notSent = new PlatformMessageNotDispatchedError("offline", { cause: undefined });

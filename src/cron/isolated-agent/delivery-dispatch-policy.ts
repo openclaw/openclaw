@@ -18,6 +18,7 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { hasScheduledNextRunAtMs } from "../service/jobs-scheduling.js";
@@ -220,7 +221,9 @@ export async function maybeApplyTtsToCronPayloads(params: {
       accountId: params.delivery.accountId,
     }))
   ) {
-    return params.payloads;
+    return params.payloads.map((payload) =>
+      renderReplyWithoutSpeech(payload, params.delivery.channel),
+    );
   }
   const { maybeApplyTtsToPayload } = await ttsRuntimeLoader.load();
   return await Promise.all(

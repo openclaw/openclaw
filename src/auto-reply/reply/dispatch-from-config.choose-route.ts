@@ -15,7 +15,7 @@ import {
   cleanDeferredFinalText,
   mergeDeferredFinalText,
 } from "../../tts/captioned-final.js";
-import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
+import { dropBareResponsePrefix, renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
   copyReplyPayloadMetadata,
@@ -208,7 +208,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       payload,
     );
   };
-  const cleanDeferredFinalDirectives = await shouldCleanTtsDirectiveText(captionedFinalTtsContext);
   type BlockDelivery = { outcome: ReplyDispatchDeliveryOutcome; pending?: boolean };
   const blockDeliveryOutcomes = new Map<string, Array<Promise<BlockDelivery>>>();
   const recordBlockOutcome = (payload: ReplyPayload, outcome: Promise<BlockDelivery>) => {
@@ -275,7 +274,12 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     payload: ReplyPayload,
     abortSignal?: AbortSignal,
   ): Promise<BlockDelivery | undefined> => {
-    const outcomes = blockDeliveryOutcomes.get(createBlockReplyContentKey(payload));
+    const visibleText = cleanDeferredFinalText(payload.text);
+    const outcomes =
+      blockDeliveryOutcomes.get(createBlockReplyContentKey(payload)) ??
+      (visibleText.trim()
+        ? blockDeliveryOutcomes.get(createBlockReplyContentKey({ ...payload, text: visibleText }))
+        : undefined);
     if (!outcomes || abortSignal?.aborted) {
       return undefined;
     }
@@ -366,9 +370,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         })
       : payload;
     const deferredVisibleText = shouldAttachDeferredText
-      ? cleanDeferredFinalDirectives
-        ? cleanDeferredFinalText(deferredRawText)
-        : deferredRawText
+      ? cleanDeferredFinalText(deferredRawText)
       : undefined;
     let appliedTtsPayload = payload;
     if (!options.skipTts && payload.isReasoning !== true && payload.isCommentary !== true) {
@@ -387,7 +389,12 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     const ttsPayload = shouldAttachDeferredText
       ? copyReplyPayloadMetadata(appliedTtsPayload, {
           ...appliedTtsPayload,
-          text: deferredVisibleText || undefined,
+          text: resolveSendableOutboundReplyParts(appliedTtsPayload).hasMedia
+            ? deferredVisibleText || undefined
+            : dropBareResponsePrefix(
+                deferredVisibleText ?? "",
+                getReplyPayloadMetadata(ttsInputPayload)?.responsePrefix,
+              ) || renderReplyWithoutSpeech(ttsInputPayload, deliveryChannel).text,
         })
       : appliedTtsPayload;
     throwIfFinalDeliveryAborted();

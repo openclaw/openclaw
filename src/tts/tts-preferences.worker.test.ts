@@ -17,7 +17,7 @@ import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js"
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
-import { shouldAttemptTtsPayload, shouldCleanTtsDirectiveText } from "./tts-config.js";
+import { shouldAttemptTtsPayload } from "./tts-config.js";
 import { prepareTtsPreferences } from "./tts-preferences.js";
 import { updateTtsPrefsAsync } from "./tts-settings-write-worker.js";
 import { setTtsMaxLength } from "./tts-settings-writes.js";
@@ -173,7 +173,6 @@ it("carries the worker-read path through delivery and plugin prompts without cal
       expect(syncReads.mock.calls.filter(([file]) => file === firstPath)).toHaveLength(1);
       syncReads.mockClear();
       expect(await shouldAttemptTtsPayload(input)).toBe(true);
-      expect(await shouldCleanTtsDirectiveText(input)).toBe(true);
       expect(await buildHint(cfg, "main", { preparedTtsPreferences })).toContain(
         "Keep spoken text ≤321 chars",
       );

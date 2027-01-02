@@ -164,9 +164,14 @@ function classifyTtsTag(body: string): "hidden-open" | "hidden-close" | "tts" | 
   return "other";
 }
 
-export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCleaner {
+const TTS_TAG_PREFIX = /^\[\[\s*(?:\/\s*)?(?:$|t$|tt$|tts\s*(?:$|:|\]))/iu;
+
+export function createTtsDirectiveTextStreamCleaner(
+  options: { keepUnclosedText?: boolean } = {},
+): TtsDirectiveTextStreamCleaner {
   let pending = "";
   let insideHiddenTextBlock = false;
+  let hiddenSource = "";
   let inlineCode = createInlineCodeState();
   let fence: FenceScanState = {};
   const trackVisibleText = (
@@ -182,6 +187,7 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
     push(text: string): string {
       const input = pending + text;
       pending = "";
+      hiddenSource += insideHiddenTextBlock ? text : "";
       let output = "";
       let index = 0;
 
@@ -206,6 +212,17 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
         }
 
         const tagEnd = input.indexOf("]]", tagStart + 2);
+        const nextTag = input.indexOf("[[", tagStart + 1);
+        if (
+          (tagEnd === -1 || (nextTag !== -1 && nextTag < tagEnd)) &&
+          !TTS_TAG_PREFIX.test(input.slice(tagStart))
+        ) {
+          if (!insideHiddenTextBlock) {
+            output += trackVisibleText(input.slice(index, tagStart + 1));
+          }
+          index = tagStart + 1;
+          continue;
+        }
         if (tagEnd === -1) {
           if (!insideHiddenTextBlock) {
             output += trackVisibleText(input.slice(index, tagStart));
@@ -231,6 +248,7 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
 
         if (tag === "hidden-open") {
           insideHiddenTextBlock = true;
+          hiddenSource = input.slice(tagEnd + 2);
         } else if (tag === "hidden-close") {
           insideHiddenTextBlock = false;
         } else if (tag === "tts" && !insideHiddenTextBlock) {
@@ -246,8 +264,12 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
       return output;
     },
     flush(): string {
-      const tail = insideHiddenTextBlock ? "" : pending;
+      const unclosedText = options.keepUnclosedText
+        ? extractTtsDirectiveFacts(hiddenSource).cleanedText
+        : "";
+      const tail = insideHiddenTextBlock ? unclosedText : pending;
       pending = "";
+      hiddenSource = "";
       insideHiddenTextBlock = false;
       inlineCode = createInlineCodeState();
       fence = {};

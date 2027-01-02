@@ -1,3 +1,4 @@
+import type { PartialReplyPayload } from "../auto-reply/get-reply-options.types.js";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import { createTtsDirectiveTextStreamCleaner } from "./directive-facts.js";
 
@@ -16,12 +17,40 @@ export function mergeDeferredFinalText(streamedText: string, finalText?: string)
   return `${streamed}\n${final}`;
 }
 
-export function cleanDeferredFinalText(text: string | undefined): string {
+export function cleanDeferredFinalText(
+  text: string | undefined,
+  options?: Parameters<typeof createTtsDirectiveTextStreamCleaner>[0],
+): string {
   if (!text) {
     return "";
   }
-  const cleaner = createTtsDirectiveTextStreamCleaner();
+  const cleaner = createTtsDirectiveTextStreamCleaner(options);
   return `${cleaner.push(text)}${cleaner.flush()}`;
+}
+
+export function withCleanPartialReplies<Result>(
+  onPartialReply: ((payload: PartialReplyPayload) => Result) | undefined,
+) {
+  return (
+    onPartialReply &&
+    ((payload: PartialReplyPayload) => {
+      let cleaned: { text: string | undefined } | undefined;
+      return onPartialReply({
+        get text() {
+          if (!cleaned) {
+            const { text } = payload;
+            cleaned = {
+              text: text?.includes("[[")
+                ? createTtsDirectiveTextStreamCleaner().push(text).trim()
+                : text,
+            };
+          }
+          return cleaned.text;
+        },
+        mediaUrls: payload.mediaUrls,
+      });
+    })
+  );
 }
 
 export function buildCaptionedFinalTextFallback(payload: ReplyPayload): ReplyPayload {
