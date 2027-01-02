@@ -1,9 +1,13 @@
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type {
   ErrorShape,
   SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveLiteralCatalogModel } from "../../agents/model-catalog-lookup.js";
 import { resolveConfiguredCyberAccessProgram } from "../../agents/model-extra-params.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import {
   resolveSessionModelRef,
   resolveSessionSubmittedModelRef,
@@ -17,6 +21,7 @@ import type { SessionEntryCanonicalReplacement } from "../../config/sessions/ses
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
+import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
@@ -81,12 +86,6 @@ type ArchiveTransition = Awaited<ReturnType<typeof prepareSessionPatchArchiveTra
 export async function executeSessionPatchMutations(params: ExecuteSessionPatchMutationsParams) {
   const { client } = params;
   const timing = params.diagnostics?.scope("preflight");
-  let personalModelSelection: UserModelAccountSelection | undefined;
-  try {
-    personalModelSelection = await preparePersonalModelSelection(params, params.patch.model);
-  } catch (error) {
-    return { ok: false as const, error: unexpectedPatchError(params.targets[0]?.key ?? "", error) };
-  }
   const getCurrentConfig = params.context.getRuntimeConfig;
   const cfg = getCurrentConfig();
   const operatorCreation = resolveOperatorSessionCreation(client);
@@ -210,10 +209,63 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     preparedByIndex[index] = preparedTarget;
   }
 
+  const newWait = (authoritySignal?: AbortSignal) =>
+    createSessionModelCatalogWait(
+      [
+        params.signal,
+        client?.connectionSignal,
+        authoritySignal,
+        client?.internal?.operatorRunAuthority?.signal,
+        client?.internal?.operatorAccessAuthority?.signal,
+      ],
+      "The session was not changed",
+    );
+  const catalogWait = newWait();
+  const catalogs = createSessionPatchCatalogPreparation(
+    async (agentId) =>
+      catalogWait.run(
+        () => params.context.loadGatewayModelCatalogSnapshot({ agentId }),
+        (await params.operatorAuthority)?.authority.signal,
+      ),
+    params.diagnostics,
+  );
+  let personalModelSelection: UserModelAccountSelection | undefined;
+  const raw = params.patch.model;
+  const profile = raw && splitTrailingAuthProfile(raw).profile;
+  if (raw && profile && isUserModelAuthProfileId(profile)) {
+    const ref = parseProviderModelRef(raw);
+    const ambiguous =
+      ref &&
+      Object.entries(cfg.models?.providers ?? {}).some(
+        ([provider, config]) =>
+          normalizeProviderId(provider) === normalizeProviderId(ref.provider) &&
+          config?.models.some((model) => model.id === ref.model),
+      );
+    const snapshots = ambiguous
+      ? await Promise.all(prepared.map(({ targetAgentId }) => catalogs.prepare(targetAgentId)))
+      : undefined;
+    const accountTargets = prepared.filter((_target, index) => {
+      const catalog = snapshots?.[index];
+      return (
+        !catalog ||
+        (catalog.ok && !resolveLiteralCatalogModel(raw, catalog.value.entries, cfg.auth?.profiles))
+      );
+    });
+    if (accountTargets.length) {
+      try {
+        personalModelSelection = await preparePersonalModelSelection(params, raw);
+      } catch (error) {
+        for (const { index, key } of accountTargets) {
+          outcomes[index] = { ok: false, error: unexpectedPatchError(key, error) };
+        }
+      }
+    }
+  }
+
   await using preparation = await sessionPatchExpectations.prepareSessionPatchTargets({
     cfg,
     getCurrentConfig,
-    prepared,
+    prepared: prepared.filter(({ index }) => !outcomes[index]),
     targets: params.targets,
     placementChecks,
     outcomes,
@@ -227,23 +279,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     operatorAuthority,
     prepared: activePrepared,
   } = preparation;
-
-  const newWait = () =>
-    createSessionModelCatalogWait(
-      [
-        params.signal,
-        client?.connectionSignal,
-        operatorAuthority?.signal,
-        client?.internal?.operatorRunAuthority?.signal,
-        client?.internal?.operatorAccessAuthority?.signal,
-      ],
-      "The session was not changed",
-    );
-  const catalogWait = newWait();
-  const catalogs = createSessionPatchCatalogPreparation(
-    (agentId) => catalogWait.run(() => params.context.loadGatewayModelCatalogSnapshot({ agentId })),
-    params.diagnostics,
-  );
 
   if (activePrepared.length > 0) {
     const releaseArchiveDrains = async () => {
@@ -491,13 +526,17 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           agentId: target.targetAgentId,
                           patch: target.fullPatch,
                           entry: projected.entry,
+                          requestedProfile: projected.requestedProfile,
                           expectedEntry: existingEntry,
                           callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
                           hydrateThinkingCatalog: false,
                           waitForRuntimeChoice:
-                            params.targets.length > 1 ? newWait().run : catalogWait.run,
+                            params.targets.length > 1
+                              ? newWait(operatorAuthority?.signal).run
+                              : (operation) =>
+                                  catalogWait.run(operation, operatorAuthority?.signal),
                           validateModelSelection: projected.validateModelSelection,
                           placement: { context: params.context, sessionKey: primaryKey },
                         });

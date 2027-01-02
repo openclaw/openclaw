@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -19,6 +20,7 @@ import {
   requiresAgentHarnessPluginSelection,
   resolveAgentHarnessOwnerPluginIds,
 } from "../agents/harness/runtime-plugin-load-plan.js";
+import { resolveLiteralCatalogModel } from "../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
@@ -130,14 +132,19 @@ type SessionPatchProjectionParams = {
 };
 
 type SessionPatchProjectionResult =
-  | { ok: true; entry: SessionEntry; validateModelSelection?: () => ErrorShape | undefined }
+  | {
+      ok: true;
+      entry: SessionEntry;
+      requestedProfile?: string;
+      validateModelSelection?: () => ErrorShape | undefined;
+    }
   | { ok: false; error: ErrorShape };
 
 type SessionPatchPreparation =
   | { kind: "complete"; result: SessionPatchProjectionResult }
   | {
       kind: "model-catalog";
-      finish: (catalog: ModelCatalogSnapshot | undefined) => SessionPatchProjectionResult;
+      finish: (catalog: ModelCatalogSnapshot | undefined) => Promise<SessionPatchProjectionResult>;
     };
 
 export async function prepareSessionsPatchEntry(
@@ -166,21 +173,40 @@ export async function prepareSessionsPatchEntry(
     : undefined;
   const pinnedProfile =
     "model" in params.patch && params.existingEntry?.authProfileOverride?.trim();
-  const recordedProvider =
-    pinnedProfile && !splitTrailingAuthProfile(params.patch.model ?? "").profile
-      ? await prepareAuthProfileProvider({
-          agentDir: resolveAgentDir(params.cfg, sessionAgentId),
-          profileId: pinnedProfile,
-        })
-      : undefined;
-  const projection = projectSessionPatchSteps(params, acpMeta, recordedProvider);
+  const preparePinned = (profileId: string) =>
+    prepareAuthProfileProvider({
+      agentDir: resolveAgentDir(params.cfg, sessionAgentId),
+      profileId,
+    });
+  const raw = params.patch.model ?? "";
+  const { profile } = splitTrailingAuthProfile(raw);
+  const profiles = {
+    recordedProvider: pinnedProfile && !profile ? await preparePinned(pinnedProfile) : undefined,
+    storedPin: false,
+  };
+  const projection = projectSessionPatchSteps(params, acpMeta, profiles);
   const first = projection.next();
   if (first.done) {
     return { kind: "complete", result: first.value };
   }
   return {
     kind: "model-catalog",
-    finish: (catalog) => {
+    finish: async (catalog) => {
+      const literal =
+        profile &&
+        catalog &&
+        resolveLiteralCatalogModel(raw, catalog.entries, params.cfg.auth?.profiles);
+      if (literal && profile) {
+        if (!isUserModelAuthProfileId(profile)) {
+          const { provider } = await preparePinned(profile);
+          profiles.storedPin = Boolean(
+            provider && normalizeProviderId(provider) === literal.provider,
+          );
+        }
+        if (pinnedProfile && !profiles.storedPin) {
+          profiles.recordedProvider = await preparePinned(pinnedProfile);
+        }
+      }
       const completed = projection.next(catalog);
       if (!completed.done) {
         throw new Error("Session patch preparation requested the catalog more than once");
@@ -209,7 +235,7 @@ export async function projectSessionsPatchEntry(
 function* projectSessionPatchSteps(
   params: SessionPatchProjectionParams,
   acpMeta: SessionAcpMeta | undefined,
-  recordedProvider: { provider: string | undefined } | undefined,
+  profiles: { recordedProvider?: { provider: string | undefined }; storedPin: boolean },
 ): Generator<void, SessionPatchProjectionResult, ModelCatalogSnapshot | undefined> {
   const { cfg, storeKey, patch, creation } = params;
   const now = Date.now();
@@ -241,6 +267,7 @@ function* projectSessionPatchSteps(
   };
   let loadedModelCatalog: ModelCatalogSnapshot | undefined;
   let validateModelSelection: (() => ErrorShape | undefined) | undefined;
+  let requestedProfile: string | undefined;
   let catalogPrepared = false;
   function* loadPreparedModelCatalogForPatch(): Generator<
     void,
@@ -569,6 +596,7 @@ function* projectSessionPatchSteps(
         agentId: sessionAgentId,
         catalog,
         raw: trimmed,
+        storedPin: profiles.storedPin,
         defaultProvider:
           (statusModelPatch && next.providerOverride?.trim()) || selectionDefault?.provider,
         defaultModel: selectionDefault?.model,
@@ -579,6 +607,7 @@ function* projectSessionPatchSteps(
         return invalid(resolved.error);
       }
       selection = resolved;
+      requestedProfile = resolved.profile;
       selection.isDefault = shouldClearSessionModelPin(selection, next, {
         cfg,
         agentId: sessionAgentId,
@@ -603,7 +632,8 @@ function* projectSessionPatchSteps(
       }
       if (
         typeof patch.agentRuntime === "string" &&
-        splitTrailingAuthProfile(raw ?? "").model !== `${selection.provider}/${selection.model}`
+        (selection.profile ? splitTrailingAuthProfile(raw ?? "").model : raw?.trim()) !==
+          `${selection.provider}/${selection.model}`
       ) {
         return invalid("agentRuntime requires an explicit provider/model selection using full IDs");
       }
@@ -676,7 +706,7 @@ function* projectSessionPatchSteps(
         selection,
         explicitDefaultSelection: selection.isDefault,
         profileOverride: selection.profile,
-        recordedProvider,
+        recordedProvider: profiles.recordedProvider,
         markLiveSwitchPending: statusModelPatch || raw !== null,
       });
       if (raw === null && !statusModelPatch) {
@@ -779,5 +809,10 @@ function* projectSessionPatchSteps(
       return { ok: false, error };
     }
   }
-  return { ok: true, entry: next, ...(validateModelSelection ? { validateModelSelection } : {}) };
+  return {
+    ok: true,
+    entry: next,
+    ...(requestedProfile ? { requestedProfile } : {}),
+    ...(validateModelSelection ? { validateModelSelection } : {}),
+  };
 }

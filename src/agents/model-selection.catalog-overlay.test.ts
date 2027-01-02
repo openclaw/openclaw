@@ -30,6 +30,28 @@ import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
 
 afterEach(() => vi.restoreAllMocks());
 
+it("shows an exact literal ID alongside another provider's wildcard", () => {
+  const catalog = [
+    { provider: "demo", id: "x", name: "Base" },
+    { provider: "demo", id: "x@test", name: "Test" },
+    { provider: "other", id: "base", name: "Default" },
+  ];
+  const policy = createModelVisibilityPolicyWithFallbacks({
+    cfg: {
+      agents: {
+        defaults: { model: "other/base", modelPolicy: { allow: ["demo/x@test", "other/*"] } },
+      },
+    },
+    defaultProvider: "other",
+    defaultModel: "other/base",
+    fallbackModels: [],
+    manifestPlugins: [],
+    catalog,
+  });
+  const visible = policy.visibleCatalog({ catalog, defaultVisibleCatalog: catalog });
+  expect(visible.map((row) => row.id).toSorted()).toEqual(["base", "x@test"]);
+});
+
 type OverlayCase = [string, Partial<ModelDefinitionConfig>, boolean, ("api" | "baseUrl")?];
 
 const capturedRoute = { api: "openai-responses", baseUrl: "https://captured.example/v1" } as const;
