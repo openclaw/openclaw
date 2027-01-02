@@ -22,7 +22,7 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasLineCredentials } from "./account-helpers.js";
-import { resolveLineAccount } from "./accounts.js";
+import { resolveDefaultLineAccountId, resolveLineAccount } from "./accounts.js";
 import { messageAction, postbackAction, truncateLineActionLabel, type Action } from "./actions.js";
 import { createActionCard } from "./flex-templates/basic-cards.js";
 import { cardBox, cardText, createCardBubble, createCardTitle } from "./flex-templates/common.js";
@@ -32,6 +32,7 @@ import type { FlexBox, FlexBubble, FlexButton, FlexComponent } from "./flex-temp
 import { isLocalLineMediaSource } from "./media-url.js";
 import { inferLineTargetChatType } from "./messaging-target.js";
 import { buildLineQuestionPostbackData } from "./question-postback.js";
+import { attachLineReplyEvent } from "./reply-tokens.js";
 import { lineChannelDataSchema, type LineRichCard } from "./rich-message-schema.js";
 import type { LineQuickReplyItem } from "./types.js";
 
@@ -68,7 +69,12 @@ export const lineMessageActions: ChannelMessageActionAdapter = {
         }
       : { actions: [], capabilities: [], schema: null };
   },
-  prepareSendPayload: ({ payload }) => payload,
+  prepareSendPayload: ({ ctx, to, payload }) =>
+    attachLineReplyEvent(payload, {
+      accountId: ctx.accountId ?? resolveDefaultLineAccountId(ctx.cfg),
+      chatId: to,
+      messageId: String(ctx.toolContext?.currentMessageId),
+    }),
 };
 
 const LINE_QUICK_REPLY_LIMIT = 13;

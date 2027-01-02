@@ -55,7 +55,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     return deliver(
       { text: "an answer nobody will see" },
       {},
-      { ...LINE_QUOTA_ACCOUNT, replyTokenUsed: true },
+      { ...LINE_QUOTA_ACCOUNT, claimReplyToken: undefined },
     );
   }
 
@@ -118,17 +118,13 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       error: new Error("reply failed", { cause: new TypeError("fetch failed") }),
     },
   ])("does not replay a possibly accepted reply after $label", async ({ error }) => {
-    const onReplyError = vi.fn();
     const replyMessageLine = vi.fn().mockRejectedValue(error);
     const { pushMessagesLine } = createDeps({
       replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
     });
 
-    await expect(
-      deliver({ text: "do not duplicate this reply" }, {}, { onReplyError }),
-    ).rejects.toBe(error);
+    await expect(deliver({ text: "do not duplicate this reply" })).rejects.toBe(error);
     expect(replyMessageLine).toHaveBeenCalledOnce();
-    expect(onReplyError).not.toHaveBeenCalled();
     expect(pushMessagesLine).not.toHaveBeenCalled();
   });
 
@@ -136,21 +132,16 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     const error = new TypeError("fetch failed", {
       cause: Object.assign(new Error("getaddrinfo failed"), { code: "ENOTFOUND" }),
     });
-    const onReplyError = vi.fn();
     const replyMessageLine = vi.fn().mockRejectedValue(error);
     const { pushMessagesLine } = createDeps({
       replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
     });
 
-    await expect(
-      deliver({ text: "preserve the reply" }, {}, { onReplyError }),
-    ).resolves.toMatchObject({
+    await expect(deliver({ text: "preserve the reply" })).resolves.toMatchObject({
       status: "delivered",
-      replyTokenUsed: true,
       visibleReplySent: true,
     });
     expect(replyMessageLine).toHaveBeenCalledOnce();
-    expect(onReplyError).toHaveBeenCalledExactlyOnceWith(error);
     expect(pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
       "line:user:1",
       [{ type: "text", text: "preserve the reply" }],
@@ -176,20 +167,17 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       messageIds,
       visibleReplySent: true,
     });
-    const onReplyError = vi.fn();
     const replyMessageLine = vi.fn().mockRejectedValue(acceptedError);
     const { pushMessagesLine } = createDeps({
       replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
     });
 
-    await expect(deliver({ text }, {}, { onReplyError })).resolves.toMatchObject({
+    await expect(deliver({ text })).resolves.toMatchObject({
       status: "partial",
-      replyTokenUsed: true,
       visibleReplySent: true,
       error: acceptedError,
     });
     expect(replyMessageLine).toHaveBeenCalledOnce();
-    expect(onReplyError).not.toHaveBeenCalled();
     expect(pushMessagesLine).not.toHaveBeenCalled();
   });
 
@@ -203,11 +191,10 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliver({ text: "already delivered" }, {}, { replyToken: undefined });
+    const result = await deliver({ text: "already delivered" }, {}, { claimReplyToken: undefined });
 
     expect(result).toMatchObject({
       status: "partial",
-      replyTokenUsed: false,
       visibleReplySent: true,
       error: acceptedError,
     });
@@ -260,7 +247,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    await expect(deliverCard(lineData, "Choose one", { replyToken: undefined })).rejects.toBe(
+    await expect(deliverCard(lineData, "Choose one", { claimReplyToken: undefined })).rejects.toBe(
       quotaError,
     );
     expect(pushMessagesLine).toHaveBeenCalledTimes(1);
@@ -291,9 +278,9 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    await expect(deliverCard(lineData, "do not duplicate", { replyToken: undefined })).rejects.toBe(
-      ambiguousFailure,
-    );
+    await expect(
+      deliverCard(lineData, "do not duplicate", { claimReplyToken: undefined }),
+    ).rejects.toBe(ambiguousFailure);
     expect(pushMessagesLine).toHaveBeenCalledOnce();
   });
 
@@ -309,7 +296,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliverCard(lineData, undefined, { replyToken: undefined });
+    const result = await deliverCard(lineData, undefined, { claimReplyToken: undefined });
 
     expect(result).toMatchObject({ status: "partial", visibleReplySent: true });
     expectPush(pushMessagesLine, 2, [
@@ -326,7 +313,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliverCard(lineData, "six chunks", { replyToken: undefined });
+    const result = await deliverCard(lineData, "six chunks", { claimReplyToken: undefined });
 
     expect(result).toMatchObject({ status: "partial", visibleReplySent: true });
     expectPush(
@@ -379,7 +366,6 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       ]);
       expect(result).toMatchObject({
         status: rejectPush ? "partial" : "delivered",
-        replyTokenUsed: true,
         visibleReplySent: true,
       });
     },
@@ -436,7 +422,6 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       ]);
       expect(result).toMatchObject({
         status: "partial",
-        replyTokenUsed: true,
         visibleReplySent: true,
       });
       if (result.status !== "partial" || !isChannelPartialDeliveryError(result.error)) {
@@ -475,7 +460,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       const result = await deliver(
         { text: "caption", mediaUrl: "https://example.test/image.png" },
         {},
-        { replyToken: undefined },
+        { claimReplyToken: undefined },
       );
 
       expect(pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
@@ -488,7 +473,9 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       }
       expect(result.error.cause).toBe(preparation);
       if (withReceipt) {
-        expect(result.error.deliveryResult.receipt).toBe(pushed.receipt);
+        expect(result.error.deliveryResult.receipt?.parts).toMatchObject([
+          { platformMessageId: "caption-id", kind: "text" },
+        ]);
       }
       expect(result.error.deliveryResult).toMatchObject({
         visibleReplySent: true,
@@ -507,7 +494,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliverCard(lineData, "six chunks", { replyToken: undefined });
+    const result = await deliverCard(lineData, "six chunks", { claimReplyToken: undefined });
 
     expect(result).toMatchObject({ status: "partial", visibleReplySent: true });
     expectPush(pushMessagesLine, 1, [

@@ -1,5 +1,5 @@
 export { chunkLineText, processLineMessage } from "./markdown-to-line.js";
-export { pushMessageLine, pushMessagesLine } from "./send.js";
+export { pushMessageLine, pushMessagesLine, replyMessageLine } from "./send.js";
 export {
   buildTemplateMessageFromPayload,
   createFlexMessage,

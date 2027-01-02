@@ -672,7 +672,7 @@ it.each(["direct", "auto-reply", "location only"] as const)(
         cfg: LINE_TEST_CFG,
         accountId: "default",
         to,
-        replyToken: undefined,
+        claimReplyToken: undefined,
         payload: { text, replyToId },
         lineData: line,
       });
@@ -924,7 +924,7 @@ it.each(["direct", "auto-reply", "standalone"] as const)(
       await deliverLineAutoReply({
         ...baseDeliveryParams,
         ...context,
-        replyToken: undefined,
+        claimReplyToken: undefined,
         payload: { text, mediaUrl, replyToId },
         lineData: line,
       });
@@ -1048,7 +1048,7 @@ it.each(["direct push", "auto-reply"] as const)(
           cfg: LINE_TEST_CFG,
           accountId: "default",
           to,
-          replyToken: undefined,
+          claimReplyToken: undefined,
           payload: { text },
           lineData: line,
         }),
@@ -1097,11 +1097,11 @@ it.each(["direct push", "reply then push"] as const)(
           cfg: LINE_TEST_CFG,
           accountId: "default",
           to,
-          replyToken: "rejected-rich-reply",
+          claimReplyToken: () => "rejected-rich-reply",
           payload: { text, replyToId },
           lineData: {},
         }),
-      ).resolves.toMatchObject({ status: "partial", replyTokenUsed: true, visibleReplySent: true });
+      ).resolves.toMatchObject({ status: "partial", visibleReplySent: true });
     }
     expect(requests.map(({ path }) => path)).toEqual([
       ...(route === "direct push" ? [] : ["/v2/bot/message/reply"]),

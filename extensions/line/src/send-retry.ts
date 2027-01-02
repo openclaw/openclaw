@@ -55,18 +55,13 @@ export function lineReplyFailureAction(error: unknown): "push" | "tail-only" | "
     candidate.cause,
     candidate.error,
   ]);
-  if (
-    candidates.some(
-      (candidate) =>
-        isChannelPartialDeliveryError(candidate) || readErrorName(candidate) === "AbortError",
-    )
-  ) {
+  if (candidates.some((candidate) => readErrorName(candidate) === "AbortError")) {
     return "stop";
   }
   const network = new Set(
     candidates.map((candidate) => classifyTransientNetworkErrorCode(extractErrorCode(candidate))),
   );
-  if (network.has("ambiguous")) {
+  if (network.has("ambiguous") || candidates.some(isChannelPartialDeliveryError)) {
     return "tail-only";
   }
   if (findLineHttpError(error)) {

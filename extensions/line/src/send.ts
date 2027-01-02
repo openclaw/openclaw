@@ -259,6 +259,44 @@ function resolveLineReceiptKind(type: Message["type"] | undefined) {
   }
 }
 
+async function sendMessagesLine(
+  destination: { to: string } | { replyToken: string },
+  messages: Message[],
+  opts: LinePushOpts,
+): Promise<Omit<LineSendResult, "chatId">> {
+  const { account, token } = resolveLineMessagingAccount(opts);
+  const normalizedMessages = applyLineQuoteToken(messages, opts.quoteToken).map(
+    normalizeLineMessage,
+  );
+  const chatId = "to" in destination ? destination.to : undefined;
+  const operation = chatId === undefined ? "reply" : "push";
+
+  const response = await sendLineProviderMessages(
+    operation,
+    token,
+    { ...destination, messages: normalizedMessages },
+    opts,
+    operation === "push" ? randomUUID() : undefined,
+  );
+  const { messageId, messageIds } = resolveLineProviderMessageIds(response, operation);
+  const receipt = createMessageReceiptFromOutboundResults({
+    results: messageIds.map((providerMessageId) => ({
+      channel: "line",
+      messageId: providerMessageId,
+      ...(chatId === undefined ? {} : { chatId, conversationId: chatId }),
+      meta: { messageCount: messages.length },
+    })),
+  });
+  for (const [index, part] of receipt.parts.entries()) {
+    const message = normalizedMessages[normalizedMessages.length === 1 ? 0 : index];
+    part.kind = resolveLineReceiptKind(message?.type);
+  }
+
+  recordLineOutboundActivity(account.accountId, { messageIds, receipt });
+
+  return { messageId, receipt };
+}
+
 export async function pushMessagesLine(
   to: string,
   messages: Message[],
@@ -267,40 +305,8 @@ export async function pushMessagesLine(
   if (messages.length === 0) {
     throw new Error("Message must be non-empty for LINE sends");
   }
-
-  const { account, token } = resolveLineMessagingAccount(opts);
   const chatId = normalizeTarget(to);
-  const normalizedMessages = applyLineQuoteToken(messages, opts.quoteToken).map(
-    normalizeLineMessage,
-  );
-  const retryKey = randomUUID();
-
-  const response = await sendLineProviderMessages(
-    "push",
-    token,
-    { to: chatId, messages: normalizedMessages },
-    opts,
-    retryKey,
-  );
-  const { messageId, messageIds } = resolveLineProviderMessageIds(response, "push");
-  const receipt = createMessageReceiptFromOutboundResults({
-    results: messageIds.map((providerMessageId) => ({
-      channel: "line",
-      messageId: providerMessageId,
-      chatId,
-      conversationId: chatId,
-      meta: { messageCount: messages.length },
-    })),
-  });
-  for (const [index, part] of receipt.parts.entries()) {
-    const message = normalizedMessages[normalizedMessages.length === 1 ? 0 : index];
-    part.kind = resolveLineReceiptKind(message?.type);
-  }
-  const result: LineSendResult = { messageId, chatId, receipt };
-
-  recordLineOutboundActivity(account.accountId, { messageIds, receipt: result.receipt });
-
-  return result;
+  return { ...(await sendMessagesLine({ to: chatId }, messages, opts)), chatId };
 }
 
 export async function pushMessageLine(
@@ -345,19 +351,8 @@ export async function replyMessageLine(
   replyToken: string,
   messages: Message[],
   opts: LinePushOpts,
-): Promise<void> {
-  const { account, token } = resolveLineMessagingAccount(opts);
-  const normalizedMessages = applyLineQuoteToken(messages, opts.quoteToken).map(
-    normalizeLineMessage,
-  );
-  const response = await sendLineProviderMessages(
-    "reply",
-    token,
-    { replyToken, messages: normalizedMessages },
-    opts,
-  );
-  const { messageIds } = resolveLineProviderMessageIds(response, "reply");
-  recordLineOutboundActivity(account.accountId, { messageIds });
+): Promise<Omit<LineSendResult, "chatId">> {
+  return await sendMessagesLine({ replyToken }, messages, opts);
 }
 
 export async function showLoadingAnimation(chatId: string, opts: LineClientOpts): Promise<void> {

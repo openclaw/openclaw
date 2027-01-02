@@ -118,7 +118,7 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 - Markdown is stripped; code blocks and tables become Flex cards when possible.
 - A push combines up to five message objects per request. A card, caption, and image passed to LINE together count as one monthly message per recipient, not three. Parts the Gateway hands off separately count separately. [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
 - If an attachment cannot be prepared, OpenClaw sends the usable parts. If LINE definitively rejects rich content with HTTP 400, OpenClaw tries the remaining text and quick replies without the rich content, then stops. It reports partial delivery if anything was sent. It does not resend accepted batches or start a text fallback when delivery is uncertain.
-- If a reply-token request may already have reached LINE, OpenClaw does not push the same batch. It can still send text and quick replies that were never attempted; if those arrive, it reports partial delivery. A new pairing code is the exception: unless LINE confirmed the reply, OpenClaw pushes the code once more, so it can arrive twice.
+- If a reply-token request may already have reached LINE, OpenClaw does not push the same batch. It still pushes the rest of the answer, which was never attempted, and reports partial delivery if LINE accepted any of it. A new pairing code is the exception: unless LINE confirmed the reply, OpenClaw pushes the code once more, so it can arrive twice.
 - The loading animation shows only in one-to-one chats.
 - `channels.line.historyLimit` sets how many group messages are included as context (per account: `channels.line.accounts.<accountId>.historyLimit`). Fallback: `messages.groupChat.historyLimit`, then 50. Max 200. `0` disables the extra context.
 - `channels.line.mediaMaxMb` (default 10) caps media. Inbound media is saved under `~/.openclaw/media/inbound/`.
@@ -262,7 +262,7 @@ To send local files, set `gateway.publicOrigin` to the Gateway's public HTTPS or
   `channelSecret` matches the LINE console.
 - **No inbound events:** run `openclaw channels status --probe`. It reports whether the webhook URL is registered and **Use webhook** is on. If both are, confirm the path matches `channels.line.webhookPath` and LINE can reach the Gateway.
 - **Media download errors:** raise `channels.line.mediaMaxMb`.
-- **Pushes refused with HTTP 429:** this can be a rate limit or the monthly quota. Run `openclaw channels status --channel line --probe --json`; `quota` shows `used` and `limit` (missing means unknown). Replies do not use the monthly push allowance. See [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
+- **Pushes refused with HTTP 429:** this can be a rate limit or the monthly quota. Run `openclaw channels status --channel line --probe --json`; `quota` shows `used` and `limit` (missing means unknown). Replies do not use the monthly push allowance. The first answer to a message is a reply, including one sent with the `message` tool; later messages in that turn, and answers after the reply token expires, are pushes. See [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
 - **Bot silently skips messages:** look for `line: spooled update <id> ... dead-lettered` and its reason in `openclaw logs`. Fix the cause, then list and resubmit ([Inbound dead letters](/cli/channels#inbound-dead-letters)):
 
   ```bash

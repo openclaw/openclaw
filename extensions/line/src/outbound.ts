@@ -16,6 +16,7 @@ import { buildLineMediaMessage } from "./outbound-media.js";
 import { deliverLinePushBatches } from "./push-recovery.js";
 import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
 import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
+import { claimLineReplyToken, dropEmptyLineReply, readLineReplyEvent } from "./reply-tokens.js";
 import {
   createLineQuickReply,
   LINE_PRESENTATION_CAPABILITIES,
@@ -34,6 +35,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
   textChunkLimit: LINE_TEXT_LIMIT,
   resolveEffectiveTextChunkLimit: resolveLineTextLimit,
   sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
+  normalizePayload: ({ payload }) => dropEmptyLineReply(payload),
   presentationCapabilities: LINE_PRESENTATION_CAPABILITIES,
   renderPresentation: ({ payload, presentation, sourcePresentation, ctx }) =>
     renderLinePresentation(payload, presentation, ctx.to, sourcePresentation),
@@ -171,6 +173,11 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
           location,
         }),
         preparationError: mediaError,
+        claimReplyToken: () => claimLineReplyToken(readLineReplyEvent(payload)),
+        reply: async (token, batch) => ({
+          ...(await outboundRuntime.replyMessageLine(token, batch, sendOptions)),
+          chatId: to,
+        }),
         push: (batch) => outboundRuntime.pushMessagesLine(to, batch, sendOptions),
         onAccepted: (accepted) =>
           onDeliveryResult?.(createEmptyChannelResult("line", { ...accepted })),

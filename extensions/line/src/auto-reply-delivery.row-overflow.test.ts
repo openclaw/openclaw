@@ -17,7 +17,7 @@ async function deliverTable(text: string) {
   ];
   expect(allMessages.some((m) => m.type === "flex" && m.altText === "Table")).toBe(false);
   const texts = allMessages.filter((m) => m.type === "text").map((m) => m.text);
-  return { result, texts };
+  return { replyMessageLine, texts };
 }
 
 describe("row-overflow table delivery boundary", () => {
@@ -25,9 +25,9 @@ describe("row-overflow table delivery boundary", () => {
     const rows = Array.from({ length: 15 }, (_, i) => `| Item${i + 1} | $${i + 1}.00 |`).join("\n");
     const markdown = `Header\n\n| Name | Price |\n|---|---|\n${rows}\n\nFooter`;
 
-    const { result, texts } = await deliverTable(markdown);
+    const { replyMessageLine, texts } = await deliverTable(markdown);
+    expect(replyMessageLine).toHaveBeenCalledOnce();
     const allText = texts.join(" ");
-    expect(result.replyTokenUsed).toBe(true);
     for (let i = 1; i <= 15; i++) {
       expect(allText).toContain(`Item${i}`);
     }

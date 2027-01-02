@@ -204,7 +204,7 @@ describe("deliverLineAutoReply", () => {
       cfg: LINE_TEST_CFG,
       accountId: "acc",
     });
-    expect(result).toEqual({ status: "delivered", replyTokenUsed: true, visibleReplySent: true });
+    expect(result).toEqual({ status: "delivered", visibleReplySent: true });
   });
 
   it("uses fallback text for quick-reply-only payloads", async () => {
@@ -213,7 +213,6 @@ describe("deliverLineAutoReply", () => {
 
     const result = await deliver({ text: "", channelData: { line: lineData } }, lineData);
 
-    expect(result.replyTokenUsed).toBe(true);
     expect(replyMessageLine).toHaveBeenCalledWith(
       ...replyArgs([
         {

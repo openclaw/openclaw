@@ -3,19 +3,19 @@ import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
-  type ChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeLineMessage } from "./actions.js";
 import { getLineAttachmentUrl, intactLineAttachmentText } from "./attachment-link.js";
 import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
 import { withoutLineQuoteTokens } from "./quote-tokens.js";
-import { isDefinitiveLineBadRequest } from "./send-retry.js";
+import { isDefinitiveLineBadRequest, lineReplyFailureAction } from "./send-retry.js";
 import { boundLineTextMessages } from "./text-limit.js";
 import type { LineSendResult } from "./types.js";
 
 type Message = messagingApi.Message;
 
-export function getLineRecoveryText(
+function getLineRecoveryText(
   candidates: readonly Message[],
   textLimit: number,
 ): messagingApi.TextMessage[] {
@@ -47,30 +47,40 @@ export function getLineRecoveryText(
 export async function deliverLinePushBatches(params: {
   messages: readonly Message[];
   textLimit: number;
-  preparationError?: Error;
+  preparationError?: unknown;
+  claimReplyToken?: () => string | undefined;
+  reply?: (replyToken: string, batch: Message[]) => Promise<LineSendResult>;
   push: (batch: Message[]) => Promise<LineSendResult>;
   onAccepted?: (result: LineSendResult) => void | Promise<void>;
 }): Promise<LineSendResult> {
   const accepted: LineSendResult[] = [];
-  const acceptedDelivery = (partial?: ChannelPartialDeliveryError["deliveryResult"]) => {
-    const delivery = createAcceptedChannelDeliveryResult({
-      results: accepted,
-      deliveryResults: partial ? [partial] : undefined,
-    });
+  const evidence: Partial<LineSendResult>[] = [];
+  let firstError: unknown;
+  const acceptedDelivery = () => {
+    const delivery = createAcceptedChannelDeliveryResult({ results: evidence });
     delivery.receipt.parts = delivery.receipt.parts.map((part, index) => ({ ...part, index }));
     return delivery;
   };
 
-  const pushBatches = async (messages: readonly Message[]) => {
+  const sendBatches = async (messages: readonly Message[], send = params.push) => {
     for (let i = 0; i < messages.length; i += 5) {
       const batch = messages.slice(i, i + 5);
       let result: LineSendResult;
       try {
-        result = await params.push(batch);
+        result = await send(batch);
       } catch (error) {
+        if (isChannelPartialDeliveryError(error)) {
+          firstError ??= error;
+          const deliveryResults = [error.deliveryResult];
+          evidence.push(createAcceptedChannelDeliveryResult({ deliveryResults }));
+          if (lineReplyFailureAction(error) !== "stop") {
+            continue;
+          }
+        }
         return { error, failedBatch: batch, unattemptedTail: messages.slice(i + batch.length) };
       }
       accepted.push(result);
+      evidence.push(result);
       try {
         await params.onAccepted?.(result);
       } catch (error) {
@@ -80,7 +90,32 @@ export async function deliverLinePushBatches(params: {
     return undefined;
   };
 
-  const failed = await pushBatches(boundLineTextMessages(params.messages, params.textLimit));
+  const failure = (error: unknown): unknown => {
+    const reported = (evidence.length > 0 && params.preparationError) || (firstError ?? error);
+    const partial = isChannelPartialDeliveryError(reported) ? reported : undefined;
+    return evidence.length === 0 || (partial && evidence.length === 1)
+      ? reported
+      : createChannelPartialDeliveryError(partial?.cause ?? reported, acceptedDelivery());
+  };
+
+  let pending: readonly Message[] = boundLineTextMessages(params.messages, params.textLimit);
+  const { reply } = params;
+  const replyToken = pending.length > 0 ? params.claimReplyToken?.() : undefined;
+  if (reply && replyToken) {
+    const failed = await sendBatches(pending.slice(0, 5), (batch) => reply(replyToken, batch));
+    const action = failed && lineReplyFailureAction(failed.error);
+    if (action === "stop") {
+      throw failure(failed?.error);
+    }
+    if (action === "push") {
+      logVerbose(`line: reply token failed, falling back to push: ${String(failed?.error)}`);
+    } else {
+      firstError ??= failed?.error;
+      pending = pending.slice(5);
+    }
+  }
+
+  const failed = await sendBatches(pending);
   if (failed) {
     const { failedBatch, unattemptedTail } = failed;
     const recovery =
@@ -91,22 +126,12 @@ export async function deliverLinePushBatches(params: {
             params.textLimit,
           )
         : [];
-    const { error } = (await pushBatches(recovery)) ?? failed;
-    if (accepted.length) {
-      const partial = isChannelPartialDeliveryError(error) ? error : undefined;
-      throw createChannelPartialDeliveryError(partial?.cause ?? error, {
-        ...partial?.deliveryResult,
-        ...acceptedDelivery(partial?.deliveryResult),
-      });
-    }
-    throw error;
+    throw failure(((await sendBatches(recovery)) ?? failed).error);
   }
   const last = accepted.at(-1);
-  if (!last) {
-    throw new Error("Message must be non-empty for LINE sends");
-  }
-  if (params.preparationError) {
-    throw createChannelPartialDeliveryError(params.preparationError, acceptedDelivery());
+  const incomplete = firstError ?? params.preparationError;
+  if (!last || incomplete) {
+    throw failure(incomplete ?? new Error("Message must be non-empty for LINE sends"));
   }
   return accepted.length === 1 ? last : { ...last, receipt: acceptedDelivery().receipt };
 }
