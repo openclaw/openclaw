@@ -2,120 +2,60 @@
 import OpenClawKit
 import SwiftUI
 
-/// A short exchange over an idle composer, in the chat's own views, so it always shows the app's current theme.
-/// It fills the height it is given and takes no input.
 public struct OpenClawChatAppearanceSample: View {
-    private static let composerInset: CGFloat = 10
+    private let typography: OpenClawThemeTypography
+    private let text: Color
+    private let bubble: Color
 
-    private let agentName: String
-    private let userAccent: Color
-    @State private var width: CGFloat = 0
-
-    public init(agentName: String, userAccent: Color) {
-        self.agentName = agentName
-        self.userAccent = userAccent
+    public init(typography: OpenClawThemeTypography, text: Color, bubble: Color) {
+        self.typography = typography
+        self.text = text
+        self.bubble = bubble
     }
 
     public var body: some View {
-        Color.clear
-            .overlay(alignment: .top) { self.messages }
-            .overlay(alignment: .bottom) { self.composer }
-            .background { OpenClawChatTheme.background }
-            .clipped()
-            .onGeometryChange(for: CGFloat.self, of: \.size.width) { self.width = $0 }
-            .allowsHitTesting(false)
-    }
-
-    private var messages: some View {
-        let column = ChatColumnLayout(paneWidth: self.width)
-        return VStack(spacing: 24) {
-            self.message("user", String(localized: "Plan a quiet weekend in Lisbon"))
-            self.message("assistant", String(localized: """
-            Here’s a light plan for Saturday:
-
-            - **Morning:** coffee at the market, then the river walk
-            - **Lunch:** the small place on Rua das Flores, booked for 13:00
-            - **Afternoon:** the tile museum, open until 18:00
-            """))
-        }
-        .chatColumn(column)
-        .padding(.top, 16)
-        .fixedSize(horizontal: false, vertical: true)
-        .environment(\.openClawChatColumn, column)
-        .environment(\.openClawChatUserAccent, self.userAccent)
-        .environment(\.openClawAssistantIdentity, ChatAssistantIdentity(name: self.agentName))
-    }
-
-    private func message(_ role: String, _ text: String) -> some View {
-        ChatMessageBubble(
-            message: OpenClawChatMessage(
-                role: role,
-                content: [OpenClawChatMessageContent(
-                    type: "text", text: text, mimeType: nil, fileName: nil, content: nil)],
-                timestamp: nil),
-            style: .standard,
-            markdownVariant: .standard,
-            displayOptions: [],
-            contextWindowTokens: nil,
-            userMessageExpanded: false,
-            onToggleUserMessageExpanded: {},
-            inlineWidgetScope: ChatInlineWidgetScope(
-                modelID: ObjectIdentifier(Self.self),
-                sessionTarget: OpenClawChatSessionTarget(sessionKey: "main", agentID: nil),
-                sessionGeneration: 0),
-            mediaPlaybackAllowed: { false })
-    }
-
-    private var composer: some View {
-        CleanComposerPhoneLayout(expanded: false, trailingControlsSpanRow: false) {
-            ChatComposerPlaceholder(
-                text: String(format: String(localized: "Message %@"), self.agentName), compactText: nil)
-                .frame(
-                    maxWidth: .infinity, minHeight: CleanChatComposerMetrics.controlTouchSize, alignment: .leading)
-            CompactChatAttachmentLabel()
-            HStack(spacing: 0) {
-                ChatComposerMicSymbol.image()
-                    .font(OpenClawChatTypography.composerMicGlyph)
-                    .foregroundStyle(CleanChatComposerMetrics.footerInk)
-                    .frame(width: CleanChatComposerMetrics.glyphControlWidth)
-                ChatComposerPrimaryButton(
-                    role: .talk,
-                    send: .init(
-                        isEnabled: false,
-                        isReplyRunning: false,
-                        keepsReply: false,
-                        fill: CleanChatComposerMetrics.sendFill,
-                        disabledFill: CleanChatComposerMetrics.disabledSendFill,
-                        ink: CleanChatComposerMetrics.sendInk(enabled: true),
-                        borderOpacity: 0,
-                        queueModes: [],
-                        action: { _ in }),
-                    stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
-                    talkControl: OpenClawChatTalkControl(
-                        isEnabled: false,
-                        isListening: false,
-                        isSpeaking: false,
-                        isGatewayConnected: true,
-                        statusText: "",
-                        providerLabel: "",
-                        toggle: { _ in }),
-                    sessionKey: "",
-                    controlSize: CleanChatComposerMetrics.controlTouchSize,
-                    visualSize: CleanChatComposerMetrics.primaryVisualSize)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                self.question("Plan a quiet weekend in Lisbon")
+                VStack(alignment: .leading, spacing: 7) {
+                    self.prose("Here’s a light plan for Saturday:")
+                    self.item("**Morning:** coffee at the market, then the river walk")
+                    self.item("**Lunch:** the small place on Rua das Flores, booked for 13:00")
+                    self.item("**Afternoon:** the tile museum, open until 18:00")
+                }
+                self.question("What about Sunday?")
+                self.prose("Take the early train to Sintra and start at the palace.")
             }
+            .foregroundStyle(self.text)
+            .lineSpacing(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .chatColumn(margin: 16)
+            .padding(.vertical, 24)
         }
-        .modifier(CleanChatComposerSurface(
-            cornerRadius: CleanChatComposerMetrics.cornerRadius(expanded: false), usesSystemGlassEdge: true))
-        .padding(Self.composerInset)
-        .background(alignment: .bottom) {
-            // The reply runs out under the composer, as it does in the chat.
-            OpenClawChatTheme.background
-                .mask(LinearGradient(
-                    stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.6)],
-                    startPoint: .top,
-                    endPoint: .bottom))
-                .frame(height: 120)
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func prose(_ text: LocalizedStringKey) -> some View {
+        Text(text)
+            .font(OpenClawChatTypography.themed(
+                self.typography.chatBody, size: OpenClawChatTypography.bodySize, weight: .regular, relativeTo: .body))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func question(_ text: LocalizedStringKey) -> some View {
+        self.prose(text)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 9)
+            .background(self.bubble, in: .rect(cornerRadius: 20))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func item(_ text: LocalizedStringKey) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            self.prose("•").opacity(0.55).accessibilityHidden(true)
+            self.prose(text)
         }
+        .padding(.leading, 6)
     }
 }
 #endif
