@@ -95,6 +95,7 @@ const SUPPORTED_ASPECT_RATIOS = [
   "16:9",
   "21:9",
   "1:2",
+  "1:3",
   "4:1",
   "1:4",
   "8:1",
@@ -151,8 +152,7 @@ const ImageGenerateToolSchema = Type.Object({
   ),
   aspectRatio: Type.Optional(
     Type.String({
-      description:
-        "Aspect ratio: 1:1, 2:1, 20:9, 19.5:9, 2:3, 3:2, 2.35:1, 3:4, 4:3, 4:5, 5:4, 9:16, 9:19.5, 9:20, 16:9, 21:9, 1:2, 4:1, 1:4, 8:1, 1:8.",
+      description: `Aspect ratio: ${SUPPORTED_ASPECT_RATIOS.join(", ")}.`,
     }),
   ),
   resolution: Type.Optional(
@@ -216,10 +216,6 @@ const ImageGenerateToolSchema = Type.Object({
 
 const parseImageOption = createEnumOptionParser(ToolInputError);
 
-/**
- * Re-encodes provider images that exceed the media store cap so a paid generation is kept.
- * Fails only when no encoding fits, naming the generated image, its size and the cap.
- */
 async function fitGeneratedImagesToMaxBytes<
   T extends { buffer: Buffer; mimeType: string; fileName?: string },
 >(images: readonly T[], maxBytes: number): Promise<{ images: T[]; messages: string[] }> {
@@ -373,7 +369,6 @@ export function createImageGenerateTool(
       status: createImageGenerateStatusActionResult,
       generate: (params, signal) => {
         const model = readToolStringParam(params, "model");
-        // Generation may finish in a background task; carry the turn's admitted authority to it.
         const operatorAuthority = readOperatorToolRunAuthority();
         const deliveryMode = readToolStringParam(params, "deliveryMode");
         if (deliveryMode !== undefined && deliveryMode !== "review") {
@@ -490,6 +485,7 @@ export function createImageGenerateTool(
               workspaceDir: options?.workspaceDir,
               cwd: options?.cwd,
               fsPolicy: options?.fsPolicy,
+              mediaHostReadAllowed: options?.mediaHostReadAllowed,
               sandbox: sandboxConfig,
               ssrfPolicy: remoteMediaSsrfPolicy,
               signal,
@@ -597,6 +593,7 @@ export function createImageGenerateTool(
                   const result = await generateImage(
                     {
                       cfg: effectiveCfg,
+                      agentId: options?.requesterAgentId,
                       prompt,
                       agentDir: options?.agentDir,
                       modelOverride: model,

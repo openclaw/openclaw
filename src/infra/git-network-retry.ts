@@ -19,7 +19,6 @@ const log = createSubsystemLogger("git/network");
 const DEFAULT_RETRY_DELAYS_MS = [1_000];
 export const UPDATE_GIT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000] as const;
 
-/** Resolve owner-prepared Git argv without mistaking a global option value for a command. */
 export function gitCommandName(args: readonly string[]): string | undefined {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -44,7 +43,6 @@ export function gitCommandName(args: readonly string[]): string | undefined {
   return undefined;
 }
 
-/** Clone retries require destination cleanup by the clone owner, not this argv classifier. */
 export function retryableGitNetworkOperation(
   args: readonly string[],
 ): GitNetworkOperation | undefined {
@@ -79,7 +77,6 @@ function isTransientGitFailure(result: GitNetworkResult): boolean {
   );
 }
 
-/** Retry settled network reads within their original deadline and caller-owned admission. */
 export async function withGitNetworkRetry<T extends GitNetworkResult>(
   operation: GitNetworkOperation | undefined,
   options: {
@@ -92,22 +89,39 @@ export async function withGitNetworkRetry<T extends GitNetworkResult>(
   run: (timeoutMs: number | undefined) => Promise<T>,
 ): Promise<T> {
   const deadline = performance.now() + (options.timeoutMs ?? Infinity);
-  const attempt = (timeoutMs: number | undefined) => {
+  const cancelled = (prior: T): T => ({
+    ...prior,
+    code: null,
+    signal: null,
+    termination: "signal",
+  });
+  const attempt = (previousResult?: T) => {
+    let timeoutMs = options.timeoutMs;
     const start = () => {
+      // The starter can wait before invoking us. Recheck retries here so that
+      // waiting cannot grant extra time or restart a cancelled operation.
+      if (previousResult && options.signal?.aborted) {
+        return Promise.resolve(cancelled(previousResult));
+      }
       options.beforeRun?.();
+      if (previousResult && timeoutMs !== undefined) {
+        timeoutMs = Math.floor(deadline - performance.now());
+        if (timeoutMs <= 0) {
+          return Promise.resolve(previousResult);
+        }
+      }
       return run(timeoutMs);
     };
     return options.startRun ? options.startRun(start) : start();
   };
-  let result = await attempt(options.timeoutMs);
+  let result = await attempt();
   const delays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
-  const cancelled = (): T => ({ ...result, code: null, signal: null, termination: "signal" });
   for (const [index, delayMs] of delays.entries()) {
     if (!operation || !isTransientGitFailure(result)) {
       break;
     }
     if (options.signal?.aborted) {
-      return cancelled();
+      return cancelled(result);
     }
     if (deadline - performance.now() <= delayMs) {
       break;
@@ -123,18 +137,18 @@ export async function withGitNetworkRetry<T extends GitNetworkResult>(
       await sleepWithAbort(delayMs, options.signal);
     } catch (error) {
       if (options.signal?.aborted) {
-        return cancelled();
+        return cancelled(result);
       }
       throw error;
     }
     if (options.signal?.aborted) {
-      return cancelled();
+      return cancelled(result);
     }
     const remainingMs = Math.floor(deadline - performance.now());
     if (remainingMs <= 0) {
       break;
     }
-    result = await attempt(options.timeoutMs === undefined ? undefined : remainingMs);
+    result = await attempt(result);
   }
   return result;
 }

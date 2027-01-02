@@ -6,48 +6,32 @@ import type { ChatComposerProps } from "./chat-composer-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 const ChatQueue = lazy(() => import("./chat-composer-queue.tsx"), {
-  export: "renderChatQueueSolid",
+  export: "ComposerChatQueue",
 });
 const ComposerProgressCard = lazy(() => import("./chat-composer-progress-card.tsx"), {
   export: "ComposerProgressCard",
 });
 
-export function ComposerQueue(view: { composer: ChatComposerProps; showAbortableUi: boolean }) {
-  const canAct = () =>
-    view.composer.connected && view.composer.canSend && !view.composer.submitDisabledReason;
+export function ComposerQueue(view: { composer: ChatComposerProps; disabledReasonId?: string }) {
   return (
-    <Show
-      when={
-        view.composer.queue.length ||
-        view.composer.displayQueue?.length ||
-        view.composer.queuedEdit?.source
-      }
-    >
-      <ChatLazyBoundary>
-        <ChatQueue
-          queue={view.composer.queue}
-          displayQueue={view.composer.displayQueue}
-          connected={view.composer.connected}
-          offline={view.composer.offline}
-          canAbort={view.showAbortableUi}
-          canRemoveServerQueued={canAct()}
-          onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
-          onQueueSteer={canAct() ? view.composer.onQueueSteer : undefined}
-          onQueueMove={view.composer.onQueueMove}
-          queuePaused={view.composer.queuePaused}
-          onQueueResume={canAct() ? view.composer.onQueueResume : undefined}
-          onQueueClear={view.composer.onQueueClear}
-          queuedEdit={view.composer.queuedEdit}
-          onQueueRemove={view.composer.onQueueRemove}
-          onQueueCopy={view.composer.onQueueCopy}
-        />
-      </ChatLazyBoundary>
-    </Show>
+    <div class="chat-queue-live" aria-live="polite">
+      <Show
+        when={
+          view.composer.queue.length ||
+          view.composer.displayQueue?.length ||
+          view.composer.hiddenPausedCount ||
+          view.composer.queuedEdit?.source
+        }
+      >
+        <ChatLazyBoundary>
+          <ChatQueue composer={view.composer} disabledReasonId={view.disabledReasonId} />
+        </ChatLazyBoundary>
+      </Show>
+    </div>
   );
 }
 
 export function ComposerInputScope(props: { children: import("@solidjs/web").JSX.Element }) {
-  // This scope retains one native input subtree, including its focus and undo history.
   const initialChildren = untrack(() => props.children);
   return initialChildren;
 }

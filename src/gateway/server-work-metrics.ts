@@ -1,6 +1,6 @@
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import {
-  createGatewayActiveWorkSnapshot,
+  readGatewayRunWork,
   type GatewayActiveWorkInspectors,
 } from "../infra/gateway-active-work.js";
 import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
@@ -14,13 +14,10 @@ import type { SubsystemLogger } from "../logging/subsystem.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createGatewayServerActiveWorkInspectors } from "./server-active-work.js";
-import { createVisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
-import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
+import { createVisibleActiveSessionRunCounts } from "./session-active-run-counts.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
-import { createSessionRowSelection } from "./session-row-selection.js";
 
-/** Share the server's activity view with maintenance and the lifetime-owned exporter source. */
 export function startGatewayActiveWork(
   runtime: {
     gatewayRequestContext: GatewayRequestContext;
@@ -34,7 +31,6 @@ export function startGatewayActiveWork(
   return inspectors;
 }
 
-/** Projects existing owner facts after changes; scraping never acquires session rows. */
 export function startGatewayWorkMetrics(params: {
   context: Pick<GatewayRequestContext, "sessionRowProjectionOwner" | "resolveGatewayContext">;
   inspectors: Partial<GatewayActiveWorkInspectors>;
@@ -45,6 +41,7 @@ export function startGatewayWorkMetrics(params: {
   let scheduled: ReturnType<typeof setImmediate> | undefined;
   let pending: Promise<void> | undefined;
   let unsubscribeSessionChanges: (() => void) | undefined;
+  const countRuns = createVisibleActiveSessionRunCounts(params.context.resolveGatewayContext);
   publishGatewayWorkMetrics(undefined);
   const needed = () => areDiagnosticsEnabledForProcess() && hasGatewayWorkMetricsListeners();
 
@@ -54,6 +51,7 @@ export function startGatewayWorkMetrics(params: {
     }
     const projection = getSessionRowProjection(params.context);
     if (!projection) {
+      countRuns.clear();
       return;
     }
     await projection.withSelectionPreparation(async () => {
@@ -63,45 +61,8 @@ export function startGatewayWorkMetrics(params: {
           return;
         }
       } while (projection.needsSelectionPreparation());
-      const { cfg, scope, rowContext } = projection.state;
-      const projectRun = createVisibleActiveSessionRunProjector(
-        rowContext.projectedAgentRuns,
-        undefined,
-        params.context.resolveGatewayContext,
-        projection.physicalPaths,
-      );
-      const candidates = projection.selectEntries(
-        { candidateSessionIdsOrKeys: projectRun.candidateSessionIdsOrKeys(), sortBy: null },
-        true,
-      );
-      // Federation must pick the physical owner before archive and activity filtering.
-      const selection = createSessionRowSelection(cfg, scope({}), true, () => rowContext);
-      for (const row of candidates) {
-        selection.add(row);
-      }
-      const selected = selection.read(undefined, candidates);
-      const sessions = { running: 0, queued: 0 };
-      for (const [key] of selected.entries(false)) {
-        const row = selected.get(key)!;
-        if (row.selection.isCronRun || row.selection.isPhantom) {
-          continue;
-        }
-        const active = projectRun({
-          storePath: row.storeTarget.storePath,
-          requestedKey: row.key,
-          canonicalKey: row.key,
-          sessionId: row.entry.sessionId,
-          agentId: row.agentId,
-          defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, row.key),
-        });
-        if (active.active) {
-          sessions[active.status === "queued" ? "queued" : "running"]++;
-        }
-      }
-      const { agentRuns, chatRuns, queuedTurns } = createGatewayActiveWorkSnapshot(
-        params.inspectors,
-      ).counts;
-      publishGatewayWorkMetrics({ sessions, work: { agentRuns, chatRuns, queuedTurns } });
+      const sessions = countRuns.read(projection);
+      publishGatewayWorkMetrics({ sessions, work: readGatewayRunWork(params.inspectors) });
     });
   };
   const changed = () => {
@@ -112,6 +73,7 @@ export function startGatewayWorkMetrics(params: {
       if (unsubscribeSessionChanges) {
         unsubscribeSessionChanges();
         unsubscribeSessionChanges = undefined;
+        countRuns.clear();
         dirty = false;
         if (scheduled) {
           clearImmediate(scheduled);
@@ -121,7 +83,14 @@ export function startGatewayWorkMetrics(params: {
       }
       return;
     }
-    unsubscribeSessionChanges ??= sessionChanges.subscribe(changed);
+    if (!unsubscribeSessionChanges) {
+      const stopFacts = sessionChanges.subscribeProjection(countRuns.sessionChanged);
+      const stopNotifications = sessionChanges.subscribe(changed);
+      unsubscribeSessionChanges = () => {
+        stopFacts();
+        stopNotifications();
+      };
+    }
     dirty = true;
     if (scheduled || pending) {
       return;
@@ -133,6 +102,7 @@ export function startGatewayWorkMetrics(params: {
         pending = runWithMainThreadTask("gateway:work-metrics", refresh)
           .catch((error: unknown) => {
             if (!stopped) {
+              countRuns.clear();
               publishGatewayWorkMetrics(undefined);
               params.log.warn("Live work metric projection failed", { error });
             }
@@ -147,7 +117,12 @@ export function startGatewayWorkMetrics(params: {
     );
     scheduled.unref();
   };
-  const unsubscribeWorkChanges = onGatewayWorkMetricsChanged(changed);
+  const unsubscribeWorkChanges = onGatewayWorkMetricsChanged((change) => {
+    if (unsubscribeSessionChanges) {
+      countRuns.workChanged(change);
+    }
+    changed();
+  });
   gatewayWorkMetricsDemand.onChanged = changed;
   changed();
   return {
@@ -155,6 +130,7 @@ export function startGatewayWorkMetrics(params: {
     stop: async () => {
       stopped = true;
       unsubscribeSessionChanges?.();
+      countRuns.clear();
       unsubscribeWorkChanges();
       gatewayWorkMetricsDemand.onChanged = () => {};
       if (scheduled) {

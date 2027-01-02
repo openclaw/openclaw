@@ -1,4 +1,3 @@
-// Markdown Core owns block-aware incremental reasoning-tag partitioning.
 import {
   findNextLineEnding,
   isInsideCode,
@@ -7,7 +6,7 @@ import {
   parseReasoningTagName,
   reduceReasoningText,
   scanReasoningTags,
-  type ReasoningTagTextDelta,
+  type ReasoningTagTextDelta as ParsedDelta,
   type ReductionState,
 } from "./reasoning-tag-parser.js";
 
@@ -16,7 +15,7 @@ export {
   parseMarkdownOwnership,
   scanReasoningTags,
 } from "./reasoning-tag-parser.js";
-export type { ReasoningTagTextDelta } from "./reasoning-tag-parser.js";
+export type ReasoningTagTextDelta = ParsedDelta & { bufferedPrefixLength?: number };
 
 const MARKDOWN_CONTAINER_LINE_RE = /^(?: {0,3}(?:>|[-+*][\t ]|\d{1,9}[.)][\t ]))/mu;
 
@@ -29,7 +28,6 @@ function endsBlankBlock(text: string): boolean {
   } else {
     return false;
   }
-  // Walk only the final blank line; a forward suffix regex rescans growing paragraphs.
   while (text[cursor] === " " || text[cursor] === "\t") {
     cursor -= 1;
   }
@@ -64,17 +62,18 @@ function advancePendingTagProbe(probe: PendingTagProbe, text: string): void {
 export interface ReasoningTagTextPartitioner {
   markStrict(): void;
   push(chunk: string): ReasoningTagTextDelta[];
-  pushVisible(chunk: string): ReasoningTagTextDelta[];
+  pushVisible(chunk: string, bufferedPrefixLength?: number): ReasoningTagTextDelta[];
   flush(options?: { recoverUnclosed?: boolean }): ReasoningTagTextDelta[];
   hasPending(): boolean;
-  /** Whether more input can change buffered Markdown or reasoning-tag ownership. */
   hasPendingSyntax(): boolean;
   isInsideReasoning(): boolean;
 }
 
-/** Creates a block-incremental parser that emits only Markdown-stable text. */
-export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner {
+export function createReasoningTagTextPartitioner(settings?: {
+  markBufferedText?: boolean;
+}): ReasoningTagTextPartitioner {
   const reduction: ReductionState = { depth: 0, visibleEver: false };
+  let bufferedBefore = 0;
   let source = "";
   let endedBlankBlock = false;
   let blockStart = 0;
@@ -115,15 +114,59 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
     nonFinalCloseReparseUsed = false;
   };
 
-  const merge = (target: ReasoningTagTextDelta[], additions: ReasoningTagTextDelta[]) => {
+  const merge = (target: ReasoningTagTextDelta[], additions: ParsedDelta[], held: number) => {
+    let remaining = Math.max(0, held);
     for (const addition of additions) {
       const previous = target.at(-1);
+      const buffered = addition.kind === "text" ? Math.min(remaining, addition.text.length) : 0;
       if (previous?.kind === addition.kind) {
         previous.text += addition.text;
+        if (buffered > 0) {
+          previous.bufferedPrefixLength = (previous.bufferedPrefixLength ?? 0) + buffered;
+        }
       } else {
-        target.push({ ...addition });
+        target.push(buffered > 0 ? { ...addition, bufferedPrefixLength: buffered } : addition);
       }
+      remaining -= buffered;
     }
+  };
+
+  const mergeVisible = (output: ReasoningTagTextDelta[], text: string) => {
+    merge(output, [{ kind: "text", text }], bufferedBefore - emitted);
+  };
+
+  const visibleHeldLength = (
+    start: number,
+    end: number,
+    codeSpans: Array<[number, number]>,
+    tags?: ReturnType<typeof scanReasoningTags>["tags"],
+  ) => {
+    if (bufferedBefore <= start) {
+      return 0;
+    }
+    if (bufferedBefore >= end) {
+      return bufferedBefore;
+    }
+    const boundary = bufferedBefore - start;
+    let depth = reduction.depth;
+    let cursor = 0;
+    let visible = 0;
+    for (const tag of tags ?? scanReasoningTags(source.slice(start, end), false).tags) {
+      if (tag.index >= boundary) {
+        break;
+      }
+      if (isInsideCode(start + tag.index, codeSpans) || (tag.isClose && depth === 0)) {
+        continue;
+      }
+      if (depth === 0) {
+        visible += tag.index - cursor;
+      }
+      if (!tag.isSelfClosing) {
+        depth += tag.isClose ? -1 : 1;
+      }
+      cursor = tag.index + tag.text.length;
+    }
+    return visible + (depth === 0 ? Math.max(0, boundary - cursor) : 0);
   };
 
   const reduceSafePrefix = (
@@ -134,6 +177,12 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
   ) => {
     const scan = scanReasoningTags(source.slice(start, end), false);
     const reduceEnd = scan.pendingStart === undefined ? end : start + scan.pendingStart;
+    const held = visibleHeldLength(
+      start,
+      reduceEnd,
+      [],
+      scan.pendingStart === undefined ? scan.tags : undefined,
+    );
     merge(
       output,
       reduceReasoningText(source.slice(start, reduceEnd), [], reduction, {
@@ -141,6 +190,7 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
         mode: "visible",
         scope: "all",
       }),
+      held,
     );
     emitted = reduceEnd;
     fastPathCheckedThrough = reduceEnd;
@@ -164,45 +214,50 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       reduceSafePrefix(emitted, limit, limit, output);
       return;
     }
-    if (holdStart !== undefined || emitted >= limit) {
-      return;
-    }
-    // Reuse the incoming chunk so emitted slices do not retain each growing
-    // flattened source prefix through the caller's accumulated output.
-    const appendedStart = source.length - (appended?.length ?? 0);
-    const useAppended = appended !== undefined && emitted >= appendedStart;
-    const scanSource = useAppended ? appended : source;
-    const scanOffset = useAppended ? appendedStart : 0;
-    while (emitted < limit && holdStart === undefined) {
-      let special = -1;
-      for (let index = emitted; index < limit; index += 1) {
-        const char = scanSource.charAt(index - scanOffset);
-        if (char === "<" || char === "`") {
-          special = index;
-          break;
-        }
-      }
-      const end = special === -1 ? limit : special;
-      if (special !== -1 && source.charAt(special) === "`") {
-        heldBacktickStart = special;
-        holdStart = emitted;
+    if (holdStart !== undefined) {
+      if (
+        nonFinalFullParses === 0 ||
+        heldBacktickStart === undefined ||
+        holdStart > heldBacktickStart
+      ) {
         return;
       }
-      const text = scanSource.slice(emitted - scanOffset, end - scanOffset);
+      holdStart = undefined;
+    }
+    const start = emitted;
+    const appendedStart = source.length - (appended?.length ?? 0);
+    const scanText =
+      appended !== undefined && start >= appendedStart
+        ? appended.slice(start - appendedStart, limit - appendedStart)
+        : source.slice(start, limit);
+    while (emitted < limit && holdStart === undefined) {
+      const offset = emitted - start;
+      const tag = scanText.indexOf("<", offset);
+      const special = tag === -1 ? limit : start + tag;
+      const text = scanText.slice(offset, special - start);
+      if (heldBacktickStart === undefined) {
+        const tick = text.indexOf("`");
+        if (tick !== -1) {
+          heldBacktickStart = emitted + tick;
+          if (nonFinalFullParses === 0) {
+            holdStart = emitted;
+            return;
+          }
+        }
+      }
       if (text) {
-        merge(output, [{ kind: "text", text }]);
+        mergeVisible(output, text);
         if (text.trim()) {
           reduction.visibleEver = true;
         }
-        emitted = end;
+        emitted = special;
       }
-      if (special === -1) {
+      if (tag === -1) {
         return;
       }
-      const tail = source.slice(special, limit);
-      const parsed = parseReasoningTagAt(tail, 0, false);
+      const parsed = parseReasoningTagAt(scanText, tag, false);
       if (parsed.kind === "invalid") {
-        merge(output, [{ kind: "text", text: "<" }]);
+        mergeVisible(output, "<");
         reduction.visibleEver = true;
         emitted = special + 1;
         continue;
@@ -210,6 +265,9 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       holdStart = special;
       if (parsed.kind === "pending") {
         startPendingTagProbe(special, limit);
+        return;
+      }
+      if (heldBacktickStart !== undefined) {
         return;
       }
 
@@ -270,6 +328,7 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
           mode: strictMode ? "hide" : "visible",
           scope: "all",
         }),
+        bufferedBefore,
       );
     };
     if (end <= blockStart) {
@@ -284,13 +343,15 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
     }
     emitSafePrefix(end, output);
     if (holdStart !== undefined && holdStart < end) {
-      const held = source.slice(holdStart, end);
+      let tags: ReturnType<typeof scanReasoningTags>["tags"] = [];
       if (!final) {
         if (pendingTagProbe && !pendingTagProbe.resolved) {
           return;
         }
         pendingTagProbe = undefined;
-        const pendingStart = scanReasoningTags(held, false).pendingStart;
+        const scan = scanReasoningTags(source.slice(holdStart, end), false);
+        tags = scan.tags;
+        const pendingStart = scan.pendingStart;
         if (pendingStart !== undefined) {
           startPendingTagProbe(holdStart + pendingStart, end);
           return;
@@ -303,6 +364,7 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
         blockCodeSpans = ownership.codeSpans;
         blockRetainStart = ownership.retainStart;
       }
+      const held = visibleHeldLength(start, end, blockCodeSpans, tags);
       merge(
         output,
         reduceReasoningText(block, blockCodeSpans, reduction, {
@@ -312,11 +374,12 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
           scope: "all",
           start,
         }),
+        held,
       );
       emitted = end;
     } else if (emitted < end) {
       const text = source.slice(emitted, end);
-      merge(output, [{ kind: "text", text }]);
+      mergeVisible(output, text);
       if (text.trim()) {
         reduction.visibleEver = true;
       }
@@ -351,15 +414,20 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       !MARKDOWN_CONTAINER_LINE_RE.test(source.slice(blockRetainStart ?? 0)) &&
       !blockCodeSpans?.some(([, spanEnd]) => spanEnd === source.length)
     ) {
-      // A blank-terminated top-level block cannot gain code ownership from later input.
-      // Drop it so block-incremental parsing stays bounded; containers retain their prefix.
       compactCommittedSource(blockRetainStart ?? 0);
     }
   };
 
-  const consume = (appended: string, strict: boolean, final: boolean, recoverUnclosed = true) => {
+  const consume = (
+    appended: string,
+    strict: boolean,
+    final: boolean,
+    recoverUnclosed = true,
+    bufferedPrefixLength = 0,
+  ) => {
     strictMode ||= strict;
     const previousEndedBlankBlock = endedBlankBlock;
+    bufferedBefore = settings?.markBufferedText ? source.length + bufferedPrefixLength : 0;
     source += appended;
     if (appended) {
       endedBlankBlock =
@@ -382,7 +450,9 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
     if (pendingTagProbe?.resolved && holdStart !== undefined) {
       pendingTagProbe = undefined;
       holdStart = undefined;
-      heldBacktickStart = undefined;
+      if (heldBacktickStart !== undefined && heldBacktickStart >= emitted) {
+        heldBacktickStart = undefined;
+      }
     }
     const output: ReasoningTagTextDelta[] = [];
     if (final) {
@@ -390,6 +460,27 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
     } else {
       emitSafePrefix(source.length, output, appended);
       if (!strictMode && holdStart !== undefined && holdStart < source.length) {
+        const completedBlankBlock = endedBlankBlock;
+        const mayResolveHeldReasoning =
+          reduction.depth > 0 &&
+          !nonFinalCloseReparseUsed &&
+          (appended.includes("<") || appended.includes(">")) &&
+          scanReasoningTags(source.slice(holdStart), false).tags.some((tag) => tag.isClose);
+        const reusableCodeSpans =
+          nonFinalCodeSpansEnd === source.length ? nonFinalCodeSpans : undefined;
+        const mayCloseTopLevelBlock =
+          completedBlankBlock &&
+          !nonFinalOpenEndedCode &&
+          (appendedStartsTopLevelBlock ||
+            !MARKDOWN_CONTAINER_LINE_RE.test(source.slice(nonFinalRetainStart)));
+        if (
+          reusableCodeSpans === undefined &&
+          nonFinalFullParses >= 1 &&
+          !mayCloseTopLevelBlock &&
+          !mayResolveHeldReasoning
+        ) {
+          return output;
+        }
         const ownershipStart = heldBacktickStart ?? holdStart;
         const heldLineStart =
           Math.max(
@@ -411,7 +502,6 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
                   ? 2
                   : 1),
             ) === -1);
-        const completedBlankBlock = endedBlankBlock;
         const heldBacktick = heldBacktickStart !== undefined;
         let openingRunEnd = ownershipStart;
         while (source.charAt(openingRunEnd) === "`") {
@@ -424,26 +514,7 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
           : reduction.depth > 0
             ? appended.includes("<")
             : !heldBacktick || (hasLaterBacktick && terminatedBacktickTail) || completedBlankBlock;
-        const mayResolveHeldReasoning =
-          reduction.depth > 0 &&
-          !nonFinalCloseReparseUsed &&
-          (appended.includes("<") || appended.includes(">")) &&
-          scanReasoningTags(source.slice(holdStart), false).tags.some((tag) => tag.isClose);
-        const reusableCodeSpans =
-          nonFinalCodeSpansEnd === source.length ? nonFinalCodeSpans : undefined;
-        const mayCloseTopLevelBlock =
-          completedBlankBlock &&
-          !nonFinalOpenEndedCode &&
-          (appendedStartsTopLevelBlock ||
-            !MARKDOWN_CONTAINER_LINE_RE.test(source.slice(nonFinalRetainStart)));
-        if (
-          (shouldTryParser || mayResolveHeldReasoning) &&
-          !tableLookaheadPending &&
-          (reusableCodeSpans !== undefined ||
-            nonFinalFullParses < 1 ||
-            mayCloseTopLevelBlock ||
-            mayResolveHeldReasoning)
-        ) {
+        if ((shouldTryParser || mayResolveHeldReasoning) && !tableLookaheadPending) {
           if (!reusableCodeSpans) {
             nonFinalFullParses += 1;
           }
@@ -468,8 +539,6 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
               processEnd = source.length;
             } else if (stableCode && heldCodeSpan) {
               processEnd = heldCodeSpan[1];
-              // A block ends at its closing line. Only cross its line ending for an
-              // adjacent close; the next Markdown line may still become a table header.
               if (
                 mayResolveHeldReasoning &&
                 ownership?.regions.some((region) => region.block && region.end === processEnd)
@@ -499,6 +568,8 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
               if (stableTagSuffix) {
                 fastPathCodeSafe = true;
                 fastPathCheckedThrough = processEnd;
+              }
+              if (stableTagSuffix || source.charAt(processEnd) === "`") {
                 emitSafePrefix(source.length, output);
               }
             }
@@ -510,9 +581,9 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
         reduction.depth === 0 &&
         emitted === source.length &&
         endedBlankBlock &&
-        (!MARKDOWN_CONTAINER_LINE_RE.test(source.slice(nonFinalRetainStart)) ||
-          appendedStartsTopLevelBlock) &&
-        nonFinalFullParses < 1
+        (nonFinalFullParses < 1 || (heldBacktickStart !== undefined && !nonFinalOpenEndedCode)) &&
+        (appendedStartsTopLevelBlock ||
+          !MARKDOWN_CONTAINER_LINE_RE.test(source.slice(nonFinalRetainStart)))
       ) {
         nonFinalFullParses += 1;
         const ownership = parseMarkdownOwnership(source);
@@ -538,8 +609,8 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
     push(chunk) {
       return consume(chunk, true, false);
     },
-    pushVisible(chunk) {
-      return consume(chunk, false, false);
+    pushVisible(chunk, bufferedPrefixLength) {
+      return consume(chunk, false, false, true, bufferedPrefixLength);
     },
     flush(options) {
       return consume("", strictMode, true, options?.recoverUnclosed);

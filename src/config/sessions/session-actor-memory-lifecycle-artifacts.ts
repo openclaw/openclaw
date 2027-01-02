@@ -9,7 +9,6 @@ import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Selection stays with the memory owner; no transcript bodies cross this boundary. */
 export function planMemoryLifecycleArtifacts(
   context: SessionActorMemoryStorageContext,
   input: MemoryLifecycleArtifactInput,

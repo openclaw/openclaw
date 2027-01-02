@@ -1,4 +1,11 @@
+import { setTimeout } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  createMainThreadStallMonitor,
+  getMainThreadTaskName,
+  runWithMainThreadTask,
+} from "../infra/main-thread-stall.js";
+import { waitUntilAbort } from "../plugin-sdk/channel-lifecycle.core.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import {
@@ -6,10 +13,16 @@ import {
   createPluginCache,
   getScopedPluginCache,
 } from "./plugin-cache.js";
+import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { pluginInstanceInvocation, runCliPluginInspection } from "./plugin-instance-invocation.js";
-import { createOwnedTestInstance, createTestInstance } from "./plugin-instance.test-support.js";
+import {
+  createOwnedInstance,
+  createOwnedTestInstance,
+  createTestInstance,
+} from "./plugin-instance.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
+import { capturePluginLifecycleAuthority, markPluginRegistryActive } from "./registry-lifecycle.js";
 import {
   getPluginRuntimeGatewayRequestScope as getScope,
   withPluginRuntimeGatewayRequestScope,
@@ -50,6 +63,74 @@ it.each(["ordinary", "consumer"] as const)(
   },
 );
 
+it("names the plugin instead of the Gateway task that loaded it", async () => {
+  let now = 0;
+  const monitor = createMainThreadStallMonitor(() => now);
+  onTestFinished(() => monitor.stop());
+  const instance = createOwnedTestInstance("synthetic-poller");
+  await runWithMainThreadTask("scheduler:config", () =>
+    instance.run(async () => {
+      now += 300;
+      await setTimeout(1);
+      expect(getMainThreadTaskName()).toBe("plugin:synthetic-poller");
+    }),
+  );
+  expect(monitor.drain().stalls).toMatchObject([
+    { task: "plugin:synthetic-poller", elapsedMs: 300 },
+  ]);
+});
+
+it("keeps abort cleanup in its admitted call while the instance is quiesced", async () => {
+  const { instance, record, registry } = createOwnedInstance("abort-cleanup");
+  markPluginRegistryActive(registry);
+  const abort = new AbortController();
+  const finishCleanup = createDeferredCore();
+  const events: string[] = [];
+  let authority: ReturnType<typeof capturePluginLifecycleAuthority>;
+  let settled = false;
+  let pending: Promise<void> | undefined;
+  try {
+    pending = instance
+      .run(() => {
+        const call = pluginInstanceInvocation.getStore();
+        expect(call?.instance).toBe(instance);
+        authority = capturePluginLifecycleAuthority(registry, record, { admittedRuntime: true });
+        expect(authority?.()).toBe(true);
+        return waitUntilAbort(abort.signal, async () => {
+          expect(pluginInstanceInvocation.getStore()).toBe(call);
+          expect(authority?.()).toBe(true);
+          events.push("cleanup-start");
+          await finishCleanup.promise;
+          expect(pluginInstanceInvocation.getStore()).toBe(call);
+          expect(authority?.()).toBe(true);
+          events.push("cleanup-end");
+        });
+      })
+      .finally(() => {
+        settled = true;
+      });
+    void pending.catch(() => {});
+    instance.quiesce();
+    expect(authority?.()).toBe(false);
+    expect(() => instance.run(() => "fresh call")).toThrow(PluginInstanceUnavailableError);
+    expect(pluginInstanceInvocation.getStore()).toBeUndefined();
+    abort.abort();
+    expect(events).toEqual(["cleanup-start"]);
+    expect(settled).toBe(false);
+    finishCleanup.resolve();
+    await pending;
+    expect(events).toEqual(["cleanup-start", "cleanup-end"]);
+    await instance.dispose();
+    expect(authority?.()).toBe(false);
+    expect(() => instance.run(() => "late call")).toThrow(PluginInstanceUnavailableError);
+  } finally {
+    abort.abort();
+    finishCleanup.resolve();
+    await Promise.allSettled(pending ? [pending] : []);
+    await instance.dispose();
+  }
+});
+
 it("expires only the CLI inspection and still joins and reports actual cleanup", async () => {
   const instance = createOwnedTestInstance("cli-inspection");
   const resume = createDeferredCore();
@@ -80,7 +161,6 @@ it("expires only the CLI inspection and still joins and reports actual cleanup",
   try {
     const report = await runCliPluginInspection(instance, async (expire) => {
       raw = callback();
-      // The command reports its timeout without the returned promise settling.
       await Promise.resolve();
       expire();
       return "timed out";

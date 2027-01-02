@@ -25,7 +25,6 @@ function readSafeProcessSessionId(value: unknown): string | undefined {
   return sessionId;
 }
 
-/** Projects only bounded, typed process termination facts into terminal diagnostics. */
 export function buildProcessTerminalDiagnostic(
   toolName: string,
   args: Record<string, unknown>,

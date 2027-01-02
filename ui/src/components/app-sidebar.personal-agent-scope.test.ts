@@ -30,7 +30,6 @@ it("intersects selected owners with each agent and opens an unloaded agent's Hom
       status: "running",
     }),
   ];
-  // This flow follows a saved My sessions choice across agents.
   storeSidebarSessionOwnerFilter("ws://gateway.test", viewer.id, {
     ownerId: viewer.id,
     involvingMe: false,
@@ -61,7 +60,6 @@ it("intersects selected owners with each agent and opens an unloaded agent's Hom
 
     await visit(rows[0]!);
 
-    // A named owner with no sessions on the selected agent stays empty.
     await sidebar.sidebarMenus.preloadMenuRenderer();
     await selectSessionMenuValue(sidebar, "status:all");
     await selectSessionMenuValue(sidebar, "owner:other");
@@ -78,7 +76,6 @@ it("intersects selected owners with each agent and opens an unloaded agent's Hom
     const researchMenuItem = sidebar.querySelector<HTMLElement>(
       '.sidebar-agent-menu [data-value="agent:research"]',
     )!;
-    // The other agent has no loaded window under this owner/status selection.
     expect.soft(researchMenuItem.querySelector('[aria-label="Unread"]')).toBeNull();
     researchMenuItem.click();
     await vi.waitFor(() =>

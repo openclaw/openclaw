@@ -26,6 +26,7 @@ import {
 import { assertCurrentAgentSchemaMetadata } from "./openclaw-agent-db-schema-read.js";
 import { createAgentPostgresMigrations } from "./openclaw-agent-postgres-migrations.js";
 import { agentTranscriptSearchSchema } from "./openclaw-agent-search-schema.js";
+import { TRANSCRIPT_V2_POSTGRES_FRAGMENT } from "./openclaw-agent-transcript-v2-schema.js";
 import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { agentPostgresRuntime } from "./postgres-schema.generated/agent-runtime.js";
 import { agentSearchPostgresRuntime } from "./postgres-schema.generated/agent-search-runtime.js";
@@ -34,7 +35,6 @@ export function agentEngineInput() {
   return getDatabaseEngineInput("agent");
 }
 
-/** Enabled features prepare their definitions; the agent opener retains DDL custody. */
 export function admitAgentEngineSearchExtensions(
   db: EngineConnection,
   definitions: Readonly<Record<string, SearchSchema>>,
@@ -66,7 +66,6 @@ export function admitAgentEngineSearchExtensions(
   );
 }
 
-/** The floor a fresh store publishes; `check:schema-reader-floor` compares it with the policy. */
 const FRESH_AGENT_MIN_READER = agentReaderFloor(undefined, OPENCLAW_AGENT_SCHEMA_VERSION);
 
 export const agentEngineSchema: StoreSchema & { postgres: string } = {
@@ -75,7 +74,6 @@ export const agentEngineSchema: StoreSchema & { postgres: string } = {
   minReader: FRESH_AGENT_MIN_READER,
   sqlite: "",
   get postgres() {
-    // SQLite readers import this owner but never consume its PostgreSQL DDL or catalog.
     const value = `${agentPostgresRuntime.sql}\n${agentSearchPostgresRuntime.sql}`;
     Object.defineProperty(this, "postgres", {
       value,
@@ -87,10 +85,10 @@ export const agentEngineSchema: StoreSchema & { postgres: string } = {
   },
   postgresVectorDecoderVersion: 2,
   postgresVectorSearchVersion: 2,
-  postgresTextSearchVersion: 2,
+  postgresTextSearchVersion: 3,
+  postgresFragments: [TRANSCRIPT_V2_POSTGRES_FRAGMENT],
   search: agentTranscriptSearchSchema,
   get postgresMigrations() {
-    // SQLite workers never need historical PostgreSQL schemas. Materialize once on first use.
     const value = createAgentPostgresMigrations(agentEngineSchema.postgres);
     Object.defineProperty(this, "postgresMigrations", {
       value,
@@ -139,25 +137,21 @@ function admitAgentPostgres(
   if (!facts || metadata?.schemaVersion !== facts.version) {
     throw new Error("Agent database has no current PostgreSQL schema admission");
   }
-  // Engine admission verified the selected schema and reader floor, including on historical reads.
   assertCurrentAgentSchemaMetadata(
     metadata,
     agentId ?? metadata.agentId ?? "",
     pathname,
     Math.min(facts.version, agentEngineSchema.version),
   );
-  // Nested worker writes must see the identity anchor's completed native admission.
   admitSqliteSchema(db.anchor);
 }
 
-/** The existing agent owner retains the anchor and all execution/close custody. */
 export function openAgentEngineStore(
   anchor: DatabaseSync,
   agentId: string | undefined,
   pathname: string,
   existingOnly: boolean | "inspect" = false,
   closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never,
-  /** Short read-only leases may retain an idle PostgreSQL transport in this worker. */
   reusePostgresConnection = false,
 ) {
   if (agentId === undefined && !existingOnly) {
@@ -189,8 +183,6 @@ export function openAgentEngineStore(
       inspectSqlite,
       admitPostgres: (db, fresh) => admitAgentPostgres(db, agentId, pathname, fresh),
     });
-  // Publish the anchor only after PostgreSQL commits its schema and agent identity.
-  // A crash between commits can leave an unused initialized namespace, never an incomplete anchor.
   return input && !existingOnly && !retainedPostgres
     ? runSqliteImmediateTransactionSync(anchor, open)
     : open();

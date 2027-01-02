@@ -8,7 +8,7 @@ import { createDoctorHealthFlowContext } from "./doctor-health-contributions.tes
 
 afterEach(() => vi.restoreAllMocks());
 
-it("retains post-activation inspection selectors through retirement-only Doctor", async () => {
+it("reports no post-activation inspections from retirement-only update Doctor", async () => {
   const repair = vi.fn(async () => {});
   const inspect = vi.fn(async () => {});
   const inspection = createDoctorHealthContribution("doctor:test-inspection", "Inspection", {
@@ -31,7 +31,7 @@ it("retains post-activation inspection selectors through retirement-only Doctor"
   });
   await captureUpdateDoctorConfigWrites(ctx.configPath, async (capture) => {
     await runDoctorHealthContributions(ctx);
-    expect(capture.deferredInspectionCheckIds).toEqual(["core/doctor/test-inspection"]);
+    expect(capture.deferredInspectionCheckIds).toEqual([]);
   });
   expect(repair).toHaveBeenCalledOnce();
   expect(inspect).not.toHaveBeenCalled();

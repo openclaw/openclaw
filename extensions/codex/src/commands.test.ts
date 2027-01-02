@@ -1418,7 +1418,7 @@ describe("codex command", () => {
       }));
       const resolveCodexCliSessionForBindingOnNode = vi.fn(async () => ({
         node: { nodeId: "node-123", displayName: "mb-m5" },
-        session: listed ? { sessionId, cwd: "/repo", messageCount: 2 } : undefined,
+        session: listed ? { sessionId, cwd: "/repo ", messageCount: 2 } : undefined,
       }));
       await expectCommand(
         listed
@@ -1444,7 +1444,7 @@ describe("codex command", () => {
             nodeId: "node-123",
             sessionId,
             agentId: "main",
-            cwd: "/repo",
+            cwd: "/repo ",
           },
         });
       } else {
@@ -1979,6 +1979,46 @@ describe("codex command", () => {
       expect(readCodexComputerUseStatus).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    "computer-use status",
+    "computer-use status --marketplace-path /tmp/x",
+    "computeruse status --marketplace-path /tmp/x",
+    "computeruse install",
+  ])("refuses non-admin non-owner Computer Use command %s", async (command) => {
+    const readCodexComputerUseStatus = vi.fn(async () => computerUseReadyStatus());
+    const installCodexComputerUse = vi.fn(async () => computerUseReadyStatus());
+    const codexControlRequest = vi.fn();
+
+    const result = await runCommand(
+      command,
+      { readCodexComputerUseStatus, installCodexComputerUse, codexControlRequest },
+      { senderIsOwner: false, gatewayClientScopes: ["operator.write"] },
+    );
+
+    expect(result.text).toBe("Only an owner or operator.admin can inspect Codex host state.");
+    expect(readCodexComputerUseStatus).not.toHaveBeenCalled();
+    expect(installCodexComputerUse).not.toHaveBeenCalled();
+    expect(codexControlRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["owner", { senderIsOwner: true }],
+    ["operator.admin client", { senderIsOwner: false, gatewayClientScopes: ["operator.admin"] }],
+  ])("lets an %s check Computer Use with a marketplace path", async (_label, context) => {
+    const readCodexComputerUseStatus = vi.fn(async () => computerUseReadyStatus());
+
+    const result = await runCommand(
+      "computer-use status --marketplace-path /tmp/x",
+      { readCodexComputerUseStatus },
+      context,
+    );
+
+    expectResultText(result, "Computer Use: ready");
+    expect(mockArg(readCodexComputerUseStatus, 0, 0)).toMatchObject({
+      overrides: { marketplacePath: "/tmp/x" },
+    });
+  });
 
   it("rejects ambiguous Computer Use actions before setup checks", async () => {
     const readCodexComputerUseStatus = vi.fn(async () => computerUseReadyStatus());

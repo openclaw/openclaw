@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { spawn } from "node:child_process";
+import { tracingChannel } from "node:diagnostics_channel";
+import { once } from "node:events";
 import { root } from "@openclaw/fs-safe/root";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -8,6 +11,7 @@ import {
   getMainThreadTaskName,
   runWithMainThreadTask,
 } from "./main-thread-stall.js";
+import { recordWorkerMessage } from "./worker-message-metrics.js";
 
 const monitors: ReturnType<typeof createMainThreadStallMonitor>[] = [];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -28,7 +32,6 @@ function fixture(initial = 0) {
 }
 
 describe("main-thread stall attribution", () => {
-  // Bun has no V8 Promise continuation hooks.
   it.skipIf(Boolean(process.versions.bun))(
     "names a resumed fs-safe write without duplicating nested scopes",
     async () => {
@@ -58,6 +61,137 @@ describe("main-thread stall attribution", () => {
       ]);
     },
   );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "attributes a shared promise burst to its originating tasks and counts inbound worker traffic",
+    async () => {
+      vi.useFakeTimers();
+      const { monitor, elapse } = fixture();
+      recordWorkerMessage("task_reply", "from_worker");
+      monitor.setEventLoopSampling(true);
+      const gate = createDeferredCore();
+      const lists = runWithMainThreadTask("gateway:rpc:sessions.list", () =>
+        Array.from({ length: 6 }, () =>
+          gate.promise.then(() => {
+            runWithMainThreadTask("session-rows:consume", () => elapse(20));
+            elapse(140);
+          }),
+        ),
+      );
+      const history = runWithMainThreadTask("gateway:rpc:chat.history", () =>
+        Array.from({ length: 6 }, () => gate.promise.then(() => elapse(60))),
+      );
+      recordWorkerMessage("task_reply", "from_worker");
+      recordWorkerMessage("lifecycle", "from_worker");
+      recordWorkerMessage("task_input", "to_worker");
+      gate.resolve();
+      await Promise.all([...lists, ...history]);
+
+      expect(monitor.drain().stalls).toMatchObject([
+        {
+          task: "unattributed",
+          elapsedMs: 1_320,
+          composition: {
+            workerMessages: 2,
+            taskCalls: 8,
+            scopedSyncMs: 1_320,
+            origins: [
+              { task: "gateway:rpc:sessions.list", syncMs: 840, calls: 1, promiseContinuations: 6 },
+              { task: "gateway:rpc:chat.history", syncMs: 360, calls: 1, promiseContinuations: 6 },
+              { task: "session-rows:consume", syncMs: 120, calls: 6, promiseContinuations: 0 },
+            ],
+          },
+        },
+      ]);
+      elapse(1_200);
+      expect(monitor.drain().stalls).toMatchObject([
+        {
+          composition: { workerMessages: 0, taskCalls: 0, scopedSyncMs: 0, origins: [] },
+        },
+      ]);
+    },
+  );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "names a native child start after the task whose timer launched it",
+    async () => {
+      const { monitor, elapse } = fixture();
+      const slowStart = { start: () => void elapse(350) };
+      const channel = tracingChannel("child_process.spawn");
+      channel.subscribe(slowStart);
+      const start = async (command: string) => {
+        const child = spawn(command, ["--version"], { stdio: "ignore" });
+        await once(child, "close").catch(() => {});
+      };
+      try {
+        await runWithMainThreadTask(
+          "plugin:synthetic",
+          () =>
+            new Promise<void>((resolve) => {
+              setTimeout(() => void start(process.execPath).then(resolve), 1);
+            }),
+        );
+        await start("/nonexistent/openclaw-synthetic");
+        elapse(5_000);
+      } finally {
+        channel.unsubscribe(slowStart);
+      }
+      expect(monitor.drain().stalls).toMatchObject([
+        { task: "plugin:synthetic:native-spawn", elapsedMs: 350, taskMs: 350 },
+        { task: "process:spawn:native-spawn", elapsedMs: 350, taskMs: 350 },
+      ]);
+    },
+  );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "keeps the whole duration of a launch that already names its phase",
+    async () => {
+      const { monitor, elapse } = fixture();
+      const slowStart = { start: () => void elapse(300) };
+      const channel = tracingChannel("child_process.spawn");
+      channel.subscribe(slowStart);
+      try {
+        const child = runWithMainThreadTask(
+          "process:spawn",
+          () => {
+            elapse(40);
+            return spawn(process.execPath, ["--version"], { stdio: "ignore" });
+          },
+          "native",
+        );
+        await once(child, "close");
+      } finally {
+        channel.unsubscribe(slowStart);
+      }
+      expect(monitor.drain().stalls).toMatchObject([
+        { task: "process:spawn:native", elapsedMs: 340, taskMs: 340 },
+      ]);
+    },
+  );
+
+  it("bounds the reported task origins and keeps their work in the totals", () => {
+    vi.useFakeTimers();
+    const { monitor, elapse } = fixture();
+    monitor.setEventLoopSampling(true);
+    runWithMainThreadTask("scheduler:maintenance:transcript-facts:/synthetic/private.sqlite", () =>
+      elapse(200),
+    );
+    for (let index = 0; index < 40; index++) {
+      runWithMainThreadTask(`synthetic:${index}`, () => elapse(40));
+    }
+    const [stall] = monitor.drain().stalls;
+    expect(stall?.composition).toMatchObject({
+      taskCalls: 41,
+      scopedSyncMs: 1_800,
+      originsCapped: true,
+      origins: [
+        { task: "synthetic:0" },
+        { task: "synthetic:1" },
+        { task: "synthetic:2" },
+        { task: "synthetic:3" },
+      ],
+    });
+  });
 
   it("copies the task context only on label changes and preserves nested timing segments", () => {
     const { monitor, elapse } = fixture();
@@ -116,7 +250,13 @@ describe("main-thread stall attribution", () => {
     vi.advanceTimersByTime(25);
     elapse(500);
     expect(monitor.drain().stalls).toEqual([
-      { task: "unattributed", taskMs: 1_200, elapsedMs: 1_200, startedAt: 25, endedAt: 1_225 },
+      expect.objectContaining({
+        task: "unattributed",
+        taskMs: 1_200,
+        elapsedMs: 1_200,
+        startedAt: 25,
+        endedAt: 1_225,
+      }),
     ]);
     monitor.setEventLoopSampling(false);
     elapse(10_000);
@@ -124,6 +264,30 @@ describe("main-thread stall attribution", () => {
     monitor.setEventLoopSampling(true);
     expect(monitor.drain().stalls).toEqual([]);
   });
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "counts promise continuations across one missed heartbeat and clears them on recovery",
+    async () => {
+      vi.useFakeTimers();
+      const { monitor, elapse } = fixture();
+      monitor.setEventLoopSampling(true);
+      let chain = Promise.resolve();
+      for (let index = 0; index < 12; index++) {
+        chain = chain.then(() => {
+          elapse(100);
+        });
+      }
+      await chain;
+      const { stalls } = monitor.drain();
+      expect(stalls).toMatchObject([{ task: "unattributed", elapsedMs: 1_200 }]);
+      expect(stalls[0]?.promiseContinuations).toBeGreaterThanOrEqual(12);
+      elapse(1_200);
+      vi.advanceTimersByTime(20);
+      expect(monitor.drain().stalls).toMatchObject([
+        { task: "unattributed", elapsedMs: 1_200, promiseContinuations: 0 },
+      ]);
+    },
+  );
 
   it("deduplicates only overlapping scoped stalls, including when the health timer resumes first", () => {
     vi.useFakeTimers();
@@ -137,7 +301,13 @@ describe("main-thread stall attribution", () => {
     vi.advanceTimersByTime(25);
     runWithMainThreadTask("later", () => elapse(300));
     expect(monitor.drain().stalls).toEqual([
-      { task: "unattributed", taskMs: 1_200, elapsedMs: 1_200, startedAt: 1_200, endedAt: 2_400 },
+      expect.objectContaining({
+        task: "unattributed",
+        taskMs: 1_200,
+        elapsedMs: 1_200,
+        startedAt: 1_200,
+        endedAt: 2_400,
+      }),
       { task: "later", taskMs: 300, elapsedMs: 300, startedAt: 2_400, endedAt: 2_700 },
     ]);
   });

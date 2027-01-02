@@ -157,7 +157,6 @@ describe("Codex agent harness supports()", () => {
       vi.stubEnv("OPENCLAW_CODEX_APP_SERVER_BIN", "");
       await writeFile(native, "\u007fELF native artifact fixture");
       await chmod(native, 0o755);
-      // Source-built native executables need no published platform package.
       expect(missing.supports(context)).toEqual(unavailable);
       const installed = makeHarness();
       expect(installed.supports(context)).toEqual(available);
@@ -176,11 +175,30 @@ describe("Codex agent harness supports()", () => {
     }
   });
 
-  it("keeps computer-control denies out of the native-surface exemption", () => {
-    expect(harness.conversationToolPolicySafeDenyTools).toContain("image_generate");
-    for (const name of ["browser", "computer"]) {
-      expect(harness.conversationToolPolicySafeDenyTools).not.toContain(name);
-    }
+  it.each([
+    { appServer: { transport: "stdio" }, supported: true },
+    { appServer: { transport: "stdio", args: ["app-server", "proxy"] }, supported: false },
+    { appServer: { transport: "websocket", url: "ws://localhost:7100" }, supported: false },
+    { appServer: { transport: "unix", homeScope: "user" }, supported: true },
+  ])("checks recording ownership for $appServer", ({ appServer, supported }) => {
+    const runtime = makeHarness({ pluginConfig: { appServer } });
+    expect(runtime.routeSupport).toMatchObject({
+      [Symbol.for("openclaw.internal.recording-account.v1")]: supported ? undefined : "chatgpt",
+    });
+  });
+
+  it("uses the effective configuration to report the recording account requirement", () => {
+    const shared = { transport: "websocket", url: "ws://localhost:7100" };
+    const owned = { transport: "stdio", command: "fixture" };
+    const runtime = makeHarness({ pluginConfig: { appServer: shared } });
+    const resolve = runtime.routeSupport?.resolveRecordingAccount;
+    expect(runtime.routeSupport?.resolveRecordingAccount?.()).toBe("chatgpt");
+    expect(
+      resolve?.({ plugins: { entries: { codex: { config: { appServer: owned } } } } }),
+    ).toBeUndefined();
+    expect(resolve?.({ plugins: { entries: { codex: { config: { appServer: shared } } } } })).toBe(
+      "chatgpt",
+    );
   });
 
   it.each([
@@ -538,8 +556,6 @@ describe("Codex agent harness reset()", () => {
 
 describe("Codex agent harness dispose()", () => {
   it("runs this build's shared-client disposer and ignores a bare-name one", async () => {
-    // The disposer slot is keyed by plugin version like the client table: an old build's
-    // harness must close that build's clients even after a newer build's module evaluated.
     const versionedSlot = Symbol.for(
       `openclaw.codexAppServerClientDisposer@${codexPluginPackage.version}`,
     );

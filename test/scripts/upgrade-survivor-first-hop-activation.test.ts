@@ -1,12 +1,16 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
   assertActivatedFirstHop,
   assertPreparedFirstHop,
   snapshotServingPackage,
 } from "../../scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { readJson, writeJson } from "./upgrade-survivor-io.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const baseline = "2026.12.1-beta.2";
@@ -30,11 +34,11 @@ const preparedRun = () => ({
 it("accepts preparation without replacing serving bytes, but rejects reuse or partial preparation", () => {
   const root = tempDirs.make("first-hop-serving-");
   fs.mkdirSync(path.join(root, "dist"));
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: baseline }));
-  fs.writeFileSync(
-    path.join(root, "dist/build-info.json"),
-    JSON.stringify({ version: baseline, buildId: "baseline-build" }),
-  );
+  writeJson(path.join(root, "package.json"), { version: baseline });
+  writeJson(path.join(root, "dist/build-info.json"), {
+    version: baseline,
+    buildId: "baseline-build",
+  });
   fs.writeFileSync(path.join(root, "dist/index.js"), "baseline runtime\n");
   const before = snapshotServingPackage(root, path.join(root, "state"));
   const trial = { phase: "pending", runId: "new-first-hop", version: target };
@@ -57,6 +61,13 @@ it("accepts preparation without replacing serving bytes, but rejects reuse or pa
 it("requires the prepared run to finish and the authenticated Gateway to serve its exact build", () => {
   const prepared = preparedRun();
   const settled = { ...prepared, phase: "finished", status: "succeeded" };
+  const candidate = { version: target, buildId: "candidate-build" };
+  const trial = {
+    ...candidate,
+    phase: "committed",
+    runId: prepared.runId,
+    outcome: { status: "succeeded" },
+  };
   const probe = {
     targets: [
       {
@@ -66,11 +77,86 @@ it("requires the prepared run to finish and the authenticated Gateway to serve i
       },
     ],
   };
-  expect(() => assertActivatedFirstHop(prepared, settled, probe, target)).not.toThrow();
-  expect(() => assertActivatedFirstHop(prepared, prepared, probe, target)).toThrow();
+  expect(() => assertActivatedFirstHop(prepared, settled, probe, candidate, trial)).not.toThrow();
+  expect(() => assertActivatedFirstHop(prepared, prepared, probe, candidate, trial)).toThrow();
   expect(() =>
-    assertActivatedFirstHop(prepared, { ...settled, runId: "other-update" }, probe, target),
+    assertActivatedFirstHop(
+      prepared,
+      { ...settled, runId: "other-update" },
+      probe,
+      candidate,
+      trial,
+    ),
   ).toThrow("different update");
+  expect(() =>
+    assertActivatedFirstHop(prepared, settled, probe, candidate, {
+      ...trial,
+      phase: "rolled-back",
+    }),
+  ).toThrow("rolled-back");
+  expect(() =>
+    assertActivatedFirstHop(
+      prepared,
+      settled,
+      probe,
+      { ...candidate, buildId: "different-archive" },
+      trial,
+    ),
+  ).toThrow("different candidate");
   probe.targets[0]!.server.version = baseline;
-  expect(() => assertActivatedFirstHop(prepared, settled, probe, target)).toThrow();
+  expect(() => assertActivatedFirstHop(prepared, settled, probe, candidate, trial)).toThrow();
 });
+
+it.each(["writable", "blocked", "not-requested"] as const)(
+  "retains the exact failed activation outcome with diagnostic capture %s",
+  (capture) => {
+    const root = tempDirs.make("first-hop-failure-");
+    const state = path.join(root, "state");
+    fs.mkdirSync(state);
+    const database = new DatabaseSync(path.join(state, "openclaw.sqlite"));
+    try {
+      database.exec(
+        "CREATE TABLE update_runs (run_id TEXT PRIMARY KEY, phase TEXT, status TEXT, reason TEXT)",
+      );
+      const insert = database.prepare("INSERT INTO update_runs VALUES (?, ?, ?, ?)");
+      insert.run("failed-first-hop", "finished", "failed", "candidate-readiness-refused");
+      insert.run("other-update", "finished", "succeeded", null);
+    } finally {
+      database.close();
+    }
+    const releases = path.join(root, "git-install", "releases");
+    fs.mkdirSync(releases, { recursive: true });
+    writeJson(path.join(releases, ".trial"), { runId: "failed-first-hop", phase: "trial" });
+    const receipt = path.join(root, "update.json");
+    writeJson(receipt, { runId: "failed-first-hop" });
+    const settled = `${receipt}.settled`;
+    if (capture === "blocked") {
+      fs.mkdirSync(settled);
+    }
+    const args =
+      capture === "not-requested"
+        ? [
+            "--input-type=module",
+            "-e",
+            'import { waitForUpdateActivation } from "./scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs";' +
+              `await waitForUpdateActivation(${JSON.stringify(root)}, "failed-first-hop");`,
+          ]
+        : ["scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs", "wait", receipt, root];
+    const result = spawnSync(resolveTestNodeExecPath(), args, { encoding: "utf8" });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      "expected finished/succeeded update receipt, got finished/failed (failed-first-hop)",
+    );
+    if (capture === "not-requested") {
+      expect(result.stderr).not.toContain("Could not capture terminal update receipt");
+    }
+    if (capture === "writable") {
+      expect(readJson(settled)).toEqual({
+        runId: "failed-first-hop",
+        phase: "finished",
+        status: "failed",
+        reason: "candidate-readiness-refused",
+      });
+    }
+  },
+);

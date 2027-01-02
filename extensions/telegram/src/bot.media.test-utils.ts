@@ -58,8 +58,6 @@ export async function createBotHandlerWithOptions(options: {
   await createTelegramBotRef({
     buildContext: buildChannelInboundEventContext,
     token: "tok",
-    // Production always constructs the bot from getMe(), so inbound handlers may
-    // resolve the bot user id from botInfo when a test ctx carries only a username.
     botInfo: telegramBotInfoForTest,
     config,
     testTimings: TELEGRAM_TEST_TIMINGS,

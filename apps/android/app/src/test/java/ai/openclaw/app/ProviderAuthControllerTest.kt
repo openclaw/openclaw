@@ -1,7 +1,12 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.verbatimText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -131,6 +136,130 @@ class ProviderAuthControllerTest {
         assertTrue(body.contains("Return to OpenClaw to check your sign-in."))
         assertEquals(denial, answer.await())
       }
+    }
+
+  @Test
+  fun billingRouteNoticeShowsWithASuccessfulSaveInsteadOfARefreshPrompt() =
+    runTest {
+      val fixture = Fixture(this)
+      val notice = "Billing route changed for fixture/model: subscription -> metered API key."
+      fixture.reply = { method, _ ->
+        when (method) {
+          "models.authStatus" -> {
+            """{"ts":1,"providers":[{"provider":"fixture","displayName":"Fixture","status":"static","profiles":[]}],"providerCapabilities":[{"provider":"fixture","apiKeySupported":true,"quickApiKeySetup":true}]}"""
+          }
+
+          "models.authSetApiKey" -> {
+            """{"provider":"fixture","profileId":"fixture:manual","billingRouteWarnings":["$notice"]}"""
+          }
+
+          else -> {
+            error("Unexpected method: $method")
+          }
+        }
+      }
+      fixture.controller.refresh()
+      runCurrent()
+      fixture.controller.setApiKey("fixture", "fixture-secret")
+      runCurrent()
+      assertEquals(
+        joinedNativeText("\n", listOf(nativeText("API key saved"), verbatimText(notice))),
+        fixture.controller.state.value.noticeText,
+      )
+      assertNull(fixture.controller.state.value.errorText)
+    }
+
+  @Test
+  fun removalNamesOnlyTheConfirmedAccountAndChecksRunOnlyOnRequest() =
+    runTest {
+      val fixture = Fixture(this)
+      val calls = mutableListOf<Pair<String, JsonObject>>()
+      var probe = """{"provider":"openai","status":"skipped","results":[]}"""
+      fixture.reply = { method, params ->
+        calls += method to params
+        when (method) {
+          "models.authLogout" -> """{"provider":"openai","removedProfiles":["one"],"abortedRunIds":[]}"""
+          "models.probe" -> probe
+          else -> AUTH
+        }
+      }
+      fixture.controller.refresh()
+      runCurrent()
+      assertEquals(listOf("models.authStatus"), calls.map { it.first })
+
+      fixture.controller.checkConnection("openai")
+      runCurrent()
+      assertEquals(ProviderProbe("openai", "no_account"), fixture.controller.state.value.probe)
+      probe = """{"provider":"openai","status":"timeout","results":[{"label":"Profile one","status":"timeout"}]}"""
+      fixture.controller.checkConnection("openai")
+      runCurrent()
+      assertEquals(ProviderProbe("openai", "timeout"), fixture.controller.state.value.probe)
+
+      fixture.controller.removeSignIn("openai", "two")
+      runCurrent()
+      assertNull("Another account's removal is not this one's", fixture.controller.state.value.removedProfileId)
+      calls.clear()
+      fixture.controller.removeSignIn("openai", "one")
+      runCurrent()
+      assertEquals("one", fixture.controller.state.value.removedProfileId)
+      assertEquals(listOf("models.authLogout", "models.authStatus"), calls.map { it.first })
+      assertEquals(
+        """["one"]""",
+        calls
+          .first()
+          .second
+          .getValue("profileIds")
+          .toString(),
+      )
+      assertTrue(fixture.changed)
+    }
+
+  @Test
+  fun expiredSignInCanStartAgainAndIgnoresTheOldBrowserReturn() =
+    runTest {
+      val fixture = Fixture(this)
+      val answers = mutableListOf<String>()
+      var expire = false
+      fixture.reply = { method, params ->
+        when (method) {
+          "models.authLogin" -> {
+            STEP
+          }
+
+          "wizard.next" -> {
+            if (expire) {
+              throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "wizard not found", GatewayErrorDetails("WIZARD_NOT_FOUND", false, null)))
+            } else {
+              answers += params.toString()
+              """{"done":true,"status":"cancelled","error":"cancelled"}"""
+            }
+          }
+
+          else -> {
+            AUTH
+          }
+        }
+      }
+      fixture.controller.start("plugin/returned-choice")
+      runCurrent()
+      assertTrue("A restarted attempt reads its choices before asking for one", fixture.controller.state.value.signInActive)
+      expire = true
+      fixture.controller.answer()
+      runCurrent()
+      assertTrue(fixture.controller.state.value.expired)
+      assertFalse(fixture.controller.state.value.signInComplete)
+      assertNull(fixture.controller.state.value.errorText)
+      fixture.controller.answerAppRedirect("device", "http://127.0.0.1:1/oauth2callback?code=old")
+      runCurrent()
+      assertTrue(answers.isEmpty())
+
+      expire = false
+      fixture.controller.start("plugin/returned-choice")
+      runCurrent()
+      assertFalse(fixture.controller.state.value.expired)
+      fixture.controller.answer()
+      runCurrent()
+      assertTrue("A Gateway timeout ends as an unrequested cancellation", fixture.controller.state.value.expired)
     }
 
   @Test

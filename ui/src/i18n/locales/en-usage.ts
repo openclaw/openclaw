@@ -2,7 +2,6 @@ import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Analysis copy loads with Usage; shared labels and Settings search stay eager.
 const enUsage = {
   usage: {
     common: {
@@ -24,9 +23,12 @@ const enUsage = {
       total: "Total",
       tokensByType: "Tokens by type",
       costByType: "Cost by type",
+      knownCostByType: "Known cost by type",
     },
     moreActions: "More actions",
     partialShort: "Partial results",
+    refreshingNotice:
+      "Some usage is still being summarized. Totals may be incomplete and update automatically.",
     presets: {
       today: "Today",
       last7d: "7d",
@@ -96,9 +98,10 @@ const enUsage = {
     },
     export: {
       label: "Export",
-      changed: "Session context changed while preparing the export. Refresh usage and try again.",
+      changed:
+        "OpenClaw couldn’t confirm that the export matches the Usage report. Select Refresh, then export again.",
       incomplete:
-        "Usage data is incomplete. Refresh usage and try again, or narrow the date range.",
+        "OpenClaw didn’t export the report because the usage data is incomplete. Select Refresh, narrow the date range, or select a single session. Then export again.",
       sessionsCsv: "Sessions CSV",
       dailyCsv: "Daily CSV",
       json: "JSON",
@@ -111,6 +114,17 @@ const enUsage = {
       title: "Started by",
       description: "Usage grouped by who started each session, not by who sent each message.",
       all: "All identities",
+      allUsage: "All models and providers",
+      allModels: "All models",
+      allProviders: "All providers",
+      selectModel: "Filter Started by tokens by model or provider",
+      searchModel: "Search models or providers",
+      modelNotRecorded: "Model not recorded",
+      providerNotRecorded: "Provider not recorded",
+      modelEmpty: "No tokens recorded for this selection.",
+      modelUnattributed: "Comparison unavailable: recorded usage cannot establish this split.",
+      modelUnavailable:
+        "Couldn’t load token usage for this selection. Select Refresh to try again.",
       select: "Filter by session creator",
       selected: "Selected identity",
       you: "You",

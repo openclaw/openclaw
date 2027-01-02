@@ -1,4 +1,3 @@
-// Synthetic session-history owner benchmark. No operator state is read or changed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -308,7 +307,6 @@ async function worker(stateDir: string, profile: Profile, operation: Operation) 
     return { returned: result.events.length, total: result.totalMessages };
   };
   try {
-    // Runtime config preparation and imports precede this first read; OS caches are not flushed.
     const firstRead = await measure(read);
     for (let index = 0; index < 5; index += 1) {
       await read();
@@ -390,9 +388,6 @@ async function main() {
   const { waitForSessionTranscriptIndexReconcilesInStateDir } =
     await import("../src/config/sessions/session-transcript-reconcile.js");
   const { openOpenClawAgentDatabase } = await import("../src/state/openclaw-agent-db.js");
-  // Each measurement still starts a fresh process, but its source transforms can
-  // be reused. Keep tsx away from the shared host cache and retire this cache
-  // with the synthetic state; the tooling preload disables shared caching.
   const workerEnv: NodeJS.ProcessEnv = {
     ...process.env,
     TMPDIR: stateDir,
@@ -407,7 +402,6 @@ async function main() {
     for (const name of selected) {
       const profile = name as Profile;
       await replaceTranscriptEvents(scopeFor(stateDir, profile), fixture(profile));
-      // Projection readiness precedes lease release; a synchronous child would block that cleanup.
       await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
       if (values.analyze) {
         openOpenClawAgentDatabase({

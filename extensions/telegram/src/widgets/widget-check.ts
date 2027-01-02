@@ -11,7 +11,6 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { TelegramWidgetCheckInput, TelegramWidgetCheckResult } from "./widget-check-run.js";
 
 const log = createSubsystemLogger("telegram/widgets");
-// Worker startup and WASM compile share this budget with the guest's own one-second limit.
 const CHECK_TASK_TIMEOUT_MS = 5_000;
 
 function widgetCheckWorkerUrl(): URL {
@@ -21,7 +20,6 @@ function widgetCheckWorkerUrl(): URL {
 }
 
 const getQuickJsWasm = createLazyRuntimeModule(async () => {
-  // Source runs read the package; built plugins ship the binary as a plugin asset.
   const sourceExecution = /\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);
   const binary = sourceExecution
     ? createRequire(import.meta.url).resolve("quickjs-wasi/quickjs.wasm")
@@ -39,10 +37,6 @@ let pool:
     >
   | undefined;
 
-/**
- * Trial-runs widget code the way Telegram would and returns the problems the model must fix.
- * A checker failure never blocks delivery: it is logged and the widget goes out unchecked.
- */
 export async function checkTelegramWidget(
   input: TelegramWidgetCheckInput,
 ): Promise<{ errors: string[]; warnings: string[] }> {

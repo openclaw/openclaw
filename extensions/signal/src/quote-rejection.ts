@@ -14,7 +14,6 @@ export function isSignalQuoteMetadataRejection(error: unknown): boolean {
       return false;
     }
     const restStatus = Number(restStatusText);
-    // Only a definitive provider rejection makes replaying the send safe.
     if (restStatus < 400 || restStatus >= 500 || restStatus === 408 || restStatus === 429) {
       return false;
     }

@@ -26,7 +26,6 @@ beforeEach(() => {
   acquire.mockReset().mockImplementation(actual.acquireFileLock);
   callback.mockReset();
   root = fs.realpathSync(fixture.createTempDir("openclaw-lock-cancel-"));
-  // Keep checkout discovery from selecting an ancestor of the temporary fixture.
   fs.mkdirSync(path.join(root, ".git"));
   ownerPath = path.join(resolveDistArtifactLockPath(root), "owner.json");
   controller = new AbortController();
@@ -45,8 +44,6 @@ it("waits for an empty ownership record being published before acquiring", async
     try {
       return await actual.acquireFileLock(...args);
     } catch (error) {
-      // Finish the creator's release after a real contention attempt observes
-      // the empty file exposed between exclusive creation and payload write.
       fs.unlinkSync(ownerPath);
       acquire.mockImplementation(actual.acquireFileLock);
       throw error;
@@ -94,7 +91,6 @@ it("cancels an already contended same-process waiter without disturbing the owne
     try {
       return await actual.acquireFileLock(...args);
     } catch (error) {
-      // Observe a real completed contention attempt, not merely waiter startup.
       attempted.resolve();
       throw error;
     }

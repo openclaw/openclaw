@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
@@ -8,22 +10,28 @@ import {
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
-import { callGatewayTool } from "../agents/tools/gateway.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { callGatewayTool, readGatewayToolOperatorScopes } from "../agents/tools/gateway.js";
+import { resolveGenerateAction } from "../agents/tools/media-tool-shared.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GroupToolPolicyBySenderConfig } from "../config/types.tools.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import type * as GatewayCall from "./call.js";
+import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
 import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
 } from "./openclaw-id/tunnel-principal.js";
+import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
+import { gatewayProfile } from "./server/client-fixtures.test-support.js";
 import {
   createDispatchTestHarness,
   createOperatorWsClient,
@@ -98,6 +106,42 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
     body: JSON.stringify(body),
   });
 
+it.each(["HTTP", "WebSocket"])(
+  "binds admitted scopes during direct %s tool preparation and execution",
+  async (transport) => {
+    await withToolsInvokeTestState({ label: "direct-tool-authority" }, async () => {
+      const scopes = ["operator.write"];
+      const observed: Array<readonly string[] | undefined> = [];
+      runtime.beforeHook.mockImplementationOnce(async ({ params }) => {
+        observed.push(readGatewayToolOperatorScopes());
+        return { blocked: false as const, params };
+      });
+      runtime.execute.mockImplementationOnce(async () => {
+        observed.push(readGatewayToolOperatorScopes());
+        return { ok: true };
+      });
+      const input = { name: "session_status" };
+      if (transport === "HTTP") {
+        runtime.authorize.mockResolvedValueOnce({ ok: true, method: "none" });
+        const response = await postToolsInvoke(input, scopes.join(","));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ ok: true });
+      } else {
+        const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+          buildRequestContext: () => ({ getRuntimeConfig: () => runtime.cfg }),
+        });
+        await dispatcher.dispatch(
+          { type: "req", id: "direct-tool-authority", method: "tools.invoke", params: input },
+          createOperatorWsClient({ scopes }),
+        );
+        expectRpcSuccess(await awaitResponseFrame("direct-tool-authority"), { ok: true });
+      }
+      expect(observed).toEqual([scopes, scopes]);
+      expect(readGatewayToolOperatorScopes()).toBeUndefined();
+    });
+  },
+);
+
 it.each(["list", "get", "runs"])(
   "keeps the host-system %s read lifecycle through tools.invoke and blocks management",
   async (action) => {
@@ -144,6 +188,95 @@ it.each(["list", "get", "runs"])(
   },
 );
 
+it("passes a top-level action to union tools without overwriting a nested action", async () => {
+  await withToolsInvokeTestState({ label: "tool-actions" }, async () => {
+    const status = Type.Object({ action: Type.String() });
+    const legacy = Type.Object({ to: Type.String() });
+    const union = Type.Union([status, legacy]);
+    const invoke = async (
+      parameters: FixtureTool["parameters"],
+      args: Record<string, string>,
+      expected: Record<string, string>,
+    ) => {
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name: "plugin_doctor",
+          parameters,
+          execute: async (_id, params) => ({ content: [], details: params }),
+        },
+      ]);
+      const response = await postToolsInvoke({ name: "plugin_doctor", action: "status", args });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        ok: true,
+        result: { content: [], details: expected },
+      });
+      expect(runtime.beforeHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ params: expected }),
+      );
+    };
+    const target = { to: "explicit-recipient" };
+    await invoke(union, target, { ...target, action: "status" });
+    await invoke(union, { action: "inspect" }, { action: "inspect" });
+    await invoke(status, {}, { action: "status" });
+    await invoke(legacy, target, target);
+  });
+});
+
+it.each([undefined, "", "   ", 42, null])(
+  "preserves an optional tool's default for action %j",
+  async (action) => {
+    await withToolsInvokeTestState({ label: "default-tool-action" }, async () => {
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name: "plugin_doctor",
+          parameters: Type.Object({ action: Type.Optional(Type.String()), prompt: Type.String() }),
+          execute: async (_id, params) => ({
+            content: [],
+            details: resolveGenerateAction(asNonArrayRecord(params)),
+          }),
+        },
+      ]);
+      const args = { prompt: "A tree" };
+      const response = await postToolsInvoke({ name: "plugin_doctor", action, args });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ result: { details: "generate" } });
+      expect(runtime.beforeHook).toHaveBeenCalledWith(expect.objectContaining({ params: args }));
+    });
+  },
+);
+
+it.each([
+  { action: " ", union: false },
+  { action: 42, union: false },
+  { action: " ", union: true },
+  { action: 42, union: true },
+  { action: null, union: true },
+])(
+  "rejects invalid top-level action $action before execution (union=$union)",
+  async ({ action, union }) => {
+    await withToolsInvokeTestState({ label: "invalid-tool-action" }, async () => {
+      const explicit = Type.Object({ action: Type.String() });
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name: "plugin_doctor",
+          parameters: union ? Type.Union([explicit, Type.Object({ to: Type.String() })]) : explicit,
+          execute: runtime.execute,
+        },
+      ]);
+      const response = await postToolsInvoke({
+        name: "plugin_doctor",
+        action,
+        args: { to: "explicit-recipient" },
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { type: "invalid_request" } });
+      expect(runtime.beforeHook).not.toHaveBeenCalled();
+      expect(runtime.execute).not.toHaveBeenCalled();
+    });
+  },
+);
+
 it.each(["HTTP", "WebSocket"] as const)(
   "reports a gated tool as blocked before hooks over %s",
   async (transport) => {
@@ -167,10 +300,7 @@ it.each(["HTTP", "WebSocket"] as const)(
       if (transport === "HTTP") {
         const response = await postToolsInvoke(input);
         expect(response.status).toBe(403);
-        expect(await response.json()).toMatchObject({
-          ok: false,
-          error: { type: "tool_call_blocked", message: refusal },
-        });
+        expectRpcFailure(await response.json(), { type: "tool_call_blocked", message: refusal });
       } else {
         const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
           buildRequestContext: () => ({ getRuntimeConfig: () => runtime.cfg }),
@@ -180,14 +310,160 @@ it.each(["HTTP", "WebSocket"] as const)(
           createOperatorWsClient({ scopes: ["operator.write"] }),
         );
         const response = await awaitResponseFrame("turn-refused-tool");
-        expect(response).toMatchObject({
-          ok: true,
-          payload: { ok: false, error: { code: "forbidden", message: refusal } },
-        });
+        expectRpcSuccess(response, { ok: false, error: { code: "forbidden", message: refusal } });
         expect(response).not.toHaveProperty("payload.requiresApproval");
       }
       expect(runtime.beforeHook).not.toHaveBeenCalled();
       expect(source.execute).not.toHaveBeenCalled();
+    });
+  },
+);
+
+describe("per-person tool rules", () => {
+  const bob = gatewayProfile("bob", "Bob Example");
+  const shared = gatewayProfile(GATEWAY_OWNER_PROFILE_ID);
+  const deny = { deny: ["session_status"] };
+  const allow = { allow: ["session_status"] };
+  it.each<{
+    rules: GroupToolPolicyBySenderConfig;
+    person: typeof bob | undefined;
+    owner?: boolean;
+    ok: boolean;
+  }>([
+    { rules: { "id:bob": deny }, person: bob, ok: false },
+    { rules: { "name:Bob Example": deny }, person: bob, ok: false },
+    { rules: { "*": deny, "id:bob": allow }, person: bob, ok: true },
+    { rules: { "*": deny, "id:alice": allow }, person: bob, ok: false },
+    { rules: { "channel:telegram:bob": allow, "id:bob": deny }, person: bob, ok: false },
+    { rules: { "channel:webchat:bob": deny }, person: bob, ok: false },
+    { rules: { "id:bob": deny }, person: undefined, ok: true },
+    { rules: { "*": deny }, person: shared, ok: true },
+    { rules: { "*": deny }, person: bob, owner: true, ok: true },
+  ])("applies $rules to $person (owner=$owner)", async ({ rules, person, owner, ok }) => {
+    await withToolsInvokeTestState({ label: "person-tool-rules" }, async () => {
+      runtime.cfg = { ...runtime.cfg, tools: { toolsBySender: rules } };
+      const outcome = await invokeGatewayTool({
+        cfg: runtime.cfg,
+        input: { name: "session_status", sessionKey: "agent:main:main" },
+        messageChannel: "telegram",
+        authenticatedUserProfile: person,
+        senderIsOwner: owner ?? false,
+        operatorScopes: ["operator.write"],
+        toolCallIdPrefix: "http",
+      });
+      expect(outcome.ok).toBe(ok);
+      expect(runtime.execute).toHaveBeenCalledTimes(ok ? 1 : 0);
+    });
+  });
+
+  it.each([
+    { inheritedToolDeny: [], ok: true },
+    { inheritedToolDeny: ["plugin_doctor"], ok: false },
+  ])(
+    "keeps a helper chat's inherited limits for a signed-in person: $inheritedToolDeny",
+    async ({ inheritedToolDeny, ok }) => {
+      await withToolsInvokeTestState({ label: "person-helper-limits" }, async () => {
+        const sessionKey = "agent:main:subagent:limited-helper";
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: "limited-helper",
+            updatedAt: 1,
+            spawnedBy: "agent:main:main",
+            spawnDepth: 1,
+            inheritedToolPolicyVersion: 1,
+            inheritedToolDeny,
+          },
+        );
+        const outcome = await invokeGatewayTool({
+          cfg: runtime.cfg,
+          input: { name: "plugin_doctor", sessionKey },
+          authenticatedUserProfile: bob,
+          operatorScopes: ["operator.write"],
+          toolCallIdPrefix: "http",
+        });
+        expect(outcome.ok).toBe(ok);
+        expect(runtime.execute).toHaveBeenCalledTimes(ok ? 1 : 0);
+      });
+    },
+  );
+});
+
+const bob = {
+  profileId: "bob",
+  displayName: "Bob",
+  avatarRevision: "test",
+  hasAvatar: false,
+  updatedAt: 1,
+};
+
+it.each([
+  { parent: "telegram:group:-100123", profile: bob, ok: false },
+  { parent: "telegram:group:-100123", profile: undefined, ok: false },
+  {
+    parent: "telegram:group:-100123",
+    profile: { ...bob, profileId: GATEWAY_OWNER_PROFILE_ID },
+    ok: false,
+  },
+  { parent: "telegram:group:-100123", profile: bob, senderIsOwner: true, ok: true },
+  { parent: "telegram:group:-100123", profile: undefined, senderIsOwner: true, ok: true },
+  {
+    parent: "telegram:group:-100123",
+    profile: undefined,
+    senderIsOwner: true,
+    messageChannel: "webchat",
+    ok: true,
+  },
+  { parent: "telegram:group:-100123", profile: bob, messageChannel: "webchat", ok: false },
+  { parent: "telegram:group:-100123", profile: bob, saved: ["exec"], ok: false },
+  { parent: "telegram:group:-100123", profile: undefined, saved: ["exec"], ok: false },
+  {
+    parent: "telegram:group:-100123",
+    profile: bob,
+    senderIsOwner: true,
+    saved: ["exec"],
+    ok: true,
+  },
+  {
+    parent: "telegram:group:-100123",
+    profile: bob,
+    senderIsOwner: true,
+    saved: ["plugin_doctor"],
+    ok: false,
+  },
+  { parent: "telegram:direct:42", profile: undefined, saved: ["plugin_doctor"], ok: false },
+  { parent: "telegram:direct:42", profile: bob, ok: true },
+])(
+  "applies the parent room's tool rules to a direct call in a child of $parent",
+  async ({ parent, profile, senderIsOwner, messageChannel, saved, ok }) => {
+    await withToolsInvokeTestState({ label: "parent-room" }, async () => {
+      const sessionKey = "agent:main:subagent:older-helper";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: "older-helper",
+          updatedAt: 1,
+          spawnedBy: `agent:main:${parent}`,
+          spawnDepth: 1,
+          ...(saved && { inheritedToolPolicyVersion: 1, inheritedToolDeny: saved }),
+        },
+      );
+      const outcome = await invokeGatewayTool({
+        cfg: {
+          ...runtime.cfg,
+          channels: {
+            telegram: { groups: { "-100123": { tools: { deny: ["plugin_doctor"] } } } },
+          },
+        },
+        input: { name: "plugin_doctor", sessionKey },
+        authenticatedUserProfile: profile,
+        senderIsOwner,
+        messageChannel,
+        operatorScopes: ["operator.write"],
+        toolCallIdPrefix: "http",
+      });
+      expect(outcome.ok).toBe(ok);
+      expect(runtime.execute).toHaveBeenCalledTimes(ok ? 1 : 0);
     });
   },
 );
@@ -205,12 +481,58 @@ it("refuses tool execution when its memory session closes during the before-tool
     });
     const response = await postToolsInvoke({ name: "session_status", sessionKey });
     expect(response.status).toBe(500);
-    expect(await response.json()).toMatchObject({
-      ok: false,
-      error: { message: "tool execution failed" },
-    });
+    expectRpcFailure(await response.json(), { message: "tool execution failed" });
     expect(runtime.beforeHook).toHaveBeenCalledOnce();
     expect(runtime.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("WebSocket tools.invoke waits for Gateway startup", () => {
+  it.each([
+    { caller: "operator socket", admittedRun: false },
+    { caller: "tool inside an admitted run", admittedRun: true },
+  ])("WebSocket startup refusal for $caller", async ({ admittedRun }) => {
+    await withToolsInvokeTestState({ label: "startup-tool-ws" }, async () => {
+      const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+        buildRequestContext: () => ({
+          getRuntimeConfig: () => runtime.cfg,
+          unavailableGatewayMethods: new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS),
+        }),
+      });
+      const dispatch = () =>
+        dispatcher.dispatch(
+          {
+            type: "req",
+            id: "startup-tool",
+            method: "tools.invoke",
+            params: { name: "session_status" },
+          },
+          createOperatorWsClient({ scopes: ["operator.write"] }),
+        );
+      await (admittedRun
+        ? withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              operationalRunInstance: { instanceId: "startup-run-instance", runId: "startup-run" },
+            },
+            dispatch,
+          )
+        : dispatch());
+      const response = await awaitResponseFrame("startup-tool");
+      if (admittedRun) {
+        expect(response).toMatchObject({ ok: true, payload: { ok: true } });
+        expect(runtime.execute).toHaveBeenCalledOnce();
+      } else {
+        expectRpcFailure(response, {
+          code: "UNAVAILABLE",
+          message: "tools.invoke unavailable during gateway startup",
+          retryable: true,
+        });
+        expect(runtime.beforeHook).not.toHaveBeenCalled();
+        expect(runtime.execute).not.toHaveBeenCalled();
+      }
+    });
   });
 });
 
@@ -502,7 +824,6 @@ it.each([
       {
         name: "session_status",
         parameters: { type: "object", properties: {} },
-        // The browser tool's node relay names the scope it needs; only its caller can hold it.
         execute: async () => {
           await callGatewayTool(
             "node.invoke",
@@ -528,7 +849,6 @@ it.each([
       createOperatorWsClient({ scopes }),
     );
     expect(await awaitResponseFrame("tool-relay")).toMatchObject({ ok: true });
-    // An admitted relay fails later, at this fixture's empty node registry.
     expect(relay).toHaveBeenCalledExactlyOnceWith(
       refused
         ? expect.stringContaining("missing scope: operator.admin")

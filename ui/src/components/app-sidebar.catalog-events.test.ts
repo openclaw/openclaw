@@ -18,7 +18,6 @@ import "../test-helpers/app-sidebar-suite.ts";
 import { mockDocumentVisibility as visibilityFixture } from "../test-helpers/mock-cleanup.ts";
 import "./app-sidebar.tsx";
 
-// Capture JSDOM's frame owner before the sidebar fixture installs its scheduler.
 const requestNativeFrame = window.requestAnimationFrame.bind(window);
 const cancelNativeFrame = window.cancelAnimationFrame.bind(window);
 const catalogClock: Parameters<typeof vi.useFakeTimers>[0] = {
@@ -58,7 +57,6 @@ async function mountTab(
 
 describe("AppSidebar catalog event refresh", () => {
   beforeEach(() => {
-    // Catalog retries use timeouts; JSDOM retains its native frame interval.
     vi.useFakeTimers(catalogClock);
   });
   afterEach(() => {
@@ -130,7 +128,6 @@ describe("AppSidebar catalog event refresh", () => {
   });
 
   it("keeps agent startup quiet past three minutes and surfaces a later inspection failure", async () => {
-    // JSDOM may already own a native frame when the catalog clock takes over.
     vi.useRealTimers();
     const pendingFrame = requestNativeFrame(() => undefined);
     vi.useFakeTimers(catalogClock);

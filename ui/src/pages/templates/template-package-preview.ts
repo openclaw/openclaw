@@ -3,7 +3,6 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { bytesToBase64 } from "../../lib/bytes-base64.ts";
 import type { TemplatePackagePreview } from "./creator-publication.ts";
 
-/** Reads only the exact package coordinate or archived file selected by a review owner. */
 export async function readTemplatePackagePreview(
   client: GatewayBrowserClient,
   files: readonly { path: string; content?: string }[],
@@ -33,7 +32,6 @@ export async function readTemplatePackagePreview(
       content: result.card?.status === "available" ? result.card.content : undefined,
     };
   } else if (item.kind === "plugin") {
-    // Catalog IDs are the Gateway's ch_ + base64url encoding of the validated package ref.
     const id =
       "ch_" +
       bytesToBase64(new TextEncoder().encode(ref))

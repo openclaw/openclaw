@@ -29,7 +29,6 @@ export function formatExecutionObservation(observation: SubagentExecutionObserva
   }
 }
 
-/** Builds the compact status line from the controller's ordered snapshot and descendant index. */
 export function buildSubagentsStatusLine(params: {
   context: ControlledSubagentRunsReadContext;
   verboseEnabled: boolean;

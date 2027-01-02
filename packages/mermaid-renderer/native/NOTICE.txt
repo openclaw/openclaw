@@ -46,7 +46,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 
-DOMPurify 3.4.17 — https://github.com/cure53/DOMPurify
+DOMPurify 3.5.0 — https://github.com/cure53/DOMPurify
 
 
                                  Apache License

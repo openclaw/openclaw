@@ -1,14 +1,3 @@
-/**
- * Guarded response-body owner benchmark: 10 MiB in 640 preallocated 16 KiB chunks per stream.
- * Run from each revision with Node and the repo loader:
- *   node --import ./scripts/tsx.mjs scripts/perf/guarded-body-stream-measure.ts cpu
- *   node --import ./scripts/tsx.mjs scripts/perf/guarded-body-stream-measure.ts allocation
- *   node --import ./scripts/tsx.mjs scripts/perf/guarded-body-stream-measure.ts promises
- * Optional second argument: owner module URL (for isolated compiled source comparisons).
- * Optional third argument: measured stream count (default 2,000; promise mode 10).
- * CPU runs are untraced; allocation sampling and promise counts are separate passes.
- * Compare at least five counterbalanced base/candidate runs, with identical Node versions.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -16,7 +5,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { promiseHooks } from "node:v8";
 import type { wrapGuardedBodyStream as Wrap } from "../../src/infra/net/guarded-body-stream.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "cpu";
 assert(["cpu", "allocation", "promises"].includes(mode));
@@ -94,8 +83,7 @@ await setImmediate();
 observer.disconnect();
 let allocatedBytes: number | undefined;
 if (mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  allocatedBytes = profile.samples.reduce((total, sample) => total + sample.size, 0);
+  allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(

@@ -34,20 +34,24 @@ import {
   readSessionTranscriptVisibleMessageDeltaCore as readVisible,
   SessionTranscriptProjectionUnavailableError as ProjectionUnavailableError,
 } from "./session-accessor.sqlite-active-events.js";
+import type { VisibleMessageDeltaReadOptions } from "./session-accessor.sqlite-contract.js";
 import {
   clearHistoryNavigation,
   readActiveTranscriptStats as activeStats,
   readSessionTranscriptHistoryAnchorPage as anchorPage,
   readSessionTranscriptHistoryEventById as messageById,
 } from "./session-accessor.sqlite-history.test-support.js";
+import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
 import { readPreviousIndexedTranscriptEventSync as readPrevious } from "./session-accessor.sqlite-suffix-read.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { readSessionActorMemoryHistoryQuery } from "./session-actor-memory-history-read.js";
+import { createSessionActorMemoryState } from "./session-actor-memory-state.js";
 import { runWithSessionTranscriptReadFence as withReadFence } from "./session-transcript-read-fence.js";
 import {
   startSessionTranscriptIndexReconcile,
   waitForSessionTranscriptIndexReconcile,
 } from "./session-transcript-reconcile.js";
-import { transcriptMessage } from "./transcript-message.test-support.js";
+import { transcriptMessage, messageEvent } from "./transcript-message.test-support.js";
 import {
   createTranscriptEventInserter,
   createTranscriptPayloadUpdater,
@@ -56,12 +60,8 @@ import {
 
 const eventIds = (events: readonly { event: unknown }[]) =>
   events.map(({ event }) => (event as { id?: unknown }).id);
-const toolEvent = (id: string, parentId: string | null, content: string) => ({
-  type: "message",
-  id,
-  parentId,
-  message: { role: "toolResult", content },
-});
+const toolEvent = (id: string, parentId: string | null, content: string) =>
+  messageEvent(id, parentId, { role: "toolResult", content });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const countMessages = (scope: Parameters<typeof readPage>[0]): number =>
@@ -146,7 +146,6 @@ describe("SQLite active transcript event projection", () => {
       const pool = await import("./session-transcript-reconcile-pool.js");
       const runOperation = pool.runSessionTranscriptReconcileOperation;
       const operationSpy = vi.spyOn(pool, "runSessionTranscriptReconcileOperation");
-      // Observe dirty state before the real deferred owner can claim the projection.
       operationSpy.mockImplementationOnce((run, owner, operationSignal) =>
         runOperation(
           async (operation) => {
@@ -226,6 +225,66 @@ describe("SQLite active transcript event projection", () => {
       }
     },
   );
+
+  it("matches actor Files pages across a reset, oversized retry and admission fence", async () => {
+    const edit = (id: string, parent: string | null, padding = "") =>
+      transcriptMessage(id, parent, {
+        role: "assistant",
+        content: [{ type: "toolCall", name: "Edit", arguments: { path: `${id}.ts`, padding } }],
+      });
+    await persistMessages([edit("old", null), userMessage("kept", "old"), edit("first", "kept")]);
+    await admissionReset("boundary", "first", "kept");
+    await persistMessages([
+      makeMessage("large", "boundary", "toolResult", "x".repeat(32_768)),
+      edit("second", "large", "y".repeat(4_096)),
+      userMessage("admitted", "second"),
+      edit("later", "admitted"),
+    ]);
+    const receipt = admission();
+    const state = createSessionActorMemoryState({
+      sessionKey: scope.sessionKey,
+      database: { kind: "memory", handle: "memory", incarnation: "files" },
+    });
+    state.hot.entry = { sessionId: scope.sessionId, updatedAt: 1 };
+    state.hot.transcript.version.generation = receipt.generation;
+    state.hot.transcript.anchors = [receipt];
+    state.events = readTranscriptEventRows(openDatabase(), scope.sessionId).map(
+      ({ seq, eventJson }) => ({ rawSeq: seq, eventJson, event: JSON.parse(eventJson) }),
+    );
+    const memoryScope = { agentId: scope.agentId, path: receipt.storePath, readIdentity: {} };
+    const readMemory = (limits: VisibleMessageDeltaReadOptions, fenced = true) =>
+      readSessionActorMemoryHistoryQuery(
+        state,
+        {
+          type: "session.history.visible-delta",
+          input: { admission: fenced ? receipt : undefined, limits },
+        },
+        memoryScope,
+      );
+    const compare = (options: VisibleMessageDeltaReadOptions, fenced = true) => {
+      const limits = { projection: "touched-files", start: "reset-window", ...options } as const;
+      const fence = fenced ? receipt : undefined;
+      const sqlite = withReadFence(fence, () => readVisible(scope, limits));
+      expect(readMemory(limits, fenced)).toEqual(sqlite);
+      assert(sqlite.kind === "page");
+      return sqlite;
+    };
+    const first = compare({ maxBytes: 1_024 });
+    expect(eventIds(first.events)).toEqual(["first"]);
+    const blocked = compare({ cursor: first.cursor, maxBytes: 1_024 });
+    assert(blocked.requiredBytes !== undefined);
+    expect(blocked.cursor).toBe(first.cursor);
+    const second = compare({ cursor: blocked.cursor, maxBytes: blocked.requiredBytes });
+    expect(eventIds(second.events)).toEqual(["second"]);
+    expect(second.hasMore).toBe(false);
+    const later = compare({ cursor: second.cursor }, false);
+    expect(eventIds(later.events)).toEqual(["later"]);
+    const crossed = { cursor: later.cursor, projection: "touched-files" } as const;
+    expect(() => readMemory(crossed)).toThrow("admission fence");
+    expect(() => withReadFence(receipt, () => readVisible(scope, crossed))).toThrow(
+      "admission fence",
+    );
+  });
 
   it("retains display history and the context reset boundary before admission", async () => {
     await persistMessages([userMessage("source", null, "completed child")]);
@@ -342,7 +401,6 @@ describe("SQLite active transcript event projection", () => {
         idempotencyKey: "later:user",
       }),
     ]);
-    // An upgraded transcript keeps its original rows until a payload write.
     runOpenClawAgentWriteTransaction(
       (database) => clearHistoryNavigation(database, scope.sessionId),
       { agentId: scope.agentId, env: scope.env },
@@ -413,6 +471,10 @@ describe("SQLite active transcript event projection", () => {
     const reads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
       const page = readTailPage(scope, options);
+      expect(eventIds(page.events)).toEqual(["small"]);
+      expect(
+        reads.queries.some((query) => query.includes('from "transcript_events" as "event"')),
+      ).toBe(false);
       const withoutOmissionCheck = reads.queries.length;
       reads.queries.length = 0;
       expect(
@@ -441,6 +503,10 @@ describe("SQLite active transcript event projection", () => {
     expect(
       readTailPage(scope, { ...options, oversizedMessageCheck: { roles: ["user"] } }),
     ).toMatchObject({ hasOversizedMessages: false });
+    expect(eventIds(readTailPage(scope, { ...options, maxBytes: 20_000 }).events)).toEqual([
+      "small",
+      "oversized",
+    ]);
     expect(
       readTailPage(scope, {
         ...options,
@@ -448,6 +514,58 @@ describe("SQLite active transcript event projection", () => {
         oversizedMessageCheck: { roles: ["assistant"], includeEarlier: true },
       }),
     ).toMatchObject({ hasOversizedMessages: true, scannedMessages: 0 });
+  });
+
+  it("bounds recent usage by active ancestry when a side branch was written out of order", async () => {
+    await persistMessages([makeMessage("old", null, "assistant", "old")]);
+    const compact = (id: string, parentId: string) => ({
+      type: "compaction" as const,
+      id,
+      parentId,
+      timestamp: "2026-07-22T00:01:00.000Z",
+      summary: "summary",
+      firstKeptEntryId: parentId,
+      tokensBefore: 10,
+    });
+    runOpenClawAgentWriteTransaction((db) => {
+      appendTranscriptEventsInTransaction(db, scope, [
+        {
+          type: "message",
+          id: "after",
+          parentId: "last",
+          appendMode: "side",
+          message: { role: "assistant", content: "after" },
+        },
+        { ...compact("last", "middle"), appendMode: "side" },
+        {
+          type: "message",
+          id: "middle",
+          parentId: "first",
+          appendMode: "side",
+          message: { role: "assistant", content: "middle" },
+        },
+        compact("first", "old"),
+        { type: "leaf", id: "pick", parentId: "first", targetId: "after" },
+        { ...compact("inactive", "old"), appendMode: "side" },
+      ]);
+    }, agentOptions());
+    await reconcile();
+    expect(eventIds(readRecent(10, 10, 1024).events)).toEqual(["old", "middle", "after"]);
+    const recent = () =>
+      readRecentSessionTranscriptMessageEvents(scope, {
+        maxMessages: 10,
+        maxLines: 10,
+        maxBytes: 1024,
+        sinceUsageBoundary: true,
+      });
+    expect(eventIds(recent().events)).toEqual(["after"]);
+
+    // An imported prefix may lack identities. The most recent active boundary
+    // still wins when the older one has an index row and the newer one does not.
+    sessionSql("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= 3").run(
+      scope.sessionId,
+    );
+    expect(eventIds(recent().events)).toEqual(["after"]);
   });
 
   it("projects reset kept-tail positions and invalidates the window after a branch change", async () => {
@@ -625,6 +743,50 @@ describe("SQLite active transcript event projection", () => {
     },
   );
 
+  it("rebuilds a chat whose first entries selected no branch", async () => {
+    const append = async (event: Record<string, unknown>) => {
+      runOpenClawAgentWriteTransaction(
+        (database) => appendTranscriptEventsInTransaction(database, scope, [event]),
+        agentOptions(),
+      );
+      await reconcile();
+      return sessionSql(
+        "SELECT event_seq FROM session_transcript_active_events WHERE session_id = ? ORDER BY active_position",
+      )
+        .all(scope.sessionId)
+        .map((row) => (row as { event_seq: number }).event_seq);
+    };
+    await append({ ...toolEvent("first", null, "first"), appendMode: "side" });
+    expect(await append({ ...toolEvent("second", null, "second"), appendMode: "side" })).toEqual([
+      0, 1,
+    ]);
+    expect(
+      await append({ type: "leaf", id: "select", parentId: null, targetId: "second" }),
+    ).toEqual([1]);
+  });
+
+  it.each([
+    { payload: "text", content: "copy", damage: "event_json = '{'" },
+    { payload: "compressed", content: "x".repeat(20_000), damage: "event_zstd = x'00'" },
+  ])("saves a go-back to an entry with unreadable $payload", async ({ content, damage }) => {
+    const append = (event: Record<string, unknown>) =>
+      runOpenClawAgentWriteTransaction(
+        (database) => appendTranscriptEventsInTransaction(database, scope, [event]),
+        agentOptions(),
+      );
+    await persistMessages([{ eventId: "root", message: { role: "user", content: "root" } }]);
+    append({ ...toolEvent("copy", "root", content), appendMode: "side" });
+    expect(indexState("needs_rebuild")).toEqual({ needs_rebuild: 0 });
+    expect(
+      sessionSql(
+        `UPDATE transcript_events SET ${damage} WHERE session_id = ? AND seq = 2 AND ${damage.split(" ")[0]} IS NOT NULL`,
+      ).run(scope.sessionId).changes,
+    ).toBe(1);
+
+    expect(append({ type: "leaf", id: "back", parentId: "copy", targetId: "copy" })).toBe(1);
+    expect(indexState("needs_rebuild")).toEqual({ needs_rebuild: 1 });
+  });
+
   it("keeps dirty batch appends off the synchronous writer stack", async () => {
     await persistMessages([{ eventId: "root", message: { role: "user", content: "root" } }]);
     const databaseOptions = agentOptions();
@@ -682,7 +844,6 @@ describe("SQLite active transcript event projection", () => {
         eventJson: JSON.stringify({ id: scope.sessionId, type: "session", version: 3 }),
         createdAt: 0,
       });
-      // Cardinality and parent links drive this bound; keep unrelated payload bytes minimal.
       for (let index = 1; index <= 100_000; index += 1) {
         const eventId = `m${index}`;
         const parentId = index === 1 ? null : `m${index - 1}`;
@@ -699,7 +860,6 @@ describe("SQLite active transcript event projection", () => {
       ).run(scope.sessionId);
     });
 
-    // Parse sentinel: any accidental full materialization fails before reaching the bounded tail.
     sessionSql(
       "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1",
     ).run(scope.sessionId);

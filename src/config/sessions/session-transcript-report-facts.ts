@@ -12,7 +12,6 @@ const canonicalEntryShape = {
   id: z.string().min(1),
   parentId: z.union([z.string(), z.null()]).optional(),
   timestamp: z.string().optional(),
-  // The entry codec accepts arbitrary appendMode values; only "side" changes navigation.
   appendMode: z.unknown().optional(),
 };
 const canonicalFactsSchema = z
@@ -59,7 +58,6 @@ export type SessionTranscriptReportFacts =
   | { kind: "link"; id: string; parentId: string | null }
   | { kind: "ignored" };
 
-/** Classify the original parsed row; callers retain the current-header guard. */
 export function projectSessionTranscriptReportFacts(raw: unknown): SessionTranscriptReportFacts {
   const { entry, recognized } = classifySessionFileEntry(raw, MIN_READABLE_SESSION_VERSION);
   if (!recognized || entry.type === "session") {
@@ -112,7 +110,6 @@ export function projectSessionTranscriptReportFacts(raw: unknown): SessionTransc
   return { kind: "canonical", hasParentId, entry: { ...common, type: entry.type } };
 }
 
-/** Validate stored facts without reclassifying a synthetic message body. */
 export function decodeSessionTranscriptReportFacts(
   value: unknown,
 ): SessionTranscriptReportFacts | undefined {

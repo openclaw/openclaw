@@ -1,4 +1,3 @@
-// Nostr plugin module implements test fixtures behavior.
 import { vi } from "vitest";
 import type { ResolvedNostrAccount } from "./types.js";
 

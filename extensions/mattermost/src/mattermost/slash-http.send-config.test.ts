@@ -1,7 +1,13 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type * as ChannelInbound from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig, PluginRuntime } from "openclaw/plugin-sdk/core";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -10,6 +16,7 @@ import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type * as MattermostRuntime from "../runtime.js";
 import type { ResolvedMattermostAccount } from "./accounts.js";
+import type { MattermostChannel } from "./client.js";
 import type {
   MattermostRegisteredCommand,
   MattermostSlashCommandPayload,
@@ -66,13 +73,20 @@ const mockState = vi.hoisted(() => ({
     roomLabel: "#town-square",
   })),
   createMattermostClient: vi.fn(() => ({})),
-  fetchMattermostChannel: vi.fn(async () => ({ ...fixtures.channel })),
+  fetchMattermostChannel: vi.fn(async (): Promise<MattermostChannel> => ({ ...fixtures.channel })),
   sendMessageMattermost: vi.fn<typeof import("./send.js").sendMessageMattermost>(
     async (_target, content) => sentMessage(content),
   ),
   normalizeMattermostAllowList: vi.fn((value: unknown) => value),
   getMattermostCommand: vi.fn(async () => ({ ...fixtures.command })),
   listMattermostCommands: vi.fn(async () => []),
+  resolveAgentRoute: vi.fn(
+    (_params: Parameters<PluginRuntime["channel"]["routing"]["resolveAgentRoute"]>[0]) => ({
+      agentId: "agent-1",
+      sessionKey: "agent:agent-1:mattermost:session:1",
+      accountId: "default",
+    }),
+  ),
   dispatchInbound: vi.fn(async (_params: SlashDispatchParams) => undefined),
   recordDeliveredCommandExchange: vi.fn(async () => ({ ok: true })),
 }));
@@ -111,11 +125,7 @@ vi.mock("../runtime.js", async (importOriginal) => {
         },
         pairing: { readAllowFromStore: vi.fn(async () => []) },
         routing: {
-          resolveAgentRoute: vi.fn(() => ({
-            agentId: "agent-1",
-            sessionKey: "agent:agent-1:mattermost:session:1",
-            accountId: "default",
-          })),
+          resolveAgentRoute: mockState.resolveAgentRoute,
         },
       },
     }),
@@ -345,6 +355,7 @@ describe("slash-http cfg threading", () => {
           ]),
         ]),
         cfg,
+        singlePost: true,
       }),
     );
     const sentText = mockState.sendMessageMattermost.mock.calls[0]?.[1];
@@ -358,13 +369,18 @@ describe("slash-http cfg threading", () => {
     });
   });
 
-  it("keeps the slash team scope on direct conversations", async () => {
+  it.each([
+    { type: "D", teamId: "", agentId: "chat", chatType: "direct", groupSpace: undefined },
+    { type: "D", teamId: undefined, agentId: "chat", chatType: "direct", groupSpace: undefined },
+    { type: "G", teamId: "", agentId: "chat", chatType: "group", groupSpace: undefined },
+    { type: "O", teamId: "team-1", agentId: "ops", chatType: "channel", groupSpace: "team-1" },
+    { type: "P", teamId: "team-1", agentId: "ops", chatType: "group", groupSpace: "team-1" },
+  ])("routes a $type command by its conversation team ($teamId)", async (scenario) => {
     mockState.resolveMattermostModelPickerEntry.mockReturnValueOnce(null);
     mockState.parseSlashCommandPayload.mockReturnValueOnce({
       ...fixtures.payload,
       command: "/oc_status",
       text: "status",
-      channel_id: "dm-1",
     });
     mockState.getMattermostCommand.mockResolvedValueOnce({
       ...fixtures.command,
@@ -372,32 +388,26 @@ describe("slash-http cfg threading", () => {
       trigger: "oc_status",
     });
     mockState.fetchMattermostChannel.mockResolvedValueOnce({
-      id: "dm-1",
-      type: "D",
-      name: "alice",
-      display_name: "Alice",
+      ...fixtures.channel,
+      type: scenario.type,
+      team_id: scenario.teamId,
     });
-    mockState.authorizeMattermostCommandInvocation.mockReturnValueOnce({
-      ok: true,
-      commandAuthorized: true,
-      channelInfo: { id: "dm-1", type: "D", name: "alice", display_name: "Alice" },
-      kind: "direct",
-      chatType: "direct",
-      channelName: "alice",
-      channelDisplay: "Alice",
-      roomLabel: "Alice",
-    });
-    const handler = createHandler({}, { id: "cmd-status", trigger: "oc_status" });
-
-    await handler(createRequest(), createMockServerResponse());
-
+    mockState.resolveAgentRoute.mockImplementationOnce(resolveAgentRoute);
+    const cfg: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { chat: {}, ops: {} } },
+      bindings: [
+        { agentId: "chat", match: { channel: "mattermost", accountId: "default" } },
+        { agentId: "ops", match: { channel: "mattermost", teamId: "team-1" } },
+      ],
+    };
+    await expectProcessing(createHandler(cfg, { id: "cmd-status", trigger: "oc_status" }));
     expect(mockState.dispatchInbound).toHaveBeenCalledWith(
       expect.objectContaining({
+        route: expect.objectContaining({ agentId: scenario.agentId }),
         ctxPayload: expect.objectContaining({
-          ChatType: "direct",
+          ChatType: scenario.chatType,
           ConversationRouteContextObserved: true,
-          ConversationRoutePeerId: "user-1",
-          GroupSpace: "team-1",
+          GroupSpace: scenario.groupSpace,
         }),
       }),
     );
@@ -459,6 +469,140 @@ describe("slash-http cfg threading", () => {
       await expectProcessing(createHandler({}));
 
       expectSent("Sorry, something went wrong processing that command.", { replyToId: "root-1" });
+    });
+  });
+
+  describe("native picker trigger replay", () => {
+    const stateDirs: string[] = [];
+    let previousStateDir: string | undefined;
+    let triggerSequence = 0;
+
+    function nextTriggerId(label: string): string {
+      return `${label}-${++triggerSequence}`;
+    }
+
+    function setTriggerId(triggerId: string): void {
+      mockState.parseSlashCommandPayload.mockReturnValue({
+        ...fixtures.payload,
+        trigger_id: triggerId,
+      });
+    }
+
+    async function visibleNoModelsPosts() {
+      const results = await Promise.allSettled(
+        mockState.sendMessageMattermost.mock.results.map((result) => result.value),
+      );
+      return mockState.sendMessageMattermost.mock.calls.filter(
+        ([, content], index) =>
+          content === "No models available." && results[index]?.status === "fulfilled",
+      );
+    }
+
+    beforeEach(() => {
+      previousStateDir = process.env.OPENCLAW_STATE_DIR;
+      const stateDir = mkdtempSync(path.join(tmpdir(), "openclaw-mattermost-picker-replay-"));
+      stateDirs.push(stateDir);
+      process.env.OPENCLAW_STATE_DIR = stateDir;
+      resetPluginStateStoreForTests({ closeDatabase: false });
+    });
+
+    afterEach(() => {
+      resetPluginStateStoreForTests();
+      if (previousStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = previousStateDir;
+      }
+      for (const stateDir of stateDirs.splice(0)) {
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it("publishes one picker for a sequential duplicate trigger id", async () => {
+      setTriggerId(nextTriggerId("sequential"));
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(1);
+      expect(await visibleNoModelsPosts()).toHaveLength(1);
+    });
+
+    it("publishes for a distinct trigger id", async () => {
+      mockState.parseSlashCommandPayload
+        .mockReturnValueOnce({ ...fixtures.payload, trigger_id: nextTriggerId("first") })
+        .mockReturnValueOnce({ ...fixtures.payload, trigger_id: nextTriggerId("second") });
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(await visibleNoModelsPosts()).toHaveLength(2);
+    });
+
+    it("suppresses an in-flight duplicate trigger id", async () => {
+      setTriggerId(nextTriggerId("inflight"));
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      mockState.buildPreparedModelsProviderData.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return fixtures.catalog();
+      });
+      const handler = createHandler({});
+
+      const first = expectProcessing(handler);
+      try {
+        await entered.promise;
+        await expectProcessing(handler);
+        expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(1);
+        expect(mockState.sendMessageMattermost).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        await first;
+      }
+
+      expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(1);
+      expect(await visibleNoModelsPosts()).toHaveLength(1);
+    });
+
+    it("releases the trigger id when delivery fails before a visible post", async () => {
+      setTriggerId(nextTriggerId("retry"));
+      mockState.sendMessageMattermost.mockRejectedValueOnce(new Error("network down"));
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(2);
+      expect(await visibleNoModelsPosts()).toHaveLength(1);
+    });
+
+    it("commits a visible partial delivery so a retry does not duplicate the picker", async () => {
+      setTriggerId(nextTriggerId("partial"));
+      mockState.sendMessageMattermost.mockRejectedValueOnce(
+        createChannelPartialDeliveryError(new Error("later post failed"), {
+          messageIds: ["post-1"],
+          visibleReplySent: true,
+        }),
+      );
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps posting when the callback carries no trigger id", async () => {
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(await visibleNoModelsPosts()).toHaveLength(2);
     });
   });
 });

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
 import { flushLogger, getLogger, resetLogger, setLoggerOverride } from "./logger.js";
@@ -91,4 +92,21 @@ it.each([
     expect(firstContent).toContain("second day");
     expect(fs.existsSync(secondDay)).toBe(false);
   }
+});
+
+it("uses local time format in file logs (not UTC)", async () => {
+  configure();
+  const logger = getLogger();
+
+  logger.info("test-timestamp-format");
+  await flushLogger();
+
+  const content = fs.readFileSync(logPath, "utf8");
+  const lines = content.trim().split("\n");
+  const lastLine = JSON.parse(
+    expectDefined(lines[lines.length - 1], "lines[lines.length - 1] test invariant"),
+  );
+
+  expect(lastLine.time).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$/);
+  expect(lastLine.time).not.toMatch(/Z$/);
 });

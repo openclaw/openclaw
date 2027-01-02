@@ -117,6 +117,21 @@ it.each([
   },
 );
 
+it("anchors running children to their original receipt across unchanged pages and deltas", async () => {
+  using clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const child = makeRow("child", { status: "running", subagentRunState: "active", runtimeMs: 500 });
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ ...revised([child], "first"), sharedFacts: [] })
+    .mockResolvedValueOnce({ ...revised([], "first"), rowsUnchanged: true })
+    .mockResolvedValueOnce({ ...delta([makeRow("other")], "second", [1, 0]), sharedFacts: [] });
+  const read = sidebarReader(request);
+  await read();
+  clock.mockReturnValue(13_000);
+  expect((await read())?.sessions[0]?.runtimeSampledAt).toBe(1_000);
+  expect((await read())?.sessions[1]).toMatchObject({ runtimeSampledAt: 1_000, runtimeMs: 500 });
+});
+
 it("reconstructs sidebar delta membership, order and facts before capability publication", async () => {
   const labelled = (id: string) => makeRow(id, { label: id, updatedAt: 1 });
   const [a, b, c, d] = [labelled("a"), labelled("b"), labelled("c"), labelled("d")] as const;
@@ -195,7 +210,7 @@ it("applies an empty-row reorder/removal delta without collapsing cross-agent ra
   expect(next).not.toHaveProperty("rowsDelta");
 });
 
-it("keeps filtered pages independent and accepts full rows from a server that only understands revisions", async () => {
+it("retains parallel filtered pages independently when the server returns full rows", async () => {
   const request = vi.fn(async (_method: string, raw?: unknown) => {
     if (!Value.Check(SessionsListParamsSchema, raw)) {
       throw new Error("Invalid closed sessions.list params");
@@ -205,19 +220,18 @@ it("keeps filtered pages independent and accepts full rows from a server that on
   });
   const { gateway } = createGatewayHarness(createTestGatewayClient(request));
   const sessions = createTestSessionCapability(gateway);
-  for (const query of [
-    { ownerId: "ada" },
-    { ownerId: "ada", offset: 200 },
-    { involvingMe: true },
-    { ownerId: "sam" },
-  ]) {
-    const scope = { ...query, rowMode: "sidebar" as const };
-    const first = await sessions.list(scope);
-    expect(request.mock.calls.at(-1)?.[1]).not.toHaveProperty("ifRowsRevision");
-    expect((await sessions.list(scope))?.sessions).toEqual(first?.sessions);
-    expect(request.mock.calls.at(-1)?.[1]).toMatchObject({
-      ifRowsRevision: `delta:${first!.rowsRevision}`,
-    });
+  const scopes = [
+    { ...sidebar, ownerId: "ada" },
+    { ...sidebar, ownerId: "ada", offset: 200 },
+    { ...sidebar, involvingMe: true },
+    { ...sidebar, ownerId: "sam" },
+  ];
+  const initial = await Promise.all(scopes.map((scope) => sessions.list(scope)));
+  for (const [index, scope] of scopes.entries()) {
+    expect(request.mock.calls[index]?.[1]).not.toHaveProperty("ifRowsRevision");
+    const first = initial[index]!;
+    expect((await sessions.list(scope))?.sessions).toEqual(first.sessions);
+    expectRevision(request, first.rowsRevision!);
   }
 });
 

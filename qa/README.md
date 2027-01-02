@@ -20,6 +20,36 @@ Operator workflows:
 - Use the `openclaw-qa-testing` skill for QA Lab live lanes, Convex credential
   pool operations, and WhatsApp live credential setup/replacement.
 
+### Google AI Ultra OAuth refresh and text turn
+
+The beta QA profile uses the release profile’s category list and selects the
+scenario normally. The Crabline Telegram
+channel driver delivers the turn; the separate loopback Google Plan fixture
+issues the synthetic OAuth grant and answers Interactions. To isolate this one
+check through the same profile:
+
+```bash
+pnpm openclaw qa run --qa-profile beta --scenario google-ai-ultra-oauth
+```
+
+The release profile uses the same scenario for explicitly admitted local live
+proof. Hosted QA has no Google Plan OAuth state handoff, and the dashboard cannot
+launch it. Use the local CLI on an approved source-backed QA worker,
+as the OS user who owns its dedicated
+OpenClaw Google AI Ultra sign-in. Set `OPENCLAW_QA_GOOGLE_ULTRA_STATE_DIR` to the
+existing private (0700) state root outside the checkout and QA artifacts, and
+leave no Gateway running on that state.
+
+```bash
+pnpm openclaw qa run --qa-profile release \
+  --scenario google-ai-ultra-oauth --model google/gemini-3.5-flash-lite
+```
+
+The live worker uses the profile in place and retains only phase outcomes. Do
+not use API keys, Gemini CLI auth, copied credentials, or Crabline as live
+proof. Keep live Ultra out of unattended automation until an approved runner,
+account, and credentialed run are available.
+
 Keep this folder in git. Add new scenarios here before wiring them into automation.
 
 QA-channel flows that assert final replies use `waitForCompletedQaReply` with the
@@ -85,6 +115,15 @@ delegated launch; they are not maintained campaign entry points.
 The maintained test-file runner expands `${repoRoot}` to the selected checkout
 and `${outputDir}` to the scenario's artifact directory. Script scenarios can
 pass these as distinct arguments without embedding a campaign path or SHA.
+
+## Holding a Telegram mock preview
+
+The Telegram policy hot-reload flow arms a marker-scoped mock completion hold
+with its scenario signal. After the real observer sees the preview and the
+Gateway acknowledges the policy change while the turn is active, the flow
+releases the final answer. Cancellation and provider shutdown clear the hold.
+A missing next-turn reply reports whether the proxy saw a Bot API write and what
+HTTP status it recorded. It does not report tokens, chat IDs, or message bodies.
 
 ## Holding a mock provider continuation
 

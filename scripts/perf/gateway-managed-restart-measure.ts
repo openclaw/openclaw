@@ -1,7 +1,3 @@
-// macOS, synthetic state only. Run with node --import ./scripts/tsx.mjs.
-// --entry <compiled dist/entry.js> --output <fresh directory> --observer-root <frozen harness>
-// Optional --cpu-prof records every Node thread. The caller owns timing/load admission
-// and alternates built revisions; this script performs one native managed restart.
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -14,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 
 const { values } = parseArgs({
   options: {
@@ -37,7 +34,7 @@ assert.ok(process.env.TMPDIR, "Set TMPDIR to lane-local internal-disk scratch");
 const tempRoot = fs.realpathSync(process.env.TMPDIR);
 const accountHome = fs.realpathSync(os.userInfo().homedir);
 assert.equal(fs.statSync(tempRoot).dev, fs.statSync(accountHome).dev, "TMPDIR must be internal");
-fs.mkdirSync(output); // A fresh directory prevents accidental overwrite or mixed counts.
+fs.mkdirSync(output);
 fs.mkdirSync(path.join(output, "profiles"));
 const scratch = fs.mkdtempSync(path.join(tempRoot, "managed-restart-"));
 const profile = "qa-boottime-" + randomUUID();
@@ -91,7 +88,6 @@ function phase(name: string) {
 }
 phase("setup");
 
-// Only fixed operation names and executable basenames leave the native boundary.
 fs.writeFileSync(
   preload,
   String.raw`
@@ -230,7 +226,6 @@ async function waitReady(port: number) {
       await authenticatedHealth(port);
       return;
     } catch {
-      // Readiness retries do not repeat the restart command.
       await delay(250, undefined, { signal: abort.signal });
     }
   }
@@ -238,8 +233,6 @@ async function waitReady(port: number) {
 }
 
 function collectCounts(): unknown {
-  // Keep the frozen analyze.py splitter exact: quoted semicolons and trigger bodies
-  // make splitting SQL on semicolons an invalid statement count.
   const result = spawnSync(
     "python3",
     [
@@ -328,10 +321,7 @@ try {
   fs.symlinkSync(state, profilePath);
   profileLinked = true;
   const reservation = net.createServer();
-  await new Promise<void>((resolve, reject) => {
-    reservation.once("error", reject);
-    reservation.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(reservation);
   const address = reservation.address();
   assert.ok(address && typeof address === "object");
   const port = address.port;
@@ -383,7 +373,6 @@ try {
     NODE_OPTIONS: nodeOptions,
     SQLMEASURE_OUT: output,
   };
-  // Native service identity requires account HOME, while every state path is fixture-owned.
   Object.assign(process.env, env);
   const { installLaunchAgent, uninstallLaunchAgent } =
     await import("../../src/daemon/launchd-install.ts");

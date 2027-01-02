@@ -14,8 +14,6 @@ export function isClawHubPublishAttemptId(value) {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,200}$/u.test(value);
 }
 
-// A legacy router returns version JSON here. Only a missing state permits fallback;
-// a new server's unknown or malformed state must never authorize another publish.
 export function classifyClawHubPublication(body, { name, version }) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new Error(`Invalid ClawHub publication state for ${name}@${version}.`);
@@ -58,14 +56,10 @@ export function classifyClawHubPublication(body, { name, version }) {
   return publication;
 }
 
-// The scheduled ClawHub worker owns scans and finalization. Observation must
-// neither resubmit bytes nor follow a replacement for a sealed original attempt.
 export async function waitForClawHubPublicVersion(entry, { deadline, fetchImpl, onState }) {
   const url = `https://clawhub.ai/api/v1/packages/${encodeURIComponent(entry.name)}/versions/${encodeURIComponent(entry.version)}/publication`;
   for (;;) {
     const remaining = deadline - Date.now();
-    // Earlier batches can use the wait budget while later attempts are already
-    // public. Always read once; the deadline stops waiting, not completion proof.
     const readBudget = remaining > 0 ? Math.min(60_000, remaining) : 60_000;
     const signal = AbortSignal.timeout(readBudget);
     const response = await fetchImpl(url, {

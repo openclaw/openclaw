@@ -86,12 +86,16 @@ async function withCronHistory(
     query: (
       params: Record<string, unknown>,
       client?: GatewayClient,
-      method?: "cron.runs" | "cron.list" | "cron.get",
+      method?: "cron.runs" | "cron.list" | "cron.get" | "cron.update",
     ) => Promise<ReturnType<typeof vi.fn<RespondFn>>>;
     viewer: GatewayClient;
     owner: GatewayClient;
   }) => Promise<void>,
-  options: { unresolvedDefault?: boolean; agentId?: string; scheduled?: boolean } = {},
+  options: {
+    unresolvedDefault?: boolean;
+    agentId?: string;
+    scheduled?: boolean;
+  } = {},
 ) {
   await withOpenClawTestState(profileState, async (state) => {
     const agentId = options.agentId ?? "main";
@@ -185,7 +189,7 @@ async function withCronHistory(
       const query = (
         params: Record<string, unknown>,
         client = owner,
-        method: "cron.runs" | "cron.list" | "cron.get" = "cron.runs",
+        method: "cron.runs" | "cron.list" | "cron.get" | "cron.update" = "cron.runs",
       ) => invokeCron(context, method, params, { client });
       const recordRun = (entry: CronRunLogEntry, suffix: string, runAgentId = agentId) =>
         persistRuns([
@@ -210,6 +214,20 @@ async function withCronHistory(
 }
 
 describe("cron.runs session visibility", () => {
+  it("rejects unrepresentable agent filters instead of returning main runs", async () => {
+    await withCronHistory(async ({ jobId, query }) => {
+      for (const selector of [{ scope: "all" }, { id: jobId }]) {
+        expectError(
+          await query({ ...selector, agentId: "客服" }),
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("agentId"),
+          }),
+        );
+      }
+    });
+  });
+
   it("lets an admitted job read its receipts across delivery accounts, but no other job", async () => {
     await withCronHistory(
       async ({ jobId, foreignJobId, query, owner }) => {
@@ -492,6 +510,46 @@ describe("cron.runs session visibility", () => {
         }
       }),
   );
+
+  it("keeps the matching isolated receipt visible after its temporary run session is cleaned up", () =>
+    withCronHistory(async ({ jobId, owner, viewer, query, recordRun }) => {
+      const base = `agent:main:cron:${jobId}`;
+      const sessionId = "finished-session";
+      const sessionKey = `${base}:run:${sessionId}`;
+      const entry = makeRun(jobId, "finished-run", { sessionKey, sessionId });
+      recordRun(entry, "finished");
+      const inspect = async (visible: boolean) => {
+        for (const selector of [{ id: jobId }, { scope: "all" }]) {
+          expectVisibleRuns(
+            await query({ ...selector, view: "summary", runId: entry.runId }),
+            visible ? [entry.runId] : [],
+          );
+        }
+      };
+      await inspect(false);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: base },
+        {
+          sessionId,
+          createdVia: "cron",
+          updatedAt: Date.now(),
+          createdActor: {
+            type: "human",
+            source: "profile",
+            id: expectDefined(owner.authenticatedUserProfile, "fixture profile").profileId,
+          },
+        },
+      );
+      await inspect(true);
+      const stale = makeRun(jobId, "stale-run", {
+        sessionKey: `${base}:run:older`,
+        sessionId: "older",
+      });
+      recordRun(stale, "stale");
+      expectVisibleRuns(await query({ id: jobId, runId: stale.runId }), []);
+      await createOwnedSession("main", sessionKey, viewer);
+      await inspect(false);
+    }));
 
   it("refreshes run and job visibility after session creation and deletion", () =>
     withCronHistory(async ({ jobId, query, owner, rows, recordRun }) => {

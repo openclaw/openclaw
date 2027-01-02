@@ -113,7 +113,6 @@ it.skipIf(process.platform === "win32").each([
     const code = force ? 1 : 7;
     const signal = force ? "SIGKILL" : null;
     await using fixture = createFixture(code, signal);
-    // Keep the real process-tree helper: its detached escalation used to outlive the owner.
     const { kill, child, finalizeExec, send } = fixture;
     const exit = () => {
       child.emit("exit", 7, null);

@@ -7,7 +7,11 @@ import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
 import type { BaseComponentInteraction, CommandInteraction } from "../internal/discord.js";
 import { getDiscordRuntime } from "../runtime.js";
-import type { DiscordChannelConfigResolved, DiscordGuildEntryResolved } from "./allow-list.js";
+import {
+  normalizeDiscordDisplaySlug,
+  type DiscordChannelConfigResolved,
+  type DiscordGuildEntryResolved,
+} from "./allow-list.js";
 import { resolveDiscordChannelTopicSafe } from "./channel-access.js";
 import { buildDiscordInboundAccessContext } from "./inbound-context.js";
 import { discordIngressIdentity } from "./ingress-identity.js";
@@ -61,18 +65,19 @@ export async function buildDiscordNativeInteractionContext(params: {
   const isDirectMessage = channelContext.isDirectMessage;
   const isGroupDm = channelContext.isGroupDm;
   const isThreadChannel = channelContext.isThreadChannel;
+  const displayChannelSlug =
+    isGuild && !isThreadChannel && channelContext.channelName
+      ? normalizeDiscordDisplaySlug(channelContext.channelName)
+      : "";
+  const groupChannel = displayChannelSlug ? `#${displayChannelSlug}` : undefined;
   const conversationLabel = isDirectMessage
     ? (context.user.globalName ?? context.user.username)
     : channelId;
-  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext, toolPolicy } =
+  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext } =
     buildDiscordInboundAccessContext({
       ...context,
-      accountId,
-      parentId: threadParentId,
       channelTopic,
       isGuild,
-      senderName: context.user.globalName ?? context.user.username,
-      senderUsername: context.user.username,
     });
 
   const conversation = {
@@ -85,8 +90,6 @@ export async function buildDiscordNativeInteractionContext(params: {
     parentId: isThreadChannel ? threadParentId : undefined,
     threadId: isThreadChannel ? channelId : undefined,
   };
-  // Native admission has already checked the live channel, member, DM, and command policy.
-  // Carry that decision through the same identity-bound host ingress as ordinary messages.
   const allowFrom = context.commandAuthorized ? [`user:${context.user.id}`] : [];
   const channelIngress = await getDiscordRuntime()
     .channel.inbound.ingress.createResolver({
@@ -153,7 +156,6 @@ export async function buildDiscordNativeInteractionContext(params: {
     },
     reply: {
       to: `slash:${context.user.id}`,
-      // Interactions reply through slash:<user>; follow-ups use the real Discord target.
       originatingTo:
         resolveDiscordConversationIdentity({
           isDirectMessage,
@@ -163,7 +165,6 @@ export async function buildDiscordNativeInteractionContext(params: {
     },
     message: { rawBody: context.prompt },
     access: {
-      toolPolicy,
       mentions: { canDetectMention: true, wasMentioned: true },
       commands: { authorized: context.commandAuthorized },
     },
@@ -179,6 +180,12 @@ export async function buildDiscordNativeInteractionContext(params: {
       CommandTargetSessionKey: targets.commandTargetSessionKey,
       CommandSource: "native",
       GroupSubject: isGuild ? guildName : undefined,
+      GroupChannel: groupChannel,
+      GroupPolicyChannel: isThreadChannel
+        ? (channelContext.threadParentName ?? "")
+        : isGuild
+          ? channelContext.channelName
+          : undefined,
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,
     },

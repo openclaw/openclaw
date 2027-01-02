@@ -95,9 +95,6 @@ const callIdsOrText = (message: unknown, fallback: string) => {
   return cards.length ? cards.map((card) => card.callId) : [fallback];
 };
 
-// Live and replayed starts carry different send anchors; the saved call is older than the
-// commentary, and nested work must not claim it. Commentary stays before a steer, and an
-// older run's reused call ID is not an anchor.
 it.each(["live", "history"] as const)("binds %s commentary to the next root call", (source) => {
   const h = commentaryHarness();
   const steered = source === "history";

@@ -296,9 +296,10 @@ describe("message tool discovery without a current channel", () => {
     });
 
     expect(discovered).toEqual(actions);
-    for (const field of ["target", "targets", "media", "attachments", "presentation", "delivery"]) {
+    for (const field of ["target", "media", "attachments", "presentation", "delivery"]) {
       expect(properties).toHaveProperty(field);
     }
+    expect(Object.hasOwn(properties, "targets")).toBe(actions.includes("broadcast"));
     expect(properties.deliveryTag).toEqual(deliveryTag);
     expect(Object.hasOwn(properties, "messageId")).toBe(!compact);
     for (const field of ["pollId", "eventName", "deleteDays", "activityState"]) {
@@ -307,7 +308,9 @@ describe("message tool discovery without a current channel", () => {
     const payload = {
       action: compact ? "broadcast" : "send",
       target: "telegram:chat:one",
-      targets: ["telegram:chat:one", "telegram:chat:two"],
+      ...(actions.includes("broadcast")
+        ? { targets: ["telegram:chat:one", "telegram:chat:two"] }
+        : {}),
       message: "Hello",
       attachments: [{ type: "file", media: "https://example.com/report.txt" }],
       presentation: { blocks: [{ type: "text", text: "Report" }] },
@@ -510,6 +513,28 @@ it("uses modern raw-plugin fallback and current configuration facts", () => {
   }
 });
 
+it("keeps WebChat replies while skipping disabled channel discovery", async () => {
+  const plugin = channel("example", ["react"], { exampleField: Type.Optional(Type.String()) });
+  const describeMessageTool = vi.spyOn(plugin.actions, "describeMessageTool");
+  const preparedMessageToolCatalog = catalog([plugin]);
+  const params = {
+    cfg: { channels: { example: { enabled: false } } },
+    currentChannelProvider: "webchat",
+    preparedMessageToolCatalog,
+  };
+  const webchat = await resolveMessageToolDiscoveryAsync(params);
+  expect(webchat.available).toBe(true);
+  expect(webchat.actions).toEqual(["send"]);
+  expect(webchat.schema.properties).not.toHaveProperty("exampleField");
+  const current = resolveMessageToolDiscovery({ ...params, currentChannelProvider: "example" });
+  expect(current.available).toBe(false);
+  expect(describeMessageTool).not.toHaveBeenCalled();
+
+  const restored = await resolveMessageToolDiscoveryAsync({ ...params, cfg: {} });
+  expect(restored.actions).toContain("react");
+  expect(restored.schema.properties).toHaveProperty("exampleField");
+});
+
 describe("channel-owned message tool fields", () => {
   const optional = () => Type.Optional(Type.String());
   const owned = (
@@ -620,8 +645,6 @@ describe("channel-owned message tool fields", () => {
   });
 
   it("gates plugin fields by the allowlisted actions", () => {
-    // Narrowing to channel-move keeps the layout params its handler reads and
-    // drops fragments for actions the allowlist removed.
     const layout = owned(
       "discord",
       ["send", "channel-move", "emoji-upload"],

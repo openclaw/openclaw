@@ -47,7 +47,6 @@ function createResultValidator(
   };
 }
 
-/** Canonicalizes one server catalog before policy, publication, and call metadata diverge. */
 export function normalizeMcpToolCatalog(
   tools: readonly Tool[],
   schemaValidator: jsonSchemaValidator,
@@ -72,8 +71,6 @@ export function normalizeMcpToolCatalog(
   const excludedTools: Tool[] = [];
   const outputSchemas = new Map<string, NonNullable<Tool["outputSchema"]>>();
   const inputSchemas = new Map<string, Tool["inputSchema"] | null>();
-  // Compiled on first call: most listed tools are never called, and every
-  // session runtime normalizes its own catalog.
   const resultValidators = new Map<string, McpToolResultValidator>();
   const validatorForCall = (toolName: string): McpToolResultValidator | undefined => {
     const cached = resultValidators.get(toolName);
@@ -87,8 +84,6 @@ export function normalizeMcpToolCatalog(
   };
   for (const [index, sourceTool] of tools.entries()) {
     const toolName = canonicalNames[index] ?? "";
-    // One wire name is one operation. Ambiguous aliases are safer omitted than
-    // published under multiple model names with conflicting metadata.
     if (!toolName) {
       continue;
     }
@@ -105,8 +100,6 @@ export function normalizeMcpToolCatalog(
     const previous = getPublishedRuntimeToolInputSchema(previousInputSchemas?.get(toolName));
     let input;
     if (previous) {
-      // The fresh wire schema must match declaration order and values. JSON can
-      // parse an overflowing number that stringify would silently encode as null.
       try {
         let finite = true;
         const json = JSON.stringify(tool.inputSchema, (_key, value: unknown) => {
@@ -116,9 +109,7 @@ export function normalizeMcpToolCatalog(
         if (finite && json === previous.json) {
           input = previous.projection;
         }
-      } catch {
-        // The publisher handles serialization failures and schema depth limits.
-      }
+      } catch {}
     }
     input ??= publishRuntimeToolInputSchema(tool.inputSchema, "inputSchema");
     if (input.violations.length === 0 && !wasToolSchemaTruncated(input.schema)) {
@@ -137,9 +128,6 @@ export function normalizeMcpToolCatalog(
       inputSchemas.set(toolName, sourceTool.inputSchema);
       if (tool.outputSchema) {
         outputSchemas.set(toolName, tool.outputSchema);
-        // Acquiring a schema also registers its `$id` resources for other
-        // tools' `$ref`s, so a schema that declares one still compiles here,
-        // in catalog order. The key scan may over-match; that only costs laziness.
         if (JSON.stringify(tool.outputSchema).includes('"$id"')) {
           validatorForCall(toolName);
         }
@@ -170,9 +158,7 @@ export function normalizeMcpToolCatalog(
           if (isDeepStrictEqual(current, inputSchema)) {
             inputSchemas.set(name, null);
           }
-        } catch {
-          // An excessively deep relist is still refreshed; preserve the original server error.
-        }
+        } catch {}
       },
     },
     deniedTools,

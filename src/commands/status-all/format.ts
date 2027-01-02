@@ -105,7 +105,6 @@ function formatStatusServiceValue(params: StatusManagedService): string {
         ? params.runtime.detail
         : undefined;
   const inspectionFailed = params.loadState?.status === "unknown" || Boolean(inspectionDetail);
-  // A missing definition does not make a failed native inspection evidence of absence.
   if (params.installed === false && !inspectionFailed && !params.runtime?.systemd?.startRefusal) {
     return `${params.label} not installed`;
   }
@@ -177,7 +176,9 @@ export function buildStatusOverviewSurfaceRows(params: {
     : params.gatewayProbe?.startupPhase
       ? `still starting (phase ${params.gatewayProbe.startupPhase})`
       : params.gatewayReachable
-        ? `reachable ${formatDurationPrecise(params.gatewayProbe?.connectLatencyMs ?? 0)}`
+        ? params.gatewayProbe?.connectLatencyMs == null
+          ? "reachable (latency unknown)"
+          : `reachable ${formatDurationPrecise(params.gatewayProbe.connectLatencyMs)}`
         : params.gatewayProbe?.error
           ? `unreachable (${params.gatewayProbe.error})`
           : "unreachable";
@@ -214,7 +215,6 @@ export function buildStatusOverviewSurfaceRows(params: {
   const decorateTailscaleWarn = params.decorateTailscaleWarn ?? ((value: string) => value);
   let tailscaleValue: string;
   if (params.tailscaleMode === "off") {
-    // Off mode can still show DNS context when the caller wants diagnostic detail.
     const suffix = params.includeDnsNameWhenOff ? params.tailscaleDns : null;
     tailscaleValue = decorateTailscaleOff(suffix ? `off · ${suffix}` : "off");
   } else {

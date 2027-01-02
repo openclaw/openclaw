@@ -1,6 +1,3 @@
-// Imported only by the optional synthetic IO stress harness on both measured revisions.
-// Separates explicit COMMIT timing from whole native autocommit mutation calls.
-// Worker operations and streaming iteration are excluded. No SQL is retained.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createHistogram, performance } from "node:perf_hooks";
@@ -22,7 +19,6 @@ function isDirectDml(sql) {
 }
 
 if (isMainThread) {
-  // Captured native functions require an explicit database receiver at invocation.
   /** @type {{ exec: (this: DatabaseSync, sql: string) => void; prepare: (this: DatabaseSync, sql: string) => StatementSync }} */
   const nativePrototype = DatabaseSync.prototype;
   const originalExec = nativePrototype.exec;

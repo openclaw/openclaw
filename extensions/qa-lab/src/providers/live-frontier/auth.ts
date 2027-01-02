@@ -226,7 +226,6 @@ export async function stageQaLiveApiKeyProfiles(params: {
   if (Object.keys(profiles).length === 0) {
     return next;
   }
-  // A setup token is staged separately in main. Do not change who inherits it.
   const targets =
     params.sharedFixture && !resolveQaLiveAnthropicSetupToken(env)
       ? [undefined]

@@ -1,3 +1,4 @@
+import type { IsolatedCompletionPurpose } from "../agents/isolated-completion-purpose.js";
 import type { DiagnosticBaseEvent } from "./diagnostic-event-snapshot.js";
 import type { DiagnosticMemoryUsage } from "./diagnostic-process-types.js";
 import type { DiagnosticRunScopeFields } from "./diagnostic-run-types.js";
@@ -24,6 +25,10 @@ export type DiagnosticModelCallUsage = Readonly<{
   total?: number;
 }>;
 
+export type DiagnosticModelRetryEvent =
+  | { kind: "backoff"; timestamp: number; delayMs: number }
+  | { kind: "retry"; timestamp: number; status: number };
+
 type DiagnosticModelCallTerminalFields = {
   durationMs: number;
   providerProcessingMs?: number;
@@ -31,8 +36,12 @@ type DiagnosticModelCallTerminalFields = {
   requestPayloadBytes?: number;
   responseStreamBytes?: number;
   timeToFirstByteMs?: number;
+  timeToFirstTokenMs?: number;
+  timeToFirstTextDeltaMs?: number;
+  timeToFirstTokenUpperBoundMs?: number;
+  generationDurationMs?: number;
+  retryEvents?: readonly DiagnosticModelRetryEvent[];
   usage?: DiagnosticModelCallUsage;
-  /** Provider-reported model from the terminal message; `model` stays the requested id, never synthesized. */
   responseModel?: string;
 };
 type DiagnosticModelCallBaseEvent = DiagnosticBaseEvent &
@@ -44,8 +53,8 @@ type DiagnosticModelCallBaseEvent = DiagnosticBaseEvent &
     model: string;
     api?: string;
     transport?: string;
-    /** Defaults to request for emitters created before turn-level CLI diagnostics. */
     observationUnit?: "request" | "turn";
+    purpose?: IsolatedCompletionPurpose;
     contextTokenBudget?: number;
     contextWindowSource?: "model" | "modelsConfig" | "agentContextTokens" | "default";
     contextWindowReferenceTokens?: number;
@@ -77,7 +86,6 @@ export type DiagnosticModelResponseObservedEvent = Omit<
 > & {
   type: "model.response.observed";
   upstreamRequestIdHash: string;
-  /** The event timestamp is receipt time, not a provider completion boundary. */
   timestampSource: "receipt";
   usageSource: "native-normalized";
   usageScope: "response";

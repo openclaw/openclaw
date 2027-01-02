@@ -16,7 +16,7 @@ import { runInMemoryTestBackgroundContext } from "./memory/background-context.te
 import type { MemoryIndexManager } from "./memory/manager.js";
 import "./memory/test-runtime-mocks.js";
 import { isolateMemoryManagerTestConfig } from "./memory/test-config-helpers.js";
-import { resetMemoryCoreDreamingStateForTests } from "./test-helpers.js";
+import { resetMemoryCoreStateForTests } from "./test-helpers.js";
 import { createMemorySearchTool, testing } from "./tools.js";
 
 const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./memory/index.js");
@@ -129,7 +129,6 @@ function createConfig(params: {
   } as OpenClawConfig);
 }
 
-// Downgrade published metadata so the next search must upgrade the index.
 async function seedPriorFormatIndex(
   cfg: OpenClawConfig,
   version: "chunkingVersion" | "embeddingInputFormatVersion" = "chunkingVersion",
@@ -169,7 +168,6 @@ async function prepareUpgrade(
   const filePath = path.join(memory, `${name}.md`);
   await fs.writeFile(filePath, `${name}()\nfinish()`);
   const dbPath = await seedPriorFormatIndex(cfg, version);
-  // Changed input forces a fresh embedding instead of reuse from the cache.
   await fs.writeFile(filePath, `${name}() changed after the prior index was published.`);
   return dbPath;
 }
@@ -211,7 +209,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await Promise.all(closeServers.splice(0).map((close) => close()));
   await closeAllMemorySearchManagers();
-  resetMemoryCoreDreamingStateForTests();
+  resetMemoryCoreStateForTests();
   await state.cleanup();
 });
 
@@ -238,7 +236,6 @@ it.each([
   const version = mode === "embeddingInputFormatVersion" ? mode : "chunkingVersion";
   const dbPath = await prepareUpgrade(seedCfg, "UpgradeKeywordFallback", version);
   if (mode === "missing-fts") {
-    // A view occupies the FTS name, preventing schema repair during republish.
     using sabotaged = new DatabaseSync(dbPath);
     sabotaged.exec("DROP TABLE IF EXISTS memory_index_chunks_fts");
     sabotaged.exec("CREATE VIEW memory_index_chunks_fts AS SELECT 1 AS text");
@@ -284,6 +281,5 @@ it("keeps keyword results readable when a real quota-exhausted server rate-limit
     await closeAllMemorySearchManagers();
     closeOpenClawAgentDatabasesForTest();
   }
-  // Backoff races search fallback; the policy unit tests own the exact retry budget.
   expect(server.requests.some((request) => request.status === 429)).toBe(true);
 });

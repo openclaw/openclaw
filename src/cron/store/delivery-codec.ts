@@ -1,4 +1,3 @@
-/** JSON codec for cron delivery configuration and explicit destination clears. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CronDelivery } from "../types.js";
 
@@ -15,30 +14,33 @@ export function hasCanonicalCronDeliveryMode(delivery: unknown): boolean {
   );
 }
 
-/** Unrepaired definitions remain readable; execution and authored writes require a mode. */
 export function assertCanonicalCronDeliveryMode(delivery: unknown): void {
   if (!hasCanonicalCronDeliveryMode(delivery)) {
     throw new Error(CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE);
   }
 }
 
-/** Encodes explicitly undefined failure overrides as durable JSON null values. */
-export function deliveryToJson(delivery: CronDelivery): Record<string, unknown> {
+export function deliveryToJson(
+  delivery: CronDelivery,
+  failureDeliveryIntent?: string,
+): Record<string, unknown> {
   const failureDestination = delivery.failureDestination;
   if (!failureDestination) {
     return { ...delivery };
   }
   return {
     ...delivery,
-    failureDestination: Object.fromEntries(
-      FAILURE_DESTINATION_FIELDS.filter((field) => Object.hasOwn(failureDestination, field)).map(
-        (field) => [field, failureDestination[field] ?? null],
+    failureDestination: {
+      ...Object.fromEntries(
+        FAILURE_DESTINATION_FIELDS.filter((field) => Object.hasOwn(failureDestination, field)).map(
+          (field) => [field, failureDestination[field] ?? null],
+        ),
       ),
-    ),
+      ...(failureDeliveryIntent ? { failureDeliveryIntent } : {}),
+    },
   };
 }
 
-/** Restores JSON null overrides as present-but-undefined runtime properties. */
 function deliveryFromJson(value: unknown): CronDelivery | undefined {
   if (!isRecord(value) || !hasCanonicalCronDeliveryMode(value)) {
     return undefined;
@@ -58,6 +60,18 @@ function deliveryFromJson(value: unknown): CronDelivery | undefined {
 }
 
 export function decodeCronJobConfig(jobJson: Record<string, unknown>): Record<string, unknown> {
-  const delivery = deliveryFromJson(jobJson.delivery);
-  return delivery ? { ...jobJson, delivery } : jobJson;
+  const { failureDeliveryIntent: _untrusted, ...job } = jobJson;
+  const delivery = deliveryFromJson(job.delivery);
+  const destination = isRecord(job.delivery) ? job.delivery.failureDestination : undefined;
+  const intent = isRecord(destination) ? destination.failureDeliveryIntent : undefined;
+  return {
+    ...job,
+    ...(delivery ? { delivery } : {}),
+    ...(typeof intent === "string" &&
+    /^sha256:[\w-]{43}$/.test(intent) &&
+    job.declarationKey &&
+    delivery?.failureDestination?.mode === "announce"
+      ? { failureDeliveryIntent: intent }
+      : {}),
+  };
 }

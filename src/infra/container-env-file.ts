@@ -1,4 +1,3 @@
-// Owns private, short-lived environment transport for Docker and Podman commands.
 import { normalizeEnvVarKey } from "./host-env-security.js";
 
 export function getContainerEnvFileEntryIssue(
@@ -14,7 +13,6 @@ export function getContainerEnvFileEntryIssue(
   return value.includes("\0") ? "nul" : undefined;
 }
 
-/** Stages engine environment values outside process arguments until the caller-owned cleanup. */
 export async function createContainerEnvFile(
   env: Readonly<Record<string, string>>,
 ): Promise<{ path: string; cleanup: () => Promise<void> }> {
@@ -41,7 +39,6 @@ export async function createContainerEnvFile(
   return await stageContainerEnvFile(content);
 }
 
-/** Keeps a private container environment file alive only while its engine operation runs. */
 export async function withContainerEnvFile<T>(
   env: Readonly<Record<string, string>>,
   run: (filePath: string) => Promise<T>,

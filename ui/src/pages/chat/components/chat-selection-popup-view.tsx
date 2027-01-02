@@ -1,19 +1,75 @@
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-escape";
 import { Portal, render } from "@solidjs/web";
+import { sessionParticipationBlocked } from "../../../app/operator-access.ts";
+import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
+import { formatUiError, UserFacingError } from "../../../lib/format-error.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { readSessionMethodScopeAccess } from "../../../lib/session-method-access.ts";
+import { showToast } from "../../../lib/toast.ts";
+import { ownedChatPaneSessionKey } from "../chat-page-navigation.ts";
 import {
   type ChatSelectionPopupActions,
   registerChatSelectionPopup,
   removeChatSelectionPopup,
 } from "./chat-selection-popup.tsx";
+import { ownTranscriptScrolls } from "./chat-transcript-scroll-events.ts";
 
 registerChatMessageMetadataEnglish();
+
+function homeQuoteAction(actions: ChatSelectionPopupActions, source: HTMLElement) {
+  const context = actions.applicationContext;
+  const target = context?.assistantDock?.resolveHomePageSelection?.(source);
+  if (!context || !target) {
+    return undefined;
+  }
+  const { session, sourceKey, sessionKey, agentId } = target;
+  const key = ownedChatPaneSessionKey(context, sessionKey, agentId);
+  const homePane = () =>
+    target.pane(key) ?? (key !== sessionKey ? target.pane(sessionKey) : undefined);
+  const access = readSessionMethodScopeAccess(context.gateway.snapshot.hello?.auth, {
+    method: "chat.send",
+    sessionScope: true,
+    session,
+  });
+  if (
+    homePane() ||
+    session?.archived ||
+    session?.providerReview ||
+    (session && sessionParticipationBlocked(session)) ||
+    session?.sendDisabledReason ||
+    (!access.allowed && (session || access.cause !== "session-not-owned"))
+  ) {
+    return undefined;
+  }
+  return (selection: ChatSelectionSource) => {
+    const { client } = context.gateway.snapshot;
+    target.open((ready) => {
+      void ready
+        .then(async () => {
+          await context.routeOutlet?.settlePresentation();
+          const pane = homePane();
+          await pane?.updateComplete;
+          await pane?.composerRestored;
+          if (
+            pane?.composerElement?.disabled !== false ||
+            context.gateway.snapshot.client !== client ||
+            homePane() !== pane ||
+            !pane.stageSelectionComment?.({ ...selection, sessionKey: sourceKey, comment: "" })
+          ) {
+            throw new UserFacingError(t("chat.messages.homeQuoteFailed"));
+          }
+        })
+        .catch((error: unknown) => showToast({ severity: "error", message: formatUiError(error) }));
+    });
+  };
+}
 
 export function showChatSelectionToolbar(
   threadRoot: HTMLElement,
@@ -24,10 +80,10 @@ export function showChatSelectionToolbar(
   const container = range.commonAncestorContainer;
   const selectionElement = container instanceof Element ? container : container.parentElement;
   const bubble = selectionElement?.closest<HTMLElement>(".chat-bubble");
-  // A cross-message range has no single source message.
   if (!bubble || !threadRoot.contains(bubble)) {
     return;
   }
+  const addToHome = actions.onAddToHomeAgent ?? homeQuoteAction(actions, threadRoot);
   const currentRange = (text = selection.toString()) => {
     if (selection.rangeCount !== 1 || !text.trim()) {
       return null;
@@ -48,8 +104,14 @@ export function showChatSelectionToolbar(
     prefix.selectNodeContents(bubble);
     prefix.setEnd(current.startContainer, current.startOffset);
     const start = prefix.toString().length;
+    const parts = selectedRenderedMathParts(selection);
     const source = {
-      text,
+      text: parts?.join("") ?? text,
+      ...(parts && {
+        quoteText: parts
+          .map((part, index) => (index % 2 ? part : escapeChatMarkdownText(part)))
+          .join(""),
+      }),
       start,
       end: start + current.toString().length,
       ...(bubble.dataset.messageId ? { messageId: bubble.dataset.messageId } : {}),
@@ -80,18 +142,16 @@ export function showChatSelectionToolbar(
               {t("chat.messages.addToChat")}
             </button>
           ) : undefined}
-          {actions.onAddToHomeAgent ? (
-            <button
-              type="button"
-              onClick={() => activate((source) => actions.onAddToHomeAgent?.(source))}
-            >
+          {addToHome ? (
+            <button type="button" onClick={() => activate(addToHome)}>
               {t("chat.messages.addToHomeAgent")}
             </button>
-          ) : (
+          ) : undefined}
+          {actions.onAskSideChat ? (
             <button type="button" onClick={() => activate(actions.onAskSideChat)}>
               {t("chat.messages.askInSideChat")}
             </button>
-          )}
+          ) : undefined}
           <button
             type="button"
             aria-label={t("chat.messages.askInNewSession")}
@@ -147,9 +207,6 @@ export function mountChatSelectionPopup(
   paneId: string,
   dispose: () => void,
   onEscape?: () => void,
-  // A layout-driven transcript scroll must not dismiss in-progress input. The
-  // annotation editor supplies its own policy; the selection toolbar keeps the
-  // default scroll dismissal.
   shouldDismissOnScroll: () => boolean = () => true,
 ) {
   const signal = registerChatSelectionPopup(popup, paneId, dispose);
@@ -182,7 +239,10 @@ export function mountChatSelectionPopup(
     "scroll",
     (event) => {
       if (!(event.target instanceof Node) || !popup.contains(event.target)) {
-        if (shouldDismissOnScroll()) {
+        if (
+          shouldDismissOnScroll() &&
+          !(event.target && ownTranscriptScrolls.get(event.target)?.())
+        ) {
           removeChatSelectionPopup();
         }
       }

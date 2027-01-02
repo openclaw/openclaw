@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run as a fresh disposable Linux user with a systemd user bus.
+
 set -euo pipefail
 
 driver="${1:?expected an older Git SHA with the resident updater}"

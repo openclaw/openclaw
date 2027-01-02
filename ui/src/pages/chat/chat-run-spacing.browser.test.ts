@@ -174,7 +174,6 @@ describeBrowserLayout.concurrent("chat run spacing", () => {
           replyToWork: 8,
           workToReply: 4,
           expandedTextToTool: 6,
-          // Footer offset + 24px footer row + turn gap (16px, or 12px on touch).
           turn: hasTouch ? 38 : 42,
           persistentTurn: hasTouch ? 38 : 42,
           revealedPersistentTurn: hasTouch ? 38 : 42,

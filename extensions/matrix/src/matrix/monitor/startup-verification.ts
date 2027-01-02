@@ -106,9 +106,7 @@ export async function ensureMatrixStartupVerification(params: {
   if (verification.verified || mode === "off") {
     await createStartupVerificationStore(stateLocation)
       .delete(stateKey)
-      .catch(() => {
-        // Cooldown cleanup cannot invalidate an already verified or disabled outcome.
-      });
+      .catch(() => {});
     return {
       kind: verification.verified ? "verified" : "disabled",
     };
@@ -176,9 +174,7 @@ export async function ensureMatrixStartupVerification(params: {
     };
   } catch (err) {
     const error = formatErrorMessage(err);
-    await writeState({ outcome: "failed", error }).catch(() => {
-      // Preserve the original verification error if its secondary failure record cannot be saved.
-    });
+    await writeState({ outcome: "failed", error }).catch(() => {});
     return {
       kind: "request-failed",
       error,

@@ -1,98 +1,102 @@
-// Control messages between the Gateway and its supervised tunnel child.
-// The Node IPC channel carries control only: start config, ready, health and
-// membership. Request data travels over the ingress socket, never over IPC.
+import { isSharedArrayBuffer, isUint8Array } from "node:util/types";
+import type { Bytes } from "../../../packages/openclaw-id-protocol/src/bytes.js";
+import {
+  isIrohEndpointKey,
+  type IrohEndpointKey,
+} from "../../../packages/openclaw-id-protocol/src/keys.js";
 
-/** Child exit code: the iroh transport cannot load on this platform. Not retried. */
+export const TUNNEL_CHANNEL_ID_HEADER = "x-openclaw-id-channel-id";
+export const CHANNEL_BYTES = { hello: 32, challenge: 4659, response: 4691, receipt: 4627 } as const;
+
+type ChannelHello = {
+  id: number;
+  clientKey: IrohEndpointKey;
+  serverKey: IrohEndpointKey;
+  channelBinding: Bytes;
+  hello: Bytes;
+};
+
+export type AnswerBrowserChannel = (input: ChannelHello & { signal: AbortSignal }) => Promise<{
+  challenge: Bytes;
+  finish(response: Bytes): Promise<Bytes>;
+}>;
+
+export type TunnelChannelRequest =
+  | ({ type: "channel-hello" } & ChannelHello)
+  | { type: "channel-response"; id: number; response: Bytes }
+  | { type: "channel-cancel"; id: number };
+
+export type TunnelChannelReply =
+  | { type: "channel-challenge"; id: number; challenge: Bytes }
+  | { type: "channel-accepted"; id: number; receipt: Bytes }
+  | { type: "channel-refused"; id: number };
+
+export function isChannelBytes(value: unknown, length: number): value is Bytes {
+  return isUint8Array(value) && value.byteLength === length && !isSharedArrayBuffer(value.buffer);
+}
+
 export const TUNNEL_EXIT_UNAVAILABLE = 78;
-/** Child exit code: the endpoint key file is unsafe or corrupt. Not retried. */
 export const TUNNEL_EXIT_KEY_REFUSED = 77;
-/** Child exit code: no file holds the endpoint key the claw is bound to. Not retried. */
 export const TUNNEL_EXIT_KEY_MISSING = 76;
-/** Child exit code: the endpoint key file holds another key than the bound one. Not retried. */
 export const TUNNEL_EXIT_KEY_MISMATCH = 75;
 
-/** argv flag for a one-shot child that stages the next endpoint key and binds nothing. */
 export const TUNNEL_STAGE_ARG = "--stage";
+export const TUNNEL_CHECK_ARG = "--check";
 
-/**
- * Sent once to a child started with {@link TUNNEL_STAGE_ARG}, which answers `staged` and
- * exits. `stage` creates the key at `keyPath` (the staged `.next` file) unless it exists.
- * `discard` deletes that file unless it holds `keep`, the K_srv the stored binding names
- * (a committed re-bind not promoted yet).
- */
 export type TunnelStageMessage =
   | { type: "stage"; keyPath: string }
   | { type: "discard"; keyPath: string; keep: string };
 
-/** A staged child's answer: the K_srv the staged key file holds, or null when there is none. */
 type TunnelStagedMessage = { type: "staged"; endpointKey: string | null };
 
-/** Sent once, right after the child starts. */
 export type TunnelStartMessage = {
   type: "start";
-  /** The only relay in the endpoint's relay map. */
+  browserChannel?: true;
   relayUrl: string;
-  /** Endpoint secret key file (32 raw bytes, 0600); created by the child while unlinked. */
+  relayUrls?: string[];
   keyPath: string;
-  /**
-   * K_srv the stored binding names (`iroh:<hex>`), once the claw is linked. The child
-   * then loads only that key (promoting a staged `.next` file that holds it) and never
-   * creates one.
-   */
   expectedEndpointKey?: string;
-  /** Optional UDP bind address (`host:port`). */
   bindAddr?: string;
-  /** Gateway ingress the child proxies every stream to. */
   ingress: { socketPath: string; proxyToken: string };
-  /** X-Forwarded-Proto the child reports to the Gateway. */
   forwardedProto: "http" | "https";
 };
 
-/** The admitted peer keys (`iroh:<hex>`). Replaces the previous set; nothing is admitted before the first one. */
 type TunnelMembershipMessage = { type: "membership"; seq: number; admitted: string[] };
 
-/** Health probe; the child answers with `pong`. */
 type TunnelPingMessage = { type: "ping"; id: number };
 
-/** Gateway -> child. */
 export type GatewayToTunnelMessage =
+  | TunnelChannelReply
   | TunnelStartMessage
   | TunnelMembershipMessage
   | TunnelPingMessage;
 
-/** The endpoint is bound; the descriptor data the Gateway may publish. */
 export type TunnelReadyMessage = {
   type: "ready";
-  /** K_srv, `iroh:<64 hex>`. */
   endpointKey: string;
   relayUrl: string;
-  /** Local UDP sockets (`host:port`) for direct dialing on the same host or LAN. */
   directAddrs: string[];
   keyCreated: boolean;
 };
 
-/** Answer to `ping`, with the child's resident set size. */
 type TunnelPongMessage = { type: "pong"; id: number; rssBytes: number };
 
-/**
- * Relay attachment and live connection counts. `relayDenied` carries the relay's
- * reason when it refused this claw's endpoint (not yet admitted by Discovery).
- */
 type TunnelStateMessage = {
   type: "state";
   relayOnline: boolean;
+  relayUrl?: string;
   connections: number;
   relayDenied?: string | null;
+  relayError?: string | null;
 };
 
-/** Child -> Gateway. */
 export type TunnelToGatewayMessage =
+  | TunnelChannelRequest
   | TunnelReadyMessage
   | TunnelPongMessage
   | TunnelStateMessage
   | TunnelStagedMessage;
 
-/** Narrows an untrusted IPC payload to a child message. */
 export function parseTunnelToGatewayMessage(value: unknown): TunnelToGatewayMessage | undefined {
   if (!value || typeof value !== "object") {
     return undefined;
@@ -100,6 +104,29 @@ export function parseTunnelToGatewayMessage(value: unknown): TunnelToGatewayMess
   // SAFETY: checked above to be a non-null object; each field is validated by the switch below.
   const message = value as Record<string, unknown>;
   switch (message.type) {
+    case "channel-hello":
+    case "channel-response":
+    case "channel-cancel": {
+      const { id, clientKey, serverKey, channelBinding, hello, response } = message;
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
+        return undefined;
+      }
+      if (message.type === "channel-cancel") {
+        return { type: message.type, id };
+      }
+      if (message.type === "channel-response") {
+        return isChannelBytes(response, CHANNEL_BYTES.response)
+          ? { type: message.type, id, response }
+          : undefined;
+      }
+      return isIrohEndpointKey(clientKey) &&
+        isIrohEndpointKey(serverKey) &&
+        clientKey !== serverKey &&
+        isChannelBytes(channelBinding, 32) &&
+        isChannelBytes(hello, CHANNEL_BYTES.hello)
+        ? { type: message.type, id, clientKey, serverKey, channelBinding, hello }
+        : undefined;
+    }
     case "ready":
       return typeof message.endpointKey === "string" && typeof message.relayUrl === "string"
         ? {
@@ -125,8 +152,10 @@ export function parseTunnelToGatewayMessage(value: unknown): TunnelToGatewayMess
         ? {
             type: "state",
             relayOnline: message.relayOnline,
+            ...(typeof message.relayUrl === "string" ? { relayUrl: message.relayUrl } : {}),
             connections: message.connections,
             relayDenied: typeof message.relayDenied === "string" ? message.relayDenied : null,
+            relayError: typeof message.relayError === "string" ? message.relayError : null,
           }
         : undefined;
     default:

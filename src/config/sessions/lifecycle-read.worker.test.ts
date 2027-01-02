@@ -88,7 +88,6 @@ it.each(["rewrite", "close"] as const)(
                     replaceTranscriptEventsSync(scope, [{ ...header, timestamp: "2027" }]),
                   ).toBe(true);
                 } else {
-                  // The independent close revokes now, then joins the read after disclosure is refused.
                   closing = runInDetachedAsyncContext(() =>
                     closeOpenClawAgentDatabaseByPathAsync(scope.storePath),
                   );

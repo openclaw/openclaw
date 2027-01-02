@@ -9,7 +9,6 @@ export type CodexInferenceUpstreamOptions = {
   preserveCodexBackendRoutes?: boolean;
 };
 
-/** Freeze the provider destination and its authenticated private route together. */
 export function createCodexInferenceUpstream(params: CodexInferenceUpstreamOptions) {
   const upstream = new URL(params.upstream);
   if (upstream.protocol !== "https:" || upstream.username || upstream.password || upstream.hash) {
@@ -18,14 +17,12 @@ export function createCodexInferenceUpstream(params: CodexInferenceUpstreamOptio
   if (params.oauth && upstream.href.replace(/\/$/, "") !== "https://api.openai.com/v1") {
     throw new Error("ChatGPT subscription sharing requires the public Responses endpoint");
   }
-  // Match provider fake-IP routing without allowing other private destinations.
   const policy = {
     allowRfc2544BenchmarkRange: true,
     allowIpv6UniqueLocalRange: true,
     hostnameAllowlist: [upstream.hostname],
   } satisfies SsrFPolicy;
   const upstreamPath = upstream.pathname.replace(/\/+$/, "");
-  // Preserve native Azure feature detection and the Guardian backend suffix through loopback.
   const pathPrefix =
     "/" +
     generateSecureToken({ bytes: 32, redact: true }) +

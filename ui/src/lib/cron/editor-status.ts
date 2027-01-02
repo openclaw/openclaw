@@ -17,8 +17,9 @@ type CronStatusState = Pick<
   | "cronAgentId"
   | "cronEditingJob"
   | "cronStatus"
+  | "cronStatusError"
   | "cronError"
-  | "cronBusy"
+  | "cronMutations"
 >;
 
 type CronStatusRequest = {
@@ -58,7 +59,7 @@ export async function loadCronStatus(
   const request: CronStatusRequest = {
     client,
     selectedJob,
-    reportErrors: !opts?.coalesce || !state.cronBusy,
+    reportErrors: !opts?.coalesce || !state.cronMutations.size,
   };
   activeCronStatusRequests.set(state, request);
   const isCurrent = () =>
@@ -71,10 +72,36 @@ export async function loadCronStatus(
   const selectedJobRead = selectedJob
     ? client.request<CronJob>("cron.get", { id: selectedJob.id }).then(
         (fresh) => {
-          if (ownsSelectedJob() && fresh.id === selectedJob.id) {
+          if (ownsSelectedJob()) {
+            if (fresh?.id !== selectedJob.id) {
+              return;
+            }
             selectedJob.state = fresh.state;
-            if (fresh.configRevision !== selectedJob.configRevision) {
+            const changed =
+              fresh.configRevision !== selectedJob.configRevision ||
+              fresh.ownerProfileId !== selectedJob.ownerProfileId;
+            if (changed) {
               opts?.onDefinitionChanged?.(fresh);
+              return;
+            }
+            if (!fresh.configRevision) {
+              return;
+            }
+            if (
+              fresh.canManage !== selectedJob.canManage ||
+              fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
+              fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
+              fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
+              fresh.pendingOwnerProfileId !== selectedJob.pendingOwnerProfileId
+            ) {
+              state.cronEditingJob = {
+                ...selectedJob,
+                canManage: fresh.canManage,
+                canAcceptTransfer: fresh.canAcceptTransfer,
+                reauthorizationRequired: fresh.reauthorizationRequired,
+                transferBlockedBySuspension: fresh.transferBlockedBySuspension,
+                pendingOwnerProfileId: fresh.pendingOwnerProfileId,
+              };
             }
           }
         },
@@ -89,6 +116,7 @@ export async function loadCronStatus(
     const res = await readCronStatus(client);
     if (isCurrent()) {
       state.cronStatus = res;
+      state.cronStatusError = null;
     }
   } catch (err) {
     if (!isCurrent() || !request.reportErrors || (opts?.coalesce && request.queued)) {
@@ -103,11 +131,11 @@ export async function loadCronStatus(
         return;
       }
       state.cronStatus = null;
-      state.cronError = message;
+      state.cronStatusError = message;
     } else {
-      state.cronError = formatUiError(err);
+      state.cronStatusError = formatUiError(err);
     }
-    return state.cronError;
+    return state.cronStatusError;
   } finally {
     await selectedJobRead;
     const reload = isCurrent();
@@ -116,7 +144,6 @@ export async function loadCronStatus(
     }
     if (request.queued) {
       const trailing = reload ? loadCronStatus(state, { ...opts, coalesce: true }) : undefined;
-      // Queued events keep their data freshness without reclaiming retired feedback.
       if (reload && !request.reportErrors) {
         retireCronStatusFeedback(state);
       }

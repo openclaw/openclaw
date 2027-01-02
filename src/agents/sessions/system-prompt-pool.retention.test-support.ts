@@ -63,7 +63,6 @@ for (const restored of [false, true]) {
   }
 }
 
-// Interleaved loads must not retain a fresh copy each time the prompt working set rotates.
 async function assertInterleavedCheckpointRetention() {
   await drainGlobalSingletonLifecycleState();
   await setImmediate();
@@ -99,7 +98,6 @@ async function assertInterleavedCheckpointRetention() {
 await assertInterleavedCheckpointRetention();
 await drainGlobalSingletonLifecycleState();
 
-// Retained admission callbacks need the prompt series, not the history used to restore it.
 function prepareRetainedAdmission() {
   const lease = retainEmbeddedSessionPromptState("retained-admission");
   const entries: SessionEntry[] = [
@@ -125,13 +123,11 @@ admission.prepared.commit();
 assert.equal(admission.prepared.systemPrompt, prompt);
 admission.lease[Symbol.dispose]();
 
-// Exact UTF-16 keys preserve distinct strings that UTF-8 hashes collapse.
 for (const suffix of ["\ud800", "\ud801", "\ufffd", "\ud800"]) {
   const text = "Synthetic Unicode prompt. ".repeat(100) + suffix;
   assert.equal(shareSystemPromptPrefix(text), text);
 }
 
-// Promoting a hit must keep the owned key, not the caller's much larger backing string.
 await drainGlobalSingletonLifecycleState();
 shareSystemPromptPrefix("x".repeat(128 * 1024));
 await setImmediate();

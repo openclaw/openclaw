@@ -29,7 +29,6 @@ type HistoryMessage = {
 function persistedHistory(messages: HistoryMessage[]) {
   return messages.map((message) => {
     const copy = structuredClone(message);
-    // This cursor binds the current display generation, not persisted message bytes.
     if (copy["__openclaw"]?.transcriptPosition) {
       delete copy["__openclaw"].transcriptPosition.source;
     }
@@ -57,7 +56,6 @@ it.skipIf(!enabled)(
     const authMode =
       process.env.OPENCLAW_LIVE_CODEX_HARNESS_AUTH === "api-key" ? "api-key" : "codex-auth";
     const instance = await createCodexHarnessLiveInstance(token, authMode);
-    // Native subscription auth uses only the disposable HOME staged by the live-test owner.
     if (authMode === "codex-auth") {
       instance.env.CODEX_HOME = path.join(os.homedir(), ".codex");
     }
@@ -140,8 +138,6 @@ it.skipIf(!enabled)(
         idempotencyKey: randomUUID(),
         intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
       });
-      // The ACK follows native input persistence, before provider completion.
-      // An operator pause prevents automatic follow-up while the first turn settles.
       const waiting = await row();
       await client.request("sessions.goal.update", {
         sessionKey,
@@ -235,7 +231,8 @@ it.skipIf(!enabled)(
       ).toBe(true);
       const settled = await row();
       expect(await client.request("sessions.goal.update", request)).toMatchObject({
-        replayed: true,
+        status: "started",
+        goalId: paused.goal!.id,
         runId: resumed.runId,
       });
       expect(await row()).toMatchObject({ lastRunId: settled.lastRunId, hasActiveRun: false });

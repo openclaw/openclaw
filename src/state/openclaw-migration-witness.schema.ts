@@ -24,6 +24,10 @@ export const agentSchemaVersions = new Set([
   43,
   44,
   45,
+  46,
+  47,
+  48,
+  49,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 ]);
 
@@ -55,6 +59,7 @@ export const witnessSchema = z
     migrationSchemaSha256: digest,
     registryMigrationBinding: digest.nullable(),
     tables: z.array(tableSchema).max(512),
+    uncheckedTables: z.array(witnessIdentifierSchema).max(512),
     gaps: z.object({ missingWindows: count, emptyWindows: count }).strict(),
   })
   .strict();

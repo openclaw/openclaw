@@ -12,6 +12,7 @@ import {
 import { createRemoteShellSandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import { shouldEnableCodexAppServerNativeToolSurface } from "./dynamic-tool-build.js";
 import { createBridge, callTool } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
@@ -106,7 +107,9 @@ it("keeps required-root Codex file tools confined without native or shell tools"
 
   expect(await nativeSurface()).toBe(false);
   const tools = await buildTools();
-  expect(tools.map((tool) => tool.name)).toEqual(["read", "edit", "write"]);
+  expect(tools.filter((tool) => isCodexDynamicToolCallable(tool)).map((tool) => tool.name)).toEqual(
+    ["read", "edit", "write"],
+  );
   const write = toolNamed(tools, "write");
   const read = toolNamed(tools, "read");
   await write.execute("inside", { path: "inside.txt", content: "inside" });
@@ -194,7 +197,6 @@ it("adds no shell alias for a listed exec and process this turn refuses", async 
 
 it("preserves completion-only sandbox exec when policy denies process", async () => {
   const buildExecSpec = vi.fn(async () => ({
-    // A synthetic backend transport proves dispatch without Docker or SSH access.
     argv: [
       process.execPath,
       "-e",

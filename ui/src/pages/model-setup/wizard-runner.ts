@@ -4,7 +4,6 @@ import type {
   WizardStartResult,
   WizardStatusResult,
 } from "../../../../packages/gateway-protocol/src/schema/wizard.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   ProviderLoginOption,
   SystemAgentSetupActivateParams,
@@ -19,7 +18,6 @@ import {
   resolveSafeExternalUrl,
 } from "../../lib/open-external-url.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import type { FirstRunSetup } from "./first-run-setup.ts";
 import {
   MODEL_SETUP_AUTH_START_TIMEOUT_MS,
   MODEL_SETUP_WIZARD_NEXT_TIMEOUT_MS,
@@ -29,66 +27,24 @@ import {
   type ModelSetupWizardState,
   wizardStateFromResult,
 } from "./state.ts";
+import type {
+  ModelSetupWizardCompletion,
+  SignInHandoff,
+  WizardRunnerOptions,
+  WizardSession,
+  WizardTerminalObserver,
+} from "./wizard-runner.types.ts";
+export type { ModelSetupWizardCompletion, WizardRunnerOptions } from "./wizard-runner.types.ts";
 
-export type ModelSetupWizardCompletion = {
-  startMethod: ModelSetupWizardStartMethod;
-  preparedModelRef?: string;
-  activationTargetId?: string;
-  modelActivation?: WizardNextResult["modelActivation"];
-  isCurrent?: () => boolean;
-};
+export type McpCardOrigin = { agentId: string; sessionKey: string };
 
-type WizardTerminalObserver = (result: ModelSetupWizardResult) => (() => boolean) | void;
-
-type SignInHandoff = { kind: "native"; window?: never } | { kind: "tab"; window: WindowProxy };
-
-function reserveSignInHandoff(): SignInHandoff | undefined {
+function reserveSignInHandoff(deferBrowserTab = false): SignInHandoff | undefined {
   if (hasNativeExternalLink()) {
-    // WKWebView cannot reserve a blank tab. Keep this click's one handoff on the live wizard.
     return navigator.userActivation?.isActive ? { kind: "native" } : undefined;
   }
-  const tab = reserveExternalWindowForDeferredNavigation();
+  const tab = deferBrowserTab ? null : reserveExternalWindowForDeferredNavigation();
   return tab ? { kind: "tab", window: tab } : undefined;
 }
-
-export type WizardRunnerOptions = {
-  getClient: () => GatewayBrowserClient | null;
-  getAgentId: () => string | null;
-  onChange: (state: ModelSetupWizardState) => void;
-  onBackgroundCompletion?: (completion: ModelSetupWizardCompletion) => Promise<void>;
-  onSessionMissing?: () => void;
-  onStart?: (
-    method: ModelSetupWizardStartMethod,
-    activation?: Parameters<FirstRunSetup["beginActivation"]>[0],
-  ) => WizardTerminalObserver | undefined;
-  requestFailedMessage: () => string;
-  cancelledMessage: () => string;
-  sessionExpiredMessage: () => string;
-  gatewayNotRespondingMessage: () => string;
-};
-
-type WizardSession = {
-  client: GatewayBrowserClient;
-  sessionId: string;
-  authChoice: string;
-  authKind?: ProviderLoginOption["kind"];
-  handoff?: SignInHandoff;
-  openedUrl?: string;
-  externalInputTimer?: ReturnType<typeof setTimeout>;
-  externalInputRequest?: Promise<ModelSetupWizardCompletion | null>;
-  admitted?: boolean;
-  suspended?: boolean;
-  retired?: boolean;
-  retirementGeneration: number;
-  terminalResult?: ModelSetupWizardResult;
-  cancellationRequested?: boolean;
-  cancellationPromise?: Promise<WizardStatusResult>;
-  inputClosurePromise?: Promise<WizardStatusResult>;
-  abortController: AbortController;
-  startMethod: ModelSetupWizardStartMethod;
-  activationTargetId?: string;
-  onTerminalResult?: WizardTerminalObserver;
-};
 
 export class ModelSetupWizardRunner {
   private currentState: ModelSetupWizardState = { phase: "idle" };
@@ -105,7 +61,6 @@ export class ModelSetupWizardRunner {
     label: string,
     brandId?: string,
   ): void {
-    // A new attempt replaces a settled one's result or typed failure; a live session stays.
     if (!this.session) {
       this.clearSession();
     }
@@ -115,7 +70,7 @@ export class ModelSetupWizardRunner {
     const browser = kind === "oauth" || kind === "device-code";
     this.pendingSignIn = {
       kind: browser ? kind : "secret",
-      handoff: browser ? reserveSignInHandoff() : undefined,
+      handoff: browser ? reserveSignInHandoff(this.options.deferBrowserTab) : undefined,
     };
   }
 
@@ -138,8 +93,6 @@ export class ModelSetupWizardRunner {
     }
     session.suspended = true;
     session.abortController.abort();
-    // A suspended wizard cannot receive its sign-in URL; a resumed step still
-    // offers that URL as an explicit link.
     session.handoff?.window?.close();
     session.handoff = undefined;
     this.setState({
@@ -179,8 +132,6 @@ export class ModelSetupWizardRunner {
     if (!previous?.admitted || !client) {
       return null;
     }
-    // Retire the old request handle, not its Gateway-owned wizard. A reply or
-    // timeout from the old transport must not cancel the resumed operation.
     previous.retired = true;
     previous.abortController.abort();
     const session: WizardSession = {
@@ -198,8 +149,6 @@ export class ModelSetupWizardRunner {
       if (session.terminalResult) {
         return this.applyResult(session, session.terminalResult);
       }
-      // Never repeat start or the last answer: either may have committed before
-      // the socket closed. The existing wizard owns the next visible step.
       return await this.requestNext(session);
     } catch (error) {
       this.handleError(error, session);
@@ -226,17 +175,22 @@ export class ModelSetupWizardRunner {
   activate(
     params: SystemAgentSetupActivateParams,
     targetId: string,
+    onAdmissionRefusal?: (message: string) => void,
   ): Promise<ModelSetupWizardCompletion | null> {
     return this.startSession(
       params.authChoice ?? params.kind,
       "openclaw.setup.activate.start",
       params,
       targetId,
+      onAdmissionRefusal,
     );
   }
 
-  startMcpLogin(serverName: string): Promise<ModelSetupWizardCompletion | null> {
-    return this.startSession(serverName, "mcp.authLogin", { serverName });
+  startMcpLogin(
+    serverName: string,
+    origin?: McpCardOrigin,
+  ): Promise<ModelSetupWizardCompletion | null> {
+    return this.startSession(serverName, "mcp.authLogin", { serverName, ...origin });
   }
 
   startRuntime(
@@ -254,9 +208,10 @@ export class ModelSetupWizardRunner {
     params:
       | { authChoice: string; modelTarget?: "utility"; selectModel?: true }
       | SystemAgentSetupActivateParams
-      | { serverName: string }
+      | { serverName: string; sessionKey?: string; agentId?: string }
       | { agentId: string; runtimeId: string; configPatch: Record<string, unknown> },
     activationTargetId?: string,
+    onAdmissionRefusal?: (message: string) => void,
   ): Promise<ModelSetupWizardCompletion | null> {
     const client = this.options.getClient();
     if (!client || this.currentState.phase !== "idle") {
@@ -271,6 +226,7 @@ export class ModelSetupWizardRunner {
       authChoice,
       authKind: this.pendingSignIn?.kind,
       handoff: this.pendingSignIn?.handoff,
+      cardSignIn: startMethod === "mcp.authLogin" && "sessionKey" in params,
       abortController: new AbortController(),
       startMethod,
       activationTargetId,
@@ -309,8 +265,6 @@ export class ModelSetupWizardRunner {
           if (!isSetupAdmissionBusyError(error)) {
             throw error;
           }
-          // Normalize only the retained start's proven non-admission, including
-          // late replies after deadline/disposal, through exact terminal cleanup.
           return {
             done: true,
             status: "not-admitted",
@@ -319,11 +273,10 @@ export class ModelSetupWizardRunner {
         });
       const started = await this.awaitWizardStart(session, request);
       if (started.done) {
-        return this.applyResult(session, started);
+        return this.applyResult(session, started, onAdmissionRefusal);
       }
       session.admitted = true;
       if (session !== this.session) {
-        // Admission can finish after cancellation; release only its original session.
         await this.cancelSession(session);
         return null;
       }
@@ -355,6 +308,14 @@ export class ModelSetupWizardRunner {
       }
       this.handleError(error, session);
       return null;
+    }
+  }
+
+  dispose(): void {
+    if (this.session?.cardSignIn && this.session.openedUrl) {
+      this.close();
+    } else {
+      void this.cancel();
     }
   }
 
@@ -397,8 +358,6 @@ export class ModelSetupWizardRunner {
         session.startMethod === "mcp.authLogin" ||
         session.startMethod === "openclaw.setup.runtime.start"
       ) {
-        // Cancellation acknowledges the abort before provider teardown releases
-        // admission. Status waits for that release; a purged session is settled.
         try {
           await session.client.request<WizardStatusResult>(
             "wizard.status",
@@ -423,18 +382,27 @@ export class ModelSetupWizardRunner {
       this.close();
       return "cancelled";
     }
-    // Protected preparation may decline cancellation. Keep the admitted wizard
-    // and its outstanding next request so the same auth flow can reach a checkpoint.
     if (result?.status === "running") {
       session.cancellationRequested = false;
-      return "running";
+      const state = this.currentState;
+      if (
+        session.startMethod === "models.authLogin" &&
+        state.phase === "step" &&
+        !state.busy &&
+        !state.externalAuthInput &&
+        state.step.executor === "client" &&
+        ((state.step.type === "text" && !state.step.sensitive) ||
+          (state.step.type === "note" && state.step.format === "plain"))
+      ) {
+        // Skipping a post-sign-in step leaves no active poll for the saved sign-in receipt.
+        await this.completeInBackground(await this.requestNext(session));
+      }
+      return isCurrent() ? "running" : undefined;
     }
     return undefined;
   }
 
   close(options: { retireOwner?: boolean } = {}): void {
-    // Only owner loss retires detached cleanup. Ordinary close still lets a
-    // late same-owner admission be cancelled and its exact receipt be cleared.
     if (options.retireOwner) {
       this.retirementGeneration += 1;
     }
@@ -466,7 +434,6 @@ export class ModelSetupWizardRunner {
     request: Promise<ModelSetupWizardResult>,
   ): Promise<ModelSetupWizardResult> {
     let timedOut = false;
-    // Gateway request abort/deadline retirement discards the late session needed for cleanup.
     const retainedRequest = request.then(async (result) => {
       if (timedOut) {
         if (result.done) {
@@ -511,11 +478,10 @@ export class ModelSetupWizardRunner {
         !this.isRetired(session) &&
         !result.done &&
         result.step?.type === "note" &&
+        !(session.startMethod === "models.authLogin" && result.step.format === "plain") &&
         (session.authKind === "oauth" || session.authKind === "device-code")
       ) {
         if (result.step.externalUrl || result.step.deviceCode) {
-          // The next request can wait for the browser callback without another
-          // step. Keep its recovery actions visible while acknowledging this note.
           this.setState({
             phase: "step",
             authChoice,
@@ -536,8 +502,6 @@ export class ModelSetupWizardRunner {
       if (next.phase !== "step" || next.step.executor !== "gateway") {
         return null;
       }
-      // Gateway-owned progress has no user control to trigger the next poll.
-      // Keep it in this request chain so its mutation owner settles with it.
       nextAnswer = undefined;
     }
   }
@@ -545,6 +509,7 @@ export class ModelSetupWizardRunner {
   private applyResult(
     session: WizardSession,
     result: ModelSetupWizardResult,
+    onAdmissionRefusal?: (message: string) => void,
   ): ModelSetupWizardCompletion | null {
     if (session === this.session && session.suspended && result.done) {
       session.terminalResult = result;
@@ -568,8 +533,6 @@ export class ModelSetupWizardRunner {
         ? this.options.cancelledMessage()
         : this.options.requestFailedMessage(),
     );
-    // A device-code sign-in falls back to this browser step when its provider has no device code;
-    // a native runtime's own sign-in asks for its code the same way during runtime setup.
     if (
       next.phase === "step" &&
       (session.authKind === "oauth" ||
@@ -580,8 +543,6 @@ export class ModelSetupWizardRunner {
     ) {
       next = { ...next, externalAuthInput: true };
     }
-    // Only the reply to a rejected answer names its reason; the automatic callback read of the
-    // same step keeps it. A new answer clears it before its request.
     const previous = this.currentState;
     if (
       next.phase === "step" &&
@@ -595,6 +556,10 @@ export class ModelSetupWizardRunner {
       clearTimeout(session.externalInputTimer);
       session.handoff?.window?.close();
       this.session = null;
+    }
+    if (result.status === "not-admitted" && onAdmissionRefusal && next.phase === "error") {
+      onAdmissionRefusal(next.message);
+      return null;
     }
     this.setState(next);
     if (next.phase === "step") {
@@ -642,8 +607,6 @@ export class ModelSetupWizardRunner {
   }
 
   private watchExternalInput(session: WizardSession, state: ModelSetupWizardState): void {
-    // Only the browser callback can settle this input without an answer. One
-    // wizard read per second stops as soon as this exact presentation changes.
     const poll = async () => {
       const current = () =>
         session === this.session && this.currentState === state && !session.suspended;
@@ -658,14 +621,7 @@ export class ModelSetupWizardRunner {
           return;
         }
         session.externalInputRequest = undefined;
-        if (completion) {
-          const completedState = this.currentState;
-          const isCurrent = completion.isCurrent;
-          await this.options.onBackgroundCompletion?.({
-            ...completion,
-            isCurrent: () => this.currentState === completedState && isCurrent?.() !== false,
-          });
-        }
+        await this.completeInBackground(completion);
       } catch (error) {
         if (current()) {
           this.handleError(error, session);
@@ -705,9 +661,7 @@ export class ModelSetupWizardRunner {
           session.startMethod === "mcp.authLogin" ||
           session.startMethod === "openclaw.setup.runtime.start",
       );
-    } catch {
-      // Detached cleanup is best effort; explicit cancellation surfaces failures.
-    }
+    } catch {}
   }
 
   private async sendCancellation(
@@ -719,8 +673,6 @@ export class ModelSetupWizardRunner {
     }
     const promiseKey = closeInput ? "inputClosurePromise" : "cancellationPromise";
     if (!session[promiseKey]) {
-      // Disposal must close input even when a pending user cancellation can
-      // still return running for a protected credential write.
       session[promiseKey] = session.client
         .request<WizardStatusResult>(
           "wizard.cancel",
@@ -740,12 +692,21 @@ export class ModelSetupWizardRunner {
     return session[promiseKey];
   }
 
+  private async completeInBackground(completion: ModelSetupWizardCompletion | null) {
+    if (!completion) {
+      return;
+    }
+    const completedState = this.currentState;
+    await this.options.onBackgroundCompletion?.({
+      ...completion,
+      isCurrent: () => this.currentState === completedState && completion.isCurrent?.() !== false,
+    });
+  }
+
   private reportTerminalResult(
     session: WizardSession,
     result: ModelSetupWizardResult,
   ): (() => boolean) | void {
-    // Confirmed failure/cancellation owns exact receipt cleanup after presentation retires.
-    // Success and visible state still require this runner's live session.
     if (this.isRetired(session) || session.suspended) {
       return;
     }

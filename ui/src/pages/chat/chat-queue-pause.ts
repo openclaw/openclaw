@@ -5,20 +5,17 @@ import {
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
 
 type Host = ChatComposerScope & { sessionKey: string; chatQueue?: readonly ChatQueueItem[] };
 
-// Rows a user Stop parked, keyed like the shared outbox so every pane agrees. Only
-// rows waiting at Stop park; later submissions and handed-off rows keep moving.
-// In memory per tab: a reload or another tab resumes draining, visibly.
-const parkedRows = new Map<string, ReadonlySet<string>>();
-// Rows already handed to delivery keep their reconnect and reconciliation path.
+const parkedRows = new Map<string, Set<string>>();
 const IN_FLIGHT = new Set<ChatQueueItem["sendState"]>([
   "submitting",
   "sending",
-  "waiting-reconnect",
   "executing-command",
 ]);
 
@@ -27,24 +24,61 @@ function pauseKey(host: ChatComposerScope, scope: StoredChatOutboxScope): string
 }
 
 function paneScope(host: Host): StoredChatOutboxScope {
-  return resolveUiConversationIdentity(host, host.sessionKey);
+  return resolveStoredUiConversationIdentity(host, host.sessionKey);
 }
 
-/** Parks the never-attempted rows waiting at Stop, or releases them for Resume. */
-export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScope(host)): void {
+export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScope(host)): boolean {
   const key = pauseKey(host, scope);
-  const ids = paused
-    ? (host.chatQueue ?? []).filter((item) => !item.sendAttempts && !IN_FLIGHT.has(item.sendState))
-    : [];
-  if (!ids.length && !parkedRows.has(key)) {
-    return;
+  const retained = new Set([
+    ...chatOutboxOwner(host).retainedQueueIds(host, scope),
+    ...(host.chatQueue ?? []).map((item) => item.id),
+  ]);
+  const rows = new Set([...(parkedRows.get(key) ?? [])].filter((id) => retained.has(id)));
+  // One folded bucket can contain several live destinations. Pause/resume changes only this pane's rows.
+  const changed: string[] = [];
+  for (const item of host.chatQueue ?? []) {
+    if (!retained.has(item.id) || !chatOutboxItemMatchesPane(host, scope, item)) {
+      continue;
+    }
+    rows.delete(item.id);
+    const unconfirmedFollowUp =
+      item.sendState === "waiting-reconnect" &&
+      (item.queueMode === "followup" || item.queueMode === "collect");
+    if (paused && (!item.sendAttempts || unconfirmedFollowUp) && !IN_FLIGHT.has(item.sendState)) {
+      rows.add(item.id);
+    }
+    changed.push(item.id);
   }
-  if (ids.length) {
-    parkedRows.set(key, new Set(ids.map((item) => item.id)));
+  if (rows.size) {
+    parkedRows.set(key, rows);
   } else {
     parkedRows.delete(key);
   }
+  let allSaved = true;
+  for (const id of changed) {
+    const outbox = chatOutboxOwner(host).durable(host, id);
+    const stored = outbox?.queue.find((item) => item.id === id);
+    const next = rows.has(id) ? true : undefined;
+    if (outbox && stored && stored.paused !== next) {
+      const outcome = updateStoredChatComposerQueueItems(
+        host,
+        outbox.sessionKey,
+        [{ expected: stored, next: { ...stored, paused: next } }],
+        outbox.agentId,
+      );
+      allSaved &&= outcome === "committed";
+    }
+  }
   chatOutboxOwner(host).publish();
+  return allSaved;
+}
+
+export function isChatQueueItemPaused(
+  host: Host,
+  scope: StoredChatOutboxScope,
+  item: ChatQueueItem,
+): boolean {
+  return item.paused === true || parkedChatQueueRows(host, scope)?.has(item.id) === true;
 }
 
 export function parkedChatQueueRows(
@@ -54,8 +88,38 @@ export function parkedChatQueueRows(
   return parkedRows.get(pauseKey(host, scope));
 }
 
-/** True while a parked row is still queued; removing or sending them all ends the pause. */
-export function isChatQueuePaused(host: Host): boolean {
-  const parked = parkedChatQueueRows(host);
-  return Boolean(parked && host.chatQueue?.some((item) => parked.has(item.id)));
+export function chatOutboxRequiresIdle(item: ChatQueueItem): boolean {
+  return !item.sendAttempts && item.sendRequestStartedAtMs === undefined && !item.queueMode;
+}
+
+export function chatOutboxHead(
+  host: Host,
+  queue: readonly ChatQueueItem[],
+  eligible: (entry: ChatQueueItem) => boolean,
+  scope = paneScope(host),
+  fresh?: ReadonlySet<string>,
+) {
+  return queue.find(
+    (entry) =>
+      (fresh?.has(entry.id) ||
+        (!isChatQueueItemPaused(host, scope, entry) &&
+          (entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget))) &&
+      eligible(entry),
+  );
+}
+
+export function resumeParkedChatQueueItem(
+  host: Host,
+  scope: StoredChatOutboxScope,
+  id: string,
+): void {
+  const key = pauseKey(host, scope);
+  const rows = parkedRows.get(key);
+  if (!rows?.delete(id)) {
+    return;
+  }
+  if (!rows.size) {
+    parkedRows.delete(key);
+  }
+  chatOutboxOwner(host).publish();
 }

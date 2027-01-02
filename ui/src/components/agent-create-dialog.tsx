@@ -35,14 +35,17 @@ import { InlineAlert } from "./solid/inline-alert.tsx";
 
 registerAgentCreationEnglish();
 
+export type AgentCreateDraft = { name?: string; avatar?: string | null; error?: string };
+
 export function AgentCreateDialog(props: {
   context: ApplicationContext;
+  draft?: AgentCreateDraft;
   onBrowseTemplates?: () => void;
   onCancel: () => void;
   onCreate: (identity: { name: string; avatar: string | null }) => void;
 }) {
-  const [name, setName] = createSignal("");
-  const [avatar, setAvatar] = createSignal<string | null>(null);
+  const [name, setName] = createSignal(() => props.draft?.name ?? "");
+  const [avatar, setAvatar] = createSignal<string | null>(() => props.draft?.avatar ?? null);
   const [uploadBusy, setUploadBusy] = createOptimistic(false);
   const [uploadAttempt, setUploadAttempt] = createSignal<{ result: Promise<void> }>();
   const uploadOutcome = createMemo(() => uploadAttempt()?.result.then(() => null), {
@@ -180,6 +183,13 @@ export function AgentCreateDialog(props: {
               autofocus
             />
           </label>
+          <Show when={props.draft?.error}>
+            {(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {error()}
+              </InlineAlert>
+            )}
+          </Show>
           <AvatarPicker
             agentId={draftAgentId}
             avatar={avatar()}
@@ -190,7 +200,6 @@ export function AgentCreateDialog(props: {
             }}
             onUpload={(file) => {
               const result = uploadAvatar(file);
-              // The dialog can close before its error slot observes the result.
               void result.catch(() => undefined);
               setUploadAttempt({ result });
             }}

@@ -57,6 +57,7 @@ export type SessionTranscriptMaintenanceFacts = {
   previous?: TranscriptEvent;
   seq?: number;
   version?: SessionTranscriptContextVersion;
+  rewrittenAt?: number;
   appendParentId?: string | null;
   lifecycleRevision?: SessionTranscriptWriteScope["expectedLifecycleRevision"];
   events?: TranscriptEvent[];
@@ -91,6 +92,8 @@ export type SessionTranscriptHydrationChunk = {
   frames: Array<{ data: Uint8Array; endOfEvent: boolean; seq?: number }>;
 };
 
+export type SessionTranscriptHydrationObserver = (eventJson: string, seq: number) => void;
+
 export type SessionTranscriptCurrentTurnEntryRead = {
   kind: "current-turn-entry";
   version: SessionTranscriptContextVersion;
@@ -102,6 +105,7 @@ export type SessionTranscriptCurrentTurnEntryRequest = {
   entryId: string;
   version: SessionTranscriptContextVersion;
   includeEntry: boolean;
+  allowLaterAppends?: boolean;
 };
 
 export type SessionTranscriptHydrationWorkerInput = {
@@ -112,17 +116,24 @@ export type SessionTranscriptHydrationWorkerInput = {
   resolvedScope: ResolvedTranscriptReadScope;
   expectedIdentity?: DatabaseFileIdentity;
   afterSeq?: number;
+  messageIdempotencyKey?: string;
   includeEventJson?: boolean;
   compaction?: true;
   limits?: SessionTranscriptContextSelection;
   transcript?: SessionEntryCohortRequest["transcript"];
   preparedEntry?: SessionTranscriptAnchorEntry;
   admission?: UserTurnTranscriptAdmissionReceipt;
+  held?: HeldTranscriptEntries;
+};
+
+export type HeldTranscriptEntries = {
+  version: SessionTranscriptContextVersion;
+  ranges: Array<[first: number, last: number]>;
 };
 
 type SessionTranscriptRuntimeHydrationInput = Omit<
   SessionTranscriptHydrationWorkerInput,
-  "kind" | "caller" | "limits" | "target" | "expectedIdentity"
+  "kind" | "caller" | "limits" | "target" | "expectedIdentity" | "held"
 > & { target: SessionTranscriptRuntimeTarget & { env?: NodeJS.ProcessEnv } };
 
 export type SessionTranscriptCurrentTurnEntryWorkerInput = SessionTranscriptRuntimeHydrationInput &
@@ -166,6 +177,7 @@ export type SessionTranscriptHydrationReaders = {
   readTranscript: (
     input: Omit<SessionTranscriptHydrationWorkerInput, "kind" | "database">,
     signal?: AbortSignal,
+    observeEventJson?: SessionTranscriptHydrationObserver,
   ) => Promise<PreparedSessionTranscriptHydration>;
   readCurrentTurnEntry: (
     input: Omit<SessionTranscriptCurrentTurnEntryWorkerInput, "kind" | "database">,

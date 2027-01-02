@@ -11,13 +11,15 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import type { validatePackagePluginInstallSource } from "./install-installed-package.js";
 import {
   requestDeferredPluginInstall,
   takePluginInstallTransaction,
 } from "./install-transaction.js";
 
 const runCommandWithTimeoutMock = vi.fn();
-const installPluginFromInstalledPackageDirMock = vi.fn();
+const validatePackagePluginInstallSourceMock = vi.fn();
+const scanAndLinkInstalledPackageMock = vi.fn();
 const preflightPluginGitInstallPolicyMock = vi.fn();
 const demoSpec = "git:github.com/acme/demo";
 const clonePrefix = ["git", "clone", "--no-hardlinks"];
@@ -26,12 +28,15 @@ vi.mock("../process/exec.js", () => ({
   runCommandWithTimeout: (...args: unknown[]) => runCommandWithTimeoutMock(...args),
 }));
 
-vi.mock("./install.js", async () => {
-  const actual = await vi.importActual<typeof import("./install.js")>("./install.js");
+vi.mock("./install-installed-package.js", async () => {
+  const actual = await vi.importActual<typeof import("./install-installed-package.js")>(
+    "./install-installed-package.js",
+  );
   return {
     ...actual,
-    installPluginFromInstalledPackageDir: (...args: unknown[]) =>
-      installPluginFromInstalledPackageDirMock(...args),
+    validatePackagePluginInstallSource: (...args: unknown[]) =>
+      validatePackagePluginInstallSourceMock(...args),
+    scanAndLinkInstalledPackage: (...args: unknown[]) => scanAndLinkInstalledPackageMock(...args),
   };
 });
 
@@ -49,7 +54,7 @@ vi.mock("./install-security-scan.js", async () => {
 vi.resetModules();
 
 const { installPluginFromGitSpec } = await import("./git-install.js");
-const { parseGitPluginSpec } = await import("./git-source-spec.js");
+const { formatLocalGitSpecForDisplay, parseGitPluginSpec } = await import("./git-source-spec.js");
 const { onInternalDiagnosticEvent } = await import("../infra/diagnostic-events.js");
 const install = (options: Partial<Parameters<typeof installPluginFromGitSpec>[0]> = {}) =>
   installPluginFromGitSpec({ spec: demoSpec, ...options });
@@ -75,9 +80,15 @@ const cloneDestination = () =>
   path.resolve(expectDefined(commandArgvAt(0).at(-1), "clone destination"));
 
 function firstInstallOptions() {
-  return installPluginFromInstalledPackageDirMock.mock.calls[0]?.[0] as
-    | Parameters<typeof import("./install.js").installPluginFromInstalledPackageDir>[0]
+  return validatePackagePluginInstallSourceMock.mock.calls[0]?.[0] as
+    | Parameters<typeof validatePackagePluginInstallSource>[0]
     | undefined;
+}
+
+function npmCommandCount() {
+  return runCommandWithTimeoutMock.mock.calls.filter(([argv]) =>
+    (argv as string[]).includes("--ignore-scripts"),
+  ).length;
 }
 
 type GitResult = Awaited<ReturnType<typeof installPluginFromGitSpec>>;
@@ -112,24 +123,27 @@ function mockSuccessfulPackageInstall(
   files: Record<string, string> = {},
   version: string | null = "1.2.3",
 ) {
-  installPluginFromInstalledPackageDirMock.mockImplementation(
+  validatePackagePluginInstallSourceMock.mockImplementation(
     async ({ packageDir }: { packageDir: string }) => {
       await fs.mkdir(packageDir, { recursive: true });
       for (const [name, content] of Object.entries(files)) {
         await fs.writeFile(path.join(packageDir, name), content);
       }
-      return packageInstallResult(packageDir, version);
+      return validatedPackage(version);
     },
   );
 }
 
-function packageInstallResult(targetDir: string, version: string | null = "1.2.3") {
+function validatedPackage(version: string | null = "1.2.3") {
   return {
     ok: true,
-    pluginId: "demo",
-    targetDir,
-    ...(version ? { version } : {}),
-    extensions: ["index.js"],
+    plugin: {
+      pluginId: "demo",
+      ...(version ? { version } : {}),
+      extensions: ["index.js"],
+      hasRuntimeDependencies: false,
+      peerDependencies: {},
+    },
   };
 }
 
@@ -153,6 +167,20 @@ async function installWithSecurityEvents(options: Parameters<typeof installPlugi
 }
 
 describe("parseGitPluginSpec", () => {
+  it("displays a local path and ref without changing the clone URL", () => {
+    const repo = path.resolve("checkouts/@acme/demo");
+    const url = pathToFileURL(repo).href.replaceAll("@", "%40");
+    const spec = `git:${url}@feature/foo`;
+    expect(formatLocalGitSpecForDisplay(spec)).toBe(`${repo} (ref: feature/foo)`);
+    expect(expectParsedGitSpec(spec).url).toBe(url);
+  });
+
+  it.each([undefined, "feature/foo"])("keeps the scoped checkout when the ref is %s", (ref) => {
+    const repo = "./checkouts/@acme/demo";
+    const spec = ref ? `${repo}@${ref}` : repo;
+    expect(expectParsedGitSpec(`git:${spec}`)).toMatchObject({ url: path.resolve(repo), ref });
+  });
+
   it.each(["./my-plugin", "../my-plugin"])("resolves %s from the caller's directory", (repo) => {
     expect(expectParsedGitSpec(`git:${repo}@v1`)).toMatchObject({
       url: path.resolve(repo),
@@ -241,7 +269,9 @@ describe("installPluginFromGitSpec", () => {
 
   beforeEach(async () => {
     runCommandWithTimeoutMock.mockReset();
-    installPluginFromInstalledPackageDirMock.mockReset();
+    validatePackagePluginInstallSourceMock.mockReset();
+    scanAndLinkInstalledPackageMock.mockReset();
+    scanAndLinkInstalledPackageMock.mockResolvedValue(null);
     preflightPluginGitInstallPolicyMock.mockReset();
     preflightPluginGitInstallPolicyMock.mockResolvedValue(null);
     state = await createOpenClawTestState({ label: "git-install" });
@@ -388,7 +418,7 @@ describe("installPluginFromGitSpec", () => {
           }),
         );
       }
-      expect(installPluginFromInstalledPackageDirMock).not.toHaveBeenCalled();
+      expect(validatePackagePluginInstallSourceMock).not.toHaveBeenCalled();
       expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({
         action: "plugin.audit.failed",
@@ -399,6 +429,23 @@ describe("installPluginFromGitSpec", () => {
       if (!expectedPluginId) {
         expect(events[0]?.target).not.toHaveProperty("name");
       }
+    },
+  );
+
+  it.each(["a".repeat(40), ""])(
+    "requires matching HEAD before policy approval (%s)",
+    async (head) => {
+      const pin = "b".repeat(40);
+      mockGitCommands("", pin, "", head);
+      const result = await installPluginFromGitSpec({
+        spec: `git:github.com/acme/demo@${pin}`,
+        expectedPluginId: "demo",
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("HEAD does not match"),
+      });
+      expect(preflightPluginGitInstallPolicyMock).not.toHaveBeenCalled();
     },
   );
 
@@ -488,9 +535,7 @@ describe("installPluginFromGitSpec", () => {
     const caseDir = trackedTempDirs.make("openclaw-git-dry-run-stage-");
     const gitDir = path.join(caseDir, "git");
     mockGitCommands("", "abc123\n");
-    installPluginFromInstalledPackageDirMock.mockImplementation(
-      async ({ packageDir }: { packageDir: string }) => packageInstallResult(packageDir),
-    );
+    validatePackagePluginInstallSourceMock.mockResolvedValue(validatedPackage());
 
     const result = await install({ gitDir, dryRun: true });
 
@@ -498,6 +543,7 @@ describe("installPluginFromGitSpec", () => {
     const cloneDest = cloneDestination();
     expect(path.relative(gitDir, cloneDest).split(path.sep)[0]).toBe("..");
     await expect(fs.access(gitDir)).rejects.toThrow();
+    expect(npmCommandCount()).toBe(0);
   });
 
   it("redacts authenticated git URLs from command failure details", async () => {
@@ -514,7 +560,84 @@ describe("installPluginFromGitSpec", () => {
     expect(result.error).toContain("https://***:***@github.com/acme/demo.git");
     expect(result.error).toContain("https://***:***@github.com/acme/fallback.git");
     expect(result.error).not.toMatch(/token|secret|other|credential/);
-    expect(installPluginFromInstalledPackageDirMock).not.toHaveBeenCalled();
+    expect(validatePackagePluginInstallSourceMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      failure: "silent clone timeout",
+      spec: "git:https://github.com/acme/demo.git",
+      results: [{ code: 124, stdout: "", stderr: "", signal: "SIGKILL", termination: "timeout" }],
+      error: "failed to clone github.com/acme/demo: termination timeout (no output from git)",
+    },
+    {
+      failure: "clone killed after its banner",
+      spec: "git:https://github.com/acme/demo.git",
+      results: [
+        {
+          code: null,
+          stdout: "",
+          stderr: "Cloning into 'repo'...\n",
+          signal: "SIGTERM",
+          termination: "signal",
+        },
+      ],
+      error: "failed to clone github.com/acme/demo: signal SIGTERM: Cloning into 'repo'...",
+    },
+    {
+      failure: "clone timeout with a percent sign in its banner",
+      spec: "git:https://github.com/acme/demo.git",
+      results: [
+        {
+          code: 124,
+          stdout: "",
+          stderr: "Cloning into '/srv/50%-dir/repo'...\n",
+          signal: "SIGKILL",
+          termination: "timeout",
+        },
+      ],
+      error:
+        "failed to clone github.com/acme/demo: termination timeout: Cloning into '/srv/50%-dir/repo'...",
+    },
+    {
+      failure: "silent checkout timeout",
+      spec: "git:https://github.com/acme/demo.git@v1",
+      results: [
+        { code: 0, stdout: "", stderr: "" },
+        { code: 0, stdout: `${"a".repeat(40)}\n`, stderr: "" },
+        { code: 124, stdout: "", stderr: "", signal: "SIGKILL", termination: "no-output-timeout" },
+      ],
+      error:
+        "failed to checkout v1 github.com/acme/demo: termination no-output-timeout (no output from git)",
+    },
+    {
+      failure: "silent ref lookup timeout",
+      spec: "git:https://github.com/acme/demo.git@v1",
+      results: [
+        { code: 0, stdout: "", stderr: "" },
+        { code: 124, stdout: "", stderr: "", signal: "SIGKILL", termination: "timeout" },
+        { code: 1, stdout: "", stderr: "" },
+      ],
+      error:
+        "failed to resolve ref v1 in github.com/acme/demo: termination timeout (no output from git)",
+    },
+    {
+      failure: "silent commit lookup exit",
+      spec: "git:https://github.com/acme/demo.git",
+      results: [
+        { code: 0, stdout: "", stderr: "" },
+        { code: 128, stdout: "", stderr: "", signal: null, termination: "exit" },
+      ],
+      error:
+        "failed to resolve commit for github.com/acme/demo: exit code 128 (no output from git)",
+    },
+  ])("names why Git stopped on a $failure", async ({ spec, results, error }) => {
+    for (const commandResult of results) {
+      runCommandWithTimeoutMock.mockResolvedValueOnce(commandResult);
+    }
+
+    await expect(installPluginFromGitSpec({ spec })).resolves.toMatchObject({ ok: false, error });
+    expect(validatePackagePluginInstallSourceMock).not.toHaveBeenCalled();
   });
 
   it("separates requested refs from git options", async () => {
@@ -526,21 +649,35 @@ describe("installPluginFromGitSpec", () => {
     const refProbe = ["git", "rev-parse", "--verify", "--quiet"];
     expect(commandArgvAt(1)).toEqual([...refProbe, "--ignore-skip-worktree-bits^{commit}"]);
     expect(commandArgvAt(2)).toEqual([...refProbe, "origin/--ignore-skip-worktree-bits^{commit}"]);
-    expect(installPluginFromInstalledPackageDirMock).not.toHaveBeenCalled();
+    expect(validatePackagePluginInstallSourceMock).not.toHaveBeenCalled();
   });
 
-  it("keeps the existing managed repo when replacement install fails", async () => {
+  it.each([
+    {
+      failure: "reported error",
+      npmResult: { code: 1, stdout: "", stderr: "npm failed" },
+      error: "npm install failed: npm failed",
+    },
+    {
+      failure: "silent timeout",
+      npmResult: { code: 124, stdout: "", stderr: "", signal: "SIGKILL", termination: "timeout" },
+      error: "npm install failed: termination timeout (no output from npm)",
+    },
+  ])("keeps the existing managed repo after a $failure from npm", async ({ npmResult, error }) => {
     const gitDir = trackedTempDirs.make("openclaw-git-install-preserve-");
     const existingRepoDir = expectedGitRepoDir(gitDir, normalizedDemoSpec);
     const markerPath = path.join(existingRepoDir, "existing.txt");
     await fs.mkdir(existingRepoDir, { recursive: true });
     await fs.writeFile(markerPath, "keep");
-    mockGitCommands("", "abc123\n", { code: 1, stderr: "npm failed" });
+    mockGitCommands("", "abc123\n");
+    runCommandWithTimeoutMock.mockResolvedValueOnce(npmResult);
+    mockSuccessfulPackageInstall();
 
     const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
 
     expectFailure(result, "npm install failed");
+    expect(result.error).toBe(error);
     await expect(read(existingRepoDir, "existing.txt")).resolves.toBe("keep");
-    expect(installPluginFromInstalledPackageDirMock).not.toHaveBeenCalled();
+    expect(scanAndLinkInstalledPackageMock).not.toHaveBeenCalled();
   });
 });

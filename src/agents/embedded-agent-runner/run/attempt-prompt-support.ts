@@ -1,4 +1,3 @@
-import { logDecisionToolPrefilter } from "../../../decisions/diagnostics.js";
 import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
@@ -17,10 +16,14 @@ import {
   CODE_MODE_EXEC_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
 } from "../../code-mode-control-tools.js";
-import { createAgentHarnessPromptToolPolicy } from "../../harness/prompt-tool-policy.js";
+import {
+  collectPluginToolRoutes,
+  createAgentHarnessPromptToolPolicy,
+} from "../../harness/prompt-tool-policy.js";
 import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { toolPolicyNames, boundToolOperations } from "../../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchCatalogRef } from "../../tool-search.js";
@@ -36,7 +39,6 @@ type PromptBuildToolPolicyBaseline = {
   catalogEntries: readonly ToolSearchCatalogEntry[];
 };
 
-/** Retains the prompt hook's cap while replacing the host-owned tool generation. */
 export function createPromptBuildToolPolicy<
   TEffectiveTool extends NamedTool,
   TUncompactedTool extends NamedTool,
@@ -46,6 +48,7 @@ export function createPromptBuildToolPolicy<
     Parameters<typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>>[0],
     "baseline" | "toolsAllow"
   > & {
+    onToolsAllow?: (toolsAllow: string[] | undefined) => void;
     onApplied?: (
       surface: ReturnType<
         typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>
@@ -59,10 +62,10 @@ export function createPromptBuildToolPolicy<
   });
   let baseline = captureBaseline();
   let toolsAllow: string[] | undefined;
-  let decisionPruned = false;
   const current = {
     activeToolNames: [...baseline.activeToolNames],
     callableToolNames: [...baseline.activeToolNames],
+    getPluginToolRoutes: () => collectPluginToolRoutes([]),
     effectiveTools: params.effectiveTools,
     uncompactedEffectiveTools: params.uncompactedEffectiveTools,
     tools: params.tools,
@@ -73,35 +76,22 @@ export function createPromptBuildToolPolicy<
       applyPromptBuildToolsAllow({
         ...params,
         baseline,
-        toolsAllow: decisionPruned ? [] : toolsAllow,
+        toolsAllow,
       }),
     );
     params.onApplied?.(current);
     return current;
   };
-  const apply = (nextToolsAllow: string[] | undefined, pruneForDecision = false) => {
-    const modelFacingToolsBefore = current.effectiveTools.length;
+  const apply = (nextToolsAllow: string[] | undefined) => {
     toolsAllow = nextToolsAllow;
-    decisionPruned = pruneForDecision;
-    const applied = applyCurrent();
-    if (decisionPruned) {
-      logDecisionToolPrefilter({
-        effect: "applied",
-        modelFacingToolsBefore,
-        modelFacingToolsAfter: applied.effectiveTools.length,
-      });
-    }
-    return applied;
+    params.onToolsAllow?.(nextToolsAllow);
+    return applyCurrent();
   };
   return {
     current,
     apply,
-    // The session baseline includes client tools and survives prompt-level pruning.
-    // Read its latest permission generation, not the previous turn's restricted surface.
     hasBaselineTools: () => baseline.activeToolNames.length > 0,
     refresh: () => {
-      // A late hook must filter this generation, never restore retained callable
-      // entries from the catalog that the permission owner has just revoked.
       baseline = captureBaseline();
       return applyCurrent();
     },
@@ -124,10 +114,6 @@ export function applyResolvedToolPromptFinalizer(params: {
   });
 }
 
-/**
- * Applies a prompt-hook execution cap without changing the provider definitions.
- * The concrete host baseline still bounds both direct and catalog execution.
- */
 export function applyPromptBuildToolsAllow<
   TEffectiveTool extends NamedTool,
   TUncompactedTool extends NamedTool,
@@ -150,8 +136,6 @@ export function applyPromptBuildToolsAllow<
     toolsAllow: params.toolsAllow,
     forceToolNames: params.forceToolNames,
   };
-  // The registry's winner owns a direct name. A shadowed native tool cannot
-  // lend its plugin grant to the client definition registered in its place.
   const registeredTools = params.baseline.activeToolNames.flatMap((name) => {
     const definition = params.session.getToolDefinition(name);
     return definition ? [getToolDefinitionSource(definition) ?? definition] : [];
@@ -163,9 +147,8 @@ export function applyPromptBuildToolsAllow<
     catalogEntries: params.baseline.catalogEntries,
     codeModeControlsEnabled: params.codeModeControlsEnabled,
   }).apply(policyInput);
-  // The execution cap keeps already-refused definitions on their original executor.
-  // Reachable listed catalog names also survive; guidance consumes the callable list below.
-  const allowedToolNames = promptPolicy.tools.map((tool) => tool.name);
+  const directToolNames = promptPolicy.tools.map((tool) => tool.name);
+  const allowedToolNames = [...directToolNames];
   if (
     promptPolicy.tools.some((tool) => {
       const name = normalizeToolPolicyName(tool.name);
@@ -186,23 +169,34 @@ export function applyPromptBuildToolsAllow<
   const allowedUncompactedTools = filterTools(params.uncompactedEffectiveTools);
   const allowedTools = filterTools(params.tools);
   const activeToolNames = [...params.baseline.activeToolNames];
-  params.session.setActiveToolsByName(activeToolNames, allowedToolNames);
+  const caps = new Map(
+    promptPolicy.tools
+      .filter(boundToolOperations)
+      .map((tool) => [tool.name, new Set(toolPolicyNames(tool))]),
+  );
+  if (caps.size) {
+    params.session.setActiveToolsByName(activeToolNames, directToolNames, caps);
+  } else {
+    params.session.setActiveToolsByName(activeToolNames, directToolNames);
+  }
 
   return {
     activeToolNames,
     callableToolNames: promptPolicy.callableToolNames,
+    getPluginToolRoutes: () =>
+      collectPluginToolRoutes(promptPolicy.tools, params.catalogRef?.current?.entries),
     effectiveTools: params.effectiveTools,
     uncompactedEffectiveTools: allowedUncompactedTools,
     tools: allowedTools,
   };
 }
 
-/** Records the fully assembled prompt boundary before preflight and submission. */
 type AttemptPromptObservabilityParams = Pick<
   EmbeddedRunAttemptParams,
   | "channelContext"
   | "chatId"
   | "currentChannelId"
+  | "media"
   | "messageChannel"
   | "messageProvider"
   | "messageTo"
@@ -284,13 +278,14 @@ export function observeEmbeddedAttemptPrompt(input: {
     }
   }
 
-  const promptSkipReason = skipPromptSubmission
-    ? null
-    : resolvePromptSubmissionSkipReason({
-        prompt: input.promptForModel,
-        messages: input.sessionMessages,
-        imageCount: input.imageCount,
-      });
+  const promptSkipReason =
+    skipPromptSubmission || attempt.media?.some((fact) => fact.nativeAudio)
+      ? null
+      : resolvePromptSubmissionSkipReason({
+          prompt: input.promptForModel,
+          messages: input.sessionMessages,
+          imageCount: input.imageCount,
+        });
   if (promptSkipReason) {
     skipPromptSubmission = true;
     const skipContext =
@@ -367,7 +362,6 @@ export function observeEmbeddedAttemptPrompt(input: {
           model: attempt.modelId,
           systemPrompt: input.systemPromptForHook,
           prompt: input.llmBoundaryPromptForPrecheck,
-          /** Gives hooks an isolated message snapshot they cannot mutate in-session. */
           historyMessages: input.hookMessagesForCurrentPrompt.map((message) =>
             structuredClone(message),
           ),

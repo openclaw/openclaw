@@ -1,6 +1,5 @@
 import type { SlackMessageEvent } from "./types.js";
 
-// Only the local inbound queue can attest to a live preview; never trust a Slack payload field.
 export const draftReplySession = Symbol("slack.draftReplySession");
 
 type SlackDraftConversation = {
@@ -14,7 +13,7 @@ type ActiveSlackDraft = {
   messageTs?: string;
   latestHumanMessageTs?: string;
   onInterveningMessage: () => void;
-  onThreadReply?: () => string;
+  onThreadReply?: () => string | undefined;
 };
 
 type SlackDraftMessageTracker = {
@@ -43,7 +42,6 @@ function isLaterSlackMessage(candidate: string, current: string): boolean {
   );
 }
 
-/** Keeps a live preview attached to its actual place in the Slack conversation. */
 export function trackSlackDraftMessage(
   conversation: SlackDraftConversation & ActiveSlackDraft & { deliveryThreadTs?: string },
 ): SlackDraftMessageTracker {
@@ -80,7 +78,6 @@ export function trackSlackDraftMessage(
   };
 }
 
-/** A reply under a top-level preview belongs to the turn that posted that exact root. */
 export function noteSlackDraftReply(
   { accountId, botUserId }: { accountId: string; botUserId: string },
   { channel: channelId, thread_ts: threadTs, user, ts }: SlackMessageEvent,
@@ -98,7 +95,6 @@ export function noteSlackDraftReply(
   return undefined;
 }
 
-/** A later human message means subsequent assistant output belongs below it. */
 export function noteSlackDraftConversationMessage(
   conversation: SlackDraftConversation & {
     messageTs?: string;
@@ -129,7 +125,6 @@ export function noteSlackDraftConversationMessage(
         !draft.latestHumanMessageTs ||
         isLaterSlackMessage(conversation.messageTs, draft.latestHumanMessageTs)
       ) {
-        // Slack can deliver the next message before chat.postMessage returns its timestamp.
         draft.latestHumanMessageTs = conversation.messageTs;
       }
       continue;

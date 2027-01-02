@@ -3,7 +3,6 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import type { GatewayClient } from "../gateway/client.js";
 import type { NodeInvokeRequestPayload } from "./invoke-types.js";
 
-/** Gateway request surface and bound replies used by the node-host runtime. */
 export type NodeHostClient = Pick<GatewayClient, "request"> & {
   readonly serverCapabilities?: ReadonlySet<string>;
 };
@@ -16,7 +15,7 @@ export function createNodeInvokeResponder(client: NodeHostClient, frame: NodeInv
     error?: { code?: string; message?: string; details?: NodePermissionDetails } | null;
   }) => {
     try {
-      await client.request("node.invoke.result", {
+      const params = {
         id: frame.id,
         nodeId: frame.nodeId,
         ok: result.ok,
@@ -29,10 +28,13 @@ export function createNodeInvokeResponder(client: NodeHostClient, frame: NodeInv
                 : { code: result.error.code, message: result.error.message },
             }
           : {}),
-      });
-    } catch {
-      // Node invoke responses are best-effort.
-    }
+      };
+      if (frame.traceparent) {
+        await client.request("node.invoke.result", params, { traceparent: frame.traceparent });
+      } else {
+        await client.request("node.invoke.result", params);
+      }
+    } catch {}
   };
   const error = async (code: string, message: string) =>
     await send({ ok: false, error: { code, message } });

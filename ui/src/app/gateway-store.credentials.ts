@@ -11,17 +11,19 @@ import {
   readBootRecord,
   resolveBootRecordAuth,
   sameBootRecordOwner,
+  selectBootRecordSignIn,
   type BootRecordOwner,
 } from "./boot-record.ts";
 import type { ApplicationGatewayConnection } from "./gateway.ts";
-import { retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
+import { clearSavedOutboxes, retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { clearWarmBootState } from "./warm-boot-retirement.ts";
 
 type GatewayCredentials = Pick<
   GatewayBrowserClientOptions,
   "offlineRecoveryScope" | "url" | "token" | "bootstrapToken" | "bootstrapProfile" | "password"
->;
+> &
+  Pick<GatewayBrowserClientOptions, "offlineRecoveryAuth">;
 
 export function readCredentialBootRecord(
   connection: Pick<
@@ -42,12 +44,12 @@ export function readCredentialBootRecord(
     : null;
 }
 
-/** Credential admission owns both the read boot record and its successor hello. */
 export function createGatewayCredentials(ownsWarmBoot: boolean) {
   const canOwnWarmBoot = ownsWarmBoot && !isRemoteControlUiIngress();
   let scope: string | undefined;
   let capturedOwner: BootRecordOwner | undefined;
   let liveOwner: BootRecordOwner | undefined;
+  let outboxOwner: string | undefined;
   let hasReceivedHello = false;
   return {
     get hasWarmBoot() {
@@ -58,13 +60,20 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       credentialsChanged: boolean,
       previousClient: Pick<GatewayBrowserClient, "offlineRecoveryScope"> | null,
     ): GatewayCredentials {
-      scope = gatewayCredentialScope(connection.gatewayUrl);
+      const gatewayScope = gatewayCredentialScope(connection.gatewayUrl);
+      if (scope !== gatewayScope) {
+        outboxOwner = undefined;
+      }
+      scope = gatewayScope;
       const boot =
         canOwnWarmBoot && !credentialsChanged ? readCredentialBootRecord(connection) : null;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
+        outboxOwner ??= boot.recoveryScope;
+        selectBootRecordSignIn(boot.authMethod);
       }
       return {
+        offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential: boot.credential },
         offlineRecoveryScope:
           canOwnWarmBoot && !credentialsChanged
             ? (previousClient?.offlineRecoveryScope ?? boot?.recoveryScope)
@@ -80,10 +89,8 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       if (!canOwnWarmBoot) {
         return;
       }
+      selectBootRecordSignIn(auth?.method);
       const credentials = resolveBootRecordAuth(auth, token);
-      // A hello does not mean persistence replaced the captured record yet. Keep
-      // that exact owner through rejection/credential edits, especially v2 records
-      // whose credential fingerprint predates the server recovery scope.
       liveOwner = auth?.recoveryScope
         ? { recoveryScope: auth.recoveryScope }
         : credentials
@@ -91,8 +98,6 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
           : undefined;
     },
     connectionAfterHello(connection: ApplicationGatewayConnection, controlUiBuildFresh: boolean) {
-      // Preserve pending initial recovery only when hello changes no authority.
-      // Later hellos, stale builds, and retired bootstrap credentials fence it.
       const preserveInitialConnection =
         !hasReceivedHello &&
         controlUiBuildFresh &&
@@ -105,6 +110,13 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
     },
     acceptRecoveryScope(gatewayUrl: string, recoveryScope?: string): void {
       retirePluginRecoveryStorage(gatewayUrl, recoveryScope);
+      if (scope && recoveryScope && outboxOwner && outboxOwner !== recoveryScope) {
+        clearSavedOutboxes(scope, outboxOwner);
+      }
+      outboxOwner = recoveryScope;
+    },
+    releaseOutbox(): void {
+      outboxOwner = undefined;
     },
     retire(clearCaches: boolean): void {
       const gatewayScope = scope;
@@ -112,7 +124,6 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       if (liveOwner && !sameBootRecordOwner(capturedOwner, liveOwner)) {
         owners.push(liveOwner);
       }
-      // Retirement observers may synchronously start a replacement connection.
       capturedOwner = undefined;
       liveOwner = undefined;
       if (!gatewayScope) {

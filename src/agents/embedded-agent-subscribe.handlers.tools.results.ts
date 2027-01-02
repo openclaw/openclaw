@@ -6,7 +6,6 @@ import {
   normalizeOptionalLowercaseString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { consumeRootOptionToken } from "../infra/cli-root-options.js";
 import type {
@@ -60,8 +59,6 @@ export function resolveFallbackToolTerminalObserver(ctx: ToolHandlerContext) {
 export function isMiddlewareToolResultError(result: unknown): boolean {
   return readRecordField(asOptionalObjectRecord(result)?.details)?.middlewareError === true;
 }
-
-export { buildProcessTerminalDiagnostic } from "./process-terminal-diagnostic.js";
 
 export function loadHookRunnerGlobal(): Promise<HookRunnerGlobalModule> {
   return hookRunnerGlobalModuleLoader.load();
@@ -194,7 +191,6 @@ function isOpenClawCronAddShellCommand(args: unknown): boolean {
     return false;
   }
 
-  // Compound shell programs need a real shell AST; only count direct CLI invocations.
   let commandIndex = 0;
   if (normalizeOptionalLowercaseString(tokens[commandIndex]) === "env") {
     commandIndex += 1;
@@ -231,19 +227,6 @@ export function didShellCronAddSucceed(args: unknown, result: unknown): boolean 
   }
   const details = readExecToolDetails(result);
   return details?.status === "completed" && details.exitCode === 0;
-}
-
-export function readApplyPatchSummary(result: unknown): ApplyPatchSummary | null {
-  const details = readToolResultDetails(result);
-  const summary = readRecordField(details?.summary);
-  if (!summary) {
-    return null;
-  }
-  return {
-    added: filterStringEntries(summary.added),
-    modified: filterStringEntries(summary.modified),
-    deleted: filterStringEntries(summary.deleted),
-  };
 }
 
 export function buildPatchSummaryText(summary: ApplyPatchSummary): string {
@@ -298,6 +281,17 @@ function queuePendingToolMedia(
     if (!normalized) {
       continue;
     }
+    const boundary = ctx.state.answerSegments.at(-1);
+    if (boundary) {
+      (boundary.followingInputMediaUrls ??= new Set()).add(normalized);
+    }
+    if (mediaReply.audioAsVoice) {
+      (ctx.state.pendingToolVoiceUrls ??= new Set()).add(normalized);
+    } else if (ctx.state.pendingToolVoiceUrls?.delete(normalized)) {
+      // The previous input keeps its snapshot. The new generation of a
+      // reused URL follows the new result's delivery setting.
+      ctx.state.pendingToolAudioAsVoice = ctx.state.pendingToolVoiceUrls.size > 0;
+    }
     if (mediaReply.trustedLocalMedia) {
       ctx.state.pendingToolMediaTrustByUrl.set(normalized, true);
     } else if (!ctx.state.pendingToolMediaTrustByUrl.has(normalized)) {
@@ -306,7 +300,6 @@ function queuePendingToolMedia(
     if (autoDeliveryMediaUrls.has(normalized)) {
       ctx.state.toolAutoDeliveryMediaUrls.add(normalized);
     } else {
-      // One shared URL with mixed provenance must never inherit auto-delivery.
       ctx.state.toolAutoDeliveryMediaUrls.delete(normalized);
     }
     const attachment = attachmentsByUrl.get(normalized);
@@ -405,7 +398,6 @@ export async function emitToolResultOutput(params: {
     if (!ctx.params.onToolResult) {
       return;
     }
-    // Setup notices are progress; only pending approvals suppress the final answer.
     if (approvalPending) {
       ctx.state.deterministicApprovalPromptPending = true;
     }
@@ -435,7 +427,6 @@ export async function emitToolResultOutput(params: {
         },
       );
       ctx.state.lastToolError = terminal.lastToolError;
-      // A later delivery failure does not undo an already delivered pending prompt.
     } finally {
       if (approvalPending) {
         ctx.state.deterministicApprovalPromptPending = false;

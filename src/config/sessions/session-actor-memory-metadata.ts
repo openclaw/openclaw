@@ -6,12 +6,12 @@ import { createSessionActorMemoryEvents } from "./session-actor-memory-events.js
 import { initializeSessionActorMemoryEntry } from "./session-actor-memory-initialize.js";
 import { createSessionActorMemoryMessages } from "./session-actor-memory-messages.js";
 import type { SessionActorMemoryMetadataCommand } from "./session-actor-memory-metadata-contract.js";
-import { resolveSessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
 import { createSessionActorMemoryTranscript } from "./session-actor-memory-transcript.js";
 import { isReadableSessionMessage } from "./session-entry-codec.js";
 import { projectCompactionAccountingPatch } from "./session-entry-projection.js";
 import type { SessionMetadataOperations } from "./session-manager-write-contract.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { appendSessionPriorWorkspaceCopies } from "./session-prior-workspace-boundary.js";
 import { sessionMatchesExpectedTranscriptTurn } from "./session-transcript-turn-state.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
@@ -21,7 +21,6 @@ import { selectSessionTranscriptTreePathNodes } from "./transcript-tree.js";
 
 type Scope = SessionMetadataOperations["session.metadata.append"]["input"]["scope"];
 
-/** Metadata participates in the actor's working copy and commits with its other domains. */
 export function createSessionActorMemoryMetadata(context: SessionActorMemoryStorageContext) {
   const { state, agentId, path } = context;
   const events = createSessionActorMemoryEvents(context);
@@ -91,9 +90,7 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
       stored.length !== expected.length ||
       stored.some((row, index) => !isDeepStrictEqual(projectRetained(row.event), expected[index]))
     ) {
-      throw new Error(
-        `SQLite transcript changed while preparing suffix removal for ${input.scope.sessionId}`,
-      );
+      throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
     }
     let common = 0;
     while (
@@ -167,11 +164,6 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
     const { scope } = command.input;
     assertTarget(scope);
     switch (command.type) {
-      case "session.metadata.mutation":
-        return (
-          resolveSessionActorMemoryWindow(state, scope.sessionId)?.hot.transcript.version
-            .updatedAt ?? null
-        );
       case "session.metadata.initialize":
         return initializeSessionActorMemoryEntry(context, command.input);
       case "session.metadata.append": {
@@ -273,7 +265,6 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
               throw new Error("Transcript rewrite produced an invalid message");
             }
             entry.message = appended.result.message;
-            // The returned view must match the stored row for later source comparisons.
             entry.supersedesEntryId = source.id;
             if (
               state.pendingInputs.size &&
@@ -349,6 +340,13 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
           }),
         };
         const before = events.version();
+        if (
+          prepared.expectedVersion &&
+          (before.generation !== prepared.expectedVersion.generation ||
+            (prepared.appendIntent === "active-branch" && event.parentId !== events.parent({})))
+        ) {
+          throw new SqliteTranscriptMutationConflictError(scope.sessionId);
+        }
         if (
           !events.appendRaw(event, { expectedMutationAt: prepared.expectedMutationAt }).appended
         ) {

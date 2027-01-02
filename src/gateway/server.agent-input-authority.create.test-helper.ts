@@ -49,7 +49,6 @@ export async function runIndependentCreationInputCase(
     | "operator revocation",
   signal: AbortSignal,
 ) {
-  // Visible creation validates its inherited model against the Gateway catalog.
   await configureProofModelProvider();
   await prepareGatewayReplyRuntimeForTest();
   const baseCfg = context.getRuntimeConfig();
@@ -113,7 +112,6 @@ export async function runIndependentCreationInputCase(
         "creation-guest",
       );
     }
-    // Like production tool construction, creation inherits from the requester's stored session.
     await sessionAccessor.upsertSessionEntryCore(
       { agentId: "main", sessionKey: sourceKey },
       {
@@ -124,7 +122,6 @@ export async function runIndependentCreationInputCase(
           source: "profile",
           id: expectDefined(client.authenticatedUserProfile, "requesting profile").profileId,
         },
-        // A guest's own sessions are stamped at creation; delegation inherits that isolation.
         ...(guest ? { sandbox: "required" as const } : {}),
       },
     );
@@ -198,7 +195,6 @@ export async function runIndependentCreationInputCase(
         const persist = turn.persist;
         turn.persist = async (...options) => {
           if (slow) {
-            // Creation has committed its row before accepting the opening turn.
             creationReached.resolve();
             await withinTest(releaseCreation.promise, signal);
             if (boundary === "slow kickoff failure") {
@@ -223,7 +219,6 @@ export async function runIndependentCreationInputCase(
             boundary !== "before acceptance" &&
             boundary !== "participant after creation"
           ) {
-            // End the source after real SQLite commitment, but before the ACK.
             participants.close();
             admission.close();
             toolAbort.abort(new Error("originating tool stopped"));
@@ -241,7 +236,6 @@ export async function runIndependentCreationInputCase(
             ...expectDefined(
               createAdmittedGatewayToolCallerIdentity({
                 admittedRunContext: admitted,
-                // The initiating request is human-authored, independently of its execution grant.
                 requesterOrigin: {
                   sessionKey: sourceKey,
                   operatorProfileId: expectDefined(
@@ -311,8 +305,6 @@ export async function runIndependentCreationInputCase(
       sessionId: receipt.sessionId,
       storePath: target.storePath,
     };
-    // sessions_create shares visible-spawn attribution: the agent creates on the human's behalf.
-    // A required (guest) parent keeps its human isolation identity on delegation.
     expect(target.entry).toMatchObject({
       createdVia: "spawn",
       createdActor: guest
@@ -326,9 +318,11 @@ export async function runIndependentCreationInputCase(
             id: "main",
             delegatedBy: { type: "human", source: "profile", id: operator.authority.profileId },
           },
-      spawnedBy: sourceKey,
-      spawnDepth: 1,
+      $creatorSession: { sessionKey: sourceKey, spawnDepth: 1 },
+      spawnDepth: 0,
     });
+    expect(target.entry?.spawnedBy).toBeUndefined();
+    expect(target.entry?.parentSessionKey).toBeUndefined();
     if (guest) {
       expect(target.entry?.sandbox).toBe("required");
       expect(operator.authority.scopes).toEqual(["operator.sessions.write"]);
@@ -366,8 +360,7 @@ export async function runIndependentCreationInputCase(
       provenance: {
         kind: "inter_session",
         sourceSessionKey: sourceKey,
-        // The visible-spawn owner writes the opening message for both tools.
-        sourceTool: "sessions_spawn",
+        sourceTool: "sessions_create",
       },
     });
     expect(recorder.getPersistedMessage?.()).not.toHaveProperty("__openclaw.senderIdentity");
@@ -425,7 +418,6 @@ export async function runIndependentCreationInputCase(
       const replacementScope = { ...scope, sessionId: replacement.sessionId };
       const originalTranscript = sessionAccessor.loadTranscriptEventsSync(scope);
       const replacementTranscript = sessionAccessor.loadTranscriptEventsSync(replacementScope);
-      // Reading the original committed receipt does not write into the replacement.
       await expect(persist()).resolves.toMatchObject({ admission: committedReceipt });
       expect(recorder.getAdmissionReceipt()).toEqual(committedReceipt);
       expect((await loadSessionEntryAsync(receipt.sessionKey)).entry?.sessionId).toBe(

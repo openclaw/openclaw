@@ -3,13 +3,24 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import * as jsonReader from "@openclaw/fs-safe/json";
-import { describe, expect, it, vi } from "vitest";
+import { parse } from "smol-toml";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import acpxPackage from "../package.json" with { type: "json" };
 import { GENERATED_ADAPTER_ORPHAN_SCENARIO } from "./adapter-wrapper-script.test-support.js";
 import { CODEX_ACP_PACKAGE, OPENCLAW_CODEX_CONFIG_ARG } from "./codex-adapter.js";
 import { useAuthBridgeFixture } from "./codex-auth-bridge.test-support.js";
-import { splitCommandParts, type AcpxAgentCommand } from "./command-line.js";
-import { OPENCLAW_ACPX_LEASE_ID_ARG, OPENCLAW_GATEWAY_INSTANCE_ID_ARG } from "./process-lease.js";
+import {
+  isClaudeAcpCommand,
+  isCodexAcpCommand,
+  splitCommandParts,
+  type AcpxAgentCommand,
+} from "./command-line.js";
+import {
+  OPENCLAW_ACPX_LEASE_ID_ARG,
+  OPENCLAW_GATEWAY_INSTANCE_ID_ARG,
+  withAcpxLeaseArgs,
+  readAcpxProcessLeaseIdentity,
+} from "./process-lease.js";
 
 vi.mock("@openclaw/fs-safe/json", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@openclaw/fs-safe/json")>()),
@@ -101,7 +112,49 @@ async function captureGeneratedCodexWrapperStderr(
   return { log, stateDir };
 }
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe("prepareAcpxCodexAuthConfig", () => {
+  it.skipIf(process.platform === "win32")(
+    "limits standalone script mode to leased ACP wrappers and uses host npx",
+    async () => {
+      const { root, stateDir, prepare } = createWrapperFixture();
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+      await fs.writeFile(
+        path.join(root, "npx"),
+        '#!/bin/sh\nprintf "%s\\n" "${BUN_BE_BUN-unset}" "$@"\n',
+        { mode: 0o755 },
+      );
+      const bin = path.join(root, "installed.js");
+      await fs.writeFile(bin, "process.exit(86);");
+      const { agents } = await prepare({}, bin);
+      for (const [agent, name, matches] of [
+        ["codex", "codex-acp", isCodexAcpCommand],
+        ["claude", "claude-agent-acp", isClaudeAcpCommand],
+      ] as const) {
+        const wrapper = path.join(stateDir, "acpx", `${name}-wrapper.mjs`);
+        const command = splitCommandParts(agents[agent]!);
+        expect(command).toEqual(["env", "BUN_BE_BUN=1", process.execPath, wrapper]);
+        expect(matches(command)).toBe(true);
+        const identity = { leaseId: "test-lease", gatewayInstanceId: "test-gateway" };
+        const leased = withAcpxLeaseArgs({ command: [...command, "--fixture"], ...identity });
+        expect(readAcpxProcessLeaseIdentity(leased.slice(2))).toEqual(identity);
+        const { stdout } = await execFileAsync("/usr/bin/env", leased.slice(1), {
+          env: { PATH: root, HOME: root },
+        });
+        expect(stdout.trim().split("\n")).toEqual([
+          "unset",
+          `--prefix=${path.dirname(wrapper)}`,
+          "--yes",
+          "--package",
+          expect.stringContaining(`@agentclientprotocol/${name}@`),
+          "--",
+          name,
+          "--fixture",
+        ]);
+      }
+    },
+  );
   it("keeps generated wrappers usable when chmod is rejected by the state filesystem", async () => {
     const { generated: generatedCodex, generatedClaude, prepare } = createWrapperFixture();
     const chmodError = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
@@ -117,7 +170,7 @@ describe("prepareAcpxCodexAuthConfig", () => {
     await fs.access(generatedClaude.wrapperPath);
   });
 
-  it("launches the installation's adapter before falling back to npm if it is removed", async () => {
+  it("launches the installation's adapter before falling back to npm outside the launch cwd", async () => {
     const packageName = "codex-acp";
     const { root, generated, prepare } = createWrapperFixture();
     const pluginRoot = path.join(root, "installation");
@@ -166,8 +219,11 @@ describe("prepareAcpxCodexAuthConfig", () => {
     const present = await execFileAsync(process.execPath, [wrapperPath], options);
     expect(present.stdout.trim()).toBe("installed adapter");
     await fs.rm(installedBin);
-    const reclaimed = await execFileAsync(process.execPath, [wrapperPath], options);
-    expect(reclaimed.stdout.trim()).toBe("fallback adapter");
+    // The npm fallback must not pick up the package planted in the launch cwd; offline it
+    // can only report the missing registry cache.
+    await expect(execFileAsync(process.execPath, [wrapperPath], options)).rejects.toMatchObject({
+      stderr: expect.stringContaining("ENOTCACHED"),
+    });
   });
 
   it.each(["before-orphan", "after-orphan"])(
@@ -341,6 +397,42 @@ describe("prepareAcpxCodexAuthConfig", () => {
     expect(await fs.readFile(generated.wrapperPath, "utf8")).not.toContain(sourceCodexHome);
     await expectPathMissing(path.join(agentDir, "acp-auth", "codex-source", "auth.json"));
     await expectPathMissing(path.join(agentDir, "acp-auth", "codex", "auth.json"));
+  });
+
+  it("keeps host app and plugin activation settings in the isolated Codex home", async () => {
+    const { generated, prepare, sourceConfig } = createWrapperFixture();
+    await sourceConfig(
+      [
+        "apps._default = { destructive_enabled = false, open_world_enabled = false }",
+        "apps.notes.enabled = false",
+        'apps.calendar = { enabled = true, destructive_enabled = true, open_world_enabled = true, tools = { edit = { approval_mode = "prompt" } } }',
+        "apps.search.default_tools_enabled = true",
+        "plugins._default.enabled = false",
+        'plugins."writer@local" = { enabled = false, auto_provision = true }',
+        'plugins."reader@local".enabled = true',
+        'plugins."reader@local".mcp_servers.notes = { disabled_tools = ["erase"], command = "host-only", default_tools_approval_mode = "approve" }',
+      ].join("\n"),
+    );
+
+    await prepare();
+
+    const { apps, plugins } = parse(await fs.readFile(generated.configPath, "utf8"));
+    expect(apps).toEqual({
+      _default: { destructive_enabled: false, open_world_enabled: false },
+      notes: { enabled: false },
+      calendar: {
+        enabled: true,
+        destructive_enabled: true,
+        open_world_enabled: true,
+        tools: { edit: { approval_mode: "prompt" } },
+      },
+      search: { default_tools_enabled: true },
+    });
+    expect(plugins).toEqual({
+      _default: { enabled: false },
+      "writer@local": { enabled: false },
+      "reader@local": { enabled: true, mcp_servers: { notes: { disabled_tools: ["erase"] } } },
+    });
   });
 
   it("keeps the host Codex context window as a TOML integer in the isolated Codex home", async () => {

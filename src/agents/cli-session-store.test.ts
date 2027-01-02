@@ -259,7 +259,6 @@ it.for(["aborted-publish", "aborted-clear", "closed-clear"])(
         },
       },
     );
-    // The row is unchanged; revocation happens after async patch planning starts.
     if (operation.startsWith("closed")) {
       open = false;
     }
@@ -308,7 +307,6 @@ it("leaves a crashed fork recoverable until its successor is durable", async ({ 
   expect(await f.fork().claimCliSessionFork()).toBe(true);
   expect(readLiveCliForkRequester(physical, "claude-cli", "opener")?.runId).toBe("requester");
 
-  // Restart from the durable row, with no cleanup from the process that claimed the fork.
   const restarted = createStoreFixture(f.target.storePath);
   restarted.sessionStore[f.target.sessionKey] = f.read()!;
   expect(getCliSessionBinding(restarted.sessionStore[f.target.sessionKey], "claude-cli")).toEqual(
@@ -476,25 +474,67 @@ it.for(["present", "missing-before-run", "missing-after-run", "missing-cache"] a
 
 const unbound = makeSessionEntry();
 it.for([
-  ["empty binding", unbound, unbound, "stopped-first-session", false],
-  ["bound meanwhile", unbound, boundEntry("bound-meanwhile"), "bound-meanwhile", false],
-  ["reset session", unbound, makeSessionEntry({ sessionId: "reset" }), undefined, false],
+  ["empty binding", unbound, unbound, "stopped-first-session", false, undefined],
+  ["bound meanwhile", unbound, boundEntry("bound-meanwhile"), "bound-meanwhile", false, undefined],
+  ["reset session", unbound, makeSessionEntry({ sessionId: "reset" }), undefined, false, undefined],
   [
     "released writer",
     makeSessionEntry({ activeWriterRunId: "old" }),
     makeSessionEntry({ activeWriterRunId: "new" }),
     undefined,
     false,
+    undefined,
   ],
-  ["closed turn", unbound, unbound, undefined, true],
+  ["closed turn", unbound, unbound, undefined, true, undefined],
+  [
+    "valid binding without invalidation",
+    boundEntry("old"),
+    boundEntry("old"),
+    "old",
+    false,
+    undefined,
+  ],
+  [
+    "invalidated binding",
+    boundEntry("old"),
+    boundEntry("old"),
+    "stopped-first-session",
+    false,
+    "old",
+  ],
+  [
+    "invalidated binding cleared meanwhile",
+    boundEntry("old"),
+    unbound,
+    "stopped-first-session",
+    false,
+    "old",
+  ],
+  [
+    "invalidated binding replaced meanwhile",
+    boundEntry("old"),
+    boundEntry("other"),
+    "other",
+    false,
+    "old",
+  ],
+  [
+    "non-matching invalidated binding",
+    boundEntry("valid"),
+    boundEntry("valid"),
+    "valid",
+    false,
+    "old",
+  ],
 ] as const)(
   "persists a stopped first CLI session: %s",
-  async ([_case, working, durable, expected, closed], { f }) => {
+  async ([_case, working, durable, expected, closed, replacesInvalidatedSessionId], { f }) => {
     await f.seed({ ...working }, { ...durable });
     const rejection = new Error("settlement closed");
     const persistence = persistStoppedFirstCliSessionInStore({
       ...f.target,
       binding: { sessionId: "stopped-first-session", authEpochVersion: 7 },
+      replacesInvalidatedSessionId,
       expectedSession: { ...working },
       assertSettlementCurrent: () => {
         if (closed) {

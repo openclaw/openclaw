@@ -3,6 +3,7 @@ import type { WorktreesBranchesResult } from "../../../../packages/gateway-proto
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayAgentRow } from "../../api/types.ts";
+import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import type { DraftCloudProfile } from "./discovery.ts";
 import { DraftCloudMachineState } from "./draft-cloud-machine-state.ts";
@@ -52,7 +53,7 @@ const repositoryReady = (state: Place, kind = "git") =>
 const emptyWorkspace = {
   agentId: "main",
   message: "",
-  titleSource: "Start empty",
+  titleSource: "Start an empty workspace",
   worktree: true,
   worktreeSource: "empty",
 };
@@ -77,21 +78,47 @@ function pendingRepository(preference: NewSessionPreference) {
   return { ...fixture, discovery };
 }
 
+it("submits the same isolated checkout for a remembered preference and a new selection", async () => {
+  const submit = async (remembered: boolean) => {
+    const { state, browser, discovery } = pendingRepository({ worktree: remembered });
+    try {
+      state.adoptAgentDefaults();
+      discovery.resolve(GIT);
+      await repositoryReady(state);
+      expect(state.worktree).toBe(remembered);
+      if (!remembered) {
+        state.selectWorktree(true);
+      }
+      return createParams(state, "Inspect");
+    } finally {
+      state.modelControl.reset();
+      browser.disconnect();
+    }
+  };
+  const restored = await submit(true);
+  expect(restored).toMatchObject({ worktree: true });
+  expect(await submit(false)).toEqual(restored);
+});
+
 it("shows and submits New worktree for a restored managed clone folder", async () => {
-  const { state, request, readPreference } = createRepositoryFixture();
+  const { state, request, readPreference, browser } = createRepositoryFixture();
   const folder = "/workspace/managed-clone";
   readPreference.mockReturnValue({ workspace: "/workspace", folder, worktree: false });
   request.mockImplementation(async (method) =>
     method === "fs.listDir" ? { path: folder, entries: [] } : { ...GIT, requiresWorktree: true },
   );
 
-  state.adoptAgentDefaults();
-  await repositoryReady(state);
-
-  expect(state.currentCheckoutUnavailableReason).toBe(
-    "Use an isolated worktree for this project and agent",
-  );
-  expect(createParams(state, "Inspect the clone")).toMatchObject({ cwd: folder, worktree: true });
+  try {
+    state.adoptAgentDefaults();
+    await repositoryReady(state);
+    expect(state.currentCheckoutUnavailableReason).toBe(
+      "Use an isolated worktree for this project and agent",
+    );
+    expect(createParams(state, "Inspect the clone")).toMatchObject({ cwd: folder, worktree: true });
+  } finally {
+    state.modelControl.reset();
+    browser.disconnect();
+  }
 });
 
 const cloudProfile: DraftCloudProfile = {
@@ -272,7 +299,6 @@ describe("DraftPlaceState repository selection", () => {
   });
 
   it("keeps a route-selected model in the unsent composer instead of restoring a remembered model", async () => {
-    // This test owns draft selection; settle lazy code loading before the interaction deadline.
     await import("../chat/components/chat-model-picker-panel.tsx");
     const { state, context, readPreference, persistModelPreference, request } =
       createRepositoryFixture({
@@ -305,11 +331,13 @@ describe("DraftPlaceState repository selection", () => {
     state.modelControl.load(context, "main", true, { agent: state.selectedAgent() });
     state.adoptAgentDefaults();
     expect(state.modelControl.modelForSubmission()).toBe("example/second");
+    invalidateModelCatalogCache(context.gateway.snapshot.client!);
     state.modelControl.invalidate();
     state.adoptAgentDefaults();
     await loadModelCatalog(context.gateway.snapshot.client!, { agentId: "main" });
     expect(state.modelControl.modelForSubmission()).toBe("example/second");
     Object.assign(context.gateway.snapshot, { hello: { ...context.gateway.snapshot.hello } });
+    invalidateModelCatalogCache(context.gateway.snapshot.client!);
     state.invalidateGatewayDiscovery(false);
     state.adoptAgentDefaults();
     await loadModelCatalog(context.gateway.snapshot.client!, { agentId: "main" });
@@ -384,7 +412,7 @@ describe("DraftPlaceState repository selection", () => {
       });
       if (!explicitFolder) {
         expect(state.placementPreferenceReady).toBe(true);
-        expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+        expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
       }
       discovery.resolve({
         repositoryStatus: explicitFolder ? "not_git" : "git",
@@ -396,9 +424,11 @@ describe("DraftPlaceState repository selection", () => {
       if (explicitFolder) {
         state.selectNewWorkspace();
         expect(state.freshWorkspace).toBe(true);
-        expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+        expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
       } else {
-        expect(createParams(state, "Start empty")).not.toHaveProperty("worktreeBaseRef");
+        expect(createParams(state, "Start an empty workspace")).not.toHaveProperty(
+          "worktreeBaseRef",
+        );
       }
     },
   );
@@ -448,7 +478,7 @@ describe("DraftPlaceState repository selection", () => {
       expect(state).toMatchObject({ freshWorkspace: true, placementPreferenceReady: true });
       discovery.resolve(GIT);
       await repositoryReady(state);
-      expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+      expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
     },
   );
 
@@ -608,13 +638,13 @@ describe("DraftPlaceState repository selection", () => {
     async (projectSelected) => {
       const { state, browser } = createRepositoryFixture({ workspaceGit: true, unavailable: true });
       if (projectSelected) {
-        vi.spyOn(browser, "selectedProject").mockReturnValue({
+        const project = {
           id: "workspace",
           displayName: "Workspace",
           repoRoot: "/workspace",
-          source: "workspace",
-        });
-        browser.selectProject({ kind: "local", id: "workspace" });
+          source: "workspace" as const,
+        };
+        browser.selectProject({ kind: "local", project });
       }
 
       state.adoptAgentDefaults();
@@ -867,7 +897,7 @@ describe("DraftPlaceState cloud machine selection", () => {
 describe("device folder selection", () => {
   const workerRuntime: NonNullable<GatewayAgentRow["agentRuntime"]> = {
     id: "openclaw",
-    cloudPlacementExecutionMode: "worker-turn",
+    cloudPlacementExecutionMode: "remote-exec",
     devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
     source: "model",
   };
@@ -883,7 +913,7 @@ describe("device folder selection", () => {
     return f;
   }
 
-  it("rejects an existing device folder without a worker-turn execution mode", () => {
+  it("rejects an existing device folder without a remote-exec execution mode", () => {
     const f = folderFixture(true, { ...workerRuntime, cloudPlacementExecutionMode: undefined });
     expect(f.state.devicePlacement().ready).toBe(true);
     expect(f.state.deviceFolderAvailable).toBe(false);

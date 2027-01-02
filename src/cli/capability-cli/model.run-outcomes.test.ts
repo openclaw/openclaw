@@ -5,10 +5,12 @@ import { Readable } from "node:stream";
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { NormalizedUsage, UsageLike } from "../../agents/usage.js";
+import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerCapabilityCli } from "../capability-cli.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { registerModelCapabilityCommands } from "./model.js";
+import { resolveLocalCapabilityRuntimeConfig } from "./shared.js";
 
 const mocks = await vi.hoisted(async () => ({
   runtime: (await import("../test-runtime-mock.js")).createInertRuntime(vi),
@@ -54,7 +56,19 @@ beforeEach(() => {
   mocks.acquire.mockResolvedValue({
     async [Symbol.asyncDispose]() {},
     selection: { provider: "openai", modelId: "gpt-5.4", agentDir: "/tmp/agent" },
-    model: { provider: "openai", id: "gpt-5.4", maxTokens: 128, input: ["text"] },
+    model: attachModelProviderRuntimePluginHandle(
+      { provider: "openai", id: "gpt-5.4", maxTokens: 128, input: ["text"] },
+      {
+        provider: "openai",
+        plugin: {
+          id: "openai",
+          label: "Fixture",
+          auth: [],
+          classifyFailoverReason: ({ code }) =>
+            code === "insufficient_quota" ? "billing" : undefined,
+        },
+      },
+    ),
     auth: { apiKey: "sk-test", source: "env:TEST_API_KEY", mode: "api-key" },
   });
 });
@@ -108,7 +122,7 @@ it.each([
         expect(mocks.callGateway.mock.calls[0]?.[0]).toMatchObject({
           expectFinal: true,
           timeoutMs: 120_000,
-          caps: ["model-run-output"],
+          caps: ["model-run-output", "session-scoped-events"],
           params: { message: prompt, modelRun: true },
         });
       }
@@ -192,6 +206,22 @@ it.each([
 );
 
 const target = 'for provider "openai" model "gpt-5.4"';
+it.each([
+  ["rate_limit_exceeded", "Retry after the provider's rate limit resets."],
+  ["insufficient_quota", "Check the provider's billing and available quota before retrying."],
+])("reports the recovery for local provider code %s", async (errorCode, hint) => {
+  mocks.complete.mockResolvedValue({
+    stopReason: "error",
+    content: [],
+    errorCode,
+    errorMessage: "429 Request declined.",
+  });
+  await expect(runModel("--local")).rejects.toThrow("exit 1");
+  expect(mocks.runtime.error).toHaveBeenCalledExactlyOnceWith(
+    `No text output returned ${target}: 429 Request declined. ${hint}`,
+  );
+});
+
 const reasoningOnly = `Model returned reasoning but no text output ${target}.`;
 const limitHint =
   " It stopped at the output token limit while reasoning; a lower --thinking level may leave room for text.";
@@ -199,15 +229,17 @@ it.each<[string, string, string, string | undefined, string | undefined]>([
   ["local", "stop", " ", undefined, reasoningOnly],
   ["local", "length", " ", undefined, reasoningOnly + limitHint],
   ["local", "error", " ", "socket hang up", `No text output returned ${target}: socket hang up.`],
+  ["local", "error", " ", "socket hang up.", `No text output returned ${target}: socket hang up.`],
   ["local", "aborted", " ", undefined, `No text output returned ${target}.`],
   ["local", "error", "partial", "socket hang up", `Model run failed ${target}: socket hang up.`],
+  ["local", "aborted", "partial", "Try again!", `Model run aborted ${target}: Try again!`],
   ["local", "aborted", "partial", undefined, `Model run aborted ${target}.`],
   ["gateway", "error", "stream failed", "failed", "stream failed"],
   ["gateway", "timeout", "", "aborted", "aborted"],
   ["gateway", "cancelled", "", undefined, "Gateway model run cancelled."],
   ["gateway", "ok", "", undefined, undefined],
   ["gateway", "completed", "", undefined, undefined],
-])("handles %s status %s (%j)", async (transport, status, text, detail, error) => {
+])("handles %s status %s (%j, detail %j)", async (transport, status, text, detail, error) => {
   mocks.complete.mockResolvedValue({
     role: "assistant",
     stopReason: status,
@@ -316,3 +348,60 @@ it("rejects --file before sending it to a text-only local model", async () =>
       'Model "openai/gpt-5.4" does not accept image input, so --file cannot be sent to it. Use an image-capable model, run openclaw infer image describe, or add --gateway to describe images for text-only models.',
     );
   }));
+
+const haikuAliasConfig = {
+  agents: { defaults: { models: { "anthropic/claude-haiku-4-5": { alias: "haiku" } } } },
+};
+
+it("resolves a configured model alias for local --model runs", async () => {
+  vi.mocked(resolveLocalCapabilityRuntimeConfig).mockResolvedValueOnce(haikuAliasConfig);
+  mocks.complete.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+  await runModel("--local", "--model", "haiku");
+  expect(mocks.acquire.mock.calls[0]?.[0]).toMatchObject({
+    modelRef: "anthropic/claude-haiku-4-5",
+  });
+});
+
+it("resolves a configured model alias for Gateway --model runs", async () =>
+  withOpenClawTestState({}, async (state) => {
+    await state.writeConfig(haikuAliasConfig);
+    mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
+    await runModel("--gateway", "--model", "haiku");
+    expect(mocks.callGateway.mock.calls[0]?.[0]?.params).toMatchObject({
+      provider: "anthropic",
+      model: "claude-haiku-4-5",
+    });
+  }));
+
+it.each([
+  ["quick", "claude-haiku-4-5@home"],
+  ["quick@work", "claude-haiku-4-5@work"],
+  ["dated@work", "claude-opus-4-6@20260101@work"],
+])("sends alias %s with one auth profile", async (alias, model) =>
+  withOpenClawTestState({}, async (state) => {
+    await state.writeConfig({
+      agents: {
+        defaults: {
+          models: {
+            "anthropic/claude-haiku-4-5@home": { alias: "quick" },
+            "anthropic/claude-opus-4-6@20260101": { alias: "dated" },
+          },
+        },
+      },
+    });
+    mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
+    await runModel("--gateway", "--model", alias);
+    expect(mocks.callGateway.mock.calls[0]?.[0]?.params).toMatchObject({
+      provider: "anthropic",
+      model,
+    });
+  }),
+);
+
+it("still rejects a bare --model that is not a configured alias", async () => {
+  vi.mocked(resolveLocalCapabilityRuntimeConfig).mockResolvedValueOnce(haikuAliasConfig);
+  await expect(runModel("--local", "--model", "sonnet")).rejects.toThrow(
+    "Model overrides must use the form <provider/model>.",
+  );
+  expect(mocks.acquire).not.toHaveBeenCalled();
+});

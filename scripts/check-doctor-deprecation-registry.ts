@@ -16,12 +16,18 @@ export function findExpiredDeprecatedDoctorRecords(
   records: readonly DeadlineRecord[],
   asOf: string,
 ): ExpiredDeadlineRecord[] {
+  return dueRecords(records, asOf, "deprecated");
+}
+
+function dueRecords(
+  records: readonly DeadlineRecord[],
+  asOf: string,
+  status: "deprecated" | "removal-pending",
+): ExpiredDeadlineRecord[] {
   return records
     .filter(
       (record): record is ExpiredDeadlineRecord =>
-        record.status === "deprecated" &&
-        record.removeAfter !== undefined &&
-        record.removeAfter <= asOf,
+        record.status === status && record.removeAfter !== undefined && record.removeAfter <= asOf,
     )
     .toSorted(
       (left, right) =>
@@ -59,7 +65,26 @@ export function main(argv = process.argv.slice(2), io: RegistryCheckIo = process
   }
 
   const asOf = requestedAsOf ?? new Date().toISOString().slice(0, 10);
-  const expired = findExpiredDeprecatedDoctorRecords(listDoctorDeprecationCompatRecords(), asOf);
+  const records = listDoctorDeprecationCompatRecords();
+  const pending = dueRecords(
+    records.filter((record) => !record.notes?.trim()),
+    asOf,
+    "removal-pending",
+  );
+  if (pending.length > 0) {
+    writeLine(
+      io.stdout,
+      `[doctor-deprecation-registry] Advisory: ${pending.length} pending review(s) without retention notes as of ${asOf}.`,
+    );
+    for (const record of pending) {
+      writeLine(io.stdout, `- ${record.code}: review date ${record.removeAfter}`);
+    }
+    writeLine(
+      io.stdout,
+      "Document the supported writer or upgrade blocker. A review date does not authorize removal.",
+    );
+  }
+  const expired = findExpiredDeprecatedDoctorRecords(records, asOf);
   if (expired.length === 0) {
     writeLine(io.stdout, `[doctor-deprecation-registry] OK as of ${asOf}`);
     return 0;

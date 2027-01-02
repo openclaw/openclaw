@@ -13,7 +13,7 @@ metadata:
             {
               "id": "brew",
               "kind": "brew",
-              "formula": "steipete/tap/wacli",
+              "formula": "openclaw/tap/wacli",
               "bins": ["wacli"],
               "label": "Install wacli (brew)",
             },
@@ -39,6 +39,12 @@ Safety
 - Require explicit recipient + message text.
 - Confirm recipient + message before sending.
 - If anything is ambiguous, ask a clarifying question.
+
+Install
+
+- Homebrew: `brew install openclaw/tap/wacli`
+- Go, if Homebrew cannot add `openclaw/tap` and this host's policy allows building from source: `CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" go install -tags sqlite_fts5 github.com/openclaw/wacli/cmd/wacli@latest`, with a C compiler installed and Go's bin directory on the Gateway's `PATH`
+- If Homebrew or Go is restricted on this host, ask its administrator to allow `openclaw/tap` or to install the `wacli` binary.
 
 Auth + sync
 
@@ -71,7 +77,7 @@ Send
 
 Notes
 
-- Store dir: `~/.wacli` (override with `--store`).
+- Store dir: `--store DIR`, else `--account NAME`, else `$WACLI_STORE_DIR`, else the configured default account, else the platform default. On Linux the platform default is `$XDG_STATE_HOME/wacli` when `XDG_STATE_HOME` is absolute; otherwise it is `~/.local/state/wacli`, except that an existing legacy `~/.wacli` stays in use while `~/.local/state/wacli` does not exist. Other platforms use `~/.wacli`.
 - Use `--json` for machine-readable output when parsing.
 - Backfill requires your phone online; results are best-effort.
 - WhatsApp CLI is not needed for routine user chats; it's for messaging other people.

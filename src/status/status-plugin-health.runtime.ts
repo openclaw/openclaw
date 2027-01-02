@@ -1,13 +1,12 @@
 import { listPersistedRuntimeToolSchemaQuarantines } from "../agents/tool-schema-quarantine-health.js";
 import { resolveReadOnlyChannelPluginsForConfig } from "../channels/plugins/read-only.js";
-// Runtime plugin health collection is isolated from pure status formatting so
-// ordinary status tests do not eagerly load plugin registry internals.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listContextEngineQuarantines } from "../context-engine/registry.js";
 import {
   getActiveRuntimePluginRegistry,
   listLoadedRuntimePluginIds,
 } from "../plugins/active-runtime-registry.js";
+import { collectRegisteredEmbeddingProviderIds } from "../plugins/embedding-providers.js";
 import {
   dedupeChannelPluginFailures,
   dedupePluginDiagnostics,
@@ -22,7 +21,6 @@ import type {
   StatusPluginHealthSnapshot,
 } from "./status-plugin-health.js";
 
-// Project only health fields, omitting absent values from registry records.
 function normalizeSnapshotPlugin(plugin: PluginHealthRecord): PluginHealthRecord {
   return {
     id: plugin.id,
@@ -80,8 +78,6 @@ function collectChannelPluginFailures(params: {
       workspaceDir: params.workspaceDir,
       activationSourceConfig: params.config,
       includePersistedAuthState: false,
-      // Detailed status inspects the full surface, including setup-fallback
-      // plugins, so missing-channel detection matches what setup would load.
       includeSetupFallbackPlugins: true,
     });
     const loadFailures = resolution.loadFailures.map((failure) => ({
@@ -113,8 +109,6 @@ function collectChannelPluginFailures(params: {
   }
 }
 
-// Compact status reads only the active registry and persisted health stores;
-// full config-driven channel inspection is reserved for the installed path.
 export async function collectRuntimePluginHealthSnapshot(): Promise<StatusPluginHealthSnapshot> {
   const [contextEngineQuarantines, runtimeToolQuarantines] = await Promise.all([
     listContextEngineQuarantines(),
@@ -158,9 +152,6 @@ export async function collectInstalledPluginHealthSnapshot(params: {
     workspaceDir: params.workspaceDir,
   });
   const installedDiagnostics = report.diagnostics.map(normalizeDiagnostic);
-  // Channel failures resolve once against the union of installed and runtime
-  // diagnostics so missing-channel entries cannot duplicate concrete failures
-  // that only one side observed.
   const channelPluginFailures = collectChannelPluginFailures({
     config: params.config,
     diagnostics: dedupePluginDiagnostics([...installedDiagnostics, ...runtime.diagnostics]),
@@ -200,8 +191,6 @@ export async function collectInstalledPluginHealthSnapshot(params: {
   };
 }
 
-// Detailed status needs a live registry to distinguish unavailable providers from
-// providers not yet loaded. Missing facts or failed resolution produce no signal.
 async function resolveUnregisteredMemoryEmbeddingProviders(params: {
   config?: OpenClawConfig;
   registry: ReturnType<typeof getActiveRuntimePluginRegistry>;
@@ -210,10 +199,8 @@ async function resolveUnregisteredMemoryEmbeddingProviders(params: {
     return undefined;
   }
   try {
-    const {
-      collectRegisteredEmbeddingProviderIds,
-      collectUnregisteredConfiguredMemoryEmbeddingProviders,
-    } = await import("../plugins/gateway-startup-plugin-ids.js");
+    const { collectUnregisteredConfiguredMemoryEmbeddingProviders } =
+      await import("../plugins/gateway-startup-plugin-ids.js");
     const unregistered = collectUnregisteredConfiguredMemoryEmbeddingProviders({
       config: params.config,
       registeredProviderIds: collectRegisteredEmbeddingProviderIds(params.registry),
@@ -224,7 +211,6 @@ async function resolveUnregisteredMemoryEmbeddingProviders(params: {
   }
 }
 
-// Keep startup-plan loading off compact status; failed diagnostics never break status.
 async function resolveShouldRunPluginIds(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -239,7 +225,6 @@ async function resolveShouldRunPluginIds(params: {
       await import("../plugins/activation-source-config.js");
     const { resolveGatewayStartupPluginActivationConfig } =
       await import("../gateway/plugin-activation-runtime-config.js");
-    // Reuse Gateway boot's source-config activation and runtime/default merge.
     const sourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
     const effectiveConfig = resolveGatewayStartupPluginActivationConfig({
       runtimeConfig: params.config,

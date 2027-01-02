@@ -162,7 +162,6 @@ async function runMediaTurn(
   };
   const sessionEntry = { sessionId, lifecycleRevision: "initial", updatedAt: 1 };
   await replaceSessionEntry(transcriptScope, sessionEntry);
-  // Admit the shared media store before entering the run-owned transcript context.
   expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
   const lifecycle = createEmbeddedAttemptTranscriptLifecycle({ runId, sessionId });
   let finalizationStatements = 0;

@@ -1,9 +1,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
-import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  canonicalizeMainSessionAlias,
+  getSessionEntryAsync,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
 import type { ResolvedMattermostAccount } from "../mattermost/accounts.js";
 import { getMattermostRuntime } from "../runtime.js";
@@ -26,7 +31,10 @@ import {
   MATTERMOST_PAIRING_QUEUE_FULL_TEXT,
   normalizeMattermostAllowList,
 } from "./monitor-auth.js";
-import { planMattermostEventRoute } from "./monitor-event-plan.js";
+import {
+  createMattermostRoutingConfigReader,
+  planMattermostEventRoute,
+} from "./monitor-event-plan.js";
 import { deliverMattermostReplyPayload } from "./reply-delivery.js";
 import {
   buildPreparedModelsProviderData,
@@ -49,14 +57,14 @@ import {
   type MattermostCommandResponse,
   type MattermostSlashCommandPayload,
 } from "./slash-commands.js";
+import { mattermostSlashPickerReplayGuard } from "./slash-picker-replay.js";
 
 type SlashHttpHandlerParams = {
   account: ResolvedMattermostAccount;
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   runtime: RuntimeEnv;
-  /** Commands registered or reconciled during monitor startup. */
   registeredCommands: readonly MattermostRegisteredCommand[];
-  /** Map from trigger to original command name (for skill commands that start with oc_). */
   triggerMap?: ReadonlyMap<string, string>;
   log?: (msg: string) => void;
 };
@@ -96,7 +104,6 @@ export async function readSlashCommandBody(
     return await readRequestBodyWithLimit(req, {
       maxBytes: MAX_BODY_BYTES,
       timeoutMs: BODY_READ_TIMEOUT_MS,
-      // Let rejection reach Mattermost before closing the connection.
       destroyOnLimit: false,
     });
   } catch (error) {
@@ -242,8 +249,6 @@ async function fetchCurrentMattermostCommandUncached(params: {
     commandLookupFallbackDetail = "command lookup by id returned deleted command";
   } catch (err) {
     commandLookupError = err;
-    // Older Mattermost servers may not expose GET /commands/{id}; fall back to
-    // the team command list, which registration already requires.
   }
 
   try {
@@ -274,7 +279,8 @@ async function fetchCurrentMattermostCommandUncached(params: {
 }
 
 export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
-  const { account, cfg, runtime, registeredCommands, triggerMap, log } = params;
+  const { account, runtime, registeredCommands, triggerMap, log } = params;
+  const readConfig = params.readConfig ?? createMattermostRoutingConfigReader(params.cfg);
 
   return async (
     req: IncomingMessage,
@@ -303,13 +309,6 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
 
     const registeredCommand = findRegisteredCommandForPayload({ registeredCommands, payload });
 
-    // Fail closed when no commands are registered, the payload doesn't map to
-    // a registered (team, trigger), or the payload token doesn't equal the
-    // resolved command's startup token. Comparing against the resolved
-    // command's token (rather than any token in the account) prevents a token
-    // valid for command A from advancing to upstream validation for command B,
-    // which would otherwise let an attacker poison the per-command failure
-    // cache and DoS legitimate invocations of command B.
     if (!registeredCommand || !safeEqualSecret(payload.token, registeredCommand.token)) {
       sendSlashCommandResponse(res, 401, "Unauthorized: invalid command token.");
       return;
@@ -321,6 +320,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
     });
 
+    const cfg = readConfig();
     const validationAccountId = account.accountId;
     const admittedCommand = registeredCommand;
     const token = payload.token;
@@ -385,15 +385,15 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       return;
     }
 
-    // Release the route's pre-auth slot before user authorization or command work.
     onRequestAuthenticated?.();
     const trigger = normalizeSlashCommandTrigger(payload.command);
     const commandText = resolveCommandText(trigger, payload.text, triggerMap);
     const channelId = payload.channel_id;
     const senderId = payload.user_id;
     const senderName = payload.user_name ?? senderId;
-    const messageSid = payload.trigger_id ?? `slash-${Date.now()}`;
-    const { root_id: threadRootId, team_id: teamId } = payload;
+    const triggerId = payload.trigger_id;
+    const messageSid = triggerId ?? `slash-${Date.now()}`;
+    const { root_id: threadRootId } = payload;
 
     async function authorizeSlashInvocation() {
       const core = getMattermostRuntime();
@@ -415,10 +415,10 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       }
 
       const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-        cfg,
+        cfg: params.cfg,
         surface: "mattermost",
       });
-      const hasControlCommand = core.channel.text.hasControlCommand(commandText, cfg);
+      const hasControlCommand = core.channel.text.hasControlCommand(commandText, params.cfg);
       const storeAllowFrom = normalizeMattermostAllowList(
         await core.channel.pairing
           .readAllowFromStore({
@@ -435,12 +435,11 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           threadRootId,
           channelInfo,
           channelType: channelInfo.type ?? "",
-          teamId,
         },
       );
       const decision = await authorizeMattermostCommandInvocation({
         account,
-        cfg,
+        cfg: params.cfg,
         senderId,
         senderName,
         channelId,
@@ -493,7 +492,6 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       return;
     }
 
-    // Acknowledge immediately — we'll send the actual reply asynchronously
     sendSlashCommandResponse(res, 200, "Processing...");
 
     let replyRootId: string | undefined;
@@ -506,63 +504,76 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       const pickerEntry = resolveMattermostModelPickerEntry(commandText);
       if (pickerEntry) {
         const accountId = account.accountId;
-        const sessionEntry = await getSessionEntryAsync({
-          agentId: route.agentId,
-          storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
-          sessionKey: route.sessionKey,
-          readConsistency: "latest",
-        });
-        const recordModelPickerExchange = (replyText: string) =>
-          recordDeliveredCommandExchange({
-            config: cfg,
+        const deliverPicker = async () => {
+          const sessionEntry = await getSessionEntryAsync({
             agentId: route.agentId,
-            sessionKey: route.sessionKey,
-            expectedSessionId: sessionEntry?.sessionId,
-            commandText,
-            commandId: `mattermost:${accountId}:${channelId}:${messageSid}`,
-            replyId: "model-picker",
-            replyText,
+            storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
+            sessionKey: canonicalizeMainSessionAlias({
+              cfg,
+              agentId: route.agentId,
+              sessionKey: route.sessionKey,
+            }),
+            readConsistency: "latest",
           });
-        const data = await buildPreparedModelsProviderData(cfg, route.agentId, { sessionEntry });
-        if (data.providers.length === 0) {
+          const recordModelPickerExchange = (replyText: string) =>
+            recordDeliveredCommandExchange({
+              config: cfg,
+              agentId: route.agentId,
+              sessionKey: route.sessionKey,
+              expectedSessionId: sessionEntry?.sessionId,
+              commandText,
+              commandId: `mattermost:${accountId}:${channelId}:${messageSid}`,
+              replyId: "model-picker",
+              replyText,
+            });
+          const data = await buildPreparedModelsProviderData(cfg, route.agentId, { sessionEntry });
+          if (data.providers.length === 0) {
+            const delivered = await sendMessageMattermost(
+              `channel:${channelId}`,
+              [data.refreshWarning, "No models available."].filter(Boolean).join("\n\n"),
+              { cfg, accountId, replyToId: replyRootId },
+            );
+            await recordModelPickerExchange(delivered.content);
+            return;
+          }
+
+          const currentModel = await resolveMattermostModelPickerCurrentModel({
+            cfg,
+            route,
+            data,
+            sessionEntry,
+          });
+          const viewParams = { ownerUserId: senderId, data, currentModel };
+          const view =
+            pickerEntry.kind === "summary"
+              ? renderMattermostModelSummaryView(viewParams)
+              : pickerEntry.kind === "providers"
+                ? renderMattermostProviderPickerView(viewParams)
+                : renderMattermostModelsPickerView({
+                    ...viewParams,
+                    provider: pickerEntry.provider,
+                    page: 1,
+                  });
           const delivered = await sendMessageMattermost(
             `channel:${channelId}`,
-            [data.refreshWarning, "No models available."].filter(Boolean).join("\n\n"),
-            { cfg, accountId, replyToId: replyRootId },
+            [data.refreshWarning, view.text].filter(Boolean).join("\n\n"),
+            { cfg, accountId, buttons: view.buttons, replyToId: replyRootId, singlePost: true },
           );
-          await recordModelPickerExchange(delivered.content);
-          return;
-        }
-
-        const currentModel = await resolveMattermostModelPickerCurrentModel({
-          cfg,
-          route,
-          data,
-          sessionEntry,
-        });
-        const viewParams = { ownerUserId: senderId, data, currentModel };
-        const view =
-          pickerEntry.kind === "summary"
-            ? renderMattermostModelSummaryView(viewParams)
-            : pickerEntry.kind === "providers"
-              ? renderMattermostProviderPickerView(viewParams)
-              : renderMattermostModelsPickerView({
-                  ...viewParams,
-                  provider: pickerEntry.provider,
-                  page: 1,
-                });
-        const delivered = await sendMessageMattermost(
-          `channel:${channelId}`,
-          [data.refreshWarning, view.text].filter(Boolean).join("\n\n"),
-          { cfg, accountId, buttons: view.buttons, replyToId: replyRootId },
+          await recordModelPickerExchange(
+            [
+              delivered.content,
+              ...view.buttons.map((row) => row.map((button) => button.text).join(", ")),
+            ].join("\n"),
+          );
+          runtime.log?.(`delivered model picker to ${to}`);
+        };
+        await mattermostSlashPickerReplayGuard.processGuarded(
+          { accountId, triggerId },
+          deliverPicker,
+          {
+            onError: (error) => (isChannelPartialDeliveryError(error) ? "commit" : "release"),
+          },
         );
-        await recordModelPickerExchange(
-          [
-            delivered.content,
-            ...view.buttons.map((row) => row.map((button) => button.text).join(", ")),
-          ].join("\n"),
-        );
-        runtime.log?.(`delivered model picker to ${to}`);
         return;
       }
 
@@ -655,9 +666,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           accountId: account.accountId,
           replyToId: replyRootId,
         });
-      } catch {
-        // best-effort error reply
-      }
+      } catch {}
     }
   };
 }

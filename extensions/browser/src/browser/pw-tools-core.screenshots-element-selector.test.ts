@@ -53,6 +53,7 @@ it.each([
     setPwToolsCoreCurrentPage({
       context: () => ({ newCDPSession: async () => session }),
       bringToFront: async () => void order.push("bringToFront"),
+      evaluate: async () => null,
       screenshot: async () => {
         order.push("screenshot");
         return Buffer.from("P");
@@ -130,6 +131,7 @@ it.each(["Emulation.setTouchEmulationEnabled", "Playwright.screenshot"])(
     const session = { send } as unknown as CDPSession;
     const page = {
       viewportSize: () => ({ width: 390, height: 664 }),
+      evaluate: async () => null,
       setViewportSize: vi.fn(async () => {}),
       screenshot: vi.fn(async () => {
         await waitAt("Playwright.screenshot");

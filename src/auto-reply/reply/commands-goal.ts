@@ -14,7 +14,7 @@ import { commandReply as goalReply, defineAuthorizedTextCommand } from "./comman
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
 import { matchSlashCommandToken, splitCommandAction } from "./commands-slash-parse.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
-import { recordGoalStarter } from "./goal-continuation-return.js";
+import { recordGoalStarter } from "./goal-continuation.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 
 const GOAL_COMMAND_PREFIX = "/goal";
@@ -37,7 +37,6 @@ const GOAL_ACTIONS = new Set([
   "status",
 ]);
 
-/** Parses /goal action text, defaulting unknown actions to goal creation. */
 export function parseGoalCommand(raw: string): { action: string; text: string } | null {
   const argText = matchSlashCommandToken(raw, GOAL_COMMAND_PREFIX);
   if (argText === null) {
@@ -90,7 +89,6 @@ function formatGoalResumeContinuationPrompt(note: string): string {
     : `Continue pursuing the current goal. Note: ${trimmed}`;
 }
 
-/** Returns true for internally generated goal continuation prompts. */
 export function isFormattedGoalContinuationPrompt(message: string): boolean {
   const trimmed = message.trim();
   return (
@@ -101,7 +99,6 @@ export function isFormattedGoalContinuationPrompt(message: string): boolean {
 
 type ParsedGoalCommand = NonNullable<ReturnType<typeof parseGoalCommand>>;
 
-/** Execute goal storage policy once for auto-reply, Gateway, and embedded callers. */
 export async function executeSessionGoalCommand(params: {
   parsed: ParsedGoalCommand;
   sessionKey: string;
@@ -194,10 +191,10 @@ export async function executeSessionGoalCommand(params: {
   }
 }
 
-/** Command handler for /goal lifecycle commands. */
 export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/goal", match: parseGoalCommand },
   async (params, parsed) => {
+    let changed = false;
     try {
       const result = await executeSessionGoalCommand({
         parsed,
@@ -207,6 +204,7 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
         agentId: params.agentId,
         readOnlyStatus: true,
       });
+      changed = result.changed;
       if (result.changed || parsed.action === "status" || parsed.action === "clear") {
         await refreshGoalSessionEntry(params);
       }
@@ -214,8 +212,6 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
         markCommandSessionMetadataChanged(params);
       }
       if (result.startedGoalId) {
-        // A collected batch runs as its last source, so the starter is whoever that turn is
-        // admitted as. Accepted: a /goal start collected behind another message transfers it.
         const starter = readReplySourceInput(params.opts)?.sourceAdapter
           ?.initiatingPersonalOperator;
         recordGoalStarter({ sessionKey: params.sessionKey, goalId: result.startedGoalId }, starter);
@@ -227,7 +223,11 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
       return goalReply(result.text);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return goalReply(`Goal error: ${message}`);
+      return goalReply(
+        changed
+          ? `Goal change saved, but the next step failed: ${message}\nCheck /goal status before repeating the change.`
+          : `Goal error: ${message}`,
+      );
     }
   },
 );

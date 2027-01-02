@@ -1,4 +1,3 @@
-// Creates verified SQLite snapshots, compacting by default.
 import fsSync, { type BigIntStats, type Stats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -13,8 +12,11 @@ import {
   syncDirectory,
 } from "./directory-durability.js";
 import { formatErrorMessage } from "./errors.js";
+import { readProcessMemory } from "./host-memory.js";
 import { openNodeSqliteDatabase, resolveSqliteFilesystemPath } from "./node-sqlite.js";
+import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { copySqliteFile } from "./sqlite-file-copy.js";
+import { resolveSqliteRowidAlias, sqliteIndexHintSql } from "./sqlite-index-access.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
 import { captureSqliteMaintenanceIntegrity } from "./sqlite-maintenance-integrity.js";
@@ -26,6 +28,7 @@ import {
   prepareSqliteReadOnlyLocationInProcess,
   prepareSqliteReadOnlyCopyInProcess,
 } from "./sqlite-readonly-location.js";
+import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
 import { copyFileExclusive } from "./sqlite-snapshot-exclusive-copy.js";
 import {
   assertExpectedContent,
@@ -53,16 +56,139 @@ import type {
   CreateVerifiedSqliteSnapshotOptions,
   PublishedSqliteFileGuard,
   PublishVerifiedSqliteFileOptions,
+  SqliteSnapshotSourceIndex,
   VerifiedSqliteSnapshot,
 } from "./sqlite-snapshot.types.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { configureSqliteSnapshotPragmas } from "./sqlite-wal.js";
+import { readThreadDiskReadBytes } from "./thread-disk-io.js";
 
 export type { SqliteSnapshotValidator } from "./sqlite-snapshot.types.js";
 
-/** Reuse a bounded page cache when mappings are unavailable on an inspection copy. */
-export function configureSqliteSnapshotReadCache(database: DatabaseSync): void {
-  database.exec("PRAGMA cache_size = -16384; PRAGMA mmap_size = 268435456;");
+const SNAPSHOT_MMAP_BYTES = 256 * 1024 ** 2;
+
+function hasSnapshotCacheHeadroom(unmeasuredSourceBytes = 0): boolean {
+  const { availableBytes, limitBytes } = readProcessMemory();
+  return (
+    limitBytes > Number.MAX_SAFE_INTEGER &&
+    (availableBytes ?? 0) >= Math.max(1024 ** 3, unmeasuredSourceBytes)
+  );
+}
+
+const SNAPSHOT_CACHE_KIB = 16 * 1024;
+const SNAPSHOT_INDEX_CACHE_KIB = 64 * 1024;
+const INDEX_SAMPLE_STEPS = 512;
+const MIN_INDEX_BACKTRACK = 256 * 1024;
+
+function sampleInterleavedSpans(
+  rows: Record<string, unknown>[],
+  direction: "ASC" | "DESC",
+  minRows: number,
+  maxRows: number,
+): [number, number][] {
+  const spans: [number, number][] = [];
+  let previous: number | undefined;
+  let backtrack = false;
+  for (const { id } of rows) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id)) {
+      return [];
+    }
+    if (previous !== undefined) {
+      const gap = direction === "ASC" ? id - previous : previous - id;
+      backtrack ||= gap <= -MIN_INDEX_BACKTRACK;
+      if (gap >= minRows && gap <= maxRows) {
+        spans.push([Math.min(id, previous), Math.max(id, previous)]);
+      }
+    }
+    previous = id;
+  }
+  return rows.length === INDEX_SAMPLE_STEPS + 1 &&
+    backtrack &&
+    spans.length >= INDEX_SAMPLE_STEPS * 0.75
+    ? spans
+    : [];
+}
+
+function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSourceIndex): boolean {
+  const table = quoteSqliteIdentifier(index.table);
+  const name = quoteSqliteIdentifier(index.name);
+  try {
+    if (database.prepare("PRAGMA page_size").get()?.page_size !== 4096) {
+      return false;
+    }
+    const terms = database.prepare(`PRAGMA main.index_xinfo(${name})`).all();
+    if (
+      terms.length !== 3 ||
+      terms[2]?.cid !== -1 ||
+      index.columns.some(
+        (column, i) =>
+          terms[i]?.name !== column || terms[i]?.desc !== 0 || terms[i]?.coll !== "BINARY",
+      )
+    ) {
+      return false;
+    }
+    const fullIndexes = database
+      .prepare(`PRAGMA main.index_list(${table})`)
+      .all()
+      .filter((row) => row.partial === 0);
+    const alias = resolveSqliteRowidAlias(
+      database.prepare(`PRAGMA main.table_xinfo(${table})`).all(),
+    );
+    if (!alias || !fullIndexes.some((row) => row.name === index.name)) {
+      return false;
+    }
+    const row = quoteSqliteIdentifier(alias);
+    const hint = sqliteIndexHintSql(name);
+    const pageKiBPerRow = fullIndexes.length * 4;
+    const minRows = Math.ceil((SNAPSHOT_CACHE_KIB * 1.5) / pageKiBPerRow);
+    const maxRows = Math.floor(SNAPSHOT_INDEX_CACHE_KIB / pageKiBPerRow);
+    const keys = index.columns.map((column) => `${table}.${quoteSqliteIdentifier(column)}`);
+    return (["ASC", "DESC"] as const).every((direction) => {
+      const order = keys.map((key) => `${key} COLLATE BINARY ${direction}`).join(", ");
+      const rows = database
+        .prepare(
+          `SELECT ${row} AS id FROM main.${table} ${hint} ORDER BY ${order} LIMIT ${INDEX_SAMPLE_STEPS + 1}`,
+        )
+        .all();
+      const spans = sampleInterleavedSpans(rows, direction, minRows, maxRows);
+      if (spans.length === 0) {
+        return false;
+      }
+      const live = database.prepare(
+        `SELECT 1 FROM main.${table} NOT INDEXED WHERE ${row} >= ? AND ${row} < ? LIMIT 1 OFFSET ?`,
+      );
+      return [spans[0], spans[Math.floor(spans.length / 2)], spans.at(-1)].every(
+        (span) => span && live.get(...span, minRows - 1),
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function configureSqliteTemporarySnapshotReadCache(database: DatabaseSync): void {
+  // sqlite-allow-raw -- Release build pages and bound the private page cache for subsequent reads.
+  database.exec("PRAGMA cache_size = -256; PRAGMA shrink_memory");
+}
+
+export function configureSqliteSnapshotReadCache(
+  database: DatabaseSync,
+  sample?:
+    | { sourceBytes: number; index: SqliteSnapshotSourceIndex }
+    | { sourceBytes: number; sourceDiskReadBytes: number; publishedBytes: number },
+): void {
+  const reserveIndexPages =
+    sample &&
+    sample.sourceBytes > SNAPSHOT_MMAP_BYTES &&
+    ("index" in sample
+      ? hasSnapshotCacheHeadroom(sample.sourceBytes) &&
+        hasScatteredIndexReads(database, sample.index)
+      : sample.publishedBytes > SNAPSHOT_MMAP_BYTES &&
+        sample.sourceDiskReadBytes >= 2 * sample.sourceBytes &&
+        hasSnapshotCacheHeadroom());
+  const cacheKiB = reserveIndexPages ? SNAPSHOT_INDEX_CACHE_KIB : SNAPSHOT_CACHE_KIB;
+  const mmapBytes = reserveIndexPages ? 192 * 1024 ** 2 : SNAPSHOT_MMAP_BYTES;
+  database.exec(`PRAGMA cache_size = -${cacheKiB}; PRAGMA mmap_size = ${mmapBytes};`);
 }
 
 export type SqliteReplacementReceipt = SqliteFileContent & {
@@ -88,7 +214,6 @@ async function syncFile(filePath: string): Promise<void> {
   await handle.sync();
 }
 
-/** Only the native updater's stopped, checkpointed inventory may use raw file capture. */
 export async function createStoppedSqliteSnapshot(options: {
   sourcePath: string;
   targetPath: string;
@@ -119,22 +244,16 @@ export async function createStoppedSqliteSnapshot(options: {
     throw new Error(`SQLite snapshot file changed: ${options.targetPath}`);
   }
   await syncFile(options.targetPath);
-  // Restore requires this digest; the stopped owner checks source/journal stability separately.
   const content = await hashPublishedFile(options.targetPath, identity);
   return { path: options.targetPath, userVersion, ...content };
 }
 
-/**
- * Publish the exact bytes of one already-verified SQLite file through a pinned
- * source identity. Targets are exclusive unless replacement is explicitly requested.
- */
 export async function publishVerifiedSqliteFile(
   options: PublishVerifiedSqliteFileOptions,
 ): Promise<void | SqliteReplacementReceipt> {
   return publishSqliteFile(options, false);
 }
 
-/** Prepare an independent writable image beside its destination before replacing current state. */
 export async function prepareVerifiedSqliteFile(options: PublishVerifiedSqliteFileOptions) {
   const directory = await createPrivateSqliteTempDirectory(
     path.dirname(options.targetPath),
@@ -165,8 +284,6 @@ export async function prepareVerifiedSqliteFile(options: PublishVerifiedSqliteFi
     return {
       path: sourcePath,
       cleanup,
-      // The caller retains this image on publication failure. This path cannot
-      // fall back to another image allocation after current state is displaced.
       publish: () =>
         publishSqliteFile({ ...options, sourcePath, sourceIdentity: preparedIdentity }, "prepared"),
     };
@@ -232,9 +349,6 @@ async function publishSqliteFile(
     source = await fs.open(options.sourcePath, "r");
     await assertOpenFileIdentity(source, options.sourcePath, options.sourceIdentity);
     const sourceIdentity = await source.stat({ bigint: true });
-    // Snapshot creation owns this closed private image. Transfer that image into
-    // publication custody instead of allocating another database-sized file.
-    // Public callers retain their independently mutable source and still copy it.
     let staged: FileIdentityStat & { size: bigint };
     let transferredOwnedImage = false;
     if (consumeOwnedSource === "prepared") {
@@ -257,8 +371,6 @@ async function publishSqliteFile(
         strategy: "link-or-copy",
       });
       requireDirectorySync(moved.directorySync, "SQLite staging transfer directory");
-      // The shared publisher falls back to copying on filesystems without hard
-      // links. Retire only our still-pinned source name, never a replacement.
       const opened = fsSync.fstatSync(source.fd, { bigint: true });
       const current = fsSync.lstatSync(options.sourcePath, { bigint: true });
       if (
@@ -294,8 +406,6 @@ async function publishSqliteFile(
     source = undefined;
 
     await options.validatePublished?.(stagedPath);
-    // An owned hard-link transfer keeps its original digest; final publication
-    // still compares the complete image. Independently copied files need admission.
     if (!transferredOwnedImage) {
       const validatedContent = await hashPublishedFile(stagedPath, staged);
       assertExpectedContent(validatedContent, expectedContent, options.targetPath);
@@ -351,8 +461,6 @@ async function publishSqliteFile(
         publishedByHardlink = publication.method === "hardlink";
         publishedIdentity = publication.exactIdentity;
         publishedStat = publication.identity;
-        // Keep the successful receipt before our durability policy can reject it;
-        // dependency failures retain their own cleanup instead of a lossy receipt.
         requireDirectorySync(publication.directorySync, "File publication directory");
       } catch (error) {
         const details = getPublishFileExclusiveFailureDetails(error);
@@ -361,8 +469,6 @@ async function publishSqliteFile(
           : undefined;
         const stagedPathChanged =
           !stagedAfterFailure || !sameFileStatFingerprint(staged, stagedAfterFailure);
-        // Failed-publication cleanup belongs to the publisher's opened identity.
-        // A later staging/target lookup cannot grant ownership of a replacement.
         if (options.requireAtomicPublication && isHardlinkFallbackError(error)) {
           throw new Error(
             `Atomic SQLite publication requires hard-link support in ${targetDirectory}.`,
@@ -382,14 +488,12 @@ async function publishSqliteFile(
     const initialPublishedIdentity = publishedIdentity;
     target = await fs.open(options.targetPath, "r");
     await assertOpenFileIdentity(target, options.targetPath, initialPublishedIdentity);
-    // Retire the writable staging hard link before the final byte verification.
     if (!replacement) {
       await fs.unlink(stagedPath);
     }
     const expectedIdentity = await target.stat({ bigint: true });
     publishedIdentity = expectedIdentity;
     publishedStat = expectedIdentity;
-    // Only an opted-in hard-link-only chain can hand its comparison to the consumer.
     const hardlinkOnly = transferredOwnedImage && publishedByHardlink && !replacement;
     const deferContentCheck = deferral !== undefined && hardlinkOnly && !options.afterPublish;
     let publishedContent = expectedContent;
@@ -397,7 +501,6 @@ async function publishSqliteFile(
       publishedContent = await hashOpenPublishedFile(target, options.targetPath, expectedIdentity);
       assertExpectedContent(publishedContent, expectedContent, options.targetPath);
     }
-    // Retiring an open hard-link alias can leave an NFS .nfs file in staging.
     await target.close();
     target = undefined;
     await removePublicationStagingDirectory(stagingDir, stagingIdentity);
@@ -419,8 +522,6 @@ async function publishSqliteFile(
         assertPublishedFileIdentitySync(options.targetPath, expectedIdentity, expectedContent);
         assertSynchronousCallbackResult(finalCheck?.(), "SQLite publication final check");
         assertPublishedFileIdentitySync(options.targetPath, expectedIdentity, expectedContent);
-        // Keep the pre-hash fingerprint: later timestamp changes must miss content reuse,
-        // including when publication's FUSE recheck accepted unchanged bytes.
         return { stat: expectedIdentity, content: publishedContent };
       },
     };
@@ -452,8 +553,6 @@ async function publishSqliteFile(
       }
     }
     if (publishedIdentity && publishedStat && consumeOwnedSource !== "prepared") {
-      // Windows can reuse a deleted file's identity while our old handle is still pinned.
-      // Require the full fingerprint so cleanup never unlinks a caller replacement.
       const removed = removePublishedTargetIfOwned(
         options.targetPath,
         publishedIdentity,
@@ -463,8 +562,6 @@ async function publishSqliteFile(
         await syncDirectory(targetDirectoryReceipt).catch(() => undefined);
       }
     }
-    // Recovery owns prepared bytes after displacement, even if publication or
-    // its later metadata checks failed. Never remove their remaining name.
     if (consumeOwnedSource !== "prepared") {
       if (stagingIdentity) {
         await removePublicationStagingDirectory(stagingDir, stagingIdentity).catch(() => undefined);
@@ -487,21 +584,11 @@ async function publishSqliteFile(
   }
 }
 
-/**
- * Compact one SQLite database into a fresh private file and verify the result.
- *
- * The final private image receives integrity and foreign-key checks before publication.
- * Raw-image checks precede normalization, rewrites, and caller validators.
- * SQLite copies and checks vec0 shadow tables without loading sqlite-vec;
- * native extension loading here can crash backups on unsupported CPUs.
- */
 export async function createVerifiedSqliteSnapshot(
   options: CreateVerifiedSqliteSnapshotOptions,
 ): Promise<VerifiedSqliteSnapshot> {
   const retained = options.sourceAcquisition?.preparedSource;
   const cleanupOptions = { cleanupFailure: options.sourceAcquisition?.cleanupFailure };
-  // Take cleanup custody before any asynchronous admission; a rejected transfer
-  // must retire this image rather than reacquire a different source generation.
   const create = async () => {
     const sourcePath = options.sourceAcquisition
       ? await fs.realpath(options.sourcePath)
@@ -520,6 +607,9 @@ export async function createVerifiedSqliteSnapshot(
     };
 
     if (retained) {
+      if (options.captureSource) {
+        throw new Error("Trajectory capture requires a fresh SQLite source snapshot");
+      }
       const current = captureSqlitePrivateSnapshotFamily(
         retained.prepared.location,
         retained.family.root,
@@ -535,22 +625,28 @@ export async function createVerifiedSqliteSnapshot(
     }
 
     if (options.preserveRowIds && !options.sourceAcquisition) {
-      // Preserve physical pages as well as row IDs. Raw family descriptors must
-      // stay outside a live native owner's process so close cannot release its locks.
       const recordSourceIntegrity = captureSqliteMaintenanceIntegrity(
         sourcePath,
         options.integrity,
       );
+      // Physical copies choose their SQLite cut internally, so require the staged
+      // file generation to stay unchanged through source acquisition.
+      await options.captureSource?.stage();
       const prepared = await acquireSource(() =>
-        prepareSqliteReadOnlyLocation(sourcePath, { preserveSourceArtifacts: true }),
+        prepareSqliteReadOnlyLocation(sourcePath, {
+          preserveSourceArtifacts: true,
+          ...(options.captureSource ? { shared: false as const } : {}),
+        }),
       );
       return withPreparedSqliteSnapshot(prepared, async (privateSourcePath) => {
+        await options.captureSource?.validate();
         await reportAcquired(privateSourcePath);
         return verifyAndPublishSqliteSnapshot(options, privateSourcePath, recordSourceIntegrity);
       });
     }
     if (options.sourceAcquisition) {
       const acquisition = options.sourceAcquisition;
+      await options.captureSource?.stage();
       const prepared = await acquireSource(() =>
         acquisition.preserveSourceArtifacts
           ? prepareSqliteReadOnlyCopyInProcess(sourcePath, acquisition.stagingRoot)
@@ -564,23 +660,37 @@ export async function createVerifiedSqliteSnapshot(
       return withPreparedSqliteSnapshot(
         prepared,
         async (privateSourcePath) => {
+          await options.captureSource?.validate();
           await reportAcquired(privateSourcePath);
           return verifyAndPublishSqliteSnapshot(options, privateSourcePath);
         },
         cleanupOptions,
       );
     }
+    await options.captureSource?.stage();
     const prepared = await acquireSource(() =>
-      withSqliteSnapshotSource(sourcePath, async (snapshotSourcePath) => {
-        const sourceBytes = options.onStage ? (await fs.stat(snapshotSourcePath)).size : 0;
-        options.onStage?.("online-copy", "start", sourceBytes);
-        return createOnlineReadOnlyBackup(
-          snapshotSourcePath,
-          path.dirname(options.targetPath),
-          undefined,
-          options.onProgress,
-        );
-      }),
+      withSqliteSnapshotSource(
+        sourcePath,
+        async (snapshotSourcePath) => {
+          const sourceBytes = options.onStage ? (await fs.stat(snapshotSourcePath)).size : 0;
+          options.onStage?.("online-copy", "start", sourceBytes);
+          const privateSource = snapshotSourcePath !== sourcePath;
+          // A hot rollback journal is recovered into a private source first.
+          // Check the log generation before the later copy of that frozen source.
+          if (privateSource) {
+            await options.captureSource?.validate();
+          }
+          return createOnlineReadOnlyBackup(
+            snapshotSourcePath,
+            path.dirname(options.targetPath),
+            undefined,
+            options.onProgress,
+            privateSource ? undefined : options.captureSource?.captureSource,
+          );
+        },
+        undefined,
+        options.captureSource?.stage,
+      ),
     ).catch((error: unknown) => {
       throw new Error(
         `SQLite database cannot be snapshotted safely: ${options.sourcePath}. ${formatErrorMessage(error)}`,
@@ -592,7 +702,6 @@ export async function createVerifiedSqliteSnapshot(
         options.onStage("online-copy", "done", (await fs.stat(privateSourcePath)).size);
       }
       await reportAcquired(privateSourcePath);
-      // This acquired snapshot cannot certify the concurrently changing canonical source.
       return verifyAndPublishSqliteSnapshot(options, privateSourcePath);
     });
   };
@@ -611,12 +720,18 @@ async function verifyAndPublishSqliteSnapshot(
   const stagedPath = privateSourcePath;
   let outputPath = stagedPath;
   let sourceBytes = 0;
+  const measureReads =
+    process.platform === "linux" &&
+    !process.versions.bun &&
+    !options.preserveRowIds &&
+    options.integrity?.check !== "quick";
+  let sourceDiskReadBytes = 0;
   let stagedIdentity: BigIntStats | undefined;
   try {
     await withSqliteSnapshotSource(
       privateSourcePath,
       async (snapshotSourcePath) => {
-        if (options.onStage) {
+        if (options.onStage || measureReads) {
           sourceBytes = (await fs.stat(snapshotSourcePath)).size;
         }
         const source = openNodeSqliteDatabase(snapshotSourcePath, {
@@ -629,16 +744,27 @@ async function verifyAndPublishSqliteSnapshot(
               options.preserveRowIds === true && !options.transform && !options.validate
                 ? source.prepare("PRAGMA auto_vacuum;").get()?.auto_vacuum
                 : undefined;
-            // FULL auto-vacuum can rewrite pages when journal normalization commits.
-            // Only a no-rewrite, no-callback image can defer to publication's check.
-            // Compaction and transforms must always verify the raw acquired pages.
             if (autoVacuum !== 0 && autoVacuum !== 2) {
               options.onStage?.("source-integrity", "start", sourceBytes);
+              const measureSource = measureReads && sourceBytes > SNAPSHOT_MMAP_BYTES;
+              const index =
+                measureSource &&
+                options.sourceIndex &&
+                !options.sourceAcquisition &&
+                snapshotSourcePath === stagedPath &&
+                readThreadDiskReadBytes() !== undefined
+                  ? options.sourceIndex
+                  : undefined;
+              configureSqliteSnapshotReadCache(source, index && { sourceBytes, index });
+              const before = measureSource ? readThreadDiskReadBytes() : undefined;
               const { staleFts } = assertSqliteIntegrity(
                 source,
                 options.sourcePath,
                 options.integrity,
               );
+              if (before !== undefined) {
+                sourceDiskReadBytes = (readThreadDiskReadBytes() ?? before) - before;
+              }
               options.onStage?.("source-integrity", "done", sourceBytes);
               if (!staleFts) {
                 recordSourceIntegrity?.();
@@ -662,29 +788,21 @@ async function verifyAndPublishSqliteSnapshot(
     await fs.chmod(stagedPath, 0o600);
     const snapshot = openNodeSqliteDatabase(stagedPath);
     try {
-      // Online backup preserves WAL mode. Switch the private copy to rollback
-      // journaling so verification and restore need only the published file.
       configureSqliteSnapshotPragmas(snapshot);
       if (options.transform) {
         await options.transform(snapshot);
       }
-      // Ordinary backups erase deleted/transformed data from free pages. Update
-      // checkpoints opt out because VACUUM can rewrite implicit row IDs. DELETE
-      // journaling above still makes the published artifact single-file.
       if (!options.preserveRowIds) {
         options.onStage?.("vacuum", "start", sourceBytes);
-        // Keep the database-sized rebuild on the staging volume rather than
-        // SQLite's potentially quota-limited SQLITE_TMPDIR/TMPDIR filesystem.
-        // Reuse the staging payload name recognized by abandoned-snapshot reclamation.
         const compactedPath = path.join(stagingDir, "database.sqlite.partial");
         snapshot.prepare("VACUUM INTO ?;").run(resolveSqliteFilesystemPath(compactedPath));
         outputPath = compactedPath;
         await fs.chmod(outputPath, 0o600);
         options.onStage?.("vacuum", "done", (await fs.stat(outputPath)).size);
       }
-      // Publication validates this output once, after transfer and before exposing the target.
       const userVersion = readSqliteUserVersion(snapshot);
       snapshot.close();
+      retireSqliteDatabaseAdmissionForPath(stagedPath);
       await syncFile(outputPath);
       stagedIdentity = await fs.lstat(outputPath, { bigint: true });
       const publishedBytes = Number(stagedIdentity.size);
@@ -706,6 +824,11 @@ async function verifyAndPublishSqliteSnapshot(
               readOnly: true,
             });
             try {
+              configureSqliteSnapshotReadCache(published, {
+                sourceBytes,
+                sourceDiskReadBytes,
+                publishedBytes,
+              });
               published.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF;");
               options.onStage?.("published-integrity", "start", publishedBytes);
               assertSqliteIntegrity(published, options.targetPath, options.integrity);
@@ -713,6 +836,7 @@ async function verifyAndPublishSqliteSnapshot(
               options.validate?.(published, options.targetPath);
             } finally {
               published.close();
+              retireSqliteDatabaseAdmissionForPath(publishedPath);
             }
           },
         },

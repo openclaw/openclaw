@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const rpc = vi.hoisted(() => {
-  const hello = { protocol: 3, server: { version: "fixture-version", bootId: "first" } };
+  const hello = {
+    protocol: 3,
+    server: { version: "fixture-version", buildId: "fixture-build", bootId: "first" },
+  };
   const request = vi.fn(async () => ({ ok: true }));
   const stop = vi.fn(async () => {});
   const Client = vi.fn(
@@ -60,6 +63,22 @@ it.each([undefined, "fixture-local-password"])(
   },
 );
 
+it.each([false, true])(
+  "requests answer streaming capabilities only when observed (%s)",
+  async (observed) => {
+    const onEvent = vi.fn();
+    const client = await startClient(observed ? { onEvent } : {});
+    const options = rpc.Client.mock.calls[0]?.[0];
+    if (observed) {
+      expect(options).toMatchObject({ caps: ["chat-queue-status"], onEvent });
+    } else {
+      expect(options).not.toHaveProperty("caps");
+      expect(options).not.toHaveProperty("onEvent");
+    }
+    await client.stop();
+  },
+);
+
 it("retains only observed hello identity and clears it across disconnect and stop", async () => {
   const deviceIdentity = { deviceId: "device", publicKeyPem: "public", privateKeyPem: "private" };
   const client = await startClient({ deviceIdentity, scopes: [], logs: () => "" });
@@ -71,6 +90,7 @@ it("retains only observed hello identity and clears it across disconnect and sto
   expect(client.evidenceIdentity).toEqual({
     protocol: 3,
     version: "fixture-version",
+    buildId: "fixture-build",
     bootSequence: 0,
   });
   client.evidenceIdentity!.version = "caller-mutation";

@@ -28,7 +28,6 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ClawRouterCapabilityOffer } from "./capability-offers.js";
 
-// Exact text identities in the qualified embed_text declaration. Recognition is not a grant.
 const BEDROCK_TEXT_UPSTREAMS = new Set([
   "amazon.titan-embed-text-v2:0",
   "amazon.titan-embed-text-v1",
@@ -156,7 +155,6 @@ export function planClawRouterEmbeddingCall(
     )
     .toSorted((a, b) => offerPriority(a) - offerPriority(b));
   let rejected: unknown;
-  // Try only local codec preparation. Once a plan is chosen, dispatch never falls back.
   for (const offer of candidates) {
     const upstream = offer.model?.upstream;
     try {
@@ -222,7 +220,6 @@ function prepareNativeEmbeddingRequests(
   plannedLimit: number | undefined,
   call?: EmbeddingProviderCallOptions,
 ): NativeEmbeddingRequest[] {
-  // The configured catalog ID may be an alias. Its fresh wire model owns the actual limit.
   const wireLimit = offer.requestFormat.startsWith("google.")
     ? geminiInputLimit(upstream)
     : offer.requestFormat === "aws_bedrock.invoke"
@@ -389,13 +386,14 @@ function prepareNativeEmbeddingRequests(
         usage: (payload) =>
           directCohere
             ? usage(asOptionalRecord(asOptionalRecord(payload.meta)?.billed_units)?.input_tokens)
-            : spec.family === "titan-v1" || spec.family === "titan-v2"
+            : spec.family === "titan-v1" ||
+                spec.family === "titan-v2" ||
+                spec.family === "titan-image"
               ? usage(payload.inputTextTokenCount)
               : undefined,
       });
     }
   }
-  // Validate every planned request before allowing any native POST.
   for (const request of requests) {
     const limit = request.offer.requestFormat.startsWith("google.")
       ? 20 * 1024 * 1024
