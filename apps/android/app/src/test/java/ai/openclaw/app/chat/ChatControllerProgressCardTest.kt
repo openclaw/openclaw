@@ -9,11 +9,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,6 +72,54 @@ class ChatControllerProgressCardTest {
     markdown: String = "Working",
     steps: String = "[]",
   ): String = """{"card":{"sessionKey":"$sessionKey","revision":$revision,"updatedAt":$updatedAt,"markdown":"$markdown","steps":$steps}}"""
+
+  @Test
+  fun refreshingAndClearingThePlanFollowTheSavedRevision() =
+    runTest {
+      val (controller, gateway) = startRun(progressCardAdvertised = true)
+
+      fun publish(revision: Int) {
+        gateway.respondWith("progressCard.get", cardResponse(revision = revision))
+        controller.handleGatewayEvent("progressCard.changed", changedEvent("agent:main:main", "$revision"))
+        runCurrent()
+      }
+
+      fun sent(method: String) = gateway.calls.filter { it.method == method }.map { chatControllerTestJson.parseToJsonElement(requireNotNull(it.paramsJson)).jsonObject }
+      publish(1)
+      val original = requireNotNull(controller.progressCard.value)
+      gateway.respondWith("progressCard.refresh", """{"runId":"refresh","status":"accepted","revision":1}""")
+      controller.requestProgressCardRefresh()
+      controller.requestProgressCardRefresh()
+      runCurrent()
+      assertEquals(1, sent("progressCard.refresh").size)
+      assertTrue(controller.progressCardRefreshing.value)
+      publish(2)
+      assertFalse(controller.progressCardRefreshing.value)
+
+      controller.requestProgressCardRefresh()
+      advanceTimeBy(120_001)
+      assertFalse(controller.progressCardRefreshing.value)
+      controller.requestProgressCardRefresh()
+      runCurrent()
+      val keys = sent("progressCard.refresh").map { it.getValue("idempotencyKey").jsonPrimitive.content }
+      assertEquals("An unanswered refresh repeats its own request", keys[1], keys[2])
+
+      gateway.respondWith("progressCard.put", """{"card":null}""")
+      gateway.respondWith("progressCard.get", """{"card":null}""")
+      controller.clearSavedProgressCard(original)
+      runCurrent()
+      assertTrue(sent("progressCard.put").isEmpty())
+      controller.clearSavedProgressCard(requireNotNull(controller.progressCard.value))
+      runCurrent()
+      assertEquals(
+        "2",
+        sent("progressCard.put")
+          .single()
+          .getValue("expectedRevision")
+          .jsonPrimitive.content,
+      )
+      assertNull(controller.progressCard.value)
+    }
 
   @Test
   fun deniedProgressRefreshClearsOnlyTheCurrentOwner() =

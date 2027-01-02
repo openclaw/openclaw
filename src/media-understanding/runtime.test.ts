@@ -254,9 +254,18 @@ describe("media-understanding runtime", () => {
     mocks.buildProviderRegistry.mockReturnValue(providerRegistry);
     mocks.createMediaAttachmentCache.mockReturnValue(cache);
     mocks.normalizeMediaAttachments.mockReturnValue(media);
-    mocks.runCapability.mockResolvedValue({
-      outputs: [output],
-    });
+    mocks.runCapability.mockImplementation(
+      async ({
+        providerRegistry: resolve,
+      }: {
+        providerRegistry: () => typeof providerRegistry;
+      }) => {
+        expect(mocks.buildProviderRegistry).not.toHaveBeenCalled();
+        expect(resolve()).toBe(providerRegistry);
+        expect(resolve()).toBe(providerRegistry);
+        return { outputs: [output] };
+      },
+    );
 
     const cfg = {
       agents: { entries: { worker: { agentDir: "/tmp/worker-agent" } } },
@@ -280,6 +289,7 @@ describe("media-understanding runtime", () => {
     });
 
     expect(mocks.runCapability).toHaveBeenCalledOnce();
+    expect(mocks.buildProviderRegistry).toHaveBeenCalledExactlyOnceWith(undefined, cfg);
     expect(mocks.normalizeMediaAttachments).toHaveBeenCalledWith({
       media: [{ url: "https://example.com/photo.png", contentType: "image/png" }],
     });
@@ -294,7 +304,6 @@ describe("media-understanding runtime", () => {
       media,
       agentId: "worker",
       agentDir: "/tmp/worker-agent",
-      providerRegistry,
       config: {
         prompt: "Count visible buttons",
       },

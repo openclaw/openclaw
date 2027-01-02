@@ -90,6 +90,7 @@ export function resolveAssistantFailoverFacts(
   const retryAfterMs = signal.retryAfterMs;
   return {
     reason,
+    retryAfterMs,
     status: signal.status,
     rateLimitResetAt:
       reason === "rate_limit" && retryAfterMs !== undefined && retryAfterMs > 0

@@ -51,6 +51,7 @@ export const PAID = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
 export const SUMMARY_CHARGE = { cacheRead: expect.closeTo(0.049945, 5) };
 
 type GatewayConfig = {
+  helpers?: number;
   plugins?: "memory";
   contextWindow?: number;
   otherWindow?: number;
@@ -61,6 +62,7 @@ type GatewayConfig = {
 
 const createDefaultFx = () => ({
   memoryNotes: true,
+  keepWarm: true,
   helpers: 0,
   measured: 1_000,
   answerText: "Short answer.",
@@ -80,6 +82,7 @@ const createDefaultFx = () => ({
     | "fail"
     | "fail once"
     | "break once"
+    | "disconnect once"
     | "stall"
     | "too long"
     | "unusable",
@@ -200,6 +203,7 @@ export function createBackgroundCompactionHarness() {
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
             ...(fx.memoryNotes ? {} : { compaction: { memoryFlush: { enabled: false } } }),
+            ...(fx.keepWarm ? {} : { promptCacheKeepWarm: false }),
             ...(fx.utility
               ? {
                   utilityModel: {
@@ -300,6 +304,11 @@ export function createBackgroundCompactionHarness() {
         requests.push("summary");
         summaryBodies.push(body);
         summaryKeys.push(response.req.headers["x-api-key"] ?? response.req.headers.authorization);
+        if (fx.summaries === "disconnect once") {
+          fx.summaries = "write";
+          response.destroy();
+          return undefined;
+        }
         if (
           fx.summaries === "fail" ||
           fx.summaries === "fail once" ||
@@ -387,7 +396,7 @@ export function createBackgroundCompactionHarness() {
       }
       if (fx.helpers > 0 && !body.includes(DELEGATE)) {
         const index = [1, 2].find((candidate) => body.includes(helperTask(candidate)));
-        if (index) {
+        if (index && toolSteps.length === 0) {
           helperReplies.set(index, () => write(response, helperResult(index), 1_000));
           return undefined;
         }
@@ -427,8 +436,12 @@ export function createBackgroundCompactionHarness() {
       await step?.before?.();
       if (step && !step.final) {
         write(response, "", step.size, undefined, {
-          name: "session_status",
-          input: { changesSince: answers.length },
+          ...(fx.helpers > 0
+            ? {
+                name: "read",
+                input: { path: path.resolve("package.json"), offset: answers.length, limit: 100 },
+              }
+            : { name: "session_status", input: { changesSince: answers.length } }),
           calls: step.calls,
         });
         return undefined;
@@ -478,7 +491,7 @@ export function createBackgroundCompactionHarness() {
   };
 
   const wantedKey = () =>
-    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}/${fx.utility}/${fx.memoryNotes}`;
+    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}/${fx.utility}/${fx.memoryNotes}/${fx.keepWarm}`;
 
   const writeDefaultSettings = async () => {
     const agentDir = resolveAgentDir({}, "main");
@@ -501,6 +514,7 @@ export function createBackgroundCompactionHarness() {
   const useSharedGateway = (config: GatewayConfig = {}) => {
     beforeAll(async () => {
       Object.assign(fx, createDefaultFx(), {
+        helpers: config.helpers ?? 0,
         plugins: config.plugins,
         contextWindow: config.contextWindow ?? WINDOW,
         otherWindow: config.otherWindow,

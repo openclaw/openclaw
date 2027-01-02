@@ -32,11 +32,11 @@ const PENDING_RESULT_MAX_CHARS = 2_000;
 export const SUBAGENT_SNAPSHOT_HEADINGS = [
   "## Active Subagents",
   "## Recently Completed Subagents",
-  "## Child results awaiting delivery",
   "## Recent Subagents",
+  "## Child results awaiting delivery",
 ] as const;
-const [ACTIVE_HEADING, RECENT_HEADING, PENDING_HEADING, MIXED_RECENT_HEADING] =
-  SUBAGENT_SNAPSHOT_HEADINGS;
+export const PENDING_RESULTS_HEADING = "## Child Results Awaiting Delivery";
+const [ACTIVE_HEADING, RECENT_HEADING, MIXED_RECENT_HEADING] = SUBAGENT_SNAPSHOT_HEADINGS;
 
 function formatPendingResult(entry: SubagentRunRecord): string {
   const result = resolveSubagentCompletionResultText(entry) ?? "";
@@ -59,7 +59,7 @@ export async function buildActiveSubagentRuntimeContext(params: {
   controllerAgentId?: string;
   runId?: string;
   includeSpawnContext?: boolean;
-}): Promise<string | undefined> {
+}): Promise<{ lists?: string; results?: string } | undefined> {
   const rawControllerSessionKey = params.controllerSessionKey?.trim();
   if (!rawControllerSessionKey) {
     return undefined;
@@ -177,16 +177,17 @@ export async function buildActiveSubagentRuntimeContext(params: {
           ...recentForPrompt.map(formatEntry),
         ]);
       }
-      if (pending.length > 0) {
-        sections.push([
-          PENDING_HEADING,
-          ...pending.slice(0, PENDING_RESULT_MAX_ENTRIES).map(formatPendingResult),
-          ...(pending.length > PENDING_RESULT_MAX_ENTRIES
-            ? [`- additional_results=${pending.length - PENDING_RESULT_MAX_ENTRIES}`]
-            : []),
-        ]);
-      }
-      return sections.map((lines) => lines.join("\n")).join("\n\n");
+      const results = [
+        PENDING_RESULTS_HEADING,
+        ...pending.slice(0, PENDING_RESULT_MAX_ENTRIES).map(formatPendingResult),
+        ...(pending.length > PENDING_RESULT_MAX_ENTRIES
+          ? [`- additional_results=${pending.length - PENDING_RESULT_MAX_ENTRIES}`]
+          : []),
+      ];
+      return {
+        lists: sections.map((lines) => lines.join("\n")).join("\n\n") || undefined,
+        results: pending.length > 0 ? results.join("\n") : undefined,
+      };
     },
   );
 }

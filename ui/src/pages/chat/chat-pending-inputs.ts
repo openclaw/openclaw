@@ -9,6 +9,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { beginClipboardCopy } from "../../lib/clipboard.ts";
@@ -40,6 +41,7 @@ import {
   reconcileChatInputCustody,
 } from "./history-merge.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
+import { buildLocalUserMessage } from "./user-message-content.ts";
 
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
 
@@ -87,6 +89,11 @@ export function reconcileQueuedInputs(
   const current = new Map((completePage ? [] : queued).map((input) => [input.id, input]));
   let updateWaitingFor = !merge;
   for (const input of page.items) {
+    for (const held of current.values()) {
+      if (held.runId && held.runId === input.runId && held.id !== input.id) {
+        current.delete(held.id);
+      }
+    }
     if (input.queued) {
       updateWaitingFor = true;
       current.set(input.id, input);
@@ -165,6 +172,27 @@ export function setQueuedInputs(
     ]),
   );
   view.queuedInputs = queuedInputs;
+}
+
+export function replaceQueuedInput(
+  input: ChatPendingInputView["queuedInputs"][number],
+  edit: ChatQueueItem,
+) {
+  const shown = { ...edit, queueMode: undefined, waitingForInjection: undefined };
+  return {
+    ...input,
+    runId: edit.sendRunId,
+    message: buildLocalUserMessage({ ...shown, runId: edit.sendRunId }) ?? input.message,
+  };
+}
+
+export function adoptQueuedEdit(state: ChatState, edit: ChatQueueItem): void {
+  const view = getChatPendingInputs(state);
+  if (view && edit.replacesQueued) {
+    view.queuedInputs = view.queuedInputs.map((input) =>
+      input.runId === edit.replacesQueued ? replaceQueuedInput(input, edit) : input,
+    );
+  }
 }
 
 export function getChatPendingInputs(state: ChatState): ChatPendingInputView | undefined {
@@ -288,6 +316,7 @@ export function reconcilePendingInputPage(
     if (delivered) {
       retainReconnectReply(state, runId, reconnectTarget, item.routingSessionKey, item.sessionId);
     }
+    adoptQueuedEdit(state, item);
     const removed = removeQueuedMessage(state, item.id);
     if (
       removed === "removed" &&

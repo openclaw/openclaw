@@ -10,6 +10,7 @@ import {
   ASSISTANT_ATTACHMENT_UNAVAILABLE_RETRY_MS,
   isManagedOutgoingMediaSource,
   resolveAssistantAttachmentAvailability,
+  resolveManagedMediaReaderSessionKey,
   resolveManagedOutgoingMediaSessionKey,
   retryAssistantAttachmentAvailability,
 } from "./chat-message-attachment-availability.ts";
@@ -26,7 +27,6 @@ import {
   observeChatMediaResource,
   scheduleChatMediaResourceRefresh,
   type AttachmentItem,
-  type ArtifactDownloadResolver,
   type ChatMediaResource,
   type ImageRenderOptions,
 } from "./chat-message-media.ts";
@@ -173,10 +173,9 @@ export function admitManagedAttachmentGrant(
 
 function resolveManagedAttachmentAvailability(
   attachment: AttachmentItem["attachment"],
-  resolveArtifactDownload: ArtifactDownloadResolver | undefined,
-  onMediaChange: (() => void) | undefined,
-  connectionEpoch: number | undefined,
+  options: ImageRenderOptions,
 ): ManagedAttachmentAvailability {
+  const { resolveArtifactDownload, onMediaChange, connectionEpoch } = options;
   if (!isManagedOutgoingMediaSource(attachment.url)) {
     return { status: "available", url: attachment.url };
   }
@@ -186,7 +185,7 @@ function resolveManagedAttachmentAvailability(
     }
     return unavailableManagedAttachment();
   }
-  const sessionKey = resolveManagedOutgoingMediaSessionKey(attachment.url);
+  const sessionKey = resolveManagedMediaReaderSessionKey(attachment.url, options);
   if (!sessionKey) {
     return unavailableManagedAttachment();
   }
@@ -333,12 +332,7 @@ export function resolveAttachmentSource(
           : undefined,
     };
   }
-  const managedAvailability = resolveManagedAttachmentAvailability(
-    attachment,
-    resolveArtifactDownload,
-    onMediaChange,
-    connectionEpoch,
-  );
+  const managedAvailability = resolveManagedAttachmentAvailability(attachment, options);
   if (managedAvailability.status !== "available") {
     return {
       status: managedAvailability.status,
@@ -354,7 +348,7 @@ export function resolveAttachmentSource(
               }
               const resource = observeChatMediaResource<ManagedAttachmentAvailability>(
                 "managed-media",
-                `${connectionEpoch ?? 0}::${resolveManagedOutgoingMediaSessionKey(attachment.url)}::${attachment.artifactId}`,
+                `${connectionEpoch ?? 0}::${resolveManagedMediaReaderSessionKey(attachment.url, options)}::${attachment.artifactId}`,
                 onMediaChange,
                 attachment.url,
               );

@@ -1,3 +1,4 @@
+import { AbortController as TelegramAbortController } from "abort-controller";
 import { type ApiClientOptions, Bot, HttpError } from "grammy";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isDiagnosticFlagEnabled } from "openclaw/plugin-sdk/diagnostic-flags";
@@ -262,6 +263,29 @@ export type TelegramApiContext = {
   api: TelegramApi;
 };
 
+type TelegramApiSignal = Parameters<Parameters<Bot["api"]["config"]["use"]>[0]>[3];
+
+function bridgeTelegramCallerSignal(
+  callerSignal: AbortSignal,
+  callSignal: TelegramApiSignal,
+): { signal: TelegramApiSignal; cleanup: () => void } {
+  const controller = new TelegramAbortController();
+  const abort = () => controller.abort();
+  if (callerSignal.aborted || callSignal?.aborted) {
+    abort();
+    return { signal: controller.signal, cleanup: () => {} };
+  }
+  callerSignal.addEventListener("abort", abort, { once: true });
+  callSignal?.addEventListener("abort", abort, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      callerSignal.removeEventListener("abort", abort);
+      callSignal?.removeEventListener("abort", abort);
+    },
+  };
+}
+
 export async function withTelegramApiContext<T>(
   opts: {
     token?: string;
@@ -317,6 +341,17 @@ export async function withTelegramApiContext<T>(
       });
     }
     bot.api.config.use(getOrCreateAccountThrottler(token).transformer);
+    if (opts.signal) {
+      const callerSignal = opts.signal;
+      bot.api.config.use(async (prev, method, payload, signal) => {
+        const bridged = bridgeTelegramCallerSignal(callerSignal, signal);
+        try {
+          return await prev(method, payload, bridged.signal);
+        } finally {
+          bridged.cleanup();
+        }
+      });
+    }
     api = bot.api;
   }
   const context = {

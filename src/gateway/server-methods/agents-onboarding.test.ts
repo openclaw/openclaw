@@ -368,3 +368,18 @@ it("reports failed Template opening admission instead of completing silently", a
     startAgentOnboardingConversation(invocation(), "scout", "agent:scout:home", "template"),
   ).rejects.toThrow("Fixture model unavailable");
 });
+it.each([
+  ["auth", true],
+  ["billing", true],
+  ["unavailable", false],
+] as const)("marks failed inference as an account problem: %s", async (status, accountProblem) => {
+  activeConfig();
+  vi.mocked(verifySetupInferenceConfig).mockResolvedValueOnce({
+    ok: false,
+    status,
+    error: "Inference failed",
+  });
+  await expect(
+    prepareAgentOnboarding(invocation(), "bot-stable", { name: "New agent" }),
+  ).rejects.toMatchObject({ message: "Inference failed", accountProblem });
+});

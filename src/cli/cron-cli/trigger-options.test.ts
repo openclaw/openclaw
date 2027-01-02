@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { CRON_JOB_SCRATCH_MAX_BYTES } from "../../cron/scratch-contract.js";
 import { defaultRuntime } from "../../runtime.js";
+import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 
@@ -389,6 +390,25 @@ async function rejectAdd(options: Record<string, string | true>, message: string
 
 describe("cron trigger CLI options", () => {
   it.each([
+    { args: [...addArgs, "--every", "1h"], condition: ["--trigger-script", "-"] },
+    { args: ["edit", "job-1"], condition: ["--trigger-script", "-"] },
+    { args: ["edit", "job-1"], condition: ["--trigger-once"] },
+  ] as const)(
+    "rejects --script with $condition on $args before reading stdin",
+    async ({ args, condition }) => {
+      const stdin = vi
+        .spyOn(process.stdin, Symbol.asyncIterator)
+        .mockImplementation(() => Readable.from([])[Symbol.asyncIterator]());
+      await expect(run([...args, "--script", "-", ...condition])).rejects.toMatchObject({
+        code: "commander.conflictingOption",
+        message: expect.stringContaining(condition[0]),
+      });
+      expect(stdin).not.toHaveBeenCalled();
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     ["Trigger script", readCronTriggerScript],
     ["Script payload", readCronPayloadScript],
     ["Cron scratch", readCronScratchContent],
@@ -518,6 +538,21 @@ describe("cron scratch", () => {
       ]),
     );
   }
+
+  it("does not replace scratch when interrupted while reading stdin", async () => {
+    const scope = new AsyncWorkScope();
+    const stdin = new Readable({
+      read() {
+        scope.beginClose();
+      },
+    });
+    stdin.push("partial note");
+    using _ = vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as typeof process.stdin);
+
+    await scope.run(() => runScratch(["--file", "-"]));
+
+    expectRpc(["get", {}]);
+  });
 
   type ScratchFailure = {
     name: string;

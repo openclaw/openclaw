@@ -28,7 +28,7 @@ import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 
-export const CODEX_HARNESS_ID = "codex";
+const CODEX_HARNESS_ID = "codex";
 const OPENAI_RESPONSES_API = "openai-responses";
 const OPENAI_CODEX_RESPONSES_API = "openai-chatgpt-responses";
 
@@ -142,6 +142,9 @@ export function resolveAttemptThinkLevel(
 ): ThinkLevel {
   const { requested, admittedLevel, policy } = params;
   const embedded = params.agentRuntime === "openclaw";
+  if (embedded && requested === "off") {
+    return policy.select(requested, { foregroundExplicitOff: true }).level;
+  }
   // A standalone call has no admitted catalog choice to discard on rotation.
   // Reapply its own default, then constrain it to the active account.
   const reselect = params.rotated && admittedLevel !== undefined;

@@ -489,7 +489,6 @@ openclaw-activity-page {
   }
 
   .activity-feed__session-headline {
-    color: var(--muted);
     font-size: var(--control-ui-text-sm);
   }
 

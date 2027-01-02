@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { AgentSelectionRequiredError, listAgentIds } from "../../agents/agent-scope-config.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   classifySessionKeyShape,
@@ -51,6 +52,7 @@ import { getSessionInputActor } from "./session-input-actor.js";
 import { composeSessionSourceAssertion } from "./session-source-authority.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "./session-store-owner.js";
 import { completeSessionTranscriptCommit } from "./session-transcript-commit-completion.js";
+import { runExclusiveSessionStoreWrite } from "./store-writer.js";
 import { captureSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 import {
   captureSessionTranscriptSourcePublication,
@@ -197,10 +199,18 @@ export async function persistSessionTranscriptTurn(
         !append.prepareMessageAfterIdempotencyCheck &&
         !append.beforeFreshMessageCommit,
     );
-  const target = await prepareTranscriptTurnTarget(scope, options.config, {
-    deferRuntimeTarget: fixedMessages,
-    reuseResidentEntry: fixedMessages,
-  });
+  const prepareTarget = () =>
+    prepareTranscriptTurnTarget(scope, options.config, {
+      deferRuntimeTarget: fixedMessages,
+      reuseResidentEntry: fixedMessages,
+    });
+  const target =
+    fixedMessages && scope.storePath && scope.sessionKey && getDatabaseEngineInput("agent")
+      ? await runExclusiveSessionStoreWrite(scope.storePath, prepareTarget, {
+          identities: [scope.sessionKey],
+          reentrant: true,
+        })
+      : await prepareTarget();
   const resolved = scope.sessionStore
     ? resolveSessionEntryFromStore({ store: scope.sessionStore, sessionKey: target.sessionKey })
     : undefined;
@@ -382,7 +392,8 @@ async function persistExpectedSessionTranscriptTurn(
   const { selectedSessionId, selectedLifecycleRevision, resolveRuntimeTarget, ...prepared } =
     preparedTarget ??
     (await prepareTranscriptTurnTarget({ ...scope, sessionId: expectedSessionId }, options.config, {
-      deferRuntimeTarget: !options.messages.some((append) => append.shouldAppend),
+      deferRuntimeTarget:
+        !options.groupCommit && !options.messages.some((append) => append.shouldAppend),
     }));
   let target = prepared;
   const ownerScope = { ...target, sessionKey: requestedSessionKey ?? target.sessionKey };
@@ -420,6 +431,7 @@ async function persistExpectedSessionTranscriptTurn(
           expectedSessionId,
           initialSessionEntry: options.initialSessionEntry,
           atomicGroup: options.atomicGroup,
+          groupCommit: options.groupCommit,
           messages: options.messages.map((append) => ({
             ...append,
             message: attachSessionTranscriptRunId(append.message, options.runId),
@@ -566,12 +578,22 @@ async function publishTranscriptTurnUpdate(params: {
   publishWhen: "always" | "when-appended";
   appendedMessages: TranscriptMessageAppendResult<unknown>[];
   runId?: string;
-  assistantItemIds?: readonly string[];
+  assistantItemIds?: SessionTranscriptTurnPersistOptions["assistantItemIds"];
 }): Promise<void> {
   if (params.updateMode === "none") {
     return;
   }
-  const appendedMessages = params.appendedMessages.filter((message) => message.appended);
+  const { assistantItemIds } = params;
+  const readItemIds = (message: unknown) =>
+    typeof assistantItemIds === "function"
+      ? assistantItemIds(message)
+      : isRecord(message) && message.role === "assistant"
+        ? assistantItemIds
+        : undefined;
+  const appendedMessages = params.appendedMessages.filter(
+    ({ appended, message }) =>
+      appended || (typeof assistantItemIds === "function" && readItemIds(message) !== undefined),
+  );
   if (params.publishWhen === "when-appended" && appendedMessages.length === 0) {
     return;
   }
@@ -598,7 +620,8 @@ async function publishTranscriptTurnUpdate(params: {
   }
   const sequencedMessages = appendedMessages.map((message) => {
     const committedSeq = readCommittedTranscriptMessageSequence(message);
-    const survived = appendedMessages.length === 1 || committedSeq !== undefined;
+    const survived =
+      appendedMessages.length === 1 || !message.appended || committedSeq !== undefined;
     return {
       message,
       messageSeq: survived ? (message.anchor?.displaySeq ?? committedSeq) : undefined,
@@ -616,6 +639,7 @@ async function publishTranscriptTurnUpdate(params: {
       await yieldToEventLoop();
     }
     const runId = resolveTerminalAssistantTranscriptRunId(message.message, params.runId);
+    const itemIds = readItemIds(message.message);
     emitTranscriptUpdate({
       ...update,
       message: message.message,
@@ -623,11 +647,7 @@ async function publishTranscriptTurnUpdate(params: {
       ...(messageSeq !== undefined ? { messageSeq } : {}),
       ...(message.anchor ? { anchor: message.anchor } : {}),
       ...(runId ? { runId } : {}),
-      ...(params.assistantItemIds &&
-      isRecord(message.message) &&
-      message.message.role === "assistant"
-        ? { assistantItemIds: params.assistantItemIds }
-        : {}),
+      ...(itemIds?.length ? { assistantItemIds: itemIds } : {}),
     });
   }
 }

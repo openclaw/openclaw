@@ -754,7 +754,188 @@ struct ExecAllowlistTests {
             resolutions: withDisplay) == ["/usr/bin/printf", "ok"])
     }
 
-    @Test func `shell comments and dispatch wrappers cannot receive reusable binding`() {
+    @Test func `execute-only env child retains identity without approval content access`() throws {
+        let files = FileManager.default
+        let child = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: child) }
+        try Data().write(to: child)
+        try files.setAttributes([.posixPermissions: 0o100], ofItemAtPath: child.path)
+        let positions = ExecCommandResolution.resolveForAllowlist(
+            command: ["/usr/bin/env", child.path], rawCommand: nil, cwd: nil, env: nil)
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: .identity)
+        #expect(snapshots.map(\.rawExecutable) == ["/usr/bin/env", child.path])
+        #expect(ExecCommandResolution.captureApprovalExecutables(positions).isEmpty)
+        #expect(ExecCommandResolution.captureApprovalExecutables(positions, check: .protectedEnv).isEmpty)
+        let selected = try #require(snapshots.last)
+        #expect(ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: "/", env: [:]))
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: child.path)
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: "/", env: [:]))
+    }
+
+    @Test func `system env rechecks the selected child and rejects a changed lookup`() throws {
+        let tool = "/usr/sbin/sysctl"
+        let positions = ExecCommandResolution.resolveForAllowlist(
+            command: ["/usr/bin/env", "sysctl", "-n", "kern.ostype"],
+            rawCommand: nil,
+            cwd: "/",
+            env: ["PATH": "/usr/sbin"])
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: .protectedEnv)
+        #expect(snapshots.map(\.path) == ["/usr/bin/env", tool])
+        let child = try #require(snapshots.last)
+        #expect(ExecCommandResolution.revalidateApprovalExecutable(child, cwd: "/", env: ["PATH": "/usr/sbin"]))
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.createSymbolicLink(atPath: root.appendingPathComponent("sysctl").path, withDestinationPath: tool)
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(
+            child, cwd: "/", env: ["PATH": "\(root.path):/usr/sbin"]))
+    }
+
+    @Test func `private launchers require both grants and retain the selected invocation`() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let tool = "/usr/bin/printf"
+        let child = ExecAllowlistEntry(pattern: tool)
+        for name in ["env", "sh", "nice", "flock", "timeout"] {
+            let launcher = root.appendingPathComponent(name)
+            let target = root.appendingPathComponent("launcher-\(name)")
+            try Self.makeExecutable(at: target)
+            try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: target)
+            let command = switch name {
+            case "env": [launcher.path, "--", "/usr/bin/env", tool, "ok"]
+            case "nice": [launcher.path, "-n", "1", tool, "ok"]
+            case "flock": [launcher.path, "-xn", "job.lock", tool, "ok"]
+            case "timeout": [launcher.path, "--kill-after=1", "2", tool, "ok"]
+            default: [launcher.path, "-c", "\(tool) ok"]
+            }
+            let resolutions = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: root.path, env: nil)
+            let wrapper = ExecAllowlistEntry(pattern: target.path)
+            for entries in [[child], [wrapper]] {
+                #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: resolutions).isEmpty)
+            }
+            #expect(ExecAllowlistMatcher.matchAll(entries: [child, wrapper], resolutions: resolutions).count == 2)
+            #expect(ExecCommandResolution.bindForAllowlistExecution(
+                command: command, rawCommand: nil, resolutions: resolutions) == command)
+            let saved = ExecCommandResolution.resolveAllowAlwaysPatterns(
+                command: command, cwd: root.path, env: nil)
+            #expect(saved.map(\.pattern) == [target.path, tool])
+            let entries = saved.map { ExecAllowlistEntry(pattern: $0.pattern, argPattern: $0.argPattern) }
+            #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: resolutions).count == 2)
+            let other = root.appendingPathComponent("other-\(name)").appendingPathComponent(name)
+            try FileManager.default.createDirectory(
+                at: other.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: other, withDestinationURL: target)
+            let changed = ExecCommandResolution.resolveForAllowlist(
+                command: [other.path] + command.dropFirst(), rawCommand: nil, cwd: root.path, env: nil)
+            #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: changed).isEmpty)
+            try FileManager.default.removeItem(at: launcher)
+            try FileManager.default.createSymbolicLink(atPath: launcher.path, withDestinationPath: tool)
+            let captured = ExecCommandResolution.resolveAllowAlwaysPatterns(
+                command: command, cwd: root.path, env: nil, selection: (resolutions, command))
+            #expect(captured == saved)
+            let redirected = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: root.path, env: nil)
+            #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: redirected).isEmpty)
+        }
+    }
+
+    @Test func `saved child invocation under env`() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let tool = "/usr/bin/printf"
+        let commands = try [tool, "alternate", "printf"].map { token in
+            if token == tool { return ["/usr/bin/env", tool, "ok"] }
+            let link = root.appendingPathComponent(token)
+            try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: tool)
+            return ["/usr/bin/env", link.path, "ok"]
+        }
+        for original in commands {
+            let entries = ExecCommandResolution.resolveAllowAlwaysPatterns(
+                command: original, cwd: root.path, env: nil)
+                .map { ExecAllowlistEntry(pattern: $0.pattern, argPattern: $0.argPattern) }
+            for command in commands {
+                let positions = ExecCommandResolution.resolveForAllowlist(
+                    command: command, rawCommand: nil, cwd: root.path, env: nil)
+                let matches = ExecAllowlistMatcher.matchAll(entries: entries, resolutions: positions)
+                #expect(matches.count == (original == command ? 1 : 0))
+                #expect(ExecCommandResolution.bindForAllowlistExecution(
+                    command: command, rawCommand: nil, resolutions: positions) == Array(command.dropFirst()))
+            }
+        }
+    }
+
+    @Test func `direct launchers require the launcher and child and bind both`() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let stdbuf = root.appendingPathComponent("stdbuf")
+        try Self.makeExecutable(at: stdbuf)
+
+        let tool = "/usr/bin/printf"
+        let child = ExecAllowlistEntry(pattern: tool)
+        for prefix in [
+            ["/usr/bin/nice"],
+            ["/usr/bin/nice", "-n", "1"],
+            ["/usr/bin/nice", "-n3", "--"],
+            ["/usr/bin/nohup"],
+            ["/usr/bin/nohup", "--"],
+            ["/usr/bin/time", "-p"],
+            ["/usr/bin/caffeinate", "-i", "-t", "1"],
+            ["/usr/bin/arch", "-arm64"],
+            [stdbuf.path, "-o", "L"],
+            ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"],
+        ] {
+            let launcher = ExecAllowlistEntry(pattern: prefix[0])
+            let command = prefix + ["printf", "ok"]
+            let positions = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: "/", env: ["PATH": "/usr/bin:/bin"])
+            for rules in [[launcher], [child]] {
+                #expect(ExecAllowlistMatcher.matchAll(entries: rules, resolutions: positions).isEmpty)
+            }
+            #expect(ExecAllowlistMatcher.matchAll(entries: [child, launcher], resolutions: positions).count == 2)
+            #expect(ExecCommandResolution.bindForAllowlistExecution(
+                command: command, rawCommand: nil, resolutions: positions) == prefix + [tool, "ok"])
+            #expect(ExecCommandResolution.captureApprovalExecutables(positions).map(\.path) == [prefix[0], tool])
+        }
+    }
+
+    @Test func `saved sandbox permissions follow the selected policy`() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let file = root.appendingPathComponent("job.sb")
+        let command = ["/usr/bin/sandbox-exec", "-D", "NAME=value", "-f", "job.sb", "--", "/usr/bin/printf", "ok"]
+        let original = "(version 1)(deny default)"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        let grants = ExecCommandResolution.resolveAllowAlwaysPatterns(command: command, cwd: root.path, env: nil)
+            .map { ExecAllowlistEntry(pattern: $0.pattern, source: "allow-always", argPattern: $0.argPattern) }
+        #expect(grants.count == 2)
+        func matches() -> Bool {
+            let positions = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: root.path, env: nil)
+            return ExecAllowlistMatcher.matchAll(entries: grants, resolutions: positions).count == 2
+        }
+        #expect(matches())
+        try "(version 1)(allow default)".write(to: file, atomically: false, encoding: .utf8)
+        #expect(!matches())
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        #expect(matches())
+        try files.removeItem(at: file)
+        #expect(!matches())
+        #expect(ExecCommandResolution.resolveAllowAlwaysPatterns(command: command, cwd: root.path, env: nil).isEmpty)
+    }
+
+    @Test func `shell comments and unbound dispatch wrappers cannot receive reusable binding`() {
         let commented = ["/bin/sh", "-c", "/bin/rm /tmp/safe # /tmp/protected"]
         let commentedResolutions = ExecCommandResolution.resolveForAllowlist(
             command: commented,
@@ -767,7 +948,15 @@ struct ExecAllowlistTests {
             resolutions: commentedResolutions) == nil)
 
         for command in [
-            ["/usr/bin/nice", "/usr/bin/printf", "ok"],
+            ["/usr/bin/nice", "-n", "1"],
+            ["/usr/bin/nice", "-n", "bad", "/usr/bin/printf", "ok"],
+            ["/usr/bin/nohup", "-x", "/usr/bin/printf"],
+            ["/usr/bin/time", "-o", "log", "/usr/bin/printf"],
+            ["/usr/bin/arch", "-e", "PATH=.", "/usr/bin/printf"],
+            ["/usr/bin/nice", "-n", "1", "/bin/sh", "-c", "echo ok"],
+            ["/usr/bin/sandbox-exec", "-p", "/usr/bin/printf"],
+            ["/usr/bin/sandbox-exec", "-D", "NAME=value", "/usr/bin/printf"],
+            ["/usr/bin/sandbox-exec", "-x", "/usr/bin/printf"],
             ["/bin/sh", "./script.sh"],
             ["npx", "some-package"],
         ] {

@@ -4,6 +4,7 @@ import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../../lib/chat/message-normalizer.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { gatewayRunStart } from "../../../lib/session-run-state.ts";
@@ -15,6 +16,7 @@ import { isChatHomeSession } from "../chat-bubble-mode.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
+import { chatQueueRetryAction } from "../chat-send-presentation.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
 import { groupReadsHandoffRoster, projectSubagentStatus } from "../chat-subagent-wait.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
@@ -24,6 +26,7 @@ import {
   getExplicitToolExpansion,
   getExpandedToolCards,
   getExpandedUserMessages,
+  syncReasoningExpansionState,
   syncToolCardExpansionState,
   toggleExpansionState,
 } from "../chat-thread.ts";
@@ -251,6 +254,9 @@ export function projectChatTranscript(
     transcriptItems,
     props.chatBubbleMode === true,
   );
+  if (!searchFiltering && expandedUserMessages.size) {
+    syncReasoningExpansionState(expandedUserMessages, chatItems, reasoning, showReasoning);
+  }
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
     expandReplyTargetWork(
@@ -268,6 +274,7 @@ export function projectChatTranscript(
     messageRowKeysById,
     transcriptMessageKeys,
     loadedReplySources,
+    pendingSends,
     positionIndex,
     rows,
     liveItem,
@@ -364,6 +371,12 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
+  const retryPositions = new Map<string, number>();
+  for (const pendingSend of pendingSends) {
+    if (chatQueueRetryAction(pendingSend, props)) {
+      retryPositions.set(pendingSend.id, retryPositions.size + 1);
+    }
+  }
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
@@ -425,10 +438,14 @@ export function projectChatTranscript(
       contextVisibility,
       basePath: props.basePath,
       userId: props.userId ?? null,
+      ownerChannelSenders: props.ownerChannelSenders,
       userName: props.userName ?? null,
       showOwnSenderName,
       userAvatar: props.userAvatar ?? null,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
+      editingQueuedMessageId: props.editingQueuedMessageId,
+      failedMessageEdit: props.failedMessageEdit,
+      retryPositions,
       connected: props.connected,
       onDiscardQueuedMessage: actions.onDiscardQueuedMessage,
       queuedMessageAction: props.queuedMessageAction,
@@ -512,6 +529,7 @@ export function projectChatTranscript(
     props.mainKey,
     contextVisibility,
     props.userId,
+    props.ownerChannelSenders,
     props.userName,
     showOwnSenderName,
     props.userAvatar,
@@ -536,6 +554,10 @@ export function projectChatTranscript(
     props.onReact,
     Boolean(props.asyncQuestions?.submit),
     Boolean(props.onRetryQueuedMessage),
+    props.editingQueuedMessageId,
+    props.failedMessageEdit?.onEdit,
+    ...(props.failedMessageEdit?.ids ?? []),
+    ...retryPositions.keys(),
     props.connected,
     Boolean(props.onDiscardQueuedMessage),
     props.queuedMessageAction?.id,
@@ -589,7 +611,51 @@ export function projectChatTranscript(
       overflow: props.typingOverflow,
     });
   }
-  const transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
+  const tail = rows.at(-1);
+  const next = props.queue[0];
+  const waitingLocally =
+    next &&
+    !next.queueMode &&
+    !next.localCommandName &&
+    !next.sendError &&
+    (!next.sendState || next.sendState === "waiting-idle");
+  if (
+    (!props.runWorking || props.runFinalizing) &&
+    !props.fallbackRunError &&
+    !searchFiltering &&
+    tail?.kind === "item" &&
+    tail.item.kind === "agent-run-frame" &&
+    (tail.item.outcome.kind === "completed" ||
+      (tail.item.outcome.kind === "active" && props.runFinalizing)) &&
+    (waitingLocally ||
+      props.pendingInputs?.some(
+        (input) =>
+          input.queued &&
+          input.state === "queued" &&
+          !input.steerNow &&
+          !input.paused &&
+          !input.stuck &&
+          isRealUserInput(input.message),
+      ))
+  ) {
+    if (state.queuedReply?.key !== tail.key) {
+      const indicator = transcript.messageElements.workingIndicators.values().next().value;
+      const row = indicator?.closest<HTMLElement>(".chat-virtual-row");
+      state.queuedReply =
+        row?.dataset.virtualRowKey === tail.key
+          ? { key: tail.key, height: row.getBoundingClientRect().height }
+          : undefined;
+    }
+  } else {
+    state.queuedReply = undefined;
+  }
+  const transcriptRows = projectTranscriptRows(
+    tail && state.queuedReply
+      ? rows.with(rows.length - 1, { ...tail, minHeight: state.queuedReply.height })
+      : rows,
+    contentRows,
+    !searchFiltering,
+  );
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {

@@ -141,7 +141,14 @@ Connect to an existing Gateway with `--mode remote`, or in the classic wizard. T
 leave it blank and confirm **Continue without a Gateway secret?**. If you change the host, path, or
 query, saved credentials are not reused.
 
-If the Gateway must restart, onboarding waits up to 45 seconds. If that expires, your settings are
+With `--non-interactive --mode remote`, onboarding saves the settings without checking the connection.
+Run the [Gateway probe](/cli/gateway/query#gateway-probe) command printed by onboarding to use
+the same profile or container. Check **Remote (configured)** for a direct connection or
+**Remote over SSH** for an SSH tunnel. If the tunnel uses the saved URL, only the SSH result
+appears for that URL. A local Gateway can make the overall result say **Reachable: yes** even
+when the remote Gateway is offline.
+
+If the Gateway must restart, the wizard waits up to 45 seconds. If that expires, your settings are
 already saved: check the remote Gateway, then run `openclaw` again. If the error says that the Gateway
 did not provide a boot identity, update and restart that Gateway first.
 
@@ -295,7 +302,7 @@ An existing `llama-server`. The key is optional and falls back to `LLAMA_SERVER_
 `--auth-choice llama-cpp` for the managed local server instead. See [llama.cpp](/plugins/llama-cpp):
 
 ```bash
-openclaw onboard --non-interactive --accept-risk \
+openclaw onboard --non-interactive --accept-risk --skip-health \
   --auth-choice llama-cpp-existing-server \
   --custom-base-url "http://127.0.0.1:8080/v1" \
   --custom-model-id "my-model" \

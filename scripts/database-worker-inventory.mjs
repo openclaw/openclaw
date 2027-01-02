@@ -358,7 +358,7 @@ const reviewed = new Map([
     {
       priority: 99,
       evidence:
-        "prepareTranscriptRewriteSync serves session-manager-maintenance.worker.ts and deprecated SessionManager.prepareTranscriptRewrite, exported by plugin-sdk/agent-sessions and shipped in v2026.10.4. The synchronous SDK method remains supported through 2026-12-31; this shared kernel is not worker-only.",
+        "prepareTranscriptRewriteSync serves session-manager-maintenance.worker.ts and deprecated SessionManager.prepareTranscriptRewrite, exported by plugin-sdk/agent-sessions and shipped in v2026.10.4. The synchronous SDK method remains supported while its removal is pending; this shared kernel is not worker-only.",
     },
   ],
   [
@@ -1726,9 +1726,9 @@ const reviewedOperations = new Map([
     [
       {
         tier: "T3",
-        operations: ["readActivePathNavigationMovedFromProjection"],
+        operations: ["readActivePathNavigationMovedFromProjection", "isClearedAfterInProjection"],
         evidence:
-          "Only session-transcript-anchor-read.kernel.ts reads this fact, beside the active-path relation it already resolves there; that kernel is reached by entry-read, entry-cohort, hydration-read and history-read-operation workers, plus openclaw-agent-execution-operations.ts registered in execution.worker.ts. chat-send admission consumes the prepared boolean, never this query, and the incognito route resolves it in the memory actor before SQLite opens.",
+          "Only session-transcript-anchor-read.kernel.ts reads these facts, beside the active-path relation it already resolves there; that kernel is reached by entry-read, entry-cohort, hydration-read and history-read-operation workers, plus openclaw-agent-execution-operations.ts registered in execution.worker.ts. chat-send admission consumes the prepared boolean, never this query, and the incognito route resolves it in the memory actor before SQLite opens.",
       },
       {
         tier: "T3",

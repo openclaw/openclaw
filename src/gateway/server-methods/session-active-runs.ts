@@ -81,7 +81,7 @@ function forEachTrackedActiveSessionRun(
       includeTerminalPersistence &&
       getRpcSourceProjectSessionActive(ref) === false &&
       active.projectSessionTerminalPending === true;
-    const progress = resolveRpcSourceSessionProgressState(ref);
+    const progress = ref.input.paused ? undefined : resolveRpcSourceSessionProgressState(ref);
     if ((progress || terminalPersistence) && active.controlUiVisible !== false) {
       onEligible(runId, ref, progress, terminalPersistence);
     }

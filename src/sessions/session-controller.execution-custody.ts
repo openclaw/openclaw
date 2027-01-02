@@ -10,23 +10,31 @@ export function createReplyOperationExecutionCustody() {
       complete();
     }
   };
+  function tryRetain(this: void): (() => void) | undefined {
+    if (completed) {
+      return undefined;
+    }
+    retained++;
+    let released = false;
+    return () => {
+      if (!released) {
+        released = true;
+        retained--;
+        flush();
+      }
+    };
+  }
   return {
     get completed() {
       return completed;
     },
+    tryRetain,
     retain(this: void) {
-      if (completed) {
+      const release = tryRetain();
+      if (!release) {
         throw new Error("Cannot borrow execution from a completed session operation");
       }
-      retained++;
-      let released = false;
-      return () => {
-        if (!released) {
-          released = true;
-          retained--;
-          flush();
-        }
-      };
+      return release;
     },
     completeWhenReleased(complete: () => void) {
       if (!completed) {
