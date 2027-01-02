@@ -143,7 +143,6 @@ export async function prepareAgentExecCommand(
     signal.throwIfAborted();
     const codeModeOverride = normalizeCodeMode(opts.codeMode);
     const prompt = await resolveAgentExecPrompt(positionalMessage, opts.messageFile);
-    warnOnEmptyExecPaths(opts, runtime);
     const cwd = await requireDirectory(opts.cwd ?? process.cwd(), "Working directory");
     const { createProcessSignalBridge } = await import("../infra/process-signal-bridge.js");
     signalBridge = createProcessSignalBridge();
@@ -255,6 +254,7 @@ export async function prepareAgentExecCommand(
       ]);
     installDatabaseEngineSelection(await resolveDatabaseEngineSelection(runConfig));
     snapshotIo.setRuntimeConfigSnapshot(runConfig, runSourceConfig);
+    warnOnEmptyExecPaths(opts, runtime);
     const [
       { withAuthProfileStoreAgentDir, withEnvOnlyAuthProfileStore },
       { withHostExecInheritedEnvOmitted },
