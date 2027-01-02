@@ -152,7 +152,9 @@ export function waitForQueuedChatHistory(
     return undefined;
   }
   const history = getChatHistoryLoadState(host);
-  const branchChange = options?.refreshTarget && pendingChatBranchChange(host);
+  const refusal = options?.target && refusedResets.get(host);
+  const retry = refusal && refusal.target === options?.target;
+  const branchChange = retry || options?.refreshTarget ? pendingChatBranchChange(host) : undefined;
   const retryRead =
     item.retryLifecycleRevision !== undefined &&
     item.sendAttempts &&
@@ -196,6 +198,7 @@ export function waitForQueuedChatHistory(
     }
     if (!loaded) {
       if (branchChange) {
+        void (retry && refusedResets.get(host) === refusal && refusedResets.delete(host));
         const write = deliveryStateWriter(host, options?.storageMode ?? "durable", item.id);
         if (!write(queuedChatRejectionState(item), t("chat.sendErrors.activeLeafChanged"))) {
           return "storage-failed" as const;

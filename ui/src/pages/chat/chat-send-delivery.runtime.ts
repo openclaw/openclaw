@@ -149,7 +149,7 @@ export async function sendPreparedChatQueueItem(
       const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
       const refreshTarget = options?.refreshTarget;
       if (
-        (refreshTarget && pendingChatBranchChange(host)) ||
+        ((refreshTarget || resetRetry) && pendingChatBranchChange(host)) ||
         (host.chatLoading &&
           (checkRetry ||
             resetRetry ||
@@ -282,12 +282,9 @@ export async function sendPreparedChatQueueItem(
             (resolveDisplayedLeafEntryId(host) ?? null) !==
               (refused.item.expectedLeafEntryId ?? null))
         ) {
-          if (refused?.item.id === id) {
-            refusedResets.delete(host);
-          }
-          return setState("held", t("chat.sendErrors.activeLeafChanged"))
-            ? "pending"
-            : storageFailed();
+          void (refused?.item.id === id && refusedResets.delete(host));
+          const held = setState("held", t("chat.sendErrors.activeLeafChanged"));
+          return held ? "pending" : storageFailed();
         }
         const access = readChatCommandTargetAccess(host, options.target);
         if (!access.allowed) {
@@ -379,9 +376,7 @@ export async function sendPreparedChatQueueItem(
       if (!sendingItem) {
         return storageFailed();
       }
-      if (resetRetry) {
-        refusedResets.delete(host);
-      }
+      void (resetRetry && refusedResets.delete(host));
       const recoverNativeRuntime =
         allowNativeRecovery && isVisible()
           ? captureChatNativeRuntimeRecovery(host, route)

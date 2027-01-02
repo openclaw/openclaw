@@ -8,6 +8,7 @@ import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.t
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
+import { switchChatHistoryBranch } from "./chat-history-actions.ts";
 import { chatHistoryRequests, retireChatHistoryRead } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -33,11 +34,15 @@ const resetScenarios = [
   "failed claim",
   "new leaf",
   "new session",
+  "branch switch to new leaf",
+  "branch switch to same leaf",
+  "branch switch rejected during storage failure",
   "deferred",
   "settings",
   "settings storage failure",
   "settings rejected during storage failure",
   "settings and new leaf",
+  "settings then branch switch to new leaf",
   "settings interrupted",
 ];
 it.each(resetScenarios)(
@@ -68,9 +73,11 @@ it.each(resetScenarios)(
     }
     const settings = scenario.startsWith("settings") ? Promise.withResolvers<void>() : undefined;
     const rejectedSettings = scenario === "settings rejected during storage failure";
-    const changedLeaf = scenario === "new leaf" || scenario === "settings and new leaf";
+    const branch = scenario.includes("branch switch") ? Promise.withResolvers<object>() : undefined;
+    const rejectedSwitch = scenario === "branch switch rejected during storage failure";
+    const changedLeaf = scenario.endsWith("new leaf");
     const changedSession = scenario === "new session";
-    const refresh = scenario === "deferred" || changedLeaf || Boolean(settings);
+    const refresh = scenario === "deferred" || changedLeaf || Boolean(settings || branch);
     const deferred = refresh || changedSession;
     if (refresh) {
       host.currentSessionId = "existing-chat";
@@ -162,8 +169,17 @@ it.each(resetScenarios)(
         });
         void patchChatSessionSettings(host, host.sessionKey, { model: "next" });
       }
-      let history =
-        refresh && !settings ? loadChatHistory(host, { deferBranches: true }) : undefined;
+      const refreshHistory = () => {
+        if (!branch) {
+          return loadChatHistory(host, { deferBranches: true });
+        }
+        vi.spyOn(host.sessions, "switchBranch").mockReturnValueOnce(branch.promise);
+        return switchChatHistoryBranch(
+          host,
+          changedLeaf || rejectedSwitch ? "another-branch" : "confirmed-branch",
+        );
+      };
+      let history = refresh && !settings ? refreshHistory() : undefined;
       requests.resumeOutboxOnSubscription?.();
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
@@ -182,9 +198,25 @@ it.each(resetScenarios)(
         await resumeAfterFailure(failure);
       } else if (settings) {
         expect(host.chatQueue[0]?.sendState).toBe("waiting-reconnect");
-        history = loadChatHistory(host, { deferBranches: true });
+        history = refreshHistory();
         settings.resolve();
         await vi.advanceTimersByTimeAsync(0);
+      }
+      if (branch) {
+        expect(host.chatLoading).toBe(false);
+        expect(host.chatDisplayedLeafEntryId).toBe("confirmed-branch");
+        expect(sends()).toHaveLength(1);
+        if (rejectedSwitch) {
+          const failure = blockWrite('"sendState":"failed"');
+          branch.reject(new Error("Switch declined"));
+          expect(await history).toBe(false);
+          history = undefined;
+          await vi.advanceTimersByTimeAsync(0);
+          await resumeAfterFailure(failure);
+        } else {
+          branch.resolve({});
+          await vi.advanceTimersByTimeAsync(0);
+        }
       }
       if (history) {
         expect(params).toMatchObject({
@@ -227,7 +259,7 @@ it.each(resetScenarios)(
         expect(host.chatDisplayedLeafEntryId).toBe(activeLeafEntryId);
       }
     }
-    const held = changedLeaf || changedSession || rejectedSettings;
+    const held = changedLeaf || changedSession || rejectedSettings || rejectedSwitch;
     if (held) {
       expect(sends().map((frame) => frame.params)).toEqual([params]);
       expect(host.chatQueue[0]).toMatchObject({
