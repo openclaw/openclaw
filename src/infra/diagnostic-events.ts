@@ -1493,6 +1493,9 @@ function emitDiagnosticEventWithTrust(
           : {
               traceparent: postgres.traceparent,
               failed: postgres.failed,
+              bridgeMs: postgres.bridgeMs,
+              roundTrips: postgres.roundTrips,
+              statementMs: postgres.statementMs,
               dropped: postgres.dropped + postgres.statements.length,
               statements: [],
               omitted: true,

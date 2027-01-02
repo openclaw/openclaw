@@ -29,6 +29,7 @@ import { bindDeferredUserTurnAdmission } from "../../sessions/user-turn-transcri
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import type { RunReplyAgentParams } from "./agent-runner-core.js";
+import { resolveFollowupReplyAnchor } from "./queue/delivery-context.js";
 import { readReplyAdmissionSession } from "./reply-input-placement.js";
 
 export type PendingReplyDelivery = {
@@ -135,7 +136,15 @@ export function createReplyInputAdmission(params: {
               authority,
               permissionCeiling: input?.sourceAdapter?.permissionCeiling,
               sourcePolicy: captureRunSourcePolicy(followupRun),
-              route: followupRun.recoveryRoute,
+              route: followupRun.recoveryRoute && {
+                ...followupRun.recoveryRoute,
+                replyToId: followupRun.run.internalEventExecution
+                  ? followupRun.run.internalEventExecution.restartRequester?.replyToId
+                  : followupRun.originatingReplyToId ||
+                      followupRun.recoveryRoute.channel !== "slack"
+                    ? undefined
+                    : resolveFollowupReplyAnchor(followupRun),
+              },
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
             })
           : undefined;
