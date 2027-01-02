@@ -8,6 +8,35 @@ import { pluginProcessRuntimeEntrypoints } from "./process-runtime.test-support.
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
 
+it("starts the declared standalone browser compiler and reuses it until disposal", () => {
+  const owner = resolveRuntimeWorkerUrl(pluginProcessRuntimeEntrypoints.browserCompiler);
+  const result = spawnNodeEvalSync(
+    `
+    import { channel } from "node:diagnostics_channel";
+    globalThis.__openclawStandaloneRootUrl = "file:///runtime/";
+    globalThis.__openclawStandaloneIsEmbeddedModule = file => file.endsWith("runtime-compiler-host.js") || file.endsWith("runtime-compiler-host.ts");
+    const { createPluginBrowserCompiler } = await import(${JSON.stringify(owner.href)});
+    const launches = [];
+    channel("child_process").subscribe(({process: child}) => launches.push(child));
+    const compiler = createPluginBrowserCompiler();
+    try {
+      const imports = await compiler.imports("import './chunk.js'");
+      const invalid = await compiler.imports("export const =");
+      console.log(JSON.stringify({ launches: launches.map(child => child.spawnargs), paths: imports.map(item => item.path), invalid }));
+    } finally {
+      await compiler[Symbol.asyncDispose]();
+    }
+  `,
+    { timeout: 10_000, env: { ...process.env, NODE_OPTIONS: "" } },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({
+    launches: [expect.arrayContaining([expect.stringMatching(/runtime-compiler-host\.[jt]s$/u)])],
+    paths: ["./chunk.js"],
+    invalid: [],
+  });
+});
+
 it("reaps the source compiler before disposing its worker or reporting clean completion", () => {
   const directory = temp.make("plugin-compiler-exit-");
   fs.writeFileSync(path.join(directory, "entry.mts"), "export const value: number = 42;");

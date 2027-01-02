@@ -12,6 +12,7 @@ import {
   resolveAiTransportHeaderSentinels,
   type AiTransportHost,
 } from "../host.js";
+import { providerRequestObservation, providerSnapshotText } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
@@ -29,7 +30,6 @@ import {
 import { buildManagedResponsesFetch } from "../transports/openai-responses-request-fetch.js";
 import { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
 import { processResponsesStream } from "../transports/openai-responses-stream-internal.js";
-import type { CompletedResponse } from "../transports/openai-responses-stream-types-internal.js";
 import {
   createOpenAIProviderAcceptanceHook,
   createOpenAIResponseHook,
@@ -88,6 +88,7 @@ import {
   type CodexWebSocketAuthority,
 } from "./openai-chatgpt-responses-websocket-authority.js";
 import {
+  cacheWebSocketSession,
   closeAllOpenAICodexWebSocketStates,
   closeOpenAICodexWebSocketState,
   closeWebSocketSilently,
@@ -112,9 +113,7 @@ import {
 } from "./openai-responses-shared.js";
 import { buildBaseOptions } from "./simple-options.js";
 
-type DynamicImport = (specifier: string) => Promise<unknown>;
-
-const dynamicImport: DynamicImport = (specifier) => import(specifier);
+type ProxyFromEnv = { getProxyForUrl: (url: string | object | URL) => string };
 
 const REQUEST_COMPRESSION_ZSTD_LEVEL = 3;
 const WEBSOCKET_TRANSPORT_ERROR_CODE = "ERR_WEBSOCKET_TRANSPORT";
@@ -218,6 +217,8 @@ export const streamOpenAICodexResponses: StreamFunction<
 
     try {
       const unresolvedApiKey = requireApiKey(model.provider, options?.apiKey);
+      const requestObservation = providerRequestObservation.get(options);
+      requestObservation?.onEndpoint?.(resolveCodexUrl(model.baseUrl));
       const transportHost = getAiTransportHost();
       const websocketState = getOpenAICodexWebSocketRuntimeState(transportHost);
       const apiKey = transportHost.resolveSecretSentinel(unresolvedApiKey);
@@ -251,6 +252,8 @@ export const streamOpenAICodexResponses: StreamFunction<
         activitySignal,
       ) =>
         processResponsesStream(events, output, stream, model, {
+          requestObservation,
+          projectSnapshotText: providerSnapshotText.get(options),
           serviceTier: resolveOpenAIResponsesNativePricing(model)
             ? normalizeOpenAIWireServiceTier(requestServiceTier)
             : streamOptions?.serviceTier,
@@ -266,18 +269,21 @@ export const streamOpenAICodexResponses: StreamFunction<
           applyServiceTierPricing: (usage, serviceTier) =>
             applyResponsesServiceTierPricing(usage, serviceTier, model),
         });
-      const completeStream = (ErrorType: new (message: string) => Error) => {
+      const completeStream = (ErrorType: new (message: string) => Error, terminalAt: number) => {
         if (activeSignal?.aborted) {
           throw transportAbortError(activeSignal);
         }
         if (output.stopReason === "aborted" || output.stopReason === "error") {
           throw new ErrorType(output.errorMessage ?? "An unknown error occurred");
         }
-        stream.push({
-          type: "done",
-          reason: output.stopReason as "stop" | "length" | "toolUse",
-          message: output,
-        });
+        stream.push(
+          {
+            type: "done",
+            reason: output.stopReason as "stop" | "length" | "toolUse",
+            message: output,
+          },
+          terminalAt,
+        );
         stream.end();
       };
       const transport = options?.transport || "auto";
@@ -321,7 +327,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           const dispatch: { request?: RequestBody } = {};
           websocketStarted = false;
           try {
-            await processWebSocketStream(
+            const { terminalAt } = await processWebSocketStream(
               websocketState,
               websocketAuthority,
               activeAttempt.request,
@@ -340,7 +346,7 @@ export const streamOpenAICodexResponses: StreamFunction<
               },
               options?.signal,
             );
-            completeStream(CodexApiError);
+            completeStream(CodexApiError, terminalAt);
             return;
           } catch (error) {
             const aborted = activeSignal?.aborted;
@@ -523,8 +529,12 @@ export const streamOpenAICodexResponses: StreamFunction<
         hook: createOpenAIProviderAcceptanceHook(options, response, model),
         onReady: () => stream.push({ type: "start", partial: output }),
       });
-      await processStream(hookedResponseStream, dispatchedServiceTier, options);
-      completeStream(Error);
+      const { terminalAt } = await processStream(
+        hookedResponseStream,
+        dispatchedServiceTier,
+        options,
+      );
+      completeStream(Error, terminalAt);
     } catch (error) {
       await responsesRequestLifecycle
         .get(options)
@@ -690,9 +700,8 @@ async function getWebSocketConstructor(): Promise<WebSocketConstructor | null> {
       process.env.http_proxy ||
       process.env.https_proxy)
   ) {
-    const m = await dynamicImport("proxy-from-env");
-    const getProxyForUrl = (m as { getProxyForUrl: (url: string | object | URL) => string })
-      .getProxyForUrl;
+    // @ts-expect-error proxy-from-env publishes no types.
+    const { getProxyForUrl }: ProxyFromEnv = await import("proxy-from-env");
 
     cachedWebsocket = class extends WebSocket {
       constructor(url: string | URL, options?: string | string[] | Record<string, unknown>) {
@@ -806,9 +815,6 @@ async function acquireWebSocket(
     release: ({ keep }: { keep?: boolean } = {}) => {
       if (!sessionId || !entry || !keep || !isWebSocketReusable(socket)) {
         closeWebSocketSilently(socket);
-        if (entry?.idleTimer) {
-          clearTimeout(entry.idleTimer);
-        }
         if (sessionId && entry) {
           deleteOwnedWebSocketSession(state, sessionId, entry);
         }
@@ -852,13 +858,7 @@ async function acquireWebSocket(
   if (state.sessionCache.has(sessionId)) {
     return lease(socket);
   }
-  const entry: CachedWebSocketConnection = {
-    socket,
-    authority,
-    busy: true,
-    createdAt: Date.now(),
-  };
-  state.sessionCache.set(sessionId, entry);
+  const entry = cacheWebSocketSession(state, sessionId, authority, socket);
   return lease(socket, entry);
 }
 
@@ -1060,7 +1060,7 @@ async function processWebSocketStream(
   payloadVariant: ResponsesEncryptedContentAttempt<RequestBody>["kind"] = "initial",
   onRequestSent?: (request: RequestBody) => void,
   activitySignal?: AbortSignal,
-): Promise<CompletedResponse | null | undefined> {
+): ReturnType<typeof processResponsesStream> {
   const { socket, entry, release } = await acquireWebSocket(
     state,
     authority,

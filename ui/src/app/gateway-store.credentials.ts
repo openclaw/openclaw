@@ -11,6 +11,7 @@ import {
   readBootRecord,
   resolveBootRecordAuth,
   sameBootRecordOwner,
+  selectBootRecordSignIn,
   type BootRecordOwner,
 } from "./boot-record.ts";
 import type { ApplicationGatewayConnection } from "./gateway.ts";
@@ -21,7 +22,8 @@ import { clearWarmBootState } from "./warm-boot-retirement.ts";
 type GatewayCredentials = Pick<
   GatewayBrowserClientOptions,
   "offlineRecoveryScope" | "url" | "token" | "bootstrapToken" | "bootstrapProfile" | "password"
->;
+> &
+  Pick<GatewayBrowserClientOptions, "offlineRecoveryAuth">;
 
 export function readCredentialBootRecord(
   connection: Pick<
@@ -62,8 +64,10 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         canOwnWarmBoot && !credentialsChanged ? readCredentialBootRecord(connection) : null;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
+        selectBootRecordSignIn(boot.authMethod);
       }
       return {
+        offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential: boot.credential },
         offlineRecoveryScope:
           canOwnWarmBoot && !credentialsChanged
             ? (previousClient?.offlineRecoveryScope ?? boot?.recoveryScope)
@@ -79,6 +83,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       if (!canOwnWarmBoot) {
         return;
       }
+      selectBootRecordSignIn(auth?.method);
       const credentials = resolveBootRecordAuth(auth, token);
       liveOwner = auth?.recoveryScope
         ? { recoveryScope: auth.recoveryScope }

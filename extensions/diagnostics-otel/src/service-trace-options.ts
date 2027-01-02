@@ -9,21 +9,28 @@ import {
   type TracerProviderOptions,
 } from "@opentelemetry/sdk-trace";
 
-function resolveSampler(sampleRate: number | undefined): Sampler | undefined {
+/** The effective sampler plus the ratio it applies to new root traces. */
+function resolveSampler(sampleRate: number | undefined): {
+  sampler?: Sampler;
+  rootRatio: number;
+} {
   if (sampleRate !== undefined) {
-    return new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(sampleRate) });
+    return {
+      sampler: new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(sampleRate) }),
+      rootRatio: sampleRate,
+    };
   }
   const name = getStringFromEnv("OTEL_TRACES_SAMPLER");
   switch (name) {
     case undefined:
     case "parentbased_always_on":
-      return undefined;
+      return { rootRatio: 1 };
     case "always_on":
-      return new AlwaysOnSampler();
+      return { sampler: new AlwaysOnSampler(), rootRatio: 1 };
     case "always_off":
-      return new AlwaysOffSampler();
+      return { sampler: new AlwaysOffSampler(), rootRatio: 0 };
     case "parentbased_always_off":
-      return new ParentBasedSampler({ root: new AlwaysOffSampler() });
+      return { sampler: new ParentBasedSampler({ root: new AlwaysOffSampler() }), rootRatio: 0 };
     case "traceidratio":
     case "parentbased_traceidratio": {
       const ratio = getNumberFromEnv("OTEL_TRACES_SAMPLER_ARG");
@@ -31,20 +38,29 @@ function resolveSampler(sampleRate: number | undefined): Sampler | undefined {
       if (!valid) {
         diag.error("OTEL_TRACES_SAMPLER_ARG must be a ratio between 0 and 1. Using 1.");
       }
-      const root = new TraceIdRatioBasedSampler(valid ? ratio : 1);
-      return name === "traceidratio" ? root : new ParentBasedSampler({ root });
+      const rootRatio = valid ? ratio : 1;
+      const root = new TraceIdRatioBasedSampler(rootRatio);
+      return {
+        sampler: name === "traceidratio" ? root : new ParentBasedSampler({ root }),
+        rootRatio,
+      };
     }
     default:
       diag.error("Invalid OTEL_TRACES_SAMPLER. Using parentbased_always_on.");
-      return undefined;
+      return { rootRatio: 1 };
   }
 }
 
 // The private tracer no longer reads process settings itself. Span-specific
 // limits take precedence over the two shared attribute limits, including zero.
-export function resolveTraceOptions(sampleRate?: number): TracerProviderOptions {
+// rootRatio 0 means the sampler starts no traces of its own, so browser roots stay off too.
+export function resolveTraceOptions(
+  sampleRate?: number,
+): TracerProviderOptions & { rootRatio: number } {
+  const { sampler, rootRatio } = resolveSampler(sampleRate);
   return {
-    sampler: resolveSampler(sampleRate),
+    sampler,
+    rootRatio,
     spanLimits: {
       attributeCountLimit:
         getNumberFromEnv("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT") ??

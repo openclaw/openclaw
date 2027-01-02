@@ -6,40 +6,31 @@ read_when:
 title: "Location command"
 ---
 
-## TL;DR
+<a id="tldr" />
 
-- `location.get` is a node command, invoked via `node.invoke` or `openclaw nodes location get`.
-- Off by default.
-- Android third-party builds use a selector: Off / While Using / Always. Play builds remain Off / While Using.
-- Precise Location is a separate toggle.
-
-## Why a selector (not just a switch)
-
-OS location permissions are multi-level. Precise location is a separate OS grant too (iOS 14+ "Precise", Android "fine" vs "coarse"). The in-app selector drives the requested mode, but the OS still decides the actual grant.
+Agents can read a node's location with `location.get`. It is off by default. Turn it on in the app's settings.
 
 ## Settings model
 
-Per node device:
+| Setting                   | Values                        |
+| ------------------------- | ----------------------------- |
+| `location.enabledMode`    | `off`, `whileUsing`, `always` |
+| `location.preciseEnabled` | `true`, `false`               |
 
-- `location.enabledMode`: `off | whileUsing | always`
-- `location.preciseEnabled`: bool
+The operating system makes the final decision. If it grants less than you asked for, the app shows the level you actually have.
 
-UI behavior:
+On Android:
 
-- Selecting `whileUsing` requests foreground permission.
-- Selecting `always` in the Android third-party build first requests foreground permission, explains the background access, then opens Android app settings for the separate **Allow all the time** grant.
-- Android Play builds do not declare background location permission or show `always`.
-- If the OS denies the requested level, the app reverts to the highest granted level and shows status.
-- On Android, turning Precise Location off limits shared coordinates even if the OS still grants precise access. Cached and fresh fixes use a 2 km grid with slowly changing random offsets; approximate responses omit altitude, speed, and bearing and report at least 2,000 meters of uncertainty. An already less accurate fix keeps its larger uncertainty.
-- Android rechecks precision before constructing the response, so turning the toggle off while a request is waiting also limits that response. This does not revoke the OS permission or retract locations already shared.
+- **Always** exists only in the third-party build, not in the Play build. It also needs the **Allow all the time** permission in the Android app settings.
+- With Precise Location off, shared positions are blurred to a 2 km grid, without altitude, speed, or direction. Locations that were already shared are not changed.
 
 ## Permissions mapping (node.permissions)
 
-Optional. The macOS node reports `location` via the `permissions` map on `node.list`/`node.describe`; iOS/Android may omit it.
+The macOS node reports `location` in the `permissions` map of `node.list` and `node.describe`. iOS and Android may omit it.
 
 ## Command: `location.get`
 
-Called via `node.invoke`, or the CLI helper:
+Use `node.invoke`, or the CLI:
 
 ```bash
 openclaw nodes location get --node <idOrNameOrIp>
@@ -56,7 +47,7 @@ Params:
 }
 ```
 
-CLI flags map directly: `--location-timeout` -> `timeoutMs`, `--max-age` -> `maxAgeMs`, `--accuracy` -> `desiredAccuracy`.
+The matching CLI flags are `--location-timeout`, `--max-age`, and `--accuracy`.
 
 Response payload:
 
@@ -84,13 +75,11 @@ Errors (stable codes):
 
 ## Background behavior
 
-- Android third-party builds accept background `location.get` only when the user selected `Always` and Android granted background location. The existing persistent node service adds the `location` service type and discloses `Location: Always` while active.
-- Android Play builds and `While Using` mode deny `location.get` while backgrounded.
-- Other node platforms may differ.
+On Android, `location.get` works in the background only with **Always**. The node's notification then shows `Location: Always`. Other platforms may differ.
 
 ## Linux node host
 
-The bundled Linux Node plugin adds `location.get` to the CLI `openclaw node` service, including headless hosts without the Linux desktop app. Location defaults to off. Enable it under the plugin entry, then restart the node service:
+The bundled Linux Node plugin adds `location.get` to `openclaw node`, including on headless hosts. It is off by default. Turn it on, then restart the node service:
 
 ```json5
 {
@@ -106,27 +95,13 @@ The bundled Linux Node plugin adds `location.get` to the CLI `openclaw node` ser
 }
 ```
 
-Install GeoClue2 and its `where-am-i` demo (`geoclue-2-demo` on Debian and Ubuntu). The node-service user must be allowed by the host's GeoClue policy and authorization agent.
+Install GeoClue2 and its `where-am-i` demo (`geoclue-2-demo` on Debian and Ubuntu). The host's GeoClue policy must allow the node's service user.
 
-The plugin uses `where-am-i` instead of a sequence of `busctl` calls. GeoClue ties client creation, properties, start, updates, and stop to one D-Bus client connection; the demo keeps that lifecycle together while separate `busctl` subprocesses do not. No npm dependency is added.
-
-Linux maps `coarse`, `balanced`, and `precise` to GeoClue accuracy levels `4`, `6`, and `8`. It validates `maxAgeMs` against the returned timestamp. GeoClue's demo does not expose the selected provider, so `source` is `unknown`; `isPrecise` is true only when reported accuracy is 100 meters or better.
-
-Linux uses the same stable errors: `LOCATION_DISABLED`, `LOCATION_TIMEOUT`, and `LOCATION_UNAVAILABLE`.
+On Linux, `source` is always `unknown`, and `isPrecise` is true only when the accuracy is 100 meters or better.
 
 ## Model/tooling integration
 
-- Agent tool: the `nodes` tool's `location_get` action (node required).
-- `locationTimeoutMs` controls the location fix budget. When set, the agent tool adds 30 seconds for the node invocation and another 30 seconds for Gateway transport. Explicit `invokeTimeoutMs` and `timeoutMs` overrides remain independent, including shorter limits.
-- CLI: `openclaw nodes location get --node <id>`.
-- Agent guidelines: only call when the user enabled location and understands the scope.
-
-## UX copy (suggested)
-
-- Off: "Location sharing is disabled."
-- While Using: "Only when OpenClaw is open."
-- Always: "Allow requested location checks while OpenClaw is in the background."
-- Precise: "Use precise GPS location. Toggle off to share approximate location."
+Agents use the `location_get` action of the `nodes` tool and must name a node. `locationTimeoutMs` sets how long to wait for a location.
 
 ## Related
 

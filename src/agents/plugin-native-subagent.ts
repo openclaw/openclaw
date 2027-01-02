@@ -173,7 +173,9 @@ export function createRequestNativeSubagentRuntime(
     }
     return withGatewayToolCallerIdentity(identity, run);
   };
-  let preparedTools: Promise<AnyAgentTool[]> | undefined;
+  let preparedTools:
+    | { admitted: AdmittedRunContext | undefined; surface: Promise<AnyAgentTool[]> }
+    | undefined;
   const tools = async (currentConfig?: OpenClawConfig) => {
     assertCurrent();
     const prepare = () =>
@@ -208,7 +210,10 @@ export function createRequestNativeSubagentRuntime(
         );
         return surface.filter(isAgentToolExecutionAvailable);
       });
-    const result = await (currentConfig ? prepare() : (preparedTools ??= prepare()));
+    if (!currentConfig && (!preparedTools || preparedTools.admitted !== admitted)) {
+      preparedTools = { admitted, surface: prepare() };
+    }
+    const result = await (currentConfig ? prepare() : preparedTools!.surface);
     assertCurrent();
     return result;
   };

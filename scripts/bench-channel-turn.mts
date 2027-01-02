@@ -349,7 +349,7 @@ try {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
+
       "qa-channel": { enabled: true },
     },
   };

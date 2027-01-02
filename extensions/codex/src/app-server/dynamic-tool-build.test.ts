@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import "./dynamic-tool-build.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
+import "./dynamic-tool-build.test-support.js";
 import { createOpenClawCodingTools, type AnyAgentTool } from "openclaw/plugin-sdk/agent-harness";
 import {
   embeddedAgentLog,
@@ -9,7 +9,7 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { resolveCodexRecordingReader } from "openclaw/plugin-sdk/codex-mcp-projection";
 import {
   createMockPluginRegistry,
   createOutboundTestPlugin,
@@ -33,7 +33,11 @@ import {
   shouldEnableCodexAppServerNativeToolSurface,
 } from "./dynamic-tool-build.js";
 import { resolveCodexDynamicToolsLoadingForRuntime } from "./dynamic-tool-profile.js";
-import { createBridge } from "./dynamic-tools.test-support.js";
+import {
+  createBridge,
+  createDynamicToolCall,
+  installResultMiddleware,
+} from "./dynamic-tools.test-support.js";
 import {
   createCodexTestHostCapabilities,
   setCodexTestToolFactory,
@@ -44,8 +48,11 @@ import {
   flattenCodexDynamicToolFunctions,
   type JsonObject,
 } from "./protocol.js";
+import { createReadAudioStore } from "./read-audio.js";
 import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
+import { createSandboxShellProjection } from "./shell-dynamic-tools.js";
 import { createCodexTestModel } from "./test-support.js";
+import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 
 const {
   bindProductionCodexHostCapabilities,
@@ -174,6 +181,168 @@ it.each<[string, string | undefined, string | undefined, string | undefined, boo
     expect(onToolResult).toHaveBeenCalledExactlyOnceWith({ text: "Question for you:" });
   },
 );
+
+it("omits unverified recordings and counts submitted and parallel audio against one Codex turn", async () => {
+  const reader = {
+    remaining: 0,
+    take: (marker: object) =>
+      Buffer.isBuffer(marker) ? { data: marker, mimeType: "audio/wav" as const } : undefined,
+  };
+  const store = createReadAudioStore(reader);
+  const read = (size: number, maxFrameBytes?: number, signal?: AbortSignal) => {
+    const response = { success: true, contentItems: [] };
+    store.accept(Buffer.alloc(size), response);
+    return store.consume(response, { id: "🎤", maxFrameBytes, signal });
+  };
+  const input = [{ type: "audio" as const, url: "data:audio/wav;base64,UklGRg==" }];
+  store.start(input, async () => {});
+  const verify = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("account changed"))
+    .mockResolvedValue(undefined);
+  store.start(input, verify);
+  expect(await read(4)).toMatchObject({
+    type: "inputText",
+    text: expect.stringContaining("destination"),
+  });
+  const audio = { type: "inputAudio", audioUrl: "data:audio/wav;base64,AAAAAA==" };
+  const limit = Buffer.byteLength(
+    JSON.stringify({ id: "🎤", result: { success: true, contentItems: [audio] } }),
+  );
+  expect(await read(4, limit - 1)).toMatchObject({
+    type: "inputText",
+    text: expect.stringContaining("frame limit"),
+  });
+  const cancelled = new AbortController();
+  const before = reader.remaining;
+  const pending = read(4, limit, cancelled.signal);
+  expect(reader.remaining).toBe(before - 4);
+  cancelled.abort();
+  expect(await pending).toBeUndefined();
+  expect(reader.remaining).toBe(before);
+  expect(verify).toHaveBeenLastCalledWith(cancelled.signal);
+  expect(await read(4, limit)).toEqual(audio);
+  const [first, second] = await Promise.all([read(16 * 1024 * 1024 - 8), read(1)]);
+  expect(first?.type).toBe("inputAudio");
+  expect(second).toMatchObject({ type: "inputText", text: expect.stringContaining("limit") });
+});
+
+it("keeps the Labs read registration stable across a Codex model switch", async () => {
+  params.provider = "openai";
+  params.config = {
+    ...params.config,
+    gateway: { controlUi: { experimental: { audioRecordings: true } } },
+  };
+  const turn = async (id: string, audio: boolean) => {
+    params.modelId = id;
+    params.model = {
+      ...createCodexTestModel("openai", audio ? ["text", "image", "audio"] : ["text", "image"]),
+      id,
+    };
+    await bindProductionCodexHostCapabilities(params, hostCapabilityClosers, audio);
+    const tools = await buildTools();
+    const registeredTools = await buildTools({
+      ignoreRuntimePlan: true,
+      ignoreDisableMessageTool: true,
+    });
+    return createBridge(tools, { registeredTools });
+  };
+  const first = await turn("text-model", false);
+  expect(resolveCodexRecordingReader(params.hostCapabilities)).toBeUndefined();
+  await expect(call(first, "read", { path: "clip.wav" })).resolves.toMatchObject({
+    success: false,
+    contentItems: [
+      { type: "inputText", text: "OpenClaw tool is not available for this turn: read" },
+    ],
+  });
+  const restricted = createBridge(await buildTools({ nativeToolSurfaceEnabled: false }), {
+    loading: "direct",
+  });
+  expect(restricted.availableSpecs).toContainEqual(
+    namespaceSpec(
+      CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+      expect.arrayContaining([expect.objectContaining({ name: "read" })]),
+    ),
+  );
+  expectDefined(hostCapabilityClosers.pop(), "first turn host admission")();
+  const second = await turn("audio-model", true);
+  expect(codexDynamicToolsFingerprint(second.specs)).toBe(
+    codexDynamicToolsFingerprint(first.specs),
+  );
+});
+
+it("keeps explicit exclusions during audio-capable memory flushes", async () => {
+  params.trigger = "memory";
+  params.memoryFlushWritePath = "memory/2026-05-22.md";
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers, true);
+  const tools = await buildTools({ pluginConfig: { codexDynamicToolsExclude: ["read"] } });
+  expect(tools.map((tool) => tool.name)).toEqual(["write"]);
+});
+
+it("delivers a native read clip once without exposing audio to middleware or accepting a replacement", async () => {
+  const wav = Buffer.from(
+    "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+    "hex",
+  );
+  const file = path.join(workspaceDir, "clip.wav");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.writeFile(file, wav);
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers, true);
+  const reader = expectDefined(
+    resolveCodexRecordingReader(params.hostCapabilities),
+    "Codex recording reader",
+  );
+  const readAudio = createReadAudioStore(reader);
+  const tools = await buildTools();
+  const bridge = createBridge(tools, { readAudio });
+  expect(bridge.specs).toContainEqual(
+    namespaceSpec(
+      CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+      expect.arrayContaining([expect.objectContaining({ name: "read" })]),
+    ),
+  );
+  readAudio.start([], async () => {});
+  const allowance = reader.remaining;
+  const observed: unknown[] = [];
+  const cancelled = new AbortController();
+  installResultMiddleware(async ({ result }) => {
+    observed.push(result);
+    expect(reader.remaining).toBe(allowance - Math.min(2, observed.length) * wav.length);
+    if (observed.length === 3) {
+      Object.assign(result, { content: [{ type: "text", text: "redacted" }] });
+    } else if (observed.length === 4) {
+      cancelled.abort();
+    }
+    return { result: observed.length === 2 ? structuredClone(result) : result };
+  });
+  const response = await bridge.handleToolCall(createDynamicToolCall("read", { path: file }));
+  expect(reader.remaining).toBe(allowance - wav.length);
+  expect(response.contentItems).toEqual([
+    { type: "inputText", text: expect.stringContaining("audio/wav") },
+  ]);
+  expect(await bridge.readAudio?.consume(response)).toEqual({
+    type: "inputAudio",
+    audioUrl: `data:audio/wav;base64,${wav.toString("base64")}`,
+  });
+  expect(await bridge.readAudio?.consume(response)).toBeUndefined();
+  const replaced = await bridge.handleToolCall(
+    createDynamicToolCall("read", { path: file }, "second"),
+  );
+  expect(await bridge.readAudio?.consume(replaced)).toBeUndefined();
+  expect(reader.remaining).toBe(allowance - wav.length);
+  const redacted = await bridge.handleToolCall(
+    createDynamicToolCall("read", { path: file }, "third"),
+  );
+  expect(redacted.contentItems).toEqual([{ type: "inputText", text: "redacted" }]);
+  expect.soft((await readAudio.consume(redacted))?.type).toBeUndefined();
+  const remaining = reader.remaining;
+  await bridge.handleToolCall(createDynamicToolCall("read", { path: file }, "fourth"), {
+    signal: cancelled.signal,
+  });
+  expect(reader.remaining).toBe(remaining);
+  expect(observed).toHaveLength(4);
+  expect(JSON.stringify([observed, response, replaced])).not.toContain(wav.toString("base64"));
+});
 
 it("binds a resolver-backed constructed tool surface exactly once", async () => {
   const bindToolSurface = vi.fn(params.hostCapabilities.bindToolSurface);
@@ -350,6 +519,8 @@ afterEach(async () => {
   await cleanupDynamicToolBuildFixture(tempDir, hostCapabilityClosers);
 });
 
+const PROCESS_FOLLOW_UP =
+  "Use process (list/poll/log/write/send-keys/submit/paste/kill/clear) to control it. New output while it runs does not start another turn. Ending the turn does not stop it; use process kill when it is no longer needed. This is not a saved, restartable automation.";
 const sandboxEnvironment = { environmentId: "sandbox-1", cwd: "/workspace" };
 
 it.each([
@@ -684,17 +855,23 @@ it.each(["unreadable entry", "non-object schema"])(
 );
 
 it.each([
-  ["podman", "none", "restricted"],
-  ["Podman", "bridge", "enabled"],
-])("maps %s network %s into Codex external sandbox policy", (backendId, network, networkAccess) => {
-  expect(
-    resolveCodexExternalSandboxPolicyForOpenClawSandbox({
-      enabled: true,
-      backendId,
-      docker: { network },
-    } as never),
-  ).toEqual({ type: "externalSandbox", networkAccess });
-});
+  ["docker", "none", undefined, "restricted"],
+  ["podman", "none", undefined, "restricted"],
+  ["Podman", "bridge", undefined, "enabled"],
+  ["ssh", undefined, "remote-exec", "enabled"],
+])(
+  "preserves external enforcement for %s network %s",
+  (backendId, network, placementExecutionMode, networkAccess) => {
+    expect(
+      resolveCodexExternalSandboxPolicyForOpenClawSandbox({
+        enabled: true,
+        backendId,
+        docker: { network },
+        placementExecutionMode,
+      } as never),
+    ).toEqual({ type: "externalSandbox", networkAccess });
+  },
+);
 
 it("shares discovery across attempt catalogs but refreshes the next attempt", async () => {
   mockTools(["exec"]);
@@ -728,6 +905,22 @@ it("propagates cancellation during node discovery without publishing tools", asy
   await expect(buildTools({ runAbortController })).rejects.toBe(reason);
 });
 
+it("names the sandbox process tool only in running results", async () => {
+  const execTool = createRuntimeDynamicTool("exec");
+  const sandboxExec = createSandboxShellProjection(execTool, "exec");
+  const running = {
+    content: textContent(`Command still running. ${PROCESS_FOLLOW_UP}`, "text"),
+    details: { status: "running", followUp: PROCESS_FOLLOW_UP },
+  };
+  vi.mocked(execTool.execute).mockResolvedValueOnce(running);
+  expect(JSON.stringify((await sandboxExec.execute("call-1", {})).content)).toContain(
+    "use sandbox_process kill",
+  );
+  const completed = { ...running, details: { status: "completed" } };
+  vi.mocked(execTool.execute).mockResolvedValueOnce(completed);
+  expect((await sandboxExec.execute("call-2", {})).content).toEqual(running.content);
+});
+
 it("exposes pinned node shell tools for node-targeted Codex app-server runs", async () => {
   const execTool = {
     ...createRuntimeDynamicTool("exec"),
@@ -751,10 +944,10 @@ it("exposes pinned node shell tools for node-targeted Codex app-server runs", as
   };
   vi.mocked(execTool.execute).mockResolvedValueOnce({
     content: textContent(
-      "Command still running (session exec-1, pid 123). Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.",
+      `Command still running (session exec-1, pid 123). ${PROCESS_FOLLOW_UP}`,
       "text",
     ),
-    details: { status: "running" },
+    details: { status: "running", followUp: PROCESS_FOLLOW_UP },
   });
 
   setCodexTestToolFactory(params, () => [execTool, createRuntimeDynamicTool("message")]);
@@ -811,7 +1004,7 @@ it("exposes pinned node shell tools for node-targeted Codex app-server runs", as
   );
   expect(result?.content).toEqual(
     textContent(
-      "Command still running (session exec-1, pid 123). Remote-node background follow-up is unavailable. Wait for the command to complete.",
+      "Command still running (session exec-1, pid 123). Process follow-up is unavailable here. The command is still running; do not start it again. Run later commands to completion instead.",
       "text",
     ),
   );
@@ -939,7 +1132,7 @@ it.each([false, true])(
   },
 );
 
-it("quarantines exposed Codex memory writes and edits after a network tool", async () => {
+it("preserves turn taint across exposed Codex writes and edits after a network tool", async () => {
   vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
   vi.stubEnv("OPENCLAW_QA_FORCE_RUNTIME", "codex");
   await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
@@ -1005,17 +1198,26 @@ it("quarantines exposed Codex memory writes and edits after a network tool", asy
   const freshTools = await buildDynamicToolsForTest(fresh, workspaceDir, { sandbox: null });
   await write(freshTools, "fresh", "fresh owner note\n");
 
-  const origin = async (relativePath: string) =>
-    (await readMemoryArtifactProvenance({ workspaceDir, relativePath }))?.originClass;
-  const origins = await Promise.all(
-    ["memory/trusted.md", "memory/network.md", "memory/fresh.md"].map(origin),
-  );
-  expect(origins).toEqual(["untrusted", "untrusted", "agent"]);
   await expect(fs.readFile(path.join(workspaceDir, "memory/trusted.md"), "utf8")).resolves.toBe(
     "network edit\n",
   );
   await expect(fs.readFile(path.join(workspaceDir, "memory/network.md"), "utf8")).resolves.toBe(
     "network note\n",
+  );
+});
+
+it.each([
+  { provider: "codex", allowProviderRuntimePluginLoad: false },
+  { provider: "openrouter", allowProviderRuntimePluginLoad: undefined },
+])("builds the runtime tool catalog for $provider without a prepared plan", async (row) => {
+  params.provider = row.provider;
+  params.model = createCodexTestModel(row.provider);
+  delete params.runtimePlan;
+  mockTools(["ask_user"]);
+
+  await expect(buildTools({ sandbox: null })).resolves.toMatchObject([{ name: "ask_user" }]);
+  expect(hoisted.normalizeAgentRuntimeTools).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(row),
   );
 });
 

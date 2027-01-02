@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { readProcessClockNs } from "../../infra/process-clock.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import {
@@ -42,7 +43,7 @@ export async function withSqliteReclamationAuthorization<T>(
       inOwnerContext(() => {
         assertCurrent();
         const deadline = Atomics.load(new BigInt64Array(buffer, DEADLINE_OFFSET, 1), 0);
-        if (deadline <= process.hrtime.bigint()) {
+        if (deadline <= readProcessClockNs()) {
           throw new Error("SQLite session reclamation commit checkpoint expired");
         }
         if (Atomics.compareExchange(shared, 0, REQUESTED, COMMITTING) !== REQUESTED) {
@@ -92,7 +93,7 @@ export function waitForSqliteReclamationCommit(
 ): void {
   const shared = new Int32Array(buffer);
   const clock = new BigInt64Array(buffer, DEADLINE_OFFSET, 1);
-  const deadline = process.hrtime.bigint() + COMMIT_DECISION_TIMEOUT_NS;
+  const deadline = readProcessClockNs() + COMMIT_DECISION_TIMEOUT_NS;
   Atomics.store(clock, 0, deadline);
   if (Atomics.compareExchange(shared, 0, WAITING, REQUESTED) !== WAITING) {
     throw new SqliteReclamationRequestRefusedError("SQLite session reclamation commit was revoked");
@@ -102,7 +103,7 @@ export function waitForSqliteReclamationCommit(
     shared,
     0,
     REQUESTED,
-    Math.max(0, Number(deadline - process.hrtime.bigint()) / 1_000_000),
+    Math.max(0, Number(deadline - readProcessClockNs()) / 1_000_000),
   );
   if (Atomics.load(shared, 0) !== COMMITTING) {
     rejectCommit(shared);

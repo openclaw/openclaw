@@ -10,6 +10,7 @@ vi.mock("../gateway-rpc.js", () => ({
 
 import {
   buildNodeInvokeParams,
+  callNodeDiagnosticsGatewayCli,
   parseOptionalNodeFiniteNumber,
   parseOptionalNodeInteger,
   resolveCliNode,
@@ -32,6 +33,22 @@ const paired = (nodeId: string, displayName: string, platform?: string) => ({
 describe("node inventory resolution", () => {
   beforeEach(() => {
     callGateway.mockReset();
+  });
+
+  it.each([null, {}, { nodes: {} }])("rejects malformed node.list payload %j", async (payload) => {
+    callGateway.mockResolvedValueOnce(payload);
+    await expect(callNodeDiagnosticsGatewayCli("node.list", {}, {})).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message:
+        "Gateway returned an invalid node.list response (expected a nodes array). Retry, and if it persists, report the issue with the Gateway version.",
+    });
+    expect(calledMethods()).toEqual(["node.list"]);
+  });
+
+  it("preserves an empty node inventory and its timestamp", async () => {
+    const inventory = { ts: 123, nodes: [] };
+    callGateway.mockResolvedValueOnce(inventory);
+    await expect(callNodeDiagnosticsGatewayCli("node.list", {}, {})).resolves.toEqual(inventory);
   });
 
   it("uses paired records when an older Gateway rejects the exact node.list method", async () => {

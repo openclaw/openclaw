@@ -1,3 +1,4 @@
+import type { IsolatedCompletionPurpose } from "../agents/isolated-completion-purpose.js";
 import type { DiagnosticBaseEvent } from "./diagnostic-event-snapshot.js";
 import type { DiagnosticMemoryUsage } from "./diagnostic-process-types.js";
 import type { DiagnosticRunScopeFields } from "./diagnostic-run-types.js";
@@ -24,6 +25,10 @@ export type DiagnosticModelCallUsage = Readonly<{
   total?: number;
 }>;
 
+export type DiagnosticModelRetryEvent =
+  | { kind: "backoff"; timestamp: number; delayMs: number }
+  | { kind: "retry"; timestamp: number; status: number };
+
 type DiagnosticModelCallTerminalFields = {
   durationMs: number;
   providerProcessingMs?: number;
@@ -31,6 +36,10 @@ type DiagnosticModelCallTerminalFields = {
   requestPayloadBytes?: number;
   responseStreamBytes?: number;
   timeToFirstByteMs?: number;
+  timeToFirstTokenMs?: number;
+  timeToFirstTokenUpperBoundMs?: number;
+  generationDurationMs?: number;
+  retryEvents?: readonly DiagnosticModelRetryEvent[];
   usage?: DiagnosticModelCallUsage;
   responseModel?: string;
 };
@@ -44,6 +53,7 @@ type DiagnosticModelCallBaseEvent = DiagnosticBaseEvent &
     api?: string;
     transport?: string;
     observationUnit?: "request" | "turn";
+    purpose?: IsolatedCompletionPurpose;
     contextTokenBudget?: number;
     contextWindowSource?: "model" | "modelsConfig" | "agentContextTokens" | "default";
     contextWindowReferenceTokens?: number;

@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
@@ -553,6 +554,89 @@ class ChatControllerReconnectRestoreTest {
       assertEquals(cardRequestsBeforeHealth + 1, gateway.callCount("progressCard.get"))
     }
 
+  private fun retryableHistoryRefusal() =
+    GatewayRequestRejected(
+      ErrorShape(
+        "UNAVAILABLE",
+        "session history window changed; reload the conversation",
+        GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 400),
+        retryable = true,
+      ),
+    )
+
+  @Test
+  fun openingChatRepeatsRetryableHistoryRefusalAfterItsWait() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("chat.history") {
+        if (gateway.callCount("chat.history") <= 2) throw retryableHistoryRefusal()
+        history(listOf(userTurn))
+      }
+      val controller = loadController(gateway)
+      assertTrue(controller.historyLoading.value)
+      assertNull(controller.errorText.value)
+
+      advanceTimeBy(399)
+      runCurrent()
+      assertEquals(1, gateway.callCount("chat.history"))
+
+      advanceTimeBy(401)
+      runCurrent()
+      assertEquals(3, gateway.callCount("chat.history"))
+      assertFalse(controller.historyLoading.value)
+      assertNull(controller.errorText.value)
+      assertEquals(1, controller.messages.value.size)
+    }
+
+  @Test
+  fun openingRetryWithoutAConnectionEndsTheLoad() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("chat.history") { throw retryableHistoryRefusal() }
+      val controller =
+        backgroundScope.createChatController(
+          captureRequestLease = { gatewayScope ->
+            if (gateway.callCount("chat.history") > 0) {
+              null
+            } else {
+              GatewaySession.RequestLease(checkNotNull(gatewayScope).gatewayId) { method, params, _, withEnqueue ->
+                withEnqueue {}
+                gateway.request(method, params)
+              }
+            }
+          },
+          requestGateway = gateway::request,
+        )
+      controller.load("main")
+      advanceTimeBy(1_000)
+      runCurrent()
+
+      assertEquals(1, gateway.callCount("chat.history"))
+      assertFalse(controller.historyLoading.value)
+      assertEquals("not connected", controller.errorText.value)
+    }
+
+  @Test
+  fun leavingRefusedChatStopsRepeatingItsHistoryRequest() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("chat.history") { params ->
+        if (gateway.sessionKeyOf(params) == "refused") throw retryableHistoryRefusal()
+        history(listOf(userTurn))
+      }
+      val controller = loadController(gateway)
+      controller.switchSession("refused")
+      runCurrent()
+      controller.switchSession("main")
+      advanceTimeBy(5_000)
+      runCurrent()
+
+      val requested = gateway.calls.filter { it.method == "chat.history" }.map { gateway.sessionKeyOf(it.paramsJson) }
+      assertEquals(listOf("main", "refused", "main"), requested)
+      assertNull(controller.errorText.value)
+      assertEquals(1, controller.messages.value.size)
+    }
+
   @Test
   fun reconnectWithoutInFlightRunStaysClean() =
     runTest {
@@ -575,15 +659,22 @@ class ChatControllerReconnectRestoreTest {
     }
 
   @Test
-  fun reconnectHistoryOmissionClearsStaleExactRunIds() =
+  fun reconnectHistoryOmissionClearsStaleRunActivity() =
     runTest {
       val gateway = ScriptedGateway(json)
       val controller = loadController(gateway, history(emptyList()))
       controller.handleGatewayEvent(
         "sessions.changed",
-        """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":true,"activeRunIds":["run-stale"]}}""",
+        """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":true,"activeRunIds":["run-stale"],"hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
       )
       assertEquals("run-stale", controller.selectedActiveRunPresentation.value.runId)
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"patch","session":{"key":"main","agentId":"main","label":"Still working"}}""",
+      )
+      val partial = controller.sessions.value.single { it.key == "main" }
+      assertEquals(true, partial.hasActiveSubagentRun)
+      assertEquals("active", partial.subagentRunState)
 
       gateway.respondWith(
         "chat.history",
@@ -595,6 +686,9 @@ class ChatControllerReconnectRestoreTest {
 
       assertEquals(1, controller.selectedActiveRunPresentation.value.count)
       assertNull(controller.selectedActiveRunPresentation.value.runId)
+      val refreshed = controller.sessions.value.single { it.key == "main" }
+      assertNull(refreshed.hasActiveSubagentRun)
+      assertNull(refreshed.subagentRunState)
     }
 
   @Test

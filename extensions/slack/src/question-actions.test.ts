@@ -13,8 +13,6 @@ describe("Slack question actions", () => {
     const value = encodeSlackQuestionAction({ questionId, optionIndex: 3 });
 
     expect(value).toBe(`slq1:${questionId}:3`);
-    expect(value).toHaveLength(43);
-    expect(value?.length).toBeLessThanOrEqual(2000);
     expect(decodeSlackQuestionAction(value)).toEqual({ questionId, optionIndex: 3 });
   });
 

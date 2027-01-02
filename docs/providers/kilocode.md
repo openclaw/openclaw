@@ -6,122 +6,45 @@ read_when:
   - You want to run models via Kilo Gateway in OpenClaw
 ---
 
-Kilo Gateway routes requests to many models behind a single OpenAI-compatible endpoint and API key.
+Kilo Gateway routes requests to many models behind a single OpenAI-compatible
+endpoint and API key. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for install, auth,
+and config; Kilo-specific values are below. Create an API key at
+[app.kilo.ai](https://app.kilo.ai).
 
-| Property | Value                              |
-| -------- | ---------------------------------- |
-| Provider | `kilocode` (alias: `kilo`)         |
-| Auth     | `KILOCODE_API_KEY`                 |
-| API      | OpenAI-compatible                  |
-| Base URL | `https://api.kilo.ai/api/gateway/` |
+| Property        | Value                              |
+| --------------- | ---------------------------------- |
+| Provider id     | `kilocode` (alias: `kilo`)         |
+| Package         | `@openclaw/kilocode-provider`      |
+| Auth env var    | `KILOCODE_API_KEY`                 |
+| Onboarding flag | `--auth-choice kilocode-api-key`   |
+| Direct CLI flag | `--kilocode-api-key <key>`         |
+| API             | OpenAI-compatible                  |
+| Base URL        | `https://api.kilo.ai/api/gateway/` |
+| Default model   | `kilocode/kilo-auto/balanced`      |
 
-## Install plugin
+With `models.mode: "replace"`, onboarding writes the built-in catalog to your
+config, because that mode skips discovery.
 
-```bash
-openclaw plugins install @openclaw/kilocode-provider
-```
+## Models
 
-Installation applies to a running Gateway automatically; otherwise it takes effect
-on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+`kilocode/kilo-auto/balanced` is Kilo Gateway's balanced smart-routing tier. Kilo
+Gateway decides which upstream model serves each request.
 
-## Setup
+At startup OpenClaw lists the models from Kilo Gateway. Use any of them as
+`kilocode/<upstream-id>`, for example `kilocode/anthropic/claude-sonnet-4` or
+`kilocode/openai/gpt-5.5`. Run `/models kilocode` to see the list.
 
-<Steps>
-  <Step title="Create an account">
-    Go to [app.kilo.ai](https://app.kilo.ai), sign in or create an account, then generate an API key.
-  </Step>
-  <Step title="Run onboarding">
-    ```bash
-    openclaw onboard --auth-choice kilocode-api-key
-    ```
+If the list is unavailable, check that your key is valid and your Kilo account
+has the models enabled.
 
-    Or set the environment variable directly:
+## Request behavior
 
-    ```bash
-    export KILOCODE_API_KEY="<your-kilocode-api-key>" # pragma: allowlist secret
-    ```
+Requests send an `X-KILOCODE-FEATURE` header (default `openclaw`). Override it
+with the `KILOCODE_FEATURE` env var.
 
-  </Step>
-  <Step title="Verify the model is available">
-    ```bash
-    openclaw models list --provider kilocode
-    ```
-  </Step>
-</Steps>
-
-Onboarding preserves your model entries and leaves generated catalog rows to discovery. With `models.mode: "replace"`, it also writes the built-in catalog because that mode skips discovery.
-
-## Default model and catalog
-
-The default model is `kilocode/kilo-auto/balanced`, Kilo Gateway's balanced smart-routing tier.
-OpenClaw does not publish a task-to-upstream-model mapping for it; routing behind
-`kilo-auto/balanced` is owned by Kilo Gateway.
-
-At startup OpenClaw queries `GET https://api.kilo.ai/api/gateway/models` and combines a nonempty public list
-with the static routing entry. The static catalog contains only
-`kilocode/kilo-auto/balanced` (`Auto Balanced`, `input: ["text", "image"]`, `reasoning: true`,
-`contextWindow: 1000000`, `maxTokens: 65536`).
-
-Any model on the gateway is addressable as `kilocode/<upstream-id>` (for example
-`kilocode/anthropic/claude-sonnet-4`, `kilocode/openai/gpt-5.5`). Run `/models kilocode` or
-`openclaw models list --provider kilocode` to see the full discovered list.
-
-## Config example
-
-```json5
-{
-  env: { vars: { KILOCODE_API_KEY: "<your-kilocode-api-key>" } }, // pragma: allowlist secret
-  agents: {
-    defaults: {
-      model: { primary: "kilocode/kilo-auto/balanced" },
-    },
-  },
-}
-```
-
-## Behavior notes
-
-<AccordionGroup>
-  <Accordion title="Transport and compatibility">
-    Kilo Gateway is OpenRouter-compatible, so it uses the proxy-style OpenAI-compatible request
-    path rather than native OpenAI request shaping (no `store`, no OpenAI reasoning-effort payload).
-
-    - Gemini-backed Kilo refs stay on the proxy-Gemini path: OpenClaw sanitizes Gemini thought
-      signatures there but does not enable native Gemini replay validation or bootstrap rewrites.
-    - Requests use a Bearer token built from your API key.
-
-  </Accordion>
-
-  <Accordion title="Stream wrapper and reasoning">
-    The Kilo stream wrapper adds an `X-KILOCODE-FEATURE` request header (default `openclaw`,
-    override with the `KILOCODE_FEATURE` env var) and normalizes reasoning-effort payloads for
-    models that support it.
-
-    <Warning>
-    `kilocode/kilo-auto/balanced` and `x-ai/*` refs skip reasoning-effort injection. Use a concrete
-    model ref such as `kilocode/anthropic/claude-sonnet-4` if you need reasoning support.
-    </Warning>
-
-  </Accordion>
-
-  <Accordion title="Troubleshooting">
-    - If model discovery fails, OpenClaw reports an unavailable catalog refresh. It does not replace the failed request with static rows or turn an empty response into `kilocode/kilo-auto/balanced`.
-    - Confirm your API key is valid and that your Kilo account has the desired models enabled.
-    - When Gateway runs as a daemon, make `KILOCODE_API_KEY` available to that process (for example in `~/.openclaw/.env` or via `env.shellEnv`).
-
-  </Accordion>
-</AccordionGroup>
-
-## Related
-
-<CardGroup cols={2}>
-  <Card title="Model selection" href="/concepts/model-providers" icon="layers">
-    Choosing providers, model refs, and failover behavior.
-  </Card>
-  <Card title="Configuration reference" href="/gateway/configuration-reference" icon="gear">
-    Full OpenClaw configuration reference.
-  </Card>
-  <Card title="Kilo Gateway" href="https://app.kilo.ai" icon="arrow-up-right-from-square">
-    Kilo Gateway dashboard, API keys, and account management.
-  </Card>
-</CardGroup>
+<Warning>
+`kilocode/kilo-auto/balanced` and `x-ai/*` refs do not receive your reasoning
+effort. Use a concrete model ref such as `kilocode/anthropic/claude-sonnet-4`
+if you need reasoning control.
+</Warning>

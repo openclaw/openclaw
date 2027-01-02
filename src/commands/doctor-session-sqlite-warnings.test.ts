@@ -136,6 +136,31 @@ it("retains large diagnostic inventories in both status categories", async () =>
   });
 });
 
+it("reports header-identity imports as historical once the migration validated", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const { manifest, manifestPath } = createSessionSqliteMigrationRun(state.env, [
+      { agentId: "main", storePath, sqlitePath: state.path("agent.sqlite") },
+    ]);
+    const message = `${path.join(state.sessionsDir(), "old.jsonl")}: Header session ID new differs from filename ID old; using the header identity and preserving the original.`;
+    manifest.completedAt = manifest.startedAt;
+    Object.assign(manifest.targets[0]!, {
+      validationBeforeArchive: "passed",
+      issues: [{ code: "transcript_filename_mismatch", message }],
+    });
+    const notice = `${storePath}: [transcript_filename_mismatch] ${message}`;
+    for (const failed of [false, true]) {
+      if (failed) {
+        manifest.failedAt = manifest.startedAt;
+      }
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+      const { warnings, historicalNotices } = readSessionSqliteMigrationStatus(state.env);
+      expect(failed ? warnings : historicalNotices).toEqual([notice]);
+      expect(failed ? historicalNotices : warnings).toEqual([]);
+    }
+  });
+});
+
 it("keeps cleanup import proof after resolved warnings disappear", async () => {
   const { store, manifestPath, manifest } = await createVerifiedRecoveryStore();
   manifest.targets[0]!.issues.push(active(store.transcriptPath, "agent:main:main"));

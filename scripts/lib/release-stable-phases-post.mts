@@ -424,7 +424,7 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
       `Publish parent ${publishId} concluded ${String(parent.conclusion)}.`,
       [
         shellCommand("gh", ["run", "view", publishId, "--repo", state.repo, "--log-failed"]),
-        "# allow_failed_publish_recovery=true requires verified npm + Docker publication; follow Stable main closeout in docs/reference/RELEASING.md.",
+        "# allow_failed_publish_recovery=true requires verified npm + Docker publication; follow Stable main closeout in contributing/reference/RELEASING.md.",
         ctx.resume("closeout"),
       ],
     );

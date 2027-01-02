@@ -10,7 +10,6 @@ import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import type { GetReplyOptions } from "../auto-reply/get-reply-options.types.js";
 import type { InternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
 import { readReplySourceInput } from "../auto-reply/reply/reply-source-binding.js";
-import { clearConfigCache } from "../config/config.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
@@ -93,7 +92,6 @@ afterEach(async () => {
     () => {
       dispatchInboundMessageMock.mockReset();
       testState.sessionStorePath = undefined;
-      clearConfigCache();
     },
   );
 });

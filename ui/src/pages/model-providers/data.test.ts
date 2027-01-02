@@ -544,3 +544,41 @@ it("lists agents with their own utility model or fallbacks and what they select"
     { agentId: "backup", label: "backup", model: undefined, fallbacks: ["a/b", "c/d"] },
   ]);
 });
+
+it("scans authored keys once per roster and respects the first matching entry", () => {
+  let scans = 0;
+  const entries = new Proxy<Record<string, unknown>>(
+    {
+      Forge: { utilityModel: "a/b" },
+      forge: { utilityModel: "shadowed" },
+      Scout: null,
+      scout: { utilityModel: "also shadowed" },
+      " helper ": { utilityModel: "invalid key" },
+      Constructor: { utilityModel: "blocked" },
+      get unused() {
+        throw new Error("Unrequested config entry");
+      },
+      backup: { utilityModel: { fallbacks: ["c/d"] } },
+    },
+    {
+      ownKeys(target) {
+        scans++;
+        return Reflect.ownKeys(target);
+      },
+    },
+  );
+  const config = { agents: { entries } };
+  const agents = ["backup", "scout", "helper", "constructor", " FORGE "].map((id) => ({ id }));
+  expect(listAgentUtilityOverrides(config, agents)).toEqual([
+    { agentId: "backup", label: "backup", model: undefined, fallbacks: ["c/d"] },
+    { agentId: " FORGE ", label: " FORGE ", model: "a/b", fallbacks: [] },
+  ]);
+  expect(scans).toBe(1);
+
+  delete entries.Forge;
+  expect(listAgentUtilityOverrides(config, agents).map((entry) => entry.model)).toEqual([
+    undefined,
+    "shadowed",
+  ]);
+  expect(scans).toBe(2);
+});

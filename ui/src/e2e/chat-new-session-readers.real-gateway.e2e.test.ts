@@ -1,4 +1,3 @@
-import { createServer } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import type {
@@ -6,12 +5,12 @@ import type {
   RequestFrame,
   ResponseFrame,
 } from "../../../packages/gateway-protocol/src/schema/frames.js";
-import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
-import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
+import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
@@ -24,50 +23,35 @@ const suite = createControlUiE2eSuite({
   name: "A brand-new chat through a real Gateway",
   startServerBeforeBrowser: true,
   async startServer() {
-    const provider = await reserveTestPortListener({
-      offsets: [0],
-      createListener: () =>
-        createServer((request, response) => {
-          request.resume();
-          request.once("end", () => {
-            if (request.method !== "POST" || request.url !== "/v1/responses") {
-              response.writeHead(404).end();
-              return;
-            }
-            writeOpenAiResponsesText(response, {
-              text: "First reply.",
-              messageId: "new-chat-message",
-              responseId: "new-chat-response",
-            });
-          });
-        }),
-    });
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        async () => {
-          provider.listener.closeAllConnections();
-          await provider.releaseListener();
-        },
-        () => provider.claim.release(),
-      );
-    try {
-      instance = await createChatGatewayInstance({
-        name: "new-chat-readers",
-        provider: "new-chat-fixture",
-        identity: "New chat fixture",
-        model: "echo",
-        apiKey: "synthetic-unused-key",
-        baseUrl: `http://127.0.0.1:${provider.claim.port}/v1`,
-        models: [{ id: "echo", name: "Echo" }],
+    const provider = await listenChatProvider((request, response) => {
+      request.resume();
+      request.once("end", () => {
+        if (request.method !== "POST" || request.url !== "/v1/responses") {
+          response.writeHead(404).end();
+          return;
+        }
+        writeOpenAiResponsesText(response, {
+          text: "First reply.",
+          messageId: "new-chat-message",
+          responseId: "new-chat-response",
+        });
       });
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    });
+    const server = await startChatGatewayServer(
+      () =>
+        createChatGatewayInstance({
+          name: "new-chat-readers",
+          provider: "new-chat-fixture",
+          identity: "New chat fixture",
+          model: "echo",
+          apiKey: "synthetic-unused-key",
+          baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+          models: [{ id: "echo", name: "Echo" }],
+        }),
+      provider.cleanup,
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -89,7 +73,9 @@ suite.define(() => {
             let historyHold: Promise<void> | undefined;
             await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
               const server = socket.connectToServer();
+              const observedFrames = new ControlUiWebSocketFrames();
               socket.onMessage((message) => {
+                observedFrames.sent(message);
                 const frame: GatewayFrame = JSON.parse(String(message));
                 if (frame.type === "req") {
                   if (frame.method === "chat.send") {
@@ -100,13 +86,20 @@ suite.define(() => {
                 server.send(message);
               });
               server.onMessage(async (message) => {
-                const frame: GatewayFrame = JSON.parse(String(message));
-                const request = frame.type === "res" ? pending.get(frame.id) : undefined;
-                if (frame.type === "res" && request) {
-                  responses.push({ method: request.method, response: frame });
-                  if (historyHold && request.method === "sessions.messages.subscribe") {
-                    await historyHold;
+                const observed = observedFrames.received(message);
+                const request = observed?.responseId ? pending.get(observed.responseId) : undefined;
+                const hold =
+                  request?.method === "sessions.messages.subscribe" ? historyHold : undefined;
+                if (observed?.complete) {
+                  const frame: GatewayFrame = JSON.parse(observed.text);
+                  if (frame.type === "res" && request) {
+                    responses.push({ method: request.method, response: frame });
                   }
+                }
+                // Hold every part on the same promise, so a later reply cannot
+                // overtake a partially delivered subscription response.
+                if (hold) {
+                  await hold;
                 }
                 socket.send(message);
               });

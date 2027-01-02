@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { beforeAll, vi } from "vitest";
 import type {
   ControlUiHost,
   ControlUiReplacement,
@@ -6,6 +6,11 @@ import type {
   ControlUiViewContext,
 } from "../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../app/context.ts";
+import { loadViewScope } from "./control-ui-view.solid.tsx";
+
+beforeAll(async () => {
+  await loadViewScope.preload();
+});
 
 export function createInertViewHost(signal: AbortSignal): ControlUiHost {
   return {

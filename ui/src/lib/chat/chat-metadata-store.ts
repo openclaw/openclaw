@@ -60,6 +60,9 @@ function metadataEntryFor(
         delayMs = 0,
       }: ChatMetadataInvalidation = {},
     ) => {
+      if (cache && !sessionOnly && commandsChanged) {
+        delete cache.startupCommands;
+      }
       const invalidated = Array.from(entries.values()).filter(
         (entry) =>
           (!matchesCatalog || matchesCatalog(entry.scope)) &&
@@ -349,8 +352,16 @@ export function beginChatMetadataPublication(
 ) {
   const entry = metadataEntryFor(client, scope);
   const { isCurrent, publish } = preparePublication(entry);
-  notifyChatMetadataListeners(entry, { type: "loading" });
-  return { isCurrent, publish };
+  notifyChatMetadataListeners(entry, { type: "loading", startup: true });
+  return {
+    isCurrent,
+    publish,
+    publishWorkerProfile(profileId: string) {
+      if (isCurrent()) {
+        notifyChatMetadataListeners(entry, { type: "worker-profile", profileId });
+      }
+    },
+  };
 }
 
 export function retireChatMetadataRefresh(client: GatewayBrowserClient, scope: ChatMetadataParams) {

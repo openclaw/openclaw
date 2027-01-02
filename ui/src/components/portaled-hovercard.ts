@@ -397,6 +397,21 @@ export function createPortaledHovercardOwner(
       observePresentation();
     },
 
+    moveToTrigger(trigger: HTMLElement): void {
+      const card = portal.card;
+      if (!card) {
+        return;
+      }
+      stopAim();
+      portal.clearClose();
+      portal.markTrigger(trigger);
+      cardAnchor = trigger;
+      trigger.setAttribute("aria-controls", card.id);
+      trigger.setAttribute("aria-expanded", "true");
+      card.scrollTop = 0;
+      portal.position();
+    },
+
     mount(
       anchor: HTMLElement,
       card: HTMLDivElement,
@@ -423,7 +438,7 @@ export function createPortaledHovercardOwner(
         portal.reset();
         return;
       }
-      const position = () => positionPortaledHovercard(anchor, card, placement);
+      const position = () => positionPortaledHovercard(cardAnchor ?? anchor, card, placement);
       positionCard = position;
       let frame: number | null = null;
       const schedulePosition = () => {
@@ -440,7 +455,7 @@ export function createPortaledHovercardOwner(
           schedulePosition();
           return;
         }
-        for (let node: Element | null = anchor; node; node = composedParent(node)) {
+        for (let node: Element | null = cardAnchor; node; node = composedParent(node)) {
           if (node === source) {
             schedulePosition();
             return;

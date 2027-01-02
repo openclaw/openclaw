@@ -6,6 +6,7 @@ import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/gener
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { PreparedModelRuntimePluginGenerationSupersededError } from "./prepared-model-runtime-admission-errors.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import {
@@ -17,7 +18,10 @@ import {
   capturePreparedModelRuntimeCatalog,
   withPreparedModelRuntimePolicyConfig,
 } from "./prepared-model-runtime.capture.js";
-import { isPreparedModelRuntimeMissingOwnerError } from "./prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimeCatalogSupersededError,
+} from "./prepared-model-runtime.errors.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
@@ -168,11 +172,11 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
             runOutsidePluginRuntimeGenerationScope(() => acquire(unpinnedOptions)),
           ));
     } catch (error) {
-      // A selected generation was captured before execution, so no model or tool work is
-      // pinned to it yet. Admitted generations (explicit or inherited scope) never leave.
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
-        provenance !== "run" ||
+        (provenance === "ephemeral" &&
+          (selectedPluginGeneration ||
+            !(error instanceof PreparedModelRuntimeCatalogSupersededError))) ||
         (!selectedPluginGeneration &&
           (options.pluginGeneration || getPreparedModelRuntimePluginGeneration()))
       ) {
@@ -181,6 +185,9 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       assertAdmission();
       // Discarding a stale selection does not use up the fresh admission's own retry.
       if (attempt === (selectedPluginGeneration ? 2 : 1)) {
+        if (provenance === "ephemeral") {
+          throw error;
+        }
         throw new PreparedModelRuntimePublicationSupersededError(
           "Model runtime changed during both preparation attempts; retry the request",
           { cause: error },
@@ -358,8 +365,13 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         (generationAuthorityOwner &&
           (generationAuthorityOwner.needsRefresh || !requestedGenerationIsCurrent)))
     ) {
-      throw new PreparedModelRuntimePublicationSupersededError(
-        `prepared model runtime plugin generation was superseded for ${input.agentDir}`,
+      throw new PreparedModelRuntimePluginGenerationSupersededError(
+        input.agentDir,
+        !generationAuthorityOwner
+          ? "owner_missing"
+          : generationAuthorityOwner.needsRefresh
+            ? "refresh_required"
+            : "generation_mismatch",
       );
     }
 

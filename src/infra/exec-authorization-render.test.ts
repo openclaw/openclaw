@@ -129,6 +129,22 @@ describe("exec authorization renderer", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "renders only the verified home script operand",
+    async () => {
+      const { dir, env } = executableEnv("sh");
+      const home = path.join(dir, "with space");
+      fs.mkdirSync(home);
+      const script = makeExecutable(home, "task.sh");
+      const options = { ...env, HOME: home };
+      const command = renderOk(await render("sh ~/task.sh", "enforced", ["allowlist"], options));
+      expect(command).toContain("'" + script + "'");
+      expect((await render("sh ~/task.sh ~/other", "enforced", ["allowlist"], options)).ok).toBe(
+        false,
+      );
+    },
+  );
+
   it("fails closed when shell-wrapper safe-bin rewrites would need outer quote escaping", async () => {
     const dir = path.join(makeExecApprovalsTempDir(), "safe bin dir");
     fs.mkdirSync(dir);
@@ -146,6 +162,16 @@ describe("exec authorization renderer", () => {
       await expect(
         render("tr sh -c 'id' | tr a b", "safeBins", ["safeBins", "safeBins"], makePathEnv(dir)),
       ).resolves.toEqual({ ok: true, command: `${dir}/tr sh -c 'id' | ${dir}/tr a b` });
+    },
+  );
+  it.skipIf(process.platform === "win32")(
+    "keeps the shell entry point and a blank argument in enforced execution",
+    async () => {
+      const dir = makeExecApprovalsTempDir();
+      fs.symlinkSync(makeExecutable(dir, "busybox"), path.join(dir, "sh"));
+      await expect(
+        render("sh echo '' report", "enforced", ["allowlist"], makePathEnv(dir)),
+      ).resolves.toEqual({ ok: true, command: `${dir}/sh echo '' report` });
     },
   );
 });

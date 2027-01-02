@@ -17,7 +17,10 @@ import {
   buildInterSessionPromptContext,
   readInterSessionPromptEnvelope,
 } from "../../../sessions/input-provenance.js";
-import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
+import {
+  isDispatchedUserTurnFallback,
+  readRecordingDestination,
+} from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { McpToolCatalogDiagnostic } from "../../agent-bundle-mcp-catalog.types.js";
@@ -103,10 +106,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   workspaceMemoryPath?: string;
   projectMemoryBudget?: ProjectMemoryBudget;
   hasBaselineTools: () => boolean;
-  applyPromptBuildToolsAllow: (
-    toolsAllow: string[] | undefined,
-    pruneForDecision?: boolean,
-  ) => string[];
+  applyPromptBuildToolsAllow: (toolsAllow: string[] | undefined) => string[];
   registerSystemPromptTransform?: (
     transform: (prompt: string) => string,
     options: { replacesBase: boolean },
@@ -192,16 +192,20 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     activeAbortSignal,
   );
   assertHostActive?.();
-  const hasAuthorizedHooks = input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx);
+  const hookRunner = input.hookRunner;
+  const toolAuthorityFingerprint =
+    !preserveExactPrompt && hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx)
+      ? attempt.toolAuthorityFingerprint?.trim()
+      : undefined;
   const hasPendingActionInstructions = Boolean(
-    input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx, "required-actions") ||
+    hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx, "required-actions") ||
     hookResult?.hasPendingNonPromptBuildContext ||
     input.orphanRepair?.messageEntry,
   );
 
   const effectiveToolsAllow = hookResult?.toolsAllow;
   const skipDecisionPrefilter =
-    preserveExactPrompt ||
+    !toolAuthorityFingerprint ||
     !assertHostActive ||
     !activeAbortSignal ||
     attempt.supportsTurnScopedToolRestrictions !== true ||
@@ -213,10 +217,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     effectiveToolsAllow !== undefined ||
     hasPendingActionInstructions ||
     !input.hasBaselineTools();
-  let decisionPrefilter: DecisionPrefilterResult = {
-    shouldPruneTools: false,
-    status: "skipped",
-  };
+  let decisionPrefilter: DecisionPrefilterResult = "skipped";
   if (!skipDecisionPrefilter && assertHostActive && activeAbortSignal) {
     decisionPrefilter = await evaluateAttemptDecisionToolPrefilter({
       config: readConfig(),
@@ -239,28 +240,19 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   }
   activeAbortSignal?.throwIfAborted();
   assertHostActive?.();
-  logDecisionToolPrefilter({ effect: decisionPrefilter.status });
-  const callableToolNames = input.applyPromptBuildToolsAllow(
-    effectiveToolsAllow,
-    decisionPrefilter.shouldPruneTools,
-  );
+  logDecisionToolPrefilter({ effect: decisionPrefilter });
+  const callableToolNames = input.applyPromptBuildToolsAllow(effectiveToolsAllow);
   if (input.prepareSystemPrompt) {
     const preparedSystemPrompt = await input.prepareSystemPrompt(systemPromptText);
     if (preparedSystemPrompt !== systemPromptText) {
       setSystemPrompt(preparedSystemPrompt);
     }
   }
-  const hookRunner = input.hookRunner;
-  if (
-    !preserveExactPrompt &&
-    hasAuthorizedHooks &&
-    attempt.toolAuthorityFingerprint &&
-    assertHostActive
-  ) {
+  if (toolAuthorityFingerprint && assertHostActive) {
     await beforePrompt?.();
   }
   const authorizedHookResult =
-    preserveExactPrompt || !hookRunner || !attempt.toolAuthorityFingerprint || !assertHostActive
+    !hookRunner || !toolAuthorityFingerprint || !assertHostActive
       ? undefined
       : await hookRunner.runAuthorizedPromptBuild(
           {
@@ -277,9 +269,10 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
               : input.workspaceMemoryPath,
           },
           {
-            toolAuthorityFingerprint: attempt.toolAuthorityFingerprint,
-            activeToolNames: callableToolNames,
-            pluginToolRoutes: hasAuthorizedHooks ? input.getPluginToolRoutes?.() : undefined,
+            toolAuthorityFingerprint,
+            activeToolNames: decisionPrefilter === "text-only" ? [] : callableToolNames,
+            pluginToolRoutes:
+              decisionPrefilter === "text-only" ? undefined : input.getPluginToolRoutes?.(),
             assertHostActive,
             projectMemoryBudget,
           },
@@ -396,13 +389,16 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
 
 type PromptContextAttempt = Pick<
   EmbeddedRunAttemptParams,
+  | "bashElevated"
   | "config"
   | "contextTokenBudget"
   | "currentInboundContext"
   | "currentInboundEventKind"
+  | "execOverrides"
   | "internalEvents"
   | "fallbackActive"
   | "runtimeContextFragments"
+  | "sessionForkRequest"
   | "sessionId"
   | "sessionKey"
   | "sessionTarget"
@@ -424,6 +420,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
   executionHost?: boolean;
+  sandboxAvailable?: boolean;
   attempt: PromptContextAttempt;
   capabilityToolNames: ReadonlySet<string>;
   boundaryTimezone?: string;
@@ -451,7 +448,10 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     input.preparedUserTurnMessage as { timestamp?: unknown } | undefined
   )?.timestamp;
   const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(input.messages);
-  let sessionMessages = normalizeAssistantReplayContent(heartbeatFiltered);
+  let sessionMessages = normalizeAssistantReplayContent(
+    heartbeatFiltered,
+    input.isRawModelRun ? undefined : input.preparedUserTurnMessage,
+  );
   if (sessionMessages !== heartbeatFiltered || sessionMessages.length < input.messages.length) {
     input.replaceSessionMessages(sessionMessages);
   } else {
@@ -478,6 +478,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     promptToolResultAggregateMaxChars,
     createToolResultPromptProjectionState(input.toolResultPromptProjectionState),
+    true,
   );
   const { aggregatePressureEngaged } = promptToolResultTruncation;
   sessionMessages = promptToolResultTruncation.messages;
@@ -518,7 +519,10 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     effectivePrompt: input.prompt.effectivePrompt,
     transcriptPrompt: input.prompt.effectiveTranscriptPrompt,
     fragments: eventFragments,
-    allowRuntimeOnly: !attempt.suppressNextUserMessagePersistence,
+    allowRuntimeOnly:
+      !attempt.suppressNextUserMessagePersistence &&
+      (attempt.skipPreparedUserTurnMessage ||
+        !readRecordingDestination(attempt.userTurnTranscriptRecorder)),
   });
   const promptForSession = promptSubmission.prompt;
   const promptForModel = isDispatchedCanonicalFallback
@@ -539,12 +543,17 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       : undefined;
   const systemPromptForHook = input.systemPromptText;
   const runtimeFacts =
-    input.isRawModelRun || attempt.operation === "settled-tool-finalization"
+    input.isRawModelRun ||
+    attempt.operation === "settled-tool-finalization" ||
+    attempt.sessionForkRequest?.cachedReply
       ? []
       : await buildRuntimeFactsContext({
           capabilityToolNames: input.capabilityToolNames,
           executionHost: input.executionHost,
+          sandboxAvailable: input.sandboxAvailable,
           cfg: attempt.config ?? {},
+          execOverrides: attempt.execOverrides,
+          bashElevated: attempt.bashElevated,
           userMessage: attempt.skipPreparedUserTurnMessage
             ? undefined
             : attempt.userTurnTranscriptRecorder?.message,
@@ -630,8 +639,6 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     ...(runtimeContextMessageForCurrentTurn ? { runtimeContextMessageForCurrentTurn } : {}),
     runtimeContextFragments: contextFragments,
-    runtimeContextForHistory: (history: readonly unknown[]) =>
-      contextFragmentsFor(omitCarriedSnapshots(history)),
     systemPromptForHook,
   };
 }

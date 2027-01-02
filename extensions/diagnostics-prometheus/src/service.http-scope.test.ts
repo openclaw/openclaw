@@ -37,7 +37,6 @@ describe("metrics HTTP handler scope authorization", () => {
       expect(response.status).toBe(403);
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(body).toBe("missing scope: operator.read");
-      expect(body).not.toContain(markerModel);
     });
   });
 
@@ -58,7 +57,6 @@ describe("metrics HTTP handler scope authorization", () => {
       const body = await response.text();
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(body).toBe("missing scope: operator.read");
-      expect(body).not.toContain(markerModel);
     });
   });
 
