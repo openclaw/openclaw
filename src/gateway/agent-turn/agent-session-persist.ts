@@ -1,5 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
+import { rebindDurableAcpSessionMetaAfterReset } from "../../acp/runtime/session-meta-reset.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import { clearCommittedSessionResetRuntimeState } from "../../auto-reply/reply/session-reset-cleanup.js";
 import { mergeSessionEntry, type SessionEntry } from "../../config/sessions.js";
@@ -270,7 +272,33 @@ export async function persistAgentSessionPhase(
             }
             return next;
           },
-          afterEntryMutation: ({ nextEntry }) => params.onSessionCommitted?.(nextEntry),
+          afterEntryMutation: async (mutation, source) => {
+            params.onSessionCommitted?.(mutation.nextEntry);
+            const previousRevision = mutation.previousEntry?.lifecycleRevision;
+            const nextRevision = mutation.nextEntry.lifecycleRevision;
+            if (previousRevision && nextRevision && nextRevision !== previousRevision) {
+              const [meta] = await readAcpSessionMetaForEntries({
+                entries: [
+                  {
+                    sessionKey: params.canonicalSessionKey,
+                    agentId: params.sessionAgentId,
+                    entry: mutation.previousEntry,
+                  },
+                ],
+                cfg: params.cfg,
+              });
+              if (meta) {
+                await rebindDurableAcpSessionMetaAfterReset({
+                  agentId: params.sessionAgentId,
+                  sessionKey: params.canonicalSessionKey,
+                  context: source,
+                  entry: mutation.nextEntry,
+                  meta,
+                  assertCurrent: params.assertAdmissionCurrent,
+                });
+              }
+            }
+          },
         });
         persisted = reset.nextEntry;
         const cleanup = () =>
