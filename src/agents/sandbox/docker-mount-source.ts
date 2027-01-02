@@ -8,7 +8,11 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { restrictedShellObjectKey } from "../../state/restricted-shell-write.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
-import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
+import {
+  getSandboxHostPathPolicyKey,
+  isSandboxHostPathAbsolute,
+  normalizeSandboxHostPath,
+} from "./host-paths.js";
 import {
   normalizeMountContainerPath,
   sandboxMountOptionsReadOnly,
@@ -206,7 +210,9 @@ export function assertDockerBindsCurrent(
     if (
       mounts &&
       (bind.file === undefined || !bind.ordinaryDirectory || actual) &&
-      (actual?.type !== "bind" || !actual.writable || actual.source !== bind.source)
+      (actual?.type !== "bind" ||
+        !actual.writable ||
+        getSandboxHostPathPolicyKey(actual.source) !== getSandboxHostPathPolicyKey(bind.source))
     ) {
       throw unverifiedDockerBind(bind);
     }

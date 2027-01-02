@@ -34,6 +34,7 @@ import {
   dockerPersistentTargetToEngineTarget,
 } from "./docker-persistent-target.js";
 import { hashTextSha256 } from "./hash.js";
+import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import {
   compareSandboxMountPlan,
   prepareSandboxMountPlan,
@@ -207,7 +208,9 @@ export async function checkDockerBindReceipts(
     if (mount.type !== "bind" || !mount.writable) {
       continue;
     }
-    const entry = hashTextSha256(JSON.stringify([state.id, mount.source, mount.destination]));
+    const entry = hashTextSha256(
+      JSON.stringify([state.id, getSandboxHostPathPolicyKey(mount.source), mount.destination]),
+    );
     const views = files.filter((file) => file.destination === mount.destination);
     const bind = views[0];
     if (bind?.file === undefined) {

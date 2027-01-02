@@ -736,22 +736,36 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       "/tmp/podman-machine-default",
     ]);
   });
+
+  const workspaceNamespace = (source: string) =>
+    resolveDockerSourceNamespace.mockResolvedValue([
+      { type: "bind", source, destination: workspaceDir, writable: true },
+    ]);
+
+  it("starts and reuses a writable Docker bind when Windows source casing changes", async () => {
+    workspaceNamespace("C:/Users/Example/project");
+    prepareCreation(true);
+    await ensure();
+
+    spawnState.inspectRunning = false;
+    spawnState.mounts = JSON.stringify([mount("C:/users/example/project", "/workspace")]);
+    await expect(ensure()).resolves.toMatchObject(allocatedContainer());
+    spawnState.mounts = JSON.stringify([mount("C:/Users/EXAMPLE/project", "/workspace")]);
+    await expect(ensure()).resolves.toMatchObject(allocatedContainer());
+    expect(calls("create")).toHaveLength(1);
+    expect(calls("start")).toHaveLength(2);
+  });
+
   it.each(["Docker source change", "Podman tmpfs removal"])(
     "preserves hot %s and replaces it only after stopping",
     async (change) => {
       const podman = change === "Podman tmpfs removal";
       const source = podman ? workspaceDir : "/host/first";
-      const namespace = (mountSource: string) =>
-        vi
-          .mocked(resolveDockerSourceNamespace)
-          .mockResolvedValue([
-            { type: "bind", source: mountSource, destination: workspaceDir, writable: true },
-          ]);
       if (podman) {
         cfg.backend = "podman";
         cfg.docker.tmpfs = ["/workspace/cache:rw"];
       } else {
-        namespace(source);
+        workspaceNamespace(source);
       }
       const params = podman ? podmanParams() : containerParams();
       prepareCreation(true);
@@ -765,7 +779,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         cfg.docker.tmpfs = [];
       } else {
         recordContainer(cfg, { lastUsedAtMs: Date.now(), configHash: firstHash });
-        namespace("/host/second");
+        workspaceNamespace("/host/second");
       }
       spawnState.calls.length = 0;
       await expect(ensure(params)).rejects.toThrow(
