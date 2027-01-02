@@ -24,42 +24,43 @@ import {
   type SeriesPoint,
 } from "./systems-telemetry.ts";
 
-const FLEET_SKELETON_STATS = [
-  "systems-skeleton__stat--short",
-  "systems-skeleton__stat--short",
-  "systems-skeleton__stat--medium",
-  "systems-skeleton__stat--wide",
-  "systems-skeleton__stat--wide",
-] as const;
+const FLEET_SKELETON_STAT_WIDTHS = ["52px", "52px", "96px", "136px", "136px"] as const;
+const fleetSkeletonBar = (width: string) => ({
+  display: "block",
+  width,
+  "max-width": "100%",
+  height: "1lh",
+});
 
-export function FleetSkeleton(props: { compact?: boolean }) {
+export function FleetSkeleton(props: { controller: Systems; compact?: boolean }) {
   return (
     <div class="systems-fleet" aria-busy="true">
       <Show
         when={!props.compact}
         fallback={<div class="systems-band skeleton" aria-hidden="true" />}
       >
-        <div class="systems-band systems-band--skeleton" aria-hidden="true">
-          <dl class="systems-band__stats">
-            <For each={FLEET_SKELETON_STATS}>
-              {(sizeClass) => (
+        <div class="systems-band systems-band--skeleton">
+          <dl class="systems-band__stats" aria-hidden="true">
+            <For each={FLEET_SKELETON_STAT_WIDTHS}>
+              {(width) => (
                 <div>
                   <dt>
-                    <span class="skeleton systems-skeleton__label">&nbsp;</span>
+                    <span class="skeleton skeleton-line" style={fleetSkeletonBar("56px")} />
                   </dt>
                   <dd class="systems-num">
-                    <span class={["skeleton", "systems-skeleton__stat", sizeClass]}>&nbsp;</span>
+                    <span class="skeleton skeleton-line" style={fleetSkeletonBar(width)} />
                   </dd>
                 </div>
               )}
             </For>
           </dl>
           <div class="systems-band__chart">
-            <div class="systems-band__caption">
-              <span class="skeleton systems-skeleton__caption">&nbsp;</span>
-              <span class="skeleton systems-skeleton__peak">&nbsp;</span>
+            <div class="systems-band__caption" aria-hidden="true">
+              <span class="skeleton skeleton-line" style={fleetSkeletonBar("240px")} />
+              <span class="skeleton skeleton-line" style={fleetSkeletonBar("110px")} />
             </div>
-            <div class="systems-chart skeleton" style={{ height: "56px" }} />
+            <div class="systems-chart skeleton" style={{ height: "56px" }} aria-hidden="true" />
+            <HistoryError controller={props.controller} />
           </div>
         </div>
       </Show>
