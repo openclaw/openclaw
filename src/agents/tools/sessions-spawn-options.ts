@@ -8,6 +8,7 @@ import type {
   registerSubagentRun,
 } from "../subagents/registry/subagent-registry.js";
 import type { InProcessGatewayCaller } from "./in-process-gateway.js";
+import type { VisibleChildModelCatalogLoader } from "./sessions-spawn-visible-thinking.js";
 
 export type SessionsSpawnToolOptions = {
   callGateway?: InProcessGatewayCaller;
@@ -37,6 +38,7 @@ export type SessionsSpawnToolOptions = {
   expectedParentSessionId?: string;
   independent?: boolean;
   signal?: AbortSignal;
+  loadModelCatalog?: VisibleChildModelCatalogLoader;
   assertActive?: () => void;
 } & SpawnedToolContext;
 
