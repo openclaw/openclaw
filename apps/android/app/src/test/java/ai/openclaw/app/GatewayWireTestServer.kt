@@ -188,6 +188,8 @@ internal class GatewayWireRequest(
                   details.expectedProtocol?.let { put("expectedProtocol", JsonPrimitive(it)) }
                   details.minimumProbeProtocol?.let { put("minimumProbeProtocol", JsonPrimitive(it)) }
                   details.clawhubWarning?.let { put("warning", JsonPrimitive(it)) }
+                  details.clawhubTrustCode?.let { put("clawhubTrustCode", JsonPrimitive(it)) }
+                  details.savedPluginId?.let { put("persistence", JsonObject(mapOf("operation" to JsonPrimitive("install"), "pluginId" to JsonPrimitive(it)))) }
                   details.missingScope?.let { put("missingScope", JsonPrimitive(it)) }
                   put("requiredScopes", JsonArray(details.requiredScopes.map(::JsonPrimitive)))
                   details.retryAfterMs?.let { put("retryAfterMs", JsonPrimitive(it)) }

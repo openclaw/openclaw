@@ -1,9 +1,9 @@
 import { Show, createSignal } from "solid-js";
-import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatComposerContextEnglish } from "../../../i18n/locales/en-chat-composer-context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { CompactionStatus } from "../tool-stream-contract.ts";
 
-registerEnglishCatalog(registerChatComposerEnglish);
+registerEnglishCatalog(registerChatComposerContextEnglish);
 
 export type ContextCompactProps = {
   onCompact?: () => void | Promise<unknown>;

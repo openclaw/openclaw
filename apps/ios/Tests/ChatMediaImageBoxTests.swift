@@ -90,7 +90,7 @@ struct ChatMediaImageBoxTests {
         window.frame = CGRect(x: 0, y: 0, width: paneWidth, height: 852)
         let row = ChatMessageBubble(
             message: .init(role: role, content: [attachment], timestamp: nil),
-            style: .standard, markdownVariant: .standard, displayOptions: [], showsAssistantAvatar: false,
+            style: .standard, markdownVariant: .standard, displayOptions: [],
             contextWindowTokens: nil, userMessageExpanded: false, onToggleUserMessageExpanded: {},
             inlineWidgetScope: .init(
                 modelID: ObjectIdentifier(window),
@@ -142,7 +142,7 @@ struct ChatMediaImageBoxTests {
         for message in [user, restored] {
             let photo = try #require(ChatUserImageSource(message.content[0]))
             #expect(photo.local?.data == bytes)
-            #expect(photo.loadID == "sent:phone.jpg:-1")
+            #expect(photo.loadID.hasPrefix("sent:"))
             #expect(message.content[0].content?.stringValue == bytes.base64EncodedString())
             #expect(message.content[1].localImageData == nil)
             #expect(ChatUserImageSource(message.content[1])?.loadID == "media://inbound/confirmed.jpg")
@@ -624,12 +624,23 @@ final class TranscriptImageShareTests: XCTestCase {
             window.rootViewController = nil
             previous?.makeKey()
         }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = OpenClawChatMediaCache(directoryURL: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func scope(_ binding: String) -> OpenClawChatImageScope {
+            OpenClawChatImageScope(memory: cache.decodedImages) { artifact in
+                OpenClawChatMediaCacheKey(
+                    gatewayID: "home", credentialBinding: binding, sessionKey: "main", agentID: "main",
+                    artifactID: artifact, variant: .intermediate)
+            }
+        }
         func portrait() -> ChatMediaImageAttachment {
             ChatMediaImageAttachment(
                 artifactId: id,
                 label: "Portrait",
                 width: nil,
                 height: nil,
+                imageScope: scope("a"),
                 resolverReady: false,
                 load: { _ in nil })
         }
@@ -658,6 +669,78 @@ final class TranscriptImageShareTests: XCTestCase {
         reopened.view.layoutIfNeeded()
         let height = reopened.sizeThatFits(in: proposal).height
         XCTAssertEqual(height, 320, accuracy: 0.5, "Remounted portrait before bytes arrive")
+        XCTAssertNotNil(ChatImageViewerSources.view(for: id)?.image)
+        XCTAssertNil(scope("b").tile(id).image)
+        _ = try await cache.clear()
+        XCTAssertNil(scope("a").tile(id).image)
+    }
+
+    func testAliasedConfirmationAndRemovalUpdateMemoryCache() async throws {
+        let scope = OpenClawChatImageScope(memory: OpenClawChatImageMemory()) { id in
+            .init(
+                gatewayID: "home",
+                credentialBinding: "a",
+                sessionKey: "main",
+                agentID: "main",
+                artifactID: id,
+                variant: .intermediate)
+        }
+        let photos = [UInt8(1), 2].map { byte in
+            OpenClawChatMessageContent.sentAttachment(
+                type: "image", mimeType: "image/jpeg", fileName: "photo.jpg", data: Data([byte]), durationSeconds: nil)
+        }
+        var confirmed = (1...2).map { index in
+            OpenClawChatMessageContent(
+                type: "image",
+                mimeType: "image/jpeg",
+                fileName: "photo.jpg",
+                url: "media://inbound/photo-\(index).jpg",
+                sizeBytes: 1)
+        }
+        ChatMessagePhotoAlbum.preservePreviewIDs(in: &confirmed, from: photos)
+        let first = try XCTUnwrap(ChatUserImageSource(photos[0]))
+        let second = try XCTUnwrap(ChatUserImageSource(photos[1]))
+        XCTAssertNotEqual(first.loadID, second.loadID)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80)).image { _ in }
+        scope.tile(first.loadID).store(image)
+        scope.tile(second.loadID).store(image, isPreview: true)
+        let source = try XCTUnwrap(ChatUserImageSource(confirmed[1]))
+        XCTAssertEqual(source.memoryAlias, second.loadID)
+        let started = expectation(description: "Confirmed photo requested")
+        var update: (@MainActor @Sendable (OpenClawChatImageUpdate) async -> Void)?
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func photo() -> ChatMediaImageAttachment {
+            ChatMediaImageAttachment(
+                artifactId: source.loadID, label: "Photo", width: 80, height: 80,
+                imageScope: scope, memoryAlias: source.memoryAlias, resolverReady: false, load: { _ in nil })
+        }
+        let host = UIHostingController(rootView: photo().environment(\.openClawChatGateway, ChatGatewayResources(
+            owner: ObjectIdentifier(window), isResolverReady: { false }, faviconContext: { nil },
+            loadFavicon: { _ in nil }, resolveWidgetResource: { _, _ in nil }, loadMedia: { _, _, _ in nil },
+            displayImage: { _, _, receive in
+                update = receive
+                started.fulfill()
+                return true
+            })))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        await fulfillment(of: [started], timeout: 3)
+        XCTAssertNotNil(ChatImageViewerSources.view(for: source.loadID)?.image)
+        let receive = try XCTUnwrap(update)
+        await receive(.removed)
+        let reopened = UIHostingController(rootView: photo())
+        window.rootViewController = reopened
+        reopened.view.layoutIfNeeded()
+        XCTAssertNil(ChatImageViewerSources.view(for: source.loadID)?.image)
+        XCTAssertNotNil(scope.tile(first.loadID).image)
     }
 
     func testUndecodableManagedOriginalShowsTheViewerFailure() async throws {

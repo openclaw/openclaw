@@ -21,7 +21,11 @@ import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
 import type { TranscriptPart } from "../chat-thread-incremental.ts";
-import { persistedMessageEntryId, rawMessageTimestamp } from "../chat-thread-items.ts";
+import {
+  persistedMessageEntryId,
+  rawMessageTimestamp,
+  readPendingSendStatus,
+} from "../chat-thread-items.ts";
 import {
   type buildCachedChatItems,
   findLiveStreamIndex,
@@ -40,11 +44,11 @@ import {
 } from "../chat-turn-presentation.ts";
 import { readLiveTerminalRevision } from "../terminal-message-identity.ts";
 import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
-import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
 import {
   isVisibleChatStream,
+  prepareChatStreamRender,
   projectChatPositions,
   type ChatPositionIndex,
 } from "./chat-position-projection.ts";
@@ -74,6 +78,7 @@ type TranscriptIndex = Readonly<{
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
+  pendingSends: readonly NonNullable<ReturnType<typeof readPendingSendStatus>>[];
   positionIndex: ChatPositionIndex;
   rows: readonly TranscriptRow<ChatRenderItem>[];
   liveItem?: StreamOwner;
@@ -502,6 +507,7 @@ export function projectTranscriptIndex(
         messageRowKeysById: joinMaps(parts.map((part) => part.messageRowKeysById)),
         transcriptMessageKeys: joinMaps(parts.map((part) => part.transcriptMessageKeys)),
         loadedReplySources: joinMaps(parts.map((part) => part.loadedReplySources)),
+        pendingSends: parts.flatMap((part) => part.pendingSends),
         positionIndex: {
           markers: parts.flatMap((part) => part.positionIndex.markers),
           markerIdsByMessageId: joinMaps(
@@ -521,6 +527,7 @@ export function projectTranscriptIndex(
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
+    const pendingSends: NonNullable<ReturnType<typeof readPendingSendStatus>>[] = [];
     const rows: TranscriptRow<ChatRenderItem>[] = [];
     const seenLive = liveFrames.get(sharedExpansion) ?? new Set<string>();
     liveFrames.set(sharedExpansion, seenLive);
@@ -597,6 +604,11 @@ export function projectTranscriptIndex(
                 messageId: source.key,
                 senderLabel,
               });
+            } else if (group.role === "user") {
+              const pending = readPendingSendStatus(source.message);
+              if (pending) {
+                pendingSends.push(pending);
+              }
             }
           }
         }
@@ -612,6 +624,7 @@ export function projectTranscriptIndex(
       messageRowKeysById,
       transcriptMessageKeys,
       loadedReplySources,
+      pendingSends,
       positionIndex,
       rows,
       liveItem: chain.live?.item,

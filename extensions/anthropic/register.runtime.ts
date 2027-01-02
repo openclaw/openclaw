@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   OpenClawPluginApi,
+  PluginServiceSchedulerV1,
   ProviderAuthContext,
   ProviderResolveDynamicModelContext,
   ProviderNormalizeResolvedModelContext,
@@ -33,6 +34,7 @@ import {
   supportsClaudeNativeMaxEffort,
   supportsClaudeNativeXhighEffort,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createClaudeCodeVersionRequirement } from "./claude-code-version-requirement.js";
 import { buildAnthropicCliBackend } from "./cli-backend.js";
@@ -48,13 +50,20 @@ import {
   normalizeAnthropicProviderConfigForProvider,
 } from "./config-defaults.js";
 import {
+  hasStartedFastModeAnswers,
   resolveFastModeSupport,
+  retryFastModeSaves,
   setLearnedFastModeUnsupported,
+  startLearnedFastModeUnsupported,
+  stopLearnedFastModeUnsupported,
   whenFastModeAnswersLoaded,
 } from "./fast-mode-policy.js";
-import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
+import {
+  createFastModeUnsupportedAnswers,
+  createFastModeUnsupportedModels,
+} from "./fast-mode-unsupported.js";
 import { resolveModelProfileClasses } from "./model-profile-policy.js";
-import { ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS } from "./model-profiles/modern-output-limit.generated.js";
+import { ANTHROPIC_MODERN_PROFILE_DEFAULTS } from "./model-profiles/modern-output-limit.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createAnthropicAuthMethods, createAnthropicProvider } from "./provider-contract-api.js";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
@@ -238,7 +247,7 @@ function buildAnthropicForwardCompatModel(
     },
     contextWindow: resolveAnthropicFixedContextWindow(provider, trimmedModelId) ?? 200_000,
     maxTokens: isAnthropic128kOutputModel(trimmedModelId)
-      ? ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS
+      ? ANTHROPIC_MODERN_PROFILE_DEFAULTS.generation.maxOutputTokens
       : 64_000,
     ...(unreleasedGeneration
       ? { params: { canonicalModelId: resolveAnthropicUnreleasedCanonicalModelId(lower) } }
@@ -346,12 +355,13 @@ function normalizeAnthropicResolvedModel(
       },
     };
   }
+  const { maxOutputTokens } = ANTHROPIC_MODERN_PROFILE_DEFAULTS.generation;
   if (
     model.maxTokensSource !== "configured" &&
     isAnthropic128kOutputModel(contractModelId) &&
-    !(model.maxTokens >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS)
+    !(model.maxTokens >= maxOutputTokens)
   ) {
-    patch.maxTokens = ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS;
+    patch.maxTokens = maxOutputTokens;
   }
   if (supportsAnthropicNativeMaxEffort(contractModelId)) {
     const current = model.thinkingLevelMap;
@@ -570,6 +580,8 @@ export function buildAnthropicProvider(): ProviderPlugin {
   };
 }
 
+const fastModeUnsupportedAnswers = createFastModeUnsupportedAnswers();
+
 export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   const version = createClaudeCodeVersionProbe(api);
   const identity = createClaudeCodeVersionRequirement({
@@ -579,26 +591,58 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     warn: (message) => api.logger.warn?.(message),
   });
   api.registerCliBackend(buildAnthropicCliBackend(version));
-  setLearnedFastModeUnsupported(
-    createFastModeUnsupportedModels({
-      openStore: () =>
-        api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
-      warn: (message) => api.logger.warn?.(message),
-    }),
-  );
+  let scheduler: PluginServiceSchedulerV1 | undefined;
+  const fastModeUnsupported = createFastModeUnsupportedModels({
+    answers: fastModeUnsupportedAnswers,
+    openStore: () =>
+      api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
+    warn: (message) => api.logger.warn?.(message),
+    stopped: () => scheduler?.signal.aborted === true,
+  });
+  setLearnedFastModeUnsupported(fastModeUnsupported);
+  const waitForAnswers = async () => {
+    const serving =
+      !hasStartedFastModeAnswers() && fastModeUnsupported.live() ? fastModeUnsupported : undefined;
+    if ((await serving?.ready()) && serving?.live()) {
+      setLearnedFastModeUnsupported(serving);
+      return;
+    }
+    await whenFastModeAnswersLoaded(serving);
+  };
+  api.registerService({
+    apiVersion: 2,
+    id: "anthropic-fast-mode-answers",
+    start: (ctx) => {
+      scheduler = ctx.scheduler;
+      startLearnedFastModeUnsupported(fastModeUnsupported);
+      const loading = ctx.scheduler.schedule({
+        id: "load",
+        delayMs: 0,
+        everyMs: 30_000,
+        run: () =>
+          waitForAbortSignal(
+            ctx.scheduler.signal,
+            fastModeUnsupported.ready().then((readable) => readable && loading.cancel()),
+          ),
+      });
+    },
+    stop: () => stopLearnedFastModeUnsupported(fastModeUnsupported),
+  });
   api.registerProvider({
     ...buildAnthropicProvider(),
     wrapStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
         runtime.createAnthropicClaudeCodeIdentityWrapper(
-          runtime.wrapAnthropicProviderStream(ctx),
+          runtime.wrapAnthropicProviderStream(ctx, waitForAnswers),
           identity,
         ),
       );
       return async (...args) => {
         const stream = await loadStream();
         if (args[0].provider === PROVIDER_ID) {
-          await whenFastModeAnswersLoaded();
+          if (fastModeUnsupportedAnswers.unsaved.size > 0) {
+            retryFastModeSaves(fastModeUnsupported);
+          }
         }
         return stream(...args);
       };

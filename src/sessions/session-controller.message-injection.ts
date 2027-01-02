@@ -16,6 +16,8 @@ import {
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
+import { isDiskFull } from "../config/sessions/storage-wait.js";
+import { withdrawCronReport } from "../infra/agent-run-registry.automation.js";
 import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -586,6 +588,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     return { targetRunId: target.runId, acceptance, outcome };
   }
   const targetRunId = normalizeOptionalString(resolved.backend.runId);
+  withdrawCronReport(targetRunId);
   const userTurnTranscriptRecorder = queueOptions?.userTurnTranscriptRecorder;
   const idempotencyKey = userTurnTranscriptRecorder?.message?.idempotencyKey;
   let admissions = idempotencyKey
@@ -716,7 +719,11 @@ async function beginPreparedReplyMessageInjectionTarget(
         recordParticipant();
         settleAcceptance(true);
         if (result?.transcriptCommit === "unconfirmed") {
-          return { status: "indeterminate", errorMessage: result.errorMessage };
+          return {
+            status: "indeterminate",
+            errorMessage: result.errorMessage,
+            diskFull: isDiskFull(result.cause) || undefined,
+          };
         }
         if (targetRunId) {
           await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(

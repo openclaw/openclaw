@@ -919,7 +919,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     private let thinkingPatchResults: [OpenClawChatModelPatchResult?]
     private let commandResponses: [[OpenClawChatCommandChoice]]
     private let requestHistoryHook: (@Sendable (String) async throws -> Void)?
-    private let liveConnection: Bool?
+    let liveConnection: Mutex<Bool?>
     private let historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)?
     private let fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)?
     private let advertisedMethodHook: (@Sendable (String) async -> Bool?)?
@@ -1011,7 +1011,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.thinkingPatchResults = thinkingPatchResults
         self.commandResponses = commandResponses
         self.requestHistoryHook = requestHistoryHook
-        self.liveConnection = liveConnection
+        self.liveConnection = Mutex(liveConnection)
         self.fetchProgressCardHook = fetchProgressCardHook
         self.advertisedMethodHook = advertisedMethodHook
         self.historyResponseHook = historyResponseHook
@@ -1085,7 +1085,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     }
 
     func hasLiveConnection() async -> Bool? {
-        self.liveConnection
+        self.liveConnection.withLock { $0 }
     }
 
     func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
@@ -4155,6 +4155,133 @@ struct ChatViewModelTests {
         await waitForObservedState { vm.chatLoadFailure == nil }
         #expect(await reads.current() == 3)
         #expect(vm.errorText == nil)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `an open chat catches up by itself after a failed load`(hasMessages: Bool) async {
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                hasMessages ? textHistory(assistantText("Saved reply", at: 1)) : historyPayload(),
+                textHistory(assistantText("Newer reply", at: 2)),
+            ],
+            requestHistoryHook: { _ in
+                if await (2...3).contains(reads.increment()) { throw URLError(.timedOut) }
+            })
+        vm.chatLoadRecoveryDelay = .milliseconds(20)
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure != nil)
+        vm.errorText = nil
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await reads.current() == 2)
+
+        transport.liveConnection.withLock { $0 = false }
+        vm.setComposerPresentationActive(true)
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(await reads.current() == 2)
+
+        transport.liveConnection.withLock { $0 = true }
+        for _ in 0..<200 where vm.chatLoadFailure != nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.chatLoadFailure == nil)
+        #expect(await reads.current() == 4)
+        #expect(vm.errorText == nil)
+        #expect(vm.messages.last?.content.first?.text == "Newer reply")
+    }
+
+    @Test @MainActor func `catching up goes on when only live updates came back`() async {
+        let phase = AsyncCounter()
+        let lateReads = AsyncCounter()
+        let saved = textHistory(assistantText("Saved reply", at: 1))
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [saved, saved, textHistory(assistantText("Newer reply", at: 2))],
+            requestHistoryHook: { _ in
+                if await phase.current() == 2, await lateReads.increment() == 1 { throw URLError(.timedOut) }
+            },
+            setActiveSessionHook: { _ in if await phase.current() == 1 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+        _ = await phase.increment()
+        vm.chatLoadRecoveryDelay = .milliseconds(20)
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure != nil)
+        #expect(vm.liveUpdatesError != nil)
+
+        _ = await phase.increment()
+        vm.setComposerPresentationActive(true)
+        for _ in 0..<200 where vm.chatLoadRecovery != nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await lateReads.current() == 2)
+        #expect(vm.messages.last?.content.first?.text == "Newer reply")
+    }
+
+    @Test @MainActor func `an empty chat says why it was refused after live updates came back`() async {
+        let phase = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            requestHistoryHook: { _ in
+                guard await phase.current() == 2 else { return }
+                throw GatewayResponseError(method: "chat.history", code: "FORBIDDEN", message: "No", details: [:])
+            },
+            setActiveSessionHook: { _ in if await phase.current() == 1 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+        _ = await phase.increment()
+        vm.chatLoadRecoveryDelay = .milliseconds(20)
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.liveUpdatesError != nil)
+
+        _ = await phase.increment()
+        vm.setComposerPresentationActive(true)
+        for _ in 0..<200 where vm.chatLoadRecovery != nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.chatLoadRecovery == nil)
+        #expect(vm.liveUpdatesError == nil)
+        #expect(vm.chatLoadFailure?.reason == .unrecognized)
+        #expect(vm.errorText == "Couldn’t load this chat.")
+    }
+
+    @Test(arguments: [("FORBIDDEN", false), ("UNAVAILABLE", false), ("FORBIDDEN", true)])
+    @MainActor func `a refused chat is not asked for again`(code: String, afterTimeout: Bool) async throws {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in
+                let read = await reads.increment()
+                if read == 2, afterTimeout { throw URLError(.timedOut) }
+                guard read > 1 else { return }
+                throw GatewayResponseError(
+                    method: "chat.history",
+                    code: code,
+                    message: "No",
+                    details: code == "UNAVAILABLE" ? ["retryable": AnyCodable(false)] : [:])
+            })
+        vm.chatLoadRecoveryDelay = .milliseconds(200)
+        vm.setComposerPresentationActive(true)
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        if afterTimeout {
+            let failure = vm.chatLoadFailure
+            let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+            retry()
+            for _ in 0..<100 where vm.chatLoadFailure == failure {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        let asked = await reads.current()
+        #expect(asked == (afterTimeout ? 3 : 2))
+        #expect(vm.chatLoadFailure != nil)
+        #expect(vm.chatLoadRecovery == nil)
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(await reads.current() == asked)
     }
 
     @Test @MainActor func `trying again keeps a reply that started after the failure`() async throws {
@@ -9374,6 +9501,70 @@ struct ChatViewModelTests {
         #expect(await transport.calls.sessionSettingsPatches.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `chats with the same agent share one read until Add opens or the connection changes`() async throws {
+        let reads = AsyncStringRecorder()
+        let catalog = OpenClawChatComposerCapabilityCatalog(
+            sessionSettingsAvailable: true,
+            modelMutationAvailable: true,
+            skillsAvailable: true,
+            permissionMutationAvailable: true)
+        let failed = OpenClawChatComposerCapabilityCatalog(
+            sessionSettingsAvailable: true,
+            modelMutationAvailable: true,
+            skillsAvailable: true,
+            permissionMutationAvailable: true,
+            loadFailureMessage: "Could not load Skills.")
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload()],
+            composerCapabilityCatalogHook: { key, _ in
+                await reads.append(key)
+                return key == "agent:main:broken" || Task.isCancelled ? failed : catalog
+            }))
+        func open(_ key: String) async {
+            vm.switchSession(to: key)
+            await vm.bootstrapTask?.value
+            await vm.loadComposerCapabilities()
+            await waitForObservedState { vm.composerModelMutationAvailable }
+        }
+
+        await open("agent:main:a")
+        let before = await reads.current()
+        #expect(before.last == "agent:main:a")
+        await open("agent:main:b")
+        #expect(await reads.current() == before)
+        #expect(vm.addSnapshot.catalog == catalog)
+
+        await vm.loadComposerCapabilitiesForAdd()
+        #expect(await reads.current() == before + ["agent:main:b"])
+        await vm.loadComposerCapabilitiesForAdd()
+        #expect(await reads.current() == before + ["agent:main:b"])
+
+        await open("agent:main:broken")
+        await vm.loadComposerCapabilitiesForAdd()
+        await open("agent:main:a")
+        let reloaded = before + ["agent:main:b", "agent:main:broken", "agent:main:a"]
+        #expect(await reads.current() == reloaded)
+
+        await open("agent:main:b")
+        await open("agent:main:a")
+        #expect(await reads.current() == reloaded)
+        let closedAdd = Task { await vm.loadComposerCapabilitiesForAdd() }
+        closedAdd.cancel()
+        await closedAdd.value
+        #expect(vm.composerCapabilityErrorMessage == nil)
+        #expect(await reads.current() == reloaded + ["agent:main:a"])
+
+        await open("agent:writer:c")
+        #expect(await reads.current().last == "agent:writer:c")
+
+        transport.emit(.health(ok: false))
+        await waitForObservedState { !vm.composerModelMutationAvailable }
+        let offline = await reads.current().count
+        await open("agent:writer:d")
+        #expect(await reads.current().count > offline)
+    }
+
     @Test func `Add distinguishes unavailable shortcuts from a recoverable catalog failure`() async throws {
         let failed = "Could not load Skills. Try again."
         let catalog = OpenClawChatComposerCapabilityCatalog(
@@ -14296,6 +14487,63 @@ struct ChatViewModelSessionManagementTests {
         await waitForObservedState { vm.errorText != nil }
         #expect(await MainActor.run { vm.sessions.first?.displayName } == "Trip planning")
         #expect(await MainActor.run { vm.errorText } == "Couldn’t update this chat.")
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    @MainActor func `archiving only requests navigation after the current chat is archived`(
+        isCurrent: Bool,
+        refused: Bool) async
+    {
+        for batch in [false, true] {
+            let transport = TestChatTransport(
+                historyResponses: [],
+                setSessionArchivedHook: { key, archived in
+                    #expect(key == "agent:main:side")
+                    #expect(archived)
+                    if refused { throw OpenClawChatTransportSendError.notDispatched }
+                })
+            let originalKey = isCurrent ? "agent:main:side" : "agent:main:topic"
+            let model = OpenClawChatViewModel(sessionKey: originalKey, transport: transport)
+            defer { model.detachTransport() }
+            let side = sessionEntry(key: "agent:main:side", sessionId: "side-session")
+            model.sessions = [side]
+            var archivedCount = 0
+            model.onCurrentSessionArchived = { archivedCount += 1 }
+            if batch {
+                let result = await model.performSessionBatch(sessions: [side], action: .archive)
+                #expect(result.succeededKeys == (refused ? [] : [side.key]))
+            } else {
+                #expect(await model.setSessionArchived(side, archived: true)?.value == !refused)
+            }
+            #expect(model.sessions.contains { $0.key == side.key } == refused)
+            #expect(archivedCount == (isCurrent && !refused ? 1 : 0))
+            #expect(model.sessionKey == (isCurrent && !refused ? model.resolvedMainSessionKey : originalKey))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func `a late archive reply leaves the chat opened after it alone`(isSameAgent: Bool) async {
+        var openedSessions: [String] = []
+        var archivedCount = 0
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:side",
+            transport: TestChatTransport(historyResponses: []),
+            onSessionChanged: { openedSessions.append($0) })
+        defer { model.detachTransport() }
+        model.onCurrentSessionArchived = { archivedCount += 1 }
+        let side = sessionEntry(key: "agent:main:side", sessionId: "side-session")
+        model.sessions = [side]
+        let archive = model.setSessionArchived(side, archived: true)
+        if isSameAgent {
+            model.pendingCachedSelection = ("agent:main:next", Task {})
+        } else {
+            model.detachTransport()
+        }
+        #expect(await archive?.value == true)
+        #expect(model.sessionKey == side.key)
+        #expect(model.pendingCachedSelection?.key == (isSameAgent ? "agent:main:next" : nil))
+        #expect(openedSessions.isEmpty)
+        #expect(archivedCount == 0)
     }
 
     @Test @MainActor func `a failed chat rename keeps newer run activity`() async {

@@ -189,6 +189,7 @@ function execTimedTransactionStep(params: {
   options?: SqliteTransactionOptions;
   sql: string;
   step: SqliteTransactionStep;
+  onNativeCommitError?: (error: unknown) => void;
 }): number {
   const startedAt = Date.now();
   const beginAdmission =
@@ -208,7 +209,12 @@ function execTimedTransactionStep(params: {
         if (beginAdmission) {
           beginImmediateTransaction(params.db, beginAdmission);
         } else {
-          params.db.exec(params.sql);
+          try {
+            params.db.exec(params.sql);
+          } catch (error) {
+            params.onNativeCommitError?.(error);
+            throw error;
+          }
         }
       },
       params.step === "begin" ? "sqlite-begin" : "sqlite-commit",
@@ -374,8 +380,10 @@ function settleSqliteTransactionSync<T>(
   const admissionWaitBefore = timing?.hostAdmissionWaitMs ?? 0;
   const databaseAdmissionWaitBefore = timing?.databaseAdmissionWaitMs ?? 0;
   let commitMs = 0;
-  let commitUncertain = false;
+  let commitStarted = false;
+  let rolledBackFull: unknown;
   const commit = () => {
+    rolledBackFull = undefined;
     const startedAt = Date.now();
     const databaseAdmissionWaitBeforeCommit = timing?.databaseAdmissionWaitMs ?? 0;
     try {
@@ -384,12 +392,18 @@ function settleSqliteTransactionSync<T>(
       } finally {
         diagnostics.prepareCommitMs += Date.now() - startedAt;
       }
-      try {
-        execTimedTransactionStep({ db, diagnostics, options, sql: "COMMIT", step: "commit" });
-      } catch (error) {
-        commitUncertain = !isSqliteFullError(error);
-        throw error;
-      }
+      execTimedTransactionStep({
+        db,
+        diagnostics,
+        options,
+        sql: "COMMIT",
+        step: "commit",
+        onNativeCommitError(error) {
+          if (isSqliteFullError(error) && db.isOpen && !db.isTransaction) {
+            rolledBackFull = error;
+          }
+        },
+      });
     } finally {
       commitMs +=
         Date.now() -
@@ -413,7 +427,7 @@ function settleSqliteTransactionSync<T>(
     }
     assertSyncTransactionResult(result);
     assertTransactionUsable(db);
-    commitUncertain = true;
+    commitStarted = true;
     if (options?.withCommit) {
       assertSyncTransactionResult(options.withCommit(commit));
     } else {
@@ -421,7 +435,11 @@ function settleSqliteTransactionSync<T>(
     }
     return result;
   } catch (error) {
-    abortImmediateTransaction(db, error, commitUncertain);
+    abortImmediateTransaction(
+      db,
+      error,
+      commitStarted && !(rolledBackFull !== undefined && error === rolledBackFull),
+    );
     assertTransactionUsable(db);
     throw error;
   } finally {

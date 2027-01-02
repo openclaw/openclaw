@@ -375,7 +375,7 @@ it("retries signed artifact downloads without forwarding gateway or requester cr
   expect(imageElement()?.getAttribute("src")).toMatch(/^blob:/u);
 });
 
-it("keeps the artifact's source session in its shared image identity", async () => {
+it("reads an inherited image through the fork showing it", async () => {
   const artifactId = crypto.randomUUID();
   const resolveArtifactDownload = vi.fn<NonNullable<ImageRenderOptions["resolveArtifactDownload"]>>(
     async () => ({
@@ -383,21 +383,16 @@ it("keeps the artifact's source session in its shared image identity", async () 
       blob: new Blob(["png"], { type: "image/png" }),
     }),
   );
-  draw(
-    ["agent:main:first", "agent:main:second"].map((sessionKey) => ({
-      artifactId,
-      url: `/api/chat/media/outgoing/${encodeURIComponent(sessionKey)}/fixture/full`,
-    })),
-    { sessionKey: "agent:main:main", resolveArtifactDownload },
-  );
+  draw([{ artifactId, url: managedSource() }], {
+    sessionKey: "agent:main:fork",
+    resolveArtifactDownload,
+  });
   intersections[0]!();
-  intersections[1]!();
   await vi.advanceTimersByTimeAsync(0);
   expect(resolveArtifactDownload.mock.calls.map(([params]) => params.sessionKey)).toEqual([
-    "agent:main:first",
-    "agent:main:second",
+    "agent:main:fork",
   ]);
-  expect(new Set([...container.querySelectorAll("img")].map((image) => image.src)).size).toBe(2);
+  expect(imageElement()?.getAttribute("src")).toMatch(/^blob:/u);
 });
 
 it("keeps an artifact-only viewer rendition alive when its inline tile rerenders and reopens", async () => {

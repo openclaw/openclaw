@@ -1,6 +1,7 @@
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { withNativeSubagentRequest } from "../../plugins/runtime/native-subagent-context.js";
+import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import {
@@ -34,6 +35,7 @@ function requesterState(state: NativeSubagentDispatchState, turn?: CommandUserTu
   const replyOptions = state.params.replyOptions;
   const entry = state.sessionStoreEntry.entry;
   const sessionKey = state.sessionStoreEntry.sessionKey ?? state.sessionKey;
+  const recorder = turn?.userTurnTranscriptRecorder ?? replyOptions?.userTurnTranscriptRecorder;
   return {
     cfg: state.cfg,
     sessionAgentId: state.sessionAgentId,
@@ -41,6 +43,7 @@ function requesterState(state: NativeSubagentDispatchState, turn?: CommandUserTu
     entry,
     runId: turn?.runId ?? replyOptions?.runId,
     operatorAuthority: replyOptions?.operatorAuthority,
+    requesterOrigin: readUserTurnRequesterOrigin(recorder),
     authorizeRequester: () =>
       resolveCommandAuthorizationAsync({
         ctx: state.ctx,
@@ -73,7 +76,6 @@ function requesterState(state: NativeSubagentDispatchState, turn?: CommandUserTu
       assertCurrent();
       await state.turnAdoption?.adopt();
       assertCurrent();
-      const recorder = turn?.userTurnTranscriptRecorder ?? replyOptions?.userTurnTranscriptRecorder;
       if (!entry?.sessionId || !recorder || !(await recorder.resolveMessage())) {
         return false;
       }
