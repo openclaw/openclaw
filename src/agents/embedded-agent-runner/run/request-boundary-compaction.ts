@@ -172,6 +172,7 @@ export function createRequestBoundaryCompaction(params: {
   /** No later turn reads this history, so a summary is worth its wait only when the request needs it. */
   discardsHistory?: boolean;
   savesNotesAfterTurn?: boolean;
+  promptCacheTtl?: unknown;
   timeoutMs: number;
   turnSignal?: AbortSignal;
   savesNotes?: () => boolean;
@@ -445,6 +446,9 @@ export function createRequestBoundaryCompaction(params: {
       }
       return anchor;
     };
+    const leavesReplyRoom = () =>
+      promptTokens + (requiredReplyTokens(window, transport) ?? 0) <=
+      Math.min(contextTokens, window);
     const readOwedNotes = async (
       idle: PromptCacheIdleCompaction | undefined,
       replaced: Awaited<ReturnType<typeof readLastReplyAnchor>>,
@@ -475,14 +479,14 @@ export function createRequestBoundaryCompaction(params: {
       }
       const endedAt = Date.now();
       const lifetimeMs =
-        replaced || promptTokens > window
+        replaced || !leavesReplyRoom()
           ? undefined
           : resolveReplayCacheLifetimeMs({
               model,
               route: { provider: model.provider, model: model.id },
               history: params.session.messages,
               retention: requestOptions.cacheRetention,
-              promptCacheTtl: undefined,
+              promptCacheTtl: params.promptCacheTtl,
             });
       return (result: PromptCacheIdleCompaction["result"]) =>
         appliedIdleSummary({
@@ -569,10 +573,7 @@ export function createRequestBoundaryCompaction(params: {
         return false;
       }
       memoryCheckpointed = true;
-      const fits =
-        route !== undefined ||
-        promptTokens + (requiredReplyTokens(window, transport) ?? 0) <=
-          Math.min(contextTokens, window);
+      const fits = route !== undefined || leavesReplyRoom();
       const outcome = await runCompactionMemoryCheckpoint({
         checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(route, fits)),
         assertActive,

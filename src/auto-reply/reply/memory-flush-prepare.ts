@@ -186,11 +186,20 @@ export async function prepareMemoryFlushAttempt(params: {
     ) {
       throw new Error("Notes from before the reset can only be saved for the owner of this chat.");
     }
-    const summarized = await openSummarizedHistory(
-      sessionEntry,
-      followupRun.run.workspaceDir,
-      params.abortSignal,
-    );
+    const warm =
+      params.recoveryContextTokenBudget === undefined &&
+      owed !== undefined &&
+      Date.now() < owed.expiresAt &&
+      owed.route.provider === selection.provider &&
+      owed.route.model === selection.model;
+    const summarized =
+      warm || chatWasReset || isToolsMemoryFlushPlan(plan)
+        ? await openSummarizedHistory(
+            sessionEntry,
+            followupRun.run.workspaceDir,
+            params.abortSignal,
+          )
+        : undefined;
     if (chatWasReset && summarized === null) {
       release();
       return null;
@@ -199,11 +208,7 @@ export async function prepareMemoryFlushAttempt(params: {
       throw new Error("Notes are due for a history before the reset that cannot be read.");
     }
     const cached =
-      params.recoveryContextTokenBudget === undefined &&
-      owed !== undefined &&
-      Date.now() < owed.expiresAt &&
-      owed.route.provider === selection.provider &&
-      owed.route.model === selection.model &&
+      warm &&
       summarized &&
       readToolCheckpointSource(summarized[sessionManagerReadTranscriptBranch]()).pin !== undefined;
     params.assertCurrent();
