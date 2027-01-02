@@ -137,6 +137,17 @@ function isSkippedPrRun(run) {
   return run.event === "pull_request" && run.status === "completed" && run.conclusion === "skipped";
 }
 
+// An approval-gated PR run (conclusion action_required) carries no gate evidence:
+// CI has not started because a maintainer must first approve the workflow run.
+function isUnevaluatedPrRun(run) {
+  return (
+    isSkippedPrRun(run) ||
+    (run.event === "pull_request" &&
+      run.status === "completed" &&
+      run.conclusion === "action_required")
+  );
+}
+
 function observeCiRun(run) {
   const previous = run && observedCiRuns.get(run.id);
   const active = Array.from(observedCiRuns.values()).filter((observed) => !observed.skipped);
@@ -145,7 +156,7 @@ function observeCiRun(run) {
     (previous &&
       (run.run_number !== previous.run_number || run.run_attempt < previous.run_attempt)) ||
     (run &&
-      !isSkippedPrRun(run) &&
+      !isUnevaluatedPrRun(run) &&
       active.some((observed) => observed.id !== run.id && observed.run_number >= run.run_number))
   ) {
     throw new GitHubCiEvidenceError("CI returned an older or inconsistent run observation.");
@@ -155,7 +166,7 @@ function observeCiRun(run) {
       id: run.id,
       run_number: run.run_number,
       run_attempt: run.run_attempt,
-      skipped: isSkippedPrRun(run),
+      skipped: isUnevaluatedPrRun(run),
     });
   }
 }
@@ -296,15 +307,16 @@ async function ciState(review) {
   const candidates = observedCiRuns.size > 0 ? await readCiEvidence(discovery) : await discovery;
   // Delayed draft events can create wholly skipped PR runs after runnable CI.
   let run;
+  let completedRunUnevaluated = false;
   for (const candidate of candidates.toSorted(
     (left, right) => right.run_number - left.run_number,
   )) {
-    if (candidate.status === "completed" && !isSkippedPrRun(candidate)) {
+    if (candidate.status === "completed" && !isUnevaluatedPrRun(candidate)) {
       run = candidate;
       break;
     }
     // Completion events can precede the run-list projection. Refresh the exact
-    // run before waiting; skipped entries can also already have a new attempt.
+    // run before waiting; skipped or approval-gated entries can also have a new attempt.
     const observed = observedCiRuns.get(candidate.id);
     if (
       candidate.status !== "completed" &&
@@ -317,9 +329,20 @@ async function ciState(review) {
       candidate,
     );
     observeCiRun(current);
-    if (!isSkippedPrRun(current)) {
+    if (!isUnevaluatedPrRun(current)) {
       run = current;
       break;
+    }
+    // An approval-gated or skipped run can never supply gate evidence. When the
+    // completion binding names this exact run attempt it was still observed, so
+    // reconciliation must stay pending rather than treat it as a missing completion.
+    if (
+      completedRunId &&
+      current.id === completedRunId &&
+      current.run_number === completedRunNumber &&
+      current.run_attempt >= completedAttempt
+    ) {
+      completedRunUnevaluated = true;
     }
   }
   const observed = run && observedCiRuns.get(run.id);
@@ -328,7 +351,9 @@ async function ciState(review) {
     run = current;
   }
   observeCiRun(run);
-  assertCompletedRunObserved(run);
+  if (!(completedRunUnevaluated && !run)) {
+    assertCompletedRunObserved(run);
+  }
   if (!run || run.status !== "completed") {
     return { state: "pending" };
   }

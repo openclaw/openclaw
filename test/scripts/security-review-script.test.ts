@@ -1182,6 +1182,7 @@ describe("combined security review entry point", () => {
     [`GET ${actions}/runs/12`]: skippedRun,
     [`GET ${actions}/runs/12/attempts/1/jobs`]: skippedJobs,
   };
+  const gatedRun = { ...run, id: 13, run_number: 23, conclusion: "action_required" };
   const fallback = { ...run, event: "workflow_dispatch", display_title: `CI release gate ${head}` };
   const skippedFallback = {
     ...skippedRun,
@@ -1349,6 +1350,34 @@ describe("combined security review entry point", () => {
         [],
       );
     });
+
+    it("keeps an approval-gated completed run pending through reconciliation", () => {
+      const result = evaluate(
+        {
+          ...listedRuns([gatedRun]),
+          [`GET ${actions}/runs/13`]: gatedRun,
+        },
+        "enforce",
+        undefined,
+        { id: gatedRun.id, number: gatedRun.run_number, attempt: 1 },
+      );
+      expectReview(result, "pending", 0, []);
+      expect(requestsFor(result, `GET ${actions}/runs/13/attempts/1/jobs`)).toHaveLength(0);
+    });
+
+    it("retries a stale approval-gated completion binding attempt", () => {
+      const result = evaluate(
+        {
+          ...listedRuns([gatedRun]),
+          [`GET ${actions}/runs/13`]: gatedRun,
+        },
+        "enforce",
+        undefined,
+        { id: gatedRun.id, number: gatedRun.run_number, attempt: 2 },
+      );
+      expectReview(result, "failure", 1);
+      expect(result.stderr).toContain("completed CI run is missing");
+    });
   });
 
   it("settles completed CI when the run list still reports its previous attempt in progress", () => {
@@ -1429,6 +1458,15 @@ describe("combined security review entry point", () => {
       { ...skippedRunRoutes, ...listedRuns([skippedRun, run]) },
       "success",
     ),
+    ciCase("approval-gated workflow waits for maintainer approval", {
+      [`GET ${actions}/runs/13`]: gatedRun,
+      ...listedRuns([gatedRun]),
+    }),
+    ciCase(
+      "approval-gated workflow behind runnable CI",
+      { [`GET ${actions}/runs/13`]: gatedRun, ...listedRuns([run, gatedRun]) },
+      "success",
+    ),
     ...[
       { status: "in_progress", conclusion: null, outcome: "pending" },
       { status: "completed", conclusion: "failure", outcome: "failure" },
@@ -1464,6 +1502,25 @@ describe("combined security review entry point", () => {
         ),
       ];
     }),
+    ...[
+      { status: "queued", conclusion: null, outcome: "pending" },
+      { status: "in_progress", conclusion: null, outcome: "pending" },
+      { status: "completed", conclusion: "failure", outcome: "failure" },
+      { status: "completed", conclusion: "success", outcome: "success" },
+    ].map(({ status, conclusion, outcome }) =>
+      ciCase(
+        `approval-gated workflow rerun ${status}${conclusion ? ` ${conclusion}` : ""}`,
+        {
+          ...listedRuns([gatedRun]),
+          [`GET ${actions}/runs/13`]: { ...gatedRun, run_attempt: 2, status, conclusion },
+          [`GET ${actions}/runs/13/attempts/2/jobs`]: {
+            total_count: 1,
+            jobs: [{ ...secondGate, run_id: gatedRun.id, status, conclusion }],
+          },
+        },
+        outcome,
+      ),
+    ),
     ciCase("all workflows skipped", { ...skippedRunRoutes, ...listedRuns([skippedRun]) }),
     ciCase(
       "skipped release gate",
@@ -1990,6 +2047,46 @@ describe("combined security review entry point", () => {
     expect(requestsFor(recovered, jobsPath)).toHaveLength(0);
     expect(requestsFor(recovered, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(1);
     expect(recovered.environment).not.toContain("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=");
+  });
+
+  it("hands approval-gated CI observations to enforcement as unevaluated", () => {
+    const prepared = evaluate(
+      {
+        [`GET ${actions}/runs/13`]: gatedRun,
+        ...listedRuns([gatedRun]),
+        [statusPath]: {
+          responses: [{}, {}, {}, {}, {}, { httpError: 500 }],
+        },
+      },
+      "prepare",
+    );
+    expectReview(
+      prepared,
+      ["pending", "pending", "pending", "pending", "pending"],
+      1,
+      [1_000, 2_000, 4_000],
+    );
+    expect(prepared.output).not.toContain("completed=true");
+    const observations = prepared.output
+      .split("\n")
+      .filter((line) => line.startsWith("ci_observations="));
+    expect(observations).toHaveLength(1);
+    const serialized = observations[0]!.slice("ci_observations=".length);
+    expect(JSON.parse(serialized)).toEqual({
+      head,
+      runs: [{ id: gatedRun.id, run_number: gatedRun.run_number, run_attempt: 1, skipped: true }],
+    });
+
+    const enforced = evaluate(
+      { [`GET ${actions}/runs/13`]: gatedRun, ...listedRuns([gatedRun]) },
+      "enforce",
+      undefined,
+      undefined,
+      serialized,
+    );
+    expectReview(enforced, "pending");
+    expect(requestsFor(enforced, `GET ${actions}/runs/13/attempts/1/jobs`)).toHaveLength(0);
+    expect(enforced.environment).not.toContain("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=");
   });
 
   it.each([
