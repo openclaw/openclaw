@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
 import { installPrivateUpdateHandoffStore } from "../../test/helpers/private-update-handoff-store.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
+import { prepareDoctorCliStartup } from "../cli/run-main-doctor-startup.js";
 import { waitForCliSignalExit, waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { resolveStateDir } from "../config/paths.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
@@ -185,6 +186,57 @@ it("rehearses shared-only schema changes before the shipped package rollback is 
       updateSchemaRehearsal: { runId: f.runId, updaterVersion: "2026.9.2" },
     });
     expect(fs.readFileSync(pathname)).toEqual(before);
+  });
+});
+
+it("checks only shared state for client credentials outside updates", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+    const { path: databasePath } = openOpenClawStateDatabase();
+    const { path: agentPath } = openOpenClawAgentDatabase({ agentId: "main" });
+    await closeOpenClawAgentDatabasesAsync();
+    await closeStateDatabaseForTest();
+    const newer = OPENCLAW_AGENT_SCHEMA_VERSION + 1;
+    withDatabase(agentPath, false, (db) => {
+      db.exec(`PRAGMA user_version = ${newer}`);
+      persistAgentSchemaMetadata(db, "main", newer, OPENCLAW_AGENT_SCHEMA_VERSION);
+    });
+    const checkUnchanged = captureBytes([databasePath, agentPath]);
+    const installation = { root: "/old", version: "2026.10.3", cliVersion: VERSION, databasePath };
+    await withGatewayServiceInstallation({ installation }, async () => {
+      const start = (...flags: string[]) =>
+        prepareDoctorCliStartup(["node", "openclaw", "doctor", ...flags], { json: false });
+      const refusal = /database schema\(s\) are newer than this build/u;
+      await expect(start("--fix")).rejects.toThrow(refusal);
+      for (const flag of ["--client-credentials", "--client-credentials=macos-identity"]) {
+        await expect(start(flag, "--fix", "--non-interactive")).resolves.toMatchObject({
+          handled: false,
+          preflight: { incompatible: [] },
+        });
+      }
+      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+      await expect(start("--client-credentials", "--fix", "--non-interactive")).rejects.toThrow(
+        refusal,
+      );
+    });
+    checkUnchanged();
+
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+    const future = OPENCLAW_STATE_SCHEMA_VERSION + 10;
+    withDatabase(databasePath, false, (db) => {
+      db.exec(`PRAGMA user_version = ${future};
+        UPDATE schema_meta SET schema_version = ${future};`);
+    });
+    const checkFutureState = captureBytes([databasePath, agentPath]);
+    await withGatewayServiceInstallation({ installation }, async () => {
+      await expect(
+        prepareDoctorCliStartup(
+          ["node", "openclaw", "doctor", "--client-credentials", "--fix", "--non-interactive"],
+          { json: false },
+        ),
+      ).rejects.toMatchObject({ incompatibleDatabases: [{ kind: "state" }] });
+    });
+    checkFutureState();
   });
 });
 

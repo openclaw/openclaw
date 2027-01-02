@@ -395,6 +395,7 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
 }
 
 export async function preflightUpdateDoctorCli(options: {
+  clientCredentials?: boolean;
   json?: boolean;
   fullIntegrityCheck?: boolean;
 }) {
@@ -407,8 +408,11 @@ export async function preflightUpdateDoctorCli(options: {
     });
     return undefined;
   }
+  // Native client startup prepares shared state, not agent stores. Updates still cover both.
+  const credentialsOnly =
+    options.clientCredentials && process.env.OPENCLAW_UPDATE_IN_PROGRESS !== "1";
   const serviceSchemas = getGatewayServiceInstallation()
-    ? await prepareDoctorDatabasePreflight()
+    ? await prepareDoctorDatabasePreflight(credentialsOnly ? { scope: "state" } : undefined)
     : undefined;
   const schemas = await guardUpdateDoctorSchemaUpgrade({
     ...options,
