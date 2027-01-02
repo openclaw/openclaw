@@ -7,6 +7,7 @@ import {
   recordUpdateRunOwedStep,
   settleUpdateRunOwedStep,
 } from "../../infra/update-run-ledger.js";
+import { UPDATE_RUN_TEXT_LIMIT } from "../../infra/update-run-limits.js";
 import {
   formatUpdateOwedStep,
   isUpdateOwedStepId,
@@ -83,8 +84,8 @@ export function warnOwedUpdateStep(
     cwd: result.root ?? "",
     durationMs: 0,
     exitCode: 0,
-    advisory: { kind: "recoverable-maintenance", message: formatUpdateOwedStep(step) },
-    ...(recorded ? { warnings: [] } : {}),
+    advisory: { kind: "recoverable-maintenance", message: formatUpdateOwedStep(step, process.env) },
+    warnings: recorded ? [] : [formatUpdateOwedStep(step, {}, UPDATE_RUN_TEXT_LIMIT)],
   });
 }
 

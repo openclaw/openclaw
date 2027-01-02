@@ -12,7 +12,7 @@ import { normalizeUpdateFailureFacts } from "./update-failure-facts.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
 import type { UpdateRunRedactionFacts } from "./update-run-mutation.types.js";
 import { getUpdateRunOmittedStepCount, UPDATE_RUN_TRUNCATED_STEP } from "./update-run-omission.js";
-import { isUpdateOwedStepRow } from "./update-run-owed-step.js";
+import { formatUpdateOwedWarning, isUpdateOwedStepRow } from "./update-run-owed-step.js";
 import { toUpdateRunDriver, type UpdateRunRecord } from "./update-run-record.js";
 import { UpdateRunRecordSchema } from "./update-run-schema.js";
 
@@ -447,6 +447,9 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
         let text = redactSensitiveText(value, { mode: "tools" });
         for (const [pattern, replacement] of redactPaths) {
           text = text.replace(pattern, () => replacement);
+        }
+        if (key === "detail" && text.length > UPDATE_RUN_TEXT_LIMIT) {
+          return formatUpdateOwedWarning(text, {}, UPDATE_RUN_TEXT_LIMIT);
         }
         return truncateUtf16Safe(text, key === "stderrTail" ? 8192 : UPDATE_RUN_TEXT_LIMIT);
       },

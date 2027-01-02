@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { UpdateRunRecord, UpdateRunStep } from "./update-run-record.js";
 
 const OWED_STEP_PREFIX = "finalize:owed:";
@@ -119,9 +120,38 @@ export function owesAutomaticPluginRetry(
   return false;
 }
 
-export function formatUpdateOwedStep(step: Pick<UpdateOwedStep, "id" | "reason">): string {
+export function formatUpdateOwedStep(
+  step: Pick<UpdateOwedStep, "id" | "reason">,
+  env: Record<string, string | undefined> = {},
+  maxLength = Infinity,
+): string {
   const { label, retry } = isUpdateOwedStepId(step.id)
     ? UPDATE_OWED_STEPS[step.id]
     : { label: `Update step ${step.id}`, retry: "Update OpenClaw to a version that retries it." };
-  return `${label} is owed: ${step.reason.replace(/[.\s]+$/u, "")}. ${retry}`;
+  const prefix = `${label} is owed: `;
+  const suffix = `. ${formatRetry(retry, env)}`;
+  const reason = truncateUtf16Safe(step.reason, maxLength - prefix.length - suffix.length);
+  return prefix + reason.replace(/[.\s]+$/u, "") + suffix;
+}
+
+function formatRetry(retry: string, env: Record<string, string | undefined>): string {
+  return retry.replace(/openclaw update(?: repair)?/gu, (command) =>
+    formatRecoveryCommand(command, env),
+  );
+}
+
+export function formatUpdateOwedWarning(
+  warning: string,
+  env: Record<string, string | undefined>,
+  maxLength = Infinity,
+): string {
+  for (const [id, { label, retry }] of Object.entries(UPDATE_OWED_STEPS)) {
+    const prefix = `${label} is owed: `;
+    const suffix = `. ${retry}`;
+    if (warning.startsWith(prefix) && warning.endsWith(suffix)) {
+      const reason = warning.slice(prefix.length, -suffix.length);
+      return formatUpdateOwedStep({ id, reason }, env, maxLength);
+    }
+  }
+  return truncateUtf16Safe(warning, maxLength);
 }
