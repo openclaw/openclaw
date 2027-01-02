@@ -13,8 +13,8 @@ type PluginNotificationDatabase = Pick<
   "plugin_notifications" | "plugin_notification_dismissals" | "plugin_notification_mutes"
 >;
 
-export const MAX_NOTIFICATIONS_PER_PLUGIN = 100;
-export const PLUGIN_INFO_RETENTION_MS = 14 * 24 * 60 * 60_000;
+const MAX_NOTIFICATIONS_PER_PLUGIN = 100;
+const PLUGIN_INFO_RETENTION_MS = 14 * 24 * 60 * 60_000;
 
 export const ensurePluginNotificationSchema = createOpenClawStateSchemaEnsurer({
   table: "plugin_notifications",
@@ -89,15 +89,15 @@ export function publishPluginNotification(
         .select((eb) => eb.fn.countAll<number>().as("count"))
         .where("plugin_id", "=", input.pluginId),
     );
-    if (Number(stored?.count ?? 0) >= MAX_NOTIFICATIONS_PER_PLUGIN) {
+    if ((stored?.count ?? 0) >= MAX_NOTIFICATIONS_PER_PLUGIN) {
       return { status: "full", limit: MAX_NOTIFICATIONS_PER_PLUGIN };
     }
   }
   const alerted = !existing || input.alert;
   const alertedAt = existing
     ? alerted
-      ? Math.max(now, Number(existing.alerted_at_ms) + 1)
-      : Number(existing.alerted_at_ms)
+      ? Math.max(now, existing.alerted_at_ms + 1)
+      : existing.alerted_at_ms
     : now;
   const values = {
     kind: input.kind,

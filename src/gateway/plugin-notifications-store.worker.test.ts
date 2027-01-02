@@ -2,8 +2,6 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
 import {
-  MAX_NOTIFICATIONS_PER_PLUGIN,
-  PLUGIN_INFO_RETENTION_MS,
   clearPluginNotifications,
   dismissPluginNotification,
   publishPluginNotification,
@@ -70,7 +68,7 @@ it("clears a notification together with its dismissals", () => {
 });
 
 it("refuses a new key at the plugin's limit without affecting other plugins", () => {
-  for (let index = 0; index < MAX_NOTIFICATIONS_PER_PLUGIN; index++) {
+  for (let index = 0; index < 100; index++) {
     publishPluginNotification(db, entry({ key: `k${index}` }), 100);
   }
   expect(publishPluginNotification(db, entry({ key: "extra" }), 100)).toMatchObject({
@@ -83,7 +81,7 @@ it("refuses a new key at the plugin's limit without affecting other plugins", ()
 it("expires updates but keeps items that need action", () => {
   publishPluginNotification(db, entry(), 100);
   publishPluginNotification(db, entry({ key: "news", kind: "info" }), 100);
-  const later = 100 + PLUGIN_INFO_RETENTION_MS;
+  const later = 100 + 14 * 24 * 60 * 60_000;
   expect(readPluginNotificationRows(db, later).notifications).toMatchObject([
     { entry_key: "decision:D-1" },
   ]);

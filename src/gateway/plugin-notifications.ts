@@ -118,7 +118,7 @@ function decodeRow(stored: StoredRows["notifications"][number]): Row[] {
   if (!audience || !page) {
     return [];
   }
-  const alertedAt = Number(stored.alerted_at_ms);
+  const alertedAt = stored.alerted_at_ms;
   return [
     {
       id: sha256Hex(JSON.stringify([stored.plugin_id, stored.entry_key, alertedAt])),
@@ -131,7 +131,7 @@ function decodeRow(stored: StoredRows["notifications"][number]): Row[] {
       audienceJson: stored.audience_json,
       page,
       alertedAt,
-      expiresAt: stored.expires_at_ms === null ? null : Number(stored.expires_at_ms),
+      expiresAt: stored.expires_at_ms,
     },
   ];
 }
@@ -263,8 +263,8 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     return [
       ...new Set(
         current.mutes
-          .filter((mute) => options.canonicalProfileId(mute.profile_id) === profileId)
-          .map((mute) => mute.plugin_id),
+          .filter((entry) => options.canonicalProfileId(entry.profile_id) === profileId)
+          .map((entry) => entry.plugin_id),
       ),
     ].toSorted();
   }
@@ -275,7 +275,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     for (const entry of current.dismissals) {
       if (options.canonicalProfileId(entry.profile_id) === viewer.profileId) {
         const key = JSON.stringify([entry.plugin_id, entry.entry_key]);
-        dismissed.set(key, Math.max(dismissed.get(key) ?? 0, Number(entry.dismissed_alert_at_ms)));
+        dismissed.set(key, Math.max(dismissed.get(key) ?? 0, entry.dismissed_alert_at_ms));
       }
     }
     const time = now();
@@ -494,7 +494,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     await enqueue(async () => {
       const current = (rows ??= await load());
       const aliases = current.mutes
-        .map((mute) => mute.profile_id)
+        .map((entry) => entry.profile_id)
         .filter((id) => options.canonicalProfileId(id) === viewer.profileId);
       const profileIds = [...new Set([viewer.profileId, ...aliases])];
       await write<void>((scope) =>
