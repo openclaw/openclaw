@@ -12,7 +12,6 @@ import {
   resolveAutoMediaKeyProviders,
   resolveDefaultMediaModel,
 } from "../../media-understanding/defaults.js";
-import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import { decodeDataUrl } from "../../media/image-data-url.js";
 import { LocalMediaAccessError, openLocalMediaFile } from "../../media/local-media-access.js";
 import {
@@ -50,7 +49,7 @@ import {
   buildMediaReferenceDetails,
   buildTextToolResult,
   normalizeMediaReferenceList,
-  REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+  resolveRemoteMediaDownloadOptions,
   resolveMediaToolSandboxConfig,
   resolveMediaToolInboundRoots,
   resolveMediaToolReferenceAccess,
@@ -473,12 +472,7 @@ export function createImageTool(options?: {
                     localRoots: mediaLocalRoots,
                     inboundRoots: mediaInboundRoots,
                     ssrfPolicy: remoteMediaSsrfPolicy,
-                    ...(isHttpUrl
-                      ? {
-                          readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
-                          bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
-                        }
-                      : {}),
+                    ...(isHttpUrl ? resolveRemoteMediaDownloadOptions(options?.config) : {}),
                     ...(signal ? { requestInit: { signal } } : {}),
                   }),
             };

@@ -90,10 +90,18 @@ it("main schema yields correct hints (samples)", () => {
     memory.search.remote.apiKey agents.entries.*.memory.search.remote.apiKey gateway.auth.token
     models.providers.*.headers.* models.providers.*.localService.env.*
     models.providers.*.request.headers.* models.providers.*.request.proxy.tls.cert
-    proxy.proxyUrl skills.entries.*.apiKey
+    proxy.proxyUrl tools.media.remoteProxyUrl skills.entries.*.apiKey
   `,
   );
   expect(hints["proxy.tls.caFile"]?.sensitive).toBeUndefined();
+});
+
+it("accepts only HTTP(S) forward proxies for remote media tools", () => {
+  const parse = (remoteProxyUrl: string) =>
+    OpenClawSchema.safeParse({ tools: { media: { remoteProxyUrl } } });
+  expect(parse("http://proxy.example.org:3128").success).toBe(true);
+  expect(parse("https://proxy.example.org").success).toBe(true);
+  expect(parse("file:///tmp/proxy").success).toBe(false);
 });
 
 it("tags base-config URL fields that may embed secrets", () => {

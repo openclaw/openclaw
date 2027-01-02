@@ -10,6 +10,7 @@ import { AgentRuntimePolicySchema } from "./zod-schema.agent-entry-base.js";
 import { createAllowDenyChannelRulesSchema } from "./zod-schema.allowdeny.js";
 import { DmConfigSchema } from "./zod-schema.messages.js";
 import { ModelCompatSchema } from "./zod-schema.model-compat.js";
+import { ProxyConfigSchema } from "./zod-schema.proxy.js";
 import { SecretInputSchema } from "./zod-schema.secret-input.js";
 import { sensitive } from "./zod-schema.sensitive.js";
 import { TtsAutoSchema } from "./zod-schema.tts-auto.js";
@@ -644,6 +645,7 @@ const ToolsMediaAudioSchema = ToolsMediaCapabilitySchema.unwrap()
 
 export const ToolsMediaSchema = z
   .strictObject({
+    remoteProxyUrl: ProxyConfigSchema.unwrap().shape.proxyUrl,
     models: z.array(MediaUnderstandingModelSchema).optional(),
     concurrency: z.number().int().positive().optional(),
     image: ToolsMediaCapabilitySchema.optional(),

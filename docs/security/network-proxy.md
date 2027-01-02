@@ -33,6 +33,22 @@ OPENCLAW_PROXY_URL=http://127.0.0.1:3128 openclaw gateway run
 
 To use the variable with an installed service, put it in `$OPENCLAW_STATE_DIR/.env` (default `~/.openclaw/.env`), then reinstall the service. A restart alone does not pick it up.
 
+### Remote PDFs and images
+
+To route only HTTPS downloads by `pdf` and `view_image`, set
+`tools.media.remoteProxyUrl` to an HTTP or HTTPS forward proxy URL.
+Leave it unset to keep the existing download route. This setting does not
+change model requests, local file access, or sandbox restrictions.
+
+If managed routing is active (for example, through `proxy.proxyUrl` or
+`OPENCLAW_PROXY_URL`), leave `tools.media.remoteProxyUrl` unset. With both
+enabled, `pdf` and `view_image` reject remote downloads before connecting.
+
+Use a trusted proxy that checks the destination after DNS resolution and
+blocks private networks. OpenClaw still applies the configured SSRF policy
+to the requested URL and redirects. The explicit proxy requires HTTPS targets
+and rejects redirects to plain HTTP. A failed download does not retry directly.
+
 ### HTTPS proxy endpoint with a private CA
 
 ```yaml
