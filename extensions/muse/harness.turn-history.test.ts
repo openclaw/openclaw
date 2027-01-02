@@ -132,7 +132,13 @@ const harness = createTurnHistoryHarness<
     userTurnTranscriptRecorder: run.promptRecorder,
     onAgentEvent: ({ stream, data }) => {
       if (stream === "assistant") {
-        liveItems.set(data.text, data.itemId);
+        const { sessionId, sessionKey } = run.scope;
+        liveItems.set(data.text, {
+          itemIds: [data.itemId],
+          runId: run.runId,
+          sessionId,
+          sessionKey,
+        });
       }
       shown.push(
         stream === "item" && data.phase === "end" ? `result:${data.toolCallId}` : data.text,
@@ -174,11 +180,19 @@ registerTurnHistoryContract(harness, { steering: false });
 
 it("replaces the live item of each answer with its saved text", async () => {
   const savedItems = new Map<unknown, unknown>();
-  const unsubscribe = onInternalSessionTranscriptUpdate(({ message, assistantItemIds }) => {
-    const { content } = (message ?? {}) as { content?: unknown };
+  const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
+    const { content, __openclaw: meta } = (update.message ?? {}) as {
+      content?: unknown;
+      __openclaw?: { runId?: string };
+    };
     const first: unknown = Array.isArray(content) ? content[0] : undefined;
-    if (assistantItemIds && first && typeof first === "object" && "text" in first) {
-      savedItems.set(first.text, assistantItemIds);
+    if (update.assistantItemIds && first && typeof first === "object" && "text" in first) {
+      savedItems.set(first.text, {
+        itemIds: update.assistantItemIds,
+        runId: meta?.runId,
+        sessionId: update.sessionId,
+        sessionKey: update.sessionKey,
+      });
     }
   });
   try {
@@ -191,11 +205,12 @@ it("replaces the live item of each answer with its saved text", async () => {
     unsubscribe();
   }
   const [first, last] = [liveItems.get("FIRST"), liveItems.get("LAST")];
-  expect(first).toEqual(expect.any(String));
-  expect(last).toEqual(expect.any(String));
-  expect(last).not.toBe(first);
-  expect(savedItems.get("FIRST")).toEqual([first]);
-  expect(savedItems.get("LAST")).toEqual([last]);
+  const complete = { itemIds: [expect.any(String)], runId: expect.any(String) };
+  expect(first).toMatchObject(complete);
+  expect(last).toMatchObject(complete);
+  expect(last).not.toEqual(first);
+  expect(savedItems.get("FIRST")).toEqual(first);
+  expect(savedItems.get("LAST")).toEqual(last);
 });
 
 it("waits for a locked database and then saves the answer once", async () => {
