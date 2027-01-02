@@ -64,6 +64,10 @@ function createRuntimeGateway(): PluginRuntime["gateway"] {
     withSessionFacts: async (select, run) =>
       (await loadGatewayPluginRuntime()).withTrustedPluginSessionFacts(select, run),
     notifyPage: async (params) => (await loadGatewayPluginRuntime()).notifyPluginPage(params),
+    publishNotification: async (params) =>
+      (await loadGatewayPluginRuntime()).publishOwnedPluginNotification(params),
+    clearNotification: async (params) =>
+      (await loadGatewayPluginRuntime()).clearOwnedPluginNotification(params),
     appendAgentMessage: async (params) =>
       (await loadGatewayPluginRuntime()).appendTrustedPluginAgentMessage(params),
     subscribeSessionChanges: subscribeRuntimeSessionChanges,

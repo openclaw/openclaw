@@ -3,7 +3,12 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/types.ts";
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
-import { createMentionsCapability, type MentionsCapability } from "../app/mentions.ts";
+import {
+  createMentionsCapability,
+  createPluginNotificationsCapability,
+  type MentionsCapability,
+  type PluginNotificationsCapability,
+} from "../app/mentions.ts";
 import {
   hasOperatorAdminAccess,
   hasOperatorReadAccess,
@@ -119,6 +124,7 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
 
 export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
+  readonly pluginNotifications: PluginNotificationsCapability;
   #seen: SeenModule.SidebarInboxSeen | null = null;
   readonly #seenLoad: ReturnType<typeof createIdleImport<typeof SeenModule>>;
   readonly #healthyCronJobIds = new Set<string>();
@@ -158,6 +164,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     private readonly onChange: () => void,
   ) {
     this.mentions = createMentionsCapability(sources.gateway, {
+      connectionBootstrap: sources.connectionBootstrap,
+    });
+    this.pluginNotifications = createPluginNotificationsCapability(sources.gateway, {
       connectionBootstrap: sources.connectionBootstrap,
     });
     this.loadedClient = null;
@@ -201,6 +210,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       sources.agents.subscribe(onChange),
       sources.overlays.subscribe(onChange),
       this.mentions.subscribe(onChange),
+      this.pluginNotifications.subscribe(onChange),
       subscribeStoredChatOutboxChanges(onChange),
       subscribeChatOutboxAttentionChanges(onChange),
       listen(document, "visibilitychange", this.#refreshDeferred),
@@ -533,6 +543,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       attention.push(reset);
     }
     const { items: mentions, dismissing } = this.mentions.snapshot;
+    const plugins = this.pluginNotifications.snapshot;
     const pending = mentions.length && dismissing.length ? new Set(dismissing) : null;
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
@@ -546,6 +557,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       ],
       outbox,
       mentions: pending ? mentions.filter((item) => !pending.has(item.id)) : mentions,
+      plugins: plugins.items.filter((item) => !plugins.dismissing.includes(item.id)),
       update,
     });
   }
@@ -1007,6 +1019,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       stop();
     }
     this.mentions.dispose();
+    this.pluginNotifications.dispose();
     this.#seenLoad.dispose();
     this.#seen?.dispose();
   }

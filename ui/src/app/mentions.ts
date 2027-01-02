@@ -3,7 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import type {
   MentionInboxItem,
-  MentionsListResult,
+  PluginNotificationItem,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import {
@@ -18,14 +18,44 @@ import { showToast } from "../lib/toast.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 
-type MentionsSnapshot = {
+type PersonalInboxSnapshot<Item> = {
   phase: "unavailable" | "loading" | "ready" | "error";
-  items: readonly MentionInboxItem[];
+  items: readonly Item[];
+  mutedPlugins: readonly { id: string; name: string }[];
   dismissing: readonly string[];
   error: string | null;
 };
 
+type PersonalInboxListResult<Item> = {
+  gatewayInstanceId: string;
+  revision: number;
+  items: Item[];
+  mutedPlugins?: { id: string; name: string }[];
+};
+
+type PersonalInboxSource = "mentions" | "pluginNotifications";
+
+const NO_ITEMS = { items: [], mutedPlugins: [], dismissing: [] };
+const UNAVAILABLE = { phase: "unavailable", ...NO_ITEMS, error: null } as const;
+
+type PersonalInboxOptions = { connectionBootstrap?: ConnectionBootstrapCoordinator };
+
+export function createMentionsCapability(
+  gateway: ApplicationGateway,
+  options?: PersonalInboxOptions,
+) {
+  return createPersonalInbox<MentionInboxItem>(gateway, "mentions", options);
+}
+
+export function createPluginNotificationsCapability(
+  gateway: ApplicationGateway,
+  options?: PersonalInboxOptions,
+) {
+  return createPersonalInbox<PluginNotificationItem>(gateway, "pluginNotifications", options);
+}
+
 export type MentionsCapability = ReturnType<typeof createMentionsCapability>;
+export type PluginNotificationsCapability = ReturnType<typeof createPluginNotificationsCapability>;
 
 type MentionConnection = {
   retired: boolean;
@@ -43,20 +73,16 @@ type MentionConnection = {
   retryAttempt: number;
 };
 
-export function createMentionsCapability(
+function createPersonalInbox<Item extends { id: string }>(
   gateway: ApplicationGateway,
-  options: { connectionBootstrap?: ConnectionBootstrapCoordinator } = {},
+  source: PersonalInboxSource,
+  options: PersonalInboxOptions = {},
 ) {
-  let snapshot: MentionsSnapshot = {
-    phase: "unavailable",
-    items: [],
-    dismissing: [],
-    error: null,
-  };
+  let snapshot: PersonalInboxSnapshot<Item> = UNAVAILABLE;
   let connection: MentionConnection | null = null;
   let disposed = false;
   const listeners = createChangeListeners();
-  const publish = (patch: Partial<MentionsSnapshot>) => {
+  const publish = (patch: Partial<PersonalInboxSnapshot<Item>>) => {
     snapshot = { ...snapshot, ...patch };
     listeners.publish();
   };
@@ -64,7 +90,7 @@ export function createMentionsCapability(
     !disposed &&
     connection === owner &&
     !owner.retired &&
-    canCallGatewayMethod(gateway.snapshot, "mentions.list", "operator.read") &&
+    canCallGatewayMethod(gateway.snapshot, `${source}.list`, "operator.read") &&
     gateway.snapshot.client === owner.client &&
     gateway.snapshot.hello === owner.hello &&
     gateway.connectionRevision === owner.connectionRevision &&
@@ -72,14 +98,14 @@ export function createMentionsCapability(
 
   const requestSnapshot = async (
     owner: MentionConnection,
-    method: "mentions.list" | "mentions.dismiss",
-    params: { ids?: readonly string[] },
+    method: `${PersonalInboxSource}.${"list" | "dismiss"}` | "pluginNotifications.mute",
+    params: { ids?: readonly string[]; pluginId?: string; muted?: boolean },
   ) => {
     if (!isCurrent(owner)) {
       return;
     }
     try {
-      const result = await owner.client.request<MentionsListResult>(method, params);
+      const result = await owner.client.request<PersonalInboxListResult<Item>>(method, params);
       if (
         !isCurrent(owner) ||
         result.gatewayInstanceId !== owner.gatewayInstanceId ||
@@ -90,7 +116,12 @@ export function createMentionsCapability(
       owner.revision = result.revision;
       owner.refreshRequested &&= owner.requestedRevision > result.revision;
       owner.retryAttempt = 0;
-      publish({ phase: "ready", items: result.items, error: null });
+      publish({
+        phase: "ready",
+        items: result.items,
+        mutedPlugins: result.mutedPlugins ?? [],
+        error: null,
+      });
     } catch (error) {
       if (!isCurrent(owner)) {
         return;
@@ -118,7 +149,7 @@ export function createMentionsCapability(
       publish({
         phase: "error",
         error: formatUiError(error),
-        ...(accessLost ? { items: [], dismissing: [] } : {}),
+        ...(accessLost ? NO_ITEMS : {}),
       });
     }
   };
@@ -138,7 +169,7 @@ export function createMentionsCapability(
           if (snapshot.phase !== "ready") {
             publish({ phase: "loading", error: null });
           }
-          await requestSnapshot(owner, "mentions.list", {});
+          await requestSnapshot(owner, `${source}.list`, {});
         }
       } finally {
         owner.refreshPromise = null;
@@ -187,7 +218,7 @@ export function createMentionsCapability(
       !disposed &&
       sameIdentity &&
       next.selfUser === undefined &&
-      canCallGatewayMethod(next, "mentions.list", "operator.read")
+      canCallGatewayMethod(next, `${source}.list`, "operator.read")
     ) {
       publish({ phase: "loading", dismissing: [], error: null });
       return;
@@ -199,10 +230,10 @@ export function createMentionsCapability(
       !next.hello ||
       !profileId ||
       !gatewayInstanceId ||
-      !canCallGatewayMethod(next, "mentions.list", "operator.read")
+      !canCallGatewayMethod(next, `${source}.list`, "operator.read")
     ) {
       connection = null;
-      publish({ phase: "unavailable", items: [], dismissing: [], error: null });
+      publish(UNAVAILABLE);
       return;
     }
     const owner: MentionConnection = {
@@ -222,7 +253,7 @@ export function createMentionsCapability(
     connection = owner;
     publish({
       phase: "loading",
-      ...(!sameIdentity ? { items: [] } : {}),
+      ...(!sameIdentity ? NO_ITEMS : {}),
       dismissing: [],
       error: null,
     });
@@ -239,12 +270,12 @@ export function createMentionsCapability(
       return;
     }
     const message = readStringValue(payload.errorMessage);
-    if (event.event === "mentions.failed" && message && message.length <= 512) {
+    if (event.event === `${source}.failed` && message && message.length <= 512) {
       showToast({ message, severity: "warning" });
     }
     const revision = payload.revision;
     if (
-      event.event !== "mentions.changed" ||
+      event.event !== `${source}.changed` ||
       typeof revision !== "number" ||
       !Number.isSafeInteger(revision) ||
       revision <= Math.max(owner.revision, owner.requestedRevision)
@@ -273,7 +304,7 @@ export function createMentionsCapability(
       if (
         !owner ||
         !isCurrent(owner) ||
-        !canCallGatewayMethod(gateway.snapshot, "mentions.dismiss", "operator.read")
+        !canCallGatewayMethod(gateway.snapshot, `${source}.dismiss`, "operator.read")
       ) {
         return;
       }
@@ -289,7 +320,7 @@ export function createMentionsCapability(
       }
       publish({ dismissing: [...owner.dismissing], error: null });
       try {
-        await requestSnapshot(owner, "mentions.dismiss", { ids: pendingIds });
+        await requestSnapshot(owner, `${source}.dismiss`, { ids: pendingIds });
       } finally {
         for (const id of pendingIds) {
           owner.dismissing.delete(id);
@@ -299,6 +330,10 @@ export function createMentionsCapability(
         }
       }
     },
+    mutePlugin: async (pluginId: string, muted: boolean) =>
+      connection
+        ? requestSnapshot(connection, "pluginNotifications.mute", { pluginId, muted })
+        : undefined,
     subscribe: listeners.subscribe,
     dispose() {
       disposed = true;

@@ -14,7 +14,6 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["daemon_runtime_pins", []],
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
-  // daemon-runtime-pins-v1
   "2da8e5914c65eb868e035a1ebbab7a104fceca3c4b4c1e44dccd14c3387c3376": [
     "daemon-runtime-pins-v1",
     "126cb31aa1921bcac9c54618fdbb59cc157d4d86a456508eea2879db32a716e0",

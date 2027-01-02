@@ -271,6 +271,7 @@ async function createGatewayKernelWithSdkHost(
     } else {
       closeStartupTrace?.();
       await kernelState?.mentionInbox.dispose();
+      await kernelState?.pluginNotifications.dispose();
       await scheduler.stop();
       await sdkResourceHost.drainWork();
       const cleanupErrors: unknown[] = [];

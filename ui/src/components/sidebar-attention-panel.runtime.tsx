@@ -8,11 +8,17 @@ import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { isCustodianPanelAvailable } from "../app/panel-availability.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
+import { registerPluginNotificationsEnglish } from "../i18n/locales/en-plugin-notifications.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { bindSheetDismissGesture, slideSheetOut } from "../lib/motion/sheet-dismiss.ts";
-import { projectGateway, projectMentions, projectOverlays } from "../lib/reactive/application.ts";
+import {
+  projectGateway,
+  projectMentions,
+  projectPluginNotifications,
+  projectOverlays,
+} from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { createScrollStateRef } from "../lib/reactive/scroll-state.ts";
@@ -49,11 +55,12 @@ import {
 import "../styles/hub-tabs.css";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { canOpenGatewayHealthChat } from "./sidebar-gateway-health.ts";
-import { createSidebarMentionExit } from "./sidebar-inbox-rows.ts";
+import { createSidebarPersonalExit } from "./sidebar-inbox-rows.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
   SidebarIssueItem,
   renderSidebarMentionItem as SidebarMentionItem,
+  renderSidebarPluginNotificationItem as SidebarPluginNotificationItem,
   renderSidebarUpdateSurface as SidebarUpdateSurface,
 } from "./sidebar-issue-item.tsx";
 import { ISSUE_TABS, type IssueTab } from "./sidebar-issues-tabs.ts";
@@ -64,6 +71,7 @@ import "./menu-surface.ts";
 import { Menu, type MenuItem } from "./solid/menu.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
+registerEnglishCatalog(registerPluginNotificationsEnglish);
 export type SidebarAttentionPanelPosition = { left: number } & (
   | { anchor: "top"; top: number }
   | { anchor: "bottom"; bottom: number }
@@ -303,6 +311,9 @@ function SidebarInboxItem(props: {
   dismissOpenedMention: MentionsCapability["dismiss"];
   readContext: () => ApplicationContext;
   isMentionDismissing: (id: string) => boolean;
+  dismissPlugins: (ids: readonly string[]) => void;
+  mutePlugin: (pluginId: string) => void;
+  isPluginDismissing: (id: string) => boolean;
 }) {
   const dismiss = () => {
     for (const dismissal of sidebarInboxEntryDismissals(props.entry)) {
@@ -367,6 +378,23 @@ function SidebarInboxItem(props: {
             onDismiss={() => props.dismissMentions([entry().mention.id])}
             onNavigate={(route, options) => {
               void props.dismissOpenedMention([entry().mention.id]);
+              props.panel.onNavigate(route, options);
+            }}
+          />
+        )}
+      </Match>
+      <Match when={props.entry.type === "plugin" ? props.entry : null}>
+        {(entry) => (
+          <SidebarPluginNotificationItem
+            notification={entry().notification}
+            context={props.readContext()}
+            dismissing={props.isPluginDismissing(entry().notification.id)}
+            onDismiss={() => props.dismissPlugins([entry().notification.id])}
+            onMute={() => props.mutePlugin(entry().notification.page.pluginId)}
+            onNavigate={(route, options) => {
+              if (entry().notification.kind === "info") {
+                props.dismissPlugins([entry().notification.id]);
+              }
               props.panel.onNavigate(route, options);
             }}
           />
@@ -507,11 +535,19 @@ export function SidebarAttentionPanel(
       : [],
   );
   const canDismissShown = createMemo(
-    () => visibleDismissals().length > 0 || mentionDismissals().length > 0,
+    () =>
+      visibleDismissals().length > 0 ||
+      mentionDismissals().length > 0 ||
+      visibleEntries().some((entry) => entry.type === "plugin"),
   );
   const hello = createMemo(() => gateway.read().snapshot.hello);
   const profile = createMemo(() => gateway.read().snapshot.selfUser?.identity?.id);
-  const { exits, dismissMentions, retainExits } = createSidebarMentionExit(
+  const {
+    exits,
+    dismissRows: dismissMentions,
+    retainExits,
+  } = createSidebarPersonalExit(
+    "mention",
     mentionSource,
     focus,
     () => list,
@@ -521,12 +557,33 @@ export function SidebarAttentionPanel(
       profile();
     },
   );
+  const pluginSource = context.sidebarAttention.pluginNotifications;
+  const pluginNotifications = pluginSource && projectPluginNotifications(pluginSource);
+  const pluginExit =
+    pluginSource &&
+    createSidebarPersonalExit(
+      "plugin",
+      pluginSource,
+      focus,
+      () => list,
+      () => {
+        selectedTab();
+        hello();
+        profile();
+      },
+    );
+  const visiblePlugins = createMemo(() =>
+    visibleEntries().flatMap((entry) => (entry.type === "plugin" ? [entry.notification.id] : [])),
+  );
   const dismissShown = () => {
     for (const dismissal of visibleDismissals()) {
       props.onDismiss(dismissal);
     }
     if (mentionDismissals().length > 0) {
       dismissMentions(mentionDismissals());
+    }
+    if (visiblePlugins().length > 0) {
+      pluginExit?.dismissRows(visiblePlugins());
     }
   };
   const headerMenuItems = createMemo((): MenuItem[] => [
@@ -568,6 +625,18 @@ export function SidebarAttentionPanel(
       (mentions.read().error !== null ||
         (mentionsTab() && mentions.read().phase === "unavailable")),
   );
+  const pluginError = createMemo(() =>
+    gateway.read().snapshot.phase === "connected" &&
+    (selectedTab() === "plugins" || selectedTab() === "all")
+      ? (pluginNotifications?.read().error ?? null)
+      : null,
+  );
+  const pluginsLoading = createMemo(
+    () =>
+      selectedTab() === "plugins" &&
+      pluginNotifications?.read().phase === "loading" &&
+      visibleEntries().length === 0,
+  );
   const tabCounts = createMemo(() => sidebarInboxTabCounts(props.entries));
   const panelStyle = createMemo(() => {
     const position = props.panelPosition;
@@ -593,7 +662,9 @@ export function SidebarAttentionPanel(
           currentGateway.snapshot.client?.recoveryScope,
         ),
       }));
-      return retainExits(rows, previous, mentions.read().error !== null);
+      const retained = retainExits(rows, previous, mentions.read().error !== null);
+      const pluginFailed = pluginNotifications?.read().error != null;
+      return pluginExit?.retainExits(retained, previous, pluginFailed) ?? retained;
     },
   );
   return (
@@ -714,6 +785,28 @@ export function SidebarAttentionPanel(
                   </Show>
                 </div>
               </Show>
+              <Show when={pluginError()}>
+                {(error) => (
+                  <div class="sidebar-issues-panel__mentions-note" role="status">
+                    <span>{t("pluginNotifications.error")}</span>
+                    <span>{error()}</span>
+                    <button
+                      ref={focus.ref()}
+                      type="button"
+                      class="sidebar-issues-panel__action"
+                      onClick={() => void pluginSource?.refresh()}
+                    >
+                      {t("pluginNotifications.refresh")}
+                    </button>
+                  </div>
+                )}
+              </Show>
+              <Show when={pluginsLoading()}>
+                <div class="sidebar-issues-panel__loading" role="status">
+                  <span class="btn__spinner" aria-hidden="true" />
+                  <span class="sr-only">{t("pluginNotifications.loading")}</span>
+                </div>
+              </Show>
               <Show when={mentionsLoading() && loadingDue()}>
                 <div class="sidebar-issues-panel__loading" role="status">
                   <span class="btn__spinner" aria-hidden="true" />
@@ -721,15 +814,30 @@ export function SidebarAttentionPanel(
                 </div>
               </Show>
               <Show
-                when={renderedEntries().length === 0 && !mentionsLoading() && !showMentionStatus()}
+                when={
+                  renderedEntries().length === 0 &&
+                  !mentionsLoading() &&
+                  !showMentionStatus() &&
+                  !pluginsLoading() &&
+                  !pluginError()
+                }
               >
                 <div class="sidebar-issues-panel__empty">
                   <span class="sidebar-issues-panel__empty-icon" aria-hidden="true">
                     <Icon name="inbox" />
                   </span>
                   <strong>
-                    {t(mentionsTab() ? "attention.mentions.emptyTitle" : "attention.emptyTitle")}
+                    {t(
+                      mentionsTab()
+                        ? "attention.mentions.emptyTitle"
+                        : selectedTab() === "plugins"
+                          ? "pluginNotifications.emptyTitle"
+                          : "attention.emptyTitle",
+                    )}
                   </strong>
+                  <Show when={selectedTab() === "plugins"}>
+                    <span>{t("pluginNotifications.emptyBody")}</span>
+                  </Show>
                   <Show when={mentionsTab()}>
                     <span>{t("attention.mentions.emptyBody")}</span>
                   </Show>
@@ -754,6 +862,9 @@ export function SidebarAttentionPanel(
                       isMentionDismissing={(id) =>
                         exits().has(id) || mentions.read().dismissing.includes(id)
                       }
+                      dismissPlugins={(ids) => pluginExit?.dismissRows(ids)}
+                      mutePlugin={(pluginId) => void pluginSource?.mutePlugin(pluginId, true)}
+                      isPluginDismissing={(id) => pluginExit?.exits().has(id) ?? false}
                     />
                   </div>
                 )}
@@ -770,6 +881,26 @@ export function SidebarAttentionPanel(
               aria-hidden="true"
             />
           </div>
+          <Show when={selectedTab() === "plugins"}>
+            <For
+              each={pluginNotifications?.read().mutedPlugins ?? []}
+              keyed={(plugin) => plugin.id}
+            >
+              {(plugin) => (
+                <footer class="sidebar-issues-panel__mentions-note">
+                  <span>{t("pluginNotifications.muted", { plugin: plugin().name })}</span>
+                  <button
+                    ref={focus.ref()}
+                    type="button"
+                    class="sidebar-issues-panel__action"
+                    onClick={() => void pluginSource?.mutePlugin(plugin().id, false)}
+                  >
+                    {t("pluginNotifications.unmute", { plugin: plugin().name })}
+                  </button>
+                </footer>
+              )}
+            </For>
+          </Show>
           <Show when={mentionsTab()}>
             <footer class="sidebar-issues-panel__mentions-note">
               <span>{t("attention.mentions.retention")}</span>

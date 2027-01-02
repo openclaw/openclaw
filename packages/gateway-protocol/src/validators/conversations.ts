@@ -290,3 +290,15 @@ export const validateTranscriptsStatusParams = createProtocolValidator(
   S.TranscriptsStatusParamsSchema,
   Checks.isTranscriptsStatusParams,
 );
+export const validatePluginNotificationsListParams = createProtocolValidator(
+  S.PluginNotificationsListParamsSchema,
+  Checks.isPluginNotificationsListParams,
+);
+export const validatePluginNotificationsDismissParams = createProtocolValidator(
+  S.PluginNotificationsDismissParamsSchema,
+  Checks.isPluginNotificationsDismissParams,
+);
+export const validatePluginNotificationsMuteParams = createProtocolValidator(
+  S.PluginNotificationsMuteParamsSchema,
+  Checks.isPluginNotificationsMuteParams,
+);

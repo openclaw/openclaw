@@ -111,6 +111,7 @@ export const GATEWAY_EVENTS = [
   "progressCard.changed",
   "mentions.changed",
   "mentions.failed",
+  "pluginNotifications.changed",
 ];
 
 export function canReadDetailedUpdateMetadata(role: string, scopes: readonly string[]): boolean {

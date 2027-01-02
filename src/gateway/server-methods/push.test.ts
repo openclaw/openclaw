@@ -483,6 +483,7 @@ describe("bound Web Push handlers", () => {
         categories: {
           ...preferences.categories,
           humanMentioned: humanMentioned ?? false,
+          pluginAction: false,
           accountSecurity: true,
         },
         sessionScope: "involving-me",

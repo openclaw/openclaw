@@ -7,7 +7,6 @@ import type { SqliteSchemaInput } from "./sqlite-schema-inputs.mts";
 
 type GeneratedCatalog = {
   id: string;
-  aliases: string[];
   hash: string;
   fingerprint: string;
   catalog: SqliteSchemaCatalog;
@@ -30,7 +29,7 @@ function emitStoreCatalogs(
   const tableIndexes = new Map<string, number>();
   const fullCatalogs: Record<string, { tables: number[]; views: SqliteSchemaCatalog["views"] }> =
     {};
-  const entries = catalogs.map(({ id, aliases, hash, fingerprint, catalog }) => {
+  const entries = catalogs.map(({ id, hash, fingerprint, catalog }) => {
     const references = catalog.tables.map((table) => {
       const key = JSON.stringify(table);
       let index = tableIndexes.get(key);
@@ -42,7 +41,7 @@ function emitStoreCatalogs(
       return index;
     });
     fullCatalogs[hash] = { tables: references, views: catalog.views };
-    return `// ${aliases.join(", ")}\n${JSON.stringify(hash)}: ${JSON.stringify([id, fingerprint, references, catalog.views.map(({ name }) => name)])}`;
+    return `${JSON.stringify(hash)}: ${JSON.stringify([id, fingerprint, references, catalog.views.map(({ name }) => name)])}`;
   });
   const historicalEntries: string[] = [];
   const byFingerprint = new Map(catalogs.map((catalog) => [catalog.fingerprint, catalog]));
@@ -118,11 +117,9 @@ export async function generateSqliteSchemaCatalogs(
 ): Promise<Record<string, string>> {
   const { DatabaseSync } = await import("node:sqlite");
   const grouped = new Map<string, GeneratedCatalog[]>();
-  const seen = new Map<string, GeneratedCatalog>();
+  const seen = new Set<string>();
   for (const { id, store, sql, prepare } of inputs) {
-    const existing = seen.get(sql);
-    if (existing) {
-      existing.aliases.push(id);
+    if (seen.has(sql)) {
       continue;
     }
     if (!/^[a-z]+(?:-[a-z]+)*$/u.test(store)) {
@@ -137,14 +134,13 @@ export async function generateSqliteSchemaCatalogs(
       const catalogs = grouped.get(store) ?? [];
       const generated = {
         id,
-        aliases: [id],
         hash,
         fingerprint: fingerprintSqliteSchemaCatalog(catalog),
         catalog,
       };
       catalogs.push(generated);
       grouped.set(store, catalogs);
-      seen.set(sql, generated);
+      seen.add(sql);
     } catch (error) {
       throw new Error(`Could not generate SQLite schema catalog for ${id}`, { cause: error });
     } finally {

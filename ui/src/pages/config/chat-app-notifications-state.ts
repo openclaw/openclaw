@@ -25,6 +25,7 @@ export const CHAT_APP_CATEGORIES = [
   "approvalRequested",
   "agentQuestion",
   "humanMentioned",
+  "pluginAction",
   "agentFinished",
   "scheduledTaskFailed",
   "accountSecurity",

@@ -22,6 +22,7 @@ const enSidebarAttention = {
       all: "All",
       approvals: "Approvals",
       mentions: "Mentions",
+      plugins: "Plugins",
       system: "System",
     },
     gatewayHealth: {

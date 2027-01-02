@@ -26,6 +26,7 @@ const DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES: WebPushNotificationPreferences 
     agentFinished: false,
     agentQuestion: false,
     humanMentioned: false,
+    pluginAction: false,
     scheduledTaskFailed: false,
     accountSecurity: true,
   },
@@ -47,6 +48,7 @@ const CATEGORY_TO_KEY: Record<WebPushNotificationCategory, CategoryKey> = {
   "agent-finished": "agentFinished",
   "agent-question": "agentQuestion",
   "human-mentioned": "humanMentioned",
+  "plugin-action": "pluginAction",
   "scheduled-task-failed": "scheduledTaskFailed",
   "account-security": "accountSecurity",
 };

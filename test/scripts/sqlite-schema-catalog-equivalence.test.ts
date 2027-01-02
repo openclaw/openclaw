@@ -22,6 +22,7 @@ import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-s
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import {
   getOpenClawStateRuntimeSchema,
+  withLegacySubagentMaintenanceProtected,
   getOpenClawStatePredecessorSchema,
 } from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
@@ -79,6 +80,7 @@ describe("generated SQLite schema catalogs", () => {
     const registeredSql = new Set(inputs.map(({ sql }) => sql));
     const expected = [
       OPENCLAW_STATE_SCHEMA_SQL,
+      withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL),
       OPENCLAW_AGENT_SCHEMA_SQL,
       DAEMON_RUNTIME_PIN_SCHEMA_SQL,
     ];
@@ -87,12 +89,11 @@ describe("generated SQLite schema catalogs", () => {
     }
     for (const includeVersionLazyAdditiveTables of [false, true]) {
       for (const includeAgentDeletionJournal of [false, true]) {
-        expected.push(
-          getOpenClawStateRuntimeSchema({
-            includeVersionLazyAdditiveTables,
-            includeAgentDeletionJournal,
-          }),
-        );
+        const runtimeSchema = getOpenClawStateRuntimeSchema({
+          includeVersionLazyAdditiveTables,
+          includeAgentDeletionJournal,
+        });
+        expected.push(runtimeSchema, withLegacySubagentMaintenanceProtected(runtimeSchema));
       }
     }
 

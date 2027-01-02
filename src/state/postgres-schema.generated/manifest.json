@@ -2,6 +2,18 @@
   "minimumPostgresVersion": 16,
   "fragments": [
     {
+      "id": "plugin_notifications",
+      "tables": [
+        "plugin_notifications",
+        "plugin_notification_dismissals",
+        "plugin_notification_mutes"
+      ],
+      "indexes": [],
+      "dependencies": [],
+      "activation": "first-use",
+      "file": "fragment-plugin_notifications.postgres.sql"
+    },
+    {
       "id": "local_workspace_projections",
       "tables": [
         "local_workspace_projections",

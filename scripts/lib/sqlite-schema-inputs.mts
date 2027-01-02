@@ -45,6 +45,7 @@ import {
 import {
   getOpenClawStateRuntimeSchema,
   getOpenClawStatePredecessorSchema,
+  withLegacyPluginNotifications,
   withLegacySessionInbox,
   withLegacySubagentMaintenanceProtected,
   withLegacyWebPushOpenClawIdGrants,
@@ -68,12 +69,18 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   for (const version of [42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
-  const beforeWebPushOpenClawIdGrants = withLegacyWebPushOpenClawIdGrants(
+  const beforePluginNotifications = withLegacyPluginNotifications(
     getOpenClawStatePredecessorSchema(42),
   );
+  add("state-before-plugin-notifications", "state", beforePluginNotifications);
+  const currentWithoutSubagentMaintenance =
+    withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
+  add("state-without-subagent-maintenance-protected", "state", currentWithoutSubagentMaintenance);
+  const beforeWebPushOpenClawIdGrants =
+    withLegacyWebPushOpenClawIdGrants(beforePluginNotifications);
   add("state-before-web-push-openclaw-id-grants", "state", beforeWebPushOpenClawIdGrants);
   const beforeSubagentMaintenanceProtectedWithWebPushGrants =
-    withLegacySubagentMaintenanceProtected(getOpenClawStatePredecessorSchema(42));
+    withLegacySubagentMaintenanceProtected(beforePluginNotifications);
   add(
     "state-before-subagent-maintenance-protected-with-web-push-grants",
     "state",
@@ -183,6 +190,8 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
         }),
       );
       for (const [era, schema] of [
+        ["before-plugin-notifications", beforePluginNotifications],
+        ["without-subagent-maintenance-protected", currentWithoutSubagentMaintenance],
         ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
         [
           "before-subagent-maintenance-protected-with-web-push-grants",

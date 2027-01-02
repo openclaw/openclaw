@@ -16,6 +16,7 @@ import type {
 } from "./schema/environments.js";
 import type * as HumanMentionsSchema from "./schema/human-mentions.js";
 import type { LogsTailParams } from "./schema/logs-chat.js";
+import type * as PluginNotificationsSchema from "./schema/plugin-notifications.js";
 import type * as PortalSchema from "./schema/portals.js";
 import type { PresenceActivityParams, PresenceQueryParams } from "./schema/presence.js";
 import type * as GitHubSchema from "./schema/session-github-publication.js";
@@ -83,6 +84,9 @@ export type GatewayCoreRequestParams = {
   "logs.tail": LogsTailParams;
   "mentions.list": HumanMentionsSchema.MentionsListParams;
   "mentions.dismiss": HumanMentionsSchema.MentionsDismissParams;
+  "pluginNotifications.list": PluginNotificationsSchema.PluginNotificationsListParams;
+  "pluginNotifications.dismiss": PluginNotificationsSchema.PluginNotificationsDismissParams;
+  "pluginNotifications.mute": PluginNotificationsSchema.PluginNotificationsMuteParams;
   "portal.close": PortalSchema.PortalCloseParams;
   "portal.list": PortalSchema.PortalListParams;
   "portal.open": PortalSchema.PortalOpenParams;

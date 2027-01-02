@@ -4,6 +4,7 @@ import type { AgentWaitResult } from "../../agents/run-wait.types.js";
 import type { SessionPendingInputReceipt } from "../../config/sessions/session-history-read.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OperatorScope } from "../../gateway/operator-scopes.js";
+import type { PluginNotificationInput } from "./notification.types.js";
 import type { LlmCompleteUsage } from "./runtime-llm.types.js";
 import type { PluginRuntimeCore, RuntimeLogger } from "./types-core.js";
 import type { NativeSubagentRuntime } from "./types-native-subagent.js";
@@ -210,6 +211,8 @@ export type PluginRuntime = PluginRuntimeCore & {
       page: Omit<MentionPluginPage, "pluginId">;
       idempotencyKey: string;
     }) => Promise<RuntimeAgentMessageResult>;
+    publishNotification?: (params: PluginNotificationInput) => Promise<{ alerted: boolean }>;
+    clearNotification?: (params: { key: string }) => Promise<void>;
     subscribeSessionChanges: (
       listener: (event: { agentId: string; sessionKey: string; factsInvalidated?: string }) => void,
     ) => () => void;

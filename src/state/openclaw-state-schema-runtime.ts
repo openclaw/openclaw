@@ -93,9 +93,21 @@ export function withLegacyWebPushOpenClawIdGrants(schema: string): string {
   return schema.replace(`\n${grants}\n`, "");
 }
 
+export function withLegacyPluginNotifications(schema: string): string {
+  return [
+    "plugin_notifications",
+    "plugin_notification_dismissals",
+    "plugin_notification_mutes",
+  ].reduce(
+    (current, table) => current.replace(`${extractSqliteTableSchema(current, table)}\n\n`, ""),
+    schema,
+  );
+}
+
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
+    [42, withLegacyPluginNotifications],
     [42, withLegacyWebPushOpenClawIdGrants],
     [42, withLegacySubagentMaintenanceProtected],
     [42, withLegacySessionInbox],

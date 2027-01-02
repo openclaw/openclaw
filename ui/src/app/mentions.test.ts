@@ -1,5 +1,5 @@
 import { ConnectErrorDetailCodes } from "@openclaw/gateway-client/browser";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   MentionInboxItem,
   MentionsListResult,
@@ -9,7 +9,11 @@ import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import { showToast } from "../lib/toast.ts";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
-import { createMentionsCapability, type MentionsCapability } from "./mentions.ts";
+import {
+  createMentionsCapability,
+  createPluginNotificationsCapability,
+  type MentionsCapability,
+} from "./mentions.ts";
 import {
   client,
   createGatewayHarness,
@@ -73,6 +77,28 @@ function inboxFixture(
   const harness = gatewayForMentions(request);
   return { harness, capability: createCapability(harness.gateway, options) };
 }
+
+it("clears muted plugins with the person they belong to", async () => {
+  const request = vi.fn(async () => ({
+    ...result(1, []),
+    mutedPlugins: [{ id: "decide", name: "Decide" }],
+  }));
+  const harness = createGatewayHarness(client(request as unknown as RequestFn));
+  const connected = { ...hello(), features: { methods: ["pluginNotifications.list"] } };
+  const bob = { id: "bob", identity: { type: "profile" as const, id: "bob" }, name: "Bob" };
+  harness.update({ hello: connected, selfUser: bob });
+  const capability = createPluginNotificationsCapability(harness.gateway);
+  onTestFinished(() => capability.dispose());
+  await vi.waitFor(() => expect(capability.snapshot.mutedPlugins).toHaveLength(1));
+
+  request.mockImplementation(() => new Promise(() => {}));
+  harness.update({
+    hello: { ...connected },
+    selfUser: { ...bob, id: "eve", identity: { type: "profile", id: "eve" } },
+  });
+  expect(capability.snapshot.mutedPlugins).toEqual([]);
+});
+
 function accessError(profile = false) {
   return new GatewayRequestError({
     code: profile ? "UNAVAILABLE" : "FORBIDDEN",

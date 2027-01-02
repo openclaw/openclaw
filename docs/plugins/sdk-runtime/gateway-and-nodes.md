@@ -287,6 +287,9 @@ supports one governing grant.
     parameters in the Inbox and URL, so pass references only and check access
     when the page loads its content.
 
+    **`publishNotification`** and **`clearNotification`** manage your plugin's
+    items in the [Notifications panel](/plugins/sdk-runtime/notifications).
+
     **`withSessionFacts(select, async (snapshot) => result)`** selects session
     facts with the session list's filters (agent, archive, automation, subagent,
     activity, person), without pagination. Filters combine. Also available:

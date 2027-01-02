@@ -129,7 +129,7 @@ describe.skipIf(!connection)("shared-state database port", () => {
     expect(await rows(`SELECT sequence FROM "${namespace}".audit_events`)).toEqual([
       { sequence: "9007199254740993" },
     ]);
-    expect(Object.keys(staged.tables)).toHaveLength(141);
+    expect(Object.keys(staged.tables)).toHaveLength(144);
     const grantQuery = (schema?: string) =>
       `SELECT subscription_id, principal_json FROM ${schema ? `"${schema}".` : ""}web_push_subscription_openclaw_id_grants`;
     const expectedGrants = [{ subscription_id: "subscription", principal_json: principalJson }];

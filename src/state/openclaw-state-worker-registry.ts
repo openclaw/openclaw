@@ -102,6 +102,10 @@ const loaders = {
     ),
   githubPublications: () =>
     import("./github-publication.worker.js").then((m) => m.publicationOperations),
+  pluginNotifications: () =>
+    import("../gateway/plugin-notifications.worker.js").then(
+      (m) => m.pluginNotificationWorkerOperations,
+    ),
   userBackground: async () =>
     (await import("./user-background.worker.js")).userBackgroundOperations,
   userProfiles: () => import("./user-profiles.worker.js").then((m) => m.userProfileOperations),

@@ -48,6 +48,7 @@ type GatewayRequestContextRuntime = Pick<
   GatewayRequestContext,
   | "deps"
   | "mentionInbox"
+  | "pluginNotifications"
   | "execApprovalManager"
   | "questionManager"
   | "forwardPluginApprovalRequest"
@@ -321,6 +322,7 @@ export function createGatewayRequestContext(
     sessionActivitySummaries,
     channelAdmissionAudit: runtime.channelAdmissionAudit,
     mentionInbox: runtime.mentionInbox,
+    pluginNotifications: runtime.pluginNotifications,
     applyPluginLifecycleChange: runtime.kernel.applyPluginLifecycleChange,
     getMcpAppSandboxPort: runtime.transportBridge.getMcpAppSandboxPort,
     ensureSandboxHostPort: runtime.transportBridge.ensureSandboxHostPort,

@@ -143,6 +143,11 @@ export function listOpenClawStateFeatureSchemas(): readonly OpenClawStateFeature
     return declarations;
   }
   const groups: Record<string, string[]> = {
+    plugin_notifications: [
+      "plugin_notifications",
+      "plugin_notification_dismissals",
+      "plugin_notification_mutes",
+    ],
     local_workspace_projections: [
       "local_workspace_projections",
       "local_workspace_manifest_nodes",

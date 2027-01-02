@@ -114,6 +114,7 @@ const REPEATABLE_REQUESTS = new Set([
   "models.list",
   "openclaw.approval.list",
   "plugin.approval.list",
+  "pluginNotifications.list",
   "plugins.controlUi.list",
   "presence.activity",
   "progressCard.get",

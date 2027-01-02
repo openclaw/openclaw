@@ -1255,6 +1255,37 @@ CREATE INDEX IF NOT EXISTS idx_plugin_state_expiry
 CREATE INDEX IF NOT EXISTS idx_plugin_state_listing
   ON plugin_state_entries(plugin_id, namespace, created_at, entry_key, expires_at);
 
+CREATE TABLE IF NOT EXISTS plugin_notifications (
+  plugin_id TEXT NOT NULL,
+  entry_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  audience_json TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT,
+  page_json TEXT NOT NULL,
+  alerted_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER,
+  PRIMARY KEY (plugin_id, entry_key)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS plugin_notification_dismissals (
+  plugin_id TEXT NOT NULL,
+  entry_key TEXT NOT NULL,
+  profile_id TEXT NOT NULL,
+  dismissed_alert_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (plugin_id, entry_key, profile_id),
+  FOREIGN KEY (plugin_id, entry_key)
+    REFERENCES plugin_notifications(plugin_id, entry_key) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS plugin_notification_mutes (
+  profile_id TEXT NOT NULL,
+  plugin_id TEXT NOT NULL,
+  muted_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (profile_id, plugin_id)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS channel_ingress_events (
   queue_name TEXT NOT NULL,
   event_id TEXT NOT NULL,
