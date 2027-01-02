@@ -333,17 +333,21 @@ it("applies enable in order using the previously committed config", async () => 
 });
 
 it.each([
-  { enabled: false, migrated: false },
-  { enabled: false, migrated: true },
-  { enabled: true, migrated: false },
-  { enabled: true, migrated: true },
+  { enabled: false, migrated: false, legacyDeny: false },
+  { enabled: false, migrated: true, legacyDeny: false },
+  { enabled: true, migrated: false, legacyDeny: false },
+  { enabled: true, migrated: true, legacyDeny: false },
+  { enabled: false, migrated: false, legacyDeny: true },
 ])(
-  "applies effective Workshop policy (enabled=$enabled, migrated=$migrated)",
-  async ({ enabled, migrated }) => {
+  "applies effective Workshop policy (enabled=$enabled, migrated=$migrated, deny=$legacyDeny)",
+  async ({ enabled, migrated, legacyDeny }) => {
     const config: OpenClawConfig = {
       ...pluginConfig({ "skill-workshop": { enabled } }),
       ...(migrated ? { meta: { migrations: { skillWorkshopPlugin: true as const } } } : {}),
     };
+    if (legacyDeny) {
+      config.plugins = { ...config.plugins, deny: ["skill-workshop"] };
+    }
     mockCurrentConfig(config);
     mockPluginRegistry(["skill-workshop"]);
 

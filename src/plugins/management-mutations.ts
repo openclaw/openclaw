@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   PluginsInstallParams,
   PluginsReloadParams,
@@ -421,7 +422,10 @@ export async function mutateManagedPluginEnabled(
                 beforePersistentApply();
               },
               ...((cli || params.applyRuntime) &&
-              [...changedPaths].some((path) => path === "plugins" || path.startsWith("plugins."))
+              !isDeepStrictEqual(
+                snapshot.config.plugins?.entries?.[policyPluginId],
+                next.plugins?.entries?.[policyPluginId],
+              )
                 ? { explicitSetPaths: [["plugins", "entries", policyPluginId]] }
                 : {}),
               ...(params.applyRuntime
