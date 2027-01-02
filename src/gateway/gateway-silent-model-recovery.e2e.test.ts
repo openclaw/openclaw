@@ -54,6 +54,7 @@ type Scenario = {
   refusal?: string;
   partialText?: readonly string[];
   answersWithTool?: boolean;
+  emptyAnswer?: boolean;
   toolStaysInBackground?: boolean;
   pausedProgramThenDrop?: boolean;
   primaryUnreachable?: boolean;
@@ -312,6 +313,12 @@ async function startSuite() {
               call_id: "call_effect",
               name: "exec",
               arguments: JSON.stringify(effect),
+            });
+          } else if (scenario.emptyAnswer && requests.length === 2) {
+            writeOpenAiResponsesText(response, {
+              text: "",
+              messageId: "empty",
+              responseId: "response-empty",
             });
           } else if (
             (model === BACKUP && scenario.backup === "answers") ||
@@ -682,6 +689,30 @@ it.each(["chat", "scheduled"] as const)(
     expect(outcome.lastBody).toContain("function_call_output");
     expect(outcome.status).toBe("ok");
     expect(outcome.shown).toContain(ANSWER);
+  },
+);
+
+it.each([
+  { backup: "none", toolStaysInBackground: false },
+  { backup: "none", toolStaysInBackground: true },
+  { backup: "silent", toolStaysInBackground: false },
+] as const)(
+  "answers once when the model goes silent after an empty answer: %o",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ backup, toolStaysInBackground }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      emptyAnswer: true,
+      silences: 3,
+      toolStaysInBackground,
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual(Array(5).fill(PRIMARY));
+    expect(outcome.status).toBe("ok");
+    expect(outcome.replies).toHaveLength(1);
+    expect(JSON.stringify(outcome.finals)).toContain(ANSWER);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
   },
 );
 

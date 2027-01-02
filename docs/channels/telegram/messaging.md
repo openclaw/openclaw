@@ -312,7 +312,7 @@ openclaw message send --channel telegram --target -1001234567890:topic:42 --mess
   </Accordion>
 </AccordionGroup>
 
-### Continuing in a new topic
+### Bot-created forum topics
 
 Use `continueSession: true` on `topic-create` only when the owner explicitly
 requests sharing the current session's full context. Both surfaces stay attached

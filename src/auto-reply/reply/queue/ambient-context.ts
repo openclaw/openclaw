@@ -1,6 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
-import type { CurrentInboundPromptContext } from "../../../agents/internal-runtime-context.js";
+import {
+  appendCurrentInboundContext,
+  type CurrentInboundPromptContext,
+} from "../../../agents/internal-runtime-context.js";
 import { captureGatewayScopeMatcher } from "../../../gateway/session-runtime-scope.js";
 import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";

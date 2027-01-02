@@ -3,6 +3,7 @@ import { FailoverError, resolveFailoverStatus } from "../../failover-error.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../types.js";
 import type { RetryLimitFailoverDecision } from "./failover-policy.js";
 
+export const SILENT_MODEL_WAIT_TEXT = "The AI service isn't answering right now. I'm still trying.";
 export const SILENT_MODEL_TEXT =
   "The AI service did not answer, so this reply is not finished. Ask again to continue.";
 

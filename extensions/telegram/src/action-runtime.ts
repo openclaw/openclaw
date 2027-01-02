@@ -128,6 +128,7 @@ export async function handleTelegramAction(
     deliveryRetryOwner?: ChannelMessageActionContext["deliveryRetryOwner"];
     onPlatformSendDispatch?: ChannelMessageActionContext["onPlatformSendDispatch"];
     assertDirectAdapterHandoff?: ChannelMessageActionContext["assertDirectAdapterHandoff"];
+    signal?: AbortSignal;
     skipQueue?: boolean;
     conversationReadOrigin?: ConversationReadInvocationOrigin;
     requesterAccountId?: string | null;
@@ -466,6 +467,7 @@ export async function handleTelegramAction(
       deliveryRetryOwner: options?.deliveryRetryOwner,
       onPlatformSendDispatch: options?.onPlatformSendDispatch,
       assertDirectAdapterHandoff: options?.assertDirectAdapterHandoff,
+      signal: options?.signal,
       skipQueue: options?.skipQueue,
       ...(mediaAccess ? { mediaAccess } : {}),
       ...(outboundSession ? { session: outboundSession } : {}),

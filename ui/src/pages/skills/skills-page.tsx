@@ -674,6 +674,7 @@ export function SkillsPage(props: SkillsPageProps) {
               })
             }
             onRefresh={() => void refreshPage()}
+            onRetryInventory={() => void loadSkills(data)}
             onToggle={(key, enabled) => {
               if (canUpdateSkills()) {
                 void mutations.run(() => updateSkillEnabled(data, key, enabled, canUpdateSkills), {

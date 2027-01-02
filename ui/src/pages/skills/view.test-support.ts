@@ -101,6 +101,7 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     onFilterChange: () => undefined,
     onStatusFilterChange: () => undefined,
     onRefresh: () => undefined,
+    onRetryInventory: () => undefined,
     onToggle: () => undefined,
     onEdit: () => undefined,
     onSaveKey: () => undefined,
