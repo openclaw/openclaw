@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createDeferredCore } from "../../../src/shared/deferred.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import type { ExecApprovalDecision } from "../app/exec-approval.ts";
@@ -209,7 +210,10 @@ export type SidebarAttentionPanelParams = {
   watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
 };
 
-function createSidebarAttentionFocus(root: () => HTMLElement): SidebarAttentionFocus {
+function createSidebarAttentionFocus(
+  root: () => HTMLElement,
+  list: () => HTMLElement | null,
+): SidebarAttentionFocus {
   const targets = new Map<HTMLElement, SidebarAttentionFocusKind>();
   const ordered = (row: boolean) =>
     [...targets]
@@ -225,6 +229,39 @@ function createSidebarAttentionFocus(root: () => HTMLElement): SidebarAttentionF
         left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
       );
   return {
+    async keepRow(target, work) {
+      const row = target.closest("[data-approval-id]");
+      const inRow = (element: HTMLElement) => row?.contains(element) ?? false;
+      const focused = document.activeElement;
+      let rowIndex = ordered(true).findIndex(inRow);
+      const removal = createDeferredCore();
+      const observer = new MutationObserver(() => {
+        if (target.isConnected) {
+          rowIndex = ordered(true).findIndex(inRow);
+        } else {
+          removal.resolve();
+        }
+      });
+      observer.observe(root(), { childList: true, subtree: true });
+      try {
+        await Promise.race([work, removal.promise]);
+      } finally {
+        observer.disconnect();
+      }
+      onSettled(() => {
+        const current = document.activeElement;
+        const moved = current !== focused && current !== document.body;
+        if (!root().isConnected || target.isConnected || moved) {
+          return;
+        }
+        const remaining = ordered(true);
+        const next =
+          remaining.find(inRow) ??
+          remaining[Math.min(Math.max(rowIndex, 0), remaining.length - 1)] ??
+          list();
+        next?.focus();
+      });
+    },
     add(element, kind = "control") {
       targets.set(element, kind);
     },
@@ -376,9 +413,11 @@ export function SidebarAttentionPanel(
   let grabber: HTMLElement | undefined;
   let closing = false;
   let headerMenuOpen = false;
-  const focus = createSidebarAttentionFocus(() => panel);
+  const focus = createSidebarAttentionFocus(
+    () => panel,
+    () => list,
+  );
   const approvalDecision = createApprovalDecisionPresentation();
-  let active = true;
   const decideApproval = async (
     event: Event,
     approvalId: string,
@@ -388,16 +427,10 @@ export function SidebarAttentionPanel(
     if (!(target instanceof HTMLElement)) {
       return;
     }
-    const row = target.closest<HTMLElement>("[data-approval-id]");
-    const rowIndex = focus.rows().findIndex((element) => row?.contains(element));
-    await approvalDecision.run(context.overlays.decideApproval(decision, approvalId));
-    onSettled(() => {
-      if (!active || !panel.isConnected || target.isConnected) {
-        return;
-      }
-      const remaining = focus.rows();
-      remaining[Math.min(Math.max(rowIndex, 0), remaining.length - 1)]?.focus();
-    });
+    await focus.keepRow(
+      target,
+      approvalDecision.run(context.overlays.decideApproval(decision, approvalId)),
+    );
   };
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
@@ -449,7 +482,6 @@ export function SidebarAttentionPanel(
     return () => {
       list = null;
       props.listRef?.(null);
-      active = false;
       approvalDecision.retire();
       stopApprovals?.();
       releaseModal();

@@ -379,7 +379,7 @@ internal class ConversationReplyNotifier(
         runCatching { ensureConversationShortcut(target, session) }
         post(
           target,
-          baseBuilder(target, contentIntent, generation)
+          baseBuilder(target, contentIntent, generation, publicText = nativeString("New message"))
             .setStyle(style)
             .setContentText(text)
             .addPerson(assistant)
@@ -423,7 +423,7 @@ internal class ConversationReplyNotifier(
       // Reply outcomes update the notice; Android may retain and re-enqueue a canceled direct reply.
       post(
         target,
-        baseBuilder(target, contentIntent, generation)
+        baseBuilder(target, contentIntent, generation, publicText = nativeString("Chat"))
           .setSilent(outcome == ConversationNotificationReplyOutcome.Admitted)
           .setContentText(text)
           .setStyle(NotificationCompat.BigTextStyle().bigText("$text\n\n${reply.take(maxReplyLength)}"))
@@ -460,16 +460,17 @@ internal class ConversationReplyNotifier(
     target: ConversationNotificationTarget,
     contentIntent: PendingIntent,
     generation: PendingIntent,
+    publicText: String,
   ): NotificationCompat.Builder =
     NotificationCompat
       .Builder(context, conversationChannelId)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_notification)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setContentTitle(nativeString("OpenClaw"))
       .setContentIntent(contentIntent)
-      .setPublicVersion(publicVersion(contentIntent))
+      .setPublicVersion(publicVersion(contentIntent, publicText))
       .addExtras(Bundle().apply { putParcelable(extraPublicationGeneration, generation) })
       .setAutoCancel(true)
       .setOnlyAlertOnce(false)
@@ -478,12 +479,15 @@ internal class ConversationReplyNotifier(
       .setLocusId(LocusIdCompat(target.shortcutId))
       .setAllowSystemGeneratedContextualActions(false)
 
-  private fun publicVersion(contentIntent: PendingIntent): Notification =
+  private fun publicVersion(
+    contentIntent: PendingIntent,
+    publicText: String,
+  ): Notification =
     NotificationCompat
       .Builder(context, conversationChannelId)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(nativeString("OpenClaw"))
-      .setContentText(nativeString("Chat"))
+      .setContentText(publicText)
       .setContentIntent(contentIntent)
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .build()

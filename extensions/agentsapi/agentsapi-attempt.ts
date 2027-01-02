@@ -26,7 +26,10 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createAgentsApiAttemptHooks } from "./agentsapi-attempt-hooks.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
 import { AgentsApiClient } from "./agentsapi-client.js";
-import { resolveAgentsApiSessionAccessError } from "./agentsapi-errors.js";
+import {
+  isAgentsApiRetryableError,
+  resolveAgentsApiSessionAccessError,
+} from "./agentsapi-errors.js";
 import * as files from "./agentsapi-files.js";
 import { buildAgentsApiHistoryContext } from "./agentsapi-history.js";
 import { buildAgentsApiMcpTools } from "./agentsapi-mcp.js";
@@ -43,6 +46,7 @@ import { buildAgentsApiToolSurface } from "./agentsapi-tools.js";
 import {
   bindAgentsApiTranscriptAuthority,
   recordAgentsApiNativeHistory,
+  countAgentsApiUndeliveredInputs,
 } from "./agentsapi-transcript.js";
 import {
   agentsApiConfigSchema,
@@ -175,7 +179,19 @@ export async function runAgentsApiAttempt(
   let terminal: ReturnType<typeof agentHarnessAttemptTerminal.normalize> = { kind: "ok" };
   let reply: AgentsApiMessageProjection["reply"] | undefined;
   let projection: AgentsApiMessageProjection | undefined;
-  let usageRecorded = false;
+  let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
+  const takeUsage = (from: AgentsApiMessageProjection) => {
+    const recorder = params.userTurnTranscriptRecorder;
+    return from.takeUsage(recorder && promptHistories.get(recorder)?.countedTurns);
+  };
+  const settleUsage = (
+    from: AgentsApiMessageProjection,
+    turns: Parameters<AgentsApiMessageProjection["recordUsage"]>[1],
+  ) => {
+    from.recordUsage(params.model, turns);
+    attemptUsage = takeUsage(from);
+    params.hostCapabilities.reportOutputTokens?.(attemptUsage.output ?? 0);
+  };
   let projectionClosed = false;
   const projectionSettlement = new AgentHarnessProjectionSettlement(
     runParams,
@@ -305,14 +321,22 @@ export async function runAgentsApiAttempt(
       params.workspaceDir,
     ]);
     let preparedHistory: AgentsApiPromptHistory["messages"] | undefined;
+    const retained = recorder && promptHistories.get(recorder);
+    const retainedMessages =
+      retained?.scope === historyScope && retained.nativeSessionId === remoteSessionId
+        ? retained.messages
+        : undefined;
+    const afterRestart =
+      params.inputProvenance?.kind === "internal_system" &&
+      params.inputProvenance.sourceTool === "restart";
+    const resumesTurn = retainedMessages !== undefined || afterRestart;
     const readHistory = async () => {
       assertCurrent();
       if (preparedHistory) {
         return preparedHistory;
       }
-      const retained = recorder && promptHistories.get(recorder);
-      if (retained?.scope === historyScope && retained.nativeSessionId === remoteSessionId) {
-        return (preparedHistory = retained.messages);
+      if (retainedMessages) {
+        return (preparedHistory = retainedMessages);
       }
       if (recorder) {
         promptHistories.delete(recorder);
@@ -348,6 +372,7 @@ export async function runAgentsApiAttempt(
         params.model.contextWindow ??
         128_000,
       admittedMessage,
+      afterRestart,
     );
     assertCurrent();
     firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
@@ -391,10 +416,11 @@ export async function runAgentsApiAttempt(
       await client.setReasoningEffort(remoteSessionId, reasoningEffort, controller.signal);
     }
     assertCurrent();
-    if (recorder && preparedHistory) {
+    if (recorder && preparedHistory && !retainedMessages) {
       promptHistories.set(recorder, {
         scope: historyScope,
         nativeSessionId: remoteSessionId,
+        countedTurns: new Set(),
         messages: preparedHistory,
       });
     }
@@ -432,6 +458,15 @@ export async function runAgentsApiAttempt(
       signal: controller.signal,
       assertCurrent,
       onSettled: beginSettlement,
+      countUndeliveredInputs: async (turn) =>
+        resumesTurn
+          ? countAgentsApiUndeliveredInputs(
+              (await SessionManager.openAsync(target, params.workspaceDir)).getBranch(),
+              remoteSessionId!,
+              turn,
+              afterRestart,
+            )
+          : 0,
       onReconcile: (turn, items) =>
         projection!.reconcile(turn, items, { presentation: !finalizingProjection }),
       onUsageError: (error) => logFailure("Agents API token accounting unavailable", error),
@@ -519,32 +554,43 @@ export async function runAgentsApiAttempt(
     terminalTurnId = result.turn.id;
     const turns = await native.readUsageTurns();
     assertCurrent();
-    projection.recordUsage(params.model, turns);
-    usageRecorded = true;
-    params.hostCapabilities.reportOutputTokens?.(reply.usage?.output ?? 0);
+    settleUsage(projection, turns);
     if (result.cancelled) {
       terminal = { kind: "aborted", source: "runtime" };
     } else if (result.terminatedByTool) {
       await projection.commitUsage(result.turn);
       assertCurrent();
     } else {
-      const items = await client.items(remoteSessionId, result.turn.id, controller.signal);
-      assertCurrent();
+      const collecting = AbortSignal.any([
+        controller.signal,
+        AbortSignal.timeout(
+          Math.max(1, (settlementDeadlineAtMs ?? Date.now()) - Date.now() - 2_000),
+        ),
+      ]);
+      let items: Awaited<ReturnType<typeof client.items>> = [];
       try {
+        items = await client.items(remoteSessionId, result.turn.id, collecting);
+        assertCurrent();
         if (environment.type === "openai_hosted") {
           outputMedia = await files.collectOutputs(
             client,
             remoteSessionId,
             result.turn.id,
             assertCurrent,
-            controller.signal,
+            collecting,
             params.hostCapabilities.prepareReplyMedia,
           );
         }
-      } finally {
-        await projection.commit(result.turn, items);
-        assertCurrent();
+      } catch (error) {
+        controller.signal.throwIfAborted();
+        const retryable = collecting.aborted || isAgentsApiRetryableError(error);
+        if (items.length) {
+          await projection.commit(result.turn, items, { close: !retryable });
+        }
+        throw collecting.aborted ? new Error("Request timed out.", { cause: error }) : error;
       }
+      await projection.commit(result.turn, items);
+      assertCurrent();
     }
   } catch (error) {
     terminal = firstProgressError
@@ -576,10 +622,10 @@ export async function runAgentsApiAttempt(
       terminal = { kind: "failed", source: "prompt", error };
     }
     try {
-      if (native && projection && !usageRecorded) {
+      if (native && projection && !attemptUsage) {
         const turns = await native.readUsageTurns();
         assertHarnessCurrent();
-        projection.recordUsage(params.model, turns);
+        settleUsage(projection, turns);
       }
     } catch (error) {
       logFailure("Agents API usage recording failed", error);
@@ -686,7 +732,7 @@ export async function runAgentsApiAttempt(
           : toolSurface?.delivery.toolTrustedLocalMedia,
     }),
     cloudCodeAssistFormatError: false,
-    attemptUsage: projection?.tokenUsage,
+    attemptUsage: attemptUsage ?? (projection && takeUsage(projection)),
     agentHarnessResultClassification: projection?.resultClassification,
     replayMetadata: {
       hadPotentialSideEffects: native?.wasSubmitted() ?? false,
@@ -708,6 +754,7 @@ export async function runAgentsApiAttempt(
 type AgentsApiPromptHistory = {
   scope: string;
   nativeSessionId: string;
+  countedTurns: Set<string>;
   messages: ReturnType<SessionManager["buildSessionContext"]>["messages"];
 };
 

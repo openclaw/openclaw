@@ -31,6 +31,7 @@ type ObserverPurpose = "session-observer" | "session-activity-summary";
 type BackgroundCompletionPurpose = ObserverPurpose | "conversation-label" | "skill-diet";
 type BackgroundOperation = BackgroundCompletionPurpose | "skill-workshop-review";
 type ResolvedTurnTrace = { trace: DiagnosticTraceContext; traceFlags: string };
+type CronTraceOutcome = "succeeded" | "failed" | "unknown" | "deferred";
 
 export function isBackgroundCompletionPurpose(
   purpose: string | undefined,
@@ -59,6 +60,11 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     purpose: BackgroundOperation,
     dispatch?: DiagnosticTraceContext,
   ) => ((failed: boolean) => void) | undefined;
+  startCronRun?: (
+    trace: DiagnosticTraceContext,
+    startedAtMs: number,
+    job: { id: string; name?: string },
+  ) => ((outcome: CronTraceOutcome) => void) | undefined;
   recordCronFailure?: (
     trace: DiagnosticTraceContext,
     startedAtMs: number,
@@ -89,6 +95,7 @@ type DiagnosticTracePropagationState = {
   marker: symbol;
   bridges: Set<RegisteredDiagnosticTracePropagationBridge>;
   activeBridge: RegisteredDiagnosticTracePropagationBridge | undefined;
+  generation?: symbol;
 };
 
 const DIAGNOSTIC_TRACE_PROPAGATION_STATE_KEY = Symbol.for(
@@ -113,6 +120,7 @@ export type CronFailureOccurrence = {
 type CronAttempt = {
   jobId: string;
   startedAtMs: number;
+  root?: DiagnosticTraceContext;
   trace?: DiagnosticTraceContext;
 };
 const cronAttempt = new AsyncContext<CronAttempt>(Symbol.for("openclaw.cronAttemptTrace"));
@@ -121,6 +129,38 @@ export function runWithCronAttemptTrace<T>(jobId: string, startedAtMs: number, r
   return hasDiagnosticTracePropagationConsumer()
     ? cronAttempt.run({ jobId, startedAtMs }, run)
     : run();
+}
+
+export function runWithCronExecutionTrace<T>(
+  job: { id: string; displayName?: string },
+  run: () => Promise<T>,
+  classify: (result: T) => CronTraceOutcome,
+): Promise<T> {
+  const attempt = cronAttempt.getStore();
+  const bridge = tracePropagationState.activeBridge;
+  if (attempt?.jobId !== job.id || !bridge?.startCronRun) {
+    return run();
+  }
+  const trace = createDiagnosticTraceContext();
+  let end;
+  try {
+    end = bridge.startCronRun(trace, attempt.startedAtMs, { id: job.id, name: job.displayName });
+  } catch {}
+  if (!end) {
+    return run();
+  }
+  attempt.root = trace;
+  return runWithTracedOperation(trace, bridge, run, {
+    end,
+    classify,
+    failure: "failed",
+    logScope: "operation",
+  });
+}
+
+export function getCronExecutionTrace(jobId: string) {
+  const attempt = cronAttempt.getStore();
+  return attempt?.jobId === jobId && attempt.root ? getActiveDiagnosticTraceContext() : undefined;
 }
 
 export function noteCronAttemptTrace(trace: DiagnosticTraceContext | undefined, jobId: string) {
@@ -143,14 +183,21 @@ export function captureCronNoticeTrace(
     if (!bridge || !occurrence) {
       return run();
     }
-    if (parent && resolveExportedTraceContext(bridge, parent)?.spanId) {
-      return runWithChildDiagnosticTraceContext(parent, run);
+    const preferred = parent && resolveExportedTraceContext(bridge, parent);
+    if (preferred?.spanId) {
+      return runWithChildDiagnosticTraceContext(preferred, run);
+    }
+    const root = attempt?.root && resolveExportedTraceContext(bridge, attempt.root);
+    if (occurrence.kind === "run" && root?.spanId) {
+      return runWithChildDiagnosticTraceContext(root, run);
     }
     if (!bridge.recordCronFailure) {
       return run();
     }
     const { startedAt, endedAt, kind } = occurrence;
-    const trace = createDiagnosticTraceContext();
+    const trace = root?.spanId
+      ? createChildDiagnosticTraceContext(root)
+      : createDiagnosticTraceContext();
     try {
       bridge.recordCronFailure(trace, startedAt, Math.max(0, endedAt - startedAt), kind, jobId);
     } catch {
@@ -159,7 +206,10 @@ export function captureCronNoticeTrace(
     if (attempt) {
       attempt.trace = trace;
     }
-    return runWithChildDiagnosticTraceContext(trace, run);
+    return runWithChildDiagnosticTraceContext(
+      resolveExportedTraceContext(bridge, trace) ?? trace,
+      run,
+    );
   };
 }
 
@@ -233,15 +283,35 @@ export function runWithBackgroundCompletionTrace<T>(
   if (!observer && !end) {
     return run();
   }
+  return runWithTracedOperation(trace, bridge, run, {
+    end,
+    classify: (result) => isFailure?.(result) ?? false,
+    failure: true,
+    logScope: observer ? "operation" : "caller",
+  });
+}
+
+function runWithTracedOperation<T, Outcome>(
+  trace: DiagnosticTraceContext,
+  bridge: RegisteredDiagnosticTracePropagationBridge | undefined,
+  run: () => Promise<T>,
+  options: {
+    end: ((outcome: Outcome) => void) | undefined;
+    classify: (result: T) => Outcome;
+    failure: Outcome;
+    logScope: "operation" | "caller";
+  },
+): Promise<T> {
+  const { end, classify, failure, logScope } = options;
   const execute = async () => {
-    let failed = true;
+    let outcome = failure;
     try {
       const result = await run();
-      failed = isFailure?.(result) ?? false;
+      outcome = classify(result);
       return result;
     } finally {
       try {
-        end?.(failed);
+        end?.(outcome);
       } catch {}
     }
   };
@@ -250,12 +320,18 @@ export function runWithBackgroundCompletionTrace<T>(
     trace,
     isValidDiagnosticTraceFlags(flags) ? flags : (trace.traceFlags ?? "01"),
     execute,
-    observer ? "operation" : "caller",
+    logScope,
   );
 }
 
 export function hasDiagnosticTracePropagationConsumer(): boolean {
   return tracePropagationState.activeBridge?.prepareEvent !== undefined;
+}
+
+export function getDiagnosticTraceGeneration(): symbol | undefined {
+  return hasDiagnosticTracePropagationConsumer()
+    ? (tracePropagationState.generation ??= Symbol("diagnosticTraceGeneration"))
+    : undefined;
 }
 
 export function startDiagnosticGatewayHttpSpan(
@@ -288,12 +364,14 @@ export function registerDiagnosticTracePropagationBridge(
   if (!state.bridges.has(registered)) {
     state.bridges.add(registered);
     state.activeBridge = registered;
+    state.generation = undefined;
   }
   return () => {
     if (!state.bridges.delete(registered) || state.activeBridge !== registered) {
       return;
     }
     state.activeBridge = undefined;
+    state.generation = undefined;
     for (const remaining of state.bridges) {
       state.activeBridge = remaining;
     }
@@ -545,4 +623,5 @@ export function capturePostgresTrace(trace: DiagnosticTraceContext): PostgresTra
 export function resetDiagnosticTracePropagationForTest(): void {
   tracePropagationState.bridges.clear();
   tracePropagationState.activeBridge = undefined;
+  tracePropagationState.generation = undefined;
 }
