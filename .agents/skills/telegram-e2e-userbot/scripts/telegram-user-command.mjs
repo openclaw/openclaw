@@ -186,7 +186,7 @@ export async function runTelegramUserCommand(
     const photos = values["send-photo"] ?? [];
     const modes = [values.scenario !== undefined, values.send !== undefined, photos.length > 0];
     if (
-      modes.filter(Boolean).length !== 1 ||
+      modes.filter(Boolean).length > 1 ||
       (values.send !== undefined && !values.send.trim()) ||
       (values.scenario !== undefined && !values.scenario.trim()) ||
       (values["send-caption"] !== undefined && !photos.length) ||
@@ -197,7 +197,7 @@ export async function runTelegramUserCommand(
       seconds * 1000 > 2_147_483_647
     ) {
       throw new Error(
-        "Recording requires one scenario, text or 1-10 photos with optional caption, a record path and a positive duration",
+        "Recording requires a record path and a positive duration. Choose at most one scenario, text or 1-10 photos with optional caption.",
       );
     }
     if (values["proof-dm-peer"] && (!values.scenario || !values["ready-file"])) {
@@ -208,7 +208,7 @@ export async function runTelegramUserCommand(
       if (!Array.isArray(actions) || !actions.length) {
         throw new Error("Expected a nonempty scenario");
       }
-    } else {
+    } else if (values.send !== undefined || photos.length) {
       initial = { text: values.send ?? values["send-caption"] ?? "", files: photos.map(photoFile) };
     }
   }

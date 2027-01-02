@@ -757,6 +757,7 @@ jobs:
           install-bun: "true"
 
       - name: Prepare pinned TDLib before leasing
+        if: hashFiles('.agents/skills/telegram-e2e-userbot/scripts/user-driver.mjs') != ''
         working-directory: .agents/skills/telegram-e2e-userbot/runtime
         run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
 

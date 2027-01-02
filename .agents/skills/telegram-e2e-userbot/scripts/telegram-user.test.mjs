@@ -977,6 +977,40 @@ test("a probe miss returns a bounded diagnostic and closes all subscriptions", a
   assert.equal(client.closed, 1);
 });
 
+test("observation-only recording captures the selected chat without sending", async (t) => {
+  const { run, root, output, emit } = deliveryFixture(t, () =>
+    assert.fail("observation must not send"),
+  );
+  const record = join(root, "events");
+  const pending = run(
+    "record",
+    "--chat",
+    "-71",
+    "--seconds",
+    "0.08",
+    "--record",
+    record,
+    "--output",
+    output,
+  );
+  await setImmediate();
+  for (const id of [42, -71]) {
+    emit({
+      _: "updateNewMessage",
+      message: { ...delivered(17, id === 42 ? "other chat" : "observed", 42, null), chat_id: id },
+    });
+  }
+  const result = await pending;
+  assert.equal(result.chatId, "-71");
+  assert.equal(result.recordingComplete, true);
+  assert.equal(result.sentAction, null);
+  assert.deepEqual(result.sentMessageIds, []);
+  assert.deepEqual(result.actions, []);
+  assert.deepEqual(result.sutRevisionTexts, ["observed"]);
+  assert.doesNotMatch(readFileSync(record, "utf8"), /other chat/u);
+  assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), result);
+});
+
 test("direct text and album recordings keep the non-scenario receipt shape", async (t) => {
   for (const album of [false, true]) {
     const { run, root, output } = deliveryFixture(t, (query, emit) => {

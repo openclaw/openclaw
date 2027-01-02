@@ -57,7 +57,13 @@ test("the offline probe and detached worker share a directory and receive no bro
         "-e",
         `
  import { prepareTelegramRuntime, USER_DRIVER_PATH } from ${JSON.stringify(new URL("./telegram-runtime.mjs", import.meta.url))};
- const env=await prepareTelegramRuntime(); console.log(USER_DRIVER_PATH,env.TELEGRAM_USER_DRIVER_TDLIB_PATH);`,
+ import { sanitizeChildEnvironment } from ${JSON.stringify(new URL("./run-mock-sut-user-e2e.mjs", import.meta.url))};
+ import assert from "node:assert/strict";
+ const env={ ...sanitizeChildEnvironment(), ...await prepareTelegramRuntime() };
+ const custom=Boolean(process.env.TELEGRAM_USER_DRIVER_TDLIB_PATH);
+ assert.equal(env.DYLD_LIBRARY_PATH,custom && process.platform==="darwin" ? ${JSON.stringify(scripts)} + ":/synthetic/libs" : undefined);
+ assert.equal(env.LD_LIBRARY_PATH,custom && process.platform==="linux" ? "/synthetic/libs" : undefined);
+ console.log(USER_DRIVER_PATH,env.TELEGRAM_USER_DRIVER_TDLIB_PATH);`,
       ],
       {
         env: {

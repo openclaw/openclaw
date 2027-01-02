@@ -118,27 +118,10 @@ function parseUserbotUpdate(value: unknown): TelegramUserbotUpdate {
   };
 }
 
-function waitForChildExit(child: ChildProcessWithoutNullStreams, timeoutMs: number) {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return Promise.resolve(true);
-  }
-  return new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => {
-      child.off("exit", onExit);
-      resolve(false);
-    }, timeoutMs);
-    timer.unref?.();
-    const onExit = () => {
-      clearTimeout(timer);
-      resolve(true);
-    };
-    child.once("exit", onExit);
-  });
-}
-
 export class TelegramUserbotDriver {
   private activeUserId: number | undefined;
   private closing: Promise<void> | undefined;
+  private childClosed = false;
   private commandId = 0;
   private readonly pending = new Map<string, PendingUserbotCommand>();
   private readyReject: (error: Error) => void = () => undefined;
@@ -173,6 +156,7 @@ export class TelegramUserbotDriver {
       child.kill("SIGTERM");
     });
     child.once("close", (code, signal) => {
+      this.childClosed = true;
       if (this.terminalError || this.closing) {
         return;
       }
@@ -343,15 +327,34 @@ export class TelegramUserbotDriver {
     return this.closing;
   }
 
+  private waitForClose(timeoutMs: number) {
+    if (this.childClosed) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.child.off("close", onClose);
+        resolve(false);
+      }, timeoutMs);
+      timer.unref?.();
+      const onClose = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      this.child.once("close", onClose);
+    });
+  }
+
   private async shutdown() {
-    this.fail(new Error("Telegram userbot is closed."));
     this.child.stdin.end();
-    if (!(await waitForChildExit(this.child, 5_000))) {
+    const drained = await this.waitForClose(5_000);
+    this.fail(new Error("Telegram userbot is closed."));
+    if (!drained) {
       this.child.kill("SIGTERM");
     }
-    if (!(await waitForChildExit(this.child, 2_000))) {
+    if (!(await this.waitForClose(2_000))) {
       this.child.kill("SIGKILL");
-      if (!(await waitForChildExit(this.child, 2_000))) {
+      if (!(await this.waitForClose(2_000))) {
         throw new Error("Telegram userbot process exit is unconfirmed.");
       }
     }

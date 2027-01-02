@@ -171,6 +171,21 @@ it.each<[string, unknown, boolean?]>([
   expect(onUpdate).not.toHaveBeenCalled();
 });
 
+it("drains an admitted receipt after stdin closes and rejects new commands", async () => {
+  const expected = message();
+  const driver = await startDriver(
+    writeDriver(
+      [`const result = ${JSON.stringify(expected)};`, "delete result.kind;"],
+      ["  process.once('beforeExit', () => emit({ type: 'response', id: request.id, result }));"],
+    ),
+  );
+  const admitted = expect(driver.send({ text: expected.text })).resolves.toEqual(expected);
+  const closing = driver.close();
+  expect(driver.close()).toBe(closing);
+  await expect(driver.send({ text: "too late" })).rejects.toThrow(/closed/u);
+  await Promise.all([admitted, closing]);
+});
+
 it("settles outstanding commands and joins concurrent shutdowns", async () => {
   const driver = await startDriver(writeDriver([], []));
   const sent = expect(driver.send({ text: "no reply" })).rejects.toThrow(/closed/u);

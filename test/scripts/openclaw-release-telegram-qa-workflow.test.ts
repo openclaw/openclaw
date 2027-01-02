@@ -410,6 +410,10 @@ describe("release Telegram QA workflow", () => {
       "working-directory": ".agents/skills/telegram-e2e-userbot/runtime",
       run: "npm ci --include=optional --ignore-scripts --no-audit --no-fund",
     });
+    const selectedDriver = ".agents/skills/telegram-e2e-userbot/scripts/user-driver.mjs";
+    expect(steps[index]?.if).toBe(
+      file === WORKFLOW_PATH ? undefined : `hashFiles('${selectedDriver}') != ''`,
+    );
     expect(steps[index]?.env).toBeUndefined();
     expect(steps.findIndex((entry) => entry.name === boundary)).toBeGreaterThan(index);
   });
