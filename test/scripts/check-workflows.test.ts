@@ -496,6 +496,90 @@ describe("check-workflows", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each([
+    { runner: "pre-commit", tool: "actionlint", explicit: false, local: false, status: 0 },
+    { runner: "python3", tool: "actionlint", explicit: true, local: true, status: 13 },
+    { runner: "pre-commit", tool: "zizmor", explicit: true, local: false, status: 0 },
+  ])(
+    "keeps the installed $runner store for stock $tool when direct use is unavailable",
+    ({ runner, tool, explicit, local, status }) => {
+      const { temp, config } = workflowFixture();
+      const base = realpathSync(temp);
+      const bin = path.join(base, "bin");
+      const home = path.join(base, explicit ? "primed" : ".cache/pre-commit");
+      const checkout = path.join(home, "repo-stock");
+      const { repos } = parse(config) as {
+        repos: { repo: string; rev: string; hooks: { id: string }[] }[];
+      };
+      const repo = repos.find((entry) => entry.hooks.some(({ id }) => id === tool))!;
+      mkdirSync(bin);
+      mkdirSync(path.join(checkout, ".git"), { recursive: true });
+      writeFileSync(path.join(checkout, ".git/HEAD"), repo.rev + "\n");
+      const index = new DatabaseSync(path.join(home, "db.db"));
+      try {
+        index.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
+        index.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo.repo, repo.rev, checkout);
+      } finally {
+        index.close();
+      }
+      chmodSync(home, 0o775);
+      writeCommand(bin, "go", [
+        'if [ "$1" = version ]; then exit 0; fi',
+        'echo "$1" >> calls',
+        "exit 1",
+      ]);
+      writeCommand(bin, "node", ["echo check >> calls"]);
+      writeCommand(bin, "pnpm", ["echo npm >> calls", "exit 41"]);
+      if (local) {
+        writeCommand(bin, "prek", [
+          'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+          "echo cold >> calls",
+          "exit 42",
+        ]);
+      }
+      writeCommand(bin, runner, [
+        ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 22', "shift 2"] : []),
+        'if [ "$1" = --version ]; then exit 0; fi',
+        'test "$PRE_COMMIT_HOME" = "$ORIGINAL" || exit 23',
+        'test "$1 $2 $4 $5 $6" = "run --config $TOOL --files .github/workflows/a.yaml" || exit 24',
+        'echo "$3" > config-used',
+        'echo "$4" >> calls',
+        `exit ${status}`,
+      ]);
+      const result = spawnSync(
+        testNodeExecPath,
+        [
+          ...(tool === "zizmor"
+            ? [
+                "--import",
+                "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
+              ]
+            : []),
+          scriptPath,
+        ],
+        {
+          cwd: base,
+          encoding: "utf8",
+          env: {
+            PATH: bin,
+            HOME: base,
+            TOOL: tool,
+            SKIP: tool === "actionlint" ? "zizmor" : "actionlint",
+            ...(explicit ? { PRE_COMMIT_HOME: home, ORIGINAL: home } : {}),
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(status);
+      const file = readFileSync(path.join(base, "config-used"), "utf8").trimEnd();
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ repos: [repo] });
+      expect(readFileSync(path.join(base, "calls"), "utf8").trimEnd().split("\n")).toEqual([
+        ...(tool === "actionlint" ? ["install"] : []),
+        tool,
+        ...(status ? [] : ["check", "check", "check"]),
+      ]);
+    },
+  );
+
   it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
     { command: "pre-commit", status: 0 },
     { command: "python3", status: 13 },

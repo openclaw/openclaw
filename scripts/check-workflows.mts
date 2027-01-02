@@ -10,6 +10,7 @@ import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   cachedPreCommitHome,
+  hasPreCommitCheckout,
   type HookCache,
   probeCachedZizmor,
   resolveCachedHook,
@@ -576,15 +577,17 @@ function runStockHook(
     hook: plan.cache,
     check: tool === "actionlint" ? hasPinnedActionlint : probeCachedZizmor,
   };
-  const cached = temporaryPrek ? cachedPreCommitHome(configText, preCommit) : undefined;
+  const inherited = installed && hasPreCommitCheckout(plan.cache);
+  const cached =
+    temporaryPrek && !inherited ? cachedPreCommitHome(configText, preCommit) : undefined;
   const invoke = (runner: PreCommitRunner) => {
     return withStockHook(
       configText,
-      preCommit,
+      inherited ? "installed" : preCommit,
       ({ home, file }) => {
-        env.PRE_COMMIT_HOME = home;
+        const hookEnv = inherited ? env : { ...env, PRE_COMMIT_HOME: home };
         const args = [...runner.args, "run", "--config", file, tool, "--files"];
-        const failure = runHookBatches("pre-commit", runner.command, args, [selected], env);
+        const failure = runHookBatches("pre-commit", runner.command, args, [selected], hookEnv);
         if (failure) {
           throw new WorkflowFailure(failure);
         }
@@ -592,7 +595,7 @@ function runStockHook(
       cached,
     );
   };
-  if (installed && (!temporaryPrek || cached)) {
+  if (installed && (!temporaryPrek || inherited || cached)) {
     return invoke(installed);
   }
   const local = tool === "actionlint" ? temporaryPrek : installedPrek(env);
@@ -660,9 +663,9 @@ function runManagedHook(plan: StockPlan, files: string[]) {
   const cached = (runner?: typeof local) =>
     cachedPrekConfig(configText, plan.cache, env, rejected, runner);
   const prepare = () => preparePrekConfig(configText, plan.cache, rejected);
-  const warm = packaged ? cached() : undefined;
+  const warm = local || packaged ? cached(local) : undefined;
   const scan = (runner: typeof local) => {
-    let config = (runner ? cached(runner) : warm) ?? prepare();
+    let config = (runner === local ? warm : cached(runner)) ?? prepare();
     if (config && !runner && !warm) {
       if (!acquireNpmPrek({ ...env, PREK_HOME: config.home })) {
         console.warn("[check-workflows] pnpm could not acquire prek. Trying the pinned hook.");
@@ -680,7 +683,11 @@ function runManagedHook(plan: StockPlan, files: string[]) {
   if (!local && !packaged) {
     return runStockBuild(plan, selected, (command) => scan({ command, args: [] }), env);
   }
-  if (!local && !warm && runInstalledHook(plan, selected, env)) {
+  if (
+    !warm &&
+    (!local || hasPreCommitCheckout(plan.cache)) &&
+    runInstalledHook(plan, selected, env)
+  ) {
     return;
   }
   scan(local);

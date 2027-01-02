@@ -516,8 +516,15 @@ The checker probes the verified zizmor binary with `--version` before linting.
 If the OS denies launch, the checker can stage a private copy of the pinned
 bytes. A wrong version or a failed scan stops the command.
 
-For a group-writable store, supply actionlint separately. On a platform with
-a pinned wheel the checker can verify zizmor against the published digest
+If a pre-commit store is group-writable, the checker won't run actionlint
+directly from it. When Go can't build the pin and a matching checkout exists,
+an installed pre-commit can still use its own store, including with a cold
+prek installation. The same applies to a stock zizmor fallback. The runner
+receives a config containing only the selected pinned scanner, so unrelated
+hook updates don't require a download. Use a store you trust, just as when
+running pre-commit yourself.
+
+On a platform with a pinned wheel the checker can verify zizmor against the published digest
 without running Git in that checkout. It runs a private copy in the temporary
 directory or, if that volume cannot run executables, in your private tool cache.
 If neither location works, the checker can still use a verified executable in a

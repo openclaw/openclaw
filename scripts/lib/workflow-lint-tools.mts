@@ -1571,6 +1571,13 @@ function privateStockLocation(contents: string) {
   return { home: dir, root };
 }
 
+export function hasPreCommitCheckout(hook: HookCache) {
+  return withHookIndex(hook, "pinned-input", (db, root) => {
+    const row = indexedCheckout(db, root, hook.repo, hook.revision, "pinned-input");
+    return row && row !== "uncloned";
+  });
+}
+
 export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
   const external = stockPreCommitHome(plan);
   if (external) {
@@ -1588,9 +1595,11 @@ function usableHookConfig(file: string, preCommit: boolean) {
 
 export function withStockHook<T>(
   contents: string,
-  preCommit: PreCommitPlan | undefined,
+  preCommit: PreCommitPlan | "installed" | undefined,
   run: (location: { home: string; file: string }) => T,
-  warmed = preCommit && cachedPreCommitHome(contents, preCommit),
+  warmed = preCommit && preCommit !== "installed"
+    ? cachedPreCommitHome(contents, preCommit)
+    : undefined,
 ) {
   const bytes = Buffer.from(contents);
   const file = tryToolInstall(() => {
@@ -1599,7 +1608,13 @@ export function withStockHook<T>(
   });
   if (file !== undefined) {
     let home = warmed?.home ?? (file ? ownCacheDirectory(dirname(file)) : undefined);
-    if (!warmed && preCommit && home && lstatSync(join(home, "db.db"), { throwIfNoEntry: false })) {
+    if (
+      !warmed &&
+      preCommit &&
+      preCommit !== "installed" &&
+      home &&
+      lstatSync(join(home, "db.db"), { throwIfNoEntry: false })
+    ) {
       home = stockPreCommitHome(preCommit, home, "allow-install");
     }
     if (home && file && usableHookConfig(file, Boolean(preCommit))) {
