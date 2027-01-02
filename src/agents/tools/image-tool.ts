@@ -1,6 +1,7 @@
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
+import pMap from "p-map";
 import { Type } from "typebox";
 import { findCapabilityProviderById } from "../../../packages/media-generation-core/src/capability-model-ref.js";
 import { normalizeMediaProviderId } from "../../../packages/media-understanding-common/src/provider-id.js";
@@ -14,6 +15,7 @@ import {
 } from "../../media-understanding/defaults.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import { decodeDataUrl } from "../../media/image-data-url.js";
+import { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } from "../../media/image-processor-config.js";
 import { LocalMediaAccessError, openLocalMediaFile } from "../../media/local-media-access.js";
 import {
   classifyMediaReferenceSource,
@@ -23,7 +25,10 @@ import type { ImageCompressionPolicy, WebMediaResult } from "../../media/web-med
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
-import { resolveImageSanitizationLimits } from "../image-sanitization.js";
+import {
+  DEFAULT_IMAGE_MAX_DIMENSION_PX,
+  resolveImageSanitizationLimits,
+} from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { retryMissingFileAfterEarlierCalls } from "../retry-missing-file.js";
@@ -32,7 +37,7 @@ import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { optionalFiniteNumberSchema, optionalPositiveIntegerSchema } from "../schema/typebox.js";
 import { selectReadPathVariant } from "../sessions/tools/path-utils.js";
 import type { ToolFsPolicy } from "../tool-fs-policy.js";
-import { sanitizeContentBlocksImages } from "../tool-images.js";
+import { MAX_IMAGE_INPUT_BYTES, sanitizeContentBlocksImages } from "../tool-images.js";
 import { readPositiveIntegerParam, type AnyAgentTool } from "./common.js";
 import {
   coerceImageModelConfig,
@@ -398,22 +403,35 @@ export function createImageTool(options?: {
         }
         const imageCompression =
           imageRoute.kind === "fallback" ? imageRoute.imageCompression : undefined;
+        const nativeSanitizationLimits =
+          imageRoute.kind === "native"
+            ? resolveImageSanitizationLimits(options?.config)
+            : undefined;
+        const nativeMaxDimensionPx =
+          nativeSanitizationLimits?.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX;
+        const deferPreservableImageOptimization =
+          imageRoute.kind === "native" && maxBytes === undefined && nativeMaxDimensionPx <= 2048
+            ? {
+                maxInputBytes: MAX_IMAGE_INPUT_BYTES,
+                maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
+              }
+            : undefined;
         const sandboxConfig = resolveMediaToolSandboxConfig(
           options?.sandbox,
           options?.fsPolicy?.workspaceOnly,
         );
 
-        const loadedImages: LoadedImageForTool[] = [];
-
+        const preparedInputs: Array<{
+          normalizedRef: string;
+          refInfo: ReturnType<typeof classifyMediaReferenceSource>;
+        }> = [];
         for (const pathRawInput of pathInputs) {
           signal?.throwIfAborted();
           const imageRaw = pathRawInput.startsWith("@")
             ? pathRawInput.slice(1).trim()
             : pathRawInput;
           const normalizedRef = normalizeMediaReferenceSource(imageRaw);
-
           const refInfo = classifyMediaReferenceSource(normalizedRef);
-          const { isDataUrl, isHttpUrl } = refInfo;
           if (refInfo.hasUnsupportedScheme) {
             return textResult(
               `Unsupported image reference: ${pathRawInput}. Use a file path, a file:// URL, a data: URL, or an http(s) URL.`,
@@ -423,11 +441,27 @@ export function createImageTool(options?: {
               },
             );
           }
-
-          if (sandboxConfig && isHttpUrl) {
+          if (sandboxConfig && refInfo.isHttpUrl) {
             throw new Error("Sandboxed view_image does not allow remote URLs.");
           }
+          preparedInputs.push({ normalizedRef, refInfo });
+        }
 
+        const mediaInboundRoots = resolveMediaToolInboundRoots({
+          workspaceOnly: options?.fsPolicy?.workspaceOnly === true,
+          cfg: options?.config,
+          channelId: options?.agentChannel ?? options?.currentChannelId,
+          accountId: options?.agentAccountId,
+        });
+        const imageWebMedia = await import("../../media/web-media.js");
+        signal?.throwIfAborted();
+
+        const loadPreparedImage = async ({
+          normalizedRef,
+          refInfo,
+        }: (typeof preparedInputs)[number]): Promise<LoadedImageForTool> => {
+          signal?.throwIfAborted();
+          const { isDataUrl, isHttpUrl } = refInfo;
           const {
             resolvedPath,
             localRoots: mediaLocalRoots,
@@ -442,13 +476,6 @@ export function createImageTool(options?: {
             sandbox: sandboxConfig,
           });
           let resolvedImage = resolvedPath ?? normalizedRef;
-          const mediaInboundRoots = resolveMediaToolInboundRoots({
-            workspaceOnly: options?.fsPolicy?.workspaceOnly === true,
-            cfg: options?.config,
-            channelId: options?.agentChannel ?? options?.currentChannelId,
-            accountId: options?.agentAccountId,
-          });
-          const imageWebMedia = await import("../../media/web-media.js");
           signal?.throwIfAborted();
 
           let media: WebMediaResult;
@@ -459,11 +486,13 @@ export function createImageTool(options?: {
               contentType: decoded.mimeType,
               maxBytes,
               imageCompression,
+              deferPreservableImageOptimization,
             });
           } else {
             const loadOptions = {
               maxBytes,
               imageCompression,
+              deferPreservableImageOptimization,
               ...(sandboxConfig
                 ? {
                     sandboxValidated: true,
@@ -540,13 +569,18 @@ export function createImageTool(options?: {
           }
 
           const mimeType = media.contentType ?? "image/png";
-          loadedImages.push({
+          return {
             buffer: media.buffer,
             mimeType,
             resolvedInput: resolvedImage,
             ...(rewrittenFrom ? { rewrittenFrom } : {}),
-          });
-        }
+          };
+        };
+
+        const loadedImages =
+          preparedInputs.length === 1
+            ? [await loadPreparedImage(preparedInputs[0]!)]
+            : await pMap(preparedInputs, loadPreparedImage, { concurrency: 4, stopOnError: true });
 
         if (imageRoute.kind === "native") {
           const content = await sanitizeContentBlocksImages(
@@ -556,7 +590,7 @@ export function createImageTool(options?: {
               mimeType: image.mimeType,
             })),
             "image:native",
-            { ...resolveImageSanitizationLimits(options?.config), verifyDecodability: true },
+            { ...nativeSanitizationLimits, verifyDecodability: true },
           );
           const retainedImages = loadedImages.filter(
             (_, index) => content[index]?.type === "image",

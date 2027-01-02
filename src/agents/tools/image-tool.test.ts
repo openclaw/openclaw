@@ -1157,6 +1157,36 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
+  it("resizes oversized native-vision PNG batches directly to sanitization limits in order", async () => {
+    await withTempAgentDir(async (agentDir) => {
+      const first = path.join(agentDir, "first.png");
+      const second = path.join(agentDir, "second.png");
+      await fs.writeFile(first, createLargeColorBlockPng(2200));
+      await fs.writeFile(second, createLargeColorBlockPng(400));
+      const tool = createRequiredImageTool({
+        agentDir,
+        workspaceDir: agentDir,
+        modelHasVision: true,
+        config: { agents: { defaults: { imageMaxDimensionPx: 600 } } },
+      });
+      const result = await tool.execute("native-batch", { paths: [first, second] });
+      const images = result.content.filter(
+        (block): block is { type: "image"; data: string; mimeType: string } =>
+          block.type === "image",
+      );
+      expect(images).toHaveLength(2);
+      expect(readJpegDimensions(Buffer.from(images[0]!.data, "base64"))).toEqual({
+        width: 600,
+        height: 600,
+      });
+      expect(images[1]!.mimeType).toBe("image/png");
+      expect(result.details).toMatchObject({
+        transport: "native",
+        images: [{ image: first }, { image: second }],
+      });
+    });
+  });
+
   it.each([true, false])(
     "omits undecodable JPEGs (readable batch member: %s)",
     async (includeValid) => {

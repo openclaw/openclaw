@@ -77,6 +77,10 @@ export type WebMediaResult = {
 type WebMediaOptions = {
   maxBytes?: number;
   optimizeImages?: boolean;
+  deferPreservableImageOptimization?: {
+    maxInputBytes: number;
+    maxInputPixels: number;
+  };
   imageCompression?: ImageCompressionPolicy;
   ssrfPolicy?: SsrFPolicy;
   proxyUrl?: string;
@@ -436,6 +440,10 @@ export async function optimizeImageBufferForWebMedia(params: {
   maxBytes?: number;
   imageCompression?: ImageCompressionPolicy;
   maxInputPixels?: number;
+  deferPreservableImageOptimization?: {
+    maxInputBytes: number;
+    maxInputPixels: number;
+  };
 }): Promise<WebMediaResult> {
   const baseCap = params.maxBytes ?? maxBytesForKind("image");
   const cap = effectiveImageBytesCap(baseCap, params.imageCompression) ?? baseCap;
@@ -455,10 +463,12 @@ export async function optimizeImageBufferForWebMedia(params: {
     assertImageSatisfiesHardDimensionPolicy(params.buffer, params.imageCompression);
   } else {
     originalContentType = (() => {
-      const { buffer, contentType, imageCompression: policy } = params;
-      if (buffer.length > cap) {
-        return null;
-      }
+      const {
+        buffer,
+        contentType,
+        imageCompression: policy,
+        deferPreservableImageOptimization,
+      } = params;
       const declaredContentType = normalizeMimeType(contentType);
       const probe = readImageProbeFromHeader(buffer);
       const actualContentType = probe ? `image/${probe.format}` : undefined;
@@ -472,6 +482,18 @@ export async function optimizeImageBufferForWebMedia(params: {
         return null;
       }
       if (declaredContentType?.startsWith("image/") && !declaredPreservableContentType) {
+        return null;
+      }
+      if (
+        deferPreservableImageOptimization &&
+        buffer.length <= deferPreservableImageOptimization.maxInputBytes &&
+        probe.width > 0 &&
+        probe.height > 0 &&
+        probe.width * probe.height <= deferPreservableImageOptimization.maxInputPixels
+      ) {
+        return declaredPreservableContentType ?? actualContentType;
+      }
+      if (buffer.length > cap) {
         return null;
       }
       const preferredSide = resolveImageCompressionGrid(policy).sides[0] ?? DEFAULT_VISION_MAX_SIDE;
@@ -590,6 +612,7 @@ async function loadWebMediaInternal(
     hostReadCapability = false,
     htmlPublication,
     imageCompression,
+    deferPreservableImageOptimization,
   } = options;
   mediaUrl = stripLegacyMediaDirectivePrefix(mediaUrl);
   mediaUrl = (await resolveMediaStoreUriToPath(mediaUrl)) ?? mediaUrl;
@@ -612,6 +635,7 @@ async function loadWebMediaInternal(
         fileName: params.fileName,
         maxBytes: cap,
         imageCompression,
+        deferPreservableImageOptimization,
       });
     }
     if (params.kind === "image") {

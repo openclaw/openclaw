@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { canonicalizeBase64, estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
 import { formatByteSize, resolveIntegerOption } from "@openclaw/normalization-core";
+import pMap from "p-map";
 import { LruCache } from "../infra/lru-cache.js";
 import type { ImageContent } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -185,25 +186,28 @@ export async function sanitizeContentBlocksImages(
     min: 1,
   });
   const maxBytes = resolveIntegerOption(opts.maxBytes, DEFAULT_IMAGE_MAX_BYTES, { min: 1 });
-  const out: ToolContentBlock[] = [];
-  const omit = (reason: ImageOmissionReason, message: string) => {
-    out.push({ type: "text", text: `[${label}] ${message}` });
-    opts.onOmission?.(reason);
-  };
-  for (const block of blocks) {
+  const sanitizeBlock = async (
+    block: ToolContentBlock,
+  ): Promise<{ block: ToolContentBlock; omission?: ImageOmissionReason }> => {
     if (!isImageBlock(block)) {
       if (isImageTypeBlock(block)) {
-        omit("invalid image payload", "omitted image payload: missing data or mimeType");
-        continue;
+        return {
+          block: {
+            type: "text",
+            text: `[${label}] omitted image payload: missing data or mimeType`,
+          },
+          omission: "invalid image payload",
+        };
       }
-      out.push(block);
-      continue;
+      return { block };
     }
 
     const prepared = prepareImage(block);
     if (prepared.omission) {
-      omit(prepared.omission.reason, prepared.omission.message);
-      continue;
+      return {
+        block: { type: "text", text: `[${label}] ${prepared.omission.message}` },
+        omission: prepared.omission.reason,
+      };
     }
     const canonicalData = prepared.canonicalData ?? prepared.data;
     let failureReason: ImageOmissionReason = "image processing failed";
@@ -328,12 +332,41 @@ export async function sanitizeContentBlocksImages(
           digest: prepared.digest,
         });
       }
-      out.push(sanitized);
+      return { block: sanitized };
     } catch (err) {
-      omit(failureReason, `omitted image payload: ${String(err)}`);
+      return {
+        block: { type: "text", text: `[${label}] omitted image payload: ${String(err)}` },
+        omission: failureReason,
+      };
+    }
+  };
+
+  let imageBlockCount = 0;
+  for (const block of blocks) {
+    if (isImageTypeBlock(block)) {
+      imageBlockCount += 1;
+      if (imageBlockCount > 1) {
+        break;
+      }
     }
   }
-
+  const results =
+    imageBlockCount > 1
+      ? await pMap(blocks, sanitizeBlock, { concurrency: 4 })
+      : await (async () => {
+          const singleOut: Array<{ block: ToolContentBlock; omission?: ImageOmissionReason }> = [];
+          for (const block of blocks) {
+            singleOut.push(await sanitizeBlock(block));
+          }
+          return singleOut;
+        })();
+  const out: ToolContentBlock[] = [];
+  for (const entry of results) {
+    out.push(entry.block);
+    if (entry.omission) {
+      opts.onOmission?.(entry.omission);
+    }
+  }
   return out;
 }
 
