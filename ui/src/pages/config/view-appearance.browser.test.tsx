@@ -210,7 +210,9 @@ describe("config appearance preferences", () => {
     Object.assign(window, {
       __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor },
     });
-    onTestFinished(() => Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__"));
+    onTestFinished(() => {
+      Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
+    });
     const { container, props } = renderAppearance();
     document.body.append(container);
     onTestFinished(() => container.remove());
