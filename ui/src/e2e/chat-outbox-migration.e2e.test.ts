@@ -85,10 +85,11 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}recovery-chunk-seed`);
       await page.evaluate((gatewayOwner) => {
         sessionStorage.setItem(
-          `openclaw.control.chatComposer.v2:${encodeURIComponent(gatewayOwner)}`,
+          `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}`,
           JSON.stringify({
-            version: 2,
+            version: 4,
             gatewayOwner,
+            recovery: {},
             sessions: {
               "global\u0000agent:main": {
                 draft: "Saved input survives a missing recovery view",
@@ -161,7 +162,7 @@ suite.define(() => {
       await expectRequestCountStable(gateway, "chat.send", 0);
     }));
 
-  it("preserves qualified and global v3 Blobs through migration, reload, explicit retries and independent retirement", () =>
+  it("preserves qualified and global unowned Blobs through reload, explicit retries and independent retirement", () =>
     suite.withPage({ ...outboxPageOptions, locale: "en-US" }, async ({ page }) => {
       const pane = paneFor(page);
       const destinations = [
@@ -211,10 +212,10 @@ suite.define(() => {
       expect(topic.reference.key).not.toBe(global.reference.key);
       expect(topic.original.storageScope).toBe(global.original.storageScope);
       await page.route("**/outbox-legacy-seed", (route) =>
-        route.fulfill({ contentType: "text/html", body: "Synthetic v3 metadata seed" }),
+        route.fulfill({ contentType: "text/html", body: "Synthetic unowned metadata seed" }),
       );
       await page.goto(`${suite.server.baseUrl}outbox-legacy-seed`);
-      const legacyKey = await page.evaluate((retained) => {
+      await page.evaluate((retained) => {
         const first = retained[0]!;
         if (!first.original.storageScope) {
           throw new Error("Missing admitted account ownership");
@@ -245,17 +246,15 @@ suite.define(() => {
             ];
           }),
         );
-        const key = `openclaw.control.chatComposer.v3:${encodeURIComponent(gatewayOwner)}`;
-        sessionStorage.setItem(key, JSON.stringify({ version: 3, gatewayOwner, sessions }));
+        sessionStorage.setItem(
+          `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}`,
+          JSON.stringify({ version: 4, gatewayOwner, recovery: {}, sessions }),
+        );
         sessionStorage.removeItem(currentKey);
-        return key;
       }, inputs);
       await gateway.setOnline(true);
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, topic.sessionKey));
       await waitForControlUiGatewayReady(page);
-      await expect
-        .poll(() => page.evaluate((key) => sessionStorage.getItem(key), legacyKey))
-        .toBeNull();
       for (const { text, reference } of inputs) {
         await expectOutboxPayload(page, reference.key);
         await pane.locator(".chat-outbox-recovery-row").getByText(text, { exact: true }).waitFor();
@@ -351,8 +350,8 @@ suite.define(() => {
         };
         const sessions = { [scopeKey]: { updatedAt: Date.now(), queue: [item] } };
         sessionStorage.setItem(
-          `openclaw.control.chatComposer.v2:${encodeURIComponent(gatewayOwner)}`,
-          JSON.stringify({ version: 2, gatewayOwner, sessions }),
+          `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}`,
+          JSON.stringify({ version: 4, gatewayOwner, recovery: {}, sessions }),
         );
       }, originalBytes);
       await seedLegacyComposerDraft(page, {

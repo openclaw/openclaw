@@ -196,9 +196,11 @@ describe("config patch recovery", () => {
       }
       const before = state.configSnapshot;
       response.resolve();
-      await expect(patch).resolves.toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
       expect(state.configSnapshot).toBe(before);
       expect(state).toMatchObject({ configNeedsApply: false, configRaw: '{ "count": 7 }\n' });
+      runtimeConfig.dispose();
+      await expect(patch).resolves.toBe(false);
     },
   );
   it.each([
@@ -612,5 +614,188 @@ describe("config patch recovery", () => {
       config: guard === "access" ? { count: 2 } : { count: 3, selectedFrom: 7 },
     });
     expectFeedback(state, "saved", null);
+  });
+
+  it.each([
+    { raw: { enabled: false }, stored: { count: 1, enabled: false }, saved: true },
+    { raw: { count: null }, stored: {}, saved: true },
+    { raw: { enabled: false }, stored: null, saved: false },
+    { raw: { count: null }, stored: null, saved: false },
+  ])("settles lost change $raw from stored config $stored", async ({ raw, stored, saved }) => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method !== "config.patch") {
+        return server.request(method, params);
+      }
+      if (stored) {
+        await server.store.request("config.set", {
+          raw: JSON.stringify(stored),
+          baseHash: "hash-1",
+        });
+      }
+      return dropped.promise;
+    });
+    const { runtimeConfig, state, publish } = await createRecoveryCapability(request);
+    const settled = vi.fn();
+    const result = runtimeConfig.patchFromSnapshot(() => ({ options: { raw, note: "Edit" } }));
+    void result.then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    publish(false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).not.toHaveBeenCalled();
+    publish(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledWith(saved);
+    expect(state.configSaveReceipts).toBe(saved ? 1 : 0);
+    expectCalls(request, "config.patch", 1);
+  });
+  it.each(["offline", "stopped"] as const)(
+    "stops waiting for a lost change when the connection ends as %s",
+    async (phase) => {
+      const server = createPatchServer();
+      const dropped = deferred<unknown>();
+      const request = vi.fn(async (method: string, params?: unknown) =>
+        method === "config.patch" ? dropped.promise : server.request(method, params),
+      );
+      const { client, runtimeConfig, publish } = await createRecoveryCapability(request);
+      const settled = vi.fn();
+      void runtimeConfig.patch(disableFeature).then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      publish(false);
+      dropped.reject(new Error("socket closed"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+      publish(false, client, undefined, undefined, phase);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toHaveBeenCalledWith(false);
+    },
+  );
+  it("confirms a lost change when only the first read after the reconnect fails", async () => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    let reads = 0;
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "config.get" && ++reads === 2) {
+        throw new Error("read failed");
+      }
+      const response = await server.request(method, params);
+      return method === "config.patch" ? dropped.promise : response;
+    });
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
+    const settled = vi.fn();
+    void runtimeConfig.patch(disableFeature).then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    publish(false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(settled).toHaveBeenCalledWith(true);
+    expectCalls(request, "config.patch", 1);
+  });
+  it("does not confirm a lost change from an older snapshot when the read fails", async () => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    let reads = 0;
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "config.patch") {
+        return dropped.promise;
+      }
+      if (method === "config.get" && ++reads > 1) {
+        throw new Error("read failed");
+      }
+      return server.request(method, params);
+    });
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
+    const result = runtimeConfig.patch({ raw: { count: 1 }, note: "Same count" });
+    await vi.advanceTimersByTimeAsync(0);
+    publish(false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    publish(true);
+    const settled = vi.fn();
+    void result.then(settled);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(settled).not.toHaveBeenCalled();
+    runtimeConfig.dispose();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(settled).toHaveBeenCalledWith(false);
+  });
+  it.each(["failed", "invalid"] as const)(
+    "keeps a lost removal open while reads are %s, then settles it from a valid one",
+    async (kind) => {
+      const server = createPatchServer();
+      const dropped = deferred<unknown>();
+      let broken = false;
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "config.patch") {
+          return dropped.promise;
+        }
+        if (method === "config.get" && broken) {
+          if (kind === "failed") {
+            throw new Error("read failed");
+          }
+          return { config: {}, raw: "{}", hash: "hash-9", valid: false, issues: [] };
+        }
+        return server.request(method, params);
+      });
+      const { runtimeConfig, state, publish } = await createRecoveryCapability(request);
+      const settled = vi.fn();
+      void runtimeConfig.patch({ raw: { count: null }, note: "Remove" }).then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      publish(false);
+      dropped.reject(new Error("socket closed"));
+      broken = true;
+      publish(true);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(settled).not.toHaveBeenCalled();
+      expect(state.configSaveReceipts).toBe(0);
+      broken = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(settled).toHaveBeenCalledWith(false);
+    },
+  );
+  it.each([
+    { name: "after the check began", waiting: true },
+    { name: "before the check began", waiting: false },
+  ])("stops waiting for a lost change when the Gateway is replaced $name", async ({ waiting }) => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    const request = vi.fn(async (method: string, params?: unknown) =>
+      method === "config.patch" ? dropped.promise : server.request(method, params),
+    );
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
+    const settled = vi.fn();
+    void runtimeConfig.patch(disableFeature).then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    if (waiting) {
+      publish(false);
+      dropped.reject(new Error("socket closed"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+    }
+    publish(false, configHarness(request, true).client, undefined, undefined, "connecting");
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledWith(false);
+  });
+  it("does not confirm a lost change on a replacement client", async () => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      const response = await server.request(method, params);
+      return method === "config.patch" ? dropped.promise : response;
+    });
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
+    const result = runtimeConfig.patch(disableFeature);
+    await vi.advanceTimersByTimeAsync(0);
+    publish(false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    publish(true, configHarness(request, true).client);
+    await expect(result).resolves.toBe(false);
+    expectCalls(request, "config.patch", 1);
   });
 });

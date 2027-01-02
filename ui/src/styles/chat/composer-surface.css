@@ -13,7 +13,7 @@
   grid-template-columns: minmax(0, 1fr);
   align-items: end;
   gap: 6px;
-  margin-block: var(--chat-composer-top-margin, 8px) var(--chat-composer-bottom-gap, 14px);
+  margin-block: 8px var(--chat-composer-bottom-gap, 14px);
 }
 .agent-chat__composer-notices {
   display: grid;
@@ -40,10 +40,8 @@
   flex-direction: column;
   align-items: stretch;
   min-height: 0;
-  max-height: calc(
-    var(--chat-footer-max-height) - var(--chat-composer-top-margin) -
-      var(--chat-composer-bottom-gap)
-  );
+  max-height: calc(var(--chat-footer-max-height) - var(--chat-composer-bottom-gap));
+  margin-top: 0;
 }
 
 .chat-activity-pills[data-navigates]:not([hidden]) + .chat-footer__context {
@@ -113,7 +111,7 @@
 .chat-footer > openclaw-plugin-view > .chat-footer__context {
   width: calc(100% - var(--chat-composer-side-inset));
   max-width: var(--chat-thread-max-width);
-  margin: var(--chat-composer-top-margin) auto 0;
+  margin: 0 auto;
 }
 
 .chat-footer .agent-chat__composer-shell > :not(.chat-footer__context) {
@@ -1143,8 +1141,7 @@
     --chat-composer-inline-inset: var(--chat-mobile-edge-inset);
     --chat-composer-bottom-gap: 6px;
 
-    margin-block: var(--chat-composer-top-margin, 0px) var(--chat-composer-bottom-gap);
-    gap: 6px;
+    margin-top: 0;
   }
 
   .agent-chat__composer-footer {
@@ -1363,7 +1360,6 @@
   }
 
   .agent-chat__composer-shell {
-    --chat-composer-top-margin: 0px;
     --chat-composer-bottom-gap: 0px;
 
     gap: 0;

@@ -20,6 +20,7 @@ import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
 import { persistSessionPatchModelSelection } from "./sessions-patch-model-selection.js";
 import type { GroupAdmissionResult } from "./sessions-patch-types.js";
 import { sessionLog } from "./sessions-shared.js";
+import { archiveSideChats, restoreSideChats } from "./sessions-side-chats.js";
 import type { GatewayRequestContext, SessionMutationAuthorization } from "./types.js";
 
 export async function publishSessionPatchEffects(params: {
@@ -117,9 +118,19 @@ export async function publishSessionPatchEffects(params: {
         reason: target.fullPatch.archived ? "archive" : "unarchive",
       });
     }
+    const mainChat = {
+      agentId: target.targetAgentId,
+      sessionKey: target.canonicalKey,
+      storePath: target.storePath,
+    };
+    const previouslyArchivedAt = target.initialEntry?.archivedAt;
+    if (target.fullPatch.archived === false && previouslyArchivedAt !== undefined) {
+      void restoreSideChats(params.context, mainChat);
+    }
     if (target.fullPatch.archived === true) {
       archivedSessions.set(target.canonicalKey, item);
-      if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
+      if (entry.archivedAt !== undefined && previouslyArchivedAt === undefined) {
+        void archiveSideChats(params.context, mainChat, params.callerCanManageCron);
         try {
           await archiveSubagentDescendants({
             cfg: params.cfg,

@@ -23,13 +23,13 @@ const COMPLETION_NOTES = {
 } satisfies Record<SubagentCompletionMode, string>;
 
 const COLLECTOR_RECEIPT_NOTE =
-  "Collector run: no completion notification is sent. Collect its result with agents_wait, passing this receipt's runId in ids; groupId is not a run id.";
+  "Collector run: no completion notification is sent. Collect its result with agents_wait, passing this receipt's runId in ids; groupId is not a run id. If this receipt is JSON text, parse it first and use JSON.parse(receipt).runId.";
 
 const PERSISTENT_SESSION_NOTE =
   "This subagent session is persistent and remains available for thread follow-up messages.";
 const EPHEMERAL_SESSION_NOTE = "This session may end once you finish; that is normal.";
 const CONTINUATION_NOTE =
-  "If you stop with a question or a missing value, the requester can answer it in this session when it may message this session and the session is kept after your run.";
+  'If you stop with a question or a missing value, the requester can answer it in this session when it may message this session and the session is kept after your run. To ask the requester something while your background commands run, call sessions_yield with waitFor:"message" and the question as acknowledgment; unless you already yielded for them, a plain reply stops them.';
 
 export function buildSubagentStandingInstructions(params: {
   childDepth?: number;
