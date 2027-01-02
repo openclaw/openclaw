@@ -270,7 +270,8 @@ async function confirmAfterSettlements(
 const owesPauseNotice = (entry: SubagentRunRecord): boolean =>
   isSubagentPausedByYield(entry) &&
   entry.wakeOnDescendantSettle !== true &&
-  (entry.waitForMessage === true || entry.pauseMessage !== undefined) &&
+  (entry.waitForMessage === true ||
+    (entry.pauseMessage !== undefined && resolveSubagentYieldWaitSource(entry) !== undefined)) &&
   owesRequesterCompletion(entry);
 
 function offerPauseNotice(paused: SubagentRunRecord): void {
