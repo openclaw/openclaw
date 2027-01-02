@@ -16,6 +16,7 @@ import {
 } from "./channel.adapters.js";
 import { normalizeGoogleChatTarget } from "./targets.js";
 
+const uploadGoogleChatOutboundMediaMock = vi.hoisted(() => vi.fn());
 const sendGoogleChatMessageMock = vi.hoisted(() => vi.fn());
 const resolveGoogleChatAccountMock = vi.mocked(resolveGoogleChatAccount);
 const resolveGoogleChatOutboundSpaceMock = vi.hoisted(() => vi.fn());
@@ -33,7 +34,10 @@ function mockGoogleChatOutboundSpaceResolution() {
 }
 
 vi.mock("./channel.runtime.js", () => ({
-  googleChatChannelRuntime: { sendGoogleChatMessage: sendGoogleChatMessageMock },
+  googleChatChannelRuntime: {
+    sendGoogleChatMessage: sendGoogleChatMessageMock,
+    uploadGoogleChatOutboundMedia: uploadGoogleChatOutboundMediaMock,
+  },
 }));
 
 vi.mock("./accounts.js", async (importOriginal) => {
@@ -117,19 +121,29 @@ describe("googlechatPlugin outbound", () => {
         },
         media: async () => {
           sendGoogleChatMessageMock.mockClear();
-          const payload = googlechatOutboundAdapter.base.normalizePayload({
-            payload: { mediaUrl: "https://example.invalid/image.png" },
-          });
-          expect(payload).toEqual({ text: "Attachment: https://example.invalid/image.png" });
-          const result = await googlechatMessageAdapter.send?.text?.({
+          const attachment = { attachmentDataRef: { attachmentUploadToken: "uploaded" } };
+          uploadGoogleChatOutboundMediaMock.mockResolvedValue(attachment);
+          const source = "/workspace/report.mp4";
+          const localRoots = ["/workspace"];
+          const result = await googlechatMessageAdapter.send.media({
             cfg,
             to: "spaces/AAA",
-            text: payload?.text ?? "",
+            text: "report",
+            mediaUrl: source,
+            mediaAccess: { localRoots },
           });
-          expect(result?.receipt.platformMessageIds).toEqual(["spaces/AAA/messages/msg-1"]);
+          expect(result.receipt.parts[0]?.kind).toBe("media");
+          expect(result.receipt.platformMessageIds).toEqual(["spaces/AAA/messages/msg-1"]);
+          expect(uploadGoogleChatOutboundMediaMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+              source,
+              mediaAccess: { localRoots },
+            }),
+          );
           expect(sendGoogleChatMessageMock).toHaveBeenCalledWith(
             expect.objectContaining({
-              text: "Attachment: https://example.invalid/image.png",
+              text: "report",
+              attachments: [attachment],
             }),
           );
         },
@@ -154,7 +168,7 @@ describe("googlechatPlugin outbound", () => {
     ]);
   });
 
-  it("keeps remote links and captions while rejecting local and non-web media", () => {
+  it("keeps remote links and captions while retaining local files", () => {
     const normalize = googlechatOutboundAdapter.base.normalizePayload;
     expect(
       normalize({
@@ -164,15 +178,10 @@ describe("googlechatPlugin outbound", () => {
         },
       }),
     ).toEqual({ text: "caption\n\nAttachment: https://example.invalid/image.png" });
-    for (const mediaUrl of [
-      "/tmp/local.png",
-      "file:///tmp/local.png",
-      "data:image/png;base64,aA==",
-    ]) {
-      expect(() => normalize({ payload: { text: "caption", mediaUrl } })).toThrow(
-        "require remote HTTP(S) URLs",
-      );
-    }
+    expect(normalize({ payload: { text: "caption", mediaUrl: "/tmp/local.png" } })).toEqual({
+      text: "caption",
+      mediaUrls: ["/tmp/local.png"],
+    });
     for (const code of [...Array.from({ length: 0x21 }, (_, index) => index), 0x7f]) {
       expect(() =>
         normalize({
@@ -180,6 +189,69 @@ describe("googlechatPlugin outbound", () => {
         }),
       ).toThrow("require remote HTTP(S) URLs");
     }
+  });
+
+  it("chunks an oversized media caption and attaches the upload only to its first message", async () => {
+    const cfg = createGoogleChatCfg();
+    const attachment = { attachmentDataRef: { attachmentUploadToken: "uploaded" } };
+    uploadGoogleChatOutboundMediaMock.mockResolvedValue(attachment);
+    sendGoogleChatMessageMock
+      .mockResolvedValueOnce({
+        messageName: "spaces/AAA/messages/msg-1",
+        threadName: "spaces/AAA/threads/thread-1",
+      })
+      .mockResolvedValueOnce({ messageName: "spaces/AAA/messages/msg-2" });
+    const text = `${"first line\n".repeat(4_000)}last line`;
+
+    const result = await googlechatMessageAdapter.send.media({
+      cfg,
+      to: "spaces/AAA",
+      text,
+      mediaUrl: "/tmp/image.png",
+      threadId: "thread-original",
+    });
+
+    expect(sendGoogleChatMessageMock).toHaveBeenCalledTimes(2);
+    const [first, second] = sendGoogleChatMessageMock.mock.calls.map(([request]) => request);
+    expect(Buffer.byteLength(first.text, "utf8")).toBeLessThanOrEqual(32_000);
+    expect(Buffer.byteLength(second.text, "utf8")).toBeLessThanOrEqual(32_000);
+    expect(first.text).toContain("first line");
+    expect(second.text).toContain("last line");
+    expect(first).toMatchObject({ attachments: [attachment], thread: "thread-original" });
+    expect(second).toMatchObject({ thread: "spaces/AAA/threads/thread-1" });
+    expect(second).not.toHaveProperty("attachments");
+    expect(result.receipt.platformMessageIds).toEqual([
+      "spaces/AAA/messages/msg-1",
+      "spaces/AAA/messages/msg-2",
+    ]);
+  });
+
+  it("reports the accepted media receipt when a later caption chunk fails", async () => {
+    const cfg = createGoogleChatCfg();
+    const onDeliveryResult = vi.fn();
+    uploadGoogleChatOutboundMediaMock.mockResolvedValue({
+      attachmentDataRef: { attachmentUploadToken: "uploaded" },
+    });
+    sendGoogleChatMessageMock
+      .mockResolvedValueOnce({ messageName: "spaces/AAA/messages/msg-accepted" })
+      .mockImplementationOnce(async () => {
+        expect(onDeliveryResult).toHaveBeenCalledOnce();
+        throw new Error("second chunk failed");
+      });
+    await expect(
+      googlechatMessageAdapter.send.media({
+        cfg,
+        to: "spaces/AAA",
+        text: `${"line\n".repeat(4_000)}tail`,
+        mediaUrl: "/tmp/image.png",
+        onDeliveryResult,
+      }),
+    ).rejects.toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      deliveryResult: { messageIds: ["spaces/AAA/messages/msg-accepted"] },
+      visibleReplySent: true,
+    });
+    expect(onDeliveryResult).toHaveBeenCalledOnce();
   });
 });
 
