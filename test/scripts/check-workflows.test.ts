@@ -5,7 +5,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -28,16 +27,14 @@ import {
   hasPrekPackage,
   installedPrek,
   isWindowsVenvLauncherLink,
-  withConfiguredHook,
+  withStockHook,
   preparePrekConfig,
   pinnedActionlintBuild,
-  probePythonRuntime,
   stageZizmor,
   workflowCacheAclAllowed,
   workflowHookEnv,
   windowsGoCommandSuffixes,
   windowsPreCommitConfigFits,
-  windowsPreCommitPython,
   sameWindowsVolume,
   zizmorWheel,
 } from "../../scripts/lib/workflow-lint-tools.mts";
@@ -83,30 +80,6 @@ function expectContains(actual: string | undefined, ...expected: string[]) {
 }
 function writeCommand(binDir: string, name: string, lines: string[]) {
   writeFileSync(path.join(binDir, name), ["#!/bin/sh", ...lines, ""].join("\n"), { mode: 0o755 });
-}
-
-function installNodeCompanion(prefix: string, dependencies: string[], version = "system") {
-  const root = path.join(prefix, "node_env-" + version);
-  const bin = path.join(root, "bin");
-  const modules = path.join(root, "lib/node_modules");
-  const cli = path.join(modules, "companion");
-  const nested = path.join(cli, "node_modules/.bin");
-  const command = path.join(bin, "companion");
-  const script = path.join(cli, "cli.js");
-  for (const folder of [bin, nested, path.join(cli, "node_modules/nested")]) {
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
-  }
-  writeCommand(bin, "node", ["exit 1"]);
-  symlinkSync("node", path.join(bin, "nodejs"));
-  writeCommand(cli, "cli.js", ["exit 1"]);
-  symlinkSync(path.relative(bin, script), command);
-  writeCommand(path.join(cli, "node_modules/nested"), "tool.js", ["exit 1"]);
-  symlinkSync("../nested/tool.js", path.join(nested, "tool"));
-  writeFileSync(
-    path.join(root, ".install_state_v1"),
-    JSON.stringify({ additional_dependencies: dependencies }),
-  );
-  return { root, bin, command, script };
 }
 
 function workflowFixture() {
@@ -307,11 +280,7 @@ describe("check-workflows", () => {
         );
         vi.stubEnv("XDG_CACHE_HOME", path.join(base, ".cache"));
         try {
-          retained = withConfiguredHook(
-            JSON.stringify({ repos }),
-            undefined,
-            (entry) => entry.home,
-          );
+          retained = withStockHook(JSON.stringify({ repos }), undefined, (entry) => entry.home);
         } finally {
           vi.unstubAllEnvs();
         }
@@ -844,7 +813,7 @@ describe("check-workflows", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "preserves the hook runner's scalar spellings after filtering anchor owners",
+    "passes the original anchors and scalar spellings to the hook runner",
     () => {
       const { temp, config, configPath } = workflowFixture();
       writeFileSync(
@@ -874,24 +843,7 @@ describe("check-workflows", () => {
       });
       expect(result.status, result.stderr).toBe(0);
       const selected = readFileSync(path.join(temp, "selected"), "utf8");
-      expect(selected).not.toContain("actionlint");
-      expect(selected).not.toMatch(/\*(?:merge|selector|digits|label)/u);
-      expect(selected).toMatch(/"files": 0129$/mu);
-      expect(selected).toMatch(/"pass_filenames": 0o2$/mu);
-      expect(selected).toMatch(/"name": "0o2"$/mu);
-      expect(selected).toContain('"description": "<<"');
-      expect(selected).toContain('"<<": "literal"');
-      expect(parse(selected, { schema: "yaml-1.1" })).toMatchObject({
-        ci: { "<<": "literal", "83": "plain", "0123": "no", no: "0123" },
-        repos: [
-          {
-            hooks: [
-              { id: "zizmor", always_run: true, pass_filenames: false, alias: "0123", name: "no" },
-              { id: "zizmor", pass_filenames: "0o2", name: "0o2" },
-            ],
-          },
-        ],
-      });
+      expect(selected).toBe(readFileSync(configPath, "utf8"));
     },
   );
 
@@ -1048,14 +1000,14 @@ describe("check-workflows", () => {
         },
       ];
       repo.repo = repo.repo.replace("https://github.com/", "git@github.com:") + ".git";
-      repo.hooks = [hooks[0]!, { id: "unrelated", stages: null }, hooks[1]!];
+      repo.hooks = hooks;
       const inherited = stringify({ ...settings, ...selectors }).replace(
         "alias: ignored",
         "alias: ignored\n        <<: {always_run: true}",
       );
       expect(inherited).toContain("<<:");
       writeFileSync(configPath, inherited);
-      Object.assign(hooks[0]!, { always_run: true });
+
       for (const name of ["cafe.yml", "café.yml", "skip.txt"]) {
         writeFileSync(path.join(workflowDir, name), "");
       }
@@ -1099,17 +1051,11 @@ describe("check-workflows", () => {
       expect(existsSync(path.join(temp, "post"))).toBe(!status);
       const checked = path.join(temp, "checked");
       if (!status || excluded === "actionlint") {
-        expect(parse(readFileSync(checked, "utf8"))).toEqual({
-          ...selectors,
-          repos: settings.repos.filter((row) => row.hooks.some((hook) => hook.id === excluded)),
-        });
+        expect(readFileSync(checked, "utf8")).toBe(inherited);
       } else {
         expect(existsSync(checked)).toBe(false);
       }
-      expect(parse(readFileSync(path.join(temp, "selected"), "utf8"))).toEqual({
-        ...selectors,
-        repos: [{ ...repo, hooks }],
-      });
+      expect(readFileSync(path.join(temp, "selected"), "utf8")).toBe(inherited);
       expect(readFileSync(path.join(temp, "files"), "utf8").split("\0")).toEqual([
         ".github/workflows/a.yaml",
         ".github/workflows/cafe.yml",
@@ -1157,9 +1103,7 @@ describe("check-workflows", () => {
     });
     expect(result.status, result.stderr).toBe(7);
     expect(result.stderr).toContain("[check-workflows] FAILED (exit 7)");
-    expect(parse(readFileSync(path.join(temp, "checked"), "utf8"))).toMatchObject({
-      repos: [{ hooks: [{ id: "actionlint", alias: "lint:ci", stages: null }] }],
-    });
+    expect(readFileSync(path.join(temp, "checked"), "utf8")).toBe(readFileSync(configPath, "utf8"));
     expect(existsSync(path.join(temp, "post"))).toBe(false);
   });
 
@@ -1183,7 +1127,7 @@ describe("check-workflows", () => {
         'if [ "$1 $4" = "list zizmor" ]; then echo "[{}]"; exit 0; fi',
         'test "$1 $4" = "list actionlint" && test -z "$SKIP" || exit 9',
         'test "$5 $6 $7 $8" = "--hook-stage pre-commit --output-format json" || exit 10',
-        '/bin/cp "$3" projected',
+        '/bin/cp "$3" checked',
         "echo '" + rows + "'",
       ]);
       const result = spawnSync(testNodeExecPath, [scriptPath], {
@@ -1195,12 +1139,9 @@ describe("check-workflows", () => {
       if (status) {
         expect(result.stderr).toContain("No matching actionlint hooks");
       }
-      expect(parse(readFileSync(path.join(temp, "projected"), "utf8"))).toMatchObject({
-        repos: [
-          { hooks: [{ id: "actionlint", stages: ["pre-push"] }] },
-          { hooks: [{ id: "other" }] },
-        ],
-      });
+      expect(readFileSync(path.join(temp, "checked"), "utf8")).toBe(
+        readFileSync(configPath, "utf8"),
+      );
       expect(existsSync(path.join(temp, "post"))).toBe(!status);
     },
   );
@@ -1286,9 +1227,7 @@ describe("check-workflows", () => {
     const result = run();
     expect(result.status, result.stderr).toBe(status);
     expect(existsSync(path.join(temp, "post"))).toBe(!status);
-    expect(parse(readFileSync(path.join(temp, "selected"), "utf8"))).toEqual({
-      repos: [{ repo: "local", hooks: [before] }, pin, sibling, { repo: "local", hooks: [after] }],
-    });
+    expect(readFileSync(path.join(temp, "selected"), "utf8")).toBe(stringify(settings));
     pin.hooks = [{ id: "renamed", alias: tool }];
     writeFileSync(configPath, stringify(settings));
     expect(run().stderr).toContain("No hook with id " + tool);
@@ -1327,37 +1266,6 @@ describe("check-workflows", () => {
         expect(readFileSync(path.join(temp, "selected"), "utf8")).toContain("zizmor --offline");
         expect(existsSync(path.join(temp, "post"))).toBe(false);
       }
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "keeps customized workflow stores distinct for comma-colliding dependencies",
-    () => {
-      const { temp, configPath, config } = workflowFixture();
-      writeCommand(temp, "node", ["exit 0"]);
-      writeCommand(temp, "pre-commit", [
-        'if [ "$1" = --version ]; then exit 0; fi',
-        'echo "$PRE_COMMIT_HOME" >> homes',
-      ]);
-      for (const dependencies of [["one", "two"], ["one,two"], ["one", "two"]]) {
-        writeFileSync(
-          configPath,
-          config.replace(
-            "- id: zizmor",
-            "- id: zizmor\n        additional_dependencies: " + JSON.stringify(dependencies),
-          ),
-        );
-        const result = spawnSync(testNodeExecPath, [scriptPath], {
-          cwd: temp,
-          encoding: "utf8",
-          env: { HOME: temp, PATH: temp, SKIP: "actionlint" },
-        });
-        expect(result.status, result.stderr).toBe(0);
-      }
-      const homes = readFileSync(path.join(temp, "homes"), "utf8").trim().split("\n");
-      expect(homes).toHaveLength(3);
-      expect(homes[0]).toBe(homes[2]);
-      expect(homes[0]).not.toBe(homes[1]);
     },
   );
 
@@ -1891,883 +1799,6 @@ describe("check-workflows", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([
-    { tool: "actionlint", language: "system", extras: false },
-    { tool: "actionlint", language: "1.27.4", extras: true },
-    { tool: "zizmor", language: "python3.14", extras: true },
-    { tool: "zizmor", language: "python3", extras: false },
-  ])(
-    "uses the protected pre-commit store for configured $tool ($language, extras=$extras)",
-    ({ tool, language, extras }) => {
-      const { temp, configPath, config } = workflowFixture();
-      const settings = parse(config) as {
-        repos: { repo: string; rev: string; hooks: { id: string }[] }[];
-      };
-      const repo = settings.repos.find((item) => item.hooks.some((hook) => hook.id === tool))!;
-      const hook = repo.hooks.find((item) => item.id === tool)!;
-      const go = tool === "actionlint";
-      const caller = path.join(temp, "caller");
-      const home = path.join(temp, "hooks");
-      const base = path.join(home, "repo-base");
-      const checkout = extras ? path.join(home, "repo-extra") : base;
-      const dir = path.join(checkout, (go ? "golangenv-" : "py_env-") + language);
-      const bin = path.join(dir, "bin");
-      for (const folder of [caller, bin, path.join(base, ".git"), path.join(checkout, ".git")]) {
-        mkdirSync(folder, { recursive: true, mode: 0o700 });
-      }
-      if (go && language !== "system") {
-        mkdirSync(path.join(dir, ".go/bin"), { recursive: true, mode: 0o700 });
-      }
-      for (const folder of [base, checkout]) {
-        writeFileSync(path.join(folder, ".git/HEAD"), repo.rev + "\n");
-      }
-      const manifest = path.join(base, ".pre-commit-hooks.yaml");
-      writeFileSync(manifest, stringify([{ id: tool }]));
-      const state = path.join(dir, ".install_state_v1");
-      writeFileSync(path.join(dir, ".install_state_v2"), "");
-      const dependencies = extras ? ["first", "second"] : [];
-      if (extras) {
-        writeFileSync(state, JSON.stringify({ additional_dependencies: dependencies }));
-      }
-      const db = new DatabaseSync(path.join(home, "db.db"));
-      try {
-        db.exec("CREATE TABLE repos (repo TEXT,ref TEXT,path TEXT)");
-        const add = db.prepare("INSERT INTO repos VALUES (?, ?, ?)");
-        add.run(repo.repo, repo.rev, base);
-        if (extras) {
-          add.run(repo.repo + ":first,second", repo.rev, checkout);
-        }
-      } finally {
-        db.close();
-      }
-      writeCommand(bin, tool, ["echo unexpected > native", "exit 41"]);
-      writeCommand(caller, "git", [
-        'if [ "$5" = --literal-pathspecs ]; then',
-        '  test "$6 $7 $8 $9 ${10}" = "ls-files --cached --with-tree=HEAD -z --" || exit 2',
-        '  if [ -f "$4/${11}/tracked" ]; then echo tracked; fi',
-        "  exit 0",
-        "fi",
-        '/bin/cat "$4/.git/HEAD"',
-      ]);
-      writeCommand(caller, "node", ["exit 0"]);
-      writeCommand(caller, "prek", [
-        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
-        "exit 17",
-      ]);
-      writeCommand(caller, "pre-commit", [
-        'if [ "$1" = --version ]; then echo "pre-commit 4.7.0"; exit 0; fi',
-        'test -f "$3" || exit 8',
-        'test "$4" = ' + tool + " || exit 0",
-        'if [ "$PRE_COMMIT_HOME" = "$WARM_HOME" ]; then echo "warmed $PRE_COMMIT_HOME" > runner; else echo "private $PRE_COMMIT_HOME" > runner; fi',
-      ]);
-      const selector = path.join(temp, "runner");
-      let localHook: Record<string, unknown> | undefined;
-      let secondLocal: Record<string, unknown> | undefined;
-      let defaultStages: string[] | undefined;
-      let pythonDefault: string | undefined;
-      let nodeDefault: string | undefined;
-      let runnerHome = temp;
-      let runnerPath = caller;
-      const run = (
-        deps = dependencies,
-        version = language,
-        extra?: Record<string, unknown>,
-        cache?: string,
-        skip = `${go ? "zizmor" : "actionlint"}, skipped-alias `,
-        extraFirst = false,
-      ) => {
-        repo.hooks = extra ? [hook, { id: tool, ...extra }] : [hook];
-        if (extraFirst) {
-          repo.hooks.reverse();
-        }
-        const rootVersion = go
-          ? { golang: "system" }
-          : { python: version === "default" ? "default" : "python3" };
-        Object.assign(hook, {
-          entry: go ? "actionlint -verbose" : "zizmor --offline",
-          language_version: version === "python3" ? "default" : version,
-          additional_dependencies: deps,
-        });
-        writeFileSync(
-          configPath,
-          stringify({
-            ...settings,
-            repos: localHook
-              ? [
-                  ...settings.repos,
-                  { repo: "local", hooks: secondLocal ? [localHook, secondLocal] : [localHook] },
-                ]
-              : settings.repos,
-            default_stages: defaultStages,
-            default_language_version: {
-              ...rootVersion,
-              ...(pythonDefault && { python: pythonDefault }),
-              node: nodeDefault,
-            },
-          }),
-        );
-        writeFileSync(selector, "");
-        const result = spawnSync(testNodeExecPath, [scriptPath], {
-          cwd: temp,
-          encoding: "utf8",
-          env: {
-            HOME: runnerHome,
-            PRE_COMMIT_HOME: home,
-            WARM_HOME: realpathSync(home),
-            XDG_CACHE_HOME: cache,
-            PATH: runnerPath,
-            SKIP: skip,
-          },
-        });
-        expect(result.status, result.stderr).toBe(0);
-        expect(existsSync(path.join(temp, "native"))).toBe(false);
-        return readFileSync(selector, "utf8").trimEnd();
-      };
-      expect(run()).toBe("warmed " + realpathSync(home));
-      expect(run(dependencies, language, undefined, selector)).toBe("warmed " + realpathSync(home));
-      if (go && !extras) {
-        const companion = {
-          repo: "https://example.com/companion",
-          rev: "a".repeat(40),
-          hooks: [{ id: "lint-other" }],
-        };
-        const root = path.join(home, "repo-companion");
-        const installation = path.join(home, "repo-companion-deps");
-        const environment = path.join(installation, "py_env-python3.14");
-        const tools = path.join(environment, "bin");
-        for (const location of [root, installation]) {
-          mkdirSync(path.join(location, ".git"), { recursive: true, mode: 0o700 });
-          writeFileSync(path.join(location, ".git/HEAD"), companion.rev + "\n");
-        }
-        mkdirSync(tools, { recursive: true, mode: 0o700 });
-        const script = path.join(tools, "lint-other");
-        writeCommand(tools, "lint-other", ["exit 17"]);
-        const companionState = path.join(environment, ".install_state_v1");
-        const extraDeps = ["one", "two"];
-        writeFileSync(companionState, JSON.stringify({ additional_dependencies: extraDeps }));
-        const definition = path.join(root, ".pre-commit-hooks.yaml");
-        writeFileSync(
-          definition,
-          stringify([
-            {
-              id: "lint-other",
-              alias: tool,
-              language: "python",
-              entry: "lint-other",
-              additional_dependencies: extraDeps,
-            },
-          ]),
-        );
-        settings.repos.push(companion);
-        const index = new DatabaseSync(path.join(home, "db.db"));
-        const warmed = "warmed " + realpathSync(home);
-        try {
-          const add = index.prepare("INSERT INTO repos VALUES (?, ?, ?)");
-          add.run(companion.repo, companion.rev, root);
-          expect(run()).toMatch(/^private /u);
-          add.run(companion.repo + ":one,two", companion.rev, installation);
-          expect(run()).toBe(warmed);
-          chmodSync(script, 0o770);
-          expect(run()).toMatch(/^private /u);
-          const overrides = (values: Record<string, unknown>) => {
-            companion.hooks = [{ id: "lint-other", ...values }];
-            return run();
-          };
-          expect(overrides({ stages: ["manual"] })).toBe(warmed);
-          expect(overrides({ alias: "elsewhere" })).toBe(warmed);
-          expect(overrides({})).toMatch(/^private /u);
-          expect(run(dependencies, language, undefined, undefined, "zizmor,lint-other")).toBe(
-            warmed,
-          );
-          chmodSync(script, 0o700);
-          const nodeHook = { language: "node", language_version: "system" };
-          const node = installNodeCompanion(installation, extraDeps);
-          const inactive = installNodeCompanion(installation, extraDeps, "22.14.0");
-          rmSync(inactive.script);
-          expect(overrides(nodeHook)).toBe(warmed);
-          writeFileSync(path.join(installation, "docker-compose.yml"), "services: {}");
-          const broken = path.join(tools, "python");
-          symlinkSync("gone", broken);
-          expect(overrides(nodeHook)).toBe(warmed);
-          companion.hooks.push({ id: "lint-other" });
-          expect(run()).toMatch(/^private /u);
-          const companionScript = path.join(installation, "companion");
-          writeCommand(installation, "companion", ["exit 19"]);
-          for (const scriptLanguage of ["script", "unsupported_script"]) {
-            const relativeScript = { language: scriptLanguage, entry: '"./companion" --check' };
-            expect(overrides(relativeScript)).toBe(warmed);
-            for (const pair of [
-              [{ id: "lint-other", ...relativeScript }, { id: "lint-other" }],
-              [{ id: "lint-other" }, { id: "lint-other", ...relativeScript }],
-            ]) {
-              companion.hooks = pair;
-              expect(run()).toMatch(/^private /u);
-            }
-            expect(
-              overrides({ ...relativeScript, entry: "py_env-python3.14/bin/lint-other" }),
-            ).toMatch(/^private /u);
-            expect(
-              overrides({ ...relativeScript, entry: "'py_env-'python3.14/bin/lint-other" }),
-            ).toMatch(/^private /u);
-            chmodSync(companionScript, 0o770);
-            expect(overrides(relativeScript)).toMatch(/^private /u);
-            chmodSync(companionScript, 0o700);
-          }
-          const tracked = path.join(environment, "tracked");
-          writeFileSync(tracked, "");
-          expect(overrides({ language: "script", entry: "companion" })).toMatch(/^private /u);
-          expect(overrides(nodeHook)).toMatch(/^private /u);
-          rmSync(tracked);
-          rmSync(companionState);
-          expect(overrides(nodeHook)).toMatch(/^private /u);
-          writeFileSync(
-            companionState,
-            JSON.stringify({ additional_dependencies: extraDeps.toReversed() }),
-          );
-          expect(overrides(nodeHook)).toMatch(/^private /u);
-          writeFileSync(companionState, JSON.stringify({ additional_dependencies: extraDeps }));
-          expect(overrides(nodeHook)).toBe(warmed);
-          rmSync(broken);
-          const goHook = { language: "golang" };
-          const otherGo = path.join(installation, "golangenv-default");
-          mkdirSync(otherGo, { mode: 0o700 });
-          symlinkSync("gone", path.join(otherGo, "unrelated"));
-          expect(overrides(goHook)).toMatch(/^private /u);
-          writeFileSync(
-            path.join(otherGo, ".install_state_v1"),
-            JSON.stringify({ additional_dependencies: extraDeps }),
-          );
-          expect(overrides(goHook)).toBe(warmed);
-          rmSync(otherGo, { recursive: true });
-          const pinned = { language: "node", language_version: "22.14.0" };
-          expect(overrides(pinned)).toMatch(/^private /u);
-          nodeDefault = "system";
-          expect(overrides({ language: "node" })).toBe(warmed);
-          expect(overrides(pinned)).toMatch(/^private /u);
-          nodeDefault = undefined;
-          const prior = readFileSync(definition);
-          writeFileSync(
-            definition,
-            stringify([
-              { id: "lint-other", alias: tool, ...nodeHook, additional_dependencies: extraDeps },
-            ]),
-          );
-          expect(overrides({})).toBe(warmed);
-          expect(overrides(pinned)).toMatch(/^private /u);
-          writeFileSync(definition, prior);
-          rmSync(inactive.command);
-          writeFileSync(path.join(inactive.root, ".install_state_v1"), "{");
-          expect(overrides(nodeHook)).toBe(warmed);
-          expect(overrides(pinned)).toMatch(/^private /u);
-          rmSync(inactive.root, { recursive: true });
-          mkdirSync(inactive.bin, { recursive: true, mode: 0o700 });
-          symlinkSync(readlinkSync(node.command), inactive.command);
-          expect(overrides(nodeHook)).toBe(warmed);
-          symlinkSync("../lib/node_modules/other", path.join(inactive.bin, "other"));
-          expect(overrides(nodeHook)).toMatch(/^private /u);
-          rmSync(inactive.root, { recursive: true });
-          chmodSync(node.script, 0o770);
-          expect(overrides(nodeHook)).toMatch(/^private /u);
-          chmodSync(node.script, 0o700);
-          rmSync(node.command);
-          for (const target of [
-            node.script,
-            "nodejs",
-            "../lib/node_modules/absent",
-            path.relative(node.bin, script),
-            "../lib/../lib/node_modules/companion/cli.js",
-          ]) {
-            symlinkSync(target, node.command);
-            expect(overrides(nodeHook)).toMatch(/^private /u);
-            rmSync(node.command);
-          }
-          symlinkSync("bin/node", path.join(node.root, "unexpected"));
-          expect(overrides(nodeHook)).toMatch(/^private /u);
-          rmSync(node.root, { recursive: true });
-          const stale = path.join(installation, "py_env-python3.13", "bin");
-          mkdirSync(stale, { recursive: true, mode: 0o700 });
-          symlinkSync(path.join(caller, "removed"), path.join(stale, "python"));
-          expect(overrides({ language_version: "python3.14" })).toBe(warmed);
-          expect(overrides({ language_version: "python3.13" })).toMatch(/^private /u);
-          const inactiveAlias = path.join(stale, "python3");
-          symlinkSync("python3.13", inactiveAlias);
-          expect(overrides({ language_version: "python3.14" })).toBe(warmed);
-          rmSync(inactiveAlias);
-          symlinkSync("missing-tool", inactiveAlias);
-          expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);
-          rmSync(inactiveAlias);
-          const unknownBin = path.join(stale, "other");
-          symlinkSync("gone", unknownBin);
-          expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);
-          rmSync(unknownBin);
-          const unrelated = path.join(stale, "..", "unexpected");
-          symlinkSync("gone", unrelated);
-          expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);
-          rmSync(unrelated);
-          writeFileSync(unrelated, "");
-          chmodSync(unrelated, 0o770);
-          expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);
-          rmSync(unrelated);
-          pythonDefault = "python3.14";
-          expect(overrides({})).toBe(warmed);
-          pythonDefault = undefined;
-          const [inherited] = parse(readFileSync(definition, "utf8")) as Record<string, unknown>[];
-          writeFileSync(definition, stringify([{ ...inherited, language_version: "python3.14" }]));
-          expect(overrides({})).toBe(warmed);
-          expect(overrides({ language_version: "python3.13" })).toMatch(/^private /u);
-          chmodSync(script, 0o770);
-          expect(overrides({})).toMatch(/^private /u);
-          chmodSync(script, 0o700);
-          expect(overrides({ additional_dependencies: [] })).toBe(warmed);
-          expect(overrides({ additional_dependencies: ["two", "one"] })).toMatch(/^private /u);
-          writeFileSync(
-            companionState,
-            JSON.stringify({ additional_dependencies: ["two", "one"] }),
-          );
-          expect(overrides({})).toMatch(/^private /u);
-          expect(overrides({ stages: ["manual"] })).toBe(warmed);
-          const valid = readFileSync(definition);
-          for (const invalid of ["[", "- id: *missing", "- id: other"]) {
-            writeFileSync(definition, invalid);
-            expect(run()).toMatch(/^private /u);
-          }
-          writeFileSync(definition, valid);
-          chmodSync(definition, 0o664);
-          expect(run()).toMatch(/^private /u);
-        } finally {
-          index.close();
-          settings.repos.pop();
-        }
-      }
-      if (!extras) {
-        const local = {
-          id: "local-check",
-          name: "local check",
-          alias: tool,
-          language: "python",
-          entry: "run",
-        };
-        const retained = "warmed " + realpathSync(home);
-        const select = (overrides: Record<string, unknown>) => {
-          localHook = { ...local, ...overrides };
-          return run();
-        };
-        expect(select({ stages: ["pre-push"] })).toBe(retained);
-        expect(select({ id: "skipped-alias" })).toBe(retained);
-        expect(
-          run(dependencies, language, undefined, undefined, go ? "zizmor" : "actionlint"),
-        ).toBe(retained);
-        expect(select({ language: "script" })).toBe(retained);
-        expect(select({ language: "unsupported_script" })).toBe(retained);
-        expect(select({ stages: ["commit"] })).toBe(retained);
-        expect(select({ files: "^never$" })).toBe(retained);
-        const store = new DatabaseSync(path.join(home, "db.db"));
-        try {
-          const prefix = path.join(realpathSync(home), "repo-local");
-          const env = path.join(prefix, "py_env-python3.14");
-          mkdirSync(env, { recursive: true, mode: 0o700 });
-          const add = store.prepare("INSERT INTO repos VALUES (?, ?, ?)");
-          add.run("local", "1", prefix);
-          writeFileSync(path.join(env, ".install_state_v2"), "");
-          const version = { language_version: "python3.14" };
-          expect(select(version)).toBe(retained);
-          const node = installNodeCompanion(prefix, []);
-          expect(select(version)).toBe(retained);
-          const fallback = installNodeCompanion(prefix, [], "default");
-          rmSync(fallback.script);
-          expect(select({ language: "node", language_version: "system" })).toBe(retained);
-          expect(select({ language: "node" })).toMatch(/^private /u);
-          writeCommand(caller, "npm", ["exit 1"]);
-          expect(select({ language: "node" })).toMatch(/^private /u);
-          runnerHome = temp + "/.";
-          expect(select({ language: "node" })).toBe(retained);
-          runnerHome = temp + "//";
-          expect(select({ language: "node" })).toMatch(/^private /u);
-          runnerHome = caller;
-          runnerPath = home + "/../caller";
-          expect(select({ language: "node" })).toBe(retained);
-          runnerPath = caller;
-          runnerHome = path.join(temp, "runner-home");
-          mkdirSync(runnerHome, { mode: 0o700 });
-          expect(select({ language: "node", language_version: "default" })).toBe(retained);
-          runnerPath = caller + path.delimiter + ".";
-          expect(select({ language: "node" })).toBe(retained);
-          runnerPath = path.delimiter + caller;
-          expect(select({ language: "node" })).toBe(retained);
-          runnerHome = temp;
-          runnerPath = "caller" + path.delimiter + caller;
-          expect(select({ language: "node" })).toBe(retained);
-          runnerPath = caller + path.delimiter + "caller";
-          expect(select({ language: "node" })).toMatch(/^private /u);
-          runnerHome = path.join(temp, "runner-home");
-          const shims = path.join(caller, "shims");
-          mkdirSync(shims, { mode: 0o700 });
-          writeCommand(shims, "npm", ["exit 1"]);
-          runnerPath = shims + path.delimiter + caller;
-          expect(select({ language: "node" })).toMatch(/^private /u);
-          runnerPath = caller;
-          rmSync(path.join(caller, "npm"));
-          expect(select({ language: "node" })).toMatch(/^private /u);
-          runnerHome = temp;
-          rmSync(fallback.root, { recursive: true });
-          if (!go) {
-            runnerHome = path.join(temp, "runner-home");
-            const goDefault = path.join(prefix, "golangenv-default");
-            mkdirSync(goDefault, { mode: 0o700 });
-            symlinkSync("missing", path.join(goDefault, "go"));
-            expect(select({ language: "golang" })).toMatch(/^private /u);
-            writeCommand(caller, "go", ["exit 1"]);
-            const goSystem = path.join(prefix, "golangenv-system");
-            mkdirSync(goSystem, { mode: 0o700 });
-            writeFileSync(path.join(goSystem, ".install_state_v2"), "");
-            expect(select({ language: "golang" })).toBe(retained);
-            writeCommand(shims, "go", ["exit 0"]);
-            runnerPath = shims + path.delimiter + caller;
-            expect(select({ language: "golang" })).toMatch(/^private /u);
-            expect(select({ language: "golang", language_version: "system" })).toBe(retained);
-            runnerPath = caller;
-            runnerHome = temp;
-            expect(select({ language: "golang" })).toMatch(/^private /u);
-            rmSync(goDefault, { recursive: true });
-            rmSync(goSystem, { recursive: true });
-            rmSync(path.join(caller, "go"));
-          }
-          const useNode = { language: "node", language_version: "system" };
-          const obsolete = path.join(env, "bin");
-          mkdirSync(obsolete, { mode: 0o700 });
-          symlinkSync(path.join(caller, "missing"), path.join(obsolete, "python"));
-          expect(select(useNode)).toBe(retained);
-          secondLocal = { ...local, id: "second", ...version };
-          expect(select(useNode)).toMatch(/^private /u);
-          rmSync(path.join(obsolete, "python"));
-          expect(select(useNode)).toBe(retained);
-          secondLocal = undefined;
-          const stale = path.join(prefix, "rustenv-default");
-          mkdirSync(stale, { mode: 0o700 });
-          symlinkSync("missing", path.join(stale, "tool"));
-          expect(select(useNode)).toBe(retained);
-          expect(select({ language: "rust" })).toMatch(/^private /u);
-          if (!go) {
-            writeCommand(caller, "cargo", ["exit 1"]);
-            expect(select({ language: "rust" })).toMatch(/^private /u);
-            writeCommand(caller, "cargo", ['test "$PWD" = / && test "$*" = --version']);
-            expect(select({ language: "rust" })).toBe(retained);
-            const ruby = path.join(prefix, "rbenv-default");
-            mkdirSync(ruby, { mode: 0o700 });
-            symlinkSync("missing", path.join(ruby, "ruby"));
-            runnerHome = path.join(temp, "runner-home");
-            writeCommand(caller, "ruby", ["exit 1"]);
-            expect(select({ language: "ruby" })).toMatch(/^private /u);
-            writeCommand(caller, "gem", ["exit 1"]);
-            expect(select({ language: "ruby" })).toBe(retained);
-            runnerHome = temp;
-            rmSync(ruby, { recursive: true });
-            const other = path.join(prefix, "swift_env-system");
-            mkdirSync(other, { mode: 0o700 });
-            symlinkSync("missing", path.join(other, "swift"));
-            expect(select({ language: "swift" })).toBe(retained);
-            expect(select({ language: "swift", language_version: "system" })).toMatch(/^private /u);
-            rmSync(other, { recursive: true });
-          }
-          rmSync(stale, { recursive: true });
-          symlinkSync(env, stale, "dir");
-          expect(select(useNode)).toMatch(/^private /u);
-          rmSync(stale);
-          for (const name of ["renv", "py_env-", "node_env-", "unrecognized-old"]) {
-            const ordinary = path.join(prefix, name);
-            mkdirSync(ordinary, { mode: 0o700 });
-            symlinkSync("missing", path.join(ordinary, "ordinary"));
-            expect(select(useNode)).toMatch(/^private /u);
-            rmSync(ordinary, { recursive: true });
-          }
-          rmSync(node.root, { recursive: true });
-          chmodSync(env, 0o770);
-          expect(select(version)).toMatch(/^private /u);
-          expect(select({ ...version, files: "^never$" })).toMatch(/^private /u);
-          expect(select({ ...version, stages: ["pre-push"] })).toBe(retained);
-          expect(select({ ...version, id: "skipped-alias" })).toBe(retained);
-          const extra = path.join(realpathSync(home), "repo-local-deps");
-          const deps = ["one", "two"];
-          mkdirSync(path.join(extra, "py_env-python3.14"), { recursive: true, mode: 0o700 });
-          const marker = path.join(extra, "py_env-python3.14", ".install_state_v1");
-          add.run("local:one,two", "1", extra);
-          add.run("local:two,one", "1", realpathSync(caller));
-          writeFileSync(marker, JSON.stringify({ additional_dependencies: deps }));
-          expect(select({ ...version, additional_dependencies: deps })).toBe(retained);
-          expect(select({ ...version, additional_dependencies: deps.toReversed() })).toMatch(
-            /^private /u,
-          );
-          writeFileSync(marker, JSON.stringify({ additional_dependencies: [] }));
-          expect(select({ ...version, additional_dependencies: deps })).toMatch(/^private /u);
-        } finally {
-          store.close();
-        }
-        Object.assign(hook, { stages: ["pre-commit"] });
-        for (const stages of [[], ["manual"]]) {
-          defaultStages = stages;
-          expect(select({ stages: [] })).toBe(retained);
-        }
-        defaultStages = undefined;
-        Reflect.deleteProperty(hook, "stages");
-        localHook = undefined;
-      }
-      if (extras) {
-        const ssh = repo.repo.replace("https://github.com/", "git@github.com:");
-        const other = { ...repo, repo: ssh + ".git", hooks: [hook] };
-        settings.repos.push(other);
-        const store = new DatabaseSync(path.join(home, "db.db"));
-        try {
-          const add = store.prepare("INSERT INTO repos VALUES (?, ?, ?)");
-          expect(run()).toMatch(/^private /u);
-          add.run(other.repo + ":first,second", other.rev, checkout);
-          expect(run()).toMatch(/^private /u);
-          add.run(other.repo, other.rev, base);
-          expect(run()).toBe("warmed " + realpathSync(home));
-          store.prepare("DELETE FROM repos WHERE repo = ?").run(other.repo + ":first,second");
-          expect(run()).toMatch(/^private /u);
-        } finally {
-          store.close();
-          settings.repos.pop();
-        }
-      }
-      if (!go && extras) {
-        const obsolete = path.join(checkout, "py_env-python3.10", "bin");
-        mkdirSync(obsolete, { recursive: true, mode: 0o700 });
-        symlinkSync(path.join(caller, "removed"), path.join(obsolete, "python"));
-        const entry = path.join(caller, "pre-commit");
-        const saved = readFileSync(entry, "utf8");
-        const python = path.join(caller, language);
-        writeCommand(caller, language, ["shift 2", saved]);
-        symlinkSync(python, path.join(caller, "python3"));
-        writeCommand(caller, "python3.10", ["exit 91"]);
-        expect(run(dependencies, "default")).toMatch(/^private /u);
-        rmSync(entry);
-        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
-        const threaded = python + "t";
-        renameSync(python, threaded);
-        symlinkSync(threaded, python);
-        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
-        chmodSync(dir, 0o770);
-        expect(run(dependencies, "default")).toMatch(/^private /u);
-        chmodSync(dir, 0o700);
-        const build = path.join(checkout, "pyproject.toml");
-        writeFileSync(build, "");
-        chmodSync(build, 0o770);
-        expect(run(dependencies, "default")).toMatch(/^private /u);
-        chmodSync(build, 0o600);
-        const hidden = path.join(temp, "hidden");
-        mkdirSync(hidden);
-        rmSync(python);
-        writeCommand(hidden, language, ["shift", saved]);
-        rmSync(path.join(caller, "python3"));
-        writeCommand(caller, language + "t", ["shift", saved]);
-        writeFileSync(entry, "#!" + threaded + "\n" + saved, { mode: 0o755 });
-        renameSync(dir, dir + "t");
-        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
-        renameSync(dir + "t", dir);
-        rmSync(threaded);
-        writeCommand(caller, language, ["shift", saved]);
-        const spaced = path.join(temp, "pip environment");
-        const long = path.join(temp, "a".repeat(128), "b".repeat(128));
-        const literal = path.join(long, "archive,équipe");
-        const launcher = (interpreter: string) =>
-          writeCommand(caller, "pre-commit", [`'''exec' ${interpreter} "$0" "$@"`, "' '''"]);
-        for (const folder of [spaced, long, literal]) {
-          mkdirSync(folder, { recursive: true });
-          writeCommand(folder, language, ["shift", saved]);
-          symlinkSync(language, path.join(folder, "python"));
-          const executable = path.join(folder, "python");
-          launcher(folder === spaced ? `"${executable}"` : executable);
-          expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
-        }
-        const copies = path.join(temp, "copied environment");
-        mkdirSync(copies);
-        for (const name of ["python", "python3"]) {
-          const copy = path.join(copies, name);
-          launcher(`"${copy}"`);
-          const probe = path.join(temp, "probe-version");
-          const copied = (reply: string) =>
-            writeCommand(copies, name, [
-              'if [ "$*" = "-I -S --version" ]; then',
-              "  echo probe >> probe-version",
-              "  " + reply,
-              "  exit 0",
-              "fi",
-              "shift",
-              saved,
-            ]);
-          copied("echo Python 3.14.4");
-          expect(run()).toBe("warmed " + realpathSync(home));
-          expect(existsSync(probe)).toBe(false);
-          expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
-          expect(readFileSync(probe, "utf8")).toBe("probe\n");
-          chmodSync(dir, 0o770);
-          expect(run(dependencies, "default")).toMatch(/^private /u);
-          chmodSync(dir, 0o700);
-          copied("exit 1");
-          expect(run(dependencies, "default")).toMatch(/^private /u);
-          rmSync(probe);
-        }
-        const pypy = path.join(temp, "pypy");
-        const runtimeBin = path.join(pypy, "bin");
-        const hostLib = path.join(pypy, "lib");
-        const active = path.join(checkout, "py_env-pypy3.11");
-        renameSync(dir, active);
-        const launchers = path.join(active, "bin");
-        const lib = path.join(active, "lib");
-        for (const location of [runtimeBin, hostLib, lib]) {
-          mkdirSync(location, { recursive: true, mode: 0o700 });
-        }
-        const runtime = path.join(runtimeBin, "pypy3.11");
-        writeCommand(runtimeBin, "pypy3.11", ["shift", saved]);
-        symlinkSync(runtime, path.join(caller, "pypy3.11"));
-        symlinkSync(runtime, path.join(launchers, "pypy"));
-        for (const alias of ["python", "python3.11", "pypy3"]) {
-          symlinkSync("pypy", path.join(launchers, alias));
-        }
-        for (const target of ["bin/libpypy3.11-c.so", "lib/libz.so.1"]) {
-          writeFileSync(path.join(pypy, target), "");
-          symlinkSync(path.join(pypy, target), path.join(active, target));
-        }
-        const tk = path.join(hostLib, "tk8.6");
-        mkdirSync(tk);
-        symlinkSync(tk, path.join(lib, "tk8.6"));
-        const choose = () => run(dependencies, "default");
-        const ready = "warmed " + realpathSync(home);
-        writeFileSync(entry, "#!/usr/bin/env pypy3.11\n" + saved);
-        expect(choose()).toBe(ready);
-        writeFileSync(entry, "#!" + path.join(launchers, "python") + "\n" + saved);
-        expect(choose()).toBe(ready);
-        const child = path.join(tk, "init.tcl");
-        writeFileSync(child, "", { mode: 0o600 });
-        chmodSync(child, 0o660);
-        expect(choose()).toMatch(/^private /u);
-        chmodSync(child, 0o600);
-        const wrong = path.join(active, "lib/libz.so.1");
-        rmSync(wrong);
-        const foreign = path.join(temp, "libz.so.1");
-        writeFileSync(foreign, "");
-        symlinkSync(foreign, wrong);
-        expect(choose()).toMatch(/^private /u);
-        rmSync(wrong);
-        rmSync(path.join(caller, "pypy3.11"));
-        symlinkSync(runtime, path.join(caller, "pypy3"));
-        renameSync(active, path.join(checkout, "py_env-pypy3"));
-        writeFileSync(entry, "#!/usr/bin/env pypy3\n" + saved);
-        expect(choose()).toBe(ready);
-        rmSync(path.join(caller, "pypy3"));
-        renameSync(path.join(checkout, "py_env-pypy3"), dir);
-        const pattern = path.join(long, "glob?");
-        symlinkSync(literal, pattern);
-        launcher(path.join(pattern, "python"));
-        expect(run(dependencies, "default")).toMatch(/^private /u);
-        launcher(`"${spaced}/python" "$HOME"`);
-        writeCommand(spaced, language, ["shift 2", saved]);
-        expect(run(dependencies, "default")).toMatch(/^private /u);
-        writeFileSync(entry, "#!/usr/bin/env " + language + "\n" + saved);
-        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
-        rmSync(python);
-        symlinkSync(language, path.join(hidden, "python"));
-        writeFileSync(entry, "#!" + path.join(hidden, "python") + "\n" + saved, { mode: 0o755 });
-        const defaultEnv = path.join(checkout, "py_env-default");
-        renameSync(dir, defaultEnv);
-        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
-        expect(run()).toBe("warmed " + realpathSync(home));
-        chmodSync(defaultEnv, 0o770);
-        expect(run(dependencies, "default")).toMatch(/^private /u);
-        chmodSync(defaultEnv, 0o700);
-        renameSync(defaultEnv, dir);
-        writeFileSync(entry, saved);
-      }
-      if (!go && !extras) {
-        const obsolete = path.join(checkout, "py_env-python3.10", "bin");
-        mkdirSync(obsolete, { recursive: true, mode: 0o700 });
-        symlinkSync(path.join(caller, "removed"), path.join(obsolete, "python"));
-        const python = path.join(caller, "python3");
-        writeFileSync(python, "", { mode: 0o700 });
-        const launcher = path.join(bin, "python");
-        const runtime = path.join(realpathSync(temp), "runtime");
-        mkdirSync(runtime, { mode: 0o700 });
-        const aliasPath = path.join(runtime, "python");
-        const interpreter = path.join(runtime, "python3.14");
-        writeFileSync(interpreter, "", { mode: 0o700 });
-        symlinkSync(aliasPath, launcher);
-        symlinkSync("python", path.join(bin, "python3"));
-        symlinkSync("python3.14", aliasPath);
-        expect(run()).toBe("warmed " + realpathSync(home));
-        for (const file of [runtime, interpreter]) {
-          chmodSync(file, 0o770);
-          expect(run()).toMatch(/^private /u);
-          chmodSync(file, 0o700);
-        }
-        symlinkSync("python3.14", path.join(runtime, "python3"));
-        for (const indirect of ["../runtime/python3.14", "python3"]) {
-          rmSync(aliasPath);
-          symlinkSync(indirect, aliasPath);
-          expect(run()).toMatch(/^private /u);
-        }
-        rmSync(launcher);
-        symlinkSync(python, launcher);
-        expect(run()).toBe("warmed " + realpathSync(home));
-        for (const helper of [
-          python,
-          path.join(bin, "alternate"),
-          path.join(checkout, "pyproject.toml"),
-        ]) {
-          writeFileSync(helper, "");
-          chmodSync(helper, 0o770);
-          expect(run()).toMatch(/^private /u);
-          chmodSync(helper, 0o700);
-        }
-        const alias = path.join(temp, "previous-checkout");
-        symlinkSync(base, alias);
-        const index = new DatabaseSync(path.join(home, "db.db"));
-        try {
-          const move = index.prepare("UPDATE repos SET path = ? WHERE repo = ?");
-          move.run(alias, repo.repo);
-          expect(run()).toMatch(/^private /u);
-          move.run(base, repo.repo);
-        } finally {
-          index.close();
-        }
-        expect(run()).toBe("warmed " + realpathSync(home));
-      }
-      expect(run(dependencies, "uninstalled")).toBe("warmed " + realpathSync(home));
-      const cold = () => run(["not-indexed"], "uninstalled").replace(/^private /u, "");
-      const fallback = cold();
-      expect(fallback).not.toContain("warmed ");
-      expect(cold()).toBe(fallback);
-      writeFileSync(path.join(fallback, "db.db"), readFileSync(path.join(home, "db.db")));
-      const fresh = cold();
-      expect(fresh).not.toBe(fallback);
-      expect(existsSync(fresh)).toBe(false);
-      expect(existsSync(path.join(fallback, "db.db"))).toBe(true);
-      if (!go && extras) {
-        const repeat = (extra: Record<string, unknown>) => run(dependencies, language, extra);
-        const inactive = { alias: "skipped-alias", additional_dependencies: ["other"] };
-        expect(repeat(inactive)).toMatch(/^private /u);
-        const other = path.join(home, "repo-other");
-        mkdirSync(path.join(other, ".git"), { recursive: true, mode: 0o700 });
-        const head = path.join(other, ".git/HEAD");
-        writeFileSync(head, repo.rev + "\n");
-        const index = new DatabaseSync(path.join(home, "db.db"));
-        try {
-          index
-            .prepare("INSERT INTO repos VALUES (?, ?, ?)")
-            .run(repo.repo + ":other", repo.rev, other);
-        } finally {
-          index.close();
-        }
-        const warmed = "warmed " + realpathSync(home);
-        expect(repeat(inactive)).toBe(warmed);
-        expect(repeat({ ...inactive, alias: "other", stages: ["manual"] })).toBe(warmed);
-        for (const hookLanguage of [
-          "system",
-          "unsupported",
-          "script",
-          "unsupported_script",
-          "pygrep",
-          "fail",
-          "docker_image",
-        ]) {
-          expect(repeat({ language: hookLanguage }), hookLanguage).toBe(warmed);
-        }
-        const scripts = path.join(base, "hook scripts");
-        mkdirSync(scripts, { mode: 0o700 });
-        const script = path.join(scripts, "scanner");
-        writeFileSync(script, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-        for (const hookLanguage of ["script", "unsupported_script"]) {
-          const command = { language: hookLanguage, entry: '"hook scripts/scanner" --offline' };
-          expect(repeat(command)).toBe(warmed);
-          for (const target of [script, scripts]) {
-            chmodSync(target, 0o770);
-            try {
-              expect(repeat(command)).toMatch(/^private /u);
-              expect(repeat({ ...command, stages: ["manual"] })).toBe(warmed);
-              if (target === script && hookLanguage === "script") {
-                const byAlias = (skip: string) =>
-                  run(
-                    dependencies,
-                    language,
-                    { ...command, alias: "alias" },
-                    undefined,
-                    "actionlint," + skip,
-                  );
-                expect(byAlias("\uFEFFalias")).toMatch(/^private /u);
-                expect(byAlias("\x1Calias\u0085")).toBe(warmed);
-              }
-            } finally {
-              chmodSync(target, 0o700);
-            }
-          }
-        }
-        const filtered = {
-          ...inactive,
-          alias: "other",
-          files: "^never$",
-          language_version: language,
-        };
-        expect(repeat(filtered)).toBe(warmed);
-        expect(run(dependencies, language, filtered, undefined, undefined, true)).toBe(warmed);
-        const missing = path.join(other, "py_env-" + language);
-        writeFileSync(missing, "");
-        expect(repeat(filtered)).toMatch(/^private /u);
-        rmSync(missing);
-        mkdirSync(missing, { mode: 0o700 });
-        expect(repeat(filtered)).toBe(warmed);
-        const staging = path.join(missing, ".install_state_v1staging");
-        writeFileSync(staging, "partial", { mode: 0o600 });
-        expect(repeat(filtered)).toBe(warmed);
-        chmodSync(staging, 0o770);
-        expect(repeat(filtered)).toMatch(/^private /u);
-        rmSync(staging);
-        symlinkSync(head, staging);
-        expect(repeat(filtered)).toMatch(/^private /u);
-        rmSync(staging);
-        writeFileSync(path.join(missing, ".install_state_v1"), "{}");
-        expect(repeat(filtered)).toMatch(/^private /u);
-        rmSync(missing, { recursive: true });
-        expect(repeat(filtered)).toBe(warmed);
-        writeFileSync(head, "0".repeat(40));
-        expect(repeat(inactive)).toMatch(/^private /u);
-      }
-      if (extras) {
-        expect(run(["first,second"])).toMatch(/^private /u);
-        expect(run(["second", "first"])).toMatch(/^private /u);
-        renameSync(state, state + ".saved");
-        expect(run()).toMatch(/^private /u);
-        renameSync(state + ".saved", state);
-      }
-      writeFileSync(path.join(base, ".git/HEAD"), "0".repeat(40));
-      expect(run()).toMatch(/^private /u);
-      writeFileSync(path.join(base, ".git/HEAD"), repo.rev + "\n");
-      renameSync(manifest, manifest + ".saved");
-      expect(run()).toMatch(/^private /u);
-      if (go && !extras) {
-        const skipped = run(dependencies, language, undefined, undefined, "actionlint,zizmor");
-        const store = skipped.replace(/^private /u, "");
-        const pinned = path.join(store, "repo-pinned");
-        mkdirSync(path.join(pinned, ".git"), { recursive: true, mode: 0o700 });
-        writeFileSync(path.join(pinned, ".git/HEAD"), repo.rev + "\n");
-        writeFileSync(path.join(pinned, ".pre-commit-hooks.yaml"), stringify([{ id: tool }]));
-        const index = new DatabaseSync(path.join(store, "db.db"));
-        try {
-          index.exec("CREATE TABLE repos (repo TEXT,ref TEXT,path TEXT)");
-          expect(run()).toBe(skipped);
-          index.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo.repo, repo.rev, pinned);
-        } finally {
-          index.close();
-        }
-        expect(run()).toBe(skipped);
-        const partial = path.join(pinned, "golangenv-system");
-        mkdirSync(partial, { mode: 0o700 });
-        expect(run()).toBe(skipped);
-        writeFileSync(path.join(partial, ".install_state_v2"), "");
-        expect(run()).not.toBe(skipped);
-      }
-    },
-  );
-
   it.each(["staged", "protected", "findings"])(
     "runs the first usable completed zizmor hook once (%s)",
     (mode) => {
@@ -2799,76 +1830,6 @@ describe("check-workflows", () => {
       expect(lint.mock.calls).toEqual(
         mode === "protected" ? [["second", undefined]] : [["private"]],
       );
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "uses the runner's Python version before the Windows launcher and never guesses another minor",
-    () => {
-      const dir = tempDirs.make("hook runner ");
-      const env = { PATH: dir, PATHEXT: ".EXE" };
-      const resolve = () => windowsPreCommitPython("python3", env);
-      writeCommand(dir, "python3", ['test "$*" = "-I -S --version" && echo Python 3.14.4']);
-      writeCommand(dir, "python3.13.exe", ["exit 1"]);
-      expect(resolve()).toBe("default");
-      writeCommand(dir, "py.exe", ["exit 103"]);
-      expect(resolve()).toBe("default");
-      writeCommand(dir, "py.exe", ["echo ' '"]);
-      expect(resolve()).toBe("default");
-      writeCommand(dir, "py.exe", [
-        'test "$PYTHONIOENCODING" = UTF-8 || exit 1',
-        'test "$*" = "-3.14 -c import sys; print(sys.executable)" && echo "C:/Python314/python.exe"',
-      ]);
-      expect(resolve()).toBe("python3.14");
-      writeCommand(dir, "python3.exe", ["exit 1"]);
-      expect(resolve()).toBe("python3");
-      writeCommand(dir, "python3.14.exe", ["exit 1"]);
-      expect(resolve()).toBe("python3.14");
-      writeCommand(dir, "python3", [
-        "echo 'Python 3.11.17 (build)'",
-        "echo '[PyPy 8.0.1 with GCC]'",
-      ]);
-      writeCommand(dir, "pypy3.exe", ["exit 1"]);
-      expect(resolve()).toBe("pypy3");
-      writeCommand(dir, "pypy3.11.exe", ["exit 1"]);
-      expect(resolve()).toBe("pypy3.11");
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "reads a UTF-8 template and checks the resolved Python name before py",
-    () => {
-      const dir = realpathSync(tempDirs.make("équipe "));
-      const executable = path.join(dir, "python.exe");
-      writeCommand(dir, "pre-commit", [
-        'test "$PYTHONUTF8" = 1 || exit 1',
-        'command -p mkdir "$4/hooks" || exit 1',
-        'echo "INSTALL_PYTHON=$RUNNER" > "$4/hooks/pre-commit"',
-      ]);
-      const env = { PATH: dir, PATHEXT: ".EXE", PYTHONUTF8: "0", RUNNER: executable };
-      writeCommand(dir, "python.exe", ["exit 1"]);
-      expect(windowsPreCommitPython("pre-commit", env)).toBeUndefined();
-      writeCommand(dir, "python.exe", ["echo Python 3.14.4"]);
-      expect(windowsPreCommitPython("pre-commit", env)).toBe("default");
-      rmSync(executable);
-      writeCommand(dir, "py.exe", ["echo Python 3.14.4"]);
-      writeCommand(dir, "python3.14t.exe", ["echo Python 3.14.4"]);
-      symlinkSync("python3.14t.exe", executable);
-      expect(windowsPreCommitPython("pre-commit", env)).toBe("python3.14t");
-      expect(env.PYTHONUTF8).toBe("0");
-      const venv = path.join(dir, "venv");
-      mkdirSync(venv);
-      for (const [file, expected] of [
-        ["python3.14t.exe", "python3.14t"],
-        ["python.exe", "python3.14"],
-      ] as const) {
-        writeCommand(venv, file, ['command -p rm "$0" || exit 1', "echo Python 3.14.4"]);
-        const runner = path.join(venv, file);
-        expect(windowsPreCommitPython("pre-commit", { ...env, RUNNER: runner })).toBe(expected);
-        expect(existsSync(runner)).toBe(false);
-      }
-      writeCommand(dir, "python3.14.exe", ["exit 1"]);
-      expect(windowsPreCommitPython("pre-commit", env)).toBe("python3.14");
     },
   );
 
@@ -3086,7 +2047,7 @@ describe("check-workflows", () => {
       if (phase.startsWith("stock-prek-private")) {
         vi.stubEnv("XDG_CACHE_HOME", cache);
         try {
-          const location = withConfiguredHook(
+          const location = withStockHook(
             JSON.stringify({ repos: [repo] }),
             undefined,
             (entry) => entry,
@@ -3170,10 +2131,13 @@ describe("check-workflows", () => {
       'test "$6 $7 $8" = "$TOOL --files .github/workflows/a.yaml" || exit 21',
       'case "$PHASE" in stock-prek-private*) test "$PRE_COMMIT_HOME" = "$PRIVATE_HOME" || exit 24;; esac',
       'if [ "$PHASE" = stock-prek-private-readonly ]; then case "$5" in "$TMPDIR"/*) ;; *) exit 25;; esac; fi',
-      'test -d "$PRE_COMMIT_HOME" && test "$SKIP" = "' +
-        (stock ? "" : "actionlint") +
-        '" && test -z "$PREK_BINARY" || exit 22',
-      ...(stock ? [] : ['command -p grep -q "zizmor --offline" "$5" || exit 23']),
+      ...(stock
+        ? ['test -d "$PRE_COMMIT_HOME" || exit 22']
+        : [
+            'test -z "$PRE_COMMIT_HOME" && test "$5" = .pre-commit-config.yaml || exit 22',
+            'command -p grep -q "zizmor --offline" "$5" || exit 23',
+          ]),
+      'test "$SKIP" = "' + (stock ? "" : "actionlint") + '" && test -z "$PREK_BINARY" || exit 22',
       "echo hook >> calls",
       'if [ "$PHASE" = hook ] || [ "$PHASE" = stock-zizmor ] || [ "$PHASE" = stock-prek-hook ]; then exit 13; fi',
       "exit 0",
@@ -3252,49 +2216,50 @@ describe("check-workflows", () => {
     ["python3", 7],
     ["prek", 0],
     ["prek", 7],
-  ] as const)(
-    "uses %s once and cleans the temporary hook store after exit %s",
-    (runner, status) => {
-      const { temp, config, configPath } = workflowFixture();
-      const blocked = path.join(temp, "blocked-cache");
-      const stage = path.join(temp, "stage");
-      mkdirSync(stage, { mode: 0o700 });
-      writeFileSync(blocked, "");
-      writeFileSync(
-        configPath,
-        config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline"),
-      );
-      writeCommand(temp, "node", ["echo post >> post"]);
-      if (runner !== "prek") {
-        writeCommand(temp, "prek", [
-          'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
-          "exit 17",
-        ]);
-      }
-      writeCommand(temp, runner, [
-        ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 8', "shift 2"] : []),
-        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
-        'test "$1" = run && test "$2" = --config && test -f "$3" && test "$4" = zizmor || exit 9',
-        runner === "prek"
-          ? 'test -d "$PREK_HOME" || exit 11'
-          : 'test -d "$PRE_COMMIT_HOME" || exit 11',
-        ...(runner === "prek" ? ["/bin/cat > files"] : []),
-        'echo "$3" >> calls',
-        "exit " + status,
-      ]);
+  ] as const)("delegates the original config and store to %s once (exit %s)", (runner, status) => {
+    const { temp, config, configPath } = workflowFixture();
+    const cache = path.join(temp, "offline cache");
+    const hooks = path.join(temp, "hooks");
+    const native = path.join(temp, "native hooks");
+    const configured = config.replace(
+      "- id: zizmor",
+      "- id: zizmor\n        entry: zizmor --offline",
+    );
+    writeFileSync(configPath, configured);
+    writeCommand(temp, "node", ["echo post >> post"]);
+    if (runner !== "prek") {
+      writeCommand(temp, "prek", ["echo fallback >> calls", "exit 17"]);
+    }
+    writeCommand(temp, runner, [
+      ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 8', "shift 2"] : []),
+      'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+      'test "$1 $2 $3 $4" = "run --config .pre-commit-config.yaml zizmor" || exit 9',
+      ...(runner === "prek" ? ["/bin/cat > files"] : []),
+      'echo "$PRE_COMMIT_HOME|$PREK_HOME" >> calls',
+      "exit " + status,
+    ]);
+    for (const explicit of [false, true]) {
+      const env = {
+        PATH: temp,
+        HOME: temp,
+        SKIP: "actionlint",
+        XDG_CACHE_HOME: cache,
+        ...(explicit ? { PRE_COMMIT_HOME: hooks, PREK_HOME: native } : {}),
+      };
       const result = spawnSync(testNodeExecPath, [scriptPath], {
         cwd: temp,
         encoding: "utf8",
-        env: { PATH: temp, HOME: temp, SKIP: "actionlint", TMPDIR: stage, XDG_CACHE_HOME: blocked },
+        env,
       });
       expect(result.status, result.stderr).toBe(status);
-      const calls = readFileSync(path.join(temp, "calls"), "utf8").trim().split("\n");
-      expect(calls).toHaveLength(1);
-      expect(calls[0]).toMatch(/^.+\/openclaw-prek-/u);
-      expect(readdirSync(stage)).toEqual([]);
+      expect(readFileSync(configPath, "utf8")).toBe(configured);
+      expect(readFileSync(path.join(temp, "calls"), "utf8").trim().split("\n")).toEqual(
+        explicit ? ["|", hooks + "|" + native] : ["|"],
+      );
+      expect(existsSync(cache)).toBe(false);
       expect(existsSync(path.join(temp, "post"))).toBe(status === 0);
-    },
-  );
+    }
+  });
 
   it.skipIf(process.platform === "win32")(
     "fails when prek closes its input before receiving the workflow list despite exiting zero",
@@ -3340,7 +2305,7 @@ describe("check-workflows", () => {
     try {
       const config = JSON.stringify({ additional_dependencies: ["first", "second"] });
       const prepareConfiguredHook = (contents: string) =>
-        withConfiguredHook(contents, undefined, (location) => location);
+        withStockHook(contents, undefined, (location) => location);
       const first = prepareConfiguredHook(config);
       expect(prepareConfiguredHook(config)).toEqual(first);
       expect(readFileSync(first.file, "utf8")).toBe(config);
@@ -3644,23 +2609,7 @@ describe("check-workflows", () => {
             expect(prepare()).toEqual(first);
           }
         }
-        for (const folder of [bin, external]) {
-          const custom = path.join(folder, "custom-check");
-          writeFileSync(custom, "fixture");
-          chmodSync(custom, 0o775);
-          expect(prepare()).toEqual(first);
-          for (const args of [
-            ["-shellcheck", "custom-check"],
-            ["--pyflakes=custom-check"],
-            ["-pyflakes", "'custom-check' --lint"],
-          ]) {
-            expect(preparePrekConfig("one", { ...pin, args })).toEqual(other);
-          }
-          chmodSync(custom, 0o755);
-          expect(preparePrekConfig("one", { ...pin, args: ["--shellcheck=custom-check"] })).toEqual(
-            first,
-          );
-        }
+
         const savedGo = path.dirname(external) + "//./bin/go";
         record(env, savedGo);
         expect(prepare()).toEqual(first);
@@ -3727,31 +2676,6 @@ describe("check-workflows", () => {
         expect(readFileSync(first.file, "utf8")).toBe("unexpected");
       } finally {
         vi.unstubAllEnvs();
-      }
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "uses the installed tool probe budget for copied interpreters",
-    () => {
-      const bin = tempDirs.make("check-workflows-probe-");
-      writeCommand(bin, "python", [
-        'test "$*" = "-I -S --version" || exit 1',
-        `exec "$NODE" -e 'setTimeout(() => console.log("Python 3.14.4"), 80)'`,
-      ]);
-      const probe = (seconds?: string) =>
-        probePythonRuntime(path.join(bin, "python"), {
-          NODE: testNodeExecPath,
-          OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: seconds,
-        })?.minor;
-      expect(probe()).toBe("3.14");
-      expect(probe("0.01")).toBeUndefined();
-      expect(probe("10")).toBe("3.14");
-      for (const seconds of ["0.5000", "0.50001", "1.", "1e0", "1.001"]) {
-        expect(probe(seconds)).toBe("3.14");
-      }
-      for (const invalid of ["no", "0", "-1", "0.0001", "0.00099", "2147483.6471"]) {
-        expect(() => probe(invalid)).toThrow("OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS");
       }
     },
   );
@@ -3835,120 +2759,16 @@ describe("check-workflows", () => {
       expect(resolveCachedHook(hook, () => true)).toEqual(expected);
       writeFileSync(state, '{"additional_dependencies":["other"]}');
       expect(resolveCachedHook(hook, () => true)).toBeUndefined();
-      const dependencies = ["second", "first", "first"];
-      const dependent = { ...hook, dependencies };
+      writeFileSync(path.join(hookDir, ".install_state_v2"), "");
       const update = new DatabaseSync(path.join(home, "db.db"));
       try {
-        if (tool === "actionlint") {
-          const tagged = { ...hook, revision: "v1.0.0" };
-          const lookup = () => resolveCachedHook(tagged, () => true);
-          update.prepare("UPDATE repos SET ref = ?").run(tagged.revision);
-          writeFileSync(state, '{"additional_dependencies": []}');
-          const fetched = path.join(checkout, ".git", "FETCH_HEAD");
-          expect(lookup()).toBeUndefined();
-          for (const record of [
-            revision + "\t\ttag 'v1.0.1' of fixture",
-            revision + "\t\tbranch 'v1.0.0' of fixture",
-            revision + "\tnot-for-merge\ttag 'v1.0.0' of fixture",
-            "0".repeat(40) + "\t\ttag 'v1.0.0' of fixture",
-          ]) {
-            writeFileSync(fetched, record + "\n");
-            expect(lookup()).toBeUndefined();
-          }
-          writeFileSync(fetched, revision + "\t\ttag 'v1.0.0' of fixture\n");
-          expect(lookup()).toEqual(expected);
-          git(["-c", "tag.gpgSign=false", "tag", tagged.revision]);
-          rmSync(fetched);
-          expect(lookup()).toEqual(expected);
-          tagged.revision = "refs/tags/v1.0.0";
-          expect(lookup()).toBeUndefined();
-          update.prepare("UPDATE repos SET ref = ?").run(tagged.revision);
-          expect(lookup()).toEqual(expected);
-          tagged.revision = "refs/tags/releases/v1.2.3";
-          update.prepare("UPDATE repos SET ref = ?").run(tagged.revision);
-          for (const wrong of ["branch 'releases/v1.2.3'", "tag 'refs/tags/releases/v1.2.3'"]) {
-            writeFileSync(fetched, revision + "\t\t" + wrong + " of fixture\n");
-            expect(lookup()).toBeUndefined();
-          }
-          writeFileSync(fetched, revision + "\t\ttag 'releases/v1.2.3' of fixture\n");
-          expect(lookup()).toEqual(expected);
-          const different = git([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "commit-tree",
-            "HEAD^{tree}",
-            "-p",
-            revision,
-            "-m",
-            "other",
-          ]);
-          git(["-c", "tag.gpgSign=false", "tag", "releases/v1.2.3", different]);
-          expect(lookup()).toBeUndefined();
-          rmSync(fetched);
-          const abbreviated = revision.slice(0, 12);
-          for (const ref of [abbreviated, abbreviated.toUpperCase()]) {
-            update.prepare("UPDATE repos SET ref = ?").run(ref);
-            expect(resolveCachedHook({ ...hook, revision: ref }, () => true)).toEqual(expected);
-          }
-          const other = git(["rev-parse", "HEAD^{tree}"]);
-          git(["-c", "tag.gpgSign=false", "tag", abbreviated, other]);
-          const probe = vi.fn(() => true);
-          for (const ref of [abbreviated, revision.slice(0, 3), other.slice(0, 12)]) {
-            update.prepare("UPDATE repos SET ref = ?").run(ref);
-            expect(resolveCachedHook({ ...hook, revision: ref }, probe)).toBeUndefined();
-          }
-          expect(probe).not.toHaveBeenCalled();
-          git(["tag", "-d", abbreviated]);
-          git(["-c", "tag.gpgSign=false", "tag", abbreviated]);
-          update.prepare("UPDATE repos SET ref = ?").run(abbreviated);
-          expect(resolveCachedHook({ ...hook, revision: abbreviated }, () => true)).toEqual(
-            expected,
-          );
-          update.prepare("UPDATE repos SET ref = ?").run(revision);
-          writeFileSync(state, '{"additional_dependencies":["other"]}');
-        }
         update.prepare("UPDATE repos SET repo = ?").run(repo + ":second,first,first");
         expect(resolveCachedHook(hook, () => true)).toBeUndefined();
-        expect(resolveCachedHook(dependent, () => true)).toBeUndefined();
-        writeFileSync(state, JSON.stringify({ additional_dependencies: dependencies }));
-        expect(resolveCachedHook(dependent, () => true)).toEqual(expected);
-        writeFileSync(path.join(hookDir, ".install_state_v2"), "");
-        expect(resolveCachedHook(dependent, () => true)).toEqual(expected);
-        const rejectProbe = () => {
-          throw new Error("Unmatched dependencies reached version probe");
-        };
-        expect(
-          resolveCachedHook({ ...dependent, dependencies: ["second,first", "first"] }, rejectProbe),
-        ).toBeUndefined();
-        renameSync(state, state + ".saved");
-        expect(resolveCachedHook(dependent, rejectProbe)).toBeUndefined();
-        renameSync(state + ".saved", state);
-        if (process.platform !== "win32") {
-          const file = tool === "zizmor" ? exe : path.join(bin, "custom-check");
-          if (file !== exe) {
-            writeFileSync(file, "fixture");
-          }
-          const mode = statSync(file).mode & 0o777;
-          const probe = vi.fn(() => true);
-          try {
-            chmodSync(file, 0o775);
-            const cached = resolveCachedHook(
-              { ...dependent, args: ["--pyflakes=custom-check"] },
-              probe,
-            );
-            expect(cached?.command).toBeUndefined();
-            expect(cached?.runPinnedZizmor).toBeUndefined();
-            expect(probe).not.toHaveBeenCalled();
-          } finally {
-            chmodSync(file, mode);
-          }
-        }
-        expect(
-          resolveCachedHook({ ...hook, dependencies: ["first", "second"] }, () => true),
-        ).toBeUndefined();
         update.prepare("UPDATE repos SET repo = ?").run(repo);
+        const mismatch = "0".repeat(revision.length);
+        update.prepare("UPDATE repos SET ref = ?").run(mismatch);
+        expect(resolveCachedHook({ ...hook, revision: mismatch }, () => true)).toBeUndefined();
+        update.prepare("UPDATE repos SET ref = ?").run(revision);
       } finally {
         update.close();
       }

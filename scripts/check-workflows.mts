@@ -2,24 +2,13 @@
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
-import {
-  isAlias,
-  isScalar,
-  parseDocument,
-  Scalar,
-  Schema,
-  type SchemaOptions,
-  stringify,
-  visit,
-  YAMLParseError,
-} from "yaml";
+import { isAlias, isScalar, parseDocument, Scalar, Schema, type SchemaOptions, visit } from "yaml";
 import { z } from "zod";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
-  type ConfiguredHook,
   cachedPreCommitHome,
   type HookCache,
   probeCachedZizmor,
@@ -37,18 +26,15 @@ import {
   prekSpawnSpec,
   PREK_VERSION,
   stageZizmor,
-  withConfiguredHook,
+  withStockHook,
   withPreCommitStage,
   withPrekUmask,
   workflowHookEnv,
-  preCommitPythonVersion,
-  windowsPreCommitPython,
   cachedPrekConfig,
   preparePrekConfig,
   ZIZMOR_VERSION,
   zizmorWheel,
 } from "./lib/workflow-lint-tools.mts";
-import { findExecutableOnPath, readExecutableHeader } from "./pnpm-runner.mts";
 
 const ACTIONLINT_REVISION = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
 const WORKFLOW_DIR = ".github/workflows";
@@ -192,8 +178,8 @@ function scalarTag(node: Scalar) {
   return stringTag;
 }
 
-function readWorkflowDocument(contents: string) {
-  const document = parseDocument(contents, {
+function readWorkflowConfig() {
+  const document = parseDocument(readFileSync(configPath, "utf8"), {
     ...hookSchema,
     merge: true,
     uniqueKeys(left, right) {
@@ -216,47 +202,9 @@ function readWorkflowDocument(contents: string) {
         }
       }
     },
-    Scalar(_key, node) {
-      if (node.tag === stringTag) {
-        node.type = Scalar.QUOTE_DOUBLE;
-      }
-    },
   });
-  return document;
+  return workflowConfig.parse(document.toJS());
 }
-
-function readWorkflowConfig() {
-  const document = readWorkflowDocument(readFileSync(configPath, "utf8"));
-  const config = workflowConfig.parse(document.toJS());
-
-  visit(document, {
-    Scalar(_key, node) {
-      const plainNumber = node.type === Scalar.PLAIN && /^[+-]?\d/u.test(node.source ?? "");
-      if (typeof node.value === "symbol" || (!plainNumber && scalarTag(node) === stringTag)) {
-        return;
-      }
-      const value = new Scalar(node.source || String(node.value));
-      value.type = node.type === Scalar.PLAIN ? Scalar.PLAIN : Scalar.QUOTE_DOUBLE;
-      value.tag = node.tag;
-      node.value = value;
-    },
-  });
-  const source: Map<unknown, unknown> = document.toJS({ mapAsMap: true });
-  return { config, source };
-}
-
-const checkoutLanguages = new Set(["system", "unsupported", "docker_image", "fail", "pygrep"]);
-
-function hookCacheRequirement(
-  language: string,
-  active: boolean,
-): "checkout" | "script" | "environment" {
-  if (!active || checkoutLanguages.has(language)) {
-    return "checkout";
-  }
-  return language === "script" || language === "unsupported_script" ? "script" : "environment";
-}
-
 const stockHooks = {
   actionlint: { id: "actionlint" },
   zizmor: {
@@ -272,39 +220,16 @@ const stockHooks = {
   },
 };
 
-const PRE_COMMIT_LOCAL_REPO_VERSION = "1";
-
 function workflowPlan(
-  { config, source }: ReturnType<typeof readWorkflowConfig>,
+  config: ReturnType<typeof readWorkflowConfig>,
   tool: HookCache["tool"],
   pinnedRepo: string,
   revision: string,
 ) {
   const { repos, ...settings } = config;
   const matches: typeof repos = [];
-  const pinned: typeof repos = [];
-  const companions: { repo: string; revision: string; hook: z.infer<typeof hookSettings> }[] = [];
-  const locals: ConfiguredHook[] = [];
-  let reuseScannerCache = true;
-  const selects = (hook: z.infer<typeof hookSettings>) => hook.id === tool || hook.alias === tool;
-  const cacheSettings = (hook: z.infer<typeof hookSettings>, language: string) => {
-    const stages = hook.stages?.length ? hook.stages : settings.default_stages;
-    const runsAtCommit = !stages || stages.includes("pre-commit") || stages.includes("commit");
-    const skipped = preCommitSkips.has(hook.id) || preCommitSkips.has(hook.alias ?? "");
-    return {
-      language,
-      entry: typeof hook.entry === "string" ? hook.entry : undefined,
-      requirement: hookCacheRequirement(language, selects(hook) && runsAtCommit && !skipped),
-      dependencies: hook.additional_dependencies ?? undefined,
-      languageVersion:
-        hook.language_version && hook.language_version !== "default"
-          ? hook.language_version
-          : settings.default_language_version?.[language],
-    };
-  };
-  const sources = source.get("repos") as Map<unknown, unknown>[];
-  const projected = [];
-  for (const [index, entry] of repos.entries()) {
+  let repo: string | undefined;
+  for (const entry of repos) {
     const upstream = entry.repo
       .toLowerCase()
       .replace(
@@ -316,115 +241,36 @@ function workflowPlan(
       entry.repo !== "local" &&
       entry.repo !== "meta" &&
       (!entry.rev || manifestsWithoutAliases.get(upstream) !== entry.rev);
-    const pins = upstream === pinnedRepo ? entry.hooks.filter((hook) => hook.id === tool) : [];
-    if (pins.length) {
-      pinned.push({ ...entry, hooks: pins });
+    if (upstream === pinnedRepo && entry.hooks.some((hook) => hook.id === tool)) {
+      if (entry.rev !== revision) {
+        throw new Error(`Update the pinned ${tool} runtime to match ${configPath}`);
+      }
+      repo = entry.repo;
     }
-    const hooks = entry.hooks.flatMap((hook, i) => {
-      const resolveManifest = mayInheritAlias && (hook.alias === undefined || hook.alias === null);
-      if (!selects(hook) && !resolveManifest) {
-        return [];
-      }
-      if (upstream !== pinnedRepo || hook.id !== tool) {
-        if (entry.repo === "local") {
-          const local = cacheSettings(hook, hook.language ?? "");
-          if (local.requirement === "environment") {
-            locals.push({
-              tool,
-              repo: entry.repo,
-              revision: PRE_COMMIT_LOCAL_REPO_VERSION,
-              settings: local,
-            });
-          }
-        } else if (entry.repo !== "meta") {
-          if (entry.rev) {
-            companions.push({ repo: entry.repo, revision: entry.rev, hook });
-          } else {
-            reuseScannerCache = false;
-          }
-        }
-      }
-      return [i];
-    });
+    const hooks = entry.hooks.filter(
+      (hook) =>
+        hook.id === tool ||
+        hook.alias === tool ||
+        (mayInheritAlias && (hook.alias === undefined || hook.alias === null)),
+    );
     if (hooks.length) {
-      matches.push({ ...entry, hooks: hooks.map((i) => entry.hooks[i]!) });
-      const original = sources[index]!;
-      const definitions = original.get("hooks") as unknown[];
-      projected.push(
-        new Map(original).set(
-          "hooks",
-          hooks.map((i) => definitions[i]),
-        ),
-      );
+      matches.push({ ...entry, hooks });
     }
   }
-  if (!pinned.length) {
+  if (!repo) {
     throw new Error(`No hook with id ${tool} in ${configPath}`);
   }
-  if (pinned.some((entry) => entry.rev !== revision)) {
-    throw new Error(`Update the pinned ${tool} runtime to match ${configPath}`);
-  }
-  const { repo, hooks } = pinned[0]!;
-  const caches: ConfiguredHook[] = pinned.flatMap((entry) =>
-    entry.hooks.map((hook) => ({
-      tool,
-      repo: entry.repo,
-      revision,
-      args: hook.args ?? undefined,
-      settings: cacheSettings(hook, hook.language ?? (tool === "zizmor" ? "python" : "golang")),
-    })),
-  );
-  const manifestsByContents = new Map<string, z.infer<typeof hookSettings>[]>();
-  for (const { hook, ...remote } of companions) {
-    caches.push({
-      ...remote,
-      tool,
-      settings(text) {
-        let definitions = manifestsByContents.get(text);
-        if (!definitions) {
-          try {
-            definitions = z.array(hookSettings).safeParse(readWorkflowDocument(text).toJS()).data;
-          } catch (error) {
-            if (error instanceof YAMLParseError || error instanceof ReferenceError) {
-              return undefined;
-            }
-            throw error;
-          }
-          if (!definitions) {
-            return undefined;
-          }
-          manifestsByContents.set(text, definitions);
-        }
-        const defaults = definitions.findLast((entry) => entry.id === hook.id);
-        if (!defaults) {
-          return undefined;
-        }
-        const merged = { ...defaults, ...hook };
-        return merged.language ? cacheSettings(merged, merged.language) : undefined;
-      },
-    });
-  }
   if (
-    isDeepStrictEqual(matches, [{ repo, rev: revision, hooks: [stockHooks[tool]] }]) &&
-    !Object.keys(settings).length
+    Object.keys(settings).length ||
+    !isDeepStrictEqual(matches, [{ repo, rev: revision, hooks: [stockHooks[tool]] }])
   ) {
-    return {
-      kind: "stock" as const,
-      tool,
-      configText: JSON.stringify({ ...settings, repos: matches }),
-      caches,
-      cache: { tool, repo, revision, args: hooks[0]!.args ?? undefined },
-    };
+    return { kind: "configured" as const, tool };
   }
   return {
-    kind: "configured" as const,
+    kind: "stock" as const,
     tool,
-    configText: stringify(new Map(source).set("repos", projected), {
-      schema: "failsafe",
-      defaultStringType: Scalar.QUOTE_DOUBLE,
-      lineWidth: 0,
-    }),
-    caches: reuseScannerCache ? caches.concat(locals) : [],
+    configText: JSON.stringify({ repos: matches }),
+    cache: { tool, repo, revision },
   };
 }
 
@@ -444,7 +290,7 @@ async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInp
   }
   if (plan.kind === "configured") {
     const before = files.map(workflowDigest);
-    runManagedHook(plan, files);
+    runConfiguredHook(tool, files);
     if (files.some((file, i) => workflowDigest(file) !== before[i])) {
       throw new WorkflowFailure({
         message: `[check-workflows] ${tool} changed workflow files. Inspect the changes and rerun.`,
@@ -544,7 +390,7 @@ function hookExit(failure: ReturnType<typeof runChecked>) {
 }
 
 function runActionlint(
-  plan: Extract<WorkflowPlan, { kind: "stock" }>,
+  plan: StockPlan,
   { files, regular, nonFiles }: ReturnType<typeof workflowInputs>,
 ) {
   const { cache } = plan;
@@ -590,36 +436,6 @@ function installedPreCommit(env: NodeJS.ProcessEnv): PreCommitRunner | undefined
     ({ command, args }) =>
       spawnSync(command, [...args, "--version"], { env, stdio: "ignore" }).status === 0,
   );
-}
-
-function preCommitInterpreter(runner: string, locate: (name: string) => string | null) {
-  const [shebang = "", command, end, body] = readExecutableHeader(runner).split("\n", 4);
-  if (shebang === "#!/bin/sh" && end === "' '''" && body !== undefined) {
-    const literalPath =
-      /^'''exec' (?:"(\/[^"$`\\\r]+)"|(\/[^\s"'$`\\|&;<>()[\]*?{}]+)) "\$0" "\$@"$/u.exec(
-        command ?? "",
-      );
-    return literalPath?.[1] ?? literalPath?.[2];
-  }
-  const env = /^#![ \t]*\/usr\/bin\/env[ \t]+((?:python|pypy)[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];
-  return env ? locate(env) : /^#![ \t]*(\/\S*\/(?:python|pypy)[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];
-}
-
-function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
-  if (process.platform === "win32") {
-    return windowsPreCommitPython(command, env);
-  }
-  if (env.PATHEXT !== undefined) {
-    return undefined;
-  }
-  const locate = (name: string) =>
-    findExecutableOnPath(name, env.PATH, process.platform, env, process.cwd());
-  const runner = isAbsolute(command) ? command : locate(command);
-  if (!runner) {
-    return undefined;
-  }
-  const executable = command === "pre-commit" ? preCommitInterpreter(runner, locate) : runner;
-  return executable ? preCommitPythonVersion(executable, env) : undefined;
 }
 
 function bootstrapPreCommit(
@@ -670,8 +486,54 @@ function bootstrapPreCommit(
   return staged;
 }
 
-function runHookRunner(
-  plan: WorkflowPlan,
+function runConfiguredHook(tool: HookCache["tool"], files: string[]) {
+  const env = workflowHookEnv(process.env, "configured");
+  const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
+  const invoke = ({ command, args }: PreCommitRunner) =>
+    run(command, [...args, "run", "--config", configPath, tool, "--files", ...selected], env);
+  const runner = installedPreCommit(env);
+  if (runner) {
+    return invoke(runner);
+  }
+  const local = installedPrek(env);
+  if (!local) {
+    const failure = bootstrapPreCommit(tool, env, invoke);
+    if (failure) {
+      throw failure;
+    }
+    return;
+  }
+  if (prekSkips.has(tool)) {
+    return runPrek(
+      local,
+      [
+        "list",
+        "--config",
+        configPath,
+        tool,
+        "--hook-stage",
+        "pre-commit",
+        "--output-format",
+        "json",
+      ],
+      { ...env, SKIP: "", PREK_QUIET: "0" },
+      [],
+      tool,
+    );
+  }
+  return runPrek(
+    local,
+    ["run", "--config", configPath, tool, "--stage", "pre-commit", "--files0-from", "-"],
+    env,
+    selected,
+    tool,
+  );
+}
+
+type StockPlan = Extract<WorkflowPlan, { kind: "stock" }>;
+
+function runStockHook(
+  plan: StockPlan,
   selected: string[],
   env: NodeJS.ProcessEnv,
   supplied: PreCommitRunner | undefined,
@@ -681,35 +543,28 @@ function runHookRunner(
   }: { temporaryPrek?: ReturnType<typeof installedPrek>; completedOnly?: boolean } = {},
 ) {
   const { tool, configText } = plan;
-  const preCommit = (command: string) => ({
-    hooks: plan.caches,
+  const preCommit = {
+    hook: plan.cache,
     completedOnly,
-    defaultPython: () => defaultPreCommitPython(command, env),
-    check: plan.kind === "stock" && tool === "actionlint" ? hasPinnedActionlint : undefined,
-  });
+    check: tool === "actionlint" ? hasPinnedActionlint : probeCachedZizmor,
+  };
   const cached =
-    temporaryPrek || completedOnly
-      ? cachedPreCommitHome(configText, preCommit(supplied?.command ?? "python3"))
-      : undefined;
+    temporaryPrek || completedOnly ? cachedPreCommitHome(configText, preCommit) : undefined;
   const installed = completedOnly ? cached && installedPreCommit(env) : supplied;
   if (completedOnly && !installed) {
     return;
   }
   const invoke = (runner: PreCommitRunner) => {
-    return withConfiguredHook(
+    return withStockHook(
       configText,
-      preCommit(runner.command),
+      preCommit,
       ({ home, file }) => {
         env.PRE_COMMIT_HOME = home;
         const args = [...runner.args, "run", "--config", file, tool, "--files"];
-        if (plan.kind === "stock") {
-          const failure = runHookBatches("pre-commit", runner.command, args, [selected], env);
-          if (failure) {
-            throw new WorkflowFailure(failure);
-          }
-          return;
+        const failure = runHookBatches("pre-commit", runner.command, args, [selected], env);
+        if (failure) {
+          throw new WorkflowFailure(failure);
         }
-        run(runner.command, [...args, ...selected], env);
       },
       cached,
     );
@@ -718,7 +573,7 @@ function runHookRunner(
     invoke(installed);
     return true as const;
   }
-  const local = plan.kind === "stock" && tool === "actionlint" ? temporaryPrek : installedPrek(env);
+  const local = tool === "actionlint" ? temporaryPrek : installedPrek(env);
   if (!local || cached) {
     const unavailable = bootstrapPreCommit(tool, env, invoke);
     if (!unavailable) {
@@ -729,17 +584,9 @@ function runHookRunner(
     }
     console.warn("[check-workflows] Cannot bootstrap pre-commit. Using prek in temporary storage.");
   }
-  return withConfiguredHook(configText, undefined, ({ home, file }) => {
+  return withStockHook(configText, undefined, ({ home, file }) => {
     env.PREK_HOME = home;
-    if (plan.kind === "configured" && prekSkips.has(tool)) {
-      return runPrek(
-        local,
-        ["list", "--config", file, tool, "--hook-stage", "pre-commit", "--output-format", "json"],
-        { ...env, SKIP: "", PREK_QUIET: "0" },
-        [],
-        tool,
-      );
-    }
+
     return runPrek(
       local,
       ["run", "--config", file, tool, "--stage", "pre-commit", "--files0-from", "-"],
@@ -750,17 +597,17 @@ function runHookRunner(
   });
 }
 
-function runInstalledHook(plan: WorkflowPlan, files: string[], env: NodeJS.ProcessEnv) {
+function runInstalledHook(plan: StockPlan, files: string[], env: NodeJS.ProcessEnv) {
   const runner = installedPreCommit(env);
   if (!runner) {
     return undefined;
   }
-  runHookRunner(plan, files, env, runner);
+  runStockHook(plan, files, env, runner);
   return true as const;
 }
 
 function runStockBuild(
-  plan: Extract<WorkflowPlan, { kind: "stock" }>,
+  plan: StockPlan,
   files: string[],
   scan: (command: string) => void,
   env = workflowHookEnv(process.env, plan.kind),
@@ -774,16 +621,16 @@ function runStockBuild(
   );
   if (unavailable) {
     console.warn(`[check-workflows] ${unavailable} Trying the pinned hook.`);
-    runHookRunner(plan, files, env, undefined);
+    runStockHook(plan, files, env, undefined);
   }
 }
 
-function runManagedHook(plan: WorkflowPlan, files: string[]) {
+function runManagedHook(plan: StockPlan, files: string[]) {
   const { tool, configText } = plan;
-  const env = workflowHookEnv(process.env, plan.kind);
+  const env = workflowHookEnv(process.env, "stock");
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
-  if (plan.kind === "configured" || tool === "zizmor") {
-    return runHookRunner(plan, selected, env, installedPreCommit(env));
+  if (tool === "zizmor") {
+    return runStockHook(plan, selected, env, installedPreCommit(env));
   }
   const local = installedPrek(env);
   const packaged = !local && hasPrekPackage();
@@ -797,7 +644,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     if (
       runner &&
       !config &&
-      runHookRunner(plan, selected, env, undefined, { completedOnly: true })
+      runStockHook(plan, selected, env, undefined, { completedOnly: true })
     ) {
       return;
     }
@@ -805,13 +652,13 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     if (config && !runner && !warm) {
       if (!acquireNpmPrek({ ...env, PREK_HOME: config.home })) {
         console.warn("[check-workflows] pnpm could not acquire prek. Trying the pinned hook.");
-        return runHookRunner(plan, selected, env, undefined);
+        return runStockHook(plan, selected, env, undefined);
       }
       config = cached() ?? (rejected.has(config.home) ? prepare() : config);
     }
     if (!config) {
       console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
-      return runHookRunner(plan, selected, env, installedPreCommit(env), { temporaryPrek: runner });
+      return runStockHook(plan, selected, env, installedPreCommit(env), { temporaryPrek: runner });
     }
     const args = ["run", "--config", config.file, tool, "--files0-from", "-"];
     runPrek(runner, args, { ...env, PREK_HOME: config.home }, selected, tool);
@@ -871,7 +718,7 @@ function downloadTimeoutMs() {
   return timeout;
 }
 
-async function runZizmor(plan: Extract<WorkflowPlan, { kind: "stock" }>, filenames: string[]) {
+async function runZizmor(plan: StockPlan, filenames: string[]) {
   const { cache } = plan;
   const args = stockHooks.zizmor.args;
   const version = `zizmor ${ZIZMOR_VERSION}`;

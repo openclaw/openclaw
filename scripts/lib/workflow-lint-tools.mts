@@ -471,8 +471,9 @@ export function workflowHookEnv(
       delete env[key];
     }
     if (
-      ["PREK_BINARY", "PREK_HOME", "PREK_SKIP"].includes(name) ||
-      (kind === "stock" && name === "SKIP")
+      name === "PREK_BINARY" ||
+      name === "PREK_SKIP" ||
+      (kind === "stock" && (name === "SKIP" || name === "PREK_HOME"))
     ) {
       delete env[key];
     }
@@ -947,34 +948,6 @@ export function withPreCommitStage<T>(use: (stage: string) => T) {
   }
 }
 
-function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
-  if (
-    command === "python3" ||
-    (win32.isAbsolute(command) && win32.basename(command).toLowerCase() === "python.exe")
-  ) {
-    return command;
-  }
-  return withPreCommitStage((stage) => {
-    const template = spawnSync(command, ["init-templatedir", "-t", "pre-commit", stage], {
-      env: { ...env, PRE_COMMIT_HOME: stage, PYTHONUTF8: "1" },
-      stdio: "ignore",
-    });
-    const hook = join(stage, "hooks", "pre-commit");
-    if (template.status !== 0 || !cachePathAllowed(hook, stage)) {
-      return undefined;
-    }
-    const line = /^INSTALL_PYTHON=(.+)$/mu.exec(readFileSync(hook, "utf8"))?.[1];
-    const path =
-      line?.startsWith("'") && line.endsWith("'")
-        ? line.slice(1, -1).replaceAll(`'"'"'`, "'")
-        : line;
-    if (!path || !win32.isAbsolute(path)) {
-      return undefined;
-    }
-    return /^(?:python|pypy)[\d.]*t?\.exe$/iu.test(win32.basename(path)) ? path : undefined;
-  });
-}
-
 function installProbeTimeoutMs(env: NodeJS.ProcessEnv, fallbackMs: number) {
   const value = env.OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS?.trim();
   if (!value) {
@@ -987,88 +960,7 @@ function installProbeTimeoutMs(env: NodeJS.ProcessEnv, fallbackMs: number) {
   return Math.round(seconds * 1000);
 }
 
-export function probePythonRuntime(executable: string, env: NodeJS.ProcessEnv) {
-  const version = spawnSync(executable, ["-I", "-S", "--version"], {
-    encoding: "utf8",
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: installProbeTimeoutMs(env, 5_000),
-    killSignal: "SIGKILL",
-    maxBuffer: 4096,
-  });
-  if (version.status !== 0 || version.error) {
-    return undefined;
-  }
-  const banner = version.stdout.trim();
-  const minor = /^Python (\d+\.\d+)\.\d+(?:(?:a|b|rc)\d+)?\+?$/u.exec(banner)?.[1];
-  if (minor) {
-    return { prefix: "python", minor };
-  }
-  const pypy = /^Python (\d+\.\d+)\.\d+ [^\r\n]+\r?\n\[PyPy [^\r\n]+\]$/u.exec(banner);
-  return pypy ? { prefix: "pypy", minor: pypy[1]! } : undefined;
-}
-
-export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
-  const executable = windowsPreCommitInterpreter(command, env);
-  return executable ? preCommitPythonVersion(executable, env, "win32") : undefined;
-}
-
 const pythonLauncher = /^(?:python|pypy)(?:\d+(?:\.\d+)?)?t?$/u;
-
-export function preCommitPythonVersion(
-  executable: string,
-  env: NodeJS.ProcessEnv,
-  platform = process.platform,
-) {
-  const windows = platform === "win32";
-  const absolute = windows ? win32.isAbsolute(executable) : isAbsolute(executable);
-  const stem = (file: string) =>
-    (windows ? win32.basename(file) : basename(file)).toLowerCase().split(".exe", 1)[0]!;
-  const launcherName = stem(executable);
-  let resolved = launcherName;
-  if (absolute) {
-    try {
-      resolved = stem(realpathSync.native(executable));
-    } catch {
-      if (!windows) {
-        return undefined;
-      }
-    }
-  }
-  if (!windows && (!pythonLauncher.test(launcherName) || !pythonLauncher.test(resolved))) {
-    return undefined;
-  }
-
-  const named = !windows && /^(python|pypy)(\d+\.\d+)t?$/u.exec(resolved);
-  const runtime = named
-    ? { prefix: named[1]!, minor: named[2]! }
-    : probePythonRuntime(executable, env);
-  if (!runtime) {
-    return undefined;
-  }
-  const { prefix, minor } = runtime;
-  const path = env[resolvePathEnvKey(env)];
-  const locate = (name: string) => findExecutableOnPath(name, path, platform, env, process.cwd());
-  const candidates = [prefix + minor, prefix + minor.split(".")[0]];
-  if (absolute) {
-    candidates.push(launcherName, resolved);
-  }
-  const selected = candidates.find(
-    (name) => name !== "python" && name !== "pythonw" && locate(name),
-  );
-  if (selected || !windows) {
-    return selected ?? "default";
-  }
-  const launcher = locate("py");
-  if (!launcher) {
-    return "default";
-  }
-  const probe = spawnSync(launcher, ["-" + minor, "-c", "import sys; print(sys.executable)"], {
-    encoding: "utf8",
-    env: { ...env, PYTHONIOENCODING: "UTF-8" },
-  });
-  return probe.status === 0 && probe.stdout.trim() ? "python" + minor : "default";
-}
 
 export function isWindowsVenvLauncherLink(file: string) {
   const dir = dirname(file);
@@ -1080,53 +972,6 @@ export function isWindowsVenvLauncherLink(file: string) {
     lstatSync(launcher, { throwIfNoEntry: false })?.isFile() === true &&
     realpathSync(file) === launcher
   );
-}
-
-function protectedNodeBinLink(checkout: string, file: string, selected?: string) {
-  const [name] = relative(checkout, file).split(sep);
-  if (!name?.startsWith("node_env-")) {
-    return false;
-  }
-  const env = join(checkout, name);
-  const bin = dirname(file);
-  const link = readlinkSync(file);
-  const target = resolve(bin, link);
-  if (link !== relative(bin, target)) {
-    return false;
-  }
-  const windows = process.platform === "win32";
-  const launcher = bin === join(env, windows ? "Scripts" : "bin");
-  const alias =
-    launcher &&
-    basename(file) === (windows ? "nodejs.exe" : "nodejs") &&
-    link === (windows ? "node.exe" : "node");
-  if (!alias) {
-    const modules = join(env, "lib", "node_modules");
-    if (windows || !target.startsWith(modules + sep)) {
-      return false;
-    }
-    if (
-      !launcher &&
-      (basename(bin) !== ".bin" ||
-        basename(dirname(bin)) !== "node_modules" ||
-        !target.startsWith(dirname(bin) + sep))
-    ) {
-      return false;
-    }
-  }
-  if (selected && !lstatSync(target, { throwIfNoEntry: false })) {
-    const active = join(checkout, selected, basename(bin), basename(file));
-    return (
-      alias ||
-      (lstatSync(active, { throwIfNoEntry: false })?.isSymbolicLink() &&
-        readlinkSync(active) === link)
-    );
-  }
-  if (!cachePathAllowed(target, env)) {
-    return false;
-  }
-  const stat = lstatSync(target);
-  return stat.isFile() && (windows || (stat.mode & 0o111) !== 0);
 }
 
 function protectedPyPyLibrary(env: string, file: string) {
@@ -1152,7 +997,7 @@ function protectedPyPyLibrary(env: string, file: string) {
   );
 }
 
-function protectedVenvLink(checkout: string, file: string, interrupted: boolean) {
+function protectedVenvLink(checkout: string, file: string) {
   const bin = dirname(file);
   const env = dirname(bin);
   if (dirname(env) !== checkout || !basename(env).startsWith("py_env-")) {
@@ -1165,13 +1010,7 @@ function protectedVenvLink(checkout: string, file: string, interrupted: boolean)
     return protectedPyPyLibrary(env, file);
   }
   const link = readlinkSync(file);
-  if (
-    interrupted &&
-    (isAbsolute(link) || pythonLauncher.test(link)) &&
-    !statSync(file, { throwIfNoEntry: false })
-  ) {
-    return true;
-  }
+
   const target = realpathSync(file);
   const stat = lstatSync(target);
   if (!stat.isFile() || !cacheEntryAllowed(target, stat, "execute")) {
@@ -1238,171 +1077,20 @@ function systemToolVersion(...commands: string[]) {
   return system ? "system" : "default";
 }
 
-const preCommitEnvironmentPrefixes = new Map([
-  ["conda", "conda-"],
-  ["coursier", "coursier-"],
-  ["dart", "dartenv-"],
-  ["docker", "docker-"],
-  ["dotnet", "dotnetenv-"],
-  ["golang", "golangenv-"],
-  ["haskell", "hs_env-"],
-  ["julia", "juliaenv-"],
-  ["lua", "lua_env-"],
-  ["node", "node_env-"],
-  ["perl", "perl_env-"],
-  ["python", "py_env-"],
-  ["r", "renv-"],
-  ["ruby", "rbenv-"],
-  ["rust", "rustenv-"],
-  ["swift", "swift_env-"],
-]);
-const environmentPrefixes = [...preCommitEnvironmentPrefixes.values()];
-
-function defaultHookVersion(language: string, python: PreCommitPlan["defaultPython"]) {
-  switch (language) {
-    case "python":
-      return python();
-    case "golang":
-      return systemToolVersion("go");
-    case "node":
-      return process.platform === "win32" ? "default" : systemToolVersion("node", "npm");
-    case "ruby":
-      return systemToolVersion("ruby", "gem");
-    case "rust": {
-      const probe = spawnSync("cargo", ["--version"], {
-        cwd: "/",
-        stdio: "ignore",
-        timeout: installProbeTimeoutMs(process.env, 5_000),
-        killSignal: "SIGKILL",
-      });
-      if (probe.error && "code" in probe.error && probe.error.code !== "ENOENT") {
-        return undefined;
-      }
-      return probe.status === 0 ? "system" : "default";
-    }
-    default:
-      return "default";
-  }
-}
-
-function hookEnvironment(
-  { tool, languageVersion, repo, dependencies }: HookCache,
-  prefix = tool === "actionlint" ? "golangenv-" : "py_env-",
-) {
-  const name =
-    languageVersion && !/[\\/]/u.test(languageVersion) ? prefix + languageVersion : undefined;
-  return { prefix, name, local: repo === "local", dependencies };
-}
-
-function isHookEnvironment(name: string, prefix: string) {
-  return name.length > prefix.length && name.startsWith(prefix);
-}
-
-type ScriptCheckout = Pick<HookSettings, "dependencies"> & { script: string };
-type HookTree = ReturnType<typeof hookEnvironment> | ScriptCheckout;
-
-function repositoryScript(
-  root: string,
-  { entry, dependencies }: HookSettings,
-): ScriptCheckout | undefined {
-  const first = /^[ \t\r\n]*(?:'([^']+)'|"([^"\\]+)"|([^ \t\r\n"'\\]+))(?=[ \t\r\n]|$)/u.exec(
-    entry ?? "",
-  );
-  const command = first?.[1] ?? first?.[2] ?? first?.[3];
-  if (!command || isAbsolute(command) || command.split(/[\\/]/u).includes("..")) {
-    return undefined;
-  }
-  const path = join(root, command);
-  if (!cachePathAllowed(path, root) || !lstatSync(path).isFile()) {
-    return undefined;
-  }
-  let resolved: string;
-  try {
-    resolved = realpathSync.native(path);
-  } catch {
-    return undefined;
-  }
-  if (!resolved.startsWith(root + sep)) {
-    return undefined;
-  }
-  return { script: relative(root, resolved).split(sep, 1)[0]!, dependencies };
-}
-
-function isInactiveHookSibling(root: string, name: string, selection: HookTree) {
-  if ("script" in selection) {
-    if (selection.script === name) {
-      return false;
-    }
-  } else {
-    if (isHookEnvironment(name, selection.prefix) && (!selection.name || name === selection.name)) {
-      return false;
-    }
-    if (selection.local) {
-      return true;
-    }
-  }
-  const tracked = hookGit(root, [
-    "--literal-pathspecs",
-    "ls-files",
-    "--cached",
-    "--with-tree=HEAD",
-    "-z",
-    "--",
-    name,
-  ]);
-  return tracked.status === 0 && tracked.stdout === "";
-}
-
-function protectedCacheTree(dir: string, environment?: HookTree | "all") {
-  const selected =
-    environment && environment !== "all" && !("script" in environment) ? environment : undefined;
-  const interruptedBins = new Set<string>();
+function protectedCacheTree(dir: string, allowVenv = false) {
   const pending = [dir];
-  while (pending.length > 0) {
+  while (pending.length) {
     const file = pending.pop()!;
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if ((selected || environment === "all") && stat?.isSymbolicLink()) {
-      const interrupted = interruptedBins.has(dirname(file));
-      if (
-        protectedVenvLink(dir, file, interrupted) ||
-        protectedNodeBinLink(dir, file, interrupted ? selected?.name : undefined)
-      ) {
-        continue;
-      }
+    if (allowVenv && stat?.isSymbolicLink() && protectedVenvLink(dir, file)) {
+      continue;
     }
     if (!stat || !cacheEntryAllowed(file, stat, "execute")) {
       return false;
     }
     if (stat.isDirectory()) {
       for (const name of readdirSync(file)) {
-        const child = join(file, name);
-        if (
-          file === dir &&
-          environment &&
-          environment !== "all" &&
-          environmentPrefixes.some((prefix) => isHookEnvironment(name, prefix))
-        ) {
-          const entry = lstatSync(child);
-          if (!cacheEntryAllowed(child, entry, "execute")) {
-            return false;
-          }
-          if (!entry.isDirectory() && (selected?.local || name === selected?.name)) {
-            return false;
-          }
-          if (entry.isDirectory() && isInactiveHookSibling(dir, name, environment)) {
-            if (selected?.local || completedHook(child, dir, "execute", environment.dependencies)) {
-              continue;
-            }
-            if (
-              selected &&
-              isHookEnvironment(name, selected.prefix) &&
-              !hasHookInstallation(child)
-            ) {
-              interruptedBins.add(join(child, process.platform === "win32" ? "Scripts" : "bin"));
-            }
-          }
-        }
-        pending.push(child);
+        pending.push(join(file, name));
       }
     } else if (!stat.isFile()) {
       return false;
@@ -1457,8 +1145,7 @@ export type HookCache = {
   revision: string;
   tool: "actionlint" | "zizmor";
   languageVersion?: string;
-  dependencies?: readonly string[];
-  args?: readonly string[];
+
   home?: string;
 };
 
@@ -1529,7 +1216,7 @@ function privateZizmor(file: string, bytes: Buffer) {
   };
 }
 
-type GoHook = Pick<HookCache, "repo" | "revision" | "dependencies" | "args">;
+type GoHook = Pick<HookCache, "repo" | "revision">;
 
 function protectedGoDirectory(dir: string) {
   let parent = nearestCacheParent(dir);
@@ -1572,7 +1259,7 @@ export function windowsGoCommandSuffixes(pathExt?: string) {
   return suffixes;
 }
 
-function protectedGoCommands(dir: string, { args = [] }: GoHook) {
+function protectedGoCommands(dir: string) {
   if (dir.includes(delimiter)) {
     return false;
   }
@@ -1581,24 +1268,7 @@ function protectedGoCommands(dir: string, { args = [] }: GoHook) {
   if (!suffixes) {
     return false;
   }
-  const names = new Set(["actionlint", "shellcheck", "pyflakes"]);
-  for (const [i, arg] of args.entries()) {
-    const flag = /^--?(?:shellcheck|pyflakes)(?:=([\s\S]*))?$/u.exec(arg);
-    if (!flag) {
-      continue;
-    }
-    const helper = flag[1] ?? args[i + 1];
-    if (!helper) {
-      continue;
-    }
-    if (!/^[\w.+-]+$/u.test(helper)) {
-      return (
-        !lstatSync(dir, { throwIfNoEntry: false }) ||
-        readdirSync(dir).every((name) => protectedCacheEntry(join(dir, name)))
-      );
-    }
-    names.add(helper);
-  }
+  const names = ["actionlint", "shellcheck", "pyflakes"];
   for (const ext of suffixes) {
     for (const name of names) {
       if (!protectedCacheEntry(join(dir, name + ext))) {
@@ -1642,7 +1312,8 @@ function goHookState(dir: string, hook: GoHook) {
       info.language !== "golang" ||
       info.repo?.url !== hook.repo ||
       info.repo.rev !== hook.revision ||
-      JSON.stringify(info.dependencies) !== JSON.stringify(hook.dependencies ?? [])
+      !Array.isArray(info.dependencies) ||
+      info.dependencies.length > 0
     ) {
       return "cold";
     }
@@ -1658,7 +1329,7 @@ function goHookState(dir: string, hook: GoHook) {
       isAbsolute(toolchain) &&
       resolve(toolchain) === toolchain &&
       protectedGoDirectory(dirname(toolchain)) &&
-      protectedGoCommands(dirname(toolchain), hook);
+      protectedGoCommands(dirname(toolchain));
     if (!trusted) {
       return "unsafe";
     }
@@ -1775,7 +1446,7 @@ function protectedPrekHome(dir: string, hook: GoHook, cachedOnly: boolean) {
         continue;
       }
       const bin = join(child, "bin");
-      if (!protectedCacheEntry(bin) || !protectedGoCommands(bin, hook)) {
+      if (!protectedCacheEntry(bin) || !protectedGoCommands(bin)) {
         return undefined;
       }
       const state = goHookState(child, hook);
@@ -1875,22 +1546,9 @@ function onCheckoutDrive(path: string) {
   return process.platform !== "win32" || sameWindowsVolume(process.cwd(), path);
 }
 
-type HookSettings = {
-  language: string;
-  requirement: "checkout" | "script" | "environment";
-  entry?: string;
-  languageVersion?: unknown;
-  dependencies?: readonly string[];
-};
-
-export type ConfiguredHook = Pick<HookCache, "tool" | "repo" | "revision" | "args"> & {
-  settings: HookSettings | ((manifest: string) => HookSettings | undefined);
-};
-
 type PreCommitPlan = {
-  hooks: readonly ConfiguredHook[];
-  defaultPython: () => string | undefined;
-  check?: CheckHook;
+  hook: HookCache;
+  check: CheckHook;
   completedOnly?: boolean;
 };
 
@@ -1899,7 +1557,7 @@ function privateHookHome() {
 }
 
 export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
-  const external = configuredPreCommitHome(plan);
+  const external = stockPreCommitHome(plan);
   if (external) {
     return { home: external, root: external };
   }
@@ -1914,11 +1572,11 @@ export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
   if (!existsSync(join(dir, "db.db")) || !cachePathAllowed(dir, root)) {
     return undefined;
   }
-  const home = configuredPreCommitHome(plan, dir);
+  const home = stockPreCommitHome(plan, dir);
   return home ? { home, root } : undefined;
 }
 
-export function withConfiguredHook<T>(
+export function withStockHook<T>(
   contents: string,
   preCommit: PreCommitPlan | undefined,
   run: (location: { home: string; file: string }) => T,
@@ -1936,7 +1594,7 @@ export function withConfiguredHook<T>(
   if (file !== undefined) {
     let home = warmed?.home ?? (file ? ownCacheDirectory(dirname(file)) : undefined);
     if (!warmed && preCommit && home && lstatSync(join(home, "db.db"), { throwIfNoEntry: false })) {
-      home = configuredPreCommitHome(preCommit, home, "allow-install");
+      home = stockPreCommitHome(preCommit, home, "allow-install");
     }
     if (home && file && usableConfig(file)) {
       return run({ home, file });
@@ -1960,7 +1618,7 @@ export function withConfiguredHook<T>(
       }
     }
   }
-  throw new Error("Cannot stage the configured workflow hook in a private directory.");
+  throw new Error("Cannot stage the stock workflow hook in a private directory.");
 }
 
 function* prekHomes(searchWarm: boolean) {
@@ -2098,18 +1756,9 @@ function withHookIndex<T>(
   }
 }
 
-function completedHook(
-  dir: string,
-  root: string,
-  mode: CacheUse,
-  dependencies: readonly string[] = [],
-) {
+function completedHook(dir: string, root: string, mode: CacheUse) {
   const current = join(dir, ".install_state_v2");
-  if (
-    !dependencies.length &&
-    cachePathAllowed(current, root, mode) &&
-    lstatSync(current).isFile()
-  ) {
+  if (cachePathAllowed(current, root, mode) && lstatSync(current).isFile()) {
     return true;
   }
   const state = join(dir, ".install_state_v1");
@@ -2119,7 +1768,7 @@ function completedHook(
   try {
     return (
       JSON.stringify(JSON.parse(readFileSync(state, "utf8"))) ===
-      JSON.stringify({ additional_dependencies: dependencies })
+      JSON.stringify({ additional_dependencies: [] })
     );
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -2129,27 +1778,19 @@ function completedHook(
   }
 }
 
-function environmentNames(checkout: string, selection: ReturnType<typeof hookEnvironment> | "all") {
-  return readdirSync(checkout, { withFileTypes: true })
+function hookEnvironments(checkout: string, hook: HookCache) {
+  const prefix = hook.tool === "actionlint" ? "golangenv-" : "py_env-";
+  const entries = readdirSync(checkout, { withFileTypes: true })
     .filter(
       (entry) =>
-        entry.isDirectory() &&
-        (selection === "all" ||
-          (selection.name
-            ? entry.name === selection.name
-            : isHookEnvironment(entry.name, selection.prefix))),
+        entry.isDirectory() && entry.name.length > prefix.length && entry.name.startsWith(prefix),
     )
     .map((entry) => entry.name);
-}
-
-function hookEnvironments(checkout: string, hook: HookCache) {
-  const selection = hookEnvironment(hook);
-  const entries = environmentNames(checkout, selection);
-  if (selection.name) {
-    return entries;
+  if (hook.languageVersion) {
+    return entries.filter((name) => name === prefix + hook.languageVersion);
   }
   const releasedRunner = hook.tool === "actionlint" ? "system" : "python3.14";
-  const preferred = selection.prefix + releasedRunner;
+  const preferred = prefix + releasedRunner;
   return entries.toSorted(
     (a, b) =>
       Number(b === preferred) - Number(a === preferred) ||
@@ -2168,7 +1809,7 @@ function cachedEnvironment(bin: string, hook: HookCache) {
       env.GOTOOLCHAIN = "local";
       paths.push(join(env.GOROOT, "bin"));
     }
-    if (paths.some((path) => !protectedGoDirectory(path) || !protectedGoCommands(path, hook))) {
+    if (paths.some((path) => !protectedGoDirectory(path) || !protectedGoCommands(path))) {
       return undefined;
     }
   } else {
@@ -2187,63 +1828,14 @@ function cachedEnvironment(bin: string, hook: HookCache) {
 }
 
 export function resolveCachedHook(hook: HookCache, usable?: CheckHook) {
-  const mode = hook.tool === "zizmor" && !hook.dependencies?.length ? "pinned-input" : "execute";
+  const mode = hook.tool === "zizmor" ? "pinned-input" : "execute";
   return withHookIndex(hook, mode, (db, root) => {
-    const row = hookCheckout(db, root, hook, mode);
+    const row = indexedCheckout(db, root, hook.repo, hook.revision, mode);
     return row && row !== "uncloned" ? readCachedHook(row, root, hook, mode, usable) : undefined;
   });
 }
 
-function matchesHookRevision(checkout: string, revision: string) {
-  const commit = (ref: string) => {
-    const result = hookGit(checkout, ["rev-parse", "--verify", ref + "^{commit}"]);
-    return result.status === 0 ? result.stdout.trim() : undefined;
-  };
-  const head = commit("HEAD");
-  if (!head) {
-    return false;
-  }
-  if (head === revision) {
-    return true;
-  }
-  if (
-    revision.length < head.length &&
-    /^[a-f0-9]{4,}$/iu.test(revision) &&
-    head.startsWith(revision.toLowerCase())
-  ) {
-    const matches = hookGit(checkout, ["rev-parse", "--disambiguate=" + revision]);
-    if (matches.status === 0 && matches.stdout.trim() === head && commit(revision) === head) {
-      return true;
-    }
-  }
-  const tag = revision.replace(/^refs\/tags\//u, "");
-  const ref = "refs/tags/" + tag;
-  if (
-    (revision.length === head.length && /^[a-f0-9]+$/u.test(revision)) ||
-    hookGit(checkout, ["check-ref-format", ref]).status !== 0
-  ) {
-    return false;
-  }
-  const local = commit(ref);
-  if (local) {
-    return local === head;
-  }
-  const fetched = join(checkout, ".git", "FETCH_HEAD");
-  if (!lstatSync(fetched, { throwIfNoEntry: false })?.isFile()) {
-    return false;
-  }
-  const [object, flag, description] = readFileSync(fetched, "utf8").split("\n", 1)[0]!.split("\t");
-  return (
-    flag === "" &&
-    description?.startsWith("tag '" + tag + "' of ") === true &&
-    object !== undefined &&
-    object.length === head.length &&
-    /^[a-f0-9]+$/u.test(object) &&
-    commit(object) === head
-  );
-}
-
-function indexedDirectory(
+function indexedCheckout(
   db: DatabaseSync,
   root: string,
   repoKey: string,
@@ -2263,27 +1855,14 @@ function indexedDirectory(
   if (dirname(checkout) !== root || !cachePathAllowed(checkout, root, mode)) {
     return undefined;
   }
-  return { checkout, recordedPath: row.path, trusted: false };
-}
 
-function indexedCheckout(
-  db: DatabaseSync,
-  root: string,
-  repoKey: string,
-  revision: string,
-  mode: CacheUse,
-) {
-  const entry = indexedDirectory(db, root, repoKey, revision, mode);
-  if (!entry || entry === "uncloned") {
-    return entry;
-  }
-  const { checkout } = entry;
   const trusted =
     cachePathAllowed(join(root, "db.db"), root) &&
     cachePathAllowed(checkout, root) &&
     protectedGitMetadata(checkout);
   if (trusted) {
-    if (!matchesHookRevision(checkout, revision)) {
+    const head = hookGit(checkout, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    if (head.status !== 0 || head.stdout.trim() !== revision) {
       return undefined;
     }
   } else {
@@ -2297,7 +1876,7 @@ function indexedCheckout(
       return undefined;
     }
   }
-  return { ...entry, trusted };
+  return { checkout, recordedPath: row.path, trusted };
 }
 
 function hasHookInstallation(dir: string) {
@@ -2306,128 +1885,51 @@ function hasHookInstallation(dir: string) {
   );
 }
 
-function configuredPreCommitHome(
-  { hooks, defaultPython, check, completedOnly }: PreCommitPlan,
+function stockPreCommitHome(
+  { hook, check, completedOnly }: PreCommitPlan,
   home?: string,
   mode: "cached" | "allow-install" = "cached",
 ) {
-  const first = hooks[0];
-  if (!first) {
-    return undefined;
-  }
-  return withHookIndex({ ...first, home }, "execute", (db, root) => {
-    const bases = new Map<string, NonNullable<ReturnType<typeof indexedCheckout>>>();
-    const checkedTrees = new Set<string>();
-    const defaults = new Map<string, string | undefined>();
-    for (const request of hooks) {
-      const key = JSON.stringify([request.repo, request.revision]);
-      const local = request.repo === "local";
-      let base = local ? ("uncloned" as const) : bases.get(key);
-      if (!base) {
-        base = indexedCheckout(db, root, request.repo, request.revision, "execute");
-        if (!base || (mode === "cached" && base === "uncloned")) {
-          return undefined;
-        }
-        if (base !== "uncloned") {
-          const manifest = join(base.checkout, ".pre-commit-hooks.yaml");
-          if (
-            base.recordedPath !== base.checkout ||
-            !cachePathAllowed(manifest, root) ||
-            !lstatSync(manifest).isFile()
-          ) {
-            return undefined;
-          }
-        }
-        bases.set(key, base);
-      }
-      const { settings } = request;
-      const inherited = typeof settings === "function";
-      const effective = !inherited
-        ? settings
-        : base === "uncloned"
-          ? undefined
-          : settings(readFileSync(join(base.checkout, ".pre-commit-hooks.yaml"), "utf8"));
-      if (!effective) {
-        return undefined;
-      }
-      const { language, requirement, dependencies } = effective;
-      const configured = effective.languageVersion;
-      if (configured !== undefined && typeof configured !== "string") {
-        return undefined;
-      }
-      let version = configured;
-      if (requirement === "environment" && (!version || version === "default")) {
-        if (!defaults.has(language)) {
-          defaults.set(language, defaultHookVersion(language, defaultPython));
-        }
-        version = defaults.get(language);
-      }
-      const hook: HookCache = { ...request, dependencies, languageVersion: version };
-      const row =
-        local || hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
-      if (!row || ((completedOnly || (!local && mode === "cached")) && row === "uncloned")) {
-        return undefined;
-      }
-      if (row === "uncloned") {
-        if (local) {
-          accessSync(root, constants.W_OK);
-        }
+  return withHookIndex({ ...hook, home }, "execute", (db, root) => {
+    const row = indexedCheckout(db, root, hook.repo, hook.revision, "execute");
+    if (!row) {
+      return undefined;
+    }
+    if (row === "uncloned") {
+      return mode === "allow-install" && !completedOnly ? root : undefined;
+    }
+    const { checkout } = row;
+    const manifest = join(checkout, ".pre-commit-hooks.yaml");
+    if (
+      row.recordedPath !== checkout ||
+      !cachePathAllowed(manifest, root) ||
+      !lstatSync(manifest).isFile() ||
+      !protectedCacheTree(checkout, hook.tool === "zizmor")
+    ) {
+      return undefined;
+    }
+    const selected =
+      hook.tool === "actionlint" ? { ...hook, languageVersion: systemToolVersion("go") } : hook;
+    let installed = false;
+    for (const name of hookEnvironments(checkout, selected)) {
+      if (!hasHookInstallation(join(checkout, name))) {
         continue;
       }
-      if (row.recordedPath !== row.checkout) {
+      if (!readCachedHook(row, root, hook, "execute", check, [name])?.command) {
         return undefined;
       }
-      if (requirement === "checkout") {
-        continue;
-      }
-      const prefix = preCommitEnvironmentPrefixes.get(language);
-      const environment =
-        requirement === "script"
-          ? repositoryScript(row.checkout, effective)
-          : prefix
-            ? hookEnvironment(hook, prefix)
-            : "all";
-      const tree = JSON.stringify([row.checkout, environment]);
-      if (!checkedTrees.has(tree)) {
-        if (!protectedCacheTree(row.checkout, environment)) {
-          return undefined;
-        }
-        checkedTrees.add(tree);
-      }
-      if (!environment || (environment !== "all" && "script" in environment)) {
-        continue;
-      }
-      let installed = false;
-      for (const name of environmentNames(row.checkout, environment)) {
-        const dir = join(row.checkout, name);
-        if (!hasHookInstallation(dir)) {
-          continue;
-        }
-        const ready =
-          local || inherited
-            ? completedHook(dir, root, "execute", dependencies)
-            : readCachedHook(row, root, hook, "execute", check ?? (() => true), [name])?.command;
-        if (!ready) {
-          return undefined;
-        }
-        installed = true;
-      }
-      if (!installed && completedOnly) {
+      installed = true;
+    }
+    if (!installed) {
+      if (completedOnly) {
         return undefined;
       }
-      if (!installed && mode === "cached") {
-        accessSync(row.checkout, constants.W_OK);
+      if (mode === "cached") {
+        accessSync(checkout, constants.W_OK);
       }
     }
     return root;
   });
-}
-
-function hookCheckout(db: DatabaseSync, root: string, hook: HookCache, mode: CacheUse) {
-  const { repo, revision, dependencies } = hook;
-  const repoKey = dependencies?.length ? repo + ":" + dependencies.join(",") : repo;
-  const lookup = repo === "local" ? indexedDirectory : indexedCheckout;
-  return lookup(db, root, repoKey, revision, mode);
 }
 
 function readCachedHook(
@@ -2438,7 +1940,7 @@ function readCachedHook(
   usable?: CheckHook,
   names = hookEnvironments(row.checkout, hook),
 ): HookSelection | undefined {
-  const { tool, dependencies } = hook;
+  const { tool } = hook;
   const { checkout, trusted } = row;
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
   let hookPath: string | undefined;
@@ -2448,7 +1950,7 @@ function readCachedHook(
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
     try {
       if (
-        !completedHook(dir, root, mode, dependencies) ||
+        !completedHook(dir, root, mode) ||
         !cachePathAllowed(exe, root, mode) ||
         !lstatSync(exe).isFile()
       ) {
@@ -2458,11 +1960,7 @@ function readCachedHook(
       if (!usable) {
         return { hookPath };
       }
-      if (
-        trusted &&
-        cachePathAllowed(exe, root) &&
-        completedHook(dir, root, "execute", dependencies)
-      ) {
+      if (trusted && cachePathAllowed(exe, root) && completedHook(dir, root, "execute")) {
         const env = cachedEnvironment(dirname(exe), hook);
         const result = env && usable(exe, checkout);
         if (result === true) {

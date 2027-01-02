@@ -353,30 +353,35 @@ the checker runs the package offline and propagates any hook failure.
 Stock hooks split long file lists into batches.
 An installed runner can still need Git or Go downloads on its first run.
 
-The checker requires the pinned upstream hook for each scanner. If you
-change a hook, repeat its ID, use the scanner name as an alias or add
-global settings, the checker uses a hook runner. Local and third-party
-hooks with the same ID or alias run alongside the scanner. The five remote
-manifests pinned in this checkout have no aliases. After a revision change
-or when you add a repository, the runner resolves possible aliases from
-the new manifest. Update `manifestsWithoutAliases` only after checking
-that manifest. It passes that scanner's hooks together in
-configuration order, with the global settings, original `SKIP` and all
-candidate workflow paths. The runner handles filename expressions, file
-types, stages, aliases, `always_run`, `pass_filenames` and `fail_fast`.
-For `script` and `unsupported_script`, pre-commit runs the entry from the cached
-checkout. The checker inspects that tree once per active checkout, including
-nested scripts. If another user can change it, the runner uses a private store.
-A skipped script only needs the checkout and manifest to resolve its definition.
+The checker verifies both upstream pins before either scanner runs. Changing a
+hook, repeating its ID, using a scanner name as an alias or setting global
+options sends the affected checks to a hook runner. A new remote revision
+also goes through the runner until its manifest has been checked for aliases.
 
-The checker resolves YAML aliases before selecting hooks, so an anchor on a
-different hook can still supply a value. It leaves plain scalars such as
-`0129` for the runner to interpret and preserves explicit tags and quoted strings like
-`"0123"` and `"no"`. It also preserves blank settings. For example, prek
-treats a blank `stages:` as unset and pre-commit rejects it.
-Pre-commit resolves hook definitions before applying `SKIP`. It can fetch
-a missing checkout even for a skipped hook. When you skip a scanner by ID,
-the checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
+For custom hooks the runner reads the original `.pre-commit-config.yaml`.
+It resolves aliases, stages, language versions and dependencies in configuration
+order. This includes local and third-party hooks selected by the same name.
+The checker passes the candidate workflow paths and the original `SKIP` value.
+It stops on a runner failure or on changes to a workflow, including an untracked
+file or the target of a link.
+
+For customized hooks the checker tries `pre-commit`, an installed
+`python3 -m pre_commit` module, then prek 0.6.2. If none is installed and
+`python3` has `venv` support, the checker installs pre-commit in a private
+temporary environment. It uses [4.6.2](https://pypi.org/project/pre-commit/4.6.2/)
+on Python 3.10 and [4.7.0](https://pypi.org/project/pre-commit/4.7.0/) on
+Python 3.11 or newer. This can require a package download.
+The checker removes the environment on success or failure. A hook failure
+stops the check. The standard configuration needs no Python installation.
+
+To work offline, run the check once with your intended config and runner
+while online. Keep that runner's store at the same path. The checker leaves
+`PRE_COMMIT_HOME` and `PREK_HOME` as you set them. If you leave them unset,
+the runner chooses its default. The runner may load manifests for other
+repositories in the same file, including skipped hooks. A store containing
+only the scanner executable can still require a download.
+
+When you skip a scanner by ID under prek, the checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
 which hooks match at the pre-commit stage. It clears `SKIP` and sets
 `PREK_QUIET=0` for that query so it can read the result even in quiet mode.
 The query reads manifests and resolves aliases and stages without running
@@ -384,12 +389,9 @@ the hooks. An empty selection fails the check.
 Aliases go through the runner's own selectors. In particular, prek treats
 `lint:ci` as a hook in a project and pre-commit reads it as a literal name.
 If you use Python-specific expressions such as `(?a)`, install pre-commit.
-It takes precedence when both runners are available. The checker
-returns a failing runner's exit code and also reports changes to untracked
-workflows and linked regular files, even when a hook such as `zizmor --fix` exits successfully.
 
-The checker uses the configured `PREK_HOME` or the platform default when the
-store and its cached actionlint binary are protected against writes by
+For the standard actionlint hook the checker uses the configured `PREK_HOME`
+or the platform default when the store and its cached actionlint binary are protected against writes by
 other users. This includes the staging area, hook sources, managed Go
 toolchain and module cache used for rebuilds. A cached Go hook matching the repository,
 revision and dependencies must point back to its own installation, either
@@ -409,10 +411,7 @@ If you uninstall Go, the checker can still use the hook offline when
 other users cannot recreate the toolchain directory.
 Both prek and completed Go hooks put the hook's bin directory first on PATH,
 then the managed toolchain if present. The checker verifies the default
-ShellCheck and Pyflakes commands and any names set by the hook arguments.
-For a [compound command](https://github.com/rhysd/actionlint/blob/011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7/process.go#L113-L126),
-actionlint looks for the entire string first, then tries the first word.
-The checker covers both lookups by checking each entry in the added directories.
+ShellCheck and Pyflakes commands before using those directories.
 
 A moved cache with stale paths falls back to a private store. On Unix the checker runs
 prek with a private file creation mask so the next run can reuse those
@@ -431,131 +430,12 @@ as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
 can then use the package's Node entry point directly. A lint failure stops
 the command.
 
-For customized hooks the checker tries `pre-commit`, an installed
-`python3 -m pre_commit` module, then prek 0.6.2. If none is installed and
-`python3` has `venv` support, the checker installs pre-commit in a private
-temporary environment. It uses [4.6.2](https://pypi.org/project/pre-commit/4.6.2/)
-on Python 3.10 and [4.7.0](https://pypi.org/project/pre-commit/4.7.0/) on
-Python 3.11 or newer. This can require a package download.
-The checker removes the environment on success or failure. A hook failure
-stops the check. The standard configuration needs no Python installation.
-
-For pre-commit, the checker
-checks for a protected store in `PRE_COMMIT_HOME` before it needs
-a writable general cache. This lets a primed
-`entry: zizmor --offline` run without downloading another copy. Both the
-base checkout that supplies the [manifest](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L155-L178)
-and each dependency checkout must match the configured revision and use their
-physical paths. For either pinned repository you can use HTTPS, `git@github.com:`
-or `ssh://git@github.com/`, with an optional trailing `.git` or slash.
-The checker keeps each original spelling as a separate cache key,
-including the checkout used to read its manifest.
-
-Extra remote hooks can use a shortened commit ID. Git must [resolve it
-unambiguously](https://git-scm.com/docs/git-rev-parse)
-to the checked-out commit. For a tag, the checker compares the local tag
-with that commit. A [shallow pre-commit
-checkout](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L169-L174)
-can have only a [`FETCH_HEAD` record](https://git-scm.com/docs/git-fetch).
-In that case the tag name and the commit it resolves to must both match.
-
-The checker reads each protected manifest to resolve inherited aliases, stages and dependencies.
-Each dependency list needs its own checkout, even when the hook is skipped.
-For example, an extra Python hook with `alias: actionlint` uses its own Python
-environment. The checker verifies that installation and lets pre-commit
-run the hook's own entry point. Only the pinned scanner needs an actionlint
-executable. Node companions can reuse the nodeenv launcher and npm executables.
-The checker accepts relative bin links that point directly to protected files
-inside the same environment, including nested npm dependencies.
-If your hook selects `node_env-system`, a broken npm link in an older Node
-installation leaves that hook usable offline. With no version set,
-[pre-commit chooses system Node](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/node.py#L20-L33)
-on POSIX when it finds both Node and npm outside shims and a non-root home.
-It [compares their paths](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/lang_base.py#L59-L77)
-in search order, preserving relative entries and `..` components. A later
-relative entry has no effect on an earlier match. On Windows it chooses `default`.
-The same executable search selects [system Go](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/golang.py#L62-L67)
-when `go` qualifies and [system Ruby](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/ruby.py#L32-L38)
-when both `ruby` and `gem` qualify. [Rust](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/rust.py#L29-L43)
-needs a successful `cargo --version` from the filesystem root.
-
-The checker uses each hook's effective language version, including versions
-inherited from the manifest or the top-level `default_language_version`. A
-local Python alias restricted to `pre-push` leaves the shared store usable
-for the `pre-commit` stage. Local hooks with the same ordered dependencies
-[share a checkout](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L147-L167).
-Each language and version has its own installation inside it. The checker
-verifies the checkout and every installation selected for this run. An unused
-Python environment with a missing interpreter leaves the selected Node hook usable.
-[Pinned remote hooks also share checkouts](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L171-L201).
-The checker inspects files tracked in the commit or the index. To skip an unused
-installation it also verifies the installation marker against the checkout's
-ordered dependencies. A `script` or `unsupported_script` hook can use its
-repository script alongside an installed Python hook. The checker still
-inspects any installation named in the script entry and any selected by
-another hook in the run. An interrupted installation of a different version may
-leave a broken Python launcher or npm link. The checker still inspects
-the rest of that tree. Pre-commit can install missing environments in the same
-protected store.
-
-When checking a pre-commit installation, the checker waits up to 250 ms for
-the cache index lock and 5 seconds for each Python or Cargo version probe. To set both
-limits, use `OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS` with a positive number
-of seconds from 0.001 to 2147483.647. The checker rounds to the nearest
-millisecond. This setting
-does not limit scanner execution.
-
-On Unix, the checker reads the pre-commit launcher's interpreter line.
-It also recognizes the [shell launcher pip generates](https://github.com/pypa/pip/blob/2f4d4a836ed00076001376fbb0ce6dc4f22cdae2/src/pip/_vendor/distlib/scripts.py#L147-L164)
-for long paths and paths containing spaces. With PyPy, pre-commit looks for
-`pypy3.11` and then `pypy3` for a 3.11 runner. The checker verifies the
-selected environment, including portable libraries linked from that same
-PyPy installation.
-
-On Windows, the checker asks the installed pre-commit command to write a
-[temporary hook template](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/commands/install_uninstall.py#L90-L106)
-to identify its own Python interpreter. It reads the template without executing it
-or installing hooks in your checkout. It uses the interpreter's version and
-[pre-commit's search order](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/python.py#L99-L121)
-to check the selected environment. If the interpreter is known but no versioned
-command or matching interpreter in the Windows launcher is available, pre-commit
-uses `py_env-default`. An unused environment left over after an upgrade
-does not block offline reuse when the selection is known. If selection is uncertain,
-the checker still verifies all candidate environments.
-
-For active hooks the checker verifies the files in the script
-or environment tree. A Python virtual environment can link to a protected
-interpreter or the matching interpreter installed on PATH. On Windows the
-checker accepts [virtualenv's windowed Python aliases](https://github.com/pypa/virtualenv/blob/21.19.0/src/virtualenv/create/via_global_ref/builtin/cpython/common.py#L79-L85)
-only when they point directly to a regular `pythonw.exe` in the same verified
-`Scripts` directory.
-The checker resolves YAML merges before selecting hooks and preserves the runner's
-interpretation of filters such as `files: 0129`. It asks for the `pre-commit`
-stage explicitly. A hook restricted to `pre-push` cannot satisfy this check.
-Skipped aliases, other stages and languages that run without an installed
-environment need only the checkouts. This includes `unsupported` and
-`unsupported_script`, formerly `system` and `script`.
-A missing environment can be installed in a verified checkout without cloning
-the repository again. An incomplete or unsafe environment prevents reuse.
-Pre-commit [installs active hooks before filtering filenames](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/commands/run.py#L394-L415).
-An offline run needs local install packages even for a hook whose `files` filter
-matches nothing if that hook's environment is missing.
-For hooks with extra dependencies, the recorded list must also match in order.
-This distinguishes [cache keys that join packages with commas](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L115-L129).
-If the store does not qualify, the checker uses a private store for this
-configuration. It checks the indexed checkouts there before reusing them.
-An interrupted download can resume with a new checkout in the same store.
-A hook skipped on its first run can install there later if its checkout is
-protected and the requested environment is absent. Pre-commit can also
-[rebuild an interrupted install](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L42-L96)
-from that checkout when the environment is protected and has no completion marker.
-If you moved that store or the cache is read-only, the checker uses a private
-temporary directory and removes it after the command. On Windows, the hook configuration
-stays on the checkout drive so [pre-commit can resolve its relative path](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/main.py#L170-L185)
-even when the hook store is on another drive. When that relative path would reach
-the [Windows path limit](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation),
-the checker stages a shorter private copy and keeps the verified hook store.
-Custom hooks may need additional runtimes.
+For the standard scanners, the checker waits up to 250 ms for the pre-commit
+cache index lock. Use `OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS` to set a value
+from 0.001 to 2147483.647 seconds. This does not limit scanner execution.
+Cached checkouts must match the pinned revision. A missing or incomplete
+installation can use a private store. On Windows the checker keeps a staged
+stock config on the checkout drive and uses a shorter temporary path when needed.
 
 For ordinary zizmor hooks the command uses version 1.31.1 from PATH or a
 completed hook environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
