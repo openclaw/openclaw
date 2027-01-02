@@ -1527,6 +1527,17 @@ describe("check-workflows", () => {
       const env = { PATH: dir, PATHEXT: ".EXE", PYTHONUTF8: "0", RUNNER: executable };
       expect(windowsPreCommitPython("pre-commit", env)).toBe("python3.14t");
       expect(env.PYTHONUTF8).toBe("0");
+      const venv = path.join(dir, "venv");
+      mkdirSync(venv);
+      for (const [file, expected] of [
+        ["python3.14t.exe", "python3.14t"],
+        ["python.exe", "python3.14"],
+      ] as const) {
+        writeCommand(venv, file, ['command -p rm "$0" || exit 1', "echo Python 3.14.4"]);
+        const runner = path.join(venv, file);
+        expect(windowsPreCommitPython("pre-commit", { ...env, RUNNER: runner })).toBe(expected);
+        expect(existsSync(runner)).toBe(false);
+      }
       writeCommand(dir, "python3.14.exe", ["exit 1"]);
       expect(windowsPreCommitPython("pre-commit", env)).toBe("python3.14");
     },

@@ -850,9 +850,9 @@ export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) 
     try {
       resolved = realpathSync.native(executable);
     } catch {
-      return undefined;
+      resolved = executable;
     }
-    for (const file of [executable, resolved]) {
+    for (const file of new Set([executable, resolved])) {
       const name = win32.basename(file).toLowerCase().split(".exe", 1)[0]!;
       if (name !== "python" && name !== "pythonw" && locate(name)) {
         return name;
