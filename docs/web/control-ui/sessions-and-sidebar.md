@@ -223,7 +223,7 @@ browser.
 
 **Archive** hides the row and offers **Undo** while the notification is open. If the
 session has nested sessions, choose **Archive all (N)** or **Archive only this
-session**.
+session**. Its [side chats](/web/control-ui/chat#side-chat) are always archived with it.
 
 **Snooze** hides a session from **Active** until its wake time, a new message, or a
 completed run. It does not stop runs or automations. Presets are **In 1 hour**, **In

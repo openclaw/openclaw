@@ -39,11 +39,13 @@ extension ChatSessionSidebarModel {
         allowedAgentIDs: Set<String>? = nil,
         now: Date = .now) -> [Node]
     {
+        let listedRoots = self.foldingSideChats(roots, from: rows)
+        let rows = self.foldingSideChats(rows, from: rows)
         let (mainKeys, excludesMain) = home
         func inScope(_ row: OpenClawChatSessionEntry) -> Bool {
             allowedAgentIDs.map { Self.sidebarAgentID(row).map($0.contains) == true } ?? true
         }
-        let admittedRoots = roots.filter(inScope)
+        let admittedRoots = listedRoots.filter(inScope)
         func identity(_ row: OpenClawChatSessionEntry) -> String {
             Self.sidebarKey(row.key, agentID: Self.sidebarAgentID(row))
         }
@@ -60,7 +62,8 @@ extension ChatSessionSidebarModel {
         let byKey = Dictionary(rows.map { (identity($0), $0) }, uniquingKeysWith: { _, last in last })
         func independentlyPlaced(_ row: OpenClawChatSessionEntry) -> Bool {
             !Self.isSidebarRun(row.key) &&
-                (row.pinned == true || ChatPayloadDecoding.trimmedNonEmptyString(row.category) != nil)
+                (row.pinned == true || row.sidebarRoot == true ||
+                    ChatPayloadDecoding.trimmedNonEmptyString(row.category) != nil)
         }
         func parent(_ row: OpenClawChatSessionEntry?, listed: String? = nil) -> String? {
             let key = ChatPayloadDecoding.trimmedNonEmptyString(row?.parentSessionKey) ??

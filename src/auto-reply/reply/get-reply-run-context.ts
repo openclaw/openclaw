@@ -20,6 +20,7 @@ import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawn
 import type { SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
+import { isSideChatEntry } from "../../config/sessions/session-entry-provenance.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { matchesExecRequestTurn } from "../../infra/exec-request-context.js";
@@ -334,7 +335,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     inboundMetaPrompt,
     sessionStableConversationContext,
     execOverridePromptHint,
-    sessionEntry?.createdSurface === "side-chat" && sessionEntry.forkSource
+    sessionEntry?.forkSource && isSideChatEntry(sessionEntry)
       ? [
           "## Side chat",
           `This conversation started as a side chat. Parent session key: ${JSON.stringify(sessionEntry.forkSource.sessionKey)}.`,
