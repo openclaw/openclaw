@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OpenClawChatUI
+import SwiftUI
 import Testing
 import XCTest
 @testable import OpenClaw
@@ -13,6 +14,28 @@ struct RootSearchRankingTests {
 
     private static func session(_ key: String, label: String, updatedAt: Double) -> OpenClawChatSessionEntry {
         OpenClawChatSessionEntry(key: key, updatedAt: updatedAt, label: label)
+    }
+
+    private func render(_ view: some View, width: CGFloat) throws -> Data {
+        let content = view.frame(width: width).environment(\.layoutDirection, .leftToRight)
+        return try #require(ImageRenderer(content: content).uiImage?.pngData())
+    }
+
+    @Test func `a narrow preview shows the whole match even after a long prefix`() throws {
+        let snippet = "We cleaned the pantry and reviewed our monthly restic archive settings"
+        let preview = RootSearchScreen.messagePreview(snippet, query: "RESTIC")
+        let word = Text(RootSearchScreen.highlighted("restic", query: "RESTIC"))
+            .font(OpenClawType.footnote)
+        #expect(try self.render(preview, width: 56) == self.render(word, width: 56))
+    }
+
+    @Test func `an Arabic message in the English app keeps its original reading order`() throws {
+        let snippet = "راجع نسخة الأمس"
+        let preview = RootSearchScreen.messagePreview(snippet, query: "نسخة")
+        let sentence = Text(RootSearchScreen.highlighted(snippet, query: "نسخة"))
+            .font(OpenClawType.footnote)
+            .foregroundStyle(OpenClawSidebarPalette.muted)
+        #expect(try self.render(preview, width: 220) == self.render(sentence, width: 220))
     }
 
     @Test func `pages rank exact then prefix then contains, alphabetical inside a rank`() {

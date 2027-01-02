@@ -447,10 +447,7 @@ struct RootSearchScreen: View {
                     .font(OpenClawType.subhead)
                     .foregroundStyle(OpenClawSidebarPalette.textStrong)
                     .lineLimit(1)
-                Text(Self.highlighted(message.snippet, query: query))
-                    .font(OpenClawType.footnote)
-                    .foregroundStyle(OpenClawSidebarPalette.muted)
-                    .lineLimit(1)
+                Self.messagePreview(message.snippet, query: query)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -458,6 +455,26 @@ struct RootSearchScreen: View {
         .frame(minHeight: 44)
         .padding(.horizontal, 10)
         .contentShape(Rectangle())
+    }
+
+    static func messagePreview(_ snippet: String, query: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Text(self.highlighted(snippet, query: query))
+            if let match = self.match(in: snippet, query: query) {
+                ForEach([24, 12, 6], id: \.self) { context in
+                    let start = snippet[..<match.lowerBound].suffix(context).startIndex
+                    let end = snippet[match.upperBound...].prefix(context).endIndex
+                    let leading = start == snippet.startIndex ? "" : "…"
+                    let trailing = end == snippet.endIndex ? "" : "…"
+                    let excerpt = leading + snippet[start..<end] + trailing
+                    Text(self.highlighted(String(excerpt), query: query))
+                }
+                Text(self.highlighted(String(snippet[match]), query: query))
+            }
+        }
+        .font(OpenClawType.footnote)
+        .foregroundStyle(OpenClawSidebarPalette.muted)
+        .lineLimit(1)
     }
 
     private func resultButton(
@@ -475,11 +492,15 @@ struct RootSearchScreen: View {
         .accessibilityLabel(Text(verbatim: title))
     }
 
+    private static func match(in text: String, query: String) -> Range<String.Index>? {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        return text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
+    }
+
     static func highlighted(_ text: String, query: String) -> AttributedString {
         var attributed = AttributedString(text)
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty,
-              let range = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]),
+        guard let range = self.match(in: text, query: query),
               let lower = AttributedString.Index(range.lowerBound, within: attributed),
               let upper = AttributedString.Index(range.upperBound, within: attributed)
         else { return attributed }
