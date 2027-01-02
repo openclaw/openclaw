@@ -135,12 +135,12 @@ describe.skipIf(process.platform === "win32")("Signal UNIX transport", () => {
 
   it.each([
     [
-      "retry and captcha",
+      "retry and proof",
       [
         { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 61 },
         { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 120, token: "challenge-secret" },
       ],
-      "Signal RPC -5: remote error (rate limited: retry after 120s; captcha proof required; run `signal-cli submitRateLimitChallenge` before sending again)",
+      "Signal RPC -5: remote error (rate limited: retry after 120s; verification proof required)",
     ],
     [
       "no usable facts",
@@ -160,8 +160,9 @@ describe.skipIf(process.platform === "win32")("Signal UNIX transport", () => {
         }),
       ),
     );
-    const error = await send(baseUrl).catch((err: unknown) => err);
-    expect(error).toMatchObject({ message });
+    const request = send(baseUrl);
+    await expect(request).rejects.toMatchObject({ message });
+    const error = await request.catch((err: unknown) => err);
     expect((error as Error).message).not.toContain("challenge-secret");
     expect((error as Error).message).not.toContain("+15550000001");
   });

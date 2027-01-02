@@ -114,7 +114,7 @@ function signalRateLimitSuffix(code: unknown, data: unknown): string {
     return "";
   }
   let retryAfterSeconds: number | undefined;
-  let captchaRequired = false;
+  let proofRequired = false;
   let rateLimited = false;
   for (const entry of results) {
     if (!isRecord(entry) || entry.type !== "RATE_LIMIT_FAILURE") {
@@ -126,7 +126,7 @@ function signalRateLimitSuffix(code: unknown, data: unknown): string {
       retryAfterSeconds = Math.max(retryAfterSeconds ?? 0, Math.ceil(retry));
     }
     if (typeof entry.token === "string" && entry.token.trim()) {
-      captchaRequired = true;
+      proofRequired = true;
     }
   }
   if (!rateLimited) {
@@ -136,11 +136,8 @@ function signalRateLimitSuffix(code: unknown, data: unknown): string {
   if (retryAfterSeconds !== undefined) {
     facts.push(`retry after ${retryAfterSeconds}s`);
   }
-  if (captchaRequired) {
-    facts.push(
-      "captcha proof required",
-      "run `signal-cli submitRateLimitChallenge` before sending again",
-    );
+  if (proofRequired) {
+    facts.push("verification proof required");
   }
   return facts.length ? ` (rate limited: ${facts.join("; ")})` : " (rate limited)";
 }

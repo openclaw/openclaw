@@ -192,13 +192,13 @@ describe("signalRpcRequest", () => {
   });
   it.each([
     [
-      "retry and captcha",
+      "retry and proof",
       [
         { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 61 },
         { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 120, token: "challenge-secret" },
         { type: "SUCCESS", retryAfterSeconds: 999, token: "ignored" },
       ],
-      "Signal RPC -5: Failed to send message due to rate limiting (rate limited: retry after 120s; captcha proof required; run `signal-cli submitRateLimitChallenge` before sending again)",
+      "Signal RPC -5: Failed to send message due to rate limiting (rate limited: retry after 120s; verification proof required)",
     ],
     [
       "retry only",
@@ -206,9 +206,9 @@ describe("signalRpcRequest", () => {
       "Signal RPC -5: Failed to send message due to rate limiting (rate limited: retry after 45s)",
     ],
     [
-      "captcha only",
+      "proof only",
       [{ type: "RATE_LIMIT_FAILURE", token: "challenge-secret" }],
-      "Signal RPC -5: Failed to send message due to rate limiting (rate limited: captcha proof required; run `signal-cli submitRateLimitChallenge` before sending again)",
+      "Signal RPC -5: Failed to send message due to rate limiting (rate limited: verification proof required)",
     ],
     [
       "no usable facts",
@@ -227,8 +227,9 @@ describe("signalRpcRequest", () => {
         },
       }),
     );
-    const error = await rpc(baseUrl).catch((err: unknown) => err);
-    expect(error).toMatchObject({ message });
+    const request = rpc(baseUrl);
+    await expect(request).rejects.toMatchObject({ message });
+    const error = await request.catch((err: unknown) => err);
     expect((error as Error).message).not.toContain("challenge-secret");
   });
 
