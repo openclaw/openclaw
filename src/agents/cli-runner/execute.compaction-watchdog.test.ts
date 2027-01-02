@@ -28,6 +28,7 @@ import { waitUntilAborted } from "./execute-plugin.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
   createManagedRun,
+  enqueueSessionEventMock,
   supervisorSpawnMock,
   wrapPreparedCliRunWithTestAdmission,
 } from "./execute.test-support.js";
@@ -255,6 +256,7 @@ it("requests controller-owned recovery when compaction never ends", async () => 
 });
 
 it("bounds compaction silence from the last record while a parsed tool is active", async () => {
+  enqueueSessionEventMock.mockClear();
   const context = contextFor("quiet-clock-tool");
   diagnostics(context);
   const flow = startCompaction(context, "tool");
@@ -283,6 +285,9 @@ it("bounds compaction silence from the last record while a parsed tool is active
     name: "FailoverError",
     cliTimeout: { mode: "no-output", compactionActive: true, activeToolCount: 1 },
   });
+  expect(enqueueSessionEventMock.mock.calls.map(([text]) => text)).toEqual([
+    `CLI agent (claude-cli) produced no output for ${WORK_GRACE_MS / 1000}s and was terminated.`,
+  ]);
 });
 
 it("records streamed compaction on a supervised no-output timeout", async () => {
