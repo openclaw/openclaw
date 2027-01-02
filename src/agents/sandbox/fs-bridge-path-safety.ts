@@ -42,6 +42,7 @@ type PathSafetyOptions = {
   signal?: AbortSignal;
   aliasPolicy?: PathAliasPolicy;
   requireWritable?: boolean | "subtree";
+  unlinkOnly?: true;
   allowedType?: BoundaryAllowedType;
 };
 
@@ -114,6 +115,7 @@ export class SandboxFsPathGuard {
         : options.allowedType;
     const guarded = await this.openBoundaryWithinRequiredMount(target, options.action, {
       aliasPolicy: options.aliasPolicy,
+      unlinkOnly: options.unlinkOnly,
       allowedType,
       signal: options.signal,
     });
@@ -531,6 +533,7 @@ export class SandboxFsPathGuard {
     action: string,
     options?: {
       aliasPolicy?: PathAliasPolicy;
+      unlinkOnly?: true;
       allowedType?: "file" | "directory";
       signal?: AbortSignal;
     },
@@ -542,6 +545,7 @@ export class SandboxFsPathGuard {
       rootPath: lexicalMount.hostRoot,
       boundaryLabel: "sandbox mount root",
       rejectSymlinks: false,
+      rejectHardlinks: !(options?.unlinkOnly && options.aliasPolicy?.allowFinalHardlinkForUnlink),
       aliasPolicy: options?.aliasPolicy,
       allowedType: options?.allowedType,
     });

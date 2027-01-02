@@ -12,6 +12,16 @@ type SandboxFileIdentityParams = {
 
 export const SANDBOX_FILE_IDENTITY = Symbol.for("openclaw.sandboxFileIdentity");
 
+export const SANDBOX_REMOVE_TARGET_EXISTS = Symbol.for("openclaw.sandboxRemoveTargetExists");
+
+type SandboxRemovalBridge = SandboxFsBridge & {
+  [SANDBOX_REMOVE_TARGET_EXISTS](params: SandboxFileIdentityParams): Promise<boolean>;
+};
+
+export function hasSandboxRemovalCheck(bridge: SandboxFsBridge): bridge is SandboxRemovalBridge {
+  return SANDBOX_REMOVE_TARGET_EXISTS in bridge;
+}
+
 type SandboxFileIdentityBridge = SandboxFsBridge & {
   [SANDBOX_FILE_IDENTITY](params: SandboxFileIdentityParams): string | Promise<string>;
 };

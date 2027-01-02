@@ -570,6 +570,25 @@ it("downloads the primary root without reconciling the writable containing agent
   expect(cliCalls("download").map(([params]) => params.args.at(-2))).toEqual([remoteWorkspaceDir]);
 });
 
+it.runIf(process.platform !== "win32")(
+  "checks a dangling mirror link for removal without following or deleting it",
+  async () => {
+    const workspaceDir = await createWorkspace();
+    const backend = await createBackend("agent:unlink-probe", workspaceDir, { mode: "mirror" });
+    const bridge = createBridge(backend, workspaceDir);
+    const check = Symbol.for("openclaw.sandboxRemoveTargetExists");
+    if (!(check in bridge) || typeof bridge[check] !== "function") {
+      throw new Error("Missing mirror removal check");
+    }
+    const filePath = "alias.txt";
+    await fs.symlink("missing", path.join(workspaceDir, filePath));
+    await expect(bridge[check]({ filePath })).resolves.toBe(true);
+    await expect(bridge[check]({ filePath: "missing" })).resolves.toBe(false);
+    await expect(bridge.stat({ filePath })).rejects.toThrow(/symlink/i);
+    await expect(fs.readlink(path.join(workspaceDir, filePath))).resolves.toBe("missing");
+  },
+);
+
 it("rejects an aborted file write after waiting for mirror publication", async () => {
   const workspaceDir = await createWorkspace();
   const backend = await createBackend("agent:aborted-write", workspaceDir);

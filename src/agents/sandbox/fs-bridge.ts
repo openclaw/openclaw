@@ -17,7 +17,7 @@ import type {
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
 } from "./backend-handle.types.js";
-import { SANDBOX_FILE_IDENTITY } from "./file-mutation-identity.js";
+import { SANDBOX_FILE_IDENTITY, SANDBOX_REMOVE_TARGET_EXISTS } from "./file-mutation-identity.js";
 import {
   buildPinnedMutationPlan,
   formatSandboxHelperStderr,
@@ -382,24 +382,40 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     });
   }
 
-  async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
+  private planRemoval(params: Parameters<SandboxFsBridge["remove"]>[0]) {
     const target = this.resolveResolvedPath(params);
     this.ensureWriteAccess(target, "remove files");
-    await this.runCheckedCommand({
-      ...buildPinnedMutationPlan({
-        kind: "remove",
-        target,
-        pinned: this.pathGuard.resolvePinnedEntry(
-          params.pinnedPath === undefined
-            ? target
-            : this.authorizedPinnedTarget(target, params.pinnedPath, "remove files"),
-          "remove files",
-        ),
-        recursive: params.recursive,
-        force: params.force,
-      }),
+    const plan = buildPinnedMutationPlan({
+      kind: "remove",
+      target,
+      pinned: this.pathGuard.resolvePinnedEntry(
+        params.pinnedPath === undefined
+          ? target
+          : this.authorizedPinnedTarget(target, params.pinnedPath, "remove files"),
+        "remove files",
+      ),
+      recursive: params.recursive,
+      force: params.force,
+    });
+    return { plan, target };
+  }
+
+  async [SANDBOX_REMOVE_TARGET_EXISTS](
+    params: Parameters<SandboxFsBridge["remove"]>[0],
+  ): Promise<boolean> {
+    const { plan, target } = this.planRemoval(params);
+    const result = await this.runCheckedCommand({
+      checks: plan.checks,
+      script: 'if [ -L "$1" ] || [ -e "$1" ]; then printf 1; else printf 0; fi',
+      args: [target.containerPath],
       signal: params.signal,
     });
+    return result.stdout.toString("utf8").trim() === "1";
+  }
+
+  async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
+    const { plan } = this.planRemoval(params);
+    await this.runCheckedCommand({ ...plan, signal: params.signal });
   }
 
   async rename(params: Parameters<SandboxFsBridge["rename"]>[0]): Promise<void> {

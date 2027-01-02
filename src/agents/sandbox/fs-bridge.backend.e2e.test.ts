@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { projectMemoryFlushWriteTool } from "../agent-tools.memory-flush.test-support.js";
 import { createSandboxedWriteTool } from "../agent-tools.read.js";
+import { applyPatch } from "../apply-patch.test-support.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./remote-fs-bridge.test-helpers.js";
@@ -61,6 +62,45 @@ async function expectMissing(relativePath: string) {
 }
 
 describe.runIf(process.platform !== "win32")("sandbox fs bridge local backend e2e", () => {
+  it("preflights a later hardlink deletion without requiring read access to the link", async () => {
+    const bridge = createBridge();
+    const options = {
+      cwd: workspaceDir,
+      sandbox: {
+        root: workspaceDir,
+        bridge,
+        workspaceMounts: [{ hostRoot: workspaceDir, containerRoot: workspaceDir }],
+      },
+    };
+    const patch = [
+      "*** Begin Patch",
+      "*** Delete File: first.txt",
+      "*** Delete File: alias.txt",
+      "*** End Patch",
+    ].join("\n");
+    await fs.writeFile(path.join(workspaceDir, "first.txt"), "first");
+    await fs.writeFile(path.join(workspaceDir, "file.txt"), "original");
+    await expect(applyPatch(patch, options)).rejects.toThrow(/not found/i);
+    await expectContents("first.txt", "first");
+
+    await fs.link(path.join(workspaceDir, "file.txt"), path.join(workspaceDir, "alias.txt"));
+    await expect(bridge.readFile({ filePath: "alias.txt" })).rejects.toThrow(/hardlink/i);
+    await expect(bridge.writeFile({ filePath: "alias.txt", data: "blocked" })).rejects.toThrow(
+      /hardlink/i,
+    );
+    await expect(bridge.rename({ from: "alias.txt", to: "moved.txt" })).rejects.toThrow(
+      /hardlink/i,
+    );
+    await expect(bridge.remove({ filePath: "alias.txt", recursive: true })).rejects.toThrow(
+      /hardlink/i,
+    );
+
+    await applyPatch(patch, options);
+    await expectMissing("first.txt");
+    await expectMissing("alias.txt");
+    await expectContents("file.txt", "original");
+  });
+
   it("preserves concurrent memory-flush appends from separate tools", async () => {
     const relativePath = "memory/2026-10-31.md";
     await fs.mkdir(path.join(workspaceDir, "memory"));

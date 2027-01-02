@@ -17,7 +17,7 @@ import type {
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
 } from "./backend-handle.types.js";
-import { SANDBOX_FILE_IDENTITY } from "./file-mutation-identity.js";
+import { SANDBOX_FILE_IDENTITY, SANDBOX_REMOVE_TARGET_EXISTS } from "./file-mutation-identity.js";
 import {
   buildPinnedMutationArgs,
   formatSandboxHelperStderr,
@@ -784,7 +784,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     });
   }
 
-  async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
+  private async resolveRemovalTarget(
+    params: Parameters<SandboxFsBridge["remove"]>[0],
+  ): Promise<RemotePinnedTarget | undefined> {
     const target = this.resolveTarget(params);
     await this.ensureRemoteWritable(target, "remove files", params.signal, params.recursive);
     const exists = await this.remotePathExists(target.containerPath, params.signal);
@@ -792,13 +794,26 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       if (params.force === false) {
         throw new Error(`Sandbox path not found; cannot remove files: ${target.containerPath}`);
       }
-      return;
+      return undefined;
     }
-    const pinned = await this.resolvePinnedTarget(target, "remove files", params.signal, {
+    return this.resolvePinnedTarget(target, "remove files", params.signal, {
       pinnedPath: params.pinnedPath,
       requireWritable: true,
       includeDescendants: params.recursive,
     });
+  }
+
+  async [SANDBOX_REMOVE_TARGET_EXISTS](
+    params: Parameters<SandboxFsBridge["remove"]>[0],
+  ): Promise<boolean> {
+    return (await this.resolveRemovalTarget(params)) !== undefined;
+  }
+
+  async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
+    const pinned = await this.resolveRemovalTarget(params);
+    if (!pinned) {
+      return;
+    }
     await this.runMutation({
       args: buildPinnedMutationArgs({
         kind: "remove",
