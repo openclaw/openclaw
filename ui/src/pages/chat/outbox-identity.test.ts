@@ -60,7 +60,10 @@ function seed(
 }
 
 function seedSavedRecovery() {
-  return seed({}, { saved: { sourceVersion: 2, sourceScopeKey: globalScope, session: legacy } });
+  return seed(
+    {},
+    { saved: { sourceVersion: 2, sourceScopeKey: globalScope, session: recoveredLegacy } },
+  );
 }
 
 function destinationFor(sessionKey = state.sessionKey, agentId = "default") {
