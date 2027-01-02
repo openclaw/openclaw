@@ -77,7 +77,7 @@ export function presentModelAccounts(state: AccountView) {
     open,
     error,
     loading: loading ? (loaded ? "more" : "initial") : null,
-    onToggle: inventory.toggle,
+    onToggle: () => inventory.toggle(),
     onNextPage:
       open && nextCursor && !loading && !error && !controls.disabled
         ? () => inventory.loadPage(nextCursor)
