@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackFile } from "../types.js";
+import type { SlackMediaPreparation } from "./media-types.js";
 import {
   resolveSlackAttachmentContent,
   resolveSlackMedia,
@@ -399,13 +400,19 @@ describe("resolveSlackMedia", () => {
       fileName: "test.jpg",
     });
     const file = privateFile("test.jpg");
+    const preparedMedia: SlackMediaPreparation = new Map();
     try {
-      const result = await resolveAttachments({ files: [file] });
+      const result = await resolveAttachments({ files: [file], preparedMedia });
 
       await expect(fs.stat(savedPath)).rejects.toMatchObject({ code: "ENOENT" });
       expect(result?.media).toEqual([]);
       expect(result?.files).toEqual([{ ...file, reason: "blocked: unexpected HTML content" }]);
       expect(result).toMatchObject({ unavailableMediaCount: 1 });
+      expect(await resolveAttachments({ files: [file], preparedMedia })).toMatchObject({
+        media: [],
+        files: [{ ...file, reason: "blocked: unexpected HTML content" }],
+        unavailableMediaCount: 1,
+      });
       expect(mediaWarnMock).toHaveBeenCalledExactlyOnceWith("slack: file unavailable", {
         fileId: undefined,
         reason: "download-failed",
@@ -452,13 +459,26 @@ describe("resolveSlackMedia", () => {
     );
 
     const unavailableFiles = new Map<SlackFile, string>();
-    const result = await resolveMedia({ files, unavailableFiles });
+    const preparedMedia: SlackMediaPreparation = new Map();
+    const result = await resolveMedia({ files, unavailableFiles, preparedMedia });
 
     const media = expectSlackMediaResult(result);
     expect(media).toHaveLength(8);
     expect(saveMediaBufferMock).toHaveBeenCalledTimes(8);
     expect(mockFetch).toHaveBeenCalledTimes(8);
     expect([...unavailableFiles]).toEqual([[files[8], "omitted: 8-file limit"]]);
+    unavailableFiles.clear();
+    const survivors = await resolveMedia({
+      files: files.slice(1),
+      unavailableFiles,
+      preparedMedia,
+    });
+    expect(survivors).toHaveLength(8);
+    expect(survivors?.slice(0, 7)).toEqual(media.slice(1));
+    expect(survivors?.at(-1)?.placeholder).toContain("file-8.jpg");
+    expect([...unavailableFiles]).toEqual([]);
+    expect(mockFetch).toHaveBeenCalledTimes(9);
+    expect(saveMediaBufferMock).toHaveBeenCalledTimes(9);
   });
 
   it("uses global fetch without a dispatcher even when fetch is mocked", async () => {

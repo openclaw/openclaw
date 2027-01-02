@@ -227,6 +227,7 @@ struct ChatViewModelOptimisticSendTests {
         defer { vm.detachTransport() }
         vm.healthOK = true
         vm.input = "/remote-command"
+        vm.attachments = [Self.photo()]
         let send = try #require(vm.send())
         await transport.state.commandListStarted.wait()
         vm.input = "next"
@@ -378,13 +379,13 @@ struct ChatViewModelOptimisticSendTests {
             ] as [String: Any]),
             errorMessage: nil)))
 
+        let sendGate = OutboxTestGate()
+        await transport.state.update { $0.sendGate = sendGate }
         vm.input = "second"
         let second = try #require(vm.send())
-        for _ in 0..<500 where await transport.state.sentMessages.count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let secondRun = try #require(await transport.state.sentIdempotencyKeys.last)
-        try #require(secondRun != firstRun && vm.liveUsageRunID == secondRun)
+        await sendGate.waitUntilStarted()
+        let secondRun = try #require(vm.liveUsageRunID)
+        try #require(secondRun != firstRun)
         vm.handleTransportEvent(.agent(.init(
             runId: secondRun, seq: 1, stream: "assistant", ts: 1, data: ["text": .init("Second reply")])))
         vm.handleTransportEvent(.agent(.init(
@@ -417,6 +418,7 @@ struct ChatViewModelOptimisticSendTests {
             await lastHistory.release()
         }
         await nextHistory.release()
+        await sendGate.release()
         await second.value
     }
 

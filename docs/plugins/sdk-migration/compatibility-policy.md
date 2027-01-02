@@ -15,11 +15,11 @@ When a plugin API is replaced, the old form normally keeps working, warns, and n
 
 **Removal column values:**
 
-| Value    | Meaning                                                                                                                                                       |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Jan 2027 | Synchronous SQLite window. Supported through **2026-12-31**, the final compatibility day. Removed in the **first January 2027 stable release**, no SDK major. |
-| Later    | Deprecated. Removed in an announced later stable release, after a separately announced window and explicit maintainer approval. No date is set.               |
-| Active   | Supported. No deprecation warning and no required migration. A break needs a separately approved and announced compatibility window.                          |
+| Value    | Meaning                                                                                                                                         |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Jan 2027 | Synchronous SQLite window. Review date **2026-12-31**. Still supported; removal is pending until a published-plugin sweep confirms migration.   |
+| Later    | Deprecated. Removed in an announced later stable release, after a separately announced window and explicit maintainer approval. No date is set. |
+| Active   | Supported. No deprecation warning and no required migration. A break needs a separately approved and announced compatibility window.            |
 
 See the [synchronous SQLite APIs](/plugins/sdk-migration/sqlite-async) for the complete member list and the [removal timeline](/plugins/sdk-migration/removal-timeline) for dates.
 
@@ -89,13 +89,13 @@ Entrypoints keep their shipped names: `inbound-envelope` uses `resolveStorePath`
 
 ### Session header link helper
 
-`createSessionHeaderLink` from `openclaw/plugin-sdk/control-ui` (2026.10.1) is deprecated. Plugins that use it still load, but the link never renders. Render a custom accessory instead. The `plugin-sdk-session-header-link` record allows removal after 2027-01-12.
+`createSessionHeaderLink` from `openclaw/plugin-sdk/control-ui` (2026.10.1) is deprecated. Plugins that use it still load, but the link never renders. Render a custom accessory instead. The `plugin-sdk-session-header-link` record is `removal-pending`, with a 2027-01-12 review date.
 
 ### Private runtime facade exports
 
 Some `openclaw/plugin-sdk/*` subpaths ship as JavaScript-only facades without a `types` export condition. They are not a typed third-party contract, and a missing named export stops the whole plugin from loading.
 
-Exports that published external plugins import can be removed after 2027-01-15. Examples: `readApprovalReactionDeliveryMetadata` from `approval-reaction-runtime`, web-search credential setters from `provider-web-search`, and `wrapWebContent` from `provider-web-fetch`. Move to a typed public subpath or keep a plugin-local copy.
+Exports that published external plugins import are `removal-pending`, with a 2027-01-15 review date. Examples: `readApprovalReactionDeliveryMetadata` from `approval-reaction-runtime`, web-search credential setters from `provider-web-search`, and `wrapWebContent` from `provider-web-fetch`. Move to a typed public subpath or keep a plugin-local copy.
 
 ### Harness tool construction
 
@@ -302,7 +302,7 @@ From `openclaw/plugin-sdk/runtime-doctor-migrations`:
 - **`sqliteOnly`:** before a port to PostgreSQL, the host refuses pending work with `openclaw doctor --fix` guidance. When the family already uses PostgreSQL, the host skips the migration.
 - **`collectBackupResources`:** never open a writable store or run the migration. When `requireLocalResources` is true, reject remote or unlisted data. Return an empty list when there are no extra resources; a missing callback gives an `undeclared-migration-resources` warning.
 - **`defineLegacyJsonStateMigration`:** other read errors and invalid JSON become Doctor warnings. The source stays untouched so the operator can fix it and retry.
-- **`defineRetiredPluginStateMigration`:** supply absolute candidate paths or `{ directory, prefix?, suffix }` selections. Doctor refuses retained files; Gateway start only warns.
+- **`defineRetiredPluginStateMigration`:** supply absolute candidate paths or `{ directory, prefix?, suffix }` selections. Doctor and Gateway start move retained files aside.
 - **`after-session-repair`:** the context provides `readPluginStateEntriesInKeyRange`, `readSessionIdentityEvidenceBatch`, and, during a repair, `deletePluginStateEntriesIfUnchanged`. Keep rows with unknown or ambiguous ownership.
 - **Cron jobs:** `inspectCronJobs` returns the stored job definitions without creating storage. `repairCronJobs` works only during offline repair. It saves a SQLite backup, applies all changes in one transaction, and reports `changed` and `backupPath`. Keep ambiguous rows. Older hosts can omit both methods.
 
@@ -318,7 +318,7 @@ Deprecated but still supported for external plugins until after OpenClaw 2027.1:
 
 ### Auth display-path compatibility
 
-`resolveAuthStorePathForDisplay` is supported through 2026-12-31 and removed in the first January 2027 stable release, with no public async replacement. Display provider and profile identifiers instead. Bundled plugins can await `AuthStorage.resolvePathForDisplayAsync` from the private `openclaw/plugin-sdk/agent-sessions` surface. `resolveProviderAuthProfileMetadataAsync` returns identifiers, not a path.
+`resolveAuthStorePathForDisplay` is deprecated with removal pending, and has no public async replacement. Display provider and profile identifiers instead. Bundled plugins can await `AuthStorage.resolvePathForDisplayAsync` from the private `openclaw/plugin-sdk/agent-sessions` surface. `resolveProviderAuthProfileMetadataAsync` returns identifiers, not a path.
 
 ### Dated compatibility records
 

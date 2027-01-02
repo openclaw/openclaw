@@ -212,6 +212,7 @@ struct RootSearchScreen: View {
     private var settingsPages: [RootSearchPage] {
         let routes: [(SettingsRoute, String, String)] = [
             (.gateway, String(localized: "Connection"), "antenna.radiowaves.left.and.right"),
+            (.appearance, String(localized: "Appearance"), "sun.max"),
             (.voiceAndTalk, String(localized: "Voice & Talk"), "mic"),
             (.permissions, String(localized: "Permissions"), "checkmark.shield"),
             (.accessories, String(localized: "Accessories"), "applewatch"),
@@ -395,7 +396,11 @@ struct RootSearchScreen: View {
         query: String) -> some View
     {
         let session = liveSessions[match.id] ?? match.session
-        return self.resultButton(target: .session(session), title: SessionPresentation.title(session)) {
+        return self.resultButton(
+            target: .session(
+                session, messageID: session.sessionId == match.session.sessionId ? match.messageID : nil),
+            title: SessionPresentation.title(session))
+        {
             self.messageLabel(RootSearchMessage(session: session, snippet: match.snippet), query: query)
         }
     }

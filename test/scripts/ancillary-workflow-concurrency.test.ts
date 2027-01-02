@@ -561,6 +561,17 @@ describe("Auto response admission", () => {
   const event = (runId: number, action: string, changes?: Github["event"]["changes"]) =>
     targetEvent(workflow, runId, action, changes);
 
+  it.each(["opened", "reopened"])(
+    "keeps the %s check separate from later pushes",
+    async (action) => {
+      const opening = await admission(workflow, event(100, action));
+      const push = await admission(workflow, event(101, "synchronize"));
+      expectUseful(opening);
+      expect(opening.cancel).toBe(false);
+      expect(opening.group).not.toBe(push.group);
+    },
+  );
+
   it.each(["OWNER", "MEMBER", "COLLABORATOR"])(
     "rejects the owner's known %s exemption before allocation",
     async (association) => {

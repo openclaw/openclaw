@@ -180,6 +180,7 @@ export type CreateGatewaySessionParams = {
   };
   succeedsParent?: boolean;
   sidebarRoot?: boolean;
+  nestUnderParent?: true;
   emitCommandHooks?: boolean;
   resetMainWhenUnspecified?: boolean;
   commandSource: string;
@@ -205,6 +206,8 @@ export type CreateGatewaySessionParams = {
     requesterProfileId?: string;
     gitContributorProfileId?: string;
     requesterSenderIsOwner?: boolean;
+    startedByAutomation?: true;
+    scopeLimit?: readonly string[];
     unclaimedLabel?: true;
     sandbox?: "required";
     openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
@@ -232,6 +235,7 @@ export type CreateGatewaySessionParams = {
 export type GatewaySessionResetParams = {
   creationOperation?: SessionCreationOperation;
   key: string;
+  requestId?: string;
   agentId?: string;
   spawnedCwd?: string;
   sessionRoot?: string;

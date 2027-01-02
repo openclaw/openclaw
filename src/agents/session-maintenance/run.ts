@@ -32,7 +32,7 @@ import {
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import {
   getGatewayRestartDrainSignal,
-  runWithGatewayIndependentRootWorkAdmission,
+  runWithGatewayDetachedWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -79,6 +79,7 @@ export type SessionMaintenanceRequest = {
   /** The turn yielded: only an early summary starts behind it. */
   earlySummaryOnly?: boolean;
   compactionPending?: true;
+  owedNotes?: true;
   /** Compaction count of a ready early summary: the notes of the history it replaces are due. */
   earlySummaryReady?: number;
 };
@@ -276,7 +277,11 @@ export function scheduleSessionMaintenance(
           );
           return;
         }
-        if (!request.compactionPending && request.earlySummaryReady === undefined) {
+        if (
+          !request.compactionPending &&
+          !request.owedNotes &&
+          request.earlySummaryReady === undefined
+        ) {
           const { startEarlySummary } = await import("../prompt-cache-keep-warm.js");
           void runOutsideAsyncWorkScope(() =>
             startEarlySummary(
@@ -320,7 +325,7 @@ export function scheduleSessionMaintenance(
           () =>
             owner.run({
               admit: (runAdmitted) =>
-                runWithGatewayIndependentRootWorkAdmission(
+                runWithGatewayDetachedWorkAdmission(
                   async () =>
                     await withSessionTurn(
                       {
@@ -330,6 +335,7 @@ export function scheduleSessionMaintenance(
                         agentId: followupRun.run.agentId,
                         abortSignal: owner.signal,
                         projectSessionActive: false,
+                        optionalMaintenance: true,
                       },
                       async (operation, operationSignal) => {
                         if (!operation) {
@@ -411,7 +417,7 @@ export function scheduleSessionMaintenance(
                                   "Session changed before optional maintenance admission",
                                 );
                               }
-                              if (entry.pendingFinalDelivery) {
+                              if (entry.pendingFinalDelivery && !request.owedNotes) {
                                 throw createAbortError(
                                   "Optional maintenance skipped while final delivery is pending",
                                 );
@@ -446,6 +452,9 @@ export function scheduleSessionMaintenance(
                                 config: prepared.cfg,
                               });
                               const notesOwed = readOwedNotesSource(entry) !== undefined;
+                              if (notesOwed !== (request.owedNotes === true)) {
+                                return;
+                              }
                               const compactionPending =
                                 request.compactionPending ??
                                 (notesOwed ||

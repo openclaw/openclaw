@@ -4,6 +4,7 @@ import { appendSessionManagerActor } from "../../agents/sessions/session-manager
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  patchSessionEntryCore,
   readTranscriptMutationAtSync,
   replaceSessionEntry,
   waitForSessionTranscriptProjection,
@@ -36,6 +37,28 @@ const revokeAtCommit = (message: string): SessionActorAuthority => ({
 });
 const openMainDatabase = () =>
   withEngineStoreAdmission(() => openOpenClawAgentDatabase({ agentId: "main" }));
+const acquireMainActor = async (sessionKey: string) => {
+  const database = openMainDatabase();
+  const identity = readOpenClawAgentDatabaseIdentity(database);
+  assert(typeof identity.identity === "string");
+  const actor = await createSessionActorFactory({
+    agentId: "main",
+    env: process.env,
+    path: database.path,
+  }).acquire(
+    {
+      sessionKey,
+      database: {
+        kind: "file",
+        physicalIdentity: identity.identity,
+        birthtime: identity.birthtime,
+        nativeLocation: database.path,
+      },
+    },
+    { assertCurrent() {}, assertReadable() {} },
+  );
+  return { actor, database };
+};
 
 describe
   .skipIf(!mixedAgentConnection)
@@ -151,6 +174,106 @@ describe
       }
     });
 
+    it("commits a compaction with its due notes and keeps session changes made beside it", async () => {
+      const sessionKey = "agent:main:due-notes";
+      const { actor, database } = await acquireMainActor(sessionKey);
+      const scope = {
+        agentId: "main",
+        sessionKey,
+        sessionId: "due-notes",
+        storePath: database.path,
+      };
+      const readTypes = () =>
+        withEngineStoreAdmission(() =>
+          readTranscriptEventRows(openOpenClawAgentDatabase({ agentId: "main" }), scope.sessionId),
+        ).map((row) => (JSON.parse(row.eventJson) as { type: string }).type);
+      try {
+        await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+        await appendTranscriptEvent(scope, { type: "session", version: 3, id: scope.sessionId });
+        await appendTranscriptMessage(scope, {
+          eventId: "question",
+          parentId: null,
+          message: { role: "user", content: "Keep the codeword copper" },
+        });
+        const source = (await readSessionTranscriptAnchorsAsync(scope, { entryIds: ["question"] }))
+          .anchors[0];
+        assert(source);
+        const idleSummary = {
+          source,
+          route: { provider: "synthetic", model: "synthetic-model" },
+          expiresAt: 3,
+          endedAt: 2,
+          notesOwed: true,
+          applied: true as const,
+          result: { summary: "Checkpoint", firstKeptEntryId: "question", tokensBefore: 100 },
+        };
+        const compact = (id: string, parentId: string, liveAuthority = authority) =>
+          actor.appendTranscriptEvent(
+            {
+              commandId: id,
+              phaseId: "turn",
+              append: {
+                kind: "metadata",
+                input: {
+                  scope,
+                  idleSummary,
+                  event: JSON.stringify({
+                    type: "compaction",
+                    id,
+                    parentId,
+                    timestamp: "1970-01-01T00:00:00.004Z",
+                    summary: "Checkpoint",
+                    firstKeptEntryId: "question",
+                    tokensBefore: 100,
+                  }),
+                  options: { appendIntent: "active-branch" },
+                },
+              },
+            },
+            liveAuthority,
+          );
+        await actor.read(authority);
+
+        expect(
+          await compact("refused", "question", revokeAtCommit("synthetic revocation")),
+        ).toMatchObject({ kind: "rolled-back" });
+        expect(readTypes()).toEqual(["session", "message"]);
+        expect((await actor.read(authority)).entry?.idleSummary).toBeUndefined();
+
+        await patchSessionEntryCore(scope, () => ({ label: "Renamed before" }));
+        expect(await compact("first", "question")).toMatchObject({ kind: "committed" });
+        expect(readTypes()).toEqual(["session", "message", "compaction"]);
+        expect((await actor.read(authority)).entry).toMatchObject({
+          label: "Renamed before",
+          idleSummary,
+        });
+
+        await patchSessionEntryCore(scope, () => ({ idleSummary: undefined }));
+        const [second] = await Promise.all([
+          compact("second", "first"),
+          patchSessionEntryCore(scope, () => ({ label: "Renamed beside" })),
+        ]);
+        expect(second).toMatchObject({ kind: "committed" });
+        expect((await actor.read(authority)).entry).toMatchObject({
+          label: "Renamed beside",
+          idleSummary,
+        });
+      } finally {
+        await actor.release();
+      }
+      withEngineStoreAdmission(() => closeOpenClawAgentDatabases(pair.root));
+      await cleanupSessionStateForTest({ stateDir: pair.root });
+      const reopened = await acquireMainActor(sessionKey);
+      try {
+        expect((await reopened.actor.read(authority)).entry).toMatchObject({
+          label: "Renamed beside",
+          idleSummary: { applied: true, source: { entryId: "question" } },
+        });
+      } finally {
+        await reopened.actor.release();
+      }
+    });
+
     it("commits transcript appends and metadata pairs, rolls back refused writes, and reopens", async () => {
       const options = { agentId: "main", env: process.env };
       const sessionKey = "agent:main:actor-conformance";
@@ -160,24 +283,7 @@ describe
           readTranscriptEventRows(openOpenClawAgentDatabase(options), sessionId),
         );
       const acquire = async () => {
-        const database = withEngineStoreAdmission(() => openOpenClawAgentDatabase(options));
-        const identity = readOpenClawAgentDatabaseIdentity(database);
-        assert(typeof identity.identity === "string");
-        const actor = await createSessionActorFactory({
-          ...options,
-          path: database.path,
-        }).acquire(
-          {
-            sessionKey,
-            database: {
-              kind: "file",
-              physicalIdentity: identity.identity,
-              birthtime: identity.birthtime,
-              nativeLocation: database.path,
-            },
-          },
-          { assertCurrent() {}, assertReadable() {} },
-        );
+        const { actor, database } = await acquireMainActor(sessionKey);
         const scope = { ...options, storePath: database.path, sessionKey, sessionId };
         const append = (input: Parameters<typeof appendSessionManagerActor>[0]["append"]) =>
           appendSessionManagerActor({

@@ -131,6 +131,7 @@ import {
   resolveGatewaySessionStoreTargetInWorker,
 } from "./session-utils-store-worker.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import { isPersistentSidebarSession } from "./sessions-patch-lifecycle-flags.js";
 import { projectSessionsPatchEntry } from "./sessions-patch.js";
 
 export class SessionCreationNotCommittedError extends Error {
@@ -448,6 +449,8 @@ async function createGatewaySessionInScope(
           sessionId: creatorSessionId,
           requesterSenderIsOwner: params.creation?.requesterSenderIsOwner === true,
           spawnDepth: params.spawnDepth ?? 1,
+          ...(params.creation?.startedByAutomation ? { startedByAutomation: true as const } : {}),
+          ...(params.creation?.scopeLimit ? { scopeLimit: params.creation.scopeLimit } : {}),
         }
       : undefined;
   const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);
@@ -943,6 +946,22 @@ async function createGatewaySessionInScope(
           }),
           ...(createdNewEntry && params.sidebarRoot ? { sidebarRoot: true } : {}),
         };
+        if (
+          createdNewEntry &&
+          params.nestUnderParent &&
+          explicitParentSessionKey &&
+          currentParentSessionEntry &&
+          parentSelectedAgentId === target.agentId &&
+          !entry.category &&
+          isPersistentSidebarSession(params.cfg, target.canonicalKey, entry) &&
+          isPersistentSidebarSession(
+            params.cfg,
+            explicitParentSessionKey,
+            currentParentSessionEntry,
+          )
+        ) {
+          entry.$sidebarParentKey = explicitParentSessionKey;
+        }
         let validateAccountModel: (() => ErrorShape | undefined) | undefined;
         if (params.fork !== true) {
           if (createdNewEntry && !entry.authProfileOverride && personalAccountDefaults) {

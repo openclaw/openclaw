@@ -395,7 +395,7 @@ export async function prepareSessionLifecycleDrain(
     const assertPlacementCurrent =
       params.action === "archive"
         ? (await prepareSessionWorkerPlacementArchiveCheckAsync(placementTarget)).assertCurrent
-        : await prepareSessionWorkerPlacementMutationCheckAsync(placementTarget);
+        : await prepareSessionWorkerPlacementMutationCheckAsync(placementTarget, "retirement");
     return {
       handoffToMutation: () => releaseAdmissions(),
       release,

@@ -9,10 +9,28 @@ title: "Control UI and API keys"
 ## Configure providers in the Control UI
 
 Open **Settings → Models**. Only admins can change model settings; other people can view them.
+With read-only access, choose **Browse providers** to search accounts without running local discovery.
+
+Choose **+ Add provider** beside Refresh to search provider accounts, runtime setup,
+detected models, and manual connections in one dialog. Eight popular choices appear
+first, followed by the remaining choices. **Local models** narrows the list to
+local-capable provider setup categories and combines with your search.
+
+Choose a provider to continue with its existing sign-in, connection, or reviewed
+setup in the same dialog. Breadcrumb navigation returns to the catalog after any
+required cancellation settles, preserving your search and filter. Runtime downloads
+still require their existing review and consent steps.
+
+If this agent already has a model, **Save API key** checks the key without switching
+models. **Test & use** verifies a model and selects it for this agent. If the agent
+has no model yet, saving a new provider key also tries to select the first model.
+You can cancel a pending model check. If the key was already saved, cancelling
+the check does not remove it.
+After verification, **Back to Models** closes setup and returns to Settings.
 
 | To do this                       | Choose                                                                                                                               |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Save a sign-in or API key        | **Add account**                                                                                                                      |
+| Save a sign-in or API key        | **+ Add provider**                                                                                                                   |
 | Reconnect an account             | **Sign in again** beside its name, with the same account                                                                             |
 | Change an API key                | **Replace** beside the account. With several keys, choose **Set API key** and pick the account                                       |
 | Check that an account works      | **Test access**. This also runs when you save a key                                                                                  |

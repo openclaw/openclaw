@@ -1166,7 +1166,10 @@ it.each([
   expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: answer });
   const replies = result.payloads ?? [];
   if (composed) {
-    expect(getReplyPayloadMetadata(replies[0]!)?.precedingInputAnswer).toBe(true);
+    expect(getReplyPayloadMetadata(replies[0]!)).toMatchObject({
+      precedingInputAnswer: true,
+      beforeFirstInput: true,
+    });
   }
   const final = await buildReplyPayloads({
     payloads: replies,
@@ -1308,6 +1311,42 @@ it.each([
     );
   },
 );
+
+it("delivers the completed answer once when a follow-up is silent after compaction", async () => {
+  const { buildEmbeddedRunPayloads } =
+    await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+  buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+  const first = assistant("Ready.");
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      promptError: new Error("Context maintenance"),
+      promptErrorSource: "precheck",
+      requestBoundaryCompacted: true,
+      messagesSnapshot: [first, userMessage("No update needed.")],
+      assistantTexts: ["Ready."],
+      answerSegments: [{ textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: first }],
+    }),
+  );
+  const last = assistant("NO_REPLY");
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: ["NO_REPLY"],
+      lastAssistantTextMessageIndex: 1,
+      lastAssistant: last,
+      currentAttemptAssistant: last,
+      messagesSnapshot: [first, userMessage("No update needed."), last],
+    }),
+  );
+  const result = await run({
+    sessionKey: "agent:main:telegram:123",
+    messageChannel: "telegram",
+    messageTo: "telegram:123",
+    sourceReplyDeliveryMode: "automatic",
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(result.meta.terminalReply?.disposition).toBe("silent");
+  expect((await unstreamedReplies(result)).map((reply) => reply.text)).toEqual(["Ready."]);
+});
 
 it.each(["repeat", "file", "reasoning", "disabled"] as const)(
   "delivers a new input accepted during account recovery (%s)",

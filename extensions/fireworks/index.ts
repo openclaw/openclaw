@@ -54,15 +54,29 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
       {
         match: () => true,
         templateIds: [FIREWORKS_DEFAULT_MODEL_ID],
-        patch: ({ template }) =>
-          template
+        patch: ({ template }) => {
+          const defaults = template
             ? undefined
             : {
-                api: "openai-completions",
+                api: "openai-completions" as const,
                 baseUrl: FIREWORKS_BASE_URL,
                 contextWindow: FIREWORKS_DEFAULT_CONTEXT_WINDOW,
                 maxTokens: FIREWORKS_DEFAULT_MAX_TOKENS,
-              },
+              };
+          const route = {
+            api: ctx.providerConfig?.api ?? template?.api ?? defaults?.api,
+            baseUrl: ctx.providerConfig?.baseUrl?.trim() || template?.baseUrl || defaults?.baseUrl,
+          };
+          return isFireworksNativeModel(route)
+            ? {
+                ...defaults,
+                compat: {
+                  ...template?.compat,
+                  supportsUsageInStreaming: true,
+                },
+              }
+            : defaults;
+        },
       },
     ],
     patch: {
@@ -104,13 +118,24 @@ export default defineSingleProviderPluginEntry({
       staticRun: async (ctx) => ({ provider: buildFireworksProvider(ctx.manifestModelDefaults) }),
     },
     ...buildProviderReplayFamilyHooks({ family: "openai-compatible" }),
-    normalizeResolvedModel: ({ model }) =>
-      isFireworksNativeModel(model)
-        ? applyModelCompatPatch(model, {
-            supportsPromptCacheKey: model.compat?.supportsPromptCacheKey ?? true,
-            supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? false,
-          })
-        : model,
+    normalizeResolvedModel: ({ model, configuredCompat: preferences }) => {
+      if (!isFireworksNativeModel(model)) {
+        return model;
+      }
+      const normalized = applyModelCompatPatch(model, {
+        supportsUsageInStreaming:
+          preferences?.supportsUsageInStreaming ?? model.compat?.supportsUsageInStreaming ?? true,
+        supportsPromptCacheKey:
+          preferences?.supportsPromptCacheKey ?? model.compat?.supportsPromptCacheKey ?? true,
+        supportsLongCacheRetention:
+          preferences?.supportsLongCacheRetention ??
+          model.compat?.supportsLongCacheRetention ??
+          false,
+      });
+      return normalized.compat?.supportsPromptCacheKey && !normalized.promptCacheKeyScope
+        ? { ...normalized, promptCacheKeyScope: "session" }
+        : normalized;
+    },
     wrapStreamFn(ctx) {
       if (
         !isFireworksProviderId(ctx.provider) ||

@@ -119,7 +119,7 @@ it.skipIf(process.platform === "win32")(
         workspaceRoot: path.join(state.root, "sandboxes"),
         docker: { user: "1000", network: "none" },
       },
-      { skills: { load: { watch: false } } },
+      { skills: { allowBundled: [], load: { watch: false } } },
     );
     setRuntimeConfigSnapshot(config);
     using owner = custody.acquireOwner(state.root);
@@ -169,6 +169,7 @@ it.skipIf(process.platform === "win32")(
       leftUnsaved: async () => false,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
+      retireUnusedRuntime: async () => {},
       retain: () => {
         throw new Error("Unexpected retain");
       },
@@ -207,7 +208,9 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
     workspaceRoot: path.join(state.root, "sandboxes"),
     workspaceAccess: "rw",
   } as const;
-  const config = custody.createConfig(sandbox, { skills: { load: { watch: false } } });
+  const config = custody.createConfig(sandbox, {
+    skills: { allowBundled: [], load: { watch: false } },
+  });
   const { skillsWorkspaceDir } = resolveSandboxWorkspaceLayoutPaths({
     cfg: { ...sandbox, scope: "session" },
     rawSessionKey: sessionKey,
@@ -237,6 +240,7 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
       leftUnsaved: async () => false,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
+      retireUnusedRuntime: unexpected,
       retain: unexpected,
       provision: unexpected,
       checkpoint: unexpected,
@@ -287,6 +291,7 @@ it("restores skill folders that the background workspace check removed", async (
       return true;
     },
     protectRuntimeScope: async () => {},
+    retireUnusedRuntime: async () => {},
     retain: () => assert.fail("Unexpected retain"),
     provision: async () => {
       presentAtProvision = (await fs.stat(skills).catch(() => undefined))?.isDirectory() ?? false;

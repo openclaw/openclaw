@@ -8,7 +8,7 @@ export type RenderChatItem = ReturnType<typeof buildChatItems>[number];
 export type SameChatItem = (previous: RenderChatItem, next: RenderChatItem) => boolean;
 export type PrependFacts = ChatItemsFacts & { sourceKeys?: Map<string | null, number> };
 
-function isIdleTranscript(input: BuildChatItemsProps): boolean {
+export function isIdleTranscript(input: BuildChatItemsProps): boolean {
   return (
     input.stream === null &&
     input.toolMessages.length === 0 &&
@@ -16,6 +16,7 @@ function isIdleTranscript(input: BuildChatItemsProps): boolean {
     !input.reasoning?.items.length &&
     !input.queue?.length &&
     !input.pendingInputs?.length &&
+    !input.steeringInputs?.length &&
     !input.guardianNotices?.length &&
     // An older page can supply the saved receipt for the fallback in the retained tail.
     !input.fallbackRunError &&
@@ -94,7 +95,8 @@ export function prependOlderChatItems(
     !turn ||
     !next ||
     cuts.length < 4 ||
-    cuts.some((cut, index) => cut <= (cuts[index - 1] ?? 0))
+    cuts.some((cut, index) => cut <= (cuts[index - 1] ?? 0)) ||
+    cuts[3]! > Math.max(200, retained.length / 2)
   ) {
     return null;
   }

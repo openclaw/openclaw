@@ -656,6 +656,15 @@ export async function ensureSkillsWatcher(params: SkillsWatcherParams): Promise<
   await publishRegisteredSource(await registerSkillsWatcher(params));
 }
 
+export function invalidateSyncedSkillSources(workspaceDir: string) {
+  for (const source of state.sources.values()) {
+    if (source.workspaceDir === workspaceDir) {
+      source.dirty = true;
+    }
+  }
+  bumpSkillsSnapshotVersion({ workspaceDir, reason: "manual" });
+}
+
 export async function refreshSkillsDiscovery(
   params: {
     workspaceDir?: string;

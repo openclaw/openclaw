@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { decodeQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { canonicalizePersistedUserMessageMedia } from "../../media/media-facts.js";
 import { withReplyRecipient } from "../../sessions/reply-recipient.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
@@ -133,13 +134,19 @@ function persistRequesterRecovery(
   }
   let admittedSource;
   try {
-    admittedSource = decodeQueuedOperatorRecoverySource(JSON.parse(originSourceJson));
+    admittedSource = { ...decodeQueuedOperatorRecoverySource(JSON.parse(originSourceJson)) };
   } catch {
     return;
   }
-  if (admittedSource.kind === "unavailable") {
+  const agentRequest = "agentRequest" in admittedSource ? admittedSource.agentRequest : undefined;
+  if (
+    admittedSource.kind === "unavailable" ||
+    (recovery.directAgentRequest && (!agentRequest || agentRequest.toolsAllow))
+  ) {
     return;
   }
+  Reflect.deleteProperty(admittedSource, "agentRequest");
+  const settings = { permissionMode: entry.permissionMode, toolOverrides: entry.toolOverrides };
   const now = Date.now();
   const saved = entry.resumeAfterRestart;
   const lifecycle =
@@ -156,11 +163,17 @@ function persistRequesterRecovery(
     {
       ...entry,
       ...lifecycle,
-      resumeAfterRestart: createRestartResumeMarker({
-        sourceRunId: runId,
-        admittedSource,
-        sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
-      }),
+      resumeAfterRestart:
+        recovery.deferredChatRecovery ??
+        createRestartResumeMarker({
+          sourceRunId: runId,
+          admittedSource,
+          sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
+          ...(recovery.directAgentRequest && {
+            sourcePolicy: { ...asOptionalRecord(sourcePolicy), settings },
+            route: { channel: INTERNAL_MESSAGE_CHANNEL },
+          }),
+        }),
     },
     { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
   );

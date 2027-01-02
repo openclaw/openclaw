@@ -13,12 +13,14 @@ import {
 } from "../agents/subagents/registry/subagent-registry.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
+import { completionRequiresMessageToolDelivery } from "../auto-reply/reply/completion-delivery-policy.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
+import { readHandoverSupervisor } from "../config/sessions/session-entry-lineage.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import {
   readQueuedWriterInputForYieldedSession,
@@ -49,7 +51,10 @@ import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import {
+  getAgentRunContext,
+  hasAgentRunContextExecutionOwner,
+} from "../infra/agent-run-registry.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
@@ -106,6 +111,7 @@ import {
   type SessionIdentity,
 } from "./session-restart-resume-selection.js";
 import { settleRestartStoreMetadata } from "./session-restart-resume-settlement.js";
+import { settleInterruptedSends } from "./session-restart-sends.js";
 import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
@@ -252,11 +258,13 @@ async function persistRunningSessions(
               sourceRunId: recoverRetainedRequester
                 ? entry.resumeAfterRestart?.sourceRunId
                 : session.sourceRunId,
+              traceparent: recoverRetainedRequester ? undefined : session.traceparent,
               ...(directChat ? { directChat: true } : {}),
               operatorSource: recoverRetainedRequester
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
               sourcePolicy: recoverRetainedRequester ? undefined : session.sourcePolicy,
+              route: recoverRetainedRequester ? undefined : session.route,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             const notice =
@@ -684,6 +692,12 @@ async function resumeRestartStore(
         stop?.throwIfAborted();
       };
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
+      const assignedRunId =
+        readHandoverSupervisor(snapshotEntry) ||
+        restartResumeSkipReason(sessionKey, snapshotEntry) !== "subagent" ||
+        findRestartRetainedSubagentRun(sessionKey, snapshotEntry.lifecycleRunId)
+          ? snapshotEntry.lifecycleRunId
+          : undefined;
       let authority: Awaited<ReturnType<typeof prepareSessionSystemTurnAuthority>> | undefined;
       let requesterSignal: AbortSignal | undefined;
       let skipReason = "session-missing";
@@ -695,10 +709,28 @@ async function resumeRestartStore(
           signal,
           owner: context.agentDatabaseStartup,
         });
+        const interruptedRunId =
+          snapshotEntry.resumeAfterRestart?.sourceRunId ?? snapshotEntry.lifecycleRunId;
+        if (interruptedRunId && !hasAgentRunContextExecutionOwner(interruptedRunId)) {
+          await settleInterruptedSends({
+            cfg: context.getRuntimeConfig(),
+            env: target.env,
+            scope: {
+              agentId,
+              sessionKey,
+              sessionId: snapshotEntry.sessionId,
+              storePath: target.storePath,
+            },
+            runId: interruptedRunId,
+            completionOwnerSessionKey: snapshotEntry.completionOwnerSessionKey,
+            assertCurrent: assertRecoveryCurrent,
+          });
+        }
         const resumed = await applySessionEntryReplacements<
           | {
               entry: InternalSessionEntry;
               marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
+              savedMarker: InternalSessionEntry["resumeAfterRestart"];
               parked: ReturnType<typeof resolveSessionYieldWait>;
               skip: ReturnType<typeof restartResumeSkipReason>;
               childResume: boolean;
@@ -757,8 +789,8 @@ async function resumeRestartStore(
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
             const retained =
-              skip === "subagent" || selected.createdIndependently
-                ? findRestartRetainedSubagentRun(sessionKey)
+              skip === "subagent" || selected.createdIndependently || assignedRunId
+                ? findRestartRetainedSubagentRun(sessionKey, assignedRunId)
                 : undefined;
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
               parked,
@@ -802,7 +834,16 @@ async function resumeRestartStore(
                   : {}),
             };
             return {
-              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
+              result: marker
+                ? {
+                    entry,
+                    marker,
+                    savedMarker: selected.resumeAfterRestart,
+                    parked,
+                    skip,
+                    childResume,
+                  }
+                : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -818,11 +859,11 @@ async function resumeRestartStore(
           }
           summary.record(agentId, sessionKey, skipReason);
           if (skipReason === "scope-changed" || skipReason === "orphaned-run-interrupted") {
-            await settleRestartRetainedSubagentRun(sessionKey);
+            await settleRestartRetainedSubagentRun(sessionKey, assignedRunId);
           }
           return undefined;
         }
-        const { entry, marker, parked, skip, childResume } = resumed;
+        const { entry, marker, savedMarker, parked, skip, childResume } = resumed;
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
         if (skip && !childResume) {
@@ -879,7 +920,12 @@ async function resumeRestartStore(
               operatorAuthority: authority?.authority,
               // A run started by a restricted session resumes within that session's ceiling.
               permissionCeiling: operatorSource.permissionCeiling,
-              restored: { policy: marker.sourcePolicy ?? pendingShell?.notice?.sourcePolicy },
+              restored: {
+                policy:
+                  marker.sourcePolicy === undefined
+                    ? pendingShell?.notice?.sourcePolicy
+                    : marker.sourcePolicy,
+              },
               requiredQueuedStartScope,
               assertCurrent: assertWanted,
             });
@@ -931,8 +977,13 @@ async function resumeRestartStore(
               }));
             const unresolved = checked?.pendingShellCalls;
             pendingShellCalls = unresolved?.calls.length;
+            const shellRoute = unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
             const originalRoute =
-              unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
+              shellRoute ?? (marker.route?.channel && marker.route.to ? marker.route : undefined);
+            const local =
+              browser ||
+              marker.route?.channel === INTERNAL_MESSAGE_CHANNEL ||
+              Boolean(marker.route && !originalRoute);
             const showProgress =
               !childResume &&
               !memoryImport &&
@@ -945,6 +996,13 @@ async function resumeRestartStore(
                 channel: originalRoute?.channel ?? captured.deliveryContext?.channel,
                 chatType: entry.chatType,
               }) === "allow";
+            const progress = completionRequiresMessageToolDelivery({
+              cfg: context.getRuntimeConfig(),
+              requesterEntry: entry,
+              requesterSessionKey: sessionKey,
+            })
+              ? { startTyping: context.lifecycleRuntime?.startTyping }
+              : context.lifecycleRuntime;
             admissionStage = "session-event";
             const savedImport =
               memoryImport &&
@@ -957,7 +1015,9 @@ async function resumeRestartStore(
               asOptionalRecord(asOptionalRecord(savedImport?.event)?.message)?.content,
               { joinWith: "\n", normalizeText: (text) => text.trim() },
             );
-            const helper = childResume ? findRestartRetainedSubagentRun(sessionKey) : undefined;
+            const helper = childResume
+              ? findRestartRetainedSubagentRun(sessionKey, assignedRunId)
+              : undefined;
             const unreadTask =
               helper &&
               (await readUnreadSubagentTask(
@@ -975,15 +1035,15 @@ async function resumeRestartStore(
                     agentId,
                     sessionKey,
                     source: "restart",
-                    restartProgress: showProgress ? context.lifecycleRuntime : undefined,
+                    restartTraceparent: marker.traceparent,
+                    restartProgress: showProgress ? progress : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
                     recoverQueuedInput: unreadTask?.row,
                     assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: stop ? AbortSignal.any([signal, stop]) : signal,
-                    ...(unresolved &&
-                      !browser &&
+                    ...(!local &&
                       !memoryImport &&
                       (originalRoute
                         ? {
@@ -995,8 +1055,8 @@ async function resumeRestartStore(
                               threadId: originalRoute.threadId,
                             },
                           }
-                        : { deliver: false })),
-                    ...((memoryImport || browser) && {
+                        : unresolved && { deliver: false })),
+                    ...((memoryImport || local) && {
                       deliver: false as const,
                       deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
                     }),
@@ -1042,6 +1102,7 @@ async function resumeRestartStore(
               await recordRestartResumeFailure({
                 target: { ...target, agentId, sessionKey },
                 entry,
+                savedMarker,
                 runId:
                   snapshotEntry.activeWriterRunId ??
                   snapshotEntry.lifecycleRunId ??
@@ -1079,7 +1140,7 @@ async function resumeRestartStore(
             await acknowledge();
           }
           if (failed) {
-            await settleRestartRetainedSubagentRun(sessionKey);
+            await settleRestartRetainedSubagentRun(sessionKey, assignedRunId);
           }
         }
       } catch (error) {

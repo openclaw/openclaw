@@ -32,9 +32,6 @@ export async function createCodexSettledFinalizerTestFixture(
   const mirror = vi
     .spyOn(codexTranscriptMirrorRuntime, "mirror")
     .mockImplementation(async (input) => ({
-      assistantMirrorIdentitiesOwned: input.terminalAssistantOwner
-        ? [input.terminalAssistantOwner.mirrorIdentity]
-        : [],
       anchorsByMirrorIdentity: new Map(),
       messagesPresent: input.messages
         .filter(isMirroredAgentMessage)

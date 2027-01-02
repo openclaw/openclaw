@@ -1,8 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  inspectCronOwnerRowsForDoctor,
-  inspectCronRowsForDoctor,
-} from "../../commands/doctor/cron/store-inventory.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import {
   runSqliteReadOnlyWorker,
@@ -14,17 +11,22 @@ import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { cronRunRecordToRunLogEntry } from "../run-history-detail.js";
 import { serializeCronLoadError } from "./load-error.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
-import type {
-  CronReadOnlyRequest,
-  CronReadOnlyResult,
-  CronRunHistoryBinding,
-  CronRunHistorySelector,
+import {
+  createCronInspectionReader,
+  type CronReadOnlyRequest,
+  type CronReadOnlyResult,
+  type CronRunHistoryBinding,
+  type CronRunHistorySelector,
 } from "./read-only.types.js";
 import {
   readCronRunHistoryCandidatesInDatabase,
   readCronRunHistoryRecordsInDatabase,
 } from "./run-history-read.worker.js";
 import type { CronRunRecord } from "./run-history.types.js";
+
+const { inspectJobs, inspectOwnerRows } = createCronInspectionReader(
+  (db, query) => executeSqliteQuerySync(db, query).rows,
+);
 
 function selectTranscriptBinding(
   records: CronRunRecord[],
@@ -117,7 +119,7 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
                 ok: true,
                 owners:
                   input.inspect === "owners" && storeKey !== undefined
-                    ? inspectCronOwnerRowsForDoctor(db, storeKey)
+                    ? inspectOwnerRows(db, storeKey)
                     : undefined,
               } satisfies CronReadOnlyResult;
             }
@@ -158,7 +160,7 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
             }
             return {
               ok: true,
-              inventory: storeKey === undefined ? inspectCronRowsForDoctor(db) : undefined,
+              inventory: storeKey === undefined ? inspectJobs(db) : undefined,
               loaded:
                 storeKey !== undefined && tableExists(db, "cron_jobs")
                   ? loadCronStoreFromDatabase(db, storeKey)

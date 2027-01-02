@@ -241,7 +241,7 @@ export function registerModelsCli(program: Command) {
     "after",
     "\nPersonal accounts belong to your signed-in person, not an agent. New sessions use the selected default; existing sessions keep their account. Shared credentials remain under `models auth`.\n",
   );
-  accounts.action(() => accounts.help());
+  applyParentDefaultHelpAction(accounts);
 
   const run = async (
     command: Command,
@@ -477,6 +477,12 @@ export function registerModelsCli(program: Command) {
   for (const params of fallbackGroups) {
     const { name, modelType, noun, article } = params;
     const group = models.command(name).description(`Manage ${modelType} fallback list`);
+    applyParentDefaultHelpAction(group.helpCommand(true));
+    group.hook("preAction", async (_thisCommand, actionCommand) => {
+      if (actionCommand === group) {
+        await withGlobalModelsRuntime(actionCommand, name, async () => {});
+      }
+    });
 
     group
       .command("list")
@@ -721,6 +727,7 @@ export function registerModelsCli(program: Command) {
     );
 
   const order = auth.command("order").description("Manage per-agent auth profile order overrides");
+  applyParentDefaultHelpAction(order.helpCommand(true));
 
   order
     .command("get")

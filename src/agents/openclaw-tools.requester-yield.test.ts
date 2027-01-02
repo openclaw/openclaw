@@ -812,16 +812,29 @@ describe("requester yield ownership", () => {
     expect(onYield).toHaveBeenCalledOnce();
   });
 
-  it("keeps the yield after handing current children to the completion batch", async () => {
+  it("returns this turn's command before handing current children to the completion batch", async () => {
     const sessionKey = "agent:main:subagent:watcher";
     await seedNativeChild({ runId: "run-watcher", childSessionKey: sessionKey });
     await seedRequiredChild(sessionKey, { requesterTurnRunId: "run-watcher" });
     const probe = backgroundProcess(sessionKey);
     probe.agentId = "main";
+    probe.startedByRunId = "run-watcher";
+    probe.exitWakeAfterYield = true;
     markExited(probe, 0, null, "completed");
     const onYield = vi.fn();
-    await expectYield(watcherTool({ onYield }), "yielded");
+    const tool = watcherTool({ onYield, claimYieldCompletion: () => true });
+    const result = await tool.execute("check", {});
+    expect(result.details).toMatchObject({
+      status: "exec_exited",
+      message: expect.stringContaining("call sessions_yield again"),
+      results: [{ sessionId: probe.id }],
+    });
+    expect(onYield).not.toHaveBeenCalled();
+    expect(getSubagentRunByRunId("run-child")?.requesterTurnYielded).not.toBe(true);
+    acknowledgeInternalToolResult(result);
+    await expectYield(tool, "yielded");
     expect(onYield).toHaveBeenCalledOnce();
+    expect(getSubagentRunByRunId("run-child")?.requesterTurnYielded).toBe(true);
   });
 
   it.each(["running", "finished"])(
@@ -1020,6 +1033,56 @@ describe("requester yield ownership", () => {
       }
     },
   );
+
+  it.each([
+    { requesterSessionKey: "agent:main:main", accepted: true },
+    { requesterSessionKey: "agent:main:cron:nightly:run:one", accepted: false },
+    { requesterSessionKey: "agent:main:subagent:middle", accepted: false },
+  ])("asks $requesterSessionKey beside a running command: $accepted", async (scenario) => {
+    const child = await seedNativeChild({
+      requesterSessionKey: scenario.requesterSessionKey,
+      runId: "run-asking",
+      childSessionKey: "agent:main:subagent:asking",
+      expectsCompletionMessage: true,
+    });
+    Object.assign(backgroundProcess(child.childSessionKey), {
+      agentId: "main",
+      notifyOnExit: true,
+      notifyOnExitEmptySuccess: true,
+      notifySessionTarget: {} as NonNullable<ProcessSession["notifySessionTarget"]>,
+      exitWakeAfterYield: true as const,
+      processActivity: {
+        deadlineAtMs: Date.now() + 60_000,
+        resultSettled: false,
+        lastOutputAtMs: Date.now(),
+      },
+    });
+    const onYield = vi.fn();
+    const tool = createYieldToolForTurn({
+      requesterSessionKey: child.childSessionKey,
+      requesterTurnRunId: child.runId,
+      onYield,
+    });
+    const acknowledgment = "Which branch?";
+    await expectYield(
+      tool,
+      {
+        status: "yielded",
+        note: expect.stringContaining(
+          scenario.accepted
+            ? "Your requester gets the acknowledgment as your question"
+            : "Your requester did not get the acknowledgment",
+        ),
+      },
+      { waitFor: "message", acknowledgment },
+    );
+    expect(onYield.mock.calls[0]?.at(-1)).toMatchObject({ execWakeArmed: true });
+    const run = getSubagentRunByRunId(child.runId);
+    expect(run?.requesterSettleWake?.pauseNotice).toEqual(
+      scenario.accepted ? { acknowledgment } : undefined,
+    );
+    expect(run?.waitForMessage).toBeUndefined();
+  });
 
   it("preserves a runtime completion claim with an owned background exec", async () => {
     const sessionKey = "agent:main:subagent:watcher";

@@ -7,10 +7,6 @@ import {
 } from "../../auto-reply/reply/source-turn-id.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import {
-  injectTimestamp,
-  timestampOptsFromConfig,
-} from "../../gateway/server-methods/agent-timestamp.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
@@ -21,6 +17,7 @@ import { readRunExecutionGrant } from "../admitted-run-context.js";
 import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { resizeExecApprovalContinuationPrompt } from "../bash-tools.exec-approval-output.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../bootstrap-budget.js";
+import { resolveCliBackendConfig } from "../cli-backends.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -40,6 +37,7 @@ import {
 } from "../cli-session.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveConversationToolPolicies } from "../conversation-tool-policy-pipeline.js";
+import { injectTimestamp, timestampOptsFromConfig } from "../date-time.js";
 import { isFallbackAttempt, resolveDelegationCapability } from "../delegation-capability.js";
 import { withAdmittedCliCandidate } from "../embedded-agent-runner/run-entry-cli.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
@@ -431,6 +429,15 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                   },
                 }
               : undefined;
+          const publishStart = publishCliStartOnExecution(params, assertSettlementCurrent);
+          const backend = resolveCliBackendConfig(cliExecutionProvider, params.cfg, {
+            agentId: params.sessionAgentId,
+          })?.config;
+          const waitsForLiveSlot =
+            sessionEntry?.execHost !== "node" &&
+            backend?.liveSession &&
+            backend.input === "stdin" &&
+            backend.output === "jsonl";
           result = await runCliAgent({
             ...buildCommonCommandRunParams(params, {
               disableTools,
@@ -452,7 +459,12 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
               ? params.opts.trustedInternalHandoff
               : undefined,
             abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
-            onExecutionStarted: publishCliStartOnExecution(params, assertSettlementCurrent),
+            onExecutionStarted: waitsForLiveSlot ? assertSettlementCurrent : publishStart,
+            onCommandStart: waitsForLiveSlot ? publishStart : undefined,
+            getFallbackQueueDeadlineAtMs:
+              params.isFinalFallbackAttempt === false
+                ? params.opts.getQueueDeadlineAtMs
+                : undefined,
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
@@ -492,6 +504,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             images: params.opts.images,
             imageOrder: params.opts.imageOrder,
             ...buildCommandAttemptToolContext(params),
+            currentInboundEventKind: params.runContext.currentInboundEventKind,
             toolBindings: params.opts.toolBindings,
             currentChannelId:
               params.runContext.currentChannelId ??

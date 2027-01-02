@@ -1,4 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { markdownContentHtml } from "../lib/markdown-content.ts";
+import { prepareMessageMarkdown } from "../pages/chat/components/chat-message-text-preparation.ts";
+import { toStreamingMarkdownDomParts } from "./markdown-live.ts";
 import { handleMarkdownTableInteraction, releaseMarkdownTables } from "./markdown-tables.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
@@ -75,6 +78,18 @@ describe("Markdown hex colors", () => {
         source.replaceAll("**", "").replace("\n\n", "\n").trim(),
       );
     }
+    const render = (isStreaming: boolean) =>
+      prepareMessageMarkdown(
+        source,
+        `hex-parity-${accent}`,
+        { role: "assistant", isStreaming },
+        {},
+        toStreamingMarkdownDomParts,
+      )
+        .parts()
+        .map(markdownContentHtml)
+        .join("");
+    expect(render(false)).toBe(render(true));
   });
 
   it("keeps a live table's swatches when expanded without the rest of the palette", async () => {

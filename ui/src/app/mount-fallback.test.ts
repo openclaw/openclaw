@@ -135,6 +135,12 @@ describe("Control UI document shell", () => {
     ["/new", "", "new"],
     ["/new/?agent=main", "", "new"],
     ["/sessions", "", "sessions"],
+    ["/systems", "", "sessions"],
+    ["/activity", "", "activity"],
+    ["/projects", "", "sessions"],
+    ["/control/worktrees", "/control", "sessions"],
+    ["/control/settings/worktrees", "/control", "sessions"],
+    ["/activity/ada-12345678abcd", "", "other"],
     ["/settings/sessions", "", "sessions"],
     ["/settings", "", "settings"],
     ["/settings/appearance", "", "settings"],
@@ -152,6 +158,9 @@ describe("Control UI document shell", () => {
     win.document.documentElement.setAttribute("data-openclaw-control-ui-base-path", basePath);
     installShell(win, "__zod_globalConfig");
     expect(win.document.documentElement.getAttribute("data-openclaw-boot-route")).toBe(expected);
+    if (expected === "settings") {
+      expect(html).not.toContain("grid-template-columns: 288px");
+    }
 
     const previousUrl = window.location.href;
     const previousBase = document.documentElement.getAttribute(
@@ -265,7 +274,7 @@ describe("Control UI mount fallback", () => {
       "openclaw.control.settings.v1:ws://" + win.location.host,
       JSON.stringify({ theme: "dash", themeMode: "light" }),
     );
-    installShell(win, "var THEMES = {");
+    installShell(win, "__zod_globalConfig");
 
     expect(win.document.documentElement.dataset.theme).toBe("dash-light");
     expect(
@@ -316,7 +325,12 @@ describe("Control UI mount fallback", () => {
     const win = createIsolatedWindow(undefined, fetch);
     const readyState = vi.spyOn(win.document, "readyState", "get").mockReturnValue("loading");
     installShell(win);
+    Object.defineProperty(win, "performance", {
+      configurable: true,
+      value: { getEntriesByType: () => [{ initiatorType: "link" }] },
+    });
     await vi.advanceTimersByTimeAsync(mountTimeoutMs + 1_000);
+    expect(fallbackElement(win).hidden).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
     readyState.mockReturnValue("interactive");
     win.document.dispatchEvent(new win.Event("DOMContentLoaded"));
@@ -486,9 +500,17 @@ describe("Control UI mount fallback", () => {
     expect(navigations(win)).toHaveLength(1);
   });
 
-  it("reloads an app that is only slow without fetching its files again", async () => {
+  it("reloads a stalled app only after its startup files stop arriving", async () => {
     const fetch = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(new Response("ok")));
     const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs / 2);
+    Object.defineProperty(win, "performance", {
+      configurable: true,
+      value: { getEntriesByType: () => [{ initiatorType: "script" }] },
+    });
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs / 2);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fallbackElement(win).hidden).toBe(true);
     await vi.advanceTimersByTimeAsync(mountTimeoutMs);
     expect(navigations(win)).toHaveLength(1);
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([

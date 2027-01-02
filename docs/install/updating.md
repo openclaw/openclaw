@@ -94,8 +94,8 @@ the command prints the next step.
   Run `openclaw update` or `openclaw gateway restart` to apply it.
 - On Linux, a [named profile that starts its own launcher](/install/updating/legacy-linux-profiles)
   leaves the shared `openclaw` command unchanged.
-- An older npm package does not downgrade a newer Gateway. Use
-  `openclaw update --tag <version>`.
+- If the npm package is older, run `openclaw update`; `--tag <version>` downgrades
+  the Gateway.
 - If the CLI times out or loses its connection, the update can still be running. Run
   `openclaw update status`; do not start another update. With `--json`, a pending
   update reports `status: "running"` and `phase: "activating"`, so exit code 0 alone
@@ -236,9 +236,9 @@ sudo systemctl status openclaw-gateway.service
 sudo journalctl -u openclaw-gateway.service
 ```
 
-If a wrapper script replaces the unit's `ExecStart`, a root update refuses and
-prints the commands to run instead. If the wrapper only loads environment values, keep
-a direct Node/OpenClaw `ExecStart` and put those values in an operator-owned `EnvironmentFile=` drop-in.
+`ExecStart` must start Node or Bun directly, as in the [Gateway runbook](/gateway#supervision-and-service-lifecycle).
+A root update refuses a unit that starts `openclaw` or a wrapper script. If the wrapper only
+loads environment values, put them in an operator-owned `EnvironmentFile=` drop-in.
 
 Before a significant update, create a verified backup as the service account.
 
@@ -560,6 +560,7 @@ A failed trial rolls back automatically. To go back on purpose to a version that
 can read the current state:
 
 ```bash
+openclaw update --tag <known-good-version> --dry-run
 openclaw update --tag <known-good-version>
 ```
 

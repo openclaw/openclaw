@@ -479,6 +479,87 @@ const hasMissingRequiredRuntimePostBuildOutput = (deps: RunNodeRequirementDeps) 
   );
 };
 
+function resolveGitInputReason<Reason extends string>(
+  deps: RunNodeRequirementDeps,
+  stamp: ReturnType<typeof readJsonStamp>,
+  options: { allowEquivalentInputs?: boolean; requireCleanInputs?: boolean },
+  check: { scope: "build" } | { scope: "runtime"; buildStamp: ReturnType<typeof readBuildStamp> },
+  reasons: {
+    unverified: Reason;
+    missingHead: Reason;
+    changed: Reason;
+    dirty: Reason;
+    missingOutput: Reason;
+  },
+): Reason | "git_head_changed" | "clean" | null {
+  const currentHead = resolveGitHead(deps);
+  if (
+    stamp.inputSignature === "" ||
+    (!currentHead && stamp.inputSignature !== null && stamp.inputsClean !== true)
+  ) {
+    return reasons.unverified;
+  }
+  if (currentHead && !stamp.head) {
+    return reasons.missingHead;
+  }
+  const immutableBuild = check.scope === "build" ? isImmutableGitDeployment(deps) : undefined;
+  if (!currentHead) {
+    return null;
+  }
+  const headChanged = currentHead !== stamp.head;
+  if (
+    headChanged &&
+    (!options.allowEquivalentInputs ||
+      (immutableBuild ?? isImmutableGitDeployment(deps)) ||
+      (check.scope === "runtime" && check.buildStamp.head !== stamp.head))
+  ) {
+    return "git_head_changed";
+  }
+
+  const dirty =
+    check.scope === "build" ? hasDirtySourceTree(deps) : hasDirtyRuntimePostBuildInputs(deps);
+  const hasMissingOutput =
+    check.scope === "build"
+      ? hasMissingBuiltBundledPluginRuntimeEntryOutput
+      : hasMissingRequiredRuntimePostBuildOutput;
+  const outputReason = (): Reason | "clean" =>
+    hasMissingOutput(deps) ? reasons.missingOutput : "clean";
+  if (
+    !headChanged &&
+    dirty === false &&
+    stamp.inputsClean === true &&
+    (!options.allowEquivalentInputs ||
+      isImmutableGitDeployment(deps) ||
+      stamp.inputSignature === null)
+  ) {
+    return outputReason();
+  }
+  if (stamp.inputSignature !== null && !(immutableBuild ?? isImmutableGitDeployment(deps))) {
+    return stamp.inputSignature === resolveRunNodeInputSignature(deps, check.scope)
+      ? outputReason()
+      : reasons.changed;
+  }
+  if (headChanged) {
+    return "git_head_changed";
+  }
+  if (dirty === true) {
+    return reasons.dirty;
+  }
+  if (dirty === null) {
+    return null;
+  }
+  if (hasMissingOutput(deps)) {
+    return reasons.missingOutput;
+  }
+  if (
+    (check.scope === "build" || options.requireCleanInputs !== false) &&
+    stamp.inputsClean !== true
+  ) {
+    return reasons.unverified;
+  }
+  return "clean";
+}
+
 export const resolveBuildRequirement = (
   deps: RunNodeRequirementDeps,
   options: { allowEquivalentInputs?: boolean } = {},
@@ -502,58 +583,21 @@ export const resolveBuildRequirement = (
     return { shouldBuild: true, reason: "missing_dist_entry" };
   }
 
-  const currentHead = resolveGitHead(deps);
-  if (
-    stamp.inputSignature === "" ||
-    (!currentHead && stamp.inputSignature !== null && stamp.inputsClean !== true)
-  ) {
-    return { shouldBuild: true, reason: "build_inputs_unverified" };
-  }
-  if (currentHead && !stamp.head) {
-    return { shouldBuild: true, reason: "build_stamp_missing_head" };
-  }
-  const headChanged = Boolean(currentHead && stamp.head && currentHead !== stamp.head);
-  const immutable = isImmutableGitDeployment(deps);
-  if (headChanged && (!options.allowEquivalentInputs || immutable)) {
-    return { shouldBuild: true, reason: "git_head_changed" };
-  }
-  if (currentHead) {
-    const dirty = hasDirtySourceTree(deps);
-    if (
-      !headChanged &&
-      dirty === false &&
-      stamp.inputsClean === true &&
-      (!options.allowEquivalentInputs ||
-        isImmutableGitDeployment(deps) ||
-        stamp.inputSignature === null)
-    ) {
-      return hasMissingBuiltBundledPluginRuntimeEntryOutput(deps)
-        ? { shouldBuild: true, reason: "missing_bundled_plugin_dist_entry" }
-        : { shouldBuild: false, reason: "clean" };
-    }
-    if (stamp.inputSignature !== null && !immutable) {
-      if (stamp.inputSignature !== resolveRunNodeInputSignature(deps, "build")) {
-        return { shouldBuild: true, reason: "build_inputs_changed" };
-      }
-      return hasMissingBuiltBundledPluginRuntimeEntryOutput(deps)
-        ? { shouldBuild: true, reason: "missing_bundled_plugin_dist_entry" }
-        : { shouldBuild: false, reason: "clean" };
-    }
-    if (headChanged) {
-      return { shouldBuild: true, reason: "git_head_changed" };
-    }
-    if (dirty === true) {
-      return { shouldBuild: true, reason: "dirty_watched_tree" };
-    }
-    if (dirty === false) {
-      if (hasMissingBuiltBundledPluginRuntimeEntryOutput(deps)) {
-        return { shouldBuild: true, reason: "missing_bundled_plugin_dist_entry" };
-      }
-      if (stamp.inputsClean !== true) {
-        return { shouldBuild: true, reason: "build_inputs_unverified" };
-      }
-      return { shouldBuild: false, reason: "clean" };
-    }
+  const reason = resolveGitInputReason(
+    deps,
+    stamp,
+    options,
+    { scope: "build" },
+    {
+      unverified: "build_inputs_unverified",
+      missingHead: "build_stamp_missing_head",
+      changed: "build_inputs_changed",
+      dirty: "dirty_watched_tree",
+      missingOutput: "missing_bundled_plugin_dist_entry",
+    },
+  );
+  if (reason !== null) {
+    return { shouldBuild: reason !== "clean", reason };
   }
 
   for (const filePath of deps.configFiles) {
@@ -601,62 +645,21 @@ export const resolveRuntimePostBuildRequirement = (
     return { shouldSync: true, reason: "build_stamp_newer" };
   }
 
-  const currentHead = resolveGitHead(deps);
-  if (
-    stamp.inputSignature === "" ||
-    (!currentHead && stamp.inputSignature !== null && stamp.inputsClean !== true)
-  ) {
-    return { shouldSync: true, reason: "runtime_inputs_unverified" };
-  }
-  if (currentHead && !stamp.head) {
-    return { shouldSync: true, reason: "runtime_postbuild_stamp_missing_head" };
-  }
-  const headChanged = Boolean(currentHead && stamp.head && currentHead !== stamp.head);
-  if (
-    headChanged &&
-    (!options.allowEquivalentInputs ||
-      isImmutableGitDeployment(deps) ||
-      buildStamp.head !== stamp.head)
-  ) {
-    return { shouldSync: true, reason: "git_head_changed" };
-  }
-  if (currentHead) {
-    const dirty = hasDirtyRuntimePostBuildInputs(deps);
-    if (
-      !headChanged &&
-      dirty === false &&
-      stamp.inputsClean === true &&
-      (!options.allowEquivalentInputs ||
-        isImmutableGitDeployment(deps) ||
-        stamp.inputSignature === null)
-    ) {
-      return hasMissingRequiredRuntimePostBuildOutput(deps)
-        ? { shouldSync: true, reason: "missing_runtime_postbuild_output" }
-        : { shouldSync: false, reason: "clean" };
-    }
-    if (stamp.inputSignature !== null && !isImmutableGitDeployment(deps)) {
-      if (stamp.inputSignature !== resolveRunNodeInputSignature(deps, "runtime")) {
-        return { shouldSync: true, reason: "runtime_inputs_changed" };
-      }
-      return hasMissingRequiredRuntimePostBuildOutput(deps)
-        ? { shouldSync: true, reason: "missing_runtime_postbuild_output" }
-        : { shouldSync: false, reason: "clean" };
-    }
-    if (headChanged) {
-      return { shouldSync: true, reason: "git_head_changed" };
-    }
-    if (dirty === true) {
-      return { shouldSync: true, reason: "dirty_runtime_postbuild_inputs" };
-    }
-    if (dirty === false) {
-      if (hasMissingRequiredRuntimePostBuildOutput(deps)) {
-        return { shouldSync: true, reason: "missing_runtime_postbuild_output" };
-      }
-      if (options.requireCleanInputs !== false && stamp.inputsClean !== true) {
-        return { shouldSync: true, reason: "runtime_inputs_unverified" };
-      }
-      return { shouldSync: false, reason: "clean" };
-    }
+  const reason = resolveGitInputReason(
+    deps,
+    stamp,
+    options,
+    { scope: "runtime", buildStamp },
+    {
+      unverified: "runtime_inputs_unverified",
+      missingHead: "runtime_postbuild_stamp_missing_head",
+      changed: "runtime_inputs_changed",
+      dirty: "dirty_runtime_postbuild_inputs",
+      missingOutput: "missing_runtime_postbuild_output",
+    },
+  );
+  if (reason !== null) {
+    return { shouldSync: reason !== "clean", reason };
   }
 
   if (hasRuntimePostBuildInputMtimeChanged(stamp.mtime, deps)) {
@@ -1421,7 +1424,7 @@ const syncRuntimeArtifacts = async (deps: RunNodeDeps) => {
   );
   const env = privateQaBuild ? { ...deps.env, OPENCLAW_BUILD_PRIVATE_QA: "1" } : deps.env;
   try {
-    await deps.runRuntimePostBuild({ cwd: deps.cwd, env });
+    await deps.runRuntimePostBuild({ cwd: deps.cwd, env, signal: deps.cancellation.signal });
   } catch (error) {
     logRunner(`Failed to write runtime build artifacts: ${getErrorMessage(error)}`, deps);
     return false;

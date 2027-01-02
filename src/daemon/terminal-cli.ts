@@ -31,6 +31,7 @@ import {
   encodeWindowsLauncherScript,
 } from "../infra/windows-launcher-encoding.js";
 import { runExec } from "../process/exec.js";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { parseCmdScriptCommandLine, quoteCmdScriptArg } from "./cmd-argv.js";
 import { renderCmdSetAssignment } from "./cmd-set.js";
 import { isDisposableInstallPath, resolveDurableLayout } from "./durable-service-entrypoint.js";
@@ -63,9 +64,11 @@ async function snapshot(file: string): Promise<Snapshot> {
   return value;
 }
 
-export async function resolveWindowsGatewayTerminalCliInstallationPaths(
+export async function resolveGatewayTerminalCliInstallationPaths(
   env: NodeJS.ProcessEnv,
 ): Promise<string[]> {
+  const { packageRoot } = resolveDurableLayout(env);
+  const paths = (await readPackageName(packageRoot)) === "openclaw" ? [packageRoot] : [];
   const launcher = terminalCliPath(resolveStateDir(env));
   const source = await fs.realpath(launcher).catch(ignoreMissingPath);
   const sourceStat = source ? await lstatIfExists(source) : undefined;
@@ -74,16 +77,18 @@ export async function resolveWindowsGatewayTerminalCliInstallationPaths(
       ? await readRegularFile({ filePath: source, maxBytes: 1024 * 1024 })
       : undefined;
   if (!previous) {
-    return [];
+    return paths;
   }
-  const text = decodeWindowsLauncherScript(previous);
-  if (!text.startsWith(signature) && !text.startsWith(forwardingSignature)) {
-    return [];
+  const windows = process.platform === "win32";
+  const text = windows ? decodeWindowsLauncherScript(previous) : previous.buffer.toString("utf8");
+  if (!text.startsWith(signature) && !(windows && text.startsWith(forwardingSignature))) {
+    return paths;
   }
-  const words = parseCmdScriptCommandLine(text.trimEnd().split(/\r?\n/u).at(-1) ?? "", {
-    delayedExpansion: false,
-  });
-  const paths = [launcher, ...words.filter((word) => path.isAbsolute(word))];
+  const command = text.trimEnd().split(/\r?\n/u).at(-1) ?? "";
+  const words = windows
+    ? parseCmdScriptCommandLine(command, { delayedExpansion: false })
+    : (splitShellArgs(command) ?? []);
+  paths.push(launcher, ...words.filter((word) => path.isAbsolute(word)));
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
   for (const argument of paths.slice()) {
     const entrypoint =
@@ -96,10 +101,6 @@ export async function resolveWindowsGatewayTerminalCliInstallationPaths(
         paths.push(releaseLauncher, releaseRoot);
       }
     }
-  }
-  const { packageRoot } = resolveDurableLayout(env);
-  if ((await readPackageName(packageRoot)) === "openclaw") {
-    paths.push(packageRoot);
   }
   return paths;
 }
@@ -159,6 +160,7 @@ export async function installGatewayTerminalCli(params: {
   env: NodeJS.ProcessEnv;
   command: Pick<GatewayServiceInstallArgs, "programArguments" | "workingDirectory" | "environment">;
   warn: (message: string) => void;
+  refreshOnly?: boolean;
 }): Promise<void> {
   const windows = process.platform === "win32";
   const { env, command, warn } = params;
@@ -237,6 +239,9 @@ export async function installGatewayTerminalCli(params: {
     const launcherCommand = windows ? "& " + quotePowerShellArg(launcher) : launcher;
     const existing = await lstatIfExists(launcher);
     const previous = existing?.isFile() ? await snapshot(launcher) : undefined;
+    if (params.refreshOnly && !previous) {
+      return;
+    }
     const previousText = previous
       ? windows
         ? decodeWindowsLauncherScript(previous)
@@ -310,6 +315,9 @@ export async function installGatewayTerminalCli(params: {
       : Buffer.from(shim);
     if (!previous?.buffer.equals(content) || (!windows && (previous.stat.mode & 0o777) !== 0o755)) {
       await publish(launcher, home, previous, content, 0o755);
+    }
+    if (params.refreshOnly) {
+      return;
     }
     if (selectedOther || otherConfigured) {
       explainUnchanged(launcherCommand);

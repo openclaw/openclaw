@@ -16,7 +16,7 @@ import "../../../styles/base.css";
 import "../../../styles/chat/composer.css";
 import "../../../styles/chat/composer-surface.css";
 import { focusComposerFromChrome } from "./chat-composer-dom.ts";
-import { ChatEffortPicker } from "./chat-effort-picker.tsx";
+import { ChatEffortPicker, ChatEffortPickerPanel } from "./chat-effort-picker.tsx";
 import { installChatComposerPickerDismissal } from "./chat-picker-overlay.ts";
 
 let host: HTMLDivElement | undefined;
@@ -172,7 +172,9 @@ describe("effort selection", () => {
       .toBe(true);
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => details.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
     await userEvent.keyboard("{Enter}");
+    await ChatEffortPickerPanel.preload();
     const range = () => host!.querySelector<HTMLInputElement>("input[type=range]");
     await expect.poll(() => range()?.checkVisibility()).toBe(true);
     await userEvent.keyboard(

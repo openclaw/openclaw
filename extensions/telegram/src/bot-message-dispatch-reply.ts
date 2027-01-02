@@ -59,6 +59,7 @@ import type {
   TelegramDispatchTurn as Turn,
   TelegramReplyStateSlice,
 } from "./bot-message-dispatch.types.js";
+import { filterTelegramQuestionContext } from "./bot/delivery.hooks.js";
 import {
   appendTelegramDroppedControlFallback,
   resolveTelegramInlineButtons,
@@ -220,12 +221,12 @@ async function settleTerminalNoVisibleDelivery(
 
 export async function adoptProgressDraft(
   turn: Turn,
-  payload: ReplyPayload,
+  payload: ReplyPayload | undefined,
   info: Parameters<NonNullable<Deliver>>[1],
 ): Promise<boolean> {
   if (
     info.kind !== "final" ||
-    payload.isError === true ||
+    payload?.isError === true ||
     typeof info.adoptProgressDraft !== "function"
   ) {
     return false;
@@ -237,6 +238,7 @@ export async function adoptProgressDraft(
   }
   await info.onPlatformSendDispatch?.();
   if (
+    payload &&
     !turn.progressCompositor.isVisible &&
     !turn.progressCompositor.hasStarted &&
     (turn.progressCompositor.hasStatusHeadline ||
@@ -247,6 +249,9 @@ export async function adoptProgressDraft(
     await turn.progressCompositor.start();
   }
   if (!turn.progressCompositor.isVisible || turn.isSuperseded()) {
+    return false;
+  }
+  if (!payload && (!Number.isFinite(stream.messageId()) || !stream.lastDeliveredText())) {
     return false;
   }
   turn.progressCompositor.cancel();
@@ -271,7 +276,9 @@ export async function adoptProgressDraft(
   turn.finalHandoff = "progress-continuation";
   resetLaneState(turn, turn.answerLane);
   resetReasoningStepState(turn);
-  turn.deliveryState.markDelivered();
+  if (payload) {
+    turn.deliveryState.markDelivered();
+  }
   return true;
 }
 export async function deliverReply(
@@ -298,6 +305,9 @@ async function deliverReplyWithNormalization(
 ): Promise<LivePreviewDeliveryResult> {
   if (turn.isSuperseded()) {
     return await settleTerminalNoVisibleDelivery(turn, info, { abandonBufferedFinal: true });
+  }
+  if (info.kind === "final") {
+    turn.pendingQuestionContext = undefined;
   }
   let payload = incomingPayload;
   if (info.participant && (payload.text || payload.mediaUrl || payload.mediaUrls?.length)) {
@@ -452,6 +462,38 @@ async function deliverReplyWithNormalization(
       const verbose = await turn.verboseProgressActive();
       if (turn.isSuperseded()) {
         return await settleTerminalNoVisibleDelivery(turn, info, { abandonBufferedFinal: true });
+      }
+      if (effectivePayload.channelData?.askUser !== undefined && turn.pendingQuestionContext) {
+        const contextPayload = normalizeDeliveryPayload(turn, {
+          text: turn.pendingQuestionContext,
+        });
+        turn.pendingQuestionContext = undefined;
+        const filteredContext =
+          contextPayload &&
+          (await filterTelegramQuestionContext(
+            contextPayload,
+            turn.context.ctxPayload,
+            turn.transcriptMirrorRunId,
+          ));
+        if (filteredContext && hasOutboundReplyContent(filteredContext)) {
+          const normalizedContext = normalizePreparedDeliveryPayload(turn, filteredContext);
+          try {
+            const contextDelivery = await turn.deliverLaneText({
+              laneName: "answer",
+              text: normalizedContext.text ?? "",
+              payload: normalizedContext,
+              infoKind: "tool",
+              finalizePreview: true,
+              onPlatformSendDispatch: info.onPlatformSendDispatch,
+              assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
+            });
+            await handlePreviewFinalizedResult(turn, contextDelivery, normalizedContext);
+          } catch {
+            turn.runtime.error?.(
+              "telegram question context delivery failed; continuing with question",
+            );
+          }
+        }
       }
       if (verbose) {
         const delivery = await sendPayload(

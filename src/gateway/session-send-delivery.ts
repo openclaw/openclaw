@@ -15,6 +15,7 @@ type SessionSendDelivery = {
   target: SessionSendDeliveryEndpoint;
   sandboxed: boolean;
   message: string;
+  oneWay?: boolean;
 };
 
 type Admission = { delivery: SessionSendDelivery };

@@ -2,11 +2,12 @@ import path from "node:path";
 import { createAbortError, isAbortError } from "../../infra/abort-signal.js";
 import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-install.js";
 import { AGENT_GIT_SANDBOX_BIN, AGENT_GIT_SANDBOX_SCRIPT } from "../../infra/agent-git-shim.js";
-import { createContainerEnvFile } from "../../infra/container-env-file.js";
+import { createContainerEnvFile, withContainerEnvFile } from "../../infra/container-env-file.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { carryShellScript, SHELL_SCRIPT_ENV } from "../../infra/shell-script-carrier.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import { buildSandboxEnv } from "../bash-tools.shared.js";
 import { buildGitHubExecLaunchArgv } from "../github-exec-launch.js";
 import { CLEARED_GITHUB_CREDENTIALS } from "../github-host.js";
 import type { PreparedGitHubToolEnvironment } from "../github-tool-identity.types.js";
@@ -54,6 +55,7 @@ import {
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
 import type { SandboxRegistryEntry } from "./registry.js";
+import { bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
 
@@ -165,9 +167,10 @@ async function createContainerSandboxBackend(
       const run = async (
         command: SandboxBackendCommandParams,
         assertCommandCurrent?: () => void,
+        execFlags: string[] = [],
       ) => {
         if (boundEngine.id === "docker") {
-          await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
+          await validateSandboxContainerEngineTarget(boundEngine, engineTarget, command.signal);
         }
         assertCommandCurrent?.();
         return execContainerRaw(
@@ -175,6 +178,7 @@ async function createContainerSandboxBackend(
           [
             "exec",
             "-i",
+            ...execFlags,
             containerId,
             "sh",
             "-c",
@@ -199,6 +203,46 @@ async function createContainerSandboxBackend(
       if (prepareGit) {
         await run({ script: prepareGit }, assertCurrent);
       }
+      const containerCommand = (
+        requestedEnv: Record<string, string>,
+        identity?: PreparedGitHubToolEnvironment,
+      ) => {
+        const env: Record<string, string> = identity
+          ? {
+              ...scratchEnv,
+              ...requestedEnv,
+              ...identity.credentialScrubEnv,
+              ...identity.localIdentityEnv,
+              GH_CONFIG_DIR: SANDBOX_GITHUB_CONFIG_DIR,
+            }
+          : { ...scratchEnv, ...requestedEnv };
+        const { PATH: requestedPath, ...containerEnv } = env;
+        const prependPath = [gitBinDir, requestedPath].filter(Boolean).join(":");
+        if (prependPath) {
+          containerEnv.OPENCLAW_PREPEND_PATH = prependPath;
+        }
+        const pathExport = prependPath
+          ? 'export PATH="${OPENCLAW_PREPEND_PATH}:$PATH"; unset OPENCLAW_PREPEND_PATH; '
+          : "";
+        const defaults = (["TMPDIR", "TMP", "TEMP"] as const).filter(
+          (key) => configuredEnv?.[key] === undefined && requestedEnv[key] === undefined,
+        );
+        const fallback =
+          tempDir !== "/tmp" && defaults.length > 0
+            ? `if (
+  d="$${defaults[0]}"
+  while [ ! -e "$d" ] && [ ! -L "$d" ]; do
+    case "$d" in */*) d=\${d%/*} ;; *) exit 1 ;; esac
+    [ -n "$d" ] || d=/
+  done
+  [ -d "$d" ] && { [ ! -w "$d" ] || [ ! -x "$d" ]; }
+); then export ${defaults.map((key) => `${key}=/tmp`).join(" ")}; fi; `
+            : "";
+        return {
+          containerEnv,
+          scriptPrefix: `${pathExport}${fallback}mkdir -p -- "$TMPDIR" || exit; `,
+        };
+      };
       const handle: SandboxBackendHandle = {
         ...describeContainerSandboxBackend(boundEngine.id, containerName, params.cfg.docker),
         async buildExecSpec({ command, workdir, env: requestedEnv, usePty, stdin }) {
@@ -212,20 +256,7 @@ async function createContainerSandboxBackend(
               ? await (await import("../shell-utils.js")).getShellConfig()
               : undefined;
           assertCurrent();
-          const env: Record<string, string> = identity
-            ? {
-                ...scratchEnv,
-                ...requestedEnv,
-                ...identity.credentialScrubEnv,
-                ...identity.localIdentityEnv,
-                GH_CONFIG_DIR: SANDBOX_GITHUB_CONFIG_DIR,
-              }
-            : { ...scratchEnv, ...requestedEnv };
-          const { PATH: requestedPath, ...containerEnv } = env;
-          const prependPath = [gitBinDir, requestedPath].filter(Boolean).join(":");
-          if (prependPath) {
-            containerEnv.OPENCLAW_PREPEND_PATH = prependPath;
-          }
+          const { containerEnv, scriptPrefix } = containerCommand(requestedEnv, identity);
           const envFile = await createContainerEnvFile(containerEnv);
           try {
             await stateGuard?.prepareHost?.();
@@ -244,23 +275,6 @@ async function createContainerSandboxBackend(
                 ...Object.keys(CLEARED_GITHUB_CREDENTIALS).flatMap((name) => ["--env", name]),
               );
             }
-            const pathExport = prependPath
-              ? 'export PATH="${OPENCLAW_PREPEND_PATH}:$PATH"; unset OPENCLAW_PREPEND_PATH; '
-              : "";
-            const defaults = (["TMPDIR", "TMP", "TEMP"] as const).filter(
-              (key) => configuredEnv?.[key] === undefined && requestedEnv[key] === undefined,
-            );
-            const fallback =
-              tempDir !== "/tmp" && defaults.length > 0
-                ? `if (
-  d="$${defaults[0]}"
-  while [ ! -e "$d" ] && [ ! -L "$d" ]; do
-    case "$d" in */*) d=\${d%/*} ;; *) exit 1 ;; esac
-    [ -n "$d" ] || d=/
-  done
-  [ -d "$d" ] && { [ ! -w "$d" ] || [ ! -x "$d" ]; }
-); then export ${defaults.map((key) => `${key}=/tmp`).join(" ")}; fi; `
-                : "";
             const hostEnv = { ...(boundEngine.baseEnv ?? process.env) };
             stripGatewayAllocatorEnv(hostEnv);
             argv.push("--env", SHELL_SCRIPT_ENV);
@@ -268,11 +282,7 @@ async function createContainerSandboxBackend(
               containerId,
               "/bin/sh",
               "-lc",
-              carryShellScript(
-                "/bin/sh",
-                `${pathExport}${fallback}mkdir -p -- "$TMPDIR" || exit; ${command}`,
-                hostEnv,
-              ),
+              carryShellScript("/bin/sh", `${scriptPrefix}${command}`, hostEnv),
             );
             return {
               argv: githubProfileDir
@@ -358,6 +368,38 @@ async function createContainerSandboxBackend(
         );
         return bridge;
       };
+      bindSandboxSkillRuntimeOwner(handle, {
+        engine: boundEngine,
+        targetKey: engineTarget?.key ?? boundEngine.id,
+        containerId,
+        mountPlan,
+        containerOnlyMounts,
+        runRuntimeProbe: ({ script, args, pathPrepend, ...options }) => {
+          const { containerEnv, scriptPrefix } = containerCommand(
+            buildSandboxEnv({
+              containerWorkdir: defaultWorkdir,
+              sandboxEnv: configuredEnv,
+              pathPrepend,
+            }),
+          );
+          return withContainerEnvFile(containerEnv, (file) =>
+            run(
+              {
+                ...options,
+                script:
+                  'probe=$1; shift; exec /bin/sh -lc "$probe" openclaw-skill-probe "$PATH" "$@" 3>&1 >/dev/null',
+                args: [
+                  "exec 1>&3 3>&-; imagePath=$1; shift; " + scriptPrefix + script,
+                  ...(args ?? []),
+                ],
+              },
+              assertCurrent,
+              ["-w", defaultWorkdir, "--env-file", file],
+            ),
+          );
+        },
+        assertCurrent,
+      });
       if (boundEngine.id === "docker") {
         dockerSandboxReadiness.set(handle, (signal) =>
           dockerSandboxIsStopped(boundEngine, containerId, signal, dockerTarget?.endpoint),

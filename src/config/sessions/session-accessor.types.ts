@@ -26,7 +26,7 @@ import type {
   SessionTranscriptTurnLifecyclePatch,
 } from "./session-transcript-turn-lifecycle.types.js";
 import type { ResolvedSessionMaintenanceConfig } from "./store-maintenance.js";
-import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import type { RecordingLeaf, TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionAccessScope = {
@@ -229,7 +229,7 @@ export type TranscriptMessageAppendOptions<TMessage> = {
     source?: SessionSourceAssertion;
   };
   expectedTranscript?: SessionTranscriptContextVersion;
-  recordingLeaf?: string | null;
+  recordingLeaf?: RecordingLeaf;
   appendIntent?: "active-branch";
   config?: OpenClawConfig;
   cwd?: string;
@@ -239,9 +239,9 @@ export type TranscriptMessageAppendOptions<TMessage> = {
   now?: number;
   eventId?: string;
   parentId?: string | null;
-  /** @deprecated Use preparation.prepareMessage. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use preparation.prepareMessage. Removal is pending until published plugins have migrated. */
   prepareMessageAfterIdempotencyCheck?: (message: TMessage) => TMessage | undefined;
-  /** @deprecated Use preparation.source. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use preparation.source. Removal is pending until published plugins have migrated. */
   beforeFreshMessageCommit?: () => void;
   useRawWhenLinear?: boolean;
 };
@@ -295,7 +295,7 @@ export type LockedTranscriptMessageAppendOptions<TMessage> = Omit<
   TranscriptMessageAppendOptions<TMessage>,
   "prepareMessageAfterIdempotencyCheck"
 > & {
-  /** @deprecated Use preparation.prepareMessage. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use preparation.prepareMessage. Removal is pending until published plugins have migrated. */
   prepareMessageAfterIdempotencyCheck?: (message: TMessage) => TMessage | undefined;
   prepareMessageAfterIdempotencyCheckAsync?: (message: TMessage) => Promise<TMessage | undefined>;
 };
@@ -335,8 +335,10 @@ export type SessionTranscriptTurnPersistOptions = {
   messages: readonly SessionTranscriptTurnMessageAppend[];
   /** Saves all messages or none. Requires expectedSessionId. */
   atomicGroup?: boolean;
+  /** Lets this save share a transaction with other waiting chats. */
+  groupCommit?: true;
   /** Live assistant stream items that the saved assistant text replaces on screen. */
-  assistantItemIds?: readonly string[];
+  assistantItemIds?: readonly string[] | ((message: unknown) => readonly string[] | undefined);
   runId?: string;
   onMessageCommitted?: (
     result: TranscriptMessageAppendResult<unknown>,

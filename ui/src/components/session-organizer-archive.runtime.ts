@@ -120,7 +120,9 @@ async function collectArchiveTree(
     if (visited.has(row.key)) {
       continue;
     }
-    const persistent = !isSubagentSessionKey(row.key);
+    const persistent =
+      !isSubagentSessionKey(row.key) &&
+      (ancestors.length === 0 || row.createdSurface !== "side-chat");
     if (
       row.archived ||
       (persistent && ancestors.length > 0 && (row.sidebarRoot || row.category?.trim()))
@@ -394,7 +396,6 @@ function archiveAutomationRequest(
   scope: SessionArchiveConfirmScope,
 ) {
   return {
-    action: "archive" as const,
     sessions,
     gateway: scope.gateway,
     selectedAgentId: scope.selectedAgentId,

@@ -47,7 +47,7 @@ function deferred<T>(fallback: T) {
 const gate = () => deferred<void>(undefined);
 
 async function openDraft(page: CronTestPage, prompt: string) {
-  click(page, testId("cron-new-task"));
+  (await waitForElement(page, testId("cron-new-task"))).click();
   await import("./view-detail.tsx");
   await waitForElement(page, "fieldset.cron-editor");
   fillInput(page, "#cron-payload-text", prompt);

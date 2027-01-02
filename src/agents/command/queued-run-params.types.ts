@@ -73,6 +73,7 @@ export type QueuedAgentRunParams = {
   authProfileIdSource?: "auto" | "user";
   verboseLevel?: VerboseLevel;
   reasoningLevel?: ReasoningLevel;
+  reasoningForJobOnly?: boolean;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   silentReplyPromptMode?: SilentReplyPromptMode;

@@ -28,8 +28,9 @@ TELEGRAM_E2E_SKILL_DIR="${TELEGRAM_E2E_SKILL_DIR:-$PWD/.agents/skills/telegram-e
 export TELEGRAM_E2E_SKILL_DIR
 ```
 
-Verify `node`, `uv`, and a dependency-ready runtime for the exact ref before
-leasing a credential. The runner uses built `dist/entry.js`; `--source-gateway`
+Verify Node, `tar`, and the built code for the exact ref. [Prepare and probe
+the pinned TDLib runtime](features/runtime-reference.md#manual-driver-operation)
+before leasing a credential. The runner uses built `dist/entry.js`; `--source-gateway`
 uses the repository's development launcher when a dependency-ready source run
 is appropriate. It runs core and the Telegram plugin from TypeScript source;
 other plugins, including the model provider, use built output when it exists,

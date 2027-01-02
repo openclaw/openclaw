@@ -8,6 +8,7 @@ export const databaseWorkerExtensionTestRoots = [
 
 export const databaseWorkerExtensionTestFiles = [
   "extensions/file-transfer/src/workspace-service.test.ts",
+  "extensions/openshell/src/backend.exec-workdir.test.ts",
   "extensions/openshell/src/backend.memory-resource.test.ts",
   "extensions/google/research-gateway.test.ts",
   "extensions/deep-research/src/jobs.test.ts",
@@ -355,6 +356,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/run-attempt.steering-authority.test.ts",
   "extensions/codex/src/app-server/run-attempt.steering-media.test.ts",
   "extensions/codex/src/app-server/run-attempt.steering-settlement.test.ts",
+  "extensions/codex/src/app-server/run-attempt.turn-history.test.ts",
   "extensions/codex/src/app-server/run-attempt.transcript-retention.test.ts",
   "extensions/codex/src/app-server/run-attempt.turn-watches.test.ts",
   "extensions/codex/src/app-server/run-attempt.warnings.test.ts",
@@ -462,6 +464,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/matrix/src/matrix/sdk/client-discovery-recovery.test.ts",
   "extensions/matrix/src/matrix/sdk/client-real-snapshot-custody.test.ts",
   "extensions/matrix/src/matrix/sdk/idb-persistence.test.ts",
+  "extensions/matrix/src/matrix/sdk/key-backup-authority.integration.test.ts",
   "extensions/matrix/src/matrix/sdk/live-room-readiness.test.ts",
   "extensions/matrix/src/matrix/sdk/recovery-key-store.test.ts",
   "extensions/matrix/src/matrix/thread-bindings.test.ts",
@@ -557,6 +560,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/telegram/src/telegram-ingress-callback.integration.test.ts",
   "extensions/telegram/src/telegram-ingress-spool.test.ts",
   "extensions/telegram/src/thread-bindings.test.ts",
+  "extensions/telegram/src/topic-continuation.test.ts",
   "extensions/telegram/src/topic-name-cache.test.ts",
   "extensions/telegram/src/transport-payload.test.ts",
   "extensions/telegram/src/update-offset-store.test.ts",

@@ -460,6 +460,18 @@ describe("gateway-cli coverage", () => {
     },
   );
 
+  it("warns about ignored stability output without changing JSON events", async () => {
+    const snapshot = { events: [{ seq: 1 }] };
+    callGateway.mockResolvedValueOnce(snapshot);
+
+    await runGatewayCommand(["stability", "--output", "report.zip", "--json"]);
+
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(runtimeErrors).toEqual([
+      "Warning: --output is ignored without --export. Add --export to write a ZIP file.",
+    ]);
+  });
+
   it.each([8, 9, 11])("reports omitted types for a stability summary of %i types", async (size) => {
     const byType = Object.fromEntries(Array.from({ length: size }, (_, i) => [`event.${i}`, 1]));
     callGateway.mockResolvedValue({

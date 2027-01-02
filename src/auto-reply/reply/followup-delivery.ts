@@ -213,10 +213,12 @@ export async function resolveFollowupDeliveryDecision(params: {
     authoredSilence,
     pendingContinuation,
     automationNoChange,
+    joinedAnswerOnly,
     reasoningPayloadsEnabled,
   } = resolveAutomationReplyState(execution.outcome, {
     opts,
     terminalFailurePayload: accounting.terminalFailurePayload,
+    replyOperation: turn.operation,
   });
   const directBlockDeliveries = execution.outcome.directBlockDeliveries;
   const sourceReplyDelivery = resolveSourceReplyDelivery(
@@ -228,15 +230,53 @@ export async function resolveFollowupDeliveryDecision(params: {
     }),
   );
   let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
+  const waitingStatusParams = {
+    completion,
+    continuationPending: result.meta?.continuationPending === true,
+    mediaContinuation:
+      result.meta?.continuationPending === true &&
+      !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
+    yielded: result.meta?.yielded === true,
+    yieldAcknowledgment: result.meta?.yieldAcknowledgment,
+    runId: execution.runId,
+    hasVisibleMessageDelivery:
+      hasCommittedSourceReplyDeliveryEvidence(result) ||
+      hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
+      result.didSendDeterministicApprovalPrompt === true,
+    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
+  };
+  const waitingStatusPayload = terminalRunFailed
+    ? undefined
+    : buildWaitingStatusPayload(waitingStatusParams);
+  const suppress = async (reason: "silent" | "message-tool-only") => {
+    if (!terminalRunFailed && pendingContinuation && opts?.adoptContinuationProgressDraft) {
+      await attachWaitingStatusProgressContinuation({
+        adoptContinuationProgressDraft: opts.adoptContinuationProgressDraft,
+        runId: execution.runId,
+        acceptedSessionSpawns: result.acceptedSessionSpawns,
+        operation: turn.operation,
+      });
+    }
+    return { kind: "suppress" as const, reason };
+  };
+  if (waitingStatusPayload) {
+    await attachWaitingStatusProgressContinuation({
+      payload: waitingStatusPayload,
+      runId: execution.runId,
+      acceptedSessionSpawns: result.acceptedSessionSpawns,
+      operation: turn.operation,
+    });
+  }
   const quietFinal =
     (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
     accounting.payloadArray,
     automationNoChange,
     authoredSilence,
+    joinedAnswerOnly,
   );
   if (quietFinal && sourcePayloads.length === 0) {
-    return { kind: "suppress" as const, reason: "silent" as const };
+    return suppress("silent");
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
@@ -310,32 +350,6 @@ export async function resolveFollowupDeliveryDecision(params: {
     turn.operation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
     opts?.onAgentRunTerminalOutcome?.("failed");
   }
-  const waitingStatusParams = {
-    completion,
-    continuationPending: result.meta?.continuationPending === true,
-    mediaContinuation:
-      result.meta?.continuationPending === true &&
-      !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
-    yielded: result.meta?.yielded === true,
-    yieldAcknowledgment: result.meta?.yieldAcknowledgment,
-    runId: execution.runId,
-    hasVisibleMessageDelivery:
-      hasCommittedSourceReplyDeliveryEvidence(result) ||
-      hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
-      result.didSendDeterministicApprovalPrompt === true,
-    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
-  };
-  const waitingStatusPayload = terminalRunFailed
-    ? undefined
-    : buildWaitingStatusPayload(waitingStatusParams);
-  if (waitingStatusPayload) {
-    await attachWaitingStatusProgressContinuation({
-      payload: waitingStatusPayload,
-      runId: execution.runId,
-      acceptedSessionSpawns: result.acceptedSessionSpawns,
-      operation: turn.operation,
-    });
-  }
   const fallbackPayload = terminalRunFailed
     ? accounting.terminalFailurePayload &&
       isInteractive &&
@@ -402,15 +416,19 @@ export async function resolveFollowupDeliveryDecision(params: {
       (payload) => getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true,
     );
     if (payloads.length === 0) {
-      return { kind: "suppress" as const, reason: "message-tool-only" as const };
+      return suppress("message-tool-only");
     }
   }
   if (execution.outcome.automation) {
-    payloads = retainAutomationReasoningWithFinal(payloads);
+    payloads = retainAutomationReasoningWithFinal(
+      payloads,
+      turn.queued.run.reasoningForJobOnly,
+      turn.operation,
+    );
   }
   return payloads.length > 0
     ? { kind: "deliver" as const, payloads, resolved: runtimeResolved }
-    : { kind: "suppress" as const, reason: "silent" as const };
+    : suppress("silent");
 }
 
 export async function deliverFollowupDecision(params: {

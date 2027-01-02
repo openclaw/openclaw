@@ -307,6 +307,37 @@ describe("models cli", () => {
   });
 
   it.each([
+    ["models", "accounts", "--json"],
+    ["models", "--json", "accounts"],
+  ])("reports a missing account subcommand as JSON for %j", async (...argv) => {
+    const help = vi.fn();
+    const program = new Command()
+      .enablePositionalOptions()
+      .exitOverride()
+      .configureOutput({ writeOut: help });
+    registerModelsCli(program);
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const originalExitCode = process.exitCode;
+    try {
+      await program.parseAsync(argv, { from: "user" });
+      expect(help).not.toHaveBeenCalled();
+      expect(writeJson).toHaveBeenCalledWith(
+        {
+          ok: false,
+          error: {
+            type: "cli_error",
+            message: expect.stringContaining("models accounts --help"),
+          },
+        },
+        2,
+      );
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it.each([
     ["use personal-account", { action: "use", authProfileId: "personal-account" }],
     ["clear-default anthropic", { action: "clear-default", provider: "anthropic" }],
   ] as const)("resolves personal-account Gateway options for %s", async (args, expected) => {
@@ -446,36 +477,85 @@ describe("models cli", () => {
     },
   );
 
-  it.each(["", "help"])("prints help for models aliases %s", async (subcommand) => {
-    const previousExitCode = process.exitCode;
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const program = new Command()
-      .name("openclaw")
-      .exitOverride()
-      .configureOutput({
-        writeOut: (text) => stdout.push(text),
-        writeErr: (text) => stderr.push(text),
-      });
-    registerModelsCli(program);
-    try {
-      process.exitCode = subcommand ? undefined : 1;
-      const parsed = program.parseAsync(
-        subcommand ? ["models", "aliases", subcommand] : ["models", "aliases"],
-        { from: "user" },
-      );
-      if (subcommand) {
-        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
-      } else {
-        await parsed;
-        expect(process.exitCode).toBe(0);
+  const fallbackMocks = [
+    "listFallbacksCommand",
+    "changeFallbacksCommand",
+    "clearFallbacksCommand",
+  ] as const;
+  it.each([
+    { group: "aliases", subcommand: "", notCalled: ["modelsAliasesListCommand"] },
+    { group: "aliases", subcommand: "help", notCalled: ["modelsAliasesListCommand"] },
+    { group: "fallbacks", subcommand: "", notCalled: fallbackMocks },
+    { group: "fallbacks", subcommand: "help", notCalled: fallbackMocks },
+    { group: "image-fallbacks", subcommand: "", notCalled: fallbackMocks },
+    { group: "image-fallbacks", subcommand: "help", notCalled: fallbackMocks },
+  ] as const)(
+    "prints help for models $group $subcommand",
+    async ({ group, subcommand, notCalled }) => {
+      const previousExitCode = process.exitCode;
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      const program = new Command()
+        .name("openclaw")
+        .exitOverride()
+        .configureOutput({
+          writeOut: (text) => stdout.push(text),
+          writeErr: (text) => stderr.push(text),
+        });
+      registerModelsCli(program);
+      try {
+        process.exitCode = subcommand ? undefined : 1;
+        const parsed = program.parseAsync(
+          subcommand ? ["models", group, subcommand] : ["models", group],
+          { from: "user" },
+        );
+        if (subcommand) {
+          await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+        } else {
+          await parsed;
+          expect(process.exitCode).toBe(0);
+        }
+        expect(stdout.join("")).toContain(`Usage: openclaw models ${group} [options] [command]`);
+        expect(stdout.join("")).toContain("  help [command]");
+        expect(stderr).toEqual([]);
+        for (const name of notCalled) {
+          expect(mocks[name]).not.toHaveBeenCalled();
+        }
+      } finally {
+        process.exitCode = previousExitCode;
       }
-      expect(stdout.join("")).toContain("Usage: openclaw models aliases [options] [command]");
-      expect(stdout.join("")).toContain("  help [command]");
-      expect(stderr).toEqual([]);
-      expect(mocks.modelsAliasesListCommand).not.toHaveBeenCalled();
-    } finally {
-      process.exitCode = previousExitCode;
-    }
-  });
+    },
+  );
+
+  it.each(["fallbacks", "image-fallbacks"])(
+    "rejects --agent on bare models %s without printing help",
+    async (group) => {
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      const program = new Command()
+        .name("openclaw")
+        .enablePositionalOptions()
+        .exitOverride()
+        .configureOutput({
+          writeOut: (text) => stdout.push(text),
+          writeErr: (text) => stderr.push(text),
+        });
+      registerModelsCli(program);
+      const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+        throw new ExitError(code);
+      });
+      await expect(
+        program.parseAsync(["models", "--agent", "other-person", group], { from: "user" }),
+      ).rejects.toMatchObject({ code: 1 });
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining(`openclaw models ${group} does not support --agent`),
+      );
+      expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+      expect(stdout).toEqual([]);
+      expect(mocks.listFallbacksCommand).not.toHaveBeenCalled();
+      expect(mocks.changeFallbacksCommand).not.toHaveBeenCalled();
+      expect(mocks.clearFallbacksCommand).not.toHaveBeenCalled();
+    },
+  );
 });

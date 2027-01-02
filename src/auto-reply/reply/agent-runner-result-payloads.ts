@@ -169,8 +169,9 @@ export async function prepareReplyAgentPayloads(state: {
     authoredSilence,
     pendingContinuation,
     automationNoChange,
+    joinedAnswerOnly,
     reasoningPayloadsEnabled,
-  } = resolveAutomationReplyState(context.execution, { opts });
+  } = resolveAutomationReplyState(context.execution, { opts, replyOperation });
   const strandedFinal =
     successfulTerminal &&
     runResult.meta?.terminalReply?.disposition === "empty" &&
@@ -210,7 +211,6 @@ export async function prepareReplyAgentPayloads(state: {
   });
   const sourceReplyDelivery = resolveSourceReplyDelivery(runResult, terminalReplyDelivery);
   let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
-  const explicitSilence = completion.outcome === "silent";
   if (replyOperationRunState) {
     replyOperationRunState.replyCompletion = completion;
   }
@@ -385,20 +385,24 @@ export async function prepareReplyAgentPayloads(state: {
       opts?.onAgentRunTerminalOutcome?.("failed");
     }
   };
-  const quietContinuation = completion.outcome === "pending" && !waitingStatusPayload;
-  if (explicitSilence || quietContinuation) {
-    await prepareWaitingStatusContinuation({ context, owner: continuationOwner });
-  }
   const finishEmptyReply = async () => {
     recordMissingReply();
     if (completion.outcome === "silent" || completion.outcome === "blocked") {
       opts?.onDeliberateSilentTerminalReply?.();
     }
+    const failure = await returnSilentFallbackFailureIfNeeded();
+    const diagnostic = failure ? undefined : buildStrandedRetryMissingDeliveryDiagnostic();
+    await prepareWaitingStatusContinuation({
+      context,
+      owner: continuationOwner,
+      adoptContinuationProgressDraft:
+        pendingContinuation && !failure && !diagnostic && completion.outcome !== "delivered"
+          ? opts?.adoptContinuationProgressDraft
+          : undefined,
+    });
     return {
       kind: "return" as const,
-      value:
-        (await returnSilentFallbackFailureIfNeeded()) ??
-        returnWithQueuedFollowupDrain(buildStrandedRetryMissingDeliveryDiagnostic()),
+      value: failure ?? returnWithQueuedFollowupDrain(diagnostic),
     };
   };
   const providerPolicyRetry = runResult.meta?.executionTrace?.providerPolicyRetry;
@@ -541,6 +545,7 @@ export async function prepareReplyAgentPayloads(state: {
     payloadArray,
     automationNoChange,
     quietFinal,
+    joinedAnswerOnly,
   );
   if (
     (quietFinal && sourcePayloads.length === 0) ||
@@ -560,7 +565,11 @@ export async function prepareReplyAgentPayloads(state: {
   ).filter(isPayloadLaneEnabled);
   let replyPayloads = await buildFinalPayloads(payloadCandidates);
   if (context.execution.automation) {
-    replyPayloads = retainAutomationReasoningWithFinal(replyPayloads);
+    replyPayloads = retainAutomationReasoningWithFinal(
+      replyPayloads,
+      followupRun.run.reasoningForJobOnly,
+      replyOperation,
+    );
   }
   if (sourceReplyDelivery !== "delivered" && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
@@ -616,7 +625,10 @@ export async function prepareReplyAgentPayloads(state: {
   });
 
   const hasVisibleReplyPayload = replyPayloads.some(
-    (payload) => payload.isError || !isReplyPayloadStatusNotice(payload),
+    (payload) =>
+      payload.isError ||
+      getReplyPayloadMetadata(payload)?.blockReplyTimeout ||
+      !isReplyPayloadStatusNotice(payload),
   );
   if (
     !strandedFinal &&
@@ -658,13 +670,11 @@ export async function prepareReplyAgentPayloads(state: {
   const statusPayload = guardedReplyPayloads.find(
     (payload) => getReplyPayloadMetadata(payload)?.continuationStatus === true,
   );
-  if (!explicitSilence && !quietContinuation) {
-    await prepareWaitingStatusContinuation({
-      context,
-      owner: continuationOwner,
-      payload: statusPayload,
-    });
-  }
+  await prepareWaitingStatusContinuation({
+    context,
+    owner: continuationOwner,
+    payload: statusPayload,
+  });
   await signalTypingIfNeeded(guardedReplyPayloads, typingSignals);
 
   const responseUsageSessionRaw =
