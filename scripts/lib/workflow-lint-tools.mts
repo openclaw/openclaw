@@ -857,16 +857,28 @@ export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) 
 
 const pythonLauncher = /^python(?:\d+(?:\.\d+)?)?t?$/u;
 
+export function isWindowsVenvLauncherLink(file: string) {
+  const dir = dirname(file);
+  const launcher = join(dir, "pythonw.exe");
+  return (
+    basename(dir) === "Scripts" &&
+    /^pythonw3(?:\.\d+t)?\.exe$/u.test(basename(file)) &&
+    readlinkSync(file) === "pythonw.exe" &&
+    lstatSync(launcher, { throwIfNoEntry: false })?.isFile() === true &&
+    realpathSync(file) === launcher
+  );
+}
+
 function protectedVenvLink(checkout: string, file: string) {
   const bin = dirname(file);
   const env = dirname(bin);
-  if (
-    process.platform === "win32" ||
-    dirname(env) !== checkout ||
-    !basename(env).startsWith("py_env-") ||
-    basename(bin) !== "bin" ||
-    !pythonLauncher.test(basename(file))
-  ) {
+  if (dirname(env) !== checkout || !basename(env).startsWith("py_env-")) {
+    return false;
+  }
+  if (process.platform === "win32") {
+    return isWindowsVenvLauncherLink(file);
+  }
+  if (basename(bin) !== "bin" || !pythonLauncher.test(basename(file))) {
     return false;
   }
   const link = readlinkSync(file);

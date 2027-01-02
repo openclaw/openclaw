@@ -420,7 +420,10 @@ the checker still verifies all candidate environments.
 
 For active hooks the checker verifies the files in the script
 or environment tree. A Python virtual environment can link to a protected
-interpreter or the matching interpreter installed on PATH.
+interpreter or the matching interpreter installed on PATH. On Windows the
+checker accepts [virtualenv's windowed Python aliases](https://github.com/pypa/virtualenv/blob/21.19.0/src/virtualenv/create/via_global_ref/builtin/cpython/common.py#L79-L85)
+only when they point directly to a regular `pythonw.exe` in the same verified
+`Scripts` directory.
 The checker resolves YAML merges before selecting hooks and preserves the runner's
 interpretation of filters such as `files: 0129`. It asks for the `pre-commit`
 stage explicitly. A hook restricted to `pre-push` cannot satisfy this check.

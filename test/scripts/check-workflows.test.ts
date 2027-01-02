@@ -25,6 +25,7 @@ import {
   goActionlint,
   hasPrekPackage,
   installedPrek,
+  isWindowsVenvLauncherLink,
   withConfiguredHook,
   preparePrekConfig,
   pinnedActionlintBuild,
@@ -1516,6 +1517,28 @@ describe("check-workflows", () => {
     );
     expect(windowsGoCommandSuffixes(".cmd;dir\\file")).toBeUndefined();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "accepts only direct local virtualenv windowed launcher links",
+    () => {
+      const dir = path.join(realpathSync(tempDirs.make("windows-venv-")), "Scripts");
+      mkdirSync(dir);
+      const launcher = path.join(dir, "pythonw.exe");
+      const alias = path.join(dir, "pythonw3.exe");
+      writeFileSync(launcher, "");
+      for (const target of ["pythonw.exe", "../pythonw.exe", launcher, "other.exe"]) {
+        symlinkSync(target, alias);
+        expect(isWindowsVenvLauncherLink(alias)).toBe(target === "pythonw.exe");
+        rmSync(alias);
+      }
+      symlinkSync("pythonw.exe", alias);
+      rmSync(launcher);
+      expect(isWindowsVenvLauncherLink(alias)).toBe(false);
+      writeFileSync(path.join(dir, "other.exe"), "");
+      symlinkSync("other.exe", launcher);
+      expect(isWindowsVenvLauncherLink(alias)).toBe(false);
+    },
+  );
 
   it("allows protected Windows tool stores and checks who can replace them", () => {
     const acl = {
