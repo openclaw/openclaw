@@ -130,10 +130,15 @@ export async function ensureSandboxWorkspaceLayout(
     "skills",
   );
   let runtimeRequired = false;
-  async function syncSandboxSkillsToWorkspace(
-    backend?: SandboxBackendHandle,
-    onQualified?: (qualified: SyncedSkillGeneration[]) => void,
-  ): Promise<SandboxSkillDelivery> {
+  async function syncSandboxSkillsToWorkspace({
+    backend,
+    onQualified,
+    seedReleased,
+  }: {
+    backend?: SandboxBackendHandle;
+    onQualified?: (qualified: SyncedSkillGeneration[]) => void;
+    seedReleased?: boolean;
+  } = {}): Promise<SandboxSkillDelivery> {
     using syncPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.skills");
     let skillsSelectionBound = false;
     const pending = new Map<string, string>();
@@ -188,6 +193,7 @@ export async function ensureSandboxWorkspaceLayout(
           pathPrepend,
           guestSkillsDir,
           contextKey,
+          seedReleased,
           signal: params.abortSignal,
           onQualified,
           onPending: (reason: string, skillName: string) => {
@@ -269,16 +275,26 @@ export async function ensureSandboxWorkspaceLayout(
       ? {
           completeSkillRuntime: async (backend: SandboxBackendHandle, setupUse?: () => void) => {
             if (!containerSkills && !backend.skillRuntimeTransport) {
-              return syncedSkills.skillsPending
-                ? {
-                    ...syncedSkills,
-                    skillsPending: `Update the sandbox backend plugin to check bundled skill runtimes.\n${syncedSkills.skillsPending}`,
-                  }
+              if (!syncedSkills.skillsPending) {
+                return syncedSkills;
+              }
+              // A probe can trigger the first upload. Finish the ordinary workspace first.
+              const seeded = !writableSkills
+                ? await syncSandboxSkillsToWorkspace({ seedReleased: true })
                 : syncedSkills;
+              return seeded.skillsPending
+                ? {
+                    ...seeded,
+                    skillsPending: `Update the sandbox backend plugin to check bundled skill runtimes.\n${seeded.skillsPending}`,
+                  }
+                : seeded;
             }
             let qualified: SyncedSkillGeneration[] = [];
-            const result = await syncSandboxSkillsToWorkspace(backend, (current) => {
-              qualified = current;
+            const result = await syncSandboxSkillsToWorkspace({
+              backend,
+              onQualified: (current) => {
+                qualified = current;
+              },
             });
             assertCurrent?.();
             if (lifetime && setupUse && qualified.length) {

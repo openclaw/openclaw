@@ -641,6 +641,95 @@ function installedNodeProbe() {
   };
 }
 
+function prepareUpgrade(
+  f: Awaited<ReturnType<typeof createFixture>>,
+  workspaceAccess: "ro" | "none" | "rw",
+  id = "fixture-mirror",
+) {
+  const rawSessionKey = "agent:main:upgrade";
+  const runShellCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+  const backend = { ...guest("existing"), id, runShellCommand };
+  const config: OpenClawConfig = {
+    ...f.config,
+    tools: { exec: { pathPrepend: ["/sandbox/bin"] } },
+    agents: {
+      defaults: { sandbox: { mode: "all", backend: backend.id, workspaceAccess } },
+    },
+  };
+  const selected = {
+    rawSessionKey,
+    cfg: resolveSandboxConfigForAgent(config, "main"),
+    runtime: resolvePreparedSandboxRuntimeStatus({
+      cfg: config,
+      sessionKey: rawSessionKey,
+      preparedSessionEntry: null,
+    }),
+  };
+  vi.spyOn(sandboxPaths, "resolveSandboxWorkspaceLayoutPaths").mockReturnValue({
+    scopeKey: "upgrade",
+    agentWorkspaceDir: f.workspace,
+    sandboxWorkspaceDir: f.target,
+    workspaceDir: workspaceAccess === "rw" ? f.workspace : f.target,
+    skillsWorkspaceDir: f.target,
+    workspaceSource: workspaceAccess === "rw" ? "agent" : "sandbox",
+  });
+  const prepare = () =>
+    ensureSandboxWorkspaceLayout(
+      { config, workspaceDir: f.workspace, deferRuntimeAdmission: true },
+      selected,
+    );
+  vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", path.join(f.packageRoot, "skills"));
+  return { backend, prepare, runShellCommand };
+}
+
+it.each(
+  (["ro", "none"] as const).flatMap((workspaceAccess) =>
+    ["ssh", "fixture-mirror"].map((id) => ({ id, workspaceAccess })),
+  ),
+)(
+  "seeds an approved packaged helper before the first $id $workspaceAccess upload",
+  async ({ id, workspaceAccess }) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    await fs.appendFile(
+      path.join(f.skill, "SKILL.md"),
+      "With Python alone use python3 helper.py.\n",
+    );
+    const helper = 'print("working legacy")\n';
+    await fs.writeFile(path.join(f.skill, "helper.py"), helper);
+    const revision = await f.publish();
+    const { backend, prepare, runShellCommand } = prepareUpgrade(f, workspaceAccess, id);
+    const complete = async () => (await prepare()).completeSkillRuntime!(backend);
+    try {
+      const unapproved = await complete();
+      expect(unapproved.skillUsagePaths?.some((row) => row.skillName === "demo")).toBe(false);
+      expect(unapproved.skillsPending).toContain("demo");
+      const manifestPath = path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+      const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      manifest.skills["skills/demo"].predecessors = [revision];
+      await fs.writeFile(manifestPath, JSON.stringify(manifest));
+      const seeded = await complete();
+      const readPath = path.join(f.target, "skills", "demo", "SKILL.md");
+      const script = path.join(path.dirname(readPath), "helper.py");
+      expect(seeded.skillUsagePaths).toContainEqual(
+        expect.objectContaining({ readPath, sourceRevision: revision }),
+      );
+      expect(seeded.skillsPending).toBeUndefined();
+      expect(await fs.readFile(script, "utf8")).toBe(helper);
+      expect(await fs.readFile(readPath, "utf8")).toContain("python3 helper.py");
+      expect((await prepare()).skillUsagePaths).toEqual(seeded.skillUsagePaths);
+      await fs.writeFile(script, "# user changes\n");
+      const modified = await complete();
+      expect(modified.skillsPending).toContain("demo");
+      expect(modified.skillUsagePaths?.some((row) => row.skillName === "demo")).toBe(false);
+      expect(await fs.readFile(script, "utf8")).toBe("# user changes\n");
+      expect(runShellCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it.each(
   (["rw", "ro", "none"] as const).flatMap((workspaceAccess) =>
     [true, false].map((approved) => ({ workspaceAccess, approved })),
@@ -660,39 +749,7 @@ it.each(
       "ordinary",
       "Plain helper",
     );
-    const rawSessionKey = "agent:main:upgrade";
-    const runShellCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
-    const backend = { ...guest("existing"), id: "fixture-mirror", runShellCommand };
-    const config: OpenClawConfig = {
-      ...f.config,
-      tools: { exec: { pathPrepend: ["/sandbox/bin"] } },
-      agents: {
-        defaults: { sandbox: { mode: "all", backend: backend.id, workspaceAccess } },
-      },
-    };
-    const selected = {
-      rawSessionKey,
-      cfg: resolveSandboxConfigForAgent(config, "main"),
-      runtime: resolvePreparedSandboxRuntimeStatus({
-        cfg: config,
-        sessionKey: rawSessionKey,
-        preparedSessionEntry: null,
-      }),
-    };
-    vi.spyOn(sandboxPaths, "resolveSandboxWorkspaceLayoutPaths").mockReturnValue({
-      scopeKey: "upgrade",
-      agentWorkspaceDir: f.workspace,
-      sandboxWorkspaceDir: f.target,
-      workspaceDir: workspaceAccess === "rw" ? f.workspace : f.target,
-      skillsWorkspaceDir: f.target,
-      workspaceSource: workspaceAccess === "rw" ? "agent" : "sandbox",
-    });
-    const prepare = () =>
-      ensureSandboxWorkspaceLayout(
-        { config, workspaceDir: f.workspace, deferRuntimeAdmission: true },
-        selected,
-      );
-    vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", path.join(f.packageRoot, "skills"));
+    const { backend, prepare, runShellCommand } = prepareUpgrade(f, workspaceAccess);
     try {
       const layout = await prepare();
       expect(await fs.readFile(helper)).toEqual(original);
@@ -723,6 +780,71 @@ it.each(
     } finally {
       vi.unstubAllEnvs();
     }
+  },
+);
+
+it.each(["python", "node"] as const)(
+  "keeps the verified %s selection online and offline when the next guest write fails",
+  async (previous) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    if (previous === "python") {
+      await seedReleased(f);
+    }
+    let hasNode = previous === "node";
+    const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
+      if (String(stdin).includes("for name in python3 python")) {
+        return { code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) };
+      }
+      return hasNode
+        ? installedNodeProbe()
+        : { code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    });
+    const publish = vi
+      .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
+      .mockResolvedValue("verified");
+    const backend = {
+      ...guest("managed-guest"),
+      id: "managed",
+      skillRuntimeTransport: { prepare: vi.fn(async () => {}), runCommand, publish },
+    };
+    const sync = () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
+    f.selection.backend = backend;
+    const [working] = await sync();
+    const accepted = publish.mock.calls[0]![0];
+    expect(working?.readPath).toBe(path.join(f.target, "skills", accepted.destination, "SKILL.md"));
+    let nextRevision = f.revision;
+    if (previous === "node") {
+      await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("upgrade");\n');
+      nextRevision = await f.publish();
+    }
+    hasNode = true;
+    publish.mockImplementation(async ({ destination }) => {
+      if (destination !== accepted.destination) {
+        throw new Error("guest storage full");
+      }
+      return "verified";
+    });
+    expect(await sync()).toEqual([working]);
+    const rejected = publish.mock.calls[1]![0];
+    expect(rejected.destination).not.toBe(accepted.destination);
+    expect(publish.mock.calls[2]![0].files).toEqual(accepted.files);
+    expect(await f.qualify()).toEqual([]);
+    const state = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(state.runtime.selections).toMatchObject([{ destination: accepted.destination }]);
+    expect(JSON.stringify(state.runtime)).not.toContain(rejected.destination);
+    f.selection.backend = undefined;
+    expect(await sync()).toEqual([working]);
+    expect(f.pending).not.toHaveBeenCalled();
+
+    publish.mockResolvedValue("verified");
+    f.selection.backend = backend;
+    const [upgraded] = await sync();
+    expect(upgraded?.sourceRevision).toBe(nextRevision);
+    expect(upgraded?.readPath).not.toBe(working?.readPath);
+    expect(publish.mock.calls.at(-1)![0].destination).toBe(rejected.destination);
   },
 );
 

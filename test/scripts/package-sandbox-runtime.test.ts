@@ -256,6 +256,25 @@ it("binds released skill revisions to their declared package origins and names",
   ]);
   expect(manifest.skills["skills/skill-creator"].predecessors).toHaveLength(2);
   expect(manifest.skills["skills/sample"].predecessors).toBeUndefined();
+  for (const name of ["model-usage", "skill-creator"]) {
+    const skill = path.join(directory, "skills", name);
+    await fs.mkdir(path.join(skill, "scripts"));
+    const helpers =
+      name === "model-usage" ? ["model_usage.py"] : ["package_skill.py", "quick_validate.py"];
+    for (const helper of helpers) {
+      await fs.writeFile(path.join(skill, "scripts", helper), "print('released')\n");
+    }
+  }
+  await preparePackagedSandboxRuntime(directory);
+  const seeded = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  for (const name of ["model-usage", "skill-creator"]) {
+    const origin = `skills/${name}`;
+    const current = seeded.skills[origin];
+    expect(current.predecessors).toEqual([
+      ...manifest.skills[origin].predecessors,
+      current.revision,
+    ]);
+  }
   await fs.writeFile(
     path.join(directory, "skills/model-usage/SKILL.md"),
     text.replace("name: sample", "name: renamed"),
