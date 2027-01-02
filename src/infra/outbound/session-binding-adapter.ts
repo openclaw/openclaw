@@ -5,6 +5,7 @@ import type {
   BindingTargetKind,
   ConversationRef,
   SessionBindingRecord,
+  SessionBindingUnbindInput,
 } from "./session-binding.types.js";
 
 export function warnLegacySessionBindingMethod(
@@ -65,8 +66,16 @@ function createAccountScopedBindingAdapter<T>(params: {
   listBySessionKey: (targetSessionKey: string) => T[];
   getByConversation: (ref: ConversationRef) => T | null | undefined;
   touchConversation: (conversationId: string, at?: number) => unknown;
-  unbindConversation: (conversationId: string, reason: string) => T | null | Promise<T | null>;
-  unbindBySessionKey: (targetSessionKey: string, reason: string) => T[] | Promise<T[]>;
+  unbindConversation: (
+    conversationId: string,
+    reason: string,
+    options: Pick<SessionBindingUnbindInput, "sendFarewell">,
+  ) => T | null | Promise<T | null>;
+  unbindBySessionKey: (
+    targetSessionKey: string,
+    reason: string,
+    options: Pick<SessionBindingUnbindInput, "sendFarewell">,
+  ) => T[] | Promise<T[]>;
 }): SessionBindingAdapter {
   const conversationIdFromBinding = (bindingId?: string) =>
     resolveThreadBindingConversationIdFromBindingId({ accountId: params.accountId, bindingId });
@@ -92,14 +101,15 @@ function createAccountScopedBindingAdapter<T>(params: {
       }
     },
     unbind: async (input) => {
+      const options = { sendFarewell: input.sendFarewell };
       if (input.targetSessionKey?.trim()) {
-        return (await params.unbindBySessionKey(input.targetSessionKey, input.reason)).map(
+        return (await params.unbindBySessionKey(input.targetSessionKey, input.reason, options)).map(
           params.project,
         );
       }
       const conversationId = conversationIdFromBinding(input.bindingId);
       const removed = conversationId
-        ? await params.unbindConversation(conversationId, input.reason)
+        ? await params.unbindConversation(conversationId, input.reason, options)
         : null;
       return removed ? [params.project(removed)] : [];
     },
