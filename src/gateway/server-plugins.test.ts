@@ -6,6 +6,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { createInfoWarnErrorDebugLogger as createTestLog } from "../../test/helpers/mock-logger.js";
 import type { AgentWaitResult } from "../agents/run-wait.types.js";
 import { createTerminalTool } from "../agents/tools/terminal-tool.js";
+import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
+import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
 import {
   getOwnedSessionTranscriptWriterFence,
   withOwnedSessionTranscriptWrites,
@@ -565,9 +567,7 @@ describe("loadGatewayPlugins", () => {
     expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
   });
 
-  test("cancels suspended independent plugin reply admission when replyOptions.abortSignal aborts", async () => {
-    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
-    await loadGatewayPluginsForTest();
+  function getLastBoundReplyDispatch() {
     const runtimeOptions = getLastPluginLoadOption("runtimeOptions") as
       | Parameters<PluginRuntimeModule["createPluginRuntime"]>[0]
       | undefined;
@@ -575,6 +575,13 @@ describe("loadGatewayPlugins", () => {
     if (!boundDispatch) {
       throw new Error("Expected gateway plugin load to bind channel reply dispatch");
     }
+    return boundDispatch;
+  }
+
+  test("cancels suspended independent plugin reply admission when replyOptions.abortSignal aborts", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    await loadGatewayPluginsForTest();
+    const boundDispatch = getLastBoundReplyDispatch();
     const suspension = tryBeginGatewaySuspendAdmission(() => {});
     expect(suspension?.commit()).toBe(true);
     const controller = new AbortController();
@@ -613,13 +620,7 @@ describe("loadGatewayPlugins", () => {
   test("cancels suspended independent plugin reply admission when turnAdoptionLifecycle.abortSignal aborts", async () => {
     loadOpenClawPlugins.mockReturnValue(createRegistry([]));
     await loadGatewayPluginsForTest();
-    const runtimeOptions = getLastPluginLoadOption("runtimeOptions") as
-      | Parameters<PluginRuntimeModule["createPluginRuntime"]>[0]
-      | undefined;
-    const boundDispatch = runtimeOptions?.dispatchReplyFromConfig;
-    if (!boundDispatch) {
-      throw new Error("Expected gateway plugin load to bind channel reply dispatch");
-    }
+    const boundDispatch = getLastBoundReplyDispatch();
     const suspension = tryBeginGatewaySuspendAdmission(() => {});
     expect(suspension?.commit()).toBe(true);
     const controller = new AbortController();
@@ -657,6 +658,80 @@ describe("loadGatewayPlugins", () => {
     }
     expect(rejection).toMatchObject({ name: "AbortError" });
     expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  test("preserves handled cancellation when Gateway admission is open and replyOptions.abortSignal is already aborted", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    await loadGatewayPluginsForTest();
+    const boundDispatch = getLastBoundReplyDispatch();
+    const controller = new AbortController();
+    controller.abort();
+    const expectedResult = {
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+    };
+    let observedHolders: string[] = [];
+    dispatchReplyFromConfig.mockImplementationOnce(async () => {
+      observedHolders = getActiveGatewayRootWorkHolders();
+      return expectedResult;
+    });
+
+    await expect(
+      boundDispatch({
+        ctx: buildTestCtx(),
+        cfg: {},
+        dispatcher: createReplyDispatcher({ deliver: async () => undefined }),
+        replyOptions: { abortSignal: controller.signal },
+      }),
+    ).resolves.toEqual(expectedResult);
+
+    expect(dispatchReplyFromConfig).toHaveBeenCalledTimes(1);
+    expect(dispatchReplyFromConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replyOptions: { abortSignal: controller.signal },
+      }),
+    );
+    expect(observedHolders).toContain("channel:plugin-reply");
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  test("preserves handled cancellation when Gateway admission is open and turnAdoptionLifecycle.abortSignal is already aborted", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    await loadGatewayPluginsForTest();
+    const boundDispatch = getLastBoundReplyDispatch();
+    const controller = new AbortController();
+    controller.abort();
+    const turnAdoptionLifecycle = {
+      onAdopted: () => {},
+      abortSignal: controller.signal,
+    };
+    const expectedResult = {
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+    };
+    let observedHolders: string[] = [];
+    dispatchReplyFromConfig.mockImplementationOnce(async () => {
+      observedHolders = getActiveGatewayRootWorkHolders();
+      return expectedResult;
+    });
+
+    await expect(
+      boundDispatch({
+        ctx: buildTestCtx(),
+        cfg: {},
+        dispatcher: createReplyDispatcher({ deliver: async () => undefined }),
+        replyOptions: { turnAdoptionLifecycle },
+      }),
+    ).resolves.toEqual(expectedResult);
+
+    expect(dispatchReplyFromConfig).toHaveBeenCalledTimes(1);
+    expect(dispatchReplyFromConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replyOptions: { turnAdoptionLifecycle },
+      }),
+    );
+    expect(observedHolders).toContain("channel:plugin-reply");
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 

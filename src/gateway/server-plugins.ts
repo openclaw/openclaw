@@ -42,6 +42,7 @@ import type {
 import {
   retainGatewayRootWorkAdmissionContinuationScope,
   runWithGatewayIndependentRootWorkAdmission,
+  tryBeginGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -370,19 +371,30 @@ function createGatewayPluginRuntimeBindings(
             : await run();
         };
         try {
+          if (rootScope) {
+            return await rootScope.run(dispatch);
+          }
+          signal.throwIfAborted();
+          const immediateAdmission =
+            tryBeginGatewayIndependentRootWorkAdmission("channel:plugin-reply");
+          if (immediateAdmission) {
+            try {
+              return await immediateAdmission.run(dispatch);
+            } finally {
+              immediateAdmission.release();
+            }
+          }
           const waitSignals = [
             signal,
             params.replyOptions?.abortSignal,
             params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
           ].filter((candidate): candidate is AbortSignal => candidate != null);
           const waitSignal = waitSignals.length > 1 ? AbortSignal.any(waitSignals) : signal;
-          return rootScope
-            ? await rootScope.run(dispatch)
-            : await runWithGatewayIndependentRootWorkAdmission(
-                dispatch,
-                "channel:plugin-reply",
-                waitSignal,
-              );
+          return await runWithGatewayIndependentRootWorkAdmission(
+            dispatch,
+            "channel:plugin-reply",
+            waitSignal,
+          );
         } finally {
           rootScope?.release();
         }
