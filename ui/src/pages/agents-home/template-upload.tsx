@@ -70,6 +70,9 @@ export function TemplateUpload() {
         reset();
         return;
       }
+      if (!source) {
+        return;
+      }
       generation += 1;
       source = undefined;
       setReview(null);
@@ -253,7 +256,6 @@ export function TemplateUpload() {
         source = undefined;
         setReview(null);
         setCanChooseAgain(!submitted);
-        submitted = false;
         setMessage(formatUiError(error));
       }
     } finally {
