@@ -208,6 +208,7 @@ describe("CLI execution cancellation", () => {
     message: { id, role: "assistant", stop_reason: null, content: [block] },
   });
   const note = record("note", { type: "text", text: "Checking" });
+  const finalResult = { type: "result", subtype: "success", result: "Done." };
   const interim = { type: "result", result: "First.", openclaw_interim_result: true };
   const fence = "```xml\n<invoke>\n```";
   const tool = record("read", { type: "tool_use", id: "call", name: "Read", input: {} });
@@ -355,9 +356,10 @@ describe("CLI execution cancellation", () => {
       configurePlugin(context, execute, process.execPath);
     }
     const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context);
-    const rejected = frames.includes(send)
-      ? expect(run).rejects.toBe(reason)
-      : expect(run).rejects.toBeDefined();
+    const rejected =
+      frames.includes(send) || frames.includes(finalResult)
+        ? expect(run).rejects.toBe(reason)
+        : expect(run).rejects.toBeDefined();
     if (transport === "process") {
       await vi.waitFor(() => expect(adapter.onStdout).toHaveBeenCalled());
       adapter.emitStdout(chunk);
@@ -463,6 +465,20 @@ describe("CLI execution cancellation", () => {
     const rows = await interrupt([note, tool, secondFrame, delta("Done."), answer, delta(suffix)]);
     expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done.", suffix]);
   });
+  it.each(["process", "node", "plugin"])(
+    "keeps an accepted result when restart cancels the active %s transport",
+    async (transport) => {
+      const rows = await interrupt([note, finalResult], transport);
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done."]);
+      expect(rows[1]).toMatchObject({ stopReason: "aborted" });
+      expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
+    },
+  );
+  it("retains both records when restart follows a clean plugin result", async () => {
+    const rows = await interrupt([note, finalResult], "settled");
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done."]);
+    expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
+  });
   it("guards a process restart even when the current-owner assertion returns", async () => {
     const current = vi.fn();
     const rows = await interrupt(
@@ -516,41 +532,27 @@ describe("CLI execution cancellation", () => {
   ] as const)("respects visible history on restart: %s", async (_, frames, texts) => {
     expect((await interrupt(frames)).map(extractAssistantTranscriptSourceText)).toEqual(texts);
   });
+  const blockedResult = { type: "result", result: "Draft: discard" };
+  const repeatedResult = { type: "result", result: "Checking" };
+  const originals = [delta("Checking"), note, delta("Draft: discard"), hidden];
+  const aggregate = [...originals, { type: "result", result: "CheckingDraft: discard" }];
+  const blocked = ["Checking", "Draft: discard"];
+  const distinct = ["Checking", "Done."];
+  const single = ["Checking"];
   it.for([
-    [
-      "interrupted",
-      [delta("Checking"), note, delta("Draft: discard"), hidden],
-      ["Checking", "Draft: discard"],
-    ],
-    [
-      "aggregate",
-      [
-        delta("Checking"),
-        note,
-        delta("Draft: discard"),
-        hidden,
-        { type: "result", result: "CheckingDraft: discard" },
-      ],
-      ["Checking", "Draft: discard"],
-    ],
-    [
-      "distinct result",
-      [delta("Checking"), note, { type: "result", result: "Done." }],
-      ["Checking", "Done."],
-    ],
-    [
-      "blocked result",
-      [delta("Checking"), note, { type: "result", result: "Draft: discard" }],
-      ["Checking", "Draft: discard"],
-    ],
-    [
-      "repeated result",
-      [delta("Checking"), note, { type: "result", result: "Checking" }],
-      ["Checking"],
-    ],
+    ["plugin", "interrupted", originals, blocked, single],
+    ["settled", "aggregate", aggregate, blocked, single],
+    ["settled", "distinct result", [delta("Checking"), note, finalResult], distinct, distinct],
+    ["settled", "blocked result", [delta("Checking"), note, blockedResult], blocked, single],
+    ["settled", "repeated result", [delta("Checking"), note, repeatedResult], single, single],
+    ["process", "distinct result", [note, finalResult], distinct, distinct],
+    ["process", "blocked result", [note, blockedResult], blocked, single],
+    ["process", "repeated result", [note, repeatedResult], single, single],
+    ["process", "aggregate", aggregate, blocked, single],
+    ["process", "interim", [note, interim], single, single],
   ] as const)(
-    "passes original records through the write hook on restart: %s",
-    async ([name, frames, expected], { onTestFinished }) => {
+    "passes original records through the write hook on restart: %s %s",
+    async ([transport, , frames, expected, stored], { onTestFinished }) => {
       const seen: string[] = [];
       const registry = createEmptyPluginRegistry();
       const handler = ({ message }: WriteEvent) => {
@@ -566,12 +568,10 @@ describe("CLI execution cancellation", () => {
       });
       hooks.initializeGlobalHookRunner(registry);
       onTestFinished(hooks.resetGlobalHookRunner);
-      const rows = await interrupt(frames, name === "interrupted" ? "plugin" : "settled");
-      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(
-        name === "distinct result" ? ["Checking", "Done."] : ["Checking"],
-      );
-      expect(seen).toEqual(expected);
-      if (name === "distinct result") {
+      const rows = await interrupt(frames, transport);
+      expect.soft(seen).toEqual(expected);
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(stored);
+      if (stored.length > 1) {
         expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
       }
     },

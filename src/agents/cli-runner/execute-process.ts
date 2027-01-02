@@ -742,13 +742,13 @@ export async function executeCliProcess(params: {
   } finally {
     backendActivity?.close();
   }
+  const restart = isAgentRunRestartAbortReason(runParams.abortSignal?.reason);
   if (
     (runParams.abortSignal?.aborted || nodeRunAbortSignal?.aborted) &&
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
     const partial = interruptedOutput();
-    const restart = isAgentRunRestartAbortReason(runParams.abortSignal?.reason);
     if (!restart || !partial?.text.trim() || partial.errorText || partial.terminalFailure) {
       throw createCliAbortError(runParams.abortSignal);
     }
@@ -1004,6 +1004,9 @@ export async function executeCliProcess(params: {
       );
     }
     webSearch(searchResults);
+  }
+  if (restart && terminalInterruption) {
+    parsed.pendingNativeText ||= streamingParser?.getAcceptedResult();
   }
   const rawText = parsed.text;
   cliBackendLog.info(

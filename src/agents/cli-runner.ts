@@ -544,11 +544,11 @@ async function runPreparedCliAgentOwned(
       const parts = (reply.text && output.streamedTextParts) || reply.textParts;
       const { privateCompletion, inputProvenance } = params;
       const hooked = hookRunner?.hasHooks("before_message_write");
-      const delivery = !privateCompletion && output.preToolText?.length && !(restart && hooked);
+      const delivery = !privateCompletion && output.preToolText?.length && !restart;
       const rows = resolveCliAssistantRows({
         output,
         preserveNativeWrites:
-          privateCompletion || isHostGeneratedInputProvenance(inputProvenance) || hooked,
+          restart || privateCompletion || isHostGeneratedInputProvenance(inputProvenance) || hooked,
         deliveryText: delivery ? (parts?.join("\n\n") ?? reply.text) : undefined,
         finalMessageText: reply.nativeFinalText,
         cliSessionId,
@@ -556,15 +556,9 @@ async function runPreparedCliAgentOwned(
         savedReplies: nativeReplies.turn.savedByReplyKey,
         sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
       });
-      if (
-        restart &&
-        hooked &&
-        !output.terminalInterruption &&
-        !output.pendingNativeText &&
-        !reply.sourceReplyMirror.delivered &&
-        nativeReplies.replies.size
-      ) {
-        const final = reply.nativeFinalText;
+      const final = reply.nativeFinalText;
+      const split = !output.terminalInterruption || output.pendingNativeText === final;
+      if (restart && split && !reply.sourceReplyMirror.delivered && nativeReplies.replies.size) {
         const record = nativeReplies.replies.get(output.resumeCheckpointId ?? "");
         rows.text = output.coveredNativeReplies || record?.text === final ? "" : (final ?? "");
         delete rows.nativeIdentity;

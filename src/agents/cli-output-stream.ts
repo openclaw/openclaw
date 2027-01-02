@@ -102,6 +102,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let sawCustomJsonlEvent = false;
   let sawGeminiStructuredOutput = false;
   let terminalResultCount = 0;
+  let acceptedResult: string | undefined;
   let sawClaudeSyntheticNoResponse = false;
   const toolTracker = createToolUseTracker();
   const acceptsTaskResult = createClaudeTaskResultFilter();
@@ -515,6 +516,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
       }
       preToolText = undefined;
+      acceptedResult = interim || stoppedTurn ? undefined : result.text;
       const finalMessageText = result.text || finalStreamedMessageText();
       const coveredNativeReplies =
         params.onNativeReply && !interim && !stoppedTurn
@@ -829,6 +831,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     },
     getDiagnosticUsage: usageObserver.diagnosticUsage,
     getTerminalResultCount: () => terminalResultCount,
+    getAcceptedResult: () => acceptedResult,
     hasTerminalResult() {
       return terminalResultCount > 0;
     },
