@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Compile } from "typebox/compile";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   PluginsCatalogBrowseResultSchema,
   PluginsListResultSchema,
@@ -649,6 +649,8 @@ describe("plugin management Gateway handlers", () => {
     };
     inventory([qqBot]);
     const retired = createRetiredQqBotDetailFixture();
+    vi.stubEnv("OPENCLAW_CLAWHUB_URL", retired.registry);
+    onTestFinished(() => void vi.unstubAllEnvs());
     catalogMocks.browse.mockResolvedValueOnce({ items: [retired] });
     catalogMocks.browse.mockRejectedValueOnce(new Error("service unavailable"));
     catalogMocks.detail.mockResolvedValueOnce(retired);

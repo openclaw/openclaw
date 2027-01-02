@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -278,6 +278,8 @@ describe("runMessageAction plugin dispatch", () => {
   );
   it("keeps a chat recommendation for the installed Tencent QQ Bot readable", async () => {
     const retired = createRetiredQqBotDetailFixture();
+    vi.stubEnv("OPENCLAW_CLAWHUB_URL", retired.registry);
+    onTestFinished(() => void vi.unstubAllEnvs());
     clawhub.detail.mockResolvedValueOnce(retired);
     clawhub.local.mockResolvedValueOnce({
       plugins: [
