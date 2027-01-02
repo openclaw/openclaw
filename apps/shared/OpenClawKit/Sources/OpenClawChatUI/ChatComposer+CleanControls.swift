@@ -615,7 +615,7 @@ private struct CleanComposerModelChipLabel: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: self.markSlot, height: self.markSlot)
-                        .scaleEffect(1.3)
+                        .scaleEffect(1.23)
                         .accessibilityHidden(true)
                 }
                 // One point under the other composer labels, so the name sits back next to the draft.
