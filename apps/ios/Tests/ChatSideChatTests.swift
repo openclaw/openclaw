@@ -442,7 +442,7 @@ struct ChatSideChatTests {
             } exists: { _ in
                 lookups += 1
                 return try exists.get()
-            } reconnected: {
+            } reconnected: { _ in
                 reconnects
             } send: { request in
                 sent.append(request.params["idempotencyKey"]?.value as? String ?? "")
@@ -476,6 +476,63 @@ struct ChatSideChatTests {
         #expect(try again.result.get().runId == "r1")
         #expect(away.sent + again.sent == ["first", "first"])
         #expect(back.lookups + forgotten.lookups + away.lookups + again.lookups == 0)
+    }
+
+    @Test @MainActor func `a create is not repeated by itself once the time to repeat it safely is over`() async {
+        let late = await self.openSideChat(
+            ChatSideChatOpening(key: "agent:main:dashboard:side", replayWindow: .zero),
+            turnID: "first", exists: .success(false), reconnects: true,
+            answers: [.failure(GatewayRequestSocketLost()), .failure(CancellationError())])
+        #expect(throws: GatewayRequestSocketLost.self) { try late.result.get() }
+        #expect(late.sent == ["first"])
+        #expect(late.lookups == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["ana", "ben", nil])
+    @MainActor func `a side chat uses a connection only for the account that wrote in it`(
+        account: String?) async throws
+    {
+        let socketSession = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+                guard sendIndex > 0 else { return }
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: throw URLError(.cannotParseResponse)
+                }
+                let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "res", "id": #require(request["id"] as? String), "ok": true,
+                    "payload": account.map { ["profile": ["id": $0]] } ?? [:],
+                ] as [String: Any])))
+            }, receiveHook: { socket, receiveIndex in
+                if receiveIndex == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "connect", methods: ["users.self", "sessions.create"]))
+            })
+        })
+        let gateway = GatewayNodeSession()
+        let gatewayID = "side-chat-account-\(UUID().uuidString)"
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = gatewayID
+        try await gateway.connect(
+            url: #require(URL(string: "ws://side-chat-account-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: socketSession),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        let ana = ChatSideChatOwner(gateway: gatewayID, profileID: "ana")
+        let unknown = ChatSideChatOwner(gateway: gatewayID, profileID: nil)
+        let forAna = await ChatSideChat.route(on: gateway, gatewayID: gatewayID, of: ana)
+        let forUnknown = await ChatSideChat.route(on: gateway, gatewayID: gatewayID, of: unknown)
+        let elsewhere = await ChatSideChat.route(on: gateway, gatewayID: "other", of: ana)
+        await gateway.disconnect()
+        #expect((forAna != nil) == (account == "ana"))
+        #expect((forUnknown != nil) == (account == nil))
+        #expect(elsewhere == nil)
     }
 
     @Test @MainActor func `a refused repeat is settled only by what the Gateway knows of the side chat`() async {

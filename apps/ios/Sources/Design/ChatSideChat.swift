@@ -26,6 +26,17 @@ enum ChatSideChat {
         !scopes.isDisjoint(with: ["operator.admin", "operator.write", "operator.sessions.write"])
     }
 
+    static func route(
+        on gateway: GatewayNodeSession,
+        gatewayID: String?,
+        of owner: ChatSideChatOwner) async -> GatewayNodeSessionRoute?
+    {
+        guard let gatewayID, let route = await gateway.currentRoute(ifGatewayID: gatewayID),
+              let access = await gateway.currentReactionAccess(ifCurrentRoute: route),
+              access.userID == owner.profileID else { return nil }
+        return route
+    }
+
     static func supportedRoute(on gateway: GatewayNodeSession, gatewayID: String) async -> GatewayNodeSessionRoute? {
         guard let route = await gateway.currentRoute(ifGatewayID: gatewayID),
               await gateway.supportsServerMethod("sessions.create", ifCurrentRoute: route) == true,
@@ -295,7 +306,7 @@ final class ChatSideChatOpening {
         _ turn: OpenClawChatOpeningTurn,
         request makeRequest: () -> OpenClawChatGatewayRequest,
         exists: (String) async throws -> Bool,
-        reconnected: () async -> Bool = { false },
+        reconnected: (ContinuousClock.Instant) async -> Bool = { _ in false },
         send: (OpenClawChatGatewayRequest) async throws -> Data) async throws -> OpenClawChatSendResponse
     {
         self.lastAttempt = nil
@@ -325,7 +336,8 @@ final class ChatSideChatOpening {
                 } catch _ { throw error }
                 self.unconfirmed = nil
             }
-            guard error is GatewayRequestSocketLost, await reconnected() else { throw error }
+            let deadline = since.advanced(by: self.replayWindow)
+            guard error is GatewayRequestSocketLost, await reconnected(deadline), deadline > .now else { throw error }
             return try await self.open(
                 turn, request: makeRequest, exists: exists, reconnected: reconnected, send: send)
         }

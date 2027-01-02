@@ -400,9 +400,11 @@ struct ChatProTab: View {
         visit.model.opensSessionOnFirstSend { turn in
             // The route is the one current at send time: a reconnect to the same owner keeps the draft.
             let route = { () async -> GatewayNodeSessionRoute? in
-                guard self.sideChatOwner == owner,
-                      let gateway = self.appModel.chatTranscriptCacheGatewayID else { return nil }
-                return await ChatSideChat.supportedRoute(on: self.appModel.operatorSession, gatewayID: gateway)
+                let route = await ChatSideChat.route(
+                    on: self.appModel.operatorSession,
+                    gatewayID: self.appModel.chatTranscriptCacheGatewayID,
+                    of: owner)
+                return self.sideChatOwner == owner ? route : nil
             }
             do {
                 return try await opening.open(turn) {
@@ -416,15 +418,9 @@ struct ChatProTab: View {
                     guard let route = await route() else { throw OpenClawChatTransportSendError.notDispatched }
                     return try await ChatSideChat.sessionExists(
                         key, agentID: agentID, on: self.appModel.operatorSession, route: route)
-                } reconnected: {
-                    let session = self.appModel.operatorSession
-                    while self.sideChatOwner == owner, self.sideChatDraft?.opening === opening {
-                        if let route = await session.currentRoute(
-                            ifGatewayID: self.appModel.chatTranscriptCacheGatewayID),
-                            await session.supportsServerMethod("sessions.create", ifCurrentRoute: route) != nil
-                        {
-                            return true
-                        }
+                } reconnected: { deadline in
+                    while self.sideChatOwner == owner, self.sideChatDraft?.opening === opening, deadline > .now {
+                        if await route() != nil { return true }
                         do { try await Task.sleep(for: .milliseconds(500)) } catch { return false }
                     }
                     return false
