@@ -169,6 +169,7 @@ export type UserTurnTranscriptRecorder = {
         edited?: { prompt: string; transcriptPrompt?: string; summaryLine: string };
         finish: (accepted: boolean) => void;
       }
+    | null
     | undefined
   >;
   stageApproved?: (options: {

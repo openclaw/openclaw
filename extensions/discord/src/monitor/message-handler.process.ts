@@ -30,6 +30,7 @@ import { chunkDiscordTextWithMode } from "../chunk.js";
 import { createDiscordRestClient } from "../client.js";
 import { getChannelMessage } from "../internal/api.messages.js";
 import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
+import { isUnknownDiscordMessageError } from "../internal/rest-errors.js";
 import { Message } from "../internal/structures.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
@@ -708,7 +709,15 @@ async function processDiscordMessageWithHistory(
                             rest,
                             messageChannelId,
                             message.id,
-                          );
+                          ).catch((error: unknown) => {
+                            if (isUnknownDiscordMessageError(error)) {
+                              return null;
+                            }
+                            throw error;
+                          });
+                          if (latest === null) {
+                            return null;
+                          }
                           if (
                             latest.id !== message.id ||
                             latest.channel_id !== messageChannelId ||

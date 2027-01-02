@@ -35,6 +35,24 @@ export function bindQueuedMessageRefresh(
     if (recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
       return undefined;
     }
+    const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
+    let latest: string | null | undefined;
+    if (remaining > 0) {
+      const abort = resolveFollowupAbortSignal(source);
+      const timeout = AbortSignal.timeout(remaining);
+      const readSignal = AbortSignal.any(abort ? [signal, abort, timeout] : [signal, timeout]);
+      latest = await racePromiseWithAbortSignal(async () => {
+        await prepareChildSessionPublication(source.run);
+        readSignal.throwIfAborted();
+        return await message.read(readSignal);
+      }, readSignal).catch(() => undefined);
+    }
+    if (signal.aborted || isFollowupRunAborted(source)) {
+      return undefined;
+    }
+    if (latest === null) {
+      return null;
+    }
     const render = (body: string) =>
       normalizeInboundTextNewlines(
         media?.length ? formatMediaUnderstandingBody({ body, outputs: media }) : body,
@@ -78,21 +96,6 @@ export function bindQueuedMessageRefresh(
         !emptyTranscript &&
         !transcript.startsWith(prefix + transcriptOriginal))
     ) {
-      return undefined;
-    }
-    const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
-    let latest: string | undefined;
-    if (remaining > 0) {
-      const abort = resolveFollowupAbortSignal(source);
-      const timeout = AbortSignal.timeout(remaining);
-      const readSignal = AbortSignal.any(abort ? [signal, abort, timeout] : [signal, timeout]);
-      latest = await racePromiseWithAbortSignal(async () => {
-        await prepareChildSessionPublication(source.run);
-        readSignal.throwIfAborted();
-        return await message.read(readSignal);
-      }, readSignal).catch(() => undefined);
-    }
-    if (signal.aborted || isFollowupRunAborted(source)) {
       return undefined;
     }
     const reply = latest === undefined ? undefined : lifecycle.readQueuedReplyTarget?.();

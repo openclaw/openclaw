@@ -592,14 +592,17 @@ describe("followup queue durable input consumption", () => {
     },
   );
 
-  it.for([true, false])(
+  it.for(["keep", "remove", "deleted"] as const)(
     "keeps prepared pages only for surviving queued URLs: %s",
-    async (keep, { signal }) => {
+    async (change, { signal }) => {
+      const keep = change === "keep";
+      const deleted = change === "deleted";
       const { createFollowupRunner } = await import("./followup-runner.js");
       const url = "https://example.test/kept";
       const page = "Fetched page content";
       const original = "Read " + url + "\nRemove this message";
-      const latest = keep ? "Read " + url : "Remove this message";
+      const latest = deleted ? null : keep ? "Read " + url : "Remove this message";
+      const onAdopted = vi.fn();
       const prompt = original + "\n\n" + page;
       const recorder = createUserTurnTranscriptRecorder({
         input: { text: prompt, idempotencyKey: "link:user" },
@@ -613,10 +616,11 @@ describe("followup queue durable input consumption", () => {
           transcriptPrompt: prompt,
           summaryLine: prompt,
           messageId: "link",
+          ...(deleted ? { transcriptPrompt: "Separately formatted display text" } : {}),
           userTurnTranscriptRecorder: recorder,
           turnAdoptionLifecycle: {
             admission: "exclusive",
-            onAdopted() {},
+            onAdopted,
             queuedMessage: { original, read: async () => latest },
           },
         },
@@ -642,6 +646,13 @@ describe("followup queue durable input consumption", () => {
         }),
       );
       await withinTest(run.controllerInput!.settlement.promise, signal);
+      expect(onAdopted).toHaveBeenCalledOnce();
+      if (deleted) {
+        expect(executeAgentTurn).not.toHaveBeenCalled();
+        expect(await loadMessages()).toEqual([]);
+        expect((await pending()).items).toEqual([]);
+        return;
+      }
       const expected = keep ? latest + "\n\n" + page : latest;
       expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ commandBody: expected, transcriptCommandBody: expected }),
