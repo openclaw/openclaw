@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.util.concurrent.ConcurrentHashMap
+import java.util.WeakHashMap
 
 internal suspend fun ClientStateDatabase.initializeChatComposerDrafts() {
   RoomChatCommandOutbox(this).initializeStorage()
@@ -39,7 +39,7 @@ internal suspend fun ClientStateDatabase.initializeChatComposerDrafts() {
   }
 }
 
-internal suspend fun PooledConnection.hasPersistedComposerDrafts(): Boolean = usePrepared("SELECT 1 FROM client_state_metadata WHERE key = 'chat-composer-drafts'") { it.step() }
+private suspend fun PooledConnection.hasPersistedComposerDrafts(): Boolean = usePrepared("SELECT 1 FROM client_state_metadata WHERE key = 'chat-composer-drafts'") { it.step() }
 
 private suspend fun PooledConnection.readChatComposerDrafts(): List<String>? {
   if (!hasPersistedComposerDrafts()) return null
@@ -89,41 +89,22 @@ private fun isPendingComposerCheckpoint(entry: List<String>): Boolean =
   entry.size == CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS &&
     (entry[0] == CHAT_COMPOSER_PENDING_SEND_RECORD || entry[0] == CHAT_COMPOSER_PENDING_SEND_WITHOUT_INPUT_RECORD)
 
-internal data class ChatComposerDraftAdmission(
-  val ownerKey: List<String>,
-  val previousDraft: List<String>?,
-)
+private fun pendingComposerKeys(snapshot: List<String>): Set<Pair<String, String>> = snapshot.chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS).filter(::isPendingComposerCheckpoint).mapTo(linkedSetOf()) { it[2] to it[6] }
 
-internal suspend fun PooledConnection.settleComposerDraftAdmission(
-  commandId: String,
-  admission: ChatComposerDraftAdmission,
-) {
-  val owner = admission.ownerKey
-  val stored =
-    usePrepared("SELECT composerDraftCheckpoint FROM outbox_branch_scopes WHERE gatewayId = ? AND sessionKey = ? AND ownerAgentId = ?") { statement ->
-      statement.bindText(1, owner[1])
-      statement.bindText(2, owner[3])
-      statement.bindText(3, owner[2])
-      if (!statement.step() || statement.isNull(0)) null else Json.decodeFromString<List<String>>(statement.getText(0))
-    } ?: return
-  check(stored.size % CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS == 0) { "Invalid saved draft checkpoint" }
-  val records = stored.chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS)
-  val hasPending = records.any { isPendingComposerCheckpoint(it) && it[6] == commandId }
-  val retained =
-    records.filterNot { entry ->
-      ((isPendingComposerCheckpoint(entry) || entry[0] == CHAT_COMPOSER_PENDING_MENTIONS_RECORD) && entry[6] == commandId) ||
-        (!hasPending && entry == admission.previousDraft)
-    }
-  if (retained.size == records.size) return
-  usePrepared("UPDATE outbox_branch_scopes SET composerDraftCheckpoint = ?, composerDraftOrder = CASE WHEN ? = 0 THEN NULL ELSE composerDraftOrder END WHERE gatewayId = ? AND sessionKey = ? AND ownerAgentId = ?") { statement ->
-    if (retained.isEmpty()) statement.bindNull(1) else statement.bindText(1, Json.encodeToString(retained.flatten()))
-    statement.bindLong(2, retained.size.toLong())
-    statement.bindText(3, owner[1])
-    statement.bindText(4, owner[3])
-    statement.bindText(5, owner[2])
-    statement.step()
+private fun omitAdmittedComposerRecords(
+  snapshot: List<String>,
+  admitted: Set<String>,
+): List<String> =
+  if (admitted.isEmpty()) {
+    snapshot
+  } else {
+    snapshot
+      .chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS)
+      .filterNot {
+        it.size == CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS &&
+          (isPendingComposerCheckpoint(it) || it[0] == CHAT_COMPOSER_PENDING_MENTIONS_RECORD) && it[6] in admitted
+      }.flatten()
   }
-}
 
 internal class PreparedChatComposerDrafts(
   private val persistence: ChatComposerDraftPersistence,
@@ -149,8 +130,8 @@ internal class ChatComposerDraftBinding(
 ) {
   private val lock = Any()
   private var committed = if (persisted) initial else emptyList()
-  private var pending = emptyList<List<String>>()
-  private var registered = emptySet<Pair<String, String>>()
+  private var latest = initial
+  private val admitted = mutableSetOf<String>()
   private val failedState = MutableStateFlow(restoreFailed)
   val failed = failedState.asStateFlow()
   private var lastWrite: Deferred<Unit>? = null
@@ -159,52 +140,44 @@ internal class ChatComposerDraftBinding(
     if (!persisted) save(initial)
   }
 
-  private fun updateAdmissions() {
-    if (pending.isEmpty()) {
-      persistence.updateAdmissions(registered, emptyMap())
-      registered = emptySet()
-      return
-    }
-    val records = committed.chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS).filter { it.size == CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS }
-    val drafts = records.filter { it[0] == CHAT_COMPOSER_DRAFT_RECORD }.associateBy { it.subList(1, 6) }
-    val savedPending = records.filter(::isPendingComposerCheckpoint).associateBy { it[6] }
-    val next =
-      pending.associate { entry ->
-        val key = entry[2] to entry[6]
-        val previous = persistence.admission(key.first, key.second)
-        val stored = savedPending[entry[6]]
-        val currentOwner = entry.subList(1, 6).toList()
-        val owner = stored?.subList(1, 6)?.toList() ?: previous?.ownerKey?.takeIf(drafts::containsKey) ?: currentOwner.takeIf(drafts::containsKey) ?: previous?.ownerKey ?: currentOwner
-        val before = if (stored != null) null else drafts[owner] ?: previous?.previousDraft?.takeIf { it.subList(1, 6) == owner }
-        key to ChatComposerDraftAdmission(owner, before)
-      }
-    persistence.updateAdmissions(registered, next)
-    registered = next.keys
+  fun save(snapshot: List<String>) = persistence.save(this, snapshot.toList())
+
+  fun capture(snapshot: List<String>) {
+    synchronized(lock) { latest = snapshot }
   }
 
-  fun save(snapshot: List<String>) {
-    val next = snapshot.toList()
+  fun pendingKeys(): Set<Pair<String, String>> = synchronized(lock) { pendingComposerKeys(latest).filterNotTo(linkedSetOf()) { it.second in admitted } }
+
+  fun captureAdmission(commandId: String): List<String>? =
     synchronized(lock) {
-      pending = next.chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS).filter(::isPendingComposerCheckpoint)
-      updateAdmissions()
-      lastWrite =
-        persistence.enqueue { database ->
-          try {
-            val before = synchronized(lock) { committed }
-            database.withWriteTransaction {
-              writeChatComposerDrafts(mergeChatComposerDraftCheckpoints(before, next, readChatComposerDrafts().orEmpty()))
-            }
-            synchronized(lock) {
-              committed = next
-              updateAdmissions()
-            }
-            failedState.value = false
-          } catch (error: Throwable) {
-            failedState.value = true
-            throw error
-          }
-        }
+      latest.takeIf { commandId !in admitted && pendingComposerKeys(it).any { key -> key.second == commandId } }
     }
+
+  fun plan(
+    snapshot: List<String>,
+    commandId: String? = null,
+  ): Pair<List<String>, List<String>> =
+    synchronized(lock) {
+      committed to omitAdmittedComposerRecords(snapshot, if (commandId == null) admitted else admitted + commandId)
+    }
+
+  fun complete(
+    snapshot: List<String>,
+    written: List<String>,
+    commandId: String? = null,
+  ) {
+    synchronized(lock) {
+      committed = written
+      if (commandId == null) admitted.retainAll(pendingComposerKeys(snapshot).map { it.second }.toSet()) else admitted.add(commandId)
+    }
+  }
+
+  fun setFailed(value: Boolean) {
+    failedState.value = value
+  }
+
+  fun track(write: Deferred<Unit>) {
+    synchronized(lock) { lastWrite = write }
   }
 
   suspend fun flush() {
@@ -221,19 +194,35 @@ internal class ChatComposerDraftPersistence(
 ) {
   private val lock = Any()
   private var lastWrite: Deferred<*>? = null
-  private val admissions = ConcurrentHashMap<Pair<String, String>, ChatComposerDraftAdmission>()
+  private val bindings = WeakHashMap<ChatComposerDraftBinding, Set<Pair<String, String>>>()
 
-  fun admission(
-    gatewayId: String,
-    commandId: String,
-  ): ChatComposerDraftAdmission? = admissions[gatewayId to commandId]
+  private fun refreshBinding(binding: ChatComposerDraftBinding) {
+    val keys = binding.pendingKeys()
+    if (keys.isEmpty()) bindings.remove(binding) else bindings[binding] = keys
+  }
 
-  fun updateAdmissions(
-    previous: Set<Pair<String, String>>,
-    next: Map<Pair<String, String>, ChatComposerDraftAdmission>,
+  fun save(
+    binding: ChatComposerDraftBinding,
+    snapshot: List<String>,
   ) {
-    (previous - next.keys).forEach(admissions::remove)
-    admissions.putAll(next)
+    synchronized(lock) {
+      binding.capture(snapshot)
+      refreshBinding(binding)
+      binding.track(
+        enqueueLocked { database ->
+          try {
+            val (before, next) = binding.plan(snapshot)
+            database.withWriteTransaction { writeChatComposerDrafts(mergeChatComposerDraftCheckpoints(before, next, readChatComposerDrafts().orEmpty())) }
+            binding.complete(snapshot, next)
+            synchronized(lock) { refreshBinding(binding) }
+            binding.setFailed(false)
+          } catch (error: Throwable) {
+            binding.setFailed(true)
+            throw error
+          }
+        },
+      )
+    }
   }
 
   suspend fun prepare(): PreparedChatComposerDrafts =
@@ -247,13 +236,41 @@ internal class ChatComposerDraftPersistence(
       PreparedChatComposerDrafts(this, null, restoreFailed = true)
     }
 
-  suspend fun <T> enqueueFromCaller(write: suspend (ClientStateDatabase) -> T): T {
+  suspend fun admit(
+    gatewayId: String,
+    commandId: String?,
+    enqueue: suspend () -> ChatOutboxEnqueueResult,
+  ): ChatOutboxEnqueueResult {
+    val id = commandId?.trim()?.takeIf(String::isNotEmpty)
     val completion = CompletableDeferred<Unit>(scope.coroutineContext[Job])
-    val previous = synchronized(lock) { lastWrite.also { lastWrite = completion } }
+    val (previous, checkpoint) =
+      synchronized(lock) {
+        val key = id?.let { gatewayId.trim() to it }
+        val binding = key?.let { requested -> bindings.entries.firstOrNull { requested in it.value }?.key }
+        val snapshot = if (id != null) binding?.captureAdmission(id) else null
+        val prepared = if (binding != null && snapshot != null) binding to snapshot else null
+        lastWrite.also { lastWrite = completion } to prepared
+      }
     try {
       previous?.join()
       currentCoroutineContext().ensureActive()
-      return write(openDatabase())
+      if (checkpoint == null || id == null) return enqueue()
+      val (binding, snapshot) = checkpoint
+      val (before, next) = binding.plan(snapshot, id)
+      val result =
+        openDatabase().withWriteTransaction {
+          val result = enqueue()
+          if (result is ChatOutboxEnqueueResult.Queued) {
+            writeChatComposerDrafts(mergeChatComposerDraftCheckpoints(before, next, readChatComposerDrafts().orEmpty()))
+          }
+          result
+        }
+      if (result is ChatOutboxEnqueueResult.Queued) {
+        binding.complete(snapshot, next, id)
+        synchronized(lock) { refreshBinding(binding) }
+        binding.setFailed(false)
+      }
+      return result
     } finally {
       if (previous == null || previous.isCompleted) {
         completion.complete(Unit)
@@ -266,13 +283,14 @@ internal class ChatComposerDraftPersistence(
     }
   }
 
-  fun <T> enqueue(write: suspend (ClientStateDatabase) -> T): Deferred<T> =
-    synchronized(lock) {
-      val previous = lastWrite
-      scope
-        .async {
-          previous?.join()
-          write(openDatabase())
-        }.also { lastWrite = it }
-    }
+  private fun <T> enqueueLocked(write: suspend (ClientStateDatabase) -> T): Deferred<T> {
+    val previous = lastWrite
+    return scope
+      .async {
+        previous?.join()
+        write(openDatabase())
+      }.also { lastWrite = it }
+  }
+
+  fun <T> enqueue(write: suspend (ClientStateDatabase) -> T): Deferred<T> = synchronized(lock) { enqueueLocked(write) }
 }
