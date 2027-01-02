@@ -101,7 +101,10 @@ export type BackoffPolicy = {
 };
 
 export function computeBackoff(policy: BackoffPolicy, attempt: number): number {
-  const base = Math.min(policy.maxMs, policy.initialMs * policy.factor ** Math.max(attempt - 1, 0));
+  const base = Math.min(
+    policy.maxMs,
+    policy.initialMs === 0 ? 0 : policy.initialMs * policy.factor ** Math.max(attempt - 1, 0),
+  );
   const multiplier = 1 + policy.jitter;
   const upper = Math.min(policy.maxMs, base * multiplier);
   const lower =
@@ -379,7 +382,9 @@ export function createRetryRunner(runtime: RetryRuntime = {}) {
         const baseDelay = hasRetryAfter
           ? Math.max(retryAfterMs, minDelayMs)
           : resolvedConfiguredDelay === undefined
-            ? minDelayMs * 2 ** (attempt - 1)
+            ? minDelayMs === 0
+              ? 0
+              : minDelayMs * 2 ** (attempt - 1)
             : Math.max(resolvedConfiguredDelay, minDelayMs);
         const delayCap = hasRetryAfter ? retryAfterMaxDelayMs : maxDelayMs;
         const cappedBase = Math.min(baseDelay, delayCap);
@@ -390,8 +395,7 @@ export function createRetryRunner(runtime: RetryRuntime = {}) {
             const upper = Math.min(2 * cappedBase, delayCap, Number.MAX_VALUE);
             delay = Math.ceil(cappedBase + (upper - cappedBase) * fraction);
           } else {
-            delay =
-              minDelayMs === 0 ? 0 : Math.round(minDelayMs + (cappedBase - minDelayMs) * fraction);
+            delay = Math.round(minDelayMs + (cappedBase - minDelayMs) * fraction);
           }
         } else if (resolved.jitter === 0) {
           delay = Math.ceil(cappedBase);
