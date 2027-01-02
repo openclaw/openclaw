@@ -1035,6 +1035,7 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
         await release(job);
         const reply = await replyAfter(job);
         const account = job === "open" ? ["team-account"] : [];
+        expect(reply).toContain("tool said:");
         expect(reply?.includes("signed in as team-account")).toBe(job === "open");
         expect(accounts.toolCallAccounts).toEqual(account);
       }

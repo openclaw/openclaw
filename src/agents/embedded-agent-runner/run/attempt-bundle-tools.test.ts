@@ -11,6 +11,7 @@ import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
 import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
 import { buildRequesterConnectCatalog } from "../../agent-bundle-mcp-requester-connect.js";
 import {
   gateAgentToolExecution,
@@ -670,6 +671,32 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       hook,
     );
     expect(names).not.toContain("server__read");
+  });
+
+  it("names sign-in like the next turn when a shared tool has the same name", async () => {
+    const own = buildRequesterConnectCatalog(["team__crm"], new Map([["team__crm", "team__crm"]]));
+    const team = buildRequesterConnectCatalog(["team"], new Map([["team", "team"]]));
+    const shared = {
+      ...team,
+      tools: team.tools.map((tool) => ({ ...tool, toolName: "crm__connect" })),
+    };
+    const next = buildBundleMcpToolsFromCatalog({
+      catalog: {
+        ...shared,
+        servers: { ...shared.servers, ...own.servers },
+        tools: [...shared.tools, ...own.tools],
+      },
+    });
+    const input = createInput([], []);
+    mockMcp(buildBundleMcpToolsFromCatalog({ catalog: shared }));
+    mocks.acquireSessionMcpRuntime.mockResolvedValue({
+      runtime: { requesterConnect: { authorizedServerNames: ["team__crm"], catalog: own } },
+      releaseLease: () => {},
+    });
+    const result = await prepare(input);
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    expect(toolNames(next)).toEqual(["team__crm__connect", "team__crm__connect-2"]);
+    expect(input.preparedToolBase.sessionEventToolNamesRef).toEqual(toolNames(next));
   });
 
   it("refreshes retained tools and capability captures from each schema projection", async () => {

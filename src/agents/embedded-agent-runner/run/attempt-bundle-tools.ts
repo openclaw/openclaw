@@ -361,7 +361,16 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
                   signIn.authorizedServerNames.includes(serverName),
                 ),
               },
-              reservedToolNames,
+              reservedToolNames: [
+                ...reservedToolNames,
+                ...(bundleMcpRuntime?.tools ?? []).flatMap((tool) =>
+                  signIn.authorizedServerNames.includes(
+                    getPluginToolMeta(tool)?.mcp?.serverName ?? "",
+                  )
+                    ? []
+                    : [tool.name],
+                ),
+              ],
             }),
           ),
         )
