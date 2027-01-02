@@ -329,7 +329,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
         run: async () => {
           timing?.mark();
           try {
-            await patchGroups.runSessionPatchGroups(activePrepared, async (group) => {
+            const runPatchGroup = async (group: PreparedPatchTarget[]): Promise<void> => {
               const first = group[0]!;
               const storage = preparation.storage.get(first.index);
               const groupTiming = params.diagnostics?.scope("snapshot");
@@ -346,6 +346,8 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   selection.release?.();
                 }
               };
+              let groupCommitted = false;
+              let isolateRetry = false;
               try {
                 const selectedSessionKeys = group.flatMap((target) => [
                   target.key,
@@ -728,6 +730,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
                   onLifecycleCommitted: () => {
+                    groupCommitted = true;
                     afterLifecycleCommit.forEach((apply) => apply());
                     params.onLabelCommitted?.();
                   },
@@ -780,17 +783,39 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   }
                 }
               } catch (error) {
-                for (const target of group) {
-                  outcomes[target.index] = {
-                    ok: false,
-                    error: unexpectedPatchError(target.key, error),
-                  };
+                if (
+                  !groupCommitted &&
+                  group.length > 1 &&
+                  group.some(
+                    (target) =>
+                      target.fullPatch.archived === true &&
+                      target.fullPatch.expectedSidebarAncestors !== undefined,
+                  )
+                ) {
+                  for (const target of group) {
+                    target.permissionChange?.finish();
+                    target.permissionChange = undefined;
+                  }
+                  isolateRetry = true;
+                } else {
+                  for (const target of group) {
+                    outcomes[target.index] = {
+                      ok: false,
+                      error: unexpectedPatchError(target.key, error),
+                    };
+                  }
                 }
               } finally {
                 releaseRuntimeSelections();
                 groupTiming?.finish();
               }
-            });
+              if (isolateRetry) {
+                for (const target of group) {
+                  await runPatchGroup([target]);
+                }
+              }
+            };
+            await patchGroups.runSessionPatchGroups(activePrepared, runPatchGroup);
             timing?.mark("permissions");
             for (const target of activePrepared) {
               const outcome = outcomes[target.index];

@@ -13,10 +13,13 @@ import {
   loadSessionEntry,
   loadTranscriptEvents,
   loadTranscriptEventsSync,
+  replaceSessionEntrySync,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionWrite from "../../config/sessions/session-accessor.sqlite-scope.js";
+import * as childEntriesRead from "../../config/sessions/session-entry-children-read.js";
+import { prepareSessionEntrySourceAssertions } from "../../config/sessions/session-entry-source-authority.js";
 import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { archiveSubagentDescendants } from "../../config/sessions/session-subagent-archive.js";
 import {
@@ -676,6 +679,197 @@ test("sessions.patchMany batches nested sidebar tree archive by depth and archiv
     expect(commits).toBe(3);
     for (const item of [...children, ...parents, ...subagents]) {
       expect(loadSessionEntry(sessionScope(item.key))?.archivedAt).toEqual(expect.any(Number));
+    }
+  });
+});
+
+test("sessions.patchMany isolates a late tree-ancestor conflict and archives the healthy sibling", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const parentA = { key: "agent:main:iso-parent-a", sessionId: "session-iso-parent-a" };
+    const parentB = { key: "agent:main:iso-parent-b", sessionId: "session-iso-parent-b" };
+    const childA = { key: "agent:main:iso-child-a", sessionId: "session-iso-child-a" };
+    const childB = { key: "agent:main:iso-child-b", sessionId: "session-iso-child-b" };
+    await seedSession(parentA.key, parentA.sessionId, { updatedAt: 1 });
+    await seedSession(parentB.key, parentB.sessionId, { updatedAt: 2 });
+    await seedSession(childA.key, childA.sessionId, {
+      updatedAt: 3,
+      parentSessionKey: parentA.key,
+      $sidebarParentKey: parentA.key,
+    });
+    await seedSession(childB.key, childB.sessionId, {
+      updatedAt: 4,
+      parentSessionKey: parentB.key,
+      $sidebarParentKey: parentB.key,
+    });
+
+    let mutated = false;
+    const originalProject = patchProjection.projectSessionsPatchEntry;
+    using _ = vi
+      .spyOn(patchProjection, "projectSessionsPatchEntry")
+      .mockImplementation((params) => {
+        if (!mutated && params.storeKey === childB.key) {
+          mutated = true;
+          replaceSessionEntrySync(sessionScope(parentA.key), {
+            ...loadSessionEntry(sessionScope(parentA.key))!,
+            archivedAt: 99,
+          });
+        }
+        return originalProject(params);
+      });
+
+    const targets = [
+      {
+        key: childA.key,
+        expectedSessionId: childA.sessionId,
+        expectedSidebarParentKey: parentA.key,
+        expectedSidebarRoot: false,
+        expectedCategory: null,
+        expectedArchived: false,
+        expectedSidebarAncestors: [
+          {
+            key: parentA.key,
+            agentId: "main",
+            expectedSessionId: parentA.sessionId,
+            expectedSidebarParentKey: null,
+            expectedSidebarRoot: false,
+            expectedCategory: null,
+          },
+        ],
+      },
+      {
+        key: childB.key,
+        expectedSessionId: childB.sessionId,
+        expectedSidebarParentKey: parentB.key,
+        expectedSidebarRoot: false,
+        expectedCategory: null,
+        expectedArchived: false,
+        expectedSidebarAncestors: [
+          {
+            key: parentB.key,
+            agentId: "main",
+            expectedSessionId: parentB.sessionId,
+            expectedSidebarParentKey: null,
+            expectedSidebarRoot: false,
+            expectedCategory: null,
+          },
+        ],
+      },
+    ];
+
+    const respond = vi.fn();
+    await sessionMutationHandlers["sessions.patchMany"]!({
+      req: { type: "req", id: "archive-tree-isolate", method: "sessions.patchMany" },
+      params: { targets, patch: { archived: true } },
+      respond,
+      context: createSessionMutationContext(),
+      client: humanClient(),
+    } as never);
+
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(respond.mock.calls[0]?.[1].outcomes).toMatchObject([
+      { key: childA.key, ok: false },
+      { key: childB.key, ok: true },
+    ]);
+    expect(loadSessionEntry(sessionScope(childA.key))?.archivedAt).toBeUndefined();
+    expect(loadSessionEntry(sessionScope(childB.key))?.archivedAt).toEqual(expect.any(Number));
+  });
+});
+
+test("archiveSubagentDescendants keeps archiving healthy stores when another store read fails", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const cfg = {
+      agents: {
+        ownership: "explicit" as const,
+        entries: { main: {}, other: {} },
+      },
+    };
+    const rootMain = "agent:main:iso-sub-root";
+    const childMain = "agent:main:subagent:iso-sub-child";
+    const rootOther = "agent:other:iso-sub-root";
+    await seedSession(rootMain, "root-main", { archivedAt: 1 });
+    await seedSession(childMain, "child-main", { spawnedBy: rootMain, updatedAt: 2 });
+    await upsertSessionEntryCore(
+      { agentId: "other", sessionKey: rootOther },
+      { sessionId: "root-other", archivedAt: 1 },
+    );
+
+    const originalList = childEntriesRead.listSessionChildEntriesReadOnly;
+    using _ = vi
+      .spyOn(childEntriesRead, "listSessionChildEntriesReadOnly")
+      .mockImplementation(async (scope, parentKeys) => {
+        if (scope.agentId === "other") {
+          throw new Error("other store unavailable");
+        }
+        return originalList(scope, parentKeys);
+      });
+
+    const reported: Array<{ agentId: string; stage: string }> = [];
+    await archiveSubagentDescendants({
+      cfg,
+      roots: [
+        { agentId: "main", sessionKey: rootMain },
+        { agentId: "other", sessionKey: rootOther },
+      ],
+      onError: (_error, scope) => {
+        reported.push({ agentId: scope.store.agentId, stage: scope.stage });
+      },
+    });
+
+    expect(reported).toEqual([
+      { agentId: "other", stage: "read" },
+      { agentId: "other", stage: "read" },
+    ]);
+    expect(loadSessionEntry(sessionScope(childMain))?.archivedAt).toEqual(expect.any(Number));
+  });
+});
+
+test("prepareSessionEntrySourceAssertions keeps unreadable store errors local to the affected target", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const healthyKey = "agent:main:source-iso-healthy";
+    await seedSession(healthyKey, "healthy-sid", { updatedAt: 1 });
+    const healthyEntry = loadSessionEntry(sessionScope(healthyKey))!;
+    const database = openOpenClawAgentDatabase({ agentId: "main" });
+    const results = await prepareSessionEntrySourceAssertions([
+      {
+        scope: {
+          agentId: "other",
+          sessionKey: "agent:other:missing",
+          storePath: "\0invalid-store-path",
+        },
+        readSource: {
+          agentId: "other",
+          path: "\0invalid-store-path",
+          databaseIdentity: "missing",
+        },
+        expected: undefined,
+        fields: ["sessionId"],
+        assertCurrent() {},
+        refuse() {
+          throw new Error("refused");
+        },
+      },
+      {
+        scope: { agentId: "main", sessionKey: healthyKey, storePath: database.path },
+        expected: healthyEntry,
+        fields: ["sessionId"],
+        assertCurrent() {},
+        refuse() {
+          throw new Error("refused");
+        },
+      },
+    ]);
+    try {
+      expect(results[0]?.ok).toBe(false);
+      expect(results[1]?.ok).toBe(true);
+    } finally {
+      for (const result of results) {
+        if (result.ok) {
+          await result.value.release?.();
+        }
+      }
     }
   });
 });

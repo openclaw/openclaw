@@ -114,6 +114,243 @@ export async function resolveGatewaySessionStoreTargetInWorker(
   return target;
 }
 
+function resolveLookupAgentScope(
+  cfg: OpenClawConfig,
+  params: { key: string; agentId?: string; preserveQualifiedAddress?: boolean },
+) {
+  const parsedAgent = parseAgentSessionKey(params.key)?.agentId;
+  const retiredOwner = Boolean(parsedAgent && !isConfiguredSessionStoreAgentId(cfg, parsedAgent));
+  const agentId = retiredOwner
+    ? parsedAgent!
+    : resolveSessionStoreIdentity({
+        cfg,
+        sessionKey: params.key,
+        agentId: params.agentId,
+        preserveQualifiedAddress: params.preserveQualifiedAddress,
+      }).agentId;
+  const agentIds = [
+    agentId,
+    ...(retiredOwner ? listAgentIds(cfg) : []),
+    ...(parsedAgent && parsedAgent !== agentId ? [parsedAgent] : []),
+  ];
+  return { agentId, agentIds, parsedAgent, retiredOwner };
+}
+
+type InventoryReadSources = Parameters<
+  Parameters<ReturnType<typeof prepareSessionStoreTargetInventoryRead>["withRead"]>[0]
+>[0];
+
+function buildTargetDiscoveryCache(
+  sources: InventoryReadSources,
+  paths: ReadonlyMap<string, { configured: string }>,
+): GatewaySessionStoreDiscoveryCache {
+  const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
+  for (const source of sources.agents) {
+    if (!source.result.available && source.result.reason !== "database-missing") {
+      throw new SessionStoreUnavailableError(
+        source.agentId,
+        source.result.reason,
+        source.result.error,
+      );
+    }
+    targetDiscoveryCache.set(source.agentId, {
+      existing: source.result.available ? source.result.targets : [],
+      fallback: {
+        agentId: source.agentId,
+        storePath: paths.get(source.agentId)!.configured,
+      },
+    });
+  }
+  return targetDiscoveryCache;
+}
+
+function createWorkerStoreReadPreparer(options: {
+  fallbackAgentId: string;
+  env: NodeJS.ProcessEnv;
+  pointRead?: true;
+  ordered: boolean;
+  coalesce: boolean;
+  signal?: AbortSignal;
+  assertCurrent: () => void;
+  onCaptured?: (
+    read: GatewaySessionStoreRead,
+    preparedRead: PreparedSessionEntryWorkerRead,
+    readSource: SessionEntryReadSource,
+    capturedReadSource: CapturedSessionEntryReadSource | undefined,
+  ) => void;
+}) {
+  return async <T>(reads: readonly GatewaySessionStoreRead[], select: () => T): Promise<T> => {
+    options.assertCurrent();
+    const pending = reads.filter((read) => read.result === undefined);
+    if (pending.length === 0) {
+      return select();
+    }
+    if (pending.some((read) => read.options.exactKeys === undefined)) {
+      const readNext = async (index: number): Promise<T> => {
+        const read = pending[index];
+        if (!read) {
+          return select();
+        }
+        return withSessionStoreReaderInWorker(
+          {
+            agentId: read.agentId ?? options.fallbackAgentId,
+            storePath: read.storePath,
+            env: options.env,
+          },
+          async (source) => {
+            const { database } = source;
+            const result = await readSessionEntryListing(source, {
+              agentId: database.agentId,
+              storePath: database.path,
+              env: database.env,
+              projection: read.options.projection === "list" ? "list" : "full",
+              sessionKeys: read.options.exactKeys,
+            });
+            read.result = createGatewaySessionStore(result.entries);
+            read.readSource = { agentId: database.agentId, path: database.path };
+            read.capturedReadSource = result.source;
+            return readNext(index + 1);
+          },
+          { dataOnly: true },
+        );
+      };
+      return readNext(0);
+    }
+    type ReadGroup = {
+      agentId: string;
+      storePath: string;
+      projection: "list" | "exact";
+      snapshotFields?: Extract<
+        GatewaySessionStoreRead["options"]["projection"],
+        readonly unknown[]
+      >;
+      sessionKeys: string[];
+      keySet: Set<string>;
+      reads: GatewaySessionStoreRead[];
+    };
+    const grouped: ReadGroup[] = [];
+    const groupsByKey = options.coalesce ? new Map<string, ReadGroup>() : undefined;
+    for (const read of pending) {
+      const readAgentId = read.agentId ?? options.fallbackAgentId;
+      const projection =
+        read.options.projection === "list" ? ("list" as const) : ("exact" as const);
+      const snapshotFields =
+        typeof read.options.projection === "object" ? read.options.projection : undefined;
+      const groupKey = groupsByKey
+        ? `${readAgentId}\0${read.storePath}\0${projection}\0${snapshotFields ? snapshotFields.join(",") : ""}`
+        : undefined;
+      let group = groupKey ? groupsByKey?.get(groupKey) : undefined;
+      if (!group) {
+        group = {
+          agentId: readAgentId,
+          storePath: read.storePath,
+          projection,
+          snapshotFields,
+          sessionKeys: [],
+          keySet: new Set<string>(),
+          reads: [],
+        };
+        grouped.push(group);
+        if (groupKey) {
+          groupsByKey?.set(groupKey, group);
+        }
+      }
+      group.reads.push(read);
+      for (const key of read.options.exactKeys!) {
+        if (!group.keySet.has(key)) {
+          group.keySet.add(key);
+          group.sessionKeys.push(key);
+        }
+      }
+    }
+    return await withSessionEntriesFromStoresInWorker(
+      grouped.map((group) => ({
+        agentId: group.agentId,
+        storePath: group.storePath,
+        sessionKeys: group.sessionKeys,
+        projection: group.projection,
+        snapshotFields: group.snapshotFields,
+        env: options.env,
+        pointRead: options.pointRead,
+      })),
+      (loaded) => {
+        options.assertCurrent();
+        for (const [index, group] of grouped.entries()) {
+          const preparedRead = loaded[index]!;
+          preparedRead.assertCurrent();
+          const readSource = {
+            agentId: preparedRead.database.agentId,
+            path: preparedRead.database.path,
+          };
+          const capturedReadSource =
+            preparedRead.result.snapshotSource ?? preparedRead.result.source;
+          if (group.reads.length === 1) {
+            const read = group.reads[0]!;
+            read.result = createGatewaySessionStore(preparedRead.result.entries);
+            read.readSource = readSource;
+            read.capturedReadSource = capturedReadSource;
+            options.onCaptured?.(read, preparedRead, readSource, capturedReadSource);
+            continue;
+          }
+          const entryByKey = new Map(
+            preparedRead.result.entries.map((entry) => [entry.sessionKey, entry] as const),
+          );
+          for (const read of group.reads) {
+            const matched: Array<{ sessionKey: string; entry: SessionEntry }> = [];
+            for (const key of read.options.exactKeys!) {
+              const found = entryByKey.get(key);
+              if (found) {
+                matched.push(found);
+              }
+            }
+            read.result = createGatewaySessionStore(matched);
+            read.readSource = readSource;
+            read.capturedReadSource = capturedReadSource;
+            options.onCaptured?.(read, preparedRead, readSource, capturedReadSource);
+          }
+        }
+        return select();
+      },
+      { ordered: options.ordered, signal: options.signal },
+    );
+  };
+}
+
+async function openGatewaySessionStoreInventory(params: {
+  cfg: OpenClawConfig;
+  agentIds: readonly string[];
+  env?: NodeJS.ProcessEnv;
+  retainPlan?: boolean;
+  pointRead?: true;
+  reuseAdmittedStore?: true;
+  signal?: AbortSignal;
+}) {
+  const { candidates, ...inventory } = {
+    ...(await prepareSessionStorePointInventory(
+      {
+        config: params.cfg,
+        agentIds: [...params.agentIds],
+        env: { ...(params.env ?? process.env) },
+        captureIdentity: params.retainPlan || isArtifactPreservingStateRead() ? undefined : false,
+      },
+      {
+        reuseAdmittedStore: params.pointRead && params.reuseAdmittedStore,
+        pointRead: params.pointRead,
+        signal: params.signal,
+      },
+    )),
+    ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
+  };
+  const inventoryRead = prepareSessionStoreTargetInventoryRead(
+    { ...inventory, candidates },
+    undefined,
+    undefined,
+    undefined,
+    params.pointRead,
+  );
+  return { candidates, inventory, inventoryRead };
+}
+
 export async function resolveGatewaySessionStoreTargetsInWorker(params: {
   cfg: OpenClawConfig;
   targets: readonly { key: string; agentId?: string }[];
@@ -146,7 +383,6 @@ export async function resolveGatewaySessionStoreTargetsInWorker(params: {
   const durable: Array<{ index: number; key: string; agentId?: string; resolvedAgentId: string }> =
     [];
   const allAgentIds = new Set<string>();
-  const configuredAgentIds = listAgentIds(params.cfg);
   for (const [index, target] of params.targets.entries()) {
     if (isIncognitoSessionKey(target.key)) {
       results[index] = resolveNativeGatewaySessionStoreTargetWithStore({
@@ -160,194 +396,40 @@ export async function resolveGatewaySessionStoreTargetsInWorker(params: {
       });
       continue;
     }
-    const parsedAgent = parseAgentSessionKey(target.key)?.agentId;
-    const retiredOwner = parsedAgent && !isConfiguredSessionStoreAgentId(params.cfg, parsedAgent);
-    const agentId = retiredOwner
-      ? parsedAgent
-      : resolveSessionStoreIdentity({
-          cfg: params.cfg,
-          sessionKey: target.key,
-          agentId: target.agentId,
-        }).agentId;
-    allAgentIds.add(agentId);
-    if (retiredOwner) {
-      for (const id of configuredAgentIds) {
-        allAgentIds.add(id);
-      }
+    const scope = resolveLookupAgentScope(params.cfg, target);
+    for (const id of scope.agentIds) {
+      allAgentIds.add(id);
     }
-    if (parsedAgent && parsedAgent !== agentId) {
-      allAgentIds.add(parsedAgent);
-    }
-    durable.push({ index, key: target.key, agentId: target.agentId, resolvedAgentId: agentId });
+    durable.push({
+      index,
+      key: target.key,
+      agentId: target.agentId,
+      resolvedAgentId: scope.agentId,
+    });
   }
-  const fallbackAgentId = durable[0]?.resolvedAgentId ?? "";
   if (durable.length === 0) {
     params.assertActive?.();
     return results.filter(
       (entry): entry is GatewaySessionStoreTargetWithStore => entry !== undefined,
     );
   }
-  const { candidates, ...inventory } = {
-    ...(await prepareSessionStorePointInventory(
-      {
-        config: params.cfg,
-        agentIds: [...allAgentIds],
-        env: { ...(params.env ?? process.env) },
-        captureIdentity: isArtifactPreservingStateRead() ? undefined : false,
-      },
-      {
-        signal: params.signal,
-      },
-    )),
-    ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
-  };
-  const inventoryRead = prepareSessionStoreTargetInventoryRead(
-    { ...inventory, candidates },
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-  );
+  const { inventory, inventoryRead } = await openGatewaySessionStoreInventory({
+    cfg: params.cfg,
+    agentIds: [...allAgentIds],
+    env: params.env,
+    signal: params.signal,
+  });
   const resolvedDurable = await inventoryRead.withRead(
     async (sources, assertCurrent) => {
-      const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
-      for (const source of sources.agents) {
-        if (!source.result.available && source.result.reason !== "database-missing") {
-          throw new SessionStoreUnavailableError(
-            source.agentId,
-            source.result.reason,
-            source.result.error,
-          );
-        }
-        targetDiscoveryCache.set(source.agentId, {
-          existing: source.result.available ? source.result.targets : [],
-          fallback: {
-            agentId: source.agentId,
-            storePath: inventory.paths.get(source.agentId)!.configured,
-          },
-        });
-      }
-      const prepareReads = async <T>(
-        reads: readonly GatewaySessionStoreRead[],
-        select: () => T,
-      ): Promise<T> => {
-        assertCurrent();
-        const pending = reads.filter((read) => read.result === undefined);
-        if (pending.length === 0) {
-          return select();
-        }
-        if (pending.some((read) => read.options.exactKeys === undefined)) {
-          const readNext = async (index: number): Promise<T> => {
-            const read = pending[index];
-            if (!read) {
-              return select();
-            }
-            return withSessionStoreReaderInWorker(
-              { agentId: read.agentId, storePath: read.storePath, env: inventory.env },
-              async (source) => {
-                const { database } = source;
-                const result = await readSessionEntryListing(source, {
-                  agentId: database.agentId,
-                  storePath: database.path,
-                  env: database.env,
-                  projection: read.options.projection === "list" ? "list" : "full",
-                  sessionKeys: read.options.exactKeys,
-                });
-                read.result = createGatewaySessionStore(result.entries);
-                read.readSource = { agentId: database.agentId, path: database.path };
-                read.capturedReadSource = result.source;
-                return readNext(index + 1);
-              },
-              { dataOnly: true },
-            );
-          };
-          return readNext(0);
-        }
-        const groups = new Map<
-          string,
-          {
-            agentId: string;
-            storePath: string;
-            projection: "list" | "exact";
-            snapshotFields?: Extract<
-              GatewaySessionStoreRead["options"]["projection"],
-              readonly unknown[]
-            >;
-            sessionKeys: string[];
-            keySet: Set<string>;
-            reads: GatewaySessionStoreRead[];
-          }
-        >();
-        for (const read of pending) {
-          const readAgentId = read.agentId ?? fallbackAgentId;
-          const projection =
-            read.options.projection === "list" ? ("list" as const) : ("exact" as const);
-          const snapshotFields =
-            typeof read.options.projection === "object" ? read.options.projection : undefined;
-          const groupKey = `${readAgentId}\0${read.storePath}\0${projection}\0${snapshotFields ? snapshotFields.join(",") : ""}`;
-          let group = groups.get(groupKey);
-          if (!group) {
-            group = {
-              agentId: readAgentId,
-              storePath: read.storePath,
-              projection,
-              snapshotFields,
-              sessionKeys: [],
-              keySet: new Set<string>(),
-              reads: [],
-            };
-            groups.set(groupKey, group);
-          }
-          group.reads.push(read);
-          for (const key of read.options.exactKeys!) {
-            if (!group.keySet.has(key)) {
-              group.keySet.add(key);
-              group.sessionKeys.push(key);
-            }
-          }
-        }
-        const grouped = [...groups.values()];
-        return await withSessionEntriesFromStoresInWorker(
-          grouped.map((group) => ({
-            agentId: group.agentId,
-            storePath: group.storePath,
-            sessionKeys: group.sessionKeys,
-            projection: group.projection,
-            snapshotFields: group.snapshotFields,
-            env: inventory.env,
-          })),
-          (loaded) => {
-            assertCurrent();
-            for (const [index, group] of grouped.entries()) {
-              const preparedRead = loaded[index]!;
-              preparedRead.assertCurrent();
-              const readSource = {
-                agentId: preparedRead.database.agentId,
-                path: preparedRead.database.path,
-              };
-              const capturedReadSource =
-                preparedRead.result.snapshotSource ?? preparedRead.result.source;
-              const entryByKey = new Map(
-                preparedRead.result.entries.map((entry) => [entry.sessionKey, entry] as const),
-              );
-              for (const read of group.reads) {
-                const matched: Array<{ sessionKey: string; entry: SessionEntry }> = [];
-                for (const key of read.options.exactKeys!) {
-                  const found = entryByKey.get(key);
-                  if (found) {
-                    matched.push(found);
-                  }
-                }
-                read.result = createGatewaySessionStore(matched);
-                read.readSource = readSource;
-                read.capturedReadSource = capturedReadSource;
-              }
-            }
-            return select();
-          },
-          { ordered: false, signal: params.signal },
-        );
-      };
+      const targetDiscoveryCache = buildTargetDiscoveryCache(sources, inventory.paths);
+      const prepareReads = createWorkerStoreReadPreparer({
+        fallbackAgentId: durable[0]!.resolvedAgentId,
+        env: inventory.env,
+        ordered: false,
+        coalesce: true,
+        signal: params.signal,
+        assertCurrent,
+      });
       const selected = await prepareGatewaySessionStoreTargetsReadOnly(
         durable.map((item) => ({
           cfg: params.cfg,
@@ -427,16 +509,6 @@ async function prepareGatewaySessionStoreReadInWorker(
   onSelected?: (target: GatewaySessionStoreTargetWithStore) => void,
 ): Promise<{ target: GatewaySessionStoreTargetWithStore; readPlan?: GatewaySessionStoreReadPlan }> {
   params.assertActive?.();
-  const parsedAgent = parseAgentSessionKey(params.key)?.agentId;
-  const retiredOwner = parsedAgent && !isConfiguredSessionStoreAgentId(params.cfg, parsedAgent);
-  const agentId = retiredOwner
-    ? parsedAgent
-    : resolveSessionStoreIdentity({
-        cfg: params.cfg,
-        sessionKey: params.key,
-        agentId: params.agentId,
-        preserveQualifiedAddress: params.preserveQualifiedAddress,
-      }).agentId;
   if (isIncognitoSessionKey(params.key)) {
     const target = resolveNativeGatewaySessionStoreTargetWithStore({
       ...params,
@@ -447,43 +519,28 @@ async function prepareGatewaySessionStoreReadInWorker(
     onSelected?.(target);
     return { target };
   }
-  const agentIds = [
-    agentId,
-    ...(retiredOwner ? listAgentIds(params.cfg) : []),
-    ...(parsedAgent && parsedAgent !== agentId ? [parsedAgent] : []),
-  ];
+  const { agentId, agentIds, parsedAgent, retiredOwner } = resolveLookupAgentScope(
+    params.cfg,
+    params,
+  );
   const pointRead =
     params.pointRead &&
     agentIds.length === 1 &&
     (parsedAgent ? !retiredOwner : isConfiguredSessionStoreAgentId(params.cfg, agentId))
       ? true
       : undefined;
-  const { candidates, ...inventory } = {
-    ...(await prepareSessionStorePointInventory(
-      {
-        config: params.cfg,
-        agentIds,
-        env: { ...(params.env ?? process.env) },
-        captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
-      },
-      {
-        reuseAdmittedStore: pointRead && params.reuseAdmittedStore,
-        pointRead,
-        signal: params.signal,
-      },
-    )),
-    ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
-  };
+  const { candidates, inventory, inventoryRead } = await openGatewaySessionStoreInventory({
+    cfg: params.cfg,
+    agentIds,
+    env: params.env,
+    retainPlan,
+    pointRead,
+    reuseAdmittedStore: params.reuseAdmittedStore,
+    signal: params.signal,
+  });
   const readCustody = retainPlan
     ? candidates.map((candidate) => ({ sourcePath: candidate.path, candidates: [candidate] }))
     : undefined;
-  const inventoryRead = prepareSessionStoreTargetInventoryRead(
-    { ...inventory, candidates },
-    undefined,
-    undefined,
-    undefined,
-    pointRead,
-  );
   const captured = new Map<
     GatewaySessionStoreRead,
     {
@@ -494,23 +551,7 @@ async function prepareGatewaySessionStoreReadInWorker(
   >();
   const prepared = await inventoryRead.withRead(
     async (sources, assertCurrent) => {
-      const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
-      for (const source of sources.agents) {
-        if (!source.result.available && source.result.reason !== "database-missing") {
-          throw new SessionStoreUnavailableError(
-            source.agentId,
-            source.result.reason,
-            source.result.error,
-          );
-        }
-        targetDiscoveryCache.set(source.agentId, {
-          existing: source.result.available ? source.result.targets : [],
-          fallback: {
-            agentId: source.agentId,
-            storePath: inventory.paths.get(source.agentId)!.configured,
-          },
-        });
-      }
+      const targetDiscoveryCache = buildTargetDiscoveryCache(sources, inventory.paths);
       const lookup = {
         ...params,
         cfg: params.cfg,
@@ -521,82 +562,31 @@ async function prepareGatewaySessionStoreReadInWorker(
         projection: params.projection,
         preserveQualifiedAddress: params.preserveQualifiedAddress,
       };
-      const prepareReads = async <T>(
-        reads: readonly GatewaySessionStoreRead[],
-        select: () => T,
-      ) => {
-        assertCurrent();
-        const pending = reads.filter((read) => read.result === undefined);
-        if (pending.some((read) => read.options.exactKeys === undefined)) {
-          const readNext = async (index: number): Promise<T> => {
-            const read = pending[index];
-            if (!read) {
-              return select();
+      const prepareReads = createWorkerStoreReadPreparer({
+        fallbackAgentId: agentId,
+        env: inventory.env,
+        pointRead,
+        ordered: onSelected !== undefined,
+        coalesce: false,
+        signal: params.signal,
+        assertCurrent,
+        onCaptured: retainPlan
+          ? (read, preparedRead, readSource, capturedReadSource) => {
+              captured.set(read, {
+                input: {
+                  agentId: preparedRead.database.agentId,
+                  storePath: preparedRead.database.path,
+                  sessionKeys: [...read.options.exactKeys!],
+                  projection: "exact",
+                  env: inventory.env,
+                  readCustody,
+                },
+                source: readSource,
+                expectedSource: capturedReadSource,
+              });
             }
-            return withSessionStoreReaderInWorker(
-              { agentId: read.agentId ?? agentId, storePath: read.storePath, env: inventory.env },
-              async (source) => {
-                const { database } = source;
-                const result = await readSessionEntryListing(source, {
-                  agentId: database.agentId,
-                  storePath: database.path,
-                  env: database.env,
-                  projection: read.options.projection === "list" ? "list" : "full",
-                  sessionKeys: read.options.exactKeys,
-                });
-                read.result = createGatewaySessionStore(result.entries);
-                read.readSource = { agentId: database.agentId, path: database.path };
-                read.capturedReadSource = result.source;
-                return readNext(index + 1);
-              },
-              { dataOnly: true },
-            );
-          };
-          return readNext(0);
-        }
-        return await withSessionEntriesFromStoresInWorker(
-          pending.map((read) => ({
-            agentId: read.agentId ?? agentId,
-            storePath: read.storePath,
-            sessionKeys: read.options.exactKeys!,
-            projection: read.options.projection === "list" ? ("list" as const) : ("exact" as const),
-            snapshotFields:
-              typeof read.options.projection === "object" ? read.options.projection : undefined,
-            env: inventory.env,
-            pointRead,
-          })),
-          (loaded) => {
-            assertCurrent();
-            for (const [index, read] of pending.entries()) {
-              const preparedRead = loaded[index]!;
-              read.result = createGatewaySessionStore(preparedRead.result.entries);
-              read.readSource = {
-                agentId: preparedRead.database.agentId,
-                path: preparedRead.database.path,
-              };
-              preparedRead.assertCurrent();
-              read.capturedReadSource =
-                preparedRead.result.snapshotSource ?? preparedRead.result.source;
-              if (retainPlan) {
-                captured.set(read, {
-                  input: {
-                    agentId: preparedRead.database.agentId,
-                    storePath: preparedRead.database.path,
-                    sessionKeys: [...read.options.exactKeys!],
-                    projection: "exact",
-                    env: inventory.env,
-                    readCustody,
-                  },
-                  source: read.readSource,
-                  expectedSource: read.capturedReadSource,
-                });
-              }
-            }
-            return select();
-          },
-          { ordered: onSelected !== undefined, signal: params.signal },
-        );
-      };
+          : undefined,
+      });
       const selected =
         retainPlan || onSelected
           ? await prepareGatewaySessionStoreTargetReadPlan(lookup, prepareReads, onSelected)

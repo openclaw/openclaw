@@ -128,8 +128,9 @@ export async function archiveSubagentDescendants(params: {
   cfg: OpenClawConfig;
   root?: { agentId: string; sessionKey: string };
   roots?: readonly { agentId: string; sessionKey: string }[];
+  onError?: (error: unknown, scope: { store: SessionStoreTarget; stage: "read" | "write" }) => void;
 }): Promise<void> {
-  const { cfg } = params;
+  const { cfg, onError } = params;
   const initialRoots = params.roots ?? (params.root ? [params.root] : []);
   if (initialRoots.length === 0) {
     return;
@@ -152,11 +153,22 @@ export async function archiveSubagentDescendants(params: {
       pending.push(root.sessionKey);
     }
   }
+  const errors: unknown[] = [];
+  const recordError = (
+    error: unknown,
+    scope: { store: SessionStoreTarget; stage: "read" | "write" },
+  ) => {
+    if (onError) {
+      onError(error, scope);
+    } else {
+      errors.push(error);
+    }
+  };
   for (let offset = 0; offset < pending.length;) {
     const parents = pending.slice(offset, offset + ARCHIVE_PAGE_SIZE);
     const parentSet = new Set(parents);
     offset += parents.length;
-    const storeMatches = await Promise.all(
+    const storeMatches = await Promise.allSettled(
       stores.map(async (store) => ({
         store,
         children: await listSessionChildEntriesReadOnly(
@@ -166,7 +178,12 @@ export async function archiveSubagentDescendants(params: {
       })),
     );
     const activeByStore: Array<{ store: SessionStoreTarget; active: ArchiveChild[] }> = [];
-    for (const { store, children } of storeMatches) {
+    for (const [storeIndex, settled] of storeMatches.entries()) {
+      if (settled.status === "rejected") {
+        recordError(settled.reason, { store: stores[storeIndex]!, stage: "read" });
+        continue;
+      }
+      const { store, children } = settled.value;
       const active: ArchiveChild[] = [];
       for (const child of children) {
         const { sessionKey, entry } = child;
@@ -194,15 +211,25 @@ export async function archiveSubagentDescendants(params: {
       for (let start = 0; start < active.length; start += ARCHIVE_PAGE_SIZE) {
         const page = active.slice(start, start + ARCHIVE_PAGE_SIZE);
         try {
-          await archiveSubagentEntries(store, page);
-        } catch (error) {
-          if (!isSubagentArchiveProtectionConflict(error)) {
-            throw error;
+          try {
+            await archiveSubagentEntries(store, page);
+          } catch (error) {
+            if (!isSubagentArchiveProtectionConflict(error)) {
+              throw error;
+            }
+            await archiveSubagentEntries(store, page);
           }
-          await archiveSubagentEntries(store, page);
+        } catch (error) {
+          recordError(error, { store, stage: "write" });
         }
       }
     }
+  }
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Subagent descendant archive failed for multiple stores");
   }
 }
 

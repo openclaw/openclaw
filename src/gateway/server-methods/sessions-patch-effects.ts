@@ -133,6 +133,16 @@ export async function publishSessionPatchEffects(params: {
       await archiveSubagentDescendants({
         cfg: params.cfg,
         roots: subagentArchiveRoots,
+        onError: (error, { store, stage }) => {
+          sessionLog.warn(
+            "sessions.patch: subagent archive " +
+              stage +
+              " failed for agent " +
+              store.agentId +
+              ": " +
+              formatErrorMessage(error),
+          );
+        },
       });
     } catch (error) {
       const label =

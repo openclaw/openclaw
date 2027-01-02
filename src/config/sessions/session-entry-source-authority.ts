@@ -68,7 +68,7 @@ export function captureSessionEntryMetadataRead(
   };
 }
 
-export function captureSessionEntrySourceAssertion(params: {
+type SessionEntrySourceAssertionParams = {
   scope: { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv };
   readSource?: CapturedSessionEntryReadSource;
   expected: Partial<SessionEntry> | undefined;
@@ -82,7 +82,272 @@ export function captureSessionEntrySourceAssertion(params: {
     acceptMatches: (alternatives: readonly number[]) => number[];
   }>;
   refuse: () => never;
-}): PreparedSessionSourceAssertion {
+};
+
+type PreparedFileAssertionItem = {
+  params: SessionEntrySourceAssertionParams;
+  locator: ReturnType<typeof captureSessionStoreReadCandidate>;
+  candidates: readonly ReturnType<typeof captureSessionStoreReadCandidate>[];
+  identityKey: string;
+  fields: (keyof SessionEntry)[];
+  expected: Partial<SessionEntry> | undefined;
+  source: CapturedSessionEntryReadSource;
+  env: NodeJS.ProcessEnv;
+};
+
+async function prepareFileSourceAssertionGroup(
+  source: CapturedSessionEntryReadSource,
+  env: NodeJS.ProcessEnv,
+  items: readonly PreparedFileAssertionItem[],
+): Promise<
+  Array<{ ok: true; value: PreparedSessionSourceAuthority } | { ok: false; error: unknown }>
+> {
+  const results = Array.from<
+    { ok: true; value: PreparedSessionSourceAuthority } | { ok: false; error: unknown } | undefined
+  >({ length: items.length });
+  const database = { agentId: source.agentId, path: source.path, env };
+  let retained: ReturnType<typeof retainSessionHistoryWorkerDatabase> | undefined;
+  const sharedAdmission = canShareSqliteDatabaseAdmissions();
+  let admission: ReturnType<typeof retainSqliteDatabaseAdmissionForPath>;
+  const predicates: Array<{
+    item: PreparedFileAssertionItem;
+    predicate: ReturnType<typeof retainPreparedSessionEntryPredicate>;
+    ownedPredicate: boolean;
+    revision: ReturnType<ReturnType<typeof retainPreparedSessionEntryPredicate>["captureRevision"]>;
+  }> = [];
+  let releasedShared = false;
+  const releaseShared = () => {
+    if (releasedShared) {
+      return;
+    }
+    releasedShared = true;
+    admission?.release();
+    retained?.release();
+  };
+  try {
+    assertExistingDatabaseIdentity(
+      source.path,
+      `file:${source.databaseIdentity}`,
+      source.databaseBirthtime,
+    );
+    retained = retainSessionHistoryWorkerDatabase(database);
+    if (sharedAdmission) {
+      admission = retainSqliteDatabaseAdmissionForPath(source.path);
+    }
+    const keysToRead = new Set<string>();
+    for (const item of items) {
+      const ownedPredicate = !item.params.preparedEntry;
+      const predicate =
+        item.params.preparedEntry ??
+        retainPreparedSessionEntryPredicate({
+          databaseIdentity: item.identityKey,
+          sessionKey: item.params.scope.sessionKey,
+          entry: undefined,
+          matches: (_before, current) =>
+            (current === undefined) === (item.expected === undefined) &&
+            item.fields.every((field) =>
+              isDeepStrictEqual(current?.[field], item.expected?.[field]),
+            ),
+        });
+      predicates.push({
+        item,
+        predicate,
+        ownedPredicate,
+        revision: predicate.captureRevision(),
+      });
+      if (ownedPredicate) {
+        keysToRead.add(item.params.scope.sessionKey);
+      }
+    }
+    let entryByKey: Map<string, SessionEntry> | undefined;
+    let identityValid = true;
+    if (keysToRead.size > 0) {
+      const readResult = await retained.owner.readExactEntries({
+        sessionKeys: [...keysToRead],
+        projection: "full",
+        includeAuthorization: true,
+        env,
+      });
+      entryByKey = new Map(readResult.entries.map((row) => [row.sessionKey, row.entry] as const));
+      identityValid =
+        readResult.databaseIdentity?.identity === source.databaseIdentity &&
+        readResult.databaseIdentity?.birthtime === source.databaseBirthtime;
+    }
+    let remaining = 0;
+    const ownerRef = retained.owner;
+    for (const [index, { item, predicate, ownedPredicate, revision }] of predicates.entries()) {
+      let active = true;
+      let itemReleased = false;
+      let conversations:
+        | Awaited<
+            ReturnType<NonNullable<SessionEntrySourceAssertionParams["prepareConversations"]>>
+          >
+        | undefined;
+      const releaseItem = () => {
+        if (itemReleased) {
+          return;
+        }
+        itemReleased = true;
+        active = false;
+        if (ownedPredicate) {
+          predicate.release();
+        }
+        if (--remaining === 0) {
+          releaseShared();
+        }
+      };
+      const assertCurrent = () => {
+        item.params.assertHostCurrent?.();
+        ownerRef.assertCurrent();
+        conversations?.assertCurrent();
+        if (!active || (sharedAdmission && !admission?.isCurrent()) || !predicate.isCurrent()) {
+          item.params.refuse();
+        }
+        if (!sharedAdmission) {
+          if (![item.locator, ...item.candidates].every(isSessionStoreReadCandidateCurrent)) {
+            item.params.refuse();
+          }
+          assertExistingDatabaseIdentity(
+            source.path,
+            `file:${source.databaseIdentity}`,
+            source.databaseBirthtime,
+          );
+        }
+      };
+      try {
+        item.params.assertHostCurrent?.();
+        if (![item.locator, ...item.candidates].every(isSessionStoreReadCandidateCurrent)) {
+          item.params.refuse();
+        }
+        if (
+          ownedPredicate &&
+          (!identityValid ||
+            !predicate.acknowledge(entryByKey?.get(item.params.scope.sessionKey), revision))
+        ) {
+          item.params.refuse();
+        }
+        assertCurrent();
+        conversations = await item.params.prepareConversations?.();
+        assertCurrent();
+        remaining += 1;
+        results[index] = {
+          ok: true,
+          value: {
+            assertCurrent,
+            checks: [
+              {
+                predicate: {
+                  source,
+                  sessionKey: item.params.scope.sessionKey,
+                  fields: item.fields,
+                  expected: item.expected,
+                  ...(conversations
+                    ? { conversationAlternatives: conversations.alternatives }
+                    : {}),
+                },
+                refuse: item.params.refuse,
+                acceptConversationMatches: conversations?.acceptMatches,
+              },
+            ],
+            release: releaseItem,
+          },
+        };
+      } catch (error) {
+        active = false;
+        if (ownedPredicate) {
+          predicate.release();
+        }
+        results[index] = { ok: false, error };
+      }
+    }
+    if (remaining === 0) {
+      releaseShared();
+    }
+  } catch (error) {
+    for (const { predicate, ownedPredicate } of predicates) {
+      if (ownedPredicate) {
+        predicate.release();
+      }
+    }
+    admission?.release();
+    if (retained) {
+      releasedShared = true;
+      try {
+        await releaseSessionSourceAuthorities([retained], [error]);
+      } catch (cleanupError) {
+        return items.map((_, index) => results[index] ?? { ok: false, error: cleanupError });
+      }
+    }
+    return items.map((_, index) => results[index] ?? { ok: false, error });
+  }
+  return results as Array<
+    { ok: true; value: PreparedSessionSourceAuthority } | { ok: false; error: unknown }
+  >;
+}
+
+function captureFileAssertionInputs(params: SessionEntrySourceAssertionParams) {
+  const locator = captureSessionStoreReadCandidate(
+    resolveUnsuffixedSqliteTargetFromSessionStorePath(params.scope.storePath).path,
+  );
+  const candidates = params.readSource
+    ? [captureSessionStoreReadCandidate(params.readSource.path)]
+    : captureSessionStoreReadCandidates(params.scope.storePath);
+  const identities = captureSessionStoreCandidateIdentities(candidates);
+  const fields = [...params.fields];
+  const expected: Partial<SessionEntry> | undefined = params.expected
+    ? structuredClone(Object.fromEntries(fields.map((field) => [field, params.expected?.[field]])))
+    : undefined;
+  const env = captureSessionTranscriptStorageEnvironment(params.scope.env ?? process.env);
+  return { locator, candidates, identities, fields, expected, env };
+}
+
+function resolveCapturedFileAssertionItem(
+  params: SessionEntrySourceAssertionParams,
+  captured: ReturnType<typeof captureFileAssertionInputs>,
+  target: { agentId: string; path?: string },
+): PreparedFileAssertionItem {
+  if (!target.path) {
+    params.refuse();
+  }
+  let physicalPath: string;
+  try {
+    physicalPath = assertSessionStoreReadCandidate(target.path, captured.candidates);
+  } catch {
+    params.refuse();
+  }
+  const identity = captured.identities.get(physicalPath);
+  if (!identity?.key.startsWith("file:")) {
+    params.refuse();
+  }
+  const source = params.readSource ?? {
+    agentId: target.agentId,
+    path: physicalPath,
+    databaseIdentity: identity.key.slice("file:".length),
+    databaseBirthtime: identity.birthtime,
+  };
+  params.assertHostCurrent?.();
+  if (
+    typeof source.databaseIdentity !== "string" ||
+    source.path !== physicalPath ||
+    ![captured.locator, ...captured.candidates].every(isSessionStoreReadCandidateCurrent)
+  ) {
+    params.refuse();
+  }
+  return {
+    params,
+    locator: captured.locator,
+    candidates: captured.candidates,
+    identityKey: identity.key,
+    fields: captured.fields,
+    expected: captured.expected,
+    source,
+    env: captured.env,
+  };
+}
+
+export function captureSessionEntrySourceAssertion(
+  params: SessionEntrySourceAssertionParams,
+): PreparedSessionSourceAssertion {
   const incognito = captureSessionEntryMetadataRead(params.scope, () =>
     params.assertHostCurrent?.(),
   );
@@ -118,157 +383,27 @@ export function captureSessionEntrySourceAssertion(params: {
       },
     });
   }
-  const locator = captureSessionStoreReadCandidate(
-    resolveUnsuffixedSqliteTargetFromSessionStorePath(params.scope.storePath).path,
-  );
-  const candidates = params.readSource
-    ? [captureSessionStoreReadCandidate(params.readSource.path)]
-    : captureSessionStoreReadCandidates(params.scope.storePath);
-  const identities = captureSessionStoreCandidateIdentities(candidates);
-  const fields = [...params.fields];
-  const expected: Partial<SessionEntry> | undefined = params.expected
-    ? structuredClone(Object.fromEntries(fields.map((field) => [field, params.expected?.[field]])))
-    : undefined;
-  const env = captureSessionTranscriptStorageEnvironment(params.scope.env ?? process.env);
-  const scope = { ...params.scope, env };
+  const captured = captureFileAssertionInputs(params);
+  const scope = { ...params.scope, env: captured.env };
   return Object.assign(() => params.assertCurrent(), {
     async prepareSessionSource(): Promise<PreparedSessionSourceAuthority> {
       params.assertHostCurrent?.();
-      if (![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)) {
+      if (![captured.locator, ...captured.candidates].every(isSessionStoreReadCandidateCurrent)) {
         params.refuse();
       }
       const target = params.readSource ?? toDatabaseOptions(await prepareSqliteScope(scope));
-      if (!target.path) {
-        params.refuse();
+      const item = resolveCapturedFileAssertionItem(params, captured, target);
+      const [outcome] = await prepareFileSourceAssertionGroup(item.source, item.env, [item]);
+      if (!outcome!.ok) {
+        throw outcome!.error;
       }
-      let physicalPath: string;
-      try {
-        physicalPath = assertSessionStoreReadCandidate(target.path, candidates);
-      } catch {
-        params.refuse();
-      }
-      const identity = identities.get(physicalPath);
-      if (!identity?.key.startsWith("file:")) {
-        params.refuse();
-      }
-      const source = params.readSource ?? {
-        agentId: target.agentId,
-        path: physicalPath,
-        databaseIdentity: identity.key.slice("file:".length),
-        databaseBirthtime: identity.birthtime,
-      };
-      params.assertHostCurrent?.();
-      if (
-        typeof source.databaseIdentity !== "string" ||
-        source.path !== physicalPath ||
-        ![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)
-      ) {
-        params.refuse();
-      }
-      assertExistingDatabaseIdentity(
-        source.path,
-        `file:${source.databaseIdentity}`,
-        source.databaseBirthtime,
-      );
-      const database = { agentId: source.agentId, path: source.path, env };
-      const retained = retainSessionHistoryWorkerDatabase(database);
-      const predicate =
-        params.preparedEntry ??
-        retainPreparedSessionEntryPredicate({
-          databaseIdentity: identity.key,
-          sessionKey: scope.sessionKey,
-          entry: undefined,
-          matches: (_before, current) =>
-            (current === undefined) === (expected === undefined) &&
-            fields.every((field) => isDeepStrictEqual(current?.[field], expected?.[field])),
-        });
-      const revision = predicate.captureRevision();
-      const sharedAdmission = canShareSqliteDatabaseAdmissions();
-      let admission: ReturnType<typeof retainSqliteDatabaseAdmissionForPath>;
-      let active = true;
-      let conversations:
-        | Awaited<ReturnType<NonNullable<typeof params.prepareConversations>>>
-        | undefined;
-      const assertCurrent = () => {
-        params.assertHostCurrent?.();
-        retained.owner.assertCurrent();
-        conversations?.assertCurrent();
-        if (!active || (sharedAdmission && !admission?.isCurrent()) || !predicate.isCurrent()) {
-          params.refuse();
-        }
-        if (!sharedAdmission) {
-          if (![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)) {
-            params.refuse();
-          }
-          assertExistingDatabaseIdentity(
-            source.path,
-            `file:${source.databaseIdentity}`,
-            source.databaseBirthtime,
-          );
-        }
-      };
-      try {
-        if (sharedAdmission) {
-          admission = retainSqliteDatabaseAdmissionForPath(source.path);
-        }
-        if (!params.preparedEntry) {
-          const result = await retained.owner.readExactEntries({
-            sessionKeys: [scope.sessionKey],
-            projection: "full",
-            includeAuthorization: true,
-            env,
-          });
-          const entry = result.entries.find((row) => row.sessionKey === scope.sessionKey)?.entry;
-          if (
-            result.databaseIdentity?.identity !== source.databaseIdentity ||
-            result.databaseIdentity?.birthtime !== source.databaseBirthtime ||
-            !predicate.acknowledge(entry, revision)
-          ) {
-            params.refuse();
-          }
-        }
-        assertCurrent();
-        conversations = await params.prepareConversations?.();
-        assertCurrent();
-        return {
-          assertCurrent,
-          checks: [
-            {
-              predicate: {
-                source,
-                sessionKey: scope.sessionKey,
-                fields,
-                expected,
-                ...(conversations ? { conversationAlternatives: conversations.alternatives } : {}),
-              },
-              refuse: params.refuse,
-              acceptConversationMatches: conversations?.acceptMatches,
-            },
-          ],
-          release: () => {
-            active = false;
-            admission?.release();
-            if (!params.preparedEntry) {
-              predicate.release();
-            }
-            retained.release();
-          },
-        };
-      } catch (error) {
-        active = false;
-        admission?.release();
-        if (!params.preparedEntry) {
-          predicate.release();
-        }
-        await releaseSessionSourceAuthorities([retained], [error]);
-        throw error;
-      }
+      return outcome!.value;
     },
   });
 }
 
 type BatchSessionEntrySourceAssertionRequest = Omit<
-  Parameters<typeof captureSessionEntrySourceAssertion>[0],
+  SessionEntrySourceAssertionParams,
   "preparedEntry" | "prepareConversations"
 >;
 
@@ -284,73 +419,40 @@ export async function prepareSessionEntrySourceAssertions(
     { ok: true; value: PreparedSessionSourceAuthority } | { ok: false; error: unknown } | undefined
   >({ length: requests.length });
   const fallbackIndexes: number[] = [];
-  type GroupedItem = {
-    index: number;
-    request: BatchSessionEntrySourceAssertionRequest;
-    locator: ReturnType<typeof captureSessionStoreReadCandidate>;
-    candidate: ReturnType<typeof captureSessionStoreReadCandidate>;
-    identityKey: string;
-    fields: (keyof SessionEntry)[];
-    expected: Partial<SessionEntry> | undefined;
-    env: NodeJS.ProcessEnv;
-  };
   const groups = new Map<
     string,
     {
       source: CapturedSessionEntryReadSource;
       env: NodeJS.ProcessEnv;
-      items: GroupedItem[];
+      entries: Array<{ index: number; item: PreparedFileAssertionItem }>;
     }
   >();
   for (const [index, request] of requests.entries()) {
-    const readSource = request.readSource;
-    if (
-      !readSource ||
-      typeof readSource.databaseIdentity !== "string" ||
-      captureSessionEntryMetadataRead(request.scope, () => request.assertHostCurrent?.())
-    ) {
-      fallbackIndexes.push(index);
-      continue;
-    }
-    const locator = captureSessionStoreReadCandidate(
-      resolveUnsuffixedSqliteTargetFromSessionStorePath(request.scope.storePath).path,
-    );
-    const candidate = captureSessionStoreReadCandidate(readSource.path);
-    const identities = captureSessionStoreCandidateIdentities([candidate]);
-    let physicalPath: string | undefined;
     try {
-      physicalPath = assertSessionStoreReadCandidate(readSource.path, [candidate]);
-    } catch {
-      physicalPath = undefined;
+      const readSource = request.readSource;
+      if (
+        !readSource ||
+        typeof readSource.databaseIdentity !== "string" ||
+        captureSessionEntryMetadataRead(request.scope, () => request.assertHostCurrent?.())
+      ) {
+        fallbackIndexes.push(index);
+        continue;
+      }
+      const captured = captureFileAssertionInputs(request);
+      if (![captured.locator, ...captured.candidates].every(isSessionStoreReadCandidateCurrent)) {
+        request.refuse();
+      }
+      const item = resolveCapturedFileAssertionItem(request, captured, readSource);
+      const groupKey = `${item.source.agentId}\0${item.source.path}\0${item.source.databaseIdentity}\0${item.source.databaseBirthtime ?? ""}\0${JSON.stringify(item.env)}`;
+      let group = groups.get(groupKey);
+      if (!group) {
+        group = { source: item.source, env: item.env, entries: [] };
+        groups.set(groupKey, group);
+      }
+      group.entries.push({ index, item });
+    } catch (error) {
+      results[index] = { ok: false, error };
     }
-    const identity = physicalPath ? identities.get(physicalPath) : undefined;
-    if (!physicalPath || readSource.path !== physicalPath || !identity?.key.startsWith("file:")) {
-      fallbackIndexes.push(index);
-      continue;
-    }
-    const fields = [...request.fields];
-    const expected: Partial<SessionEntry> | undefined = request.expected
-      ? structuredClone(
-          Object.fromEntries(fields.map((field) => [field, request.expected?.[field]])),
-        )
-      : undefined;
-    const env = captureSessionTranscriptStorageEnvironment(request.scope.env ?? process.env);
-    const groupKey = `${readSource.agentId}\0${readSource.path}\0${readSource.databaseIdentity}\0${readSource.databaseBirthtime ?? ""}\0${JSON.stringify(env)}`;
-    let group = groups.get(groupKey);
-    if (!group) {
-      group = { source: readSource, env, items: [] };
-      groups.set(groupKey, group);
-    }
-    group.items.push({
-      index,
-      request,
-      locator,
-      candidate,
-      identityKey: identity.key,
-      fields,
-      expected,
-      env,
-    });
   }
   await Promise.all([
     ...fallbackIndexes.map(async (index) => {
@@ -364,166 +466,13 @@ export async function prepareSessionEntrySourceAssertions(
       }
     }),
     ...[...groups.values()].map(async (group) => {
-      if (group.items.length === 1) {
-        const only = group.items[0]!;
-        try {
-          results[only.index] = {
-            ok: true,
-            value: await captureSessionEntrySourceAssertion(only.request).prepareSessionSource(),
-          };
-        } catch (error) {
-          results[only.index] = { ok: false, error };
-        }
-        return;
-      }
-      const { source, env, items } = group;
-      const database = { agentId: source.agentId, path: source.path, env };
-      let retained: ReturnType<typeof retainSessionHistoryWorkerDatabase> | undefined;
-      const sharedAdmission = canShareSqliteDatabaseAdmissions();
-      let admission: ReturnType<typeof retainSqliteDatabaseAdmissionForPath>;
-      const predicates: Array<{
-        item: GroupedItem;
-        predicate: ReturnType<typeof retainPreparedSessionEntryPredicate>;
-        revision: ReturnType<
-          ReturnType<typeof retainPreparedSessionEntryPredicate>["captureRevision"]
-        >;
-      }> = [];
-      let releasedShared = false;
-      const releaseShared = () => {
-        if (releasedShared) {
-          return;
-        }
-        releasedShared = true;
-        admission?.release();
-        retained?.release();
-      };
-      try {
-        assertExistingDatabaseIdentity(
-          source.path,
-          `file:${source.databaseIdentity}`,
-          source.databaseBirthtime,
-        );
-        retained = retainSessionHistoryWorkerDatabase(database);
-        if (sharedAdmission) {
-          admission = retainSqliteDatabaseAdmissionForPath(source.path);
-        }
-        const sessionKeys = new Set<string>();
-        for (const item of items) {
-          const predicate = retainPreparedSessionEntryPredicate({
-            databaseIdentity: item.identityKey,
-            sessionKey: item.request.scope.sessionKey,
-            entry: undefined,
-            matches: (_before, current) =>
-              (current === undefined) === (item.expected === undefined) &&
-              item.fields.every((field) =>
-                isDeepStrictEqual(current?.[field], item.expected?.[field]),
-              ),
-          });
-          predicates.push({ item, predicate, revision: predicate.captureRevision() });
-          sessionKeys.add(item.request.scope.sessionKey);
-        }
-        const readResult = await retained.owner.readExactEntries({
-          sessionKeys: [...sessionKeys],
-          projection: "full",
-          includeAuthorization: true,
-          env,
-        });
-        const entryByKey = new Map(
-          readResult.entries.map((row) => [row.sessionKey, row.entry] as const),
-        );
-        const identityValid =
-          readResult.databaseIdentity?.identity === source.databaseIdentity &&
-          readResult.databaseIdentity?.birthtime === source.databaseBirthtime;
-        let remaining = 0;
-        const ownerRef = retained.owner;
-        for (const { item, predicate, revision } of predicates) {
-          let active = true;
-          let itemReleased = false;
-          const releaseItem = () => {
-            if (itemReleased) {
-              return;
-            }
-            itemReleased = true;
-            active = false;
-            predicate.release();
-            if (--remaining === 0) {
-              releaseShared();
-            }
-          };
-          const assertCurrent = () => {
-            item.request.assertHostCurrent?.();
-            ownerRef.assertCurrent();
-            if (!active || (sharedAdmission && !admission?.isCurrent()) || !predicate.isCurrent()) {
-              item.request.refuse();
-            }
-            if (!sharedAdmission) {
-              if (![item.locator, item.candidate].every(isSessionStoreReadCandidateCurrent)) {
-                item.request.refuse();
-              }
-              assertExistingDatabaseIdentity(
-                source.path,
-                `file:${source.databaseIdentity}`,
-                source.databaseBirthtime,
-              );
-            }
-          };
-          try {
-            item.request.assertHostCurrent?.();
-            if (
-              ![item.locator, item.candidate].every(isSessionStoreReadCandidateCurrent) ||
-              !identityValid ||
-              !predicate.acknowledge(entryByKey.get(item.request.scope.sessionKey), revision)
-            ) {
-              item.request.refuse();
-            }
-            assertCurrent();
-            remaining += 1;
-            results[item.index] = {
-              ok: true,
-              value: {
-                assertCurrent,
-                checks: [
-                  {
-                    predicate: {
-                      source,
-                      sessionKey: item.request.scope.sessionKey,
-                      fields: item.fields,
-                      expected: item.expected,
-                    },
-                    refuse: item.request.refuse,
-                  },
-                ],
-                release: releaseItem,
-              },
-            };
-          } catch (error) {
-            active = false;
-            predicate.release();
-            results[item.index] = { ok: false, error };
-          }
-        }
-        if (remaining === 0) {
-          releaseShared();
-        }
-      } catch (error) {
-        for (const { predicate } of predicates) {
-          predicate.release();
-        }
-        admission?.release();
-        if (retained) {
-          releasedShared = true;
-          try {
-            await releaseSessionSourceAuthorities([retained], [error]);
-          } catch (cleanupError) {
-            for (const item of items) {
-              results[item.index] ??= { ok: false, error: cleanupError };
-            }
-            return;
-          }
-        }
-        for (const item of items) {
-          results[item.index] ??= { ok: false, error };
-        }
+      const groupResults = await prepareFileSourceAssertionGroup(
+        group.source,
+        group.env,
+        group.entries.map((entry) => entry.item),
+      );
+      for (const [offset, entry] of group.entries.entries()) {
+        results[entry.index] = groupResults[offset]!;
       }
     }),
   ]);
