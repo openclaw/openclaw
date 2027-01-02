@@ -337,6 +337,53 @@ async function seedCallSnapshots(
   await closeStore();
 }
 
+it("keeps requester carrier IDs searchable without granting callbacks to older readers", async () => {
+  const to = "+15550001111";
+  for (const requester of [true, false]) {
+    const id = requester ? "requester" : "ordinary";
+    await saveCall(id, {
+      direction: "outbound",
+      to,
+      providerCallId: `leg-${id}`,
+      metadata: requester ? { requesterConsult: true } : {},
+    });
+  }
+  const chunks = await openStore<{ dataBase64: string }>(CHUNKS, CHUNK_LIMIT).entries();
+  const rows = chunks.map(({ value }) =>
+    CallRecordSchema.parse(JSON.parse(Buffer.from(value.dataBase64, "base64").toString("utf8"))),
+  );
+  expect(rows.find((row) => row.providerCallId === "leg-requester")?.to).toBe("tel:+15550001111");
+  expect(
+    rows.filter((row) => row.providerCallId && row.to === to).map((row) => row.callId),
+  ).toEqual(["ordinary"]);
+  await closeStore();
+  expect(await findCall(storePath, "leg-requester")).toMatchObject({
+    callId: "requester",
+    to,
+    metadata: { requesterConsult: true },
+  });
+});
+
+it("retains requester recovery and callback exclusion when metadata is truncated", async () => {
+  await saveCall("large-requester", {
+    direction: "outbound",
+    to: "+15550001111",
+    metadata: {
+      requesterConsult: true,
+      recoveryAccount: "original",
+      note: "x".repeat(3 * 1024 * 1024),
+    },
+  });
+  expect(await findCall(storePath, "large-requester")).toMatchObject({
+    to: "+15550001111",
+    metadata: {
+      requesterConsult: true,
+      recoveryAccount: "original",
+      voiceCallPersistence: { metadataTruncated: true },
+    },
+  });
+});
+
 it("keeps only the latest unsettled requester snapshot under history pressure", async () => {
   const held = await saveCall("held", {
     metadata: { requesterConsult: true },

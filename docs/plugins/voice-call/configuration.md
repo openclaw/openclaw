@@ -267,12 +267,13 @@ openclaw gateway call voicecall.confirmEnded --params '{"callId":"<id>","provide
 This marks the interrupted attempt as failed. It does not hang up a call.
 If `settled` is false, recheck status. A carrier event may have arrived.
 
-Before rollback, drain requester calls and verify reports in their original
-chats. Restore the older binary and its saved configuration without
-`allowRequesterConsult`, with `callbacks.enabled` **off**. Older versions
-can use the saved carrier ID for status but also admit callbacks from these
-calls. Keep callbacks off until more than `callbacks.windowMinutes` (default 60) has elapsed since the last requester call started. Use the window you
-plan to enable, including any later increase.
+Before rollback, drain requester calls, resolve pending recovery, and verify
+reports in their original chats. Restore the older binary with its saved
+configuration without `allowRequesterConsult`. Ordinary callbacks can stay
+enabled. In v2026.12.26 and v2026.12.27, requester history shows the destination
+as a `tel:` URI rather than a bare phone number. This keeps the carrier ID
+searchable without making that call eligible for a callback. An independent
+ordinary call to the same number can still authorize a callback.
 
 A missing or
 ineligible chat or disabled consult policy prevents dialing with this option.

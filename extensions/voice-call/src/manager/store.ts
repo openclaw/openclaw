@@ -151,6 +151,10 @@ function prepareVoiceCallRecordForStorage(call: CallRecord): string {
     {
       transcript: [],
       metadata: {
+        ...(boundedCall.metadata?.requesterConsult === true && {
+          requesterConsult: true,
+          recoveryAccount: boundedCall.metadata.recoveryAccount,
+        }),
         voiceCallPersistence: {
           transcriptTruncated: true,
           originalTranscriptEntries: transcriptEntries,
@@ -260,7 +264,11 @@ function readCallRecordEvent(
   }
   const serialized = Buffer.concat(chunks, meta.byteLength).toString("utf8");
   try {
-    return CallRecordSchema.parse(JSON.parse(serialized));
+    const call = CallRecordSchema.parse(JSON.parse(serialized));
+    if (call.metadata?.requesterConsult === true && call.to.startsWith("tel:")) {
+      call.to = call.to.slice(4);
+    }
+    return call;
   } catch {
     return null;
   }
@@ -328,6 +336,9 @@ export async function persistCallRecord(
       call.metadata?.requesterConsult === true
         ? {
             ...call,
+            // Released readers admit callbacks by bare E.164 equality. Keep the
+            // carrier ID searchable, but store requester destinations as tel URIs.
+            to: `tel:${call.to}`,
             agentId: undefined,
             sessionKey: undefined,
             metadata: {
