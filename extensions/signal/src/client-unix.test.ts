@@ -140,7 +140,7 @@ describe.skipIf(process.platform === "win32")("Signal UNIX transport", () => {
         { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 61 },
         { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 120, token: "challenge-secret" },
       ],
-      "Signal RPC -5: remote error (rate limited: retry after 120s; verification proof required)",
+      "Signal RPC -5: remote error (rate limited: retry after 120s, or complete the requested verification proof)",
     ],
     [
       "no usable facts",

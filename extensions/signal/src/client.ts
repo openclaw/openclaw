@@ -132,14 +132,16 @@ function signalRateLimitSuffix(code: unknown, data: unknown): string {
   if (!rateLimited) {
     return "";
   }
-  const facts: string[] = [];
+  if (retryAfterSeconds !== undefined && proofRequired) {
+    return ` (rate limited: retry after ${retryAfterSeconds}s, or complete the requested verification proof)`;
+  }
   if (retryAfterSeconds !== undefined) {
-    facts.push(`retry after ${retryAfterSeconds}s`);
+    return ` (rate limited: retry after ${retryAfterSeconds}s)`;
   }
   if (proofRequired) {
-    facts.push("verification proof required");
+    return " (rate limited: verification proof requested)";
   }
-  return facts.length ? ` (rate limited: ${facts.join("; ")})` : " (rate limited)";
+  return " (rate limited)";
 }
 
 function normalizeSignalSseTimeoutMs(timeoutMs: number): number | null {
