@@ -733,6 +733,7 @@ export async function continueSessionQueuedInputs(
               acceptedAt: row.accepted_at,
             },
             recoverQueuedInput: agentRequest && row,
+            restoredChatSend: agentReplay === undefined,
             stopQueuedInput: async (assertStopCurrent) => {
               let entered = false;
               const withdraw = () =>

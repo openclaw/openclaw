@@ -127,9 +127,19 @@ describe("human personal namespace authority", () => {
     const operatorAuthority = {};
     const client = (internal: object) =>
       ({ internal: { syntheticClient: true, ...internal } }) as never;
-    const waiting = { target: { runId: "waiting" }, recoverQueuedInput: {}, operatorAuthority };
+    const target = { runId: "waiting", message: {} };
+    const waiting = { target, restoredChatSend: true, operatorAuthority };
+    const own = client({ operatorRunAuthority: operatorAuthority });
+    const replay = (admission: object) =>
+      queuedChatInputAdmission.run(admission as never, () => isReplayedUserInput("waiting", own));
+    expect(replay({ target, operatorAuthority })).toBe(false);
+    expect(replay({ target, operatorAuthority, recoverQueuedInput: {} })).toBe(false);
+    for (const kind of ["external_user", "inter_session", "internal_system"]) {
+      expect(replay({ ...waiting, target: { ...target, message: { provenance: { kind } } } })).toBe(
+        kind === "external_user",
+      );
+    }
     queuedChatInputAdmission.run(waiting as never, () => {
-      const own = client({ operatorRunAuthority: operatorAuthority });
       expect(isReplayedUserInput("waiting", own)).toBe(true);
       expect(isReplayedUserInput("another-run", own)).toBe(false);
       expect(isReplayedUserInput("waiting", client({ operatorRunAuthority: {} }))).toBe(false);

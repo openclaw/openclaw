@@ -22,6 +22,7 @@ type QueuedChatInputTarget = {
 type QueuedChatInputAdmission = {
   target: QueuedChatInputTarget;
   recoverQueuedInput?: SessionPendingInputRow;
+  restoredChatSend?: boolean;
   requestFingerprint: string;
   onAdmitted?: () => void;
   stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
@@ -42,7 +43,10 @@ export function readQueuedChatInputAdmission(runId: string): QueuedChatInputAdmi
 export function isReplayedUserInput(runId: string, client: GatewayClient | null | undefined) {
   const waiting = readQueuedChatInputAdmission(runId);
   return (
-    waiting?.recoverQueuedInput !== undefined &&
+    waiting?.restoredChatSend === true &&
+    waiting.recoverQueuedInput === undefined &&
+    (waiting.target.message.provenance === undefined ||
+      waiting.target.message.provenance.kind === "external_user") &&
     waiting.operatorAuthority !== undefined &&
     waiting.operatorAuthority === client?.internal?.operatorRunAuthority &&
     client.internal.agentToolCaller === undefined

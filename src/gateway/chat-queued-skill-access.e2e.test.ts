@@ -31,7 +31,7 @@ const asks = ["RESTARTED_SKILL"];
 const chatFor = (ask: string) => `agent:main:dashboard:${ask.toLowerCase().replace("_", "-")}`;
 
 it(
-  "saves a queued Control UI skill under its sender after restart",
+  "saves a queued Control UI skill under its sender and hosts an inline widget after restart",
   { timeout: 240_000 },
   async () => {
     const state = await createOpenClawTestState({
@@ -41,6 +41,7 @@ it(
         ...KERNEL_TEST_ENV,
         VITEST: process.env.VITEST,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+        OPENCLAW_SKIP_CANVAS_HOST: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
       },
     });
@@ -76,8 +77,14 @@ it(
       if (marker?.startsWith("HOLD_")) {
         holding.add(marker);
         await restarted.promise;
-      } else if (skill && outputs.length === 1) {
+      } else if (skill && outputs.length === 2) {
         results.set(marker, JSON.stringify(outputs));
+      } else if (skill && outputs.length === 1) {
+        writeToolCall(response, "show_widget", {
+          title: "Weekly report",
+          widget_code: "<p>Weekly report</p>",
+        });
+        return;
       } else if (skill) {
         writeToolCall(response, "skill_library", {
           action: "create",
@@ -120,7 +127,7 @@ it(
       models,
       plugins: { enabled: false, slots: { memory: "none" } },
       tools: {
-        allow: ["skill_library"],
+        allow: ["skill_library", "show_widget"],
         codeMode: { enabled: false },
         toolSearch: false,
       },
@@ -221,6 +228,7 @@ it(
     expect(library.entries, results.get("RESTARTED_SKILL")).toEqual([
       expect.objectContaining({ slug: "weekly-report", ownerProfileId: profiles.member }),
     ]);
+    expect(results.get(ask)).toContain("Widget hosted at");
     await disconnectGatewayClient(author);
     expect(errors).toEqual([]);
   },
