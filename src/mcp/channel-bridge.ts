@@ -61,11 +61,6 @@ const GATEWAY_SUBSCRIPTION_REQUEST_TIMEOUT_MS = Math.max(
 );
 const GATEWAY_READY_TIMEOUT_GRACE_MS = 15_000;
 
-/**
- * Bounded readiness wait: the connect challenge budget plus one subscription request budget.
- * A wedged endpoint keeps retrying the challenge, so without this deadline tool calls never fail;
- * deriving it from the same timeout owners keeps every supported startup budget intact.
- */
 function resolveGatewayReadyTimeoutMs(configuredPreauthTimeoutMs?: number): number {
   const challengeMs = resolveConnectChallengeTimeoutMs(undefined, {
     configuredTimeoutMs: configuredPreauthTimeoutMs ?? null,

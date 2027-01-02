@@ -495,8 +495,6 @@ async function completeEmbeddedRun(
       ? undefined
       : (resolveFailoverReasonFromError(promptError, input.activeErrorContext.provider) ??
         providerFailure?.reason ??
-        // A terminal assistant can survive without its provider error payload. Never
-        // promote presentation text, historical turns, or unrelated prompt failures.
         (promptError == null &&
         !providerFailure &&
         classifyAssistantFailoverReason(terminalAssistant, input.activeErrorContext) ===
