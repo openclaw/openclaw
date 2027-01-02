@@ -218,11 +218,9 @@ export function captureSteeredReplyPayloads(
         const visibleReplySent = results.some(
           (result) => result.status === "fulfilled" && result.value,
         );
-        if (!visibleReplySent) {
-          const failure = results.find((result) => result.status === "rejected");
-          if (failure?.status === "rejected") {
-            throw failure.reason;
-          }
+        const failure = results.find((result) => result.status === "rejected");
+        if (failure?.status === "rejected" && !visibleReplySent) {
+          throw failure.reason;
         }
         return { visibleReplySent };
       },
