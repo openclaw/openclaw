@@ -20,8 +20,9 @@ to a task-owned tooling directory, install the pinned fs-safe version there with
 scripts disabled and a task-owned store, and pass `--tool-dir`.
 
 Use Linux with the `BTRFS_IOC_SUBVOL_SYNC_WAIT` ioctl and matching kernel headers.
-Build the small wait helper as the fixture owner. It waits for deleted snapshots
-to finish cleaning up without requesting administrative access. For a local
+Build the small wait helper as the fixture owner. Before deleting a snapshot,
+the campaign records its subvolume ID. The helper waits for that ID to disappear
+before the next sample, without requesting administrative access. For a local
 checkout, use a new, private `TOOL_DIR` and link the clone driver so it resolves
 the checkout's dependencies.
 

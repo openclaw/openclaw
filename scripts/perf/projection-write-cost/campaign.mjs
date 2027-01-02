@@ -113,8 +113,8 @@ function campaign() {
     });
     return;
   }
-  const waitForDeletions = () => run(join(tools, "wait-for-deletions"), mount);
-  waitForDeletions();
+  const waiter = join(tools, "wait-for-deletions");
+  run(waiter, mount);
   for (const name of ["metrics", "logs"]) {
     const dir = join(root, name);
     mkdirSync(dir, { recursive: true });
@@ -267,9 +267,11 @@ function campaign() {
         owner: evidence,
       }) + "\n",
     );
-    run("btrfs", "subvolume", "delete", ownedDirectory(dest));
+    const id = run("btrfs", "inspect-internal", "rootid", ownedDirectory(dest));
+    assert(/^[0-9]+$/u.test(id) && BigInt(id) >= 256n && BigInt(id) <= 0xffff_ffff_ffff_ffffn);
+    run("btrfs", "subvolume", "delete", dest);
     sync();
-    waitForDeletions();
+    run(waiter, mount, id);
     if (parent !== snapshotStore && existsSync(parent)) {
       rmSync(ownedDirectory(parent), { recursive: true });
     }
