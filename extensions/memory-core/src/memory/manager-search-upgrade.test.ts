@@ -752,6 +752,47 @@ it
   },
 );
 
+it.each([
+  { failures: 1, expected: { enabled: true, failures: 0 } },
+  {
+    failures: 1000,
+    expected: { enabled: false, failures: 2, lastError: "provider runtime batch failed" },
+  },
+])(
+  "keeps the batch state after a background version 6 upgrade ($failures failing calls)",
+  async ({ failures, expected }) => {
+    const cfg = fixture.createConfig({
+      provider: "batch-test",
+      batchEnabled: true,
+      vectorEnabled: false,
+    });
+    await publishIndex(cfg, "chunkingVersion", 6 - MEMORY_CHUNKING_VERSION);
+    for (const name of ["one", "two", "three"]) {
+      await fs.writeFile(
+        path.join(fixture.paths.workspace, "memory", `${name}.md`),
+        `Alpha offline note ${name}.`,
+      );
+    }
+    provider.providerRuntimeBatchCalls.length = 0;
+    provider.providerRuntimeBatchFailuresRemaining = failures;
+    const manager = await fixture.getFreshManager(cfg, "default");
+    try {
+      expect(await manager.search("alpha")).not.toEqual([]);
+      await waitForBackgroundRebuild(manager);
+      await vi.waitFor(
+        () => {
+          expect(provider.providerRuntimeBatchCalls.length).toBeGreaterThan(1);
+          expect(manager.status().dirty).toBe(false);
+          expect(manager.status().batch).toMatchObject(expected);
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+    } finally {
+      await closeManager(manager);
+    }
+  },
+);
+
 it.each(
   versionKeys.flatMap((versionKey) =>
     (["default", "cli"] as const).map((purpose) => ({ versionKey, purpose })),
