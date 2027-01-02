@@ -172,7 +172,7 @@ enum ManagedNodeGatewayMigration {
             return .migrated(runtime)
         } catch {
             let migrationError = error.localizedDescription
-            if migrationError.contains(GatewayLaunchAgentManager.runtimePinSelectionChanged) { throw error }
+            if GatewayHostingError.isRuntimeSelectionChanged(error) { throw error }
             // Pause/quit may cancel the original operation. Its drain still owns recovery until
             // the previous same-version Node service is restored and verified.
             let restoration = Task { @MainActor in
@@ -182,9 +182,10 @@ enum ManagedNodeGatewayMigration {
             do {
                 try await restoration.value
             } catch {
-                throw Failure(
+                throw GatewayHostingError(
                     message: "Bun migration failed: \(migrationError) " +
-                        "Node restoration also failed: \(error.localizedDescription)")
+                        "Node restoration also failed: \(error.localizedDescription)",
+                    reason: (error as? GatewayHostingError)?.reason)
             }
             throw Failure(
                 message: "Bun migration failed: \(migrationError) " +
@@ -451,7 +452,7 @@ enum ManagedNodeGatewayMigration {
                     resolveLegacyCLI: resolveLegacyCLI,
                     checkCurrent: checkCurrent)
             })
-        { throw Failure(message: error) }
+        { throw error }
     }
 
     private static func updateManagedVersion(
@@ -642,7 +643,7 @@ enum ManagedNodeGatewayMigration {
                             try self.checkRestorationWriteAuthority()
                         })
                 {
-                    throw Failure(message: error)
+                    throw error
                 }
             },
             verifyHealth: verifyHealth)

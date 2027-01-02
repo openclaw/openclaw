@@ -175,12 +175,12 @@ extension GatewayProcessManager {
         } catch {
             if self.isCurrentGatewayStart(generation) {
                 self.recordNodeMigrationFailure(error.localizedDescription)
-                if error.localizedDescription.contains(GatewayLaunchAgentManager.runtimePinSelectionChanged) {
+                if GatewayHostingError.isRuntimeSelectionChanged(error) {
                     self.desiredActive = false
                     self.fail(error.localizedDescription)
                 }
             }
-            return .failed(error.localizedDescription)
+            return .failed(GatewayHostingError(error))
         }
     }
 
@@ -230,8 +230,8 @@ extension GatewayProcessManager {
             self.status = .starting
             let result = await self.enableLaunchAgentIfNeeded(
                 port: candidate.port, generation: generation, nodeMigration: candidate)
-            if let failure = result.error, failure.contains(GatewayLaunchAgentManager.runtimePinSelectionChanged) {
-                throw GatewayHostingError(message: failure)
+            if let failure = result.failure, failure.reason == .runtimeSelectionChanged {
+                throw failure
             }
             guard self.isCurrentGatewayStart(generation) else { throw CancellationError() }
             if let failure = result.error {

@@ -76,7 +76,7 @@ struct GatewayLaunchAgentManagerTests {
                 })
             let calls = GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot()
             if rejected {
-                #expect(error?.contains("Reinstall OpenClaw.app") == true)
+                #expect(error?.message.contains("Reinstall OpenClaw.app") == true)
                 #expect(calls.isEmpty)
                 return
             }
@@ -128,10 +128,53 @@ struct GatewayLaunchAgentManagerTests {
             }
             let error = await GatewayLaunchAgentManager.runDaemonCommand(
                 ["install", "--force"], runtime: BundledRuntime(root: home.appendingPathComponent("runtime/build")))
-            #expect(error == expected)
+            #expect(error?.message == expected)
+            #expect(error?.reason == .runtimeSelectionChanged)
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [
                 ["status", "--runtime-intent-only", "--json"],
             ])
+        }
+    }
+
+    @Test(arguments: ["expected", "persistence", "ordinary", "unknown-result", "wrong-action", "unfenced"])
+    func `installer contract preserves only runtime selection refusals`(scenario: String) async throws {
+        let home = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home) {
+            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true)
+            GatewayLaunchAgentManager.setTestingDaemonStatusPayload("""
+            {"service":{"runtimeIntent":{"status":"known","stored":false,
+            "revision":"observed","definition":null}}}
+            """)
+            let message = scenario == "persistence" ?
+                "Gateway install failed: Error: Runtime pin changed before persistence; " +
+                "service may have changed, rerun install with an explicit runtime selection." :
+                (scenario == "ordinary" ? "Unrelated: " : "") + GatewayLaunchAgentManager.runtimePinSelectionChanged
+            var payload: [String: Any] = ["ok": false, "action": "install", "error": message]
+            if scenario == "unknown-result" { payload["result"] = "other-failure" }
+            if scenario == "wrong-action" { payload["action"] = "restart" }
+            let response = try #require(String(data: JSONSerialization.data(withJSONObject: payload), encoding: .utf8))
+            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true, beforeReturning: { args in
+                if args.first == "status" { GatewayLaunchAgentManager.setTestingDaemonStatusPayload(response) }
+            })
+            if scenario == "unfenced" { GatewayLaunchAgentManager.setTestingDaemonStatusPayload(response) }
+            defer {
+                GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(false)
+                GatewayLaunchAgentManager.setTestingDaemonStatusPayload(nil)
+            }
+            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            let error = await GatewayLaunchAgentManager.runDaemonCommand(
+                ["install", "--force"],
+                runtime: scenario == "unfenced" ? nil :
+                    BundledRuntime(root: home.appendingPathComponent("runtime/build")))
+            let install = ["install", "--force"]
+            let expectedCalls = scenario == "unfenced" ? [install] : [
+                ["status", "--runtime-intent-only", "--json"],
+                install + ["--expected-runtime-pin", #"{"definition":null,"revision":"observed"}"#],
+            ]
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == expectedCalls)
+            #expect(error?.message == message)
+            #expect((error?.reason == .runtimeSelectionChanged) == (scenario == "expected"))
         }
     }
 
@@ -438,8 +481,8 @@ struct GatewayLaunchAgentManagerTests {
             let second = await GatewayLaunchAgentManager.runDaemonCommand(["status", "second"])
             finishFirst.open()
 
-            #expect(await first.value == "first response")
-            #expect(second == "second response")
+            #expect(await first.value?.message == "first response")
+            #expect(second?.message == "second response")
             #expect(admitted == [["status", "first"]])
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [
                 ["status", "first"], ["status", "second"],

@@ -74,7 +74,8 @@ struct GatewayServiceRuntimeTests {
             let captured = GatewayLaunchAgentManager.InstalledServiceCLI(
                 prefix: ["/operator/node", "/operator/openclaw.mjs"], sqliteLibrary: nil, hadRuntimePin: true)
             try Data().write(to: marker)
-            #expect(await GatewayLaunchAgentManager.runDaemonCommand(["install", "--force"], installedCLI: captured) ==
+            #expect(await GatewayLaunchAgentManager.runDaemonCommand(["install", "--force"], installedCLI: captured)?
+                .message ==
                 "Gateway service changes are disabled")
             #expect(await GatewayLaunchAgentManager
                 .runDaemonCommand(["status", "--json"], installedCLI: captured) == nil)

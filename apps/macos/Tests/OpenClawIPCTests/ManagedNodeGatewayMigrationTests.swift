@@ -263,20 +263,24 @@ struct ManagedNodeGatewayMigrationTests {
         #expect(fixture.version == "2026.9.6")
     }
 
-    @Test func `repin after final app check is passed to CLI and never rolled back`() async throws {
+    @Test(arguments: [
+        "Gateway service or runtime pin changed before installation. " +
+            "The newer selection was preserved; inspect it before retrying.",
+        "Gateway install failed: Error: Runtime pin changed during service planning; rerun the install.",
+        "Gateway install failed: Error: Managed service changed during runtime pin planning; rerun the install.",
+    ])
+    func `installer refusal preserves newer selection without Node recovery`(refusal: String) async throws {
         let home = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: home) }
         try await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home) {
             let fixture = Fixture()
-            let refusal = "Gateway service or runtime pin changed before installation. " +
-                "The newer selection was preserved; inspect it before retrying."
             GatewayLaunchAgentManager.setTestingDaemonStatusPayload("""
             {"service":{"runtimeIntent":{"status":"known","stored":false,"revision":"before-repin","definition":"node-service"}}}
             """)
             GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true, beforeReturning: { args in
                 if args.first == "status" {
                     GatewayLaunchAgentManager.setTestingDaemonStatusPayload("""
-                    {"ok":false,"error":"\(refusal)"}
+                    {"ok":false,"action":"install","error":"\(refusal)"}
                     """)
                 } else if args.first == "install" {
                     #expect(args.contains("--expected-runtime-pin"))
@@ -295,16 +299,18 @@ struct ManagedNodeGatewayMigrationTests {
                     runtime: runtime, checkCurrent: {
                         #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().count == 1)
                     })
-                if let error { throw ManagedNodeGatewayMigration.Failure(message: error) }
+                if let error { throw error }
             }
             do {
                 _ = try await ManagedNodeGatewayMigration.run(
                     candidate: fixture.candidate, targetVersion: fixture.version, operations: operations)
                 Issue.record("Expected preservation of the operator selection")
             } catch {
-                #expect(error.localizedDescription == refusal)
+                #expect(error.localizedDescription.contains(refusal))
+                #expect(GatewayHostingError.isRuntimeSelectionChanged(error))
             }
             #expect(fixture.restoredCLI == nil)
+            #expect(!fixture.calls.contains("node"))
             #expect(!fixture.calls.contains("health"))
             #expect(try await GatewayLaunchAgentManager
                 .runtimePinRecord(stateDirectory: home, profile: .current) != nil)
@@ -1123,15 +1129,18 @@ struct ManagedNodeGatewayMigrationTests {
             let published = ManagedNodeGatewayMigration.ServiceCustody(definition: definition, runtimePin: pin)
             let custody = ManagedNodeGatewayMigration.RestorationCustody()
             custody.original = original
-            await #expect(throws: ManagedNodeGatewayMigration.Failure.self) {
-                try await custody.finishInstall(error: "installer timed out after publication") { published }
+            await #expect(throws: GatewayHostingError.self) {
+                try await custody
+                    .finishInstall(error: GatewayHostingError(message: "installer timed out after publication")) {
+                        published
+                    }
             }
             #expect(try custody.action(current: published) == .restoreNode)
         }
         let custody = ManagedNodeGatewayMigration.RestorationCustody()
         custody.original = original
         do {
-            try await custody.finishInstall(error: "installer failed") {
+            try await custody.finishInstall(error: GatewayHostingError(message: "installer failed")) {
                 throw ManagedNodeGatewayMigration.Failure(message: "capture rejected")
             }
             Issue.record("Expected the installer error")
@@ -1142,6 +1151,38 @@ struct ManagedNodeGatewayMigrationTests {
         let foreign = ManagedNodeGatewayMigration.ServiceCustody(
             definition: definition, runtimePin: Self.runtimeIntent(revision: "operator-pin"))
         #expect(throws: ManagedNodeGatewayMigration.Failure.self) { try custody.action(current: foreign) }
+    }
+
+    @Test(arguments: [true, false])
+    func `migration refusal identity survives install custody and controls rollback`(typed: Bool) async throws {
+        let fixture = Fixture()
+        let custody = ManagedNodeGatewayMigration.RestorationCustody()
+        let published = ManagedNodeGatewayMigration.ServiceCustody(
+            definition: .init(plist: Data("Bun".utf8), environment: nil, wrapper: nil), runtimePin: nil)
+        let failure = GatewayHostingError(
+            message: typed ? "Selection changed; refresh." :
+                "Unrelated failure: " + GatewayLaunchAgentManager.runtimePinSelectionChanged,
+            reason: typed ? .runtimeSelectionChanged : nil)
+        var captures = 0
+        var operations = fixture.operations
+        operations.install = { _, _ in
+            try await custody.finishInstall(error: failure) {
+                captures += 1
+                return published
+            }
+        }
+        do {
+            _ = try await ManagedNodeGatewayMigration.run(
+                candidate: fixture.candidate, targetVersion: fixture.version, operations: operations)
+            Issue.record("Expected installation failure")
+        } catch {
+            #expect(error.localizedDescription.contains(failure.message))
+            #expect(GatewayHostingError.isRuntimeSelectionChanged(error) == typed)
+        }
+        #expect(captures == (typed ? 0 : 1))
+        #expect(custody.installed == (typed ? nil : published))
+        #expect(fixture.restoredCLI == (typed ? nil : fixture.candidate.cli))
+        #expect(fixture.calls.contains("health") == !typed)
     }
 
     @Test func `missing pin exception still rejects conflicting recorded intent`() {
@@ -1533,7 +1574,7 @@ extension AppStateIsolationTests {
                     // The final custody read still sees the admitted pin; the daemon rejects
                     // the operator repin at the installation boundary immediately afterward.
                     GatewayLaunchAgentManager.setTestingDaemonStatusPayload("""
-                    {"ok":false,"error":"\(refusal)"}
+                    {"ok":false,"action":"install","error":"\(refusal)"}
                     """)
                 } else if args.first == "install" {
                     #expect(args.contains("--expected-runtime-pin"))

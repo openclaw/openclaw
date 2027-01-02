@@ -44,8 +44,25 @@ enum GatewayHosting: String, Sendable {
     }
 }
 
-struct GatewayHostingError: LocalizedError {
+struct GatewayHostingError: LocalizedError, Sendable, Equatable {
+    enum Reason: Sendable { case runtimeSelectionChanged }
+
     let message: String
+    let reason: Reason?
+
+    init(message: String, reason: Reason? = nil) {
+        self.message = message
+        self.reason = reason
+    }
+
+    init(_ error: any Error) {
+        self = error as? Self ?? Self(message: error.localizedDescription)
+    }
+
+    static func isRuntimeSelectionChanged(_ error: any Error) -> Bool {
+        (error as? Self)?.reason == .runtimeSelectionChanged
+    }
+
     var errorDescription: String? {
         self.message
     }

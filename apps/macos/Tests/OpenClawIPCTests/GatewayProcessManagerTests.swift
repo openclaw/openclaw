@@ -1276,6 +1276,84 @@ struct GatewayProcessManagerTests {
         }
     }
 
+    @Test(arguments: ["inspection", "typed-custody", "ordinary-uninstall", "untyped-sentence"])
+    func `serialized stop preserves refusal after the next custody read succeeds`(scenario: String) async throws {
+        try await self.withLaunchAgentEnvironment {
+            let defaults = AppDefaults.standard
+            let previousHosting = defaults.object(forKey: GatewayHosting.defaultsKey)
+            defaults.set(GatewayHosting.service.rawValue, forKey: GatewayHosting.defaultsKey)
+            defer { defaults.set(previousHosting, forKey: GatewayHosting.defaultsKey) }
+            try self.writeManagedLaunchAgent()
+            let manager = self.manager
+            defer { manager.retainedServiceCLI = nil }
+            manager.desiredActive = true
+            let original = try await ManagedNodeGatewayMigration.captureServiceCustody()
+            let status = """
+            {"ok":true,"service":{"runtimeIntent":{"status":"known","stored":false,"revision":"absent"}}}
+            """
+            let reads = Mutex(0)
+            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true) { args in
+                let read = reads.withLock { count in
+                    if args.first == "status" { count += 1 }
+                    return count
+                }
+                GatewayLaunchAgentManager.setTestingDaemonStatusPayload(
+                    scenario == "ordinary-uninstall" && args.first == "status" && read == 2
+                        ? #"{"ok":false,"error":"ordinary uninstall failed"}"# : status)
+            }
+            GatewayLaunchAgentManager.setTestingDaemonStatusPayload(
+                scenario == "inspection" ? #"{"ok":false,"error":"temporary inspection failure"}"# : status)
+            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            var injected = false
+            var recovered = 0
+            var verified = 0
+            do {
+                try await GatewayProcessManager.changeHosting(operations: .init(
+                    prepare: {},
+                    isAuthorized: { true },
+                    replace: { admit in
+                        try admit()
+                        let stop = try manager.stop(
+                            preservingActivationIntent: true,
+                            expectedServiceAuthority: original.serviceAuthority(),
+                            mutationCheck: {
+                                if !injected, ["typed-custody", "untyped-sentence"].contains(scenario) {
+                                    injected = true
+                                    throw GatewayHostingError(
+                                        message: "Unrelated: " + GatewayLaunchAgentManager.runtimePinSelectionChanged,
+                                        reason: scenario == "typed-custody" ? .runtimeSelectionChanged : nil)
+                                }
+                            })
+                        let failure = await stop.value
+                        let current = try await ManagedNodeGatewayMigration.captureServiceCustody()
+                        #expect(current == original)
+                        throw try #require(failure)
+                    },
+                    recover: {
+                        recovered += 1
+                        let stop = try manager.stop(
+                            preservingActivationIntent: true,
+                            expectedServiceAuthority: original.serviceAuthority())
+                        #expect(await stop.value == nil)
+                        #expect(await GatewayLaunchAgentManager.runDaemonCommand(["start"]) == nil)
+                    },
+                    verifyHealth: { verified += 1 }))
+                Issue.record("Expected the original stop failure")
+            } catch {
+                #expect(GatewayHostingError.isRuntimeSelectionChanged(error) ==
+                    ["inspection", "typed-custody"].contains(scenario))
+            }
+            let refusal = ["inspection", "typed-custody"].contains(scenario)
+            #expect(recovered == (refusal ? 0 : 1))
+            #expect(verified == recovered)
+            let commands = GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot()
+            #expect(commands.filter { $0.first == "start" }.count == recovered)
+            #expect(commands.filter { $0.first == "uninstall" }.count ==
+                (refusal ? 0 : scenario == "ordinary-uninstall" ? 2 : 1))
+            #expect(try await ManagedNodeGatewayMigration.captureServiceCustody() == original)
+        }
+    }
+
     @Test func `hosting stop rechecks custody after asynchronous CLI resolution`() async throws {
         let resolving = AsyncTestGate()
         let finishResolution = AsyncTestGate()
@@ -1421,7 +1499,7 @@ struct GatewayProcessManagerTests {
         }) {
             let error = await GatewayLaunchAgentManager.runDaemonCommand(
                 ["install"], runtime: runtime, serviceRuntime: runtime)
-            #expect(error == "install failed")
+            #expect(error?.message == "install failed")
             let installedExecutable = try String(contentsOf: runtime.serviceBun, encoding: .utf8)
             #expect(installedExecutable ==
                 (replaced ? "newer executable" : "installed executable"))
@@ -1605,7 +1683,7 @@ struct GatewayProcessManagerTests {
             GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true) { args in
                 if args.first == "status" {
                     GatewayLaunchAgentManager.setTestingDaemonStatusPayload("""
-                    {"ok":false,"error":"\(refusal)"}
+                    {"ok":false,"action":"install","error":"\(refusal)"}
                     """)
                 } else if args.first == "install" {
                     #expect(args.contains("--expected-runtime-pin"))
@@ -1636,12 +1714,13 @@ struct GatewayProcessManagerTests {
                             port: 29871,
                             serviceForRestoration: .init(retained: cli, installer: installer),
                             expectedServiceAuthority: authority)
-                        if let failure = result.error { throw GatewayHostingError(message: failure) }
+                        if let failure = result.failure { throw failure }
                     },
                     verifyHealth: { healthChecks += 1 }))
                 Issue.record("Expected the prior-build restoration custody refusal")
             } catch {
                 #expect(error.localizedDescription.contains("Previous Gateway recovery: " + refusal))
+                #expect(GatewayHostingError.isRuntimeSelectionChanged(error))
             }
             #expect(healthChecks == 0)
             let calls = GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot()
@@ -1670,7 +1749,8 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test func `hosting rollback rechecks custody inside the serialized install drain`() async throws {
+    @Test(arguments: [true, false])
+    func `hosting rollback rechecks typed custody inside the serialized install drain`(typed: Bool) async throws {
         try await self.withLaunchAgentEnvironment {
             let manager = self.manager
             manager.desiredActive = true
@@ -1680,8 +1760,12 @@ struct GatewayProcessManagerTests {
                 port: 29871,
                 serviceForRestoration: .init(
                     retained: cli, installer: BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current"))),
-                mutationCheck: { throw GatewayHostingError(message: "operator changed the runtime pin") })
+                mutationCheck: {
+                    throw GatewayHostingError(
+                        message: "operator changed the runtime pin", reason: typed ? .runtimeSelectionChanged : nil)
+                })
             #expect(result.error == "operator changed the runtime pin")
+            #expect(result.failure?.reason == (typed ? .runtimeSelectionChanged : nil))
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
         }
     }

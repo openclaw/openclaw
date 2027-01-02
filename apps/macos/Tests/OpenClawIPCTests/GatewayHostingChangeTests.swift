@@ -181,23 +181,26 @@ struct GatewayHostingChangeTests {
         #expect(fixture.calls == initial + (keepStopped ? [] : ["stop-app", "restore-service", "health-service"]))
     }
 
-    @Test func `CLI custody refusal ends the hosting change without recovery`() async {
+    @Test(arguments: [true, false])
+    func `hosting recovery uses refusal identity rather than diagnostic wording`(typed: Bool) async {
         let fixture = Fixture()
         var operations = fixture.operations
         let replace = operations.replace
-        let refusal = "Gateway service or runtime pin changed before installation. " +
-            "The newer selection was preserved; inspect it before retrying."
+        let message = typed ? "Runtime selection moved; reload before retrying." :
+            "Unrelated installer failure: " + GatewayLaunchAgentManager.runtimePinSelectionChanged
         operations.replace = { admit in
             _ = try await replace(admit)
-            throw GatewayHostingError(message: refusal)
+            throw GatewayHostingError(message: message, reason: typed ? .runtimeSelectionChanged : nil)
         }
         do {
             try await GatewayProcessManager.changeHosting(operations: operations)
-            Issue.record("Expected the CLI custody refusal")
+            Issue.record("Expected replacement failure")
         } catch {
-            #expect(error.localizedDescription == refusal)
+            #expect(error.localizedDescription == message)
+            #expect(GatewayHostingError.isRuntimeSelectionChanged(error) == typed)
         }
-        #expect(fixture.calls == ["prepare", "stop-app", "install-service"])
+        let initial = ["prepare", "stop-app", "install-service"]
+        #expect(fixture.calls == initial + (typed ? [] : ["stop-service", "restore-app", "health-app"]))
     }
 
     @Test(arguments: [true, false])

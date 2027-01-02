@@ -29,17 +29,17 @@ extension ManagedNodeGatewayMigration {
         var installed: ServiceCustody?
 
         func finishInstall(
-            error installError: String?,
+            error installError: GatewayHostingError?,
             capture: () async throws -> ServiceCustody) async throws
         {
-            if let installError, installError.contains(GatewayLaunchAgentManager.runtimePinSelectionChanged) {
-                throw Failure(message: installError)
+            if let installError, installError.reason == .runtimeSelectionChanged {
+                throw installError
             }
             do { self.installed = try await capture() } catch {
-                if let installError { throw Failure(message: installError) }
+                if let installError { throw installError }
                 throw error
             }
-            if let installError { throw Failure(message: installError) }
+            if let installError { throw installError }
         }
 
         func action(current: ServiceCustody) throws -> RestorationAction {

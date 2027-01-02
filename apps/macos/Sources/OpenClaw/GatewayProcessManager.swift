@@ -154,7 +154,7 @@ final class GatewayProcessManager {
     var launchAgentEnableCurrentRequest: LaunchAgentEnableRequest?
     private var launchAgentEnablePendingRequest: LaunchAgentEnableRequest?
     private var launchAgentEnableNextInvocationID: UInt64 = 0
-    var launchAgentDisableTask: Task<Void, Never>?
+    var launchAgentDisableTask: Task<GatewayHostingError?, Never>?
     private var launchAgentDisableGeneration: UInt64?
     private var launchAgentReadinessFailure: LaunchAgentReadinessFailure?
     private var launchAgentReadinessCandidate: LaunchAgentReadinessCandidate?
@@ -304,7 +304,7 @@ final class GatewayProcessManager {
         mutationCheck: (@MainActor @Sendable () async throws -> Void)? = nil) async -> LaunchAgentEnableResult
     {
         do { try self.loadRetainedServiceForResume() } catch {
-            return .failed(error.localizedDescription)
+            return .failed(GatewayHostingError(error))
         }
         let generation = expectedGeneration ?? self.gatewayStartGeneration
         await self.waitForPendingLaunchAgentDisable()
@@ -359,7 +359,7 @@ final class GatewayProcessManager {
             #if DEBUG
             self.testingLaunchAgentDisableWaitHook?()
             #endif
-            await disableTask.value
+            _ = await disableTask.value
         }
     }
 
@@ -387,10 +387,10 @@ final class GatewayProcessManager {
         if let candidate = request.nodeMigration {
             return await self.performManagedNodeMigration(candidate, generation: request.generation)
         }
-        let error: String?
+        let error: GatewayHostingError?
         if let restoration = request.serviceForRestoration {
             let cli = restoration.retained
-            do { try await request.mutationCheck?() } catch { return .failed(error.localizedDescription) }
+            do { try await request.mutationCheck?() } catch { return .failed(GatewayHostingError(error)) }
             guard self.isCurrentGatewayStart(request.generation), let bun = cli.prefix.first,
                   let runtime = cli.prefix.last.flatMap(BundledRuntime.init(serviceEntrypoint:))
             else { return .skipped }
@@ -426,7 +426,7 @@ final class GatewayProcessManager {
 
     private func performLaunchAgentInstall(_ request: LaunchAgentEnableRequest) async -> LaunchAgentEnableResult {
         if let failure = self.nodeMigrationFailure {
-            return .failed(failure)
+            return .failed(GatewayHostingError(message: failure))
         }
         // App startup and onboarding can request persistence together. One drain owns all installs;
         // a second forced install would kill the first Gateway during startup migrations.
@@ -622,10 +622,11 @@ final class GatewayProcessManager {
         await self.waitForPendingLaunchAgentDisable()
     }
 
+    @discardableResult
     func stop(
         preservingActivationIntent: Bool = false,
         expectedServiceAuthority: GatewayLaunchAgentManager.ServiceAuthority? = nil,
-        mutationCheck: (@MainActor @Sendable () async throws -> Void)? = nil)
+        mutationCheck: (@MainActor @Sendable () async throws -> Void)? = nil) -> Task<GatewayHostingError?, Never>
     {
         self.nodeMigrationCompleted = false
         self.nodeMigrationVersionUpdated = false
@@ -633,9 +634,10 @@ final class GatewayProcessManager {
         let stopGeneration = self.gatewayStartGeneration
         if !preservingActivationIntent { self.terminalChildFailureGeneration = nil }
         do { try self.initializeGatewayHosting() } catch {
-            self.lastFailureReason = error.localizedDescription
-            self.status = .failed(error.localizedDescription)
-            return
+            let failure = GatewayHostingError(error)
+            self.lastFailureReason = failure.message
+            self.status = .failed(failure.message)
+            return Task { failure }
         }
         let hosting = self.gatewayHosting
         self.nodeMigrationFailure = nil
@@ -654,7 +656,7 @@ final class GatewayProcessManager {
         self.logger.info(
             "gateway stop requested (profile \(AppProfile.current.name ?? "default"), \(hosting.rawValue) hosting)")
         let priorDisableTask = self.launchAgentDisableTask
-        let disableTask = Task { @MainActor in
+        let disableTask = Task<GatewayHostingError?, Never> { @MainActor in
             _ = await priorDisableTask?.value
             _ = await enableTask?.value
             defer {
@@ -664,23 +666,23 @@ final class GatewayProcessManager {
                 }
             }
             if self.launchAgentDisableGeneration == stopGeneration {
-                let failure: String?
+                let failure: GatewayHostingError?
                 do {
                     try await mutationCheck?()
-                    guard self.launchAgentDisableGeneration == stopGeneration else { return }
+                    guard self.launchAgentDisableGeneration == stopGeneration else { return nil }
                     // A service can be installed while our child still runs. Pause owns both teardowns.
                     await self.childSupervisor.stop()
-                    guard self.launchAgentDisableGeneration == stopGeneration else { return }
+                    guard self.launchAgentDisableGeneration == stopGeneration else { return nil }
                     if hosting == .service {
                         try await mutationCheck?()
-                        guard self.launchAgentDisableGeneration == stopGeneration else { return }
+                        guard self.launchAgentDisableGeneration == stopGeneration else { return nil }
                         // A published paused installation has no plist or resume record. Keep
                         // its always-on intent without probing, capturing credentials, or uninstalling.
-                        if try self.shouldDeferLegacyServiceWhilePaused() { return }
-                        if self.installation == .external { return }
+                        if try self.shouldDeferLegacyServiceWhilePaused() { return nil }
+                        if self.installation == .external { return nil }
                         let custody = try await self.retainManagedServiceForResume(
                             expectedServiceAuthority: expectedServiceAuthority)
-                        guard self.launchAgentDisableGeneration == stopGeneration else { return }
+                        guard self.launchAgentDisableGeneration == stopGeneration else { return nil }
                         // Passive stop owns only the captured profile definition. A direct low-level
                         // disable still handles label-based ghost recovery when explicitly requested.
                         if custody.authority.definition.plist == nil {
@@ -690,28 +692,31 @@ final class GatewayProcessManager {
                             failure = await GatewayLaunchAgentManager.runDaemonCommand(
                                 ["stop"], expectedServiceAuthority: custody.authority, checkCurrent: mutationCheck)
                         } else {
-                            failure = self.launchAgentDisableGeneration == stopGeneration
-                                ? await GatewayLaunchAgentManager.set(
+                            failure = await self.launchAgentDisableGeneration == stopGeneration
+                                ? (GatewayLaunchAgentManager.set(
                                     enabled: false,
                                     port: GatewayEnvironment.gatewayPort(),
                                     expectedServiceAuthority: custody.authority,
-                                    checkCurrent: mutationCheck)
+                                    checkCurrent: mutationCheck))
                                 : nil
                         }
                     } else {
                         failure = nil
                     }
                 } catch {
-                    failure = error.localizedDescription
+                    failure = GatewayHostingError(error)
                 }
                 if let failure, self.launchAgentDisableGeneration == stopGeneration {
-                    self.lastFailureReason = failure
-                    self.status = .failed(failure)
+                    self.lastFailureReason = failure.message
+                    self.status = .failed(failure.message)
+                    return failure
                 }
             }
+            return nil
         }
         self.launchAgentDisableGeneration = stopGeneration
         self.launchAgentDisableTask = disableTask
+        return disableTask
     }
 
     func clearLastFailure() {

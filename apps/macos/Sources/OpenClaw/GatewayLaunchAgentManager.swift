@@ -260,7 +260,7 @@ enum GatewayLaunchAgentManager {
         allowUnconfigured: Bool = false,
         whenMissingCLI: InstalledServiceCLI? = nil,
         expectedServiceAuthority: ServiceAuthority? = nil,
-        checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> String?
+        checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> GatewayHostingError?
     {
         if enabled, CommandResolver.connectionModeIsRemote(), !allowUnconfigured {
             self.logger.info("launchd change skipped (remote mode)")
@@ -273,7 +273,7 @@ enum GatewayLaunchAgentManager {
 
         let custody: ServiceAuthority
         do { custody = try expectedServiceAuthority ?? self.gatewayServiceAuthority() } catch {
-            return error.localizedDescription
+            return GatewayHostingError(error)
         }
         if enabled {
             let label = AppProfile.current.gatewayLaunchAgentLabel
@@ -284,7 +284,7 @@ enum GatewayLaunchAgentManager {
             do {
                 installedCLI = try self.serviceCLIForEnable(
                     snapshot: existing, serviceExists: existed, whenMissingCLI: whenMissingCLI)
-            } catch { return error.localizedDescription }
+            } catch { return GatewayHostingError(error) }
             let runtime: BundledRuntime?
             do {
                 runtime = BundledRuntime.isBundledApp && !existed && installedCLI == nil
@@ -297,19 +297,19 @@ enum GatewayLaunchAgentManager {
                             .retainedServiceEnvironment(stateDirectory: AppProfile.current.stateDirectoryURL()))
                 }
             } catch {
-                return error.localizedDescription
+                return GatewayHostingError(error)
             }
-            guard !Task.isCancelled else { return "Gateway service change was cancelled" }
+            guard !Task.isCancelled else { return GatewayHostingError(message: "Gateway service change was cancelled") }
             guard !self.isLaunchAgentWriteDisabled(),
                   !CommandResolver.connectionModeIsRemote() || allowUnconfigured
             else { return nil }
             if BundledRuntime.isBundledApp {
                 guard FileManager.default.fileExists(atPath: self.plistURL.path) == existed,
                       self.launchdConfigSnapshot() == existing
-                else { return "Gateway service changed during setup; retry" }
+                else { return GatewayHostingError(message: "Gateway service changed during setup; retry") }
             }
-            do { try await checkCurrent?() } catch { return error.localizedDescription }
-            if let error = custody.currentError() { return error }
+            do { try await checkCurrent?() } catch { return GatewayHostingError(error) }
+            if let error = custody.currentError() { return GatewayHostingError(message: error) }
             var arguments = self.installArguments(
                 port: port,
                 allowUnconfigured: allowUnconfigured,
@@ -319,7 +319,7 @@ enum GatewayLaunchAgentManager {
             if !existed, let preserved = whenMissingCLI {
                 guard let executable = preserved.prefix.first, executable.hasPrefix("/"),
                       ["node", "bun"].contains(URL(fileURLWithPath: executable).lastPathComponent)
-                else { return "The retained Gateway runtime could not be inspected." }
+                else { return GatewayHostingError(message: "The retained Gateway runtime could not be inspected.") }
                 arguments += ["--runtime", URL(fileURLWithPath: executable).lastPathComponent]
                 // The historical app-tools Node install remains unpinned so it can migrate later.
                 if preserved.hadRuntimePin ||
@@ -341,9 +341,10 @@ enum GatewayLaunchAgentManager {
                 checkCurrent: checkCurrent)
         }
 
-        do { try await checkCurrent?() } catch { return error.localizedDescription }
-        if let error = custody.currentError() { return error }
-        guard !self.isLaunchAgentWriteDisabled() else { return "Gateway service changes are disabled" }
+        do { try await checkCurrent?() } catch { return GatewayHostingError(error) }
+        if let error = custody.currentError() { return GatewayHostingError(message: error) }
+        guard !self.isLaunchAgentWriteDisabled()
+        else { return GatewayHostingError(message: "Gateway service changes are disabled") }
         let label = custody.plist.deletingPathExtension().lastPathComponent
         self.logger.info("launchd disable requested via CLI for \(label)")
         return await self.runDaemonCommand(
@@ -445,12 +446,13 @@ enum GatewayLaunchAgentManager {
         allowUnconfigured: Bool = false,
         environment: [String: String]? = nil,
         expectedServiceAuthority: ServiceAuthority? = nil,
-        checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> String?
+        checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> GatewayHostingError?
     {
-        guard !self.isLaunchAgentWriteDisabled() else { return "Gateway service changes are disabled" }
+        guard !self.isLaunchAgentWriteDisabled()
+        else { return GatewayHostingError(message: "Gateway service changes are disabled") }
         let custody: ServiceAuthority
         do { custody = try expectedServiceAuthority ?? self.gatewayServiceAuthority() } catch {
-            return error.localizedDescription
+            return GatewayHostingError(error)
         }
         let snapshot = self.launchdConfigSnapshot()
         let exists = FileManager.default.fileExists(atPath: self.plistURL.path)
@@ -471,26 +473,27 @@ enum GatewayLaunchAgentManager {
                 installedRuntimePath: command?.first,
                 stateDirectory: AppProfile.current.stateDirectoryURL())
             {
-                return error
+                return GatewayHostingError(message: error)
             }
         } else {
-            guard !exists else { return "Gateway service ownership could not be inspected" }
+            guard !exists
+            else { return GatewayHostingError(message: "Gateway service ownership could not be inspected") }
             do {
                 // A missing plist is not proof that launchd has no loaded, externally managed job.
                 guard let status = try await self.readDaemonStatus(), status.service["loaded"] as? Bool == false,
                       (status.service["command"] as? [String: Any]) == nil
-                else { return "Gateway service ownership could not be inspected" }
+                else { return GatewayHostingError(message: "Gateway service ownership could not be inspected") }
             } catch {
-                return error.localizedDescription
+                return GatewayHostingError(error)
             }
         }
-        do { try await checkCurrent?() } catch { return error.localizedDescription }
-        guard !Task.isCancelled else { return "Gateway service update was cancelled" }
-        if let error = custody.currentError() { return error }
+        do { try await checkCurrent?() } catch { return GatewayHostingError(error) }
+        guard !Task.isCancelled else { return GatewayHostingError(message: "Gateway service update was cancelled") }
+        if let error = custody.currentError() { return GatewayHostingError(message: error) }
         guard !self.isLaunchAgentWriteDisabled(),
               FileManager.default.fileExists(atPath: self.plistURL.path) == exists,
               self.launchdConfigSnapshot() == snapshot
-        else { return "Gateway service changed during update; retry the app update" }
+        else { return GatewayHostingError(message: "Gateway service changed during update; retry the app update") }
         return await self.runDaemonCommand(
             self.installArguments(
                 port: port,
@@ -625,7 +628,7 @@ enum GatewayLaunchAgentManager {
             self.logger.info("launchd restart skipped (disable marker set)")
             return nil
         }
-        return await self.runDaemonCommand(["restart"])
+        return await self.runDaemonCommand(["restart"])?.message
     }
 
     static func launchdConfigSnapshot() -> LaunchAgentPlistSnapshot? {
@@ -685,8 +688,8 @@ extension GatewayLaunchAgentManager {
         let payload: Data?
         switch result {
         case let .success(data): payload = data
-        case let .failure(message):
-            throw ServiceInspectionError(message: message ?? "Gateway service inspection failed")
+        case let .failure(failure):
+            throw ServiceInspectionError(message: failure?.message ?? "Gateway service inspection failed")
         }
         guard let payload else { return nil }
         guard
@@ -743,7 +746,7 @@ extension GatewayLaunchAgentManager {
 
     private enum CommandResult {
         case success(Data?)
-        case failure(String?)
+        case failure(GatewayHostingError?)
     }
 
     static let runtimePinSelectionChanged = "Gateway service or runtime pin changed before installation. " +
@@ -780,12 +783,12 @@ extension GatewayLaunchAgentManager {
         let observation = await self.executeDaemonCommand(
             ["status", "--runtime-intent-only", "--json"], invocation: invocation, timeout: timeout, quiet: true)
         guard case let .success(payload?) = observation else {
-            throw GatewayHostingError(message: Self.runtimePinSelectionChanged)
+            throw GatewayHostingError(message: Self.runtimePinSelectionChanged, reason: .runtimeSelectionChanged)
         }
         switch try? JSONDecoder().decode(RuntimeIntentStatus.self, from: payload).service.runtimeIntent {
         case let intent? where intent.status == .known && intent.revision != nil && intent.stored != nil: return intent
         case let intent? where intent.status == .migrationPending: return intent
-        default: throw GatewayHostingError(message: self.runtimePinSelectionChanged)
+        default: throw GatewayHostingError(message: self.runtimePinSelectionChanged, reason: .runtimeSelectionChanged)
         }
     }
 
@@ -817,7 +820,7 @@ extension GatewayLaunchAgentManager {
         restoring: InstalledServiceCLI? = nil,
         legacyAuthority: InstalledServiceCLI? = nil,
         expectedServiceAuthority: ServiceAuthority? = nil,
-        checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> String?
+        checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> GatewayHostingError?
     {
         let result = await self.runDaemonCommandResult(
             args,
@@ -830,7 +833,9 @@ extension GatewayLaunchAgentManager {
             legacyAuthority: legacyAuthority,
             expectedServiceAuthority: expectedServiceAuthority,
             checkCurrent: checkCurrent)
-        if case let .failure(message) = result { return message ?? "Gateway daemon command failed" }
+        if case let .failure(failure) = result {
+            return failure ?? GatewayHostingError(message: "Gateway daemon command failed")
+        }
         return nil
     }
 
@@ -858,7 +863,9 @@ extension GatewayLaunchAgentManager {
                   ], options: [.sortedKeys, .withoutEscapingSlashes]),
                   let restoration = String(bytes: data, encoding: .utf8)
             else {
-                return .failure("Gateway recovery requires this app's bundled installer. Reinstall OpenClaw.app.")
+                return .failure(
+                    GatewayHostingError(
+                        message: "Gateway recovery requires this app's bundled installer. Reinstall OpenClaw.app."))
             }
             selectedCLI = InstalledServiceCLI(
                 prefix: runtime.cliCommand,
@@ -872,7 +879,7 @@ extension GatewayLaunchAgentManager {
         if args.first.map(["install", "uninstall", "start", "stop", "restart"].contains) == true {
             let custody: ServiceAuthority
             do { custody = try expectedServiceAuthority ?? self.gatewayServiceAuthority() } catch {
-                return .failure(error.localizedDescription)
+                return .failure(GatewayHostingError(error))
             }
             let authority = legacyAuthority ?? restoring ?? selectedCLI
             beforeSpawn = {
@@ -893,15 +900,17 @@ extension GatewayLaunchAgentManager {
                 nil
             }
         } catch {
-            return .failure("The Gateway service runtime could not be prepared (\(error.localizedDescription)). " +
-                "Retry, or reinstall OpenClaw.app if it keeps failing.")
+            return .failure(
+                GatewayHostingError(
+                    message: "The Gateway service runtime could not be prepared (\(error.localizedDescription)). " +
+                        "Retry, or reinstall OpenClaw.app if it keeps failing."))
         }
         defer { prepared?.discard() }
         let invocation = await self.daemonInvocation(runtime: runtime, installedCLI: selectedCLI)
         if args.first == "install", invocation.supportsExpectedRuntimePin {
             let intent: RuntimeIntent
             do { intent = try await self.inspectRuntimeIntent(invocation: invocation, timeout: timeout) } catch {
-                return .failure(error.localizedDescription)
+                return .failure(GatewayHostingError(error))
             }
             if intent.status == .known {
                 guard let revision = intent.revision,
@@ -910,7 +919,9 @@ extension GatewayLaunchAgentManager {
                           "definition": intent.definition as Any? ?? NSNull(),
                       ], options: [.sortedKeys, .withoutEscapingSlashes]),
                       let expectation = String(bytes: expected, encoding: .utf8)
-                else { return .failure(self.runtimePinSelectionChanged) }
+                else { return .failure(GatewayHostingError(
+                    message: self.runtimePinSelectionChanged,
+                    reason: .runtimeSelectionChanged)) }
                 arguments += ["--expected-runtime-pin", expectation]
             }
         }
@@ -921,13 +932,13 @@ extension GatewayLaunchAgentManager {
             if let prepared {
                 try await checkCurrent?()
                 try Task.checkCancellation()
-                if let error = beforeSpawn?() { return .failure(error) }
+                if let error = beforeSpawn?() { return .failure(GatewayHostingError(message: error)) }
                 finishStaging = try prepared.publish()
             } else {
                 finishStaging = nil
             }
         } catch {
-            return .failure(error.localizedDescription)
+            return .failure(GatewayHostingError(error))
         }
         let result = await self.executeDaemonCommand(
             arguments,
@@ -947,6 +958,29 @@ extension GatewayLaunchAgentManager {
         return result
     }
 
+    private static func daemonCommandFailure(
+        object: [String: Any]?,
+        detail: String?,
+        args: [String],
+        supportsExpectedRuntimePin: Bool) -> GatewayHostingError?
+    {
+        guard let detail else { return nil }
+        let expectedInstall = supportsExpectedRuntimePin && args.first == "install" &&
+            args.contains("--expected-runtime-pin")
+        let isInstallFailure = object?["ok"] as? Bool == false && object?["action"] as? String == "install"
+        guard expectedInstall, isInstallFailure, object?["result"] == nil,
+              let error = object?["error"] as? String
+        else { return GatewayHostingError(message: detail) }
+        switch error {
+        case self.runtimePinSelectionChanged,
+             "Gateway install failed: Error: Runtime pin changed during service planning; rerun the install.",
+             "Gateway install failed: Error: Managed service changed during runtime pin planning; rerun the install.":
+            return GatewayHostingError(message: detail, reason: .runtimeSelectionChanged)
+        default:
+            return GatewayHostingError(message: detail)
+        }
+    }
+
     private static func executeDaemonCommand(
         _ args: [String],
         invocation: DaemonInvocation,
@@ -959,9 +993,9 @@ extension GatewayLaunchAgentManager {
         #if DEBUG
         if self.testingState.withLock({ $0.resolveCLI != nil }) {
             do { try await checkCurrent?() } catch {
-                return .failure(error.localizedDescription)
+                return .failure(GatewayHostingError(error))
             }
-            if let error = beforeSpawn?() { return .failure(error) }
+            if let error = beforeSpawn?() { return .failure(GatewayHostingError(message: error)) }
             // Snapshot each response and remove it from the queue before a hook can suspend
             // or reenter. Commands run off-actor while tests read their call snapshots.
             let (hook, payload) = self.testingState.withLock { state in
@@ -976,18 +1010,24 @@ extension GatewayLaunchAgentManager {
             await hook?(args)
             let parsed = JSONObjectExtractionSupport.extract(from: payload)
             return (parsed?.object["ok"] as? Bool) ?? true
-                ? .success(Data(payload.utf8)) : .failure(parsed?.message)
+                ? .success(Data(payload.utf8)) :
+                .failure(self.daemonCommandFailure(
+                    object: parsed?.object,
+                    detail: parsed?.message,
+                    args: args,
+                    supportsExpectedRuntimePin: invocation.supportsExpectedRuntimePin))
         }
         if ProcessInfo.processInfo.isRunningTests {
-            return .failure("Gateway daemon commands require explicit interception during tests")
+            return .failure(
+                GatewayHostingError(message: "Gateway daemon commands require explicit interception during tests"))
         }
         #endif
         do { try await checkCurrent?() } catch {
-            return .failure(error.localizedDescription)
+            return .failure(GatewayHostingError(error))
         }
         let response = await ShellExecutor.runDetailed(
             command: command, cwd: nil, env: invocation.environment, timeout: timeout, beforeSpawn: beforeSpawn)
-        if let error = response.preflightError { return .failure(error) }
+        if let error = response.preflightError { return .failure(GatewayHostingError(message: error)) }
         let parsed = JSONObjectExtractionSupport.extract(from: response.stdout)
             ?? JSONObjectExtractionSupport.extract(from: response.stderr)
         let ok = parsed?.object["ok"] as? Bool
@@ -1004,7 +1044,11 @@ extension GatewayLaunchAgentManager {
                 ?? "Gateway daemon command failed (\(exit))"
             self.logger.error("\(fullMessage, privacy: .public)")
         }
-        return .failure(detail)
+        return .failure(self.daemonCommandFailure(
+            object: parsed?.object,
+            detail: detail,
+            args: args,
+            supportsExpectedRuntimePin: invocation.supportsExpectedRuntimePin))
     }
 
     private static func daemonInvocation(
