@@ -90,7 +90,9 @@ it("commits lifecycle in one request while preserving a queued goal update", () 
 
 it.each([
   "same run",
+  "same run, orderly restart",
   "next run",
+  "next run, same start time",
   "reused run ID",
   "reused run ID, start never saved",
   "reset chat",
@@ -152,11 +154,13 @@ it.each([
       const replacement =
         change === "next run"
           ? { ...entry, lifecycleRunId: "next-run", startedAt: 300 }
-          : change === "reused run ID" || change === "reused run ID, start never saved"
-            ? { ...entry, startedAt: 300 }
-            : change === "reset chat"
-              ? { sessionId: "reset", updatedAt: 300 }
-              : undefined;
+          : change === "next run, same start time"
+            ? { ...entry, lifecycleRunId: "next-run" }
+            : change === "reused run ID" || change === "reused run ID, start never saved"
+              ? { ...entry, startedAt: 300 }
+              : change === "reset chat"
+                ? { sessionId: "reset", updatedAt: 300 }
+                : undefined;
       if (replacement) {
         replaceSessionEntrySync(f.scope, replacement);
       } else if (change === "deleted chat") {
@@ -168,6 +172,9 @@ it.each([
         rotateAgentEventLifecycleGeneration();
       }
       full = false;
+      if (change === "same run, orderly restart") {
+        controller.abort();
+      }
       if (change === "new Gateway lifecycle") {
         await expect(saved).rejects.toMatchObject({ code: "ERR_STALE_GATEWAY_LIFECYCLE" });
       } else {
@@ -176,7 +183,7 @@ it.each([
       const settledAttempts = attempts;
       await acceptLaterSave(first, signal);
       expect(attempts).toBe(settledAttempts);
-      if (change === "same run") {
+      if (change.startsWith("same run")) {
         expect(f.read()).toMatchObject({
           status: "killed",
           abortedLastRun: true,

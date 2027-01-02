@@ -460,13 +460,18 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
             await vi.waitFor(
               async () =>
                 expect(await cron.readJob(once)).toMatchObject({
-                  enabled: false,
-                  state: { lastStatus: "error", lastError: refused.error },
+                  enabled: true,
+                  state: {
+                    lastStatus: "error",
+                    lastError: refused.error,
+                    nextRunAtMs: expect.any(Number),
+                  },
                 }),
               { timeout: 15_000 },
             );
             allow(["telegram:42"]);
             expect(await cron.run(once, "force")).toEqual({ ok: true, ran: true });
+            expect(await cron.readJob(once)).toBeUndefined();
           } finally {
             await cron.stopAndDrain?.();
           }

@@ -74,7 +74,8 @@ export function ChannelsPage() {
   const [pairingNotice, setPairingNotice] = createSignal<string | null>(null);
   const operations: {
     prompt: ChannelPairingPrompt | null;
-  } = { prompt: null };
+    checkingPairing: boolean;
+  } = { prompt: null, checkingPairing: false };
   let publishOperations = () => {};
   const operationState = projectMutableSource(operations, (source) => source);
   publishOperations = operationState.publish;
@@ -83,6 +84,7 @@ export function ChannelsPage() {
     publishOperations();
   }
   let active = true;
+  let settleUnansweredPairing: ((unread?: boolean) => void) | undefined;
   const pairingPoll = useVisiblePoll(CHANNEL_PAIRING_POLL_INTERVAL_MS, pollPairing);
   let pairingRoot: HTMLElement | undefined;
   const gatewayProjection = projectGateway(context.gateway);
@@ -213,7 +215,8 @@ export function ChannelsPage() {
     }
     if (identityChanged || pairingAuthChanged || (connected && !pairingAccess)) {
       retireMutation("pairing");
-      updateOperations({ prompt: null });
+      settleUnansweredPairing = undefined;
+      updateOperations({ prompt: null, checkingPairing: false });
       setPairingFilter(null, null);
       setPairingNotice(null);
     }
@@ -240,10 +243,20 @@ export function ChannelsPage() {
         (identityChanged || transportChanged || pairingAuthChanged) &&
         pairingAccess
       ) {
-        void channelCapability.refreshPairing();
+        void channelCapability.refreshPairing().then(() => {
+          const { connected: online, pairingLoading } = channelCapability.state;
+          if (operations.checkingPairing && online && !pairingLoading) {
+            updateOperations({ checkingPairing: false });
+            settleUnansweredPairing?.(true);
+          }
+        });
       }
     } else {
       schemaLoadStarted = false;
+      const channelId = savingChannel();
+      if (channelId) {
+        setSaveFeedback({ channelId, kind: "interrupted" });
+      }
     }
   }
 
@@ -342,6 +355,7 @@ export function ChannelsPage() {
         };
       })
       .finally(() => setSavingChannel(null));
+    setSaveFeedback(null);
     if (patched) {
       finishChannelSave(channelId, edits, onSaved);
       return true;
@@ -351,7 +365,10 @@ export function ChannelsPage() {
       return false;
     }
     if (client && !isCurrentConfigConnection(config, client, configEpoch)) {
-      if (sent) {
+      if (channelCapability.state.configEdits[channelId] !== edits) {
+        return false;
+      }
+      if (sent && !(config.connected && config.client === client)) {
         interruptedSave = { channelId, edits };
         setSaveFeedback({ channelId, kind: "interrupted" });
         void confirmInterruptedSave();
@@ -393,7 +410,11 @@ export function ChannelsPage() {
     const config = context.runtimeConfig.state;
     const previous = config.configSnapshot;
     await context.runtimeConfig.refresh();
-    if (config.configSnapshot === previous || !config.connected) {
+    if (
+      config.configSnapshot === previous ||
+      !config.connected ||
+      config.configSnapshot?.valid === false
+    ) {
       interruptedSave ??= pending;
       return;
     }
@@ -563,7 +584,7 @@ export function ChannelsPage() {
     updateOperations({
       prompt: {
         kind,
-        request,
+        request: { ...request },
         notify: false,
         bootstrapCommandOwner: false,
         linkProfileId: null,
@@ -588,6 +609,7 @@ export function ChannelsPage() {
       accountId: prompt.request.accountId,
       requestId: prompt.request.requestId,
     };
+    settleUnansweredPairing = undefined;
     try {
       if (prompt.kind === "dismiss") {
         const approval = reefDeclineApproval(channelCapability.state, prompt.request);
@@ -621,23 +643,49 @@ export function ChannelsPage() {
       const responseCode = isGatewayProtocolResponseError(error) ? error.gatewayCode : undefined;
       const forbidden = responseCode === ErrorCodes.FORBIDDEN;
       const rejected = forbidden || responseCode === ErrorCodes.INVALID_REQUEST;
-      showToast({
-        severity: "error",
-        message: t(
-          prompt.kind === "approve"
-            ? rejected
-              ? "channels.pairing.approveFailed"
-              : "channels.pairing.approveUnconfirmed"
-            : rejected
-              ? "channels.pairing.dismissFailed"
-              : "channels.pairing.dismissUnconfirmed",
-        ),
-        description: t(
-          forbidden
-            ? "channels.pairing.permissionDeniedNextStep"
-            : "channels.pairing.checkRequestBeforeRetry",
-        ),
-      });
+      const report = () =>
+        showToast({
+          severity: "error",
+          message: t(
+            prompt.kind === "approve"
+              ? rejected
+                ? "channels.pairing.approveFailed"
+                : "channels.pairing.approveUnconfirmed"
+              : rejected
+                ? "channels.pairing.dismissFailed"
+                : "channels.pairing.dismissUnconfirmed",
+          ),
+          description: t(
+            forbidden
+              ? "channels.pairing.permissionDeniedNextStep"
+              : "channels.pairing.checkRequestBeforeRetry",
+          ),
+        });
+      if (responseCode || context.gateway.snapshot.phase === "connected") {
+        report();
+        return;
+      }
+      const before = channelCapability.state.pairingSnapshot;
+      updateOperations({ checkingPairing: true });
+      let reported = false;
+      settleUnansweredPairing = (unread) => {
+        const list = channelCapability.state.pairingSnapshot;
+        const unchanged = !list || list === before;
+        if (unchanged && !unread) {
+          return;
+        }
+        if (!unchanged) {
+          settleUnansweredPairing = undefined;
+        }
+        if (unchanged || list.requests.some((row) => row.requestId === target.requestId)) {
+          if (!reported && operations.prompt?.request === prompt.request) {
+            reported = true;
+            report();
+          }
+        } else if (operations.prompt?.request.requestId === target.requestId) {
+          updateOperations({ prompt: null });
+        }
+      };
     }
   }
 
@@ -665,6 +713,7 @@ export function ChannelsPage() {
       pairingChannelFilter: pairingChannelFilter(),
       pairingAccountFilter: pairingAccountFilter(),
       pairingPrompt: operations.prompt,
+      checkingPairing: operations.checkingPairing,
       pairingNotice: pairingNotice(),
       canManagePairing,
       canAdmin,
@@ -720,6 +769,7 @@ export function ChannelsPage() {
       }
       pluginPresentation.details.sync();
       reconcilePairingFilter(channelCapability.state.pairingSnapshot);
+      settleUnansweredPairing?.();
       pluginPresentation.ensure(context.gateway.snapshot.client);
     };
     const stopChannels = channelsProjection.subscribe(applyChannels);
