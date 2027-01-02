@@ -83,7 +83,7 @@ it("distinguishes sessions_send local context selection from exact external addr
   expect(description).toContain("A timeoutSeconds:0 send to a busy session joins its active run");
   expect(description).toContain("An idle recipient or a default self-send starts a new turn");
   expect(description).toContain(
-    "mode:followup always starts a separate turn and preserves its independent reply",
+    "mode:separate-turn always starts a separate turn and preserves its independent reply",
   );
   expect(description).not.toContain("conversations_");
 });

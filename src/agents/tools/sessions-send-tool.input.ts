@@ -97,7 +97,8 @@ export function readSessionsSendTimeout(
 }
 
 export function readSessionsSendMode(params: Record<string, unknown>) {
-  const mode = readToolStringParam(params, "mode");
+  const requested = readToolStringParam(params, "mode");
+  const mode = requested === "separate-turn" ? "followup" : requested;
   if (
     mode !== undefined &&
     mode !== "notify" &&
@@ -105,7 +106,7 @@ export function readSessionsSendMode(params: Record<string, unknown>) {
     mode !== "followup" &&
     mode !== "resume"
   ) {
-    throw new ToolInputError("mode must be notify, steer, followup, or resume");
+    throw new ToolInputError("mode must be notify, steer, separate-turn, or resume");
   }
   return mode;
 }

@@ -49,7 +49,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SEND_DESCRIPTION
       : ownerMode
-        ? `Send as the owner by sessionKey to an existing chat the owner can write to, including a shared chat. Use followup for a separate turn or steer for an active turn. ${SESSIONS_SEND_RESULT_GUIDANCE}`
+        ? `Send as the owner by sessionKey to an existing chat the owner can write to, including a shared chat. Use separate-turn for a separate turn or steer for an active turn. ${SESSIONS_SEND_RESULT_GUIDANCE}`
         : describeSessionsSendTool({
             allowThreadTargets:
               (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
@@ -60,6 +60,8 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
         ? WorkerSendSchema
         : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
+    prepareArguments: (args) =>
+      isRecord(args) && args.mode === "followup" ? { ...args, mode: "separate-turn" } : args,
     execute: wrapGatewayPersonalToolExecution((toolCallId, args) => {
       const runId = resolveSessionsSendRunId(opts?.requesterTurnRunId, toolCallId, args);
       if (!runId || opts?.idempotencyKey || usedRunIds.has(runId)) {

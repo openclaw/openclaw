@@ -24,7 +24,7 @@ export const SessionsSendToolSchema = Type.Object({
     Type.Union([
       Type.Literal("notify"),
       Type.Literal("steer"),
-      Type.Literal("followup"),
+      Type.Literal("separate-turn"),
       Type.Literal("resume"),
     ]),
   ),
@@ -33,7 +33,7 @@ export const SessionsSendToolSchema = Type.Object({
 export const WorkerSendSchema = Type.Object({
   ...Type.Omit(SessionsSendToolSchema, ["user", "mode", "timeoutSeconds", "label", "agentId"])
     .properties,
-  mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followup")])),
+  mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("separate-turn")])),
 });
 
 const SessionsSendDeliverySchema = Type.Object(

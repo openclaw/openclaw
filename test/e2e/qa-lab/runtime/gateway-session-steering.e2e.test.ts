@@ -179,7 +179,7 @@ describe("session input lifecycle", () => {
     },
   );
 
-  it.for(["followup", "steer"] as const)(
+  it.for(["separate-turn", "followup", "steer"] as const)(
     "delivers sessions_send to a busy peer by its requested mode (%s)",
     { timeout: TEST_TIMEOUT_MS },
     async (mode) => {
@@ -188,12 +188,12 @@ describe("session input lifecycle", () => {
       const note = `Coordination note (${mode}).`;
       const peerTask = `Peer task (${mode}).`;
       const requesterTask = `Requester task (${mode}).`;
-      const held = mode === "followup" ? gateway.held("Peer finished its own work.") : undefined;
+      const held = mode !== "steer" ? gateway.held("Peer finished its own work.") : undefined;
       const work = mode === "steer" ? workUntilSeen(note, "Peer used the note.") : undefined;
       gateway.model.route(
         peerTask,
         held?.turn ?? work!.turn,
-        ...(mode === "followup" ? [reply("Peer handled the note.")] : []),
+        ...(mode !== "steer" ? [reply("Peer handled the note.")] : []),
       );
       let sendResult: unknown;
       gateway.model.route(
@@ -216,19 +216,19 @@ describe("session input lifecycle", () => {
       expect(await requester.wait(requesterRun.runId)).toMatchObject({ status: "ok" });
       expect(sendResult, JSON.stringify(sendResult)).toMatchObject({
         status: "accepted",
-        targetDisposition: mode === "followup" ? "queued" : "steered",
+        targetDisposition: mode !== "steer" ? "queued" : "steered",
         delivery: { status: "skipped" },
       });
       held?.release();
       expect(await peer.wait(peerRun.runId)).toMatchObject({
         status: "ok",
         terminalReply: {
-          text: mode === "followup" ? "Peer finished its own work." : "Peer used the note.",
+          text: mode !== "steer" ? "Peer finished its own work." : "Peer used the note.",
         },
       });
 
       const noteRun = (sendResult as { runId: string }).runId;
-      if (mode === "followup") {
+      if (mode !== "steer") {
         expect(await peer.wait(noteRun)).toMatchObject({
           status: "ok",
           terminalReply: { text: "Peer handled the note." },
