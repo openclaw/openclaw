@@ -5946,10 +5946,12 @@ extension NodeAppModel {
               let route = await self.operatorGateway.currentRoute(ifGatewayID: stableID)
         else { return }
         let basePath = await self.operatorGateway.currentControlUiBasePath(ifCurrentRoute: route)
+        let linkURL = await self.operatorGateway.currentControlUiLinkURL(ifCurrentRoute: route)
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
               await self.operatorGateway.currentRoute(ifGatewayID: stableID) == route
         else { return }
         self.activeGatewayConnectConfig?.controlUiBasePath = basePath
+        self.activeGatewayConnectConfig?.controlUiLinkURL = linkURL
     }
 }
 

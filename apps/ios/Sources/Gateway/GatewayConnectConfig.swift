@@ -10,7 +10,7 @@ import OpenClawKit
 /// Both sessions derive routing and authentication ownership from the route's
 /// `stableID`. TLS certificate pins prove transport trust but are not gateway identity.
 struct GatewayConnectConfig: Sendable {
-    let url: URL
+    var url: URL
     let stableID: String
     private var savedTLS: GatewayTLSParams?
     var tls: GatewayTLSParams? {
@@ -31,6 +31,8 @@ struct GatewayConnectConfig: Sendable {
     /// Control UI mount advertised by the connected operator session's hello-ok.
     /// Learned after connect, so it stays out of the connection and WebView identity inputs.
     var controlUiBasePath: String?
+    /// Control UI address for shared links, from the same hello-ok.
+    var controlUiLinkURL: URL?
     /// Saved per-Gateway choice. The operator session and the Dashboard omit the shared
     /// token and password, so the Gateway admits the verified Tailscale person instead.
     var personalTailscaleAuthentication = false
