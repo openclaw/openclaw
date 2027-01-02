@@ -14,6 +14,7 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerRunningTelegramAccountOwner } from "./account-owner.js";
 import { resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
 import { telegramPlugin } from "./channel.js";
 import { prepareTelegramConversationRouteOwnersAsync } from "./conversation-route-owner.js";
@@ -452,6 +453,39 @@ describe("inspectTelegramConversationRouteOwner", () => {
         ).toMatchObject({ kind: "agent", targetSessionKey, fallbackAgentId: "main" });
       },
     );
+
+    it.each([
+      ["inbound", resolveTelegramConversationRoute],
+      ["inspected", inspectTelegramConversationRouteAsync],
+    ] as const)(
+      "keeps the running account owner as the %s runtime fallback for a legacy ACP target",
+      async (_name, resolve) => {
+        const targetSessionKey = "agent:free-harness:acp:bound";
+        bindTo(targetSessionKey);
+        const release = registerRunningTelegramAccountOwner("default", "main");
+        try {
+          const { route } = await resolve(direct);
+
+          expect(route).toMatchObject({ agentId: "free-harness", sessionKey: targetSessionKey });
+          expect(
+            Reflect.get(route, Symbol.for("openclaw.conversationBindingRouteFacts")),
+          ).toMatchObject({ kind: "agent", targetSessionKey, fallbackAgentId: "main" });
+        } finally {
+          release();
+        }
+      },
+    );
+
+    it("does not give an unbound conversation to the running account owner", async () => {
+      const release = registerRunningTelegramAccountOwner("default", "main");
+      try {
+        await expect(resolveTelegramConversationRoute(direct)).rejects.toMatchObject({
+          code: "AGENT_SELECTION_REQUIRED",
+        });
+      } finally {
+        release();
+      }
+    });
 
     it("uses explicit bound-agent metadata for a sentinel session", async () => {
       bindTo("global", { agentId: "codex" });

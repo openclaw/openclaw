@@ -49,10 +49,7 @@ import {
 import { resolveTelegramReplyId } from "./bot/helpers.js";
 import type { TelegramInlineButtons } from "./button-types.js";
 import { failPromptContextSequence, mergeTelegramPartialDeliveryError } from "./chunk-delivery.js";
-import {
-  pinTelegramFinalDeliveryOwner,
-  prepareTelegramFinalDeliveryConfig,
-} from "./final-delivery-config.js";
+import { prepareTelegramFinalDeliveryConfig } from "./final-delivery-config.js";
 import {
   applyTextToPayload,
   copyTelegramDroppedControlFallback,
@@ -243,14 +240,10 @@ export async function sendPayload(
       await projectionSequence.fail();
       return { visibleReplySent: false, suppression: { reason: "no_visible_payload" } };
     }
-    const pinOwner = (cfg: typeof turn.cfg) =>
-      pinTelegramFinalDeliveryOwner(cfg, turn.context.route.accountId, turn.opts.ownerAgentId);
     const durable = await deliverStructuredInboundReplyWithMessageSendContext({
-      cfg: pinOwner(turn.cfg),
+      cfg: turn.cfg,
       prepareRuntimeHandoff: (cfg) =>
-        pinOwner(
-          prepareTelegramFinalDeliveryConfig(cfg, turn.context.route.accountId, turn.opts.token),
-        ),
+        prepareTelegramFinalDeliveryConfig(cfg, turn.context.route.accountId, turn.opts.token),
       channel: "telegram",
       to:
         turn.context.ctxPayload.OriginatingTo ??

@@ -5,7 +5,10 @@ import { makeProxyFetch } from "openclaw/plugin-sdk/fetch-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
+import {
+  registerRunningTelegramAccountOwner,
+  resolveTelegramAccountOwnerAgentId,
+} from "./account-owner.js";
 import { resolveTelegramAccount } from "./accounts.js";
 import { isTelegramExecApprovalHandlerConfigured } from "./exec-approvals.js";
 import { resolveTelegramTransport } from "./fetch.js";
@@ -70,6 +73,7 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
     );
   }
 
+  const releaseOwner = registerRunningTelegramAccountOwner(account.accountId, ownerAgentId);
   try {
     if (isTelegramExecApprovalHandlerConfigured({ cfg, accountId: account.accountId })) {
       registerChannelRuntimeContext({
@@ -184,6 +188,7 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
       await offsetPersistence.stop();
     }
   } finally {
+    releaseOwner();
     pollingLease?.release();
   }
 }

@@ -47,7 +47,6 @@ type DispatchScenario = {
   producer?: NonNullable<Parameters<typeof dispatchInboundMessage>[0]["dispatchReplyFromConfig"]>;
   replyToMode?: DispatchParams["replyToMode"];
   accountId?: string;
-  ownerAgentId?: string;
   telegramCfg?: DispatchParams["telegramCfg"];
   cfg?: OpenClawConfig;
   onDispatch?: (cfg: OpenClawConfig) => void;
@@ -525,7 +524,6 @@ export function createTelegramDispatchHttpFixture() {
         suppressFailureFallback: scenario?.suppressFailureFallback,
         opts: {
           token: BOT_TOKEN,
-          ownerAgentId: scenario?.ownerAgentId,
           dispatchReplyFromConfig: async (params) => {
             channelOptions = params.replyOptions;
             return await dispatchInboundMessage({

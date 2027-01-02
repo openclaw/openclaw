@@ -7,6 +7,7 @@ import {
 import { waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { monitorTelegramProvider } from "./monitor.js";
 import type { MonitorTelegramOpts } from "./monitor.types.js";
 import type { TelegramPollingSession } from "./polling-session.js";
@@ -274,6 +275,20 @@ describe("monitorTelegramProvider", () => {
     expect(mocks.sessions).toHaveLength(3);
     second.abort.abort();
     await second.task;
+  });
+
+  it("keeps its account owner through a hot-added agent only while it runs", async () => {
+    const cfg = { agents: { ownership: "explicit" as const, entries: { main: {}, other: {} } } };
+    const owner = () => resolveTelegramAccountOwnerAgentId({ cfg, accountId: "default" });
+    mocks.runSession.mockImplementationOnce(async () => {
+      expect(owner()).toBe("main");
+      throw new Error("polling failed");
+    });
+
+    await expect(
+      monitorTelegramProvider({ token: "owner-token", accountId: "default", ownerAgentId: "main" }),
+    ).rejects.toThrow("polling failed");
+    expect(owner).toThrow(expect.objectContaining({ code: "AGENT_SELECTION_REQUIRED" }));
   });
 
   it("releases token custody when the polling session fails", async () => {

@@ -1,3 +1,4 @@
+import { listAgentIds } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ConversationBindingInspection } from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
 import {
@@ -18,7 +19,7 @@ import {
   sanitizeAgentId,
 } from "openclaw/plugin-sdk/routing";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isAgentSelectionRequired } from "./account-owner.js";
+import { isAgentSelectionRequired, resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import { buildTelegramParentPeer, shouldUseTelegramDmThreadSession } from "./bot/helpers.js";
 import {
@@ -99,7 +100,10 @@ function prepareTelegramConversationRoute(params: ResolveTelegramConversationRou
       return resolveAgentRoute({
         ...routeInput,
         cfg: { session: params.cfg.session },
-        defaultAgentId: boundAgentId,
+        // A legacy ACP key names a harness; its Gateway runtime belongs to the account owner.
+        defaultAgentId: listAgentIds(params.cfg).includes(boundAgentId)
+          ? boundAgentId
+          : resolveTelegramAccountOwnerAgentId(params),
       });
     }
   };
