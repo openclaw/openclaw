@@ -251,11 +251,11 @@ export class SessionMenuActions {
     }
     if (value.startsWith("snooze:")) {
       const target = value.slice("snooze:".length);
-      const preset = resolveSessionSnoozePresets(new Date()).find(
-        (candidate) => candidate.id === target,
-      );
       const snoozedUntil =
-        preset?.snoozedUntil ?? this.snoozePresetTime?.(target) ?? Number(target);
+        this.snoozePresetTime?.(target) ??
+        resolveSessionSnoozePresets(new Date()).find((candidate) => candidate.id === target)
+          ?.snoozedUntil ??
+        Number(target);
       if (Number.isFinite(snoozedUntil) && snoozedUntil > Date.now()) {
         this.runAction({ kind: "snooze", snoozedUntil });
       }
