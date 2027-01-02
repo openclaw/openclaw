@@ -113,11 +113,7 @@ extension OpenClawChatViewModel {
         }
         _ = self.sessionDisplayNamesRevision
         let name = ChatSessionSidebarModel.addressedChatName(for: key, in: self.unobservedLegacySessions)
-        if self.observedLegacyAddressedNames[key] != nil || self.observedLegacyAddressedNames.count < 64 {
-            self.observedLegacyAddressedNames[key] = name
-        } else {
-            self.observedLegacyAddressedNamesOverflowed = true
-        }
+        self.observedLegacyAddressedNames.record(name, for: key)
         return name
     }
 }

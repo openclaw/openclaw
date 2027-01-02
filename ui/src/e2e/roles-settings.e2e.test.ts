@@ -365,21 +365,60 @@ suite.define(() => {
 
   it("assigns people to a role through users.setRole", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
-      const gateway = await openRoles(page, undefined, "?role=collaborator");
+      const profiles = [
+        ...PROFILES,
+        {
+          ...profile("p-jose-nfc", "Jos\u00e9 Rivera", "operator", "default"),
+          githubIdentity: {
+            login: "andre\u0301-gh",
+            profileUrl: "https://github.example.test/andre",
+            avatarUrl: "https://github.example.test/andre.png",
+          },
+        },
+        {
+          ...profile("p-jose-nfd", "Jose\u0301 Morales", "operator", "default"),
+          githubIdentity: {
+            login: "ren\u00e9-gh",
+            profileUrl: "https://github.example.test/rene",
+            avatarUrl: "https://github.example.test/rene.png",
+          },
+        },
+      ];
+      const gateway = await openRoles(page, undefined, "?role=collaborator", {
+        usersList: { profiles },
+      });
       await page.getByText("What this role allows").waitFor();
       await page.getByRole("button", { name: "Assign people" }).first().click();
       const dialog = page.locator(".roles-dialog");
       await dialog.getByText("Dev Patel").waitFor();
+      const search = dialog.getByRole("searchbox", { name: "Search people" });
+      const rowNames = () => dialog.locator(".roles-picker__name").allTextContents();
+      for (const [query, expected] of [
+        ["Jose\u0301 Rivera", ["Jos\u00e9 Rivera"]],
+        ["Jos\u00e9 Morales", ["Jose\u0301 Morales"]],
+        ["Jos\u00e9", ["Jos\u00e9 Rivera", "Jose\u0301 Morales"]],
+        ["Jose\u0301", ["Jos\u00e9 Rivera", "Jose\u0301 Morales"]],
+        ["jose", ["Jose\u0301 Morales"]],
+        ["andr\u00e9-gh", ["Jos\u00e9 Rivera"]],
+        ["rene\u0301-gh", ["Jose\u0301 Morales"]],
+        ["andre", ["Jos\u00e9 Rivera"]],
+        ["no-such-person", []],
+      ] as const) {
+        await search.fill(query);
+        await expect.poll(rowNames).toEqual(expected);
+      }
+      await search.fill("Jose\u0301 Rivera");
+      await expect.poll(rowNames).toEqual(["Jos\u00e9 Rivera"]);
       await dialog
         .locator(".roles-picker__row")
-        .filter({ hasText: "Dev Patel" })
+        .filter({ hasText: "Jos\u00e9 Rivera" })
         .locator("input")
         .check();
       await proof(page, "roles-assign");
       await dialog.getByRole("button", { name: "Assign 1" }).click();
       await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(1);
       const [request] = await gateway.getRequests("users.setRole");
-      expect(request?.params).toEqual({ profileId: "p-dev", role: "collaborator" });
+      expect(request?.params).toEqual({ profileId: "p-jose-nfc", role: "collaborator" });
     });
   });
 

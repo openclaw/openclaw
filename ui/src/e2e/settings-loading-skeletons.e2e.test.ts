@@ -175,6 +175,7 @@ suite.define(() => {
         routeId: "model-providers",
       });
       await gateway.waitForRequest("models.authStatus");
+      await page.locator("[data-models-add-provider]").waitFor();
       const authStatusRequestCount = (await gateway.getRequests("models.authStatus")).length;
       await gateway.deferNext("models.authStatus");
       await gateway.deferNext("models.authStatus");
