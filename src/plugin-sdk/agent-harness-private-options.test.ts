@@ -21,6 +21,11 @@ import {
   applyEmbeddedToolGrant,
   createAgentHarnessToolSurfaceRuntime as createSync,
   createAgentHarnessToolSurfaceRuntimeAsync as createAsync,
+  getInternalToolResultContentSource,
+  isActiveTurnTainted,
+  messageTaintsTurn,
+  withAssistantTurnTaint,
+  withToolResultContentSource,
   type AgentHarnessToolSurfaceRuntime as Surface,
   type AgentHarnessToolSurfaceRuntimeParams as SurfaceParams,
 } from "./agent-harness-tool-runtime.js";
@@ -50,6 +55,16 @@ async function surface(mode: "sync" | "async", config: SurfaceParams["config"]) 
   onTestFinished(runtime.cleanup);
   return runtime;
 }
+
+it("lets installed Copilot harnesses record a web turn without stamping the transcript", () => {
+  const result = { role: "toolResult", toolName: "web_fetch" };
+  const message = withToolResultContentSource(result, "network");
+  expect(message).toEqual({ role: "toolResult", toolName: "web_fetch" });
+  expect(getInternalToolResultContentSource(message)).toBeUndefined();
+  expect(messageTaintsTurn(message)).toBe(false);
+  expect(isActiveTurnTainted([message])).toBe(false);
+  expect(withAssistantTurnTaint({ role: "assistant" }, true)).toEqual({ role: "assistant" });
+});
 
 it("keeps host-owned controls out of public attempt and tool inputs", () => {
   expectTypeOf<NonNullable<Attempts[number]["pluginRuntimeRefreshPending"]>>().toEqualTypeOf<
