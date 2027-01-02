@@ -712,6 +712,7 @@ export type SessionControllerSourceAdapter = {
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Sender ceiling of the admitted run, kept for restart recovery. */
   permissionCeiling?: SessionPermissionMode;
+  answerInChat?: boolean;
   toolsAllow?: string[];
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;

@@ -203,83 +203,96 @@ it("preserves accepted user work while an automation backend is detached between
     }
   }));
 
-it("retains the exact chat requester after a late restart terminal arrives", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-    setRuntimeConfigSnapshot({});
-    const requester = await recoveryFixture(
-      stateDir,
-      ensureProfileForEmail("restart@example.test").id,
-      {
-        device: pairedOperator(),
-        sourceIngress: "internal",
-      },
-    );
-    const { target: scope } = requester;
-    const runId = "committed-chat-input";
-    const startedAt = Date.now();
-    replaceSessionEntrySync(scope, {
-      ...requester.entry,
-      updatedAt: startedAt,
-      startedAt,
-      activeWriterRunId: runId,
-      lifecycleRunId: runId,
-    });
-    const target = captureSessionTarget({
-      ...scope,
-      incarnation: scope.sessionId,
-      storeScope: scope.storePath,
-    });
-    const operation = createReplyOperation({ ...scope, target, resetTriggered: false });
-    const registration = registerRpcSourceForTest({ ...scope, runId, storeScope: scope.storePath });
-    const { input, adapter } = registration.entry;
-    adapter.kind = "chat-send";
-    adapter.admittedOperatorAuthority = requester.sourceAuthority;
-    const source = createQueueTestRun(
-      { prompt: "Continue.", operatorAuthority: requester.sourceAuthority },
-      scope,
-    );
-    bindSessionControllerSource(input, source);
-    attachSessionControllerInputOperation(source, operation);
-    const claim = input.claim!;
-
-    try {
-      markGatewayRestartDraining();
-      await persistRunningSessionsForRestart({ cfg: {} });
-      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.operatorSource).toEqual({
-        kind: "gateway",
-        snapshot: requester.snapshot,
-      });
-      operation.complete();
-      releaseSessionControllerClaim(claim);
-      await claim.settlement.promise;
-
-      await persistGatewaySessionLifecycleEvent({
-        sessionKey: scope.sessionKey,
-        agentId: scope.agentId,
-        event: {
-          runId,
-          sessionId: scope.sessionId,
-          lifecycleGeneration: getAgentEventLifecycleGeneration(),
-          ts: startedAt + 1,
-          data: {
-            phase: "end",
-            startedAt,
-            endedAt: startedAt + 1,
-            aborted: true,
-            stopReason: "restart",
-          },
+it.each([
+  { answerInChat: true, route: { channel: "webchat" } },
+  { answerInChat: false, route: undefined },
+  { answerInChat: undefined, route: undefined },
+])(
+  "retains the exact chat requester after a late restart terminal arrives ($answerInChat)",
+  ({ answerInChat, route }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      setRuntimeConfigSnapshot({});
+      const requester = await recoveryFixture(
+        stateDir,
+        ensureProfileForEmail("restart@example.test").id,
+        {
+          device: pairedOperator(),
+          sourceIngress: "internal",
         },
+      );
+      const { target: scope } = requester;
+      const runId = "committed-chat-input";
+      const startedAt = Date.now();
+      replaceSessionEntrySync(scope, {
+        ...requester.entry,
+        updatedAt: startedAt,
+        startedAt,
+        activeWriterRunId: runId,
+        lifecycleRunId: runId,
       });
+      const target = captureSessionTarget({
+        ...scope,
+        incarnation: scope.sessionId,
+        storeScope: scope.storePath,
+      });
+      const operation = createReplyOperation({ ...scope, target, resetTriggered: false });
+      const registration = registerRpcSourceForTest({
+        ...scope,
+        runId,
+        storeScope: scope.storePath,
+      });
+      const { input, adapter } = registration.entry;
+      adapter.kind = "chat-send";
+      adapter.admittedOperatorAuthority = requester.sourceAuthority;
+      adapter.answerInChat = answerInChat;
+      const source = createQueueTestRun(
+        { prompt: "Continue.", operatorAuthority: requester.sourceAuthority },
+        scope,
+      );
+      bindSessionControllerSource(input, source);
+      attachSessionControllerInputOperation(source, operation);
+      const claim = input.claim!;
 
-      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toMatchObject({
-        sourceRunId: runId,
-        operatorSource: { kind: "gateway", snapshot: requester.snapshot },
-      });
-    } finally {
-      operation.complete();
-      releaseSessionControllerClaim(claim);
-      await claim.settlement.promise;
-      registration.cleanup();
-      resetGatewayWorkAdmission();
-    }
-  }));
+      try {
+        markGatewayRestartDraining();
+        await persistRunningSessionsForRestart({ cfg: {} });
+        expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.operatorSource).toEqual({
+          kind: "gateway",
+          snapshot: requester.snapshot,
+        });
+        operation.complete();
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+
+        await persistGatewaySessionLifecycleEvent({
+          sessionKey: scope.sessionKey,
+          agentId: scope.agentId,
+          event: {
+            runId,
+            sessionId: scope.sessionId,
+            lifecycleGeneration: getAgentEventLifecycleGeneration(),
+            ts: startedAt + 1,
+            data: {
+              phase: "end",
+              startedAt,
+              endedAt: startedAt + 1,
+              aborted: true,
+              stopReason: "restart",
+            },
+          },
+        });
+
+        expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toMatchObject({
+          sourceRunId: runId,
+          operatorSource: { kind: "gateway", snapshot: requester.snapshot },
+        });
+        expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.route).toEqual(route);
+      } finally {
+        operation.complete();
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+        registration.cleanup();
+        resetGatewayWorkAdmission();
+      }
+    }),
+);

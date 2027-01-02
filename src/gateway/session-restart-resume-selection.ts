@@ -76,6 +76,7 @@ export type SessionIdentity = {
   completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
   sourcePolicy?: unknown;
+  answerInChat?: boolean;
 };
 
 export function resolveRestartSelectionForWrite(
@@ -247,6 +248,7 @@ export async function selectLiveRestartResumeSessions(
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
       selected.sourcePolicy = input.sourcePolicy;
+      selected.answerInChat = input.answerInChat;
       selected.interruptedOperation = input.interruptedOperation;
       selected.chatRecorder = input.chatRecorder;
       selected.completionInput = input.completionInput;
@@ -320,6 +322,7 @@ export async function selectLiveRestartResumeSessions(
         ? { completionInput: true as const }
         : {}),
       directChat: Boolean(directChat),
+      answerInChat: input && claim?.inputs.every((item) => item.sourceAdapter?.answerInChat),
       scheduledAutomation,
       needsResume,
     });
