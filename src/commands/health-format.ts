@@ -186,6 +186,10 @@ function formatPluginDiagnostic(text: string, maxChars: number): string {
   return truncateUtf16Safe(redactToolPayloadText(normalized), maxChars);
 }
 
+function readOwnRecordValue<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 export const formatHealthChannelLines = (
   summary: HealthSummary,
   opts: {
@@ -200,15 +204,19 @@ export const formatHealthChannelLines = (
 
   const lines: string[] = [];
   for (const channelId of channelOrder) {
-    const channelSummary = channels[channelId];
+    const channelSummary = readOwnRecordValue(channels, channelId);
     if (!channelSummary) {
       continue;
     }
-    const label = summary.channelLabels?.[channelId] ?? channelId;
+    const label = readOwnRecordValue(summary.channelLabels, channelId) ?? channelId;
     const accountSummaries = channelSummary.accounts ?? {};
-    const accountIds = accountMode === "all" ? undefined : opts.accountIdsByChannel?.[channelId];
+    const accountIds =
+      accountMode === "all" ? undefined : readOwnRecordValue(opts.accountIdsByChannel, channelId);
     const listSummaries = accountIds?.length
-      ? accountIds.flatMap((accountId) => accountSummaries[accountId] ?? [])
+      ? accountIds.flatMap((accountId) => {
+          const entry = readOwnRecordValue(accountSummaries, accountId);
+          return entry ? [entry] : [];
+        })
       : Object.values(accountSummaries);
     const preferredSummary = accountIds?.length
       ? (listSummaries[0] ?? channelSummary)
