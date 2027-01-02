@@ -445,28 +445,33 @@ describe("sessions_send communication boundary", () => {
     expect(state.approve).not.toHaveBeenCalled();
   });
 
-  it("retains durable delivery identity for peer input", async () => {
-    const input = operation(endpoint("source"), endpoint("target"));
-    const inputProvenance = {
-      kind: "inter_session" as const,
-      sourceTool: "sessions_send",
-      sourceSessionKey: input.source.sessionKey,
-    };
-    input.callGateway.mockImplementation(async () => {
-      const admitted = readSessionSendDeliveryAdmission({
-        agentId: "main",
-        sessionKey: input.target.sessionKey,
-        sessionId: "target",
-        runId: "saved-peer",
+  it.each([true, false])(
+    "retains durable delivery identity for peer input: one way %s",
+    async (oneWay) => {
+      const input = operation(endpoint("source"), endpoint("target"));
+      const inputProvenance = {
+        kind: "inter_session" as const,
+        sourceTool: "sessions_send",
+        sourceSessionKey: input.source.sessionKey,
+      };
+      input.callGateway.mockImplementation(async () => {
+        const admitted = readSessionSendDeliveryAdmission({
+          agentId: "main",
+          sessionKey: input.target.sessionKey,
+          sessionId: "target",
+          runId: "saved-peer",
+        });
+        expect(admitted?.delivery.oneWay).toBe(oneWay);
+        expect(admitted!.delivery.source).not.toHaveProperty("lifecycleRevision");
+        expect(admitted!.delivery.target).not.toHaveProperty("lifecycleRevision");
       });
-      expect(admitted).toBeDefined();
-      expect(admitted!.delivery.source).not.toHaveProperty("lifecycleRevision");
-      expect(admitted!.delivery.target).not.toHaveProperty("lifecycleRevision");
-    });
-    using gate = await openGate({ ...input, inputProvenance });
-    await gate.callGateway(agentRequest(input, { idempotencyKey: "saved-peer", inputProvenance }));
-    expect(input.callGateway).toHaveBeenCalledOnce();
-  });
+      using gate = await openGate({ ...input, inputProvenance, oneWay });
+      await gate.callGateway(
+        agentRequest(input, { idempotencyKey: "saved-peer", inputProvenance }),
+      );
+      expect(input.callGateway).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     [undefined, undefined, false],

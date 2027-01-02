@@ -661,7 +661,7 @@ export async function executePreparedReplyRun(
       mcpRequesterProfileId:
         !ctx.InternalTurnSource && (!inputProvenance || inputProvenance.kind === "external_user")
           ? getCommandSenderAuthority(ctx)?.()
-          : undefined,
+          : opts?.internalEventExecution?.mcpRequesterProfileId,
       traceAuthorized: senderIsOwner || (ctx.GatewayClientScopes ?? []).includes("operator.admin"),
       traceLevelOverride: params.directives.traceLevel,
       verboseLevelOverride: params.directives.verboseLevel,

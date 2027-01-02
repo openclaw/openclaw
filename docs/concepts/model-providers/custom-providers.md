@@ -286,6 +286,14 @@ LM Studio is a bundled provider plugin:
 - Auth: `LM_API_TOKEN`
 - Default inference base URL: `http://localhost:1234/v1`
 
+To configure it without `openclaw onboard`, set `LM_API_TOKEN`. If LM Studio authentication is on, use your LM Studio API token. If it is off (the default), use this placeholder:
+
+```bash
+export LM_API_TOKEN="lmstudio-local"
+```
+
+If the Gateway runs as a service, put `LM_API_TOKEN` in `~/.openclaw/.env` and restart the Gateway.
+
 Then set a model (replace with one of the IDs returned by `http://localhost:1234/api/v1/models`):
 
 ```json5

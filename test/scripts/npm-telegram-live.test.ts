@@ -625,7 +625,7 @@ function resolveFixture(source: string, selectedSha?: string) {
 function captureSuiteMounts(overlay?: string) {
   const { result, runs } = captureDocker({ OPENCLAW_NPM_TELEGRAM_COMMAND_SCENARIO: overlay ?? "" });
   assert.equal(result.status, 0, result.stderr);
-  return runs[1]!;
+  return runs[2]!;
 }
 
 it("mounts a source-qualified trusted denial action without changing restored command proof", () => {
@@ -689,9 +689,9 @@ it("uses a measured context list for frozen help-only targets without enabling o
   expect(current.qualify(current.sha, false)).toEqual({});
   const { runs, result } = captureDocker({ OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO: overlay });
   expect(result.status, result.stderr).toBe(0);
-  const base = runs[1]!.indexOf(`${repoRoot}/qa/scenarios:/app/qa/scenarios:ro`);
+  const base = runs[2]!.indexOf(`${repoRoot}/qa/scenarios:/app/qa/scenarios:ro`);
   expect(base).toBeGreaterThan(0);
-  expect(runs[1]!.indexOf(`${overlay}:/app/${contextPath}:ro`)).toBeGreaterThan(base);
+  expect(runs[2]!.indexOf(`${overlay}:/app/${contextPath}:ro`)).toBeGreaterThan(base);
 });
 
 it("refuses unknown source contracts and mismatched selected source identities", () => {
@@ -784,6 +784,12 @@ if (args[0] === 'run' && args.includes('-i') && process.env.CHECK_WRITABLE_PREFI
 }
 fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify({ args, input }) + '\\n');
 if (args.includes('appuser:appuser')) process.exit(Number(process.env.OUTPUT_SETUP_EXIT_CODE || 0));
+if (args.includes('ci') && args.includes('--ignore-scripts')) {
+  const mount = args.find(arg => arg.endsWith(':/runtime'));
+  const files = fs.readdirSync(mount.slice(0, -':/runtime'.length)).sort();
+  if (files.join(',') !== 'package-lock.json,package.json') throw new Error("Unexpected runtime inputs");
+  process.exit(Number(process.env.TDLIB_SETUP_EXIT_CODE || 0));
+}
 if (args.includes('--cidfile')) process.exit(Number(process.env.SUITE_EXIT_CODE || 0));
 if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE || 0));
 `,
@@ -843,6 +849,13 @@ it("does not start the suite when the output handoff fails", () => {
   expect(allRuns.at(-1)).toContain("find");
 });
 
+it("stops before the package install or credentialed suite when the pinned runtime fails", () => {
+  const { result, allRuns } = captureDocker({ TDLIB_SETUP_EXIT_CODE: "19" });
+  expect(result.status).toBe(19);
+  expect(allRuns.some((args) => args.includes("--cidfile") || args.includes("-i"))).toBe(false);
+  expect(allRuns.at(-1)).toContain("find");
+});
+
 it("makes the disposable npm prefix writable to the container user", () => {
   const { result } = captureDocker({ CHECK_WRITABLE_PREFIX: "1" });
   expect(result.status, result.stderr).toBe(0);
@@ -855,6 +868,15 @@ it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", 
   });
   expect(result.status, result.stderr).toBe(0);
   expect(runs).toEqual([
+    expect.arrayContaining([
+      "npm",
+      "ci",
+      "--include=optional",
+      "--ignore-scripts",
+      "--user",
+      "--workdir",
+      "/runtime",
+    ]),
     expect.arrayContaining([
       `OPENCLAW_NPM_TELEGRAM_INSTALL_SOURCE=${upgrade ? published : candidatePath}`,
       `OPENCLAW_NPM_TELEGRAM_INSTALL_PUBLISHED_BASELINE=${upgrade ? "1" : "0"}`,
@@ -880,24 +902,39 @@ it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", 
       "-h",
     ]),
   ]);
-  const npmPrefixMount = runs[0]!.find((arg) => arg.endsWith(":/npm-global"));
+  const [runtime, install, suite, cleanup] = runs;
+  const runtimeMount = runtime!.find((arg) => arg.endsWith(":/runtime"))!;
+  expect(runtimeMount).toBeDefined();
+  const runtimeRoot = runtimeMount.slice(0, -":/runtime".length);
+  expect(runtime!.filter((arg) => arg === "-v")).toHaveLength(1);
+  expect(runtime!.filter((arg) => arg.startsWith("OPENCLAW_"))).toEqual([
+    "OPENCLAW_NO_AUTO_UPDATE=1",
+  ]);
+  expect(runtime!.filter((_, i) => runtime![i - 1] === "-e").toSorted()).toEqual([
+    "HOME=/tmp",
+    "OPENCLAW_NO_AUTO_UPDATE=1",
+  ]);
+  expect(runtime!.some((arg) => arg.startsWith("--env"))).toBe(false);
+  expect(suite).toContain(`${runtimeRoot}:/app/.agents/skills/telegram-e2e-userbot/runtime:ro`);
+  expect(existsSync(runtimeRoot)).toBe(false);
+  const npmPrefixMount = install!.find((arg) => arg.endsWith(":/npm-global"));
   expect(npmPrefixMount).toBeTruthy();
-  expect(runs[2]).toContain(npmPrefixMount);
+  expect(cleanup).toContain(npmPrefixMount);
   expect(existsSync(npmPrefixMount!.slice(0, -":/npm-global".length))).toBe(false);
-  expect(runs[0]?.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
-  expect(runs[2]?.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
-  expect(runs[1]?.includes(`${candidate}:${candidatePath}:ro`)).toBe(upgrade);
-  expect(runs[0]?.includes("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS")).toBe(false);
-  expect(runs[1]?.includes("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS")).toBe(upgrade);
-  const harness = runs[1]!.find((arg) => arg.endsWith(":/app/package.json:ro"));
+  expect(install?.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
+  expect(cleanup?.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
+  expect(suite?.includes(`${candidate}:${candidatePath}:ro`)).toBe(upgrade);
+  expect(install?.includes("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS")).toBe(false);
+  expect(suite?.includes("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS")).toBe(upgrade);
+  const harness = suite!.find((arg) => arg.endsWith(":/app/package.json:ro"));
   expect(harness).toBeDefined();
-  expect(runs[1]).toContain(
+  expect(suite).toContain(
     harness!.replace(
       ":/app/package.json:ro",
       ":/app/extensions/qa-lab/node_modules/openclaw/package.json:ro",
     ),
   );
-  expect(runs[1]?.some((arg) => arg.startsWith(`${repoRoot}:/app`))).toBe(false);
+  expect(suite?.some((arg) => arg.startsWith(`${repoRoot}:/app`))).toBe(false);
   expect(readFileSync(path.join(root, "output/run-metadata.txt"), "utf8")).toBe(
     "schema=1\nexit_code=0\nlive_output=job_log\n",
   );
@@ -923,7 +960,7 @@ it("loads tool validation from the mounted Telegram source harness", () => {
   expect(result.status, result.stderr).toBe(0);
   const mountedRoot = mkTempRoot();
   writeFixture(mountedRoot, "package.json", { type: "module" });
-  const mounts = runs[1]!.flatMap((arg, index, args) =>
+  const mounts = runs[2]!.flatMap((arg, index, args) =>
     arg === "-v" ? [args[index + 1]!.split(":")] : [],
   );
   for (const [source, target] of mounts) {

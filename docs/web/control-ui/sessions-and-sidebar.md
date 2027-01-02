@@ -50,7 +50,7 @@ button in **Pages**. To move or unpin a shortcut, drag it or use its right-click
 (touch and hold, or Shift+F10). A shortcut does not grant access.
 
 **Pinned sessions.** **Pin session** keeps a row in the **Pinned** section at the top of
-Sessions. Drag rows to reorder them. These pins are separate from rail shortcuts. Deleting a
+Sessions. Drag rows to reorder them. Pins are separate from rail shortcuts. Deleting a
 session removes its pins and shortcuts for everyone.
 
 ### Session owner filter
@@ -73,10 +73,10 @@ the **Processes** panel, not as sidebar activity.
 
 ### Personal navigation storage
 
-With a signed-in profile and write access, your pins and shortcuts follow you across
-devices. Otherwise they stay in the browser. Shared pins from older versions are not
-copied to your profile, so pin those chats again after you upgrade. If the macOS app
-shows pins as read-only, update the Gateway.
+With a signed-in profile and write access, pins and shortcuts follow you across devices.
+Otherwise they stay in the browser. Shared pins from older versions are not copied, so pin
+those chats again after you upgrade. If the macOS app shows pins as read-only, update the
+Gateway.
 
 ## Move an existing session
 
@@ -96,8 +96,8 @@ does the same for an active cloud or device session, including moving back to th
 - A [deployment-required worker profile](/gateway/cloud-workers/placement-and-machine-selection#a-deployment-required-openclaw-destination)
   is selectable only without operating-system or machine-class overrides.
 
-If a move fails, use **Retry move** from the **Move failed** chip or the banner
-above the composer. You cannot send messages until the move succeeds.
+If a move fails, use **Retry move** from the **Move failed** chip or the composer banner.
+You cannot send messages until the move succeeds.
 
 ## New session names
 
@@ -110,46 +110,44 @@ your message until the first reply helps name the chat. If naming fails, the nex
 message retries. Saved titles change only with **Rename**.
 
 New worktree branches use the session title, or a two-word random name. Names you enter
-yourself are kept.
+are kept.
 
 ## New-session preferences and recents
 
 New session remembers each agent's latest folder, worktree, model, thinking, and
-fast-mode choices, in your profile if you have one. The picker also shows up to five
+fast-mode choices, in your profile if you have one. The picker shows up to five
 recent places.
 
 In **Project → Browse**, Enter opens the typed path, Up/Down highlight a folder, Tab
 completes a name, and Escape returns to **Browse**.
 
-If a remote project fails to clone, correct the problem and send a new message to retry.
-If you see a **Diagnostic ID**, give it to the Gateway operator to find the
-`projects/clone` log entry.
+If a remote project fails to clone, fix the problem and send a new message. The Gateway
+operator can find the `projects/clone` log entry by its **Diagnostic ID**.
 
-You can keep typing and queue follow-ups while a new chat starts. Keep the tab open
-until the session appears. Messages are not resent after a cancel or restart; copy a
-stopped message into the composer to try again. See
+You can queue follow-ups while a new chat starts. Keep the tab open until the session
+appears. Messages are not resent after a cancel or restart; copy a stopped message into
+the composer to retry. See
 [Offline and reconnect](/web/control-ui/offline-and-reconnect).
 
 ### Work in a folder on a paired device
 
-Select the device, then choose **Existing folder on** _device_ in the workspace picker.
-Browse to the folder or enter its absolute path, then select **Use this folder**. Only
-admins can browse device folders, and **Auto** does not offer this option. Files stay on
-the device. See
+Select the device, then **Existing folder on** _device_ in the workspace picker. Browse or
+enter an absolute path and select **Use this folder**. Only admins can browse device
+folders; **Auto** does not offer this. Files stay on the device. See
 [session hosting](/nodes/session-hosting#work-in-an-existing-device-folder).
 
 ## Systems workspace
 
 Open **Pages → Systems**, or `/systems`, to inspect this computer, cloud devices,
-and paired devices. **Filter & sort devices** sorts and filters by online state.
+and paired devices. **Filter & sort devices** uses online state.
 
-The **Command center** shows totals across online machines. Choose **15m**, **1h**, or
-**6h** to change the chart range. A machine page shows hardware facts and charts for
-load, memory, free disk, and network. History covers six hours and is lost when the
-Gateway restarts. Unavailable measurements show "—".
+The **Command center** shows totals across online machines. **15m**, **1h**, and
+**6h** set the chart range. A machine page shows hardware facts and charts for
+load, memory, free disk, and network. History covers six hours and clears when the
+Gateway restarts. "—" means unavailable.
 
-Choose **View screen** on a desktop-capable machine to open the Desktop viewer, and
-**Hide screen** to close it. Backup health is in **Settings → Agent Defaults → Session**; see
+**View screen** opens the Desktop viewer on a desktop-capable machine; **Hide screen**
+closes it. Backup health is in **Settings → Agent Defaults → Session**; see
 [backups](/install/backups). See [Cloud Worker Desktop](/gateway/cloud-workers/desktop)
 for worker desktop setup.
 
@@ -169,8 +167,7 @@ the owner choice.
 | **Hide empty groups**    | When filtering, Always, Never         | When filtering |
 | **Show message preview** | On, off                               | Off            |
 
-- **Last updated** follows conversation activity. Renaming, pinning, or archiving does
-  not move a row.
+- **Last updated** follows conversation activity, not renaming, pinning, or archiving.
 - **Owners** appears when there are several owners.
 - **System sessions** shows internal GitHub publication records.
 - The filter button shows a dot when **Status** is not Active.
@@ -184,12 +181,19 @@ Saved **Coding** chats remain accessible offline after upgrading. Reconnect for 
 
 **Custom groups.** The **+** in a group header starts a session in that group. The group
 menu offers **New session defaults** (working directory and Local or Worktree),
-**Rename group**, **New group**, and **Delete group**. Deleting a group moves its
-sessions to Other. A Worktree needs a repository with at least one commit.
+**Rename group**, **New group**, and **Delete group**, which moves its sessions to Other. A Worktree needs a repository with at least one commit.
 
 **Nested sessions.** Drag a chat onto another chat of the same agent to nest it. To undo
-this, drag it onto **Move to top level** or choose that menu action. The chat itself
-does not change. Subagent runs are not rows: open **Subagents** on the parent, or use
+this, drag it onto **Move to top level** or choose that menu action.
+
+To let another chat of the same agent supervise a chat, choose **Hand over to another
+chat…** in its menu. The supervisor then also shows its questions and approvals, and gets
+results of work sent with `sessions_send`, unless it joins a running reply. Work you start
+yourself sends no result. Handing over removes the chat from its group.
+**Take back** makes it independent again. **Archive all (N)** on the supervisor also archives
+chats handed to it.
+
+Subagent runs are not rows: open **Subagents** on the parent, or use
 [the subagent commands](/tools/subagents/slash-command).
 
 **Row indicators.**

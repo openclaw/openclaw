@@ -66,6 +66,26 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
+function trackIntegrityScans(pattern: RegExp, pathname?: string) {
+  const checks: string[] = [];
+  const open = sqlite.openNodeSqliteDatabase;
+  vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
+    const database = open(...args);
+    if (pathname === undefined || args[0] === pathname) {
+      const prepare = database.prepare.bind(database);
+      vi.spyOn(database, "prepare").mockImplementation((sql) => {
+        if (pattern.test(sql)) {
+          checks.push(sql);
+        }
+        return prepare(sql);
+      });
+    }
+    return database;
+  });
+  const worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  return { checks, open, worker };
+}
+
 it.each([false, true])(
   "defers Doctor reopens without remembered verification (pinned WAL: %s)",
   async (pinned) => {
@@ -315,18 +335,7 @@ it("ignores a leftover clean-close seal file when startup reopens an agent datab
     checksum: createHash("sha256").update(payload).digest("hex").slice(0, 16),
   });
   fs.writeFileSync(`${first.path}.seal`, leftover);
-  const statements: string[] = [];
-  const open = sqlite.openNodeSqliteDatabase;
-  vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
-    const database = open(...args);
-    const prepare = database.prepare.bind(database);
-    vi.spyOn(database, "prepare").mockImplementation((sql) => {
-      statements.push(sql);
-      return prepare(sql);
-    });
-    return database;
-  });
-  const worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  const { checks, worker } = trackIntegrityScans(/PRAGMA (?:integrity|quick)_check/i);
   logger.info.mockClear();
   const reopened = openOpenClawAgentDatabase(options);
   expect(
@@ -334,7 +343,7 @@ it("ignores a leftover clean-close seal file when startup reopens an agent datab
       .prepare("SELECT state_key FROM auth_profile_state WHERE state_key='preserved'")
       .get(),
   ).toEqual({ state_key: "preserved" });
-  expect(statements.filter((sql) => /PRAGMA (?:integrity|quick)_check/i.test(sql))).toEqual([]);
+  expect(checks).toEqual([]);
   expect(worker).not.toHaveBeenCalled();
   expect(logger.info).toHaveBeenCalledWith(
     expect.stringContaining("outcome=pending"),
@@ -355,22 +364,10 @@ it("retains admission through pinned WAL eviction and the final checkpointed clo
     env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-integrity-pinned-") },
   };
   const pathname = resolveOpenClawAgentSqlitePath(options);
-  let checks = 0;
-  const open = sqlite.openNodeSqliteDatabase;
-  vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
-    const database = open(...args);
-    if (args[0] === pathname) {
-      const prepare = database.prepare.bind(database);
-      vi.spyOn(database, "prepare").mockImplementation((sql) => {
-        if (/^PRAGMA integrity_check(?:\('sqlite_schema'\))?;?$/.test(sql)) {
-          checks += 1;
-        }
-        return prepare(sql);
-      });
-    }
-    return database;
-  });
-  const worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  const { checks, open, worker } = trackIntegrityScans(
+    /^PRAGMA integrity_check(?:\('sqlite_schema'\))?;?$/,
+    pathname,
+  );
   const write = (updatedAt: number) =>
     runOpenClawAgentWriteTransaction(
       (database) =>
@@ -393,13 +390,13 @@ it("retains admission through pinned WAL eviction and the final checkpointed clo
         });
       });
     }
-    expect(checks + worker.mock.calls.length).toBe(0);
+    expect(checks.length + worker.mock.calls.length).toBe(0);
   } finally {
     reader.close();
   }
   closeOpenClawAgentDatabasesForTest();
   openOpenClawAgentDatabase(options);
-  expect(checks + worker.mock.calls.length).toBe(0);
+  expect(checks.length + worker.mock.calls.length).toBe(0);
 });
 
 it("never scans across creation, writes and physical admitted reopens, including after lifecycle reset", async () => {
@@ -408,22 +405,10 @@ it("never scans across creation, writes and physical admitted reopens, including
     env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-integrity-cache-") },
   };
   const pathname = resolveOpenClawAgentSqlitePath(options);
-  const checks: string[] = [];
-  const open = sqlite.openNodeSqliteDatabase;
-  vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
-    const database = open(...args);
-    if (args[0] === pathname) {
-      const prepare = database.prepare.bind(database);
-      vi.spyOn(database, "prepare").mockImplementation((sql) => {
-        if (/^PRAGMA (integrity_check|foreign_key_check)(?:\('sqlite_schema'\))?;$/.test(sql)) {
-          checks.push(sql);
-        }
-        return prepare(sql);
-      });
-    }
-    return database;
-  });
-  const worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  const { checks, worker } = trackIntegrityScans(
+    /^PRAGMA (integrity_check|foreign_key_check)(?:\('sqlite_schema'\))?;$/,
+    pathname,
+  );
   const first = openOpenClawAgentDatabase(options);
   expect(checks).toEqual([]);
   first.db.exec("INSERT INTO auth_profile_state VALUES ('preserved', '{\"value\":42}', 1)");
