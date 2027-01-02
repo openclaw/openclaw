@@ -29,7 +29,10 @@ import {
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import type { GatewayLockIdentity } from "../infra/gateway-lock.js";
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseForTest,
+} from "../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
@@ -149,7 +152,10 @@ afterEach(() => {
   resetConfigRuntimeState();
   vi.unstubAllEnvs();
 });
-afterAll(() => roots.cleanup());
+afterAll(async () => {
+  await closeOpenClawStateDatabaseAsync();
+  await roots.cleanup();
+});
 
 function unavailable(requestDispatched = false) {
   return new GatewayTransportError({
