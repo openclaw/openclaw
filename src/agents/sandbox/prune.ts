@@ -1,6 +1,7 @@
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -328,7 +329,10 @@ async function pruneSandboxBrowsers(
         if (stdout.trim() !== "idle") {
           return;
         }
-        await stopCachedBrowserBridgesForContainer(containerName, assertStopCurrent);
+        await racePromiseWithAbortSignal(
+          () => stopCachedBrowserBridgesForContainer(containerName, assertStopCurrent),
+          signal,
+        );
         assertStopCurrent();
         await execContainer(DOCKER_SANDBOX_ENGINE, ["stop", state.id], options);
         assertStopCurrent();

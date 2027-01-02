@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -414,7 +418,6 @@ describe("maybePruneSandboxes", () => {
   it.each([
     ["inspect", undefined, 30_000, []],
     ["exec", 400, 400, ["exec"]],
-    ["bridge", 0, 30_000, ["exec"]],
     ["stop", 60_000, 60_000, ["exec", "stop"]],
   ] as const)(
     "keeps the browser refusal when the idle deadline expires during %s",
@@ -428,10 +431,6 @@ describe("maybePruneSandboxes", () => {
           deadline.abort();
           return observed;
         });
-      }
-      if (step === "bridge") {
-        cacheBrowser();
-        bridgeMocks.stopBrowserBridgeServer.mockImplementationOnce(async () => deadline.abort());
       }
       browserDocker.execContainer.mockImplementation(async (_engine, [command]: string[]) => {
         if (command === step) {
@@ -452,6 +451,40 @@ describe("maybePruneSandboxes", () => {
       expect(browserDocker.clearDockerIdleStop).not.toHaveBeenCalled();
     },
   );
+
+  it("releases the workspace before a slow bridge drains and leaves its replacement alone", async ({
+    signal,
+  }) => {
+    const { acquireSandboxRuntimeUse } = await import("./registry-lifecycle.js");
+    const { browser, pending } = idleBrowser(0);
+    browserDocker.pendingDockerIdleStop.mockReturnValue(pending);
+    browserDocker.execContainer.mockResolvedValue({ stdout: "idle\n" });
+    const deadline = new AbortController();
+    using timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    cacheBrowser();
+    const drain = createEnteredGate();
+    bridgeMocks.stopBrowserBridgeServer.mockImplementationOnce(drain.hold);
+    const pruning = maybePruneSandboxes();
+    try {
+      await drain.waitForEntry(pruning, "bridge never started draining", signal);
+      const waiting = acquireSandboxRuntimeUse({ workspaceDir: browser.workspaceDir });
+      deadline.abort();
+      using _ = await withinTest(waiting, signal);
+      await pruning;
+      const replacement = cacheBrowser();
+      drain.release();
+      await nextEventLoopTurn();
+      expectBrowserRetained(replacement);
+      expect(bridgeMocks.stopBrowserBridgeServer).toHaveBeenCalledOnce();
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+      expect(browserDocker.containerState.mock.calls[0]?.[2].signal).toBe(deadline.signal);
+      expect(browserDocker.execContainer.mock.calls.map(([, args]) => args[0])).toEqual(["exec"]);
+      expect(browserDocker.execContainer.mock.calls[0]?.[2].signal).toBe(deadline.signal);
+      expect(browserDocker.clearDockerIdleStop).not.toHaveBeenCalled();
+    } finally {
+      drain.release();
+    }
+  });
 
   it("waits for workspace use, commands and CDP clients before stopping a headless browser", async () => {
     const { acquireSandboxRuntimeUse } = await import("./registry-lifecycle.js");

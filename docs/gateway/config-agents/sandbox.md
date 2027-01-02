@@ -121,9 +121,9 @@ Sandboxes past an idle or age limit are removed in the background, at most every
 
 If OpenClaw can't verify a running browser's writable mount, it waits until the browser is idle before trying to stop it. Set the following key in the top-level [`timeouts` map](/gateway/configuration-reference#operation-timeouts).
 
-| Key                         | Type    | Default  | What it controls                                                                  |
-| --------------------------- | ------- | -------- | --------------------------------------------------------------------------------- |
-| `sandbox.browser-idle-stop` | Integer | 30000 ms | Total time for Docker to inspect the browser, check for connections, and stop it. |
+| Key                         | Type    | Default  | What it controls                                                                                     |
+| --------------------------- | ------- | -------- | ---------------------------------------------------------------------------------------------------- |
+| `sandbox.browser-idle-stop` | Integer | 30000 ms | Total time to inspect the browser, check connections, close the HTTP bridge, and stop the container. |
 
 If the timeout expires, OpenClaw stops waiting and releases the workspace. Docker may still finish the stop. OpenClaw checks the browser again before reuse.
 
