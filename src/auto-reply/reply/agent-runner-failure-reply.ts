@@ -37,6 +37,7 @@ import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/me
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
   GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  MODELS_SIGN_IN_HINT,
   renderAuthProfileFailoverCopy,
   renderBillingReplyCopy,
   renderCliTimeoutReplyCopy,
@@ -225,7 +226,7 @@ export function buildAuthProfileFailoverFailureText(error: unknown): string | nu
     reason: error.reason,
     provider: error.provider,
     allInCooldown: error.authProfileFailure.allInCooldown,
-    recoveryHint: "Open Models in the OpenClaw app to sign in again or choose another login.",
+    recoveryHint: MODELS_SIGN_IN_HINT,
   });
 }
 

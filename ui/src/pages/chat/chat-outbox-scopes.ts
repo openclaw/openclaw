@@ -26,6 +26,7 @@ import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcil
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatOutboxOwner,
+  chatOutboxOwnerForSync,
   chatOutboxPaneBinding,
   type ChatOutboxPaneBinding,
 } from "./chat-outbox-owner.ts";
@@ -112,7 +113,10 @@ export function readChatOutboxLane(
 }
 
 export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): StoredChatOutbox[] {
-  const owner = chatOutboxOwner(host);
+  const owner = chatOutboxOwnerForSync(host);
+  if (!owner) {
+    return [];
+  }
   owner.syncHost(host, { notify: false });
   noteRecoveryPane(host, owner);
   const eventScope = event ? readSessionChangedEvent(event.payload) : undefined;

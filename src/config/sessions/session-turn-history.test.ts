@@ -9,6 +9,7 @@ import {
 import { resolveStorePath, upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   createOpenClawTestState,
@@ -168,6 +169,25 @@ it.each([
   expect(await savedKeys()).toEqual(["a1", "t1:call", "t1:result"]);
 });
 
+it("keeps a message sent during the turn when the disk is full for a while", async () => {
+  let full = true;
+  const recorder = createUserTurnTranscriptRecorder({
+    input: { text: "one more thing", idempotencyKey: "u1" },
+    target: { ...scope, sessionEntry: undefined },
+    assertOriginalInputCommit: () => {
+      if (full) {
+        full = false;
+        throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      }
+    },
+  });
+  const history = createSessionTurnHistory({ ...scope, signal: new AbortController().signal });
+  const save = vi.fn(() => recorder.persistApproved());
+  await Promise.all([history.user(save), history.append([answer("reply", "a1")])]);
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(await savedKeys()).toEqual(["u1", "a1"]);
+});
+
 it("stops waiting for a locked database once the turn is stopped", async () => {
   const turn = new AbortController();
   const history = createSessionTurnHistory({
@@ -283,5 +303,37 @@ it("skips saved rows and fills gaps when only unsaved rows are wanted", async ()
   expect(messages.map(({ message }) => message)).toMatchObject([
     { content: [{ text: "first" }], __openclaw: { runId: "run-1" } },
     { content: [{ text: "missing" }], __openclaw: { runId: "run-2" } },
+  ]);
+});
+
+it("saves independent messages around a dropped one and announces chosen live text again", async () => {
+  const published: unknown[] = [];
+  const messages = [answer("first", "a1"), answer("dropped", "a2"), answer("last", "a3")];
+  const itemIds = (message: unknown) =>
+    Reflect.get(Object(message), "idempotencyKey") === "a1" ? ["live-1"] : undefined;
+  const prepare = vi.fn((message: ReturnType<typeof answer>) =>
+    message.idempotencyKey === "a2" ? undefined : message,
+  );
+  const history = createSessionTurnHistory({ ...scope, source: () => {} });
+  stopListening = onInternalSessionTranscriptUpdate((update) => {
+    published.push([update.assistantItemIds, update.messageId]);
+  });
+  const saved = await history.append(messages, { itemIds, prepare, independent: true });
+  const again = await history.append(messages, { itemIds, prepare, independent: true });
+
+  expect(await savedKeys()).toEqual(["a1", "a3"]);
+  expect(prepare.mock.calls.map(([{ idempotencyKey }]) => idempotencyKey)).toEqual([
+    "a1",
+    "a2",
+    "a3",
+    "a2",
+  ]);
+  expect(again.map(({ appended, messageId }) => [appended, messageId])).toEqual(
+    saved.map(({ messageId }) => [false, messageId]),
+  );
+  expect(published).toEqual([
+    [["live-1"], saved[0]!.messageId],
+    [undefined, saved[1]!.messageId],
+    [["live-1"], saved[0]!.messageId],
   ]);
 });

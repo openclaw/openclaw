@@ -14,9 +14,11 @@ import { formatCliCommand } from "../../cli/command-format.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
 import {
   formatChannelPluginNotInstalledMessage,
+  formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
+import { formatCliOperatorError } from "../../cli/failure-output.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { danger } from "../../globals.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
@@ -117,6 +119,12 @@ export async function channelsResolveCommand(opts: ChannelsResolveOptions, runti
     throwExpectedCliError(
       formatChannelPluginNotInstalledMessage({ id: resolvedExplicit.catalogEntry.id }),
     );
+  }
+  if (explicitChannel && !resolvedExplicit?.channelId) {
+    const message = agentId
+      ? `Unknown channel "${explicitChannel}". Check the channel ID in the workspace for agent "${agentId}". Run \`${formatCliCommand("openclaw channels list --all")}\` to see the shared channel inventory.`
+      : formatUnknownChannelMessage({ channel: explicitChannel });
+    throwExpectedCliError(formatCliOperatorError(message));
   }
   const selection = explicitChannel
     ? {

@@ -80,6 +80,18 @@ it.each([
     notice: { channel: "telegram", to: "123", replyToId: "10", sourcePolicy },
   },
   {
+    name: "a direct message answered in its own channel",
+    sources: [
+      {
+        ...userTurn,
+        originatingChannel: "slack",
+        originatingTo: "user:U1",
+        originatingDeliveryTo: "channel:D1",
+      },
+    ],
+    notice: { channel: "slack", to: "channel:D1", replyToId: "10", sourcePolicy },
+  },
+  {
     name: "a delivering restart continuation on the requester's saved route",
     sources: [restartTurn({ restartRequester: { replyToId: "10" } })],
     notice: { channel: "telegram", to: "123", replyToId: "10", sourcePolicy },

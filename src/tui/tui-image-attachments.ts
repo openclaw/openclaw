@@ -191,6 +191,7 @@ function parseShellLikePaths(
   toPath: (token: string) => string | null,
 ): string[] | null {
   const paths: string[] = [];
+  const tokenSeparator = platform === "win32" ? /\s/u : /[ \t\r\n]/u;
   let current = "";
   let quote: "'" | '"' | null = null;
   let hasToken = false;
@@ -224,7 +225,7 @@ function parseShellLikePaths(
       hasToken = true;
       continue;
     }
-    if (/\s/u.test(ch)) {
+    if (tokenSeparator.test(ch)) {
       if (hasToken) {
         const resolved = toPath(current);
         if (resolved === null) {

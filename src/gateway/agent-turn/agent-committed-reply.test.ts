@@ -29,7 +29,7 @@ const readReply = async (messages: Record<string, unknown>[]) => {
       transcriptMessage(`m${index}`, index ? `m${index - 1}` : null, message),
     ),
   );
-  return readCommittedAgentReply(scope, "run-1", `m${messages.indexOf(sent)}`);
+  return (await readCommittedAgentReply(scope, "run-1", `m${messages.indexOf(sent)}`)).result;
 };
 const countEntriesRead = () => entriesRead.mock.calls.reduce((sum, [count]) => sum + count, 0);
 const filler = (count: number) =>

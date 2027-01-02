@@ -204,6 +204,10 @@ describe("CI changed Node test plan", () => {
       "test/scripts/check-deadcode-exports.test.ts",
     ],
     ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
+    [
+      "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
+      "test/scripts/openshell-workflow.lifecycle.test.ts",
+    ],
     ...[
       ".github/actions/prepare-posix-git-owner/action.yml",
       ".github/actions/prepare-posix-git-owner/owner.mts",
@@ -360,6 +364,7 @@ describe("CI changed Node test plan", () => {
     {
       source: "src/channels/message-access/operator-authority.test-support.ts",
       targets: [
+        "src/agents/command/delivery.resend.integration.test.ts",
         "src/agents/command/delivery.restart-final.integration.test.ts",
         "src/agents/command/delivery.settle-reset.integration.test.ts",
         "src/auto-reply/reply/commands-acp.owner.test.ts",
@@ -892,7 +897,12 @@ describe("CI changed Node test plan", () => {
       [["scripts/lib/ci-test-tier-policy.mts"], ["test/vitest-pr-exempt-retention.test.ts"]],
       [
         ["src/plugins/plugin-instance.ts"],
-        ["test/scripts/eager-import-closure.test.ts", "test/scripts/pr-worktree-provision.test.ts"],
+        [
+          "test/scripts/eager-import-closure.test.ts",
+          "test/scripts/pr-worktree-provision.hooks.test.ts",
+          "test/scripts/pr-worktree-provision.setup.test.ts",
+          "test/scripts/pr-worktree-provision.test.ts",
+        ],
       ],
       [
         ["scripts/e2e/lib/upgrade-survivor/run.sh"],

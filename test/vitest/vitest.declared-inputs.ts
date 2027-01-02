@@ -105,6 +105,12 @@ export const vitestDeclaredInputs = [
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   ["test/scripts/ci-git-prerequisites.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   [
+    "test/scripts/openshell-workflow.lifecycle.test.ts",
+    "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
+  ],
+  ["test/scripts/ci-platform-checkout.test.ts", "scripts/ios-access-restart-proof.mjs"],
+  ["test/scripts/ci-platform-checkout.test.ts", "scripts/lib/direct-run.mjs"],
+  [
     "test/scripts/ci-published-driver-update-plan.test.ts",
     "scripts/e2e/published-driver-update-docker.sh",
   ],
@@ -117,6 +123,8 @@ export const vitestDeclaredInputs = [
     "test/scripts/full-release-validation-nightly.test.ts",
     "test/scripts/fixtures/ci-checkout-auth.py",
   ],
+  ["test/scripts/ios-lifecycle-workflow.test.ts", "scripts/ios-access-restart-proof.mjs"],
+  ["test/scripts/ios-lifecycle-workflow.test.ts", "test/scripts/fixtures/ios-access-restart.mjs"],
   ["test/scripts/mac-elevation-host.test.ts", "scripts/codesign-mac-app.sh"],
   [
     "test/scripts/openai-chat-tools-readiness.test.ts",
@@ -142,6 +150,15 @@ export const vitestDeclaredInputs = [
     "test/scripts/sandbox-container-burst-pty.mjs",
   ].map((input) => ["test/scripts/sandbox-container-burst-measure.test.ts", input] as const),
   ...[
+    "scripts/perf/local-workspace-checkpoint-settlement.mjs",
+    "scripts/perf/local-workspace-checkpoint-subreaper.mjs",
+    "scripts/perf/local-workspace-snapshot-writeback.mjs",
+    "scripts/perf/local-workspace-syncfs.mjs",
+    "scripts/perf/local-workspace-syncfs.c",
+    "src/process/supervisor/linux-child-subreaper.ts",
+    "scripts/perf/sandbox-podman-measure.mjs",
+  ].map((input) => ["test/scripts/local-workspace-btrfs-probes.test.ts", input] as const),
+  ...[
     "scripts/perf/sandbox-pnpm-home-measure.mjs",
     "scripts/perf/fixture-path.mts",
     "scripts/perf/sandbox-measure-samples.mts",
@@ -151,6 +168,12 @@ export const vitestDeclaredInputs = [
     "scripts/perf/fixture-path.mts",
     "scripts/perf/sandbox-podman-measure.mjs",
   ].map((input) => ["test/scripts/sandbox-tmpfs-retention-measure.test.ts", input] as const),
+  ...[
+    "scripts/perf/schema-crossing-series.mjs",
+    "scripts/perf/schema-crossing-child-observer.cjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/lib/managed-child-process.mts",
+  ].map((input) => ["test/scripts/schema-crossing-series.test.ts", input] as const),
   [
     "test/scripts/upgrade-survivor-candidate-identity.test.ts",
     "scripts/e2e/lib/upgrade-survivor/run.sh",

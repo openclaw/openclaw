@@ -106,7 +106,7 @@ it("attributes colliding physical and virtual Skill reads to their source hosts"
 });
 
 it("normalizes a requested skill name once while searching the discovery inventory", () => {
-  const requestedName = "  inventory-lookup-target  ";
+  const requestedName = "  INVENTORY-LOOKUP-TARGET  ";
   const target = createCanonicalFixtureSkill({
     name: "inventory-lookup-target",
     description: "Lookup target",
@@ -126,13 +126,14 @@ it("normalizes a requested skill name once while searching the discovery invento
       findSkillUsageMatch({
         toolName: "skills_read",
         toolParams: { name: requestedName },
+        result: { details: { name: "other-skill-0", location: target.filePath } },
         ctx: { skillsSnapshot: { prompt: "", skills: [], discoverySkills } },
       }),
     ).toEqual({
       skillName: "inventory-lookup-target",
       skillSource: "workspace",
       activation: "read",
-      skillFile: "/project/skills/target/SKILL.md",
+      skillFile: path.resolve(target.filePath),
     });
     requestedNameTrims = trimSpy.mock.contexts.filter((value) => value === requestedName).length;
   } finally {

@@ -651,22 +651,28 @@ it.each([
     const source = "agent:main:quarantined";
     const scopeKey = `${source}\u0000agent:other`;
     sessionStorage.setItem(
-      storageTargetForGateway(host.settings.gatewayUrl).legacyKey,
+      storageTargetForGateway(host.settings.gatewayUrl).key,
       JSON.stringify({
-        version: 1,
-        sessions: {
-          [scopeKey]: {
-            updatedAt: 1,
-            queue: [
-              {
-                id: "quarantined",
-                text: "Saved v1 input",
-                createdAt: 1,
-                ...(known ? { sessionKey: source } : {}),
-                agentId: "main",
-                ...(ordinary ? {} : { localCommandName: "compact", localCommandArgs: "" }),
-              },
-            ],
+        version: 4,
+        gatewayOwner: host.settings.gatewayUrl,
+        sessions: {},
+        recovery: {
+          saved: {
+            sourceVersion: 1,
+            sourceScopeKey: scopeKey,
+            session: {
+              updatedAt: 1,
+              queue: [
+                {
+                  id: "quarantined",
+                  text: "Saved v1 input",
+                  createdAt: 1,
+                  ...(known ? { sessionKey: source } : {}),
+                  agentId: "main",
+                  ...(ordinary ? {} : { localCommandName: "compact", localCommandArgs: "" }),
+                },
+              ],
+            },
           },
         },
       }),
@@ -713,25 +719,31 @@ function seedContradictoryLegacyRecovery(
   const source = "agent:main:alpha";
   const sourceScopeKey = storedChatOutboxScopeKey({ sessionKey: source, agentId: "main" });
   sessionStorage.setItem(
-    storageTargetForGateway(host.settings.gatewayUrl).legacyKey,
+    storageTargetForGateway(host.settings.gatewayUrl).key,
     JSON.stringify({
-      version: 1,
-      sessions: {
-        [sourceScopeKey]: {
-          updatedAt: 1,
-          queue: [
-            {
-              id: "contradictory",
-              text: "Preserve contradictory saved input",
-              createdAt: 1,
-              sessionKey: itemSession,
-              agentId: itemAgent,
-              sessionId: "old-physical",
-              sendRunId: "old-run",
-              sendAttempts: 1,
-              ...extra,
-            },
-          ],
+      version: 4,
+      gatewayOwner: host.settings.gatewayUrl,
+      sessions: {},
+      recovery: {
+        saved: {
+          sourceVersion: 1,
+          sourceScopeKey,
+          session: {
+            updatedAt: 1,
+            queue: [
+              {
+                id: "contradictory",
+                text: "Preserve contradictory saved input",
+                createdAt: 1,
+                sessionKey: itemSession,
+                agentId: itemAgent,
+                sessionId: "old-physical",
+                sendRunId: "old-run",
+                sendAttempts: 1,
+                ...extra,
+              },
+            ],
+          },
         },
       },
     }),
@@ -816,23 +828,29 @@ it.each([true, false])(
       },
     });
     sessionStorage.setItem(
-      storageTargetForGateway(host.settings.gatewayUrl).legacyKey,
+      storageTargetForGateway(host.settings.gatewayUrl).key,
       JSON.stringify({
-        version: 1,
-        sessions: {
-          [`${source}\u0000agent:other`]: {
-            updatedAt: 1,
-            queue: [
-              {
-                id: "opaque-command",
-                text: "/compact",
-                createdAt: 1,
-                sessionKey: source,
-                agentId: "main",
-                localCommandName: "compact",
-                localCommandArgs: "",
-              },
-            ],
+        version: 4,
+        gatewayOwner: host.settings.gatewayUrl,
+        sessions: {},
+        recovery: {
+          saved: {
+            sourceVersion: 1,
+            sourceScopeKey: `${source}\u0000agent:other`,
+            session: {
+              updatedAt: 1,
+              queue: [
+                {
+                  id: "opaque-command",
+                  text: "/compact",
+                  createdAt: 1,
+                  sessionKey: source,
+                  agentId: "main",
+                  localCommandName: "compact",
+                  localCommandArgs: "",
+                },
+              ],
+            },
           },
         },
       }),

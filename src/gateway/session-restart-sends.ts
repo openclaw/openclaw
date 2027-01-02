@@ -105,8 +105,10 @@ export async function settleInterruptedSends(params: {
             ...items.filter((item) => item.state !== "cancelled").map((item) => item.message),
           ].some((candidate) => {
             const input = asOptionalRecord(candidate);
+            const source = asOptionalRecord(input?.provenance);
             return (
-              asOptionalRecord(input?.provenance)?.sourceSessionKey === scope.sessionKey &&
+              (source?.sourceSessionKey === scope.sessionKey ||
+                (source?.kind === "external_user" && source.sourceTool === "sessions_send")) &&
               Number(input?.timestamp) >= Number(message.timestamp) &&
               !String(input?.idempotencyKey).startsWith("send-")
             );

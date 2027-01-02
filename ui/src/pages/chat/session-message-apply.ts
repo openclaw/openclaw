@@ -6,10 +6,12 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
+import { accumulatedStreamText, trimAccumulatedStreamPrefix } from "../../lib/chat/chat-types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { hasNestedAutomationCreationCall } from "./chat-automation-projection-loader.ts";
+import { retainPersistedStreamPrefix } from "./chat-history-live-stream.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import {
   type ChatHistoryDelta,
@@ -146,6 +148,8 @@ export function applySessionMessagePayload(
       ...(producerRunId ? { runId: producerRunId } : {}),
     },
   };
+  const previousMessages = state.chatMessages;
+  let appended = false;
   const envelope = assistantOwnerRunId ? { ...event, runId: assistantOwnerRunId } : event;
   let accepted: boolean;
   if (delta) {
@@ -156,43 +160,78 @@ export function applySessionMessagePayload(
       { type: "messagePersisted", message, envelope },
       { scope, runActive },
     );
-    accepted = isAssistant && projection.messages.includes(message);
+    appended = projection.messages.at(-1) === message;
+    accepted = isAssistant && (appended || projection.messages.includes(message));
   }
   if (isAssistant && accepted) {
     prunePersistedAssistantStreamSegments(state, message);
-    const committedPreamble =
-      assistantOwnerRunId &&
-      state.chatStream &&
-      sourceRecord.stopReason === "toolUse" &&
-      incoming.sequence !== null &&
-      extractText(message) === state.chatStream &&
-      extractToolMessageRefs(message).some(({ id }) => {
-        const call = state.toolStreamById.get(buildToolStreamIdentity(assistantOwnerRunId, id));
-        if (!call) {
-          return false;
+    const messageSeq = incoming.sequence;
+    let preserveTail = false;
+    if (assistantOwnerRunId && sourceRecord.stopReason === "toolUse" && messageSeq !== null) {
+      const saved = extractText(message);
+      const refs = extractToolMessageRefs(message);
+      const segments = state.chatStreamSegments;
+      const index = segments.findIndex(
+        (part) =>
+          !part.itemId &&
+          part.runId === assistantOwnerRunId &&
+          refs.some(({ id }) => part.toolCallId === id),
+      );
+      const bound = segments[index];
+      const snapshot = bound?.text ?? state.chatStream;
+      const prefix = accumulatedStreamText(bound ? segments.slice(0, index) : segments);
+      if (saved && snapshot && saved === trimAccumulatedStreamPrefix(snapshot, prefix)) {
+        if (bound) {
+          state.chatStreamSegments = segments.with(index, { ...bound, persisted: true });
+          const call =
+            bound.toolCallId &&
+            state.toolStreamById.get(
+              buildToolStreamIdentity(assistantOwnerRunId, bound.toolCallId),
+            );
+          preserveTail =
+            bound.persisted === true ||
+            state.chatStream !== snapshot ||
+            Boolean(
+              call &&
+              call.widgetLeadingTextSeq !== undefined &&
+              call.widgetLeadingTextSeq !== getChatRunProjection(state, assistantOwnerRunId)?.seq,
+            );
+          if (!preserveTail) {
+            state.chatStream = null;
+            state.chatStreamStartedAt = null;
+          }
+        } else {
+          const calls = refs.flatMap(({ id }) => {
+            const call = state.toolStreamById.get(buildToolStreamIdentity(assistantOwnerRunId, id));
+            return call ? [call] : [];
+          });
+          const sequence = getChatRunProjection(state, assistantOwnerRunId)?.seq;
+          const committed = calls.length
+            ? calls.some(
+                (call) =>
+                  !call.resultReceived &&
+                  (call.widgetLeadingTextSeq === undefined ||
+                    call.widgetLeadingTextSeq === sequence),
+              )
+            : refs.length > 0 &&
+              state.chatRunId === assistantOwnerRunId &&
+              appended &&
+              !readAssistantStreamSegmentIdentity(message) &&
+              !previousMessages.some(
+                (entry) => (readSessionMessageSequence(entry) ?? -1) >= messageSeq,
+              );
+          if (committed) {
+            retainPersistedStreamPrefix(state);
+          }
         }
-        const sequence = getChatRunProjection(state, assistantOwnerRunId)?.seq;
-        if (call.widgetLeadingTextSeq !== undefined && call.widgetLeadingTextSeq !== sequence) {
-          return false;
-        }
-        const bound = state.chatStreamSegments.findIndex(
-          (part) =>
-            !part.itemId &&
-            part.runId === assistantOwnerRunId &&
-            part.toolCallId === id &&
-            part.text === state.chatStream,
-        );
-        if (bound >= 0) {
-          state.chatStreamSegments = state.chatStreamSegments.toSpliced(bound, 1);
-        }
-        return bound >= 0 || !call.resultReceived;
-      });
+      }
+    }
     if (
       assistantOwnerRunId &&
       (runActive === false ||
-        committedPreamble ||
-        ((normalizeSessionProjectionRunId(event.runId) === assistantOwnerRunId ||
-          incoming.idempotencyKey === `cli-assistant:${assistantOwnerRunId}`) &&
+        (!preserveTail &&
+          (normalizeSessionProjectionRunId(event.runId) === assistantOwnerRunId ||
+            incoming.idempotencyKey === `cli-assistant:${assistantOwnerRunId}`) &&
           !readAssistantStreamSegmentIdentity(message)))
     ) {
       state.chatStream = null;

@@ -221,6 +221,8 @@ const OWNER_ACCESS_ENDED =
 const OWNER_REFUSAL_DETAIL: Partial<Record<OperatorRefusalCause, string>> = {
   "role-denies":
     "The owner's role no longer allows this automation. Ask a Gateway administrator to change the role or take it over on the Automations page.",
+  "channel-access-ended":
+    "The owner can no longer message this bot. Let them message it again, or have an administrator take it over or change its task on the Automations page.",
   "requester-access-ended": OWNER_ACCESS_ENDED,
   "sign-in-ended": OWNER_ACCESS_ENDED,
 };
@@ -231,6 +233,8 @@ const ENDED_ACCESS_RECREATE =
 const RECREATE_REFUSAL_DETAIL: Partial<Record<OperatorRefusalCause, string>> = {
   "role-denies":
     "The owner's role no longer allows this automation. Ask a Gateway administrator to change the role, or create this automation again from your own chat.",
+  "channel-access-ended":
+    "The owner can no longer message this bot. Let them message it again, or create this automation again from your own chat.",
   "requester-access-ended": ENDED_ACCESS_RECREATE,
   "sign-in-ended": ENDED_ACCESS_RECREATE,
   "automation-owner-removed":
@@ -244,6 +248,8 @@ export function cronRefusalDetail(
   job: CronJob & Partial<Pick<CronStoredJob, "runtimeAuthority" | "streamSandbox">>,
 ): string {
   const details =
-    job.runtimeAuthority || job.streamSandbox ? RECREATE_REFUSAL_DETAIL : OWNER_REFUSAL_DETAIL;
+    job.runtimeAuthority || job.streamSandbox || job.streamExecutionHost === "sandbox"
+      ? RECREATE_REFUSAL_DETAIL
+      : OWNER_REFUSAL_DETAIL;
   return details[cause] ?? operatorRefusalGuidance(cause);
 }

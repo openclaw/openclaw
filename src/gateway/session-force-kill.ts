@@ -468,7 +468,13 @@ function forceKillAdmittedSession(params: {
             matchesSessionGeneration({ ...fact, exact: "transcript" }, sessionEntry),
         ))
     ) {
-      const persist = createSessionAbortPersistence({ sessionKey, agentId, lifecycleGeneration });
+      const persist = createSessionAbortPersistence({
+        chatRunState: context.chatRunState,
+        sessionKey,
+        agentId,
+        lifecycleGeneration,
+        stopRequested: true,
+      });
       await persist(
         { runId: yieldedRunId, sessionId },
         {

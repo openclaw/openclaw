@@ -27,7 +27,7 @@ import { readToolGrant } from "../../shared/tool-grant.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
-import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
+import { isChatExecCompletion, resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
   hasUnansweredExecRequestUserReply,
   resolveEffectiveRunTerminalReplyExpectation,
@@ -107,8 +107,9 @@ export function resolveModelFallbackOptions(
   const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
     run,
     config,
-    !isHostGeneratedInputProvenance(run.inputProvenance) &&
-      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+    (!isHostGeneratedInputProvenance(run.inputProvenance) &&
+      resolveReplyRunTrigger({ followupRun: { run } }) === "user") ||
+      isChatExecCompletion(run)
       ? "chat"
       : undefined,
   );
