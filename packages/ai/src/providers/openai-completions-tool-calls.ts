@@ -2,12 +2,9 @@ import { randomUUID } from "node:crypto";
 import { OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
+import { finalizeTerminalToolCallArgumentsWithFramingGuard } from "../transports/openai-completions-framing-guard.js";
 import { measureUtf8AppendBytes } from "../transports/openai-transport-shared.js";
-import {
-  finalizeTerminalToolCallArguments,
-  finalizeTerminalToolCallArgumentsWithFramingGuard,
-  parseTerminalToolCallArguments,
-} from "../transports/transport-stream-shared.js";
+import { parseTerminalToolCallArguments } from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, ToolCall } from "../types.js";
 import { projectProviderError } from "../utils/provider-error.js";
 

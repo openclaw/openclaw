@@ -42,7 +42,37 @@ export * from "./transports/provider-transport-stream.js";
 export * from "./transports/provider-wait.js";
 export * from "./transports/responses-image-payload-sanitizer.js";
 export * from "./transports/simple-completion-transport.js";
-export * from "./transports/transport-stream-shared.js";
+export {
+  assignTransportErrorDetails,
+  awaitProviderLifecycleCallback,
+  coerceTransportToolCallArguments,
+  coalesceSseReadEvents,
+  copyProviderAcceptanceObserver,
+  createEmptyTransportUsage,
+  createWritableTransportEventStream,
+  decodeSseFrames,
+  failTransportStream,
+  finalizeTerminalToolCallArguments,
+  finalizeTransportStream,
+  IncompleteToolCallError,
+  iterateModelStream,
+  iterateSseEvents,
+  iterateSseFrames,
+  mergeTransportHeaders,
+  notifyProviderHttpMetadata,
+  notifyProviderHttpResponse,
+  notifyProviderStreamOpened,
+  parseTerminalToolCallArguments,
+  prepareProviderResponseStream,
+  sanitizeNonEmptyTransportPayloadText,
+  sanitizeTransportPayloadText,
+  throwIfModelStreamAborted,
+  transportAbortError,
+  withProviderAcceptanceObserver,
+  withProviderResponseHook,
+  type ProviderAcceptance,
+  type WritableTransportStream,
+} from "./transports/transport-stream-shared.js";
 export {
   isCodeModeModelVisibleToolName,
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,

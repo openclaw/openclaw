@@ -185,7 +185,7 @@ export type WritableTransportStream = Pick<
 >;
 
 const EMPTY_TOOL_RESULT_TEXT = "(no output)";
-const MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE =
+export const MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE =
   "Provider completed tool call with malformed JSON arguments";
 export function sanitizeTransportPayloadText(text: string): string {
   if (typeof text !== "string") {
@@ -255,8 +255,11 @@ function stringContainsFramingFragment(value: string): boolean {
   const remaining = new Map<string, number>();
   for (const match of candidate.matchAll(FRAMING_TAG_SCAN_RE)) {
     const fragment = match[0];
-    if (fragment.startsWith("</")) {
-      const name = fragment.slice(2).replace(/\s|>/g, "");
+    // Whitespace-tolerant classification: "<  /arg_value>" is a close tag even
+    // with interior spaces before the slash; "<!==" is the delimiter form.
+    const afterOpen = fragment.slice(1).replace(/\s/g, "");
+    if (afterOpen.startsWith("/")) {
+      const name = afterOpen.slice(1).replace(/\s|>/g, "");
       if ((remaining.get(name) ?? 0) <= 0) {
         return true; // unpaired close tag: leaked framing
       }
@@ -315,7 +318,7 @@ function malformedTerminalArgumentsError(
 }
 
 /** Fail fast when a parsed argument value embeds leaked tool-call framing markup. */
-function assertNoLeakedFramingFragments(
+export function assertNoLeakedFramingFragments(
   argumentsValue: Record<string, unknown>,
   diagnosticsSource: string | undefined,
   repairAttempted: boolean,
@@ -360,9 +363,9 @@ export function parseTerminalToolCallArguments(
 }
 
 /**
- * Chat-completions-only framing guard. Private to the route that owns the GLM
- * leak (issue #238596): bundled providers keep the generic JSON validation API
- * and cannot opt into this model-specific text policy through shared helpers.
+ * Chat-completions-only framing guard (issue #238596). Route-internal: bundled
+ * providers keep the generic JSON validation API; these wrappers are re-exported
+ * only through the route-internal entry module, never from the package surface.
  */
 export function parseTerminalToolCallArgumentsWithFramingGuard(
   value: unknown,
@@ -374,34 +377,30 @@ export function parseTerminalToolCallArgumentsWithFramingGuard(
 }
 
 /**
- * Guarded batch finalizer: framing-rejects every confirmed call in the sibling
- * set. Same contract as finalizeTerminalToolCallArguments with the guard on.
+ * Guarded batch finalizer: the single implementation of the shared
+ * parse-all-then-assign contract, parameterized by the per-call validator.
+ * The generic finalizer delegates here with the plain validator; the
+ * chat-completions route delegates with the framing-guard validator, so the
+ * check runs inside the same sibling-atomic pass before any completion event.
  */
-export function finalizeTerminalToolCallArgumentsWithFramingGuard<
-  T extends { arguments: Record<string, unknown> },
->(calls: readonly T[], readArguments: (call: T) => unknown, errorMessage?: string): void {
-  const validated = calls.map(
-    (call) =>
-      [
-        call,
-        parseTerminalToolCallArgumentsWithFramingGuard(readArguments(call), errorMessage),
-      ] as const,
-  );
-  for (const [call, argumentsValue] of validated) {
-    call.arguments = argumentsValue;
-  }
-}
-
 export function finalizeTerminalToolCallArguments<T extends { arguments: Record<string, unknown> }>(
   calls: readonly T[],
   readArguments: (call: T) => unknown,
   errorMessage?: string,
   options?: { repairStringLiterals?: boolean },
+  validateParsedArguments?: (parsed: Record<string, unknown>) => void,
 ): void {
   const validated = calls.map(
     (call) =>
       [call, parseTerminalToolCallArguments(readArguments(call), errorMessage, options)] as const,
   );
+  // Sibling-atomic: every parsed value is validated before any assignment, and
+  // a validator throw leaves all calls untouched (parse-all-then-assign).
+  if (validateParsedArguments) {
+    for (const [, argumentsValue] of validated) {
+      validateParsedArguments(argumentsValue);
+    }
+  }
   for (const [call, argumentsValue] of validated) {
     call.arguments = argumentsValue;
   }

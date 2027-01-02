@@ -13,7 +13,6 @@ import {
   notifyProviderHttpMetadata,
   notifyProviderHttpResponse,
   notifyProviderStreamOpened,
-  finalizeTerminalToolCallArgumentsWithFramingGuard,
   parseTerminalToolCallArguments as parseArguments,
   parseTerminalToolCallArgumentsWithFramingGuard as parseGuardedArguments,
   withProviderAcceptanceObserver,
