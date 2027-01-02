@@ -13,6 +13,7 @@ import {
 } from "./fs-paths.js";
 import { createSandboxTestContext } from "./test-fixtures.js";
 import type { SandboxContext } from "./types.js";
+import { ensureReadOnlyWorkspaceSkillMountSources } from "./workspace-mounts.js";
 
 function createSandbox(overrides?: Partial<SandboxContext>): SandboxContext {
   return createSandboxTestContext({ overrides });
@@ -174,6 +175,32 @@ describe("resolveSandboxFsPathWithMounts", () => {
 });
 
 const preparationRoots = useAutoCleanupTempDirTracker(afterEach);
+
+it("prepares read-only skill mounts from new directories without walking past existing parents", async () => {
+  const workspaceDir = fs.realpathSync(preparationRoots.make("sandbox-skill-mounts-"));
+  fs.mkdirSync(path.join(workspaceDir, ".agents"));
+  const skillsWorkspaceDir = path.join(workspaceDir, "materialized");
+  const sandbox = createSandbox({
+    workspaceDir,
+    agentWorkspaceDir: workspaceDir,
+    skillsWorkspaceDir,
+  });
+  const params = { ...sandbox, workdir: sandbox.containerWorkdir };
+  const sources = [
+    path.join(workspaceDir, "skills"),
+    path.join(workspaceDir, ".agents", "skills"),
+    path.join(skillsWorkspaceDir, "skills"),
+  ];
+
+  expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toEqual([
+    ...sources,
+    skillsWorkspaceDir,
+  ]);
+  const prepared = resolveSandboxFsPreparation({ sandbox, skillUsagePaths: [] });
+  expect(prepared.readOnlyWorkspaceSkillMounts.map((mount) => mount.hostPath)).toEqual(sources);
+  expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toEqual([]);
+});
+
 it.each([1, 40])("prepares mount sources once for %i protected installations", (count) => {
   const root = preparationRoots.make("sandbox-mount-preparation-");
   const workspaceDir = path.join(root, "workspace");
