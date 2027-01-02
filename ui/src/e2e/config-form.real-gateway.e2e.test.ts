@@ -468,6 +468,7 @@ suite.define(() => {
           .poll(() => connections, { timeout: 60_000 })
           .toBeGreaterThan(connectionsAtDrop!);
         await waitForControlUiGatewayReady(page);
+        await expect.poll(() => level.isEnabled(), { timeout: 30_000 }).toBe(true);
         try {
           await expect
             .poll(
