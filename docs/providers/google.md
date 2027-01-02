@@ -477,6 +477,21 @@ Leave `temperature` unset unless you need it; `0` is ignored. Prefer `thinkingLe
 In Control UI Video Talk, the browser sends up to one JPEG frame per second
 directly to Google. Frames do not pass through the Gateway.
 
+Browser Talk uses session resumption and context compression by default, like
+relay calls. When Google asks for a new connection or closes with a temporary
+service error, Talk tries to resume the same conversation. If Google cannot
+resume it, the call ends instead of silently starting a new conversation.
+Recovery does not extend the existing 30-minute browser call authorization.
+Compression can discard the oldest turns in a long conversation.
+
+Google retains resumable conversation state, including text, audio, and video,
+for up to 24 hours ([Google retention guidance](https://aistudio.google.com/docs/zdr),
+checked January 2, 2027). For calls that must not retain this resumable state,
+set `talk.realtime.providers.google.sessionResumption` to `false` before starting
+a new call. Those calls cannot recover after a connection ends. Set
+`talk.realtime.providers.google.contextWindowCompression` to `false` to disable
+compression. Translation calls use neither option.
+
 ### Gemini 4 Live: optional proactive video
 
 With a Google API key configured for [Talk](/nodes/talk), set `proactiveVideo`

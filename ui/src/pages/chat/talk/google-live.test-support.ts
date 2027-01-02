@@ -14,7 +14,7 @@ import type {
   RealtimeTalkTransportContext,
 } from "./shared.ts";
 
-type MockWebSocketEvent = { data?: unknown };
+type MockWebSocketEvent = { data?: unknown; code?: number };
 
 type MockWebSocketHandler = (event?: MockWebSocketEvent) => void;
 type MockWebSocketEventType = "close" | "error" | "message" | "open";
@@ -92,10 +92,10 @@ class MockGoogleLiveWebSocket {
     }
   }
 
-  emitClose() {
+  emitClose(code = 1000) {
     this.readyState = 3;
     for (const handler of this.handlers.close) {
-      handler();
+      handler({ code });
     }
   }
 

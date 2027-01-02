@@ -263,6 +263,17 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
     expect(connection().config).not.toHaveProperty("sessionResumption");
     expect(connection().config).not.toHaveProperty("contextWindowCompression");
+    if (!providerConfig) {
+      throw new Error("Expected resolved Google Live config");
+    }
+    const browser = await provider.createBrowserSession?.({ providerConfig });
+    expect(createTokenMock.mock.calls.at(-1)?.[0]).not.toHaveProperty(
+      "config.liveConnectConstraints.config.sessionResumption",
+    );
+    expect(createTokenMock.mock.calls.at(-1)?.[0]).not.toHaveProperty(
+      "config.liveConnectConstraints.config.contextWindowCompression",
+    );
+    expect(browser).not.toHaveProperty("initialMessage.setup.sessionResumption");
   });
 
   it("keeps the session language when short audio is mistranscribed", async () => {
@@ -456,6 +467,21 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       outputAudioTranscription: {},
       translationConfig: { targetLanguageCode: "en", echoTargetLanguage: false },
     });
+    const browser = await buildGoogleRealtimeVoiceProvider().createBrowserSession?.({
+      providerConfig: {
+        apiKey: "gemini-key",
+        model: "gemini-4-live-translate",
+        sessionResumption: true,
+        contextWindowCompression: true,
+      },
+    });
+    expect(createTokenMock.mock.calls.at(-1)?.[0]).not.toHaveProperty(
+      "config.liveConnectConstraints.config.sessionResumption",
+    );
+    expect(createTokenMock.mock.calls.at(-1)?.[0]).not.toHaveProperty(
+      "config.liveConnectConstraints.config.contextWindowCompression",
+    );
+    expect(browser).not.toHaveProperty("initialMessage.setup.sessionResumption");
     expect(bridge.outputAudioMode).toBe("continuous");
     expect(bridge.supportsToolResultContinuation).toBe(false);
     bridge.triggerGreeting?.();
@@ -542,6 +568,8 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
           model: "gemini-live-2.5-flash-preview",
           config: expect.objectContaining({
             temperature: 0.4,
+            sessionResumption: {},
+            contextWindowCompression: { slidingWindow: {} },
             systemInstruction: "Speak briefly.",
             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Puck" } } },
             realtimeInputConfig: {
@@ -563,7 +591,9 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       protocol: "google-live-bidi",
       clientSecret: "auth_tokens/browser-session",
       expiresAt: now + 60_000,
-      initialMessage: { setup: { model: "models/gemini-live-2.5-flash-preview" } },
+      initialMessage: {
+        setup: { model: "models/gemini-live-2.5-flash-preview", sessionResumption: {} },
+      },
     });
   });
 

@@ -140,6 +140,86 @@ async function openTalk(page: Page, width = 1366, height = 900) {
 }
 
 suite.define(() => {
+  it("resumes the same Google call after an unwarned connection limit", async () => {
+    await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const gateway = await installTalkGateway(
+        page,
+        {
+          ...googleSession("voice-resume-e2e"),
+          initialMessage: { setup: { sessionResumption: {} } },
+        },
+        {
+          webSocketPassthroughPrefixes: ["wss://generativelanguage.googleapis.com/"],
+        },
+      );
+      await installTalkBrowserFixtures(page);
+      const initial = Promise.withResolvers<WebSocketRoute>();
+      const resumed = Promise.withResolvers<WebSocketRoute>();
+      const audioReceived = Promise.withResolvers<void>();
+      const resumedAudio = Promise.withResolvers<void>();
+      const setups: unknown[] = [];
+      let connectionCount = 0;
+      await page.routeWebSocket("wss://generativelanguage.googleapis.com/**", (socket) => {
+        const first = connectionCount++ === 0;
+        socket.onMessage((message) => {
+          const frame = JSON.parse(message.toString()) as {
+            setup?: unknown;
+            realtimeInput?: { audio?: unknown };
+          };
+          if (frame.setup) {
+            setups.push(frame.setup);
+            socket.send(JSON.stringify({ setupComplete: {} }));
+            (setups.length === 1 ? initial : resumed).resolve(socket);
+          }
+          if (frame.realtimeInput?.audio) {
+            (first ? audioReceived : resumedAudio).resolve();
+          }
+        });
+      });
+      await openTalk(page);
+      await page.getByRole("button", { name: "Tap to talk" }).click();
+      const socket = await initial.promise;
+      await page.locator('.agent-chat__voice-activity[data-status="listening"]').waitFor();
+      await feedAudio(page);
+      await audioReceived.promise;
+      await page.clock.install();
+      await page.clock.fastForward(600_000);
+      await page.screenshot({ path: `${suite.artifactDir}/google-before-close.png` });
+      socket.send(
+        JSON.stringify({
+          sessionResumptionUpdate: { resumable: true, newHandle: "latest-call-handle" },
+        }),
+      );
+      await socket.close({ code: 1011, reason: "The service is currently unavailable." });
+      const outcome = await Promise.race([
+        resumed.promise.then(() => "resumed"),
+        page
+          .getByText("Realtime connection closed", { exact: true })
+          .waitFor()
+          .then(() => "ended"),
+      ]);
+      if (outcome === "resumed") {
+        await page.locator('.agent-chat__voice-activity[data-status="listening"]').waitFor();
+        await feedAudio(page);
+        await resumedAudio.promise;
+      }
+      await page.screenshot({ path: `${suite.artifactDir}/google-after-close.png` });
+      console.log(
+        JSON.stringify({
+          normalAudioDelivered: true,
+          elapsedMs: 600_000,
+          outcome,
+          sockets: setups.length,
+        }),
+      );
+      expect(outcome).toBe("resumed");
+      expect(setups.at(-1)).toMatchObject({ sessionResumption: { handle: "latest-call-handle" } });
+      expect(await gateway.getRequests("talk.client.create")).toHaveLength(1);
+      await page.getByRole("button", { name: "Stop voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).waitFor();
+    });
+  });
+
   it.each(["gateway-relay", "webrtc"] as const)(
     "restarts after remote %s completion with one click",
     async (transport) => {

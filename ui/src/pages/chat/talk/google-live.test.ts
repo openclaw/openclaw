@@ -232,6 +232,110 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     transport.stop();
   });
 
+  it.each(["close", "goAway"] as const)(
+    "resumes on %s without repeating an in-flight consult",
+    async (event) => {
+      const { client, listeners, request } = toolClient();
+      const onTranscript = vi.fn();
+      const onStatus = vi.fn();
+      const transport = await sessionTransport(
+        { ...createSession(LIVE4_URL), initialMessage: { setup: { sessionResumption: {} } } },
+        client,
+        { onTranscript, onStatus },
+      );
+      const ws = await startTransport(transport);
+      const call = consultCall("call-1", { question: "status?" });
+      ws.emitCalls(call);
+      await waitForFast(() => expect(listeners.size).toBe(1));
+      ws.emitJson({ sessionResumptionUpdate: { resumable: true, newHandle: "old" } });
+      ws.emitJson({ sessionResumptionUpdate: { resumable: true, newHandle: "latest" } });
+      if (event === "close") {
+        ws.emitError();
+        ws.emitClose(1011);
+      } else {
+        ws.emitJson({ goAway: { timeLeft: "30s" } });
+      }
+      const resumed = latestWebSocket();
+      expect(resumed).not.toBe(ws);
+      expect(resumed.url).toBe(ws.url);
+      expect(googleLiveTestFixture.stopInputTrack).not.toHaveBeenCalled();
+      resumed.emitOpen();
+      expect(resumed.messages).toEqual([{ setup: { sessionResumption: { handle: "latest" } } }]);
+      finishConsult(listeners);
+      await waitForFast(() =>
+        expect(getGoogleLiveToolOwnerState(transport).pendingCalls.size).toBe(0),
+      );
+      pumpMicrophone(new Float32Array(4096));
+      expect(resumed.messages).toHaveLength(1);
+      expect(onStatus).toHaveBeenLastCalledWith("connecting");
+      ws.emitContent({ inputTranscription: { text: "late", finished: true } });
+      expect(onTranscript).not.toHaveBeenCalled();
+      resumed.emitJson({ setupComplete: {} });
+      expectToolResponse(resumed, "call-1", REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, {
+        result: "done",
+      });
+      resumed.emitCalls(call);
+      await flushMicrotasks();
+      expect(
+        request.mock.calls.filter(([method]) => method === "talk.client.toolCall"),
+      ).toHaveLength(1);
+      pumpMicrophone(new Float32Array(4096));
+      expect(resumed.messages.at(-1)).toMatchObject({
+        realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000" } },
+      });
+      transport.stop();
+      resumed.emitClose(1011);
+      expect(wsInstances).toHaveLength(2);
+      expectMediaClosed();
+    },
+  );
+
+  it.each(["disabled", "invalidated"] as const)(
+    "ends the call when resumption is %s",
+    async (state) => {
+      const onStatus = vi.fn();
+      const transport = await sessionTransport(
+        {
+          ...createSession(LIVE4_URL),
+          initialMessage: { setup: state === "disabled" ? {} : { sessionResumption: {} } },
+        },
+        createClient(),
+        { onStatus },
+      );
+      const ws = await startTransport(transport);
+      ws.emitJson({ sessionResumptionUpdate: { resumable: true, newHandle: "old" } });
+      if (state === "invalidated") {
+        ws.emitJson({ sessionResumptionUpdate: { resumable: false } });
+      }
+      ws.emitClose(1011);
+      expect(wsInstances).toHaveLength(1);
+      expect(onStatus).toHaveBeenLastCalledWith("error", "Realtime connection closed");
+      expectMediaClosed();
+    },
+  );
+
+  it.each(["rejected", "stopped"] as const)(
+    "releases a %s resume attempt without reconnecting again",
+    async (outcome) => {
+      const transport = await sessionTransport({
+        ...createSession(LIVE4_URL),
+        initialMessage: { setup: { sessionResumption: {} } },
+      });
+      const ws = await startTransport(transport);
+      ws.emitJson({ sessionResumptionUpdate: { resumable: true, newHandle: "latest" } });
+      ws.emitClose(1011);
+      const resumed = latestWebSocket();
+      resumed.emitOpen();
+      if (outcome === "stopped") {
+        transport.stop();
+      }
+      resumed.emitClose(1011);
+      resumed.emitJson({ setupComplete: {} });
+      expect(wsInstances).toHaveLength(2);
+      expectMediaClosed();
+    },
+  );
+
   it.each([
     ["close", "Realtime connection closed"],
     ["error then close", "Realtime connection failed"],
