@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
 import { normalizeAccountId, normalizeOptionalAccountId } from "../routing/account-id.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 
 export type RequesterOrigin = Readonly<{
@@ -51,6 +52,13 @@ type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | 
   messageChannel?: string | null;
   chatType?: string;
 };
+
+export const appMessageSender = (sender?: { id?: string | null; name?: string | null }) => ({
+  messageProvider: INTERNAL_MESSAGE_CHANNEL,
+  chatType: "direct" as const,
+  senderId: sender?.id,
+  senderName: sender?.name,
+});
 
 type RequesterPrincipalFacts = {
   requesterOrigin?: RequesterOrigin;

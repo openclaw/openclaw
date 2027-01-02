@@ -304,6 +304,7 @@ public enum OpenClawChatModelUnavailableReason: Sendable, Equatable, Hashable {
 }
 
 public struct OpenClawChatSessionSettingsPatch: Sendable, Hashable {
+    var project: ChatProjectDestination?
     /// Outer optional means unchanged; inner optional clears the override.
     public let expectedSessionID: String?
     public let expectedPermissionMode: OpenClawChatPermissionMode??
@@ -632,6 +633,8 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var incognito: Bool?
     public var archivedBy: CreatedActor?
     public var archiveReason: String?
+    public var archivedWithParent: Bool?
+    var sideChatActivity: ChatSideChatActivity?
     public var projectId: String?
     public var workspaceDir: String?
     public var spawnedWorkspaceDir: String?
@@ -681,6 +684,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var createdActor: CreatedActor?
     public var createdVia: String?
     public var createdSurface: String?
+    public var sidebarRoot: Bool?
     public var updatedAt: Double?
     public var lastReadAt: Double?
     public var markedUnreadAt: Double?
@@ -698,6 +702,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var lastRunError: String?
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
+    private(set) var activeLeafEntryId: String?
     var lastRunId: String?
     var backgroundProcessCount: Int?
     var yieldWaitReasons: [String]?
@@ -898,8 +903,16 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
         self.pinned == true
     }
 
+    var isNeverRead: Bool {
+        self.lastActivityAt != nil && self.createdAt == nil && self.lastReadAt == nil
+    }
+
     public var isArchived: Bool {
         self.archived == true
+    }
+
+    var isSideChat: Bool {
+        self.createdSurface == "side-chat"
     }
 
     public func isSnoozed(at now: Date = .now) -> Bool {

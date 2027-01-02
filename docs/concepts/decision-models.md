@@ -58,7 +58,7 @@ for it.
 | [Fastino](/providers/fastino)                                | Hosted GLiDE. The selector is unversioned, so the model behind it can change.                                                                                                            |
 | [Google](/providers/google#decision-models)                  | Text, JSON, or an inline image. Decision 2 also accepts audio, video, and PDFs.                                                                                                          |
 | [Liquid AI](/providers/liquid-ai)                            | Hosted d1 and d1 Ultra. Text, JSON, or an inline image.                                                                                                                                  |
-| [Nace](/providers/nace)                                      | Hosted Drex Max v1.1.                                                                                                                                                                    |
+| [Nace](/providers/nace)                                      | Hosted Drex Max v2.5.                                                                                                                                                                    |
 | [ONNX](/plugins/onnx)                                        | Runs on your CPU. No API key. Download a model first.                                                                                                                                    |
 | [OpenAI](/providers/openai#decision-models)                  | Needs an OpenAI Platform API key. A ChatGPT or Codex subscription does not work.                                                                                                         |
 | [OpenRouter](/providers/openrouter)                          | Hosted Jev 1.14.                                                                                                                                                                         |
@@ -77,7 +77,7 @@ The plugins declare these model references:
 | `fastino/fastino/GLiDE`                              | GLiDE (hosted)         | Fastino credential; unversioned hosted selector        |
 | `google/gemini-decision-1`                           | Gemini Decision 1      | Gemini API key                                         |
 | `google/gemini-decision-2`                           | Gemini Decision 2      | Gemini API key                                         |
-| `nace/drex-max-v1.1`                                 | Drex Max v1.1          | Nace credential and model access                       |
+| `nace/drex-max-v2.5`                                 | Drex Max v2.5          | Nace credential and model access                       |
 | `onnx/deberta-v3-base-zeroshot-v2.0`                 | DeBERTa Zero-shot v2   | Download pinned ONNX artifacts                         |
 | `onnx/gliclass-base-v3.0`                            | GLiClass Base v3       | Download pinned ONNX artifacts                         |
 | `onnx/gliclass-edge-v3.0`                            | GLiClass Edge v3       | Download pinned ONNX artifacts                         |

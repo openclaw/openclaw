@@ -139,9 +139,16 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.history")).toEqual([]);
   });
 
-  it.each([false, true])(
-    "keeps keyboard focus in chat after a cold history retry (empty: %s)",
-    (empty) =>
+  it.each([
+    { empty: false, recovery: "click" },
+    { empty: true, recovery: "click" },
+    { empty: false, recovery: "automatic" },
+    { empty: true, recovery: "automatic" },
+    { empty: false, recovery: "offline click" },
+    { empty: true, recovery: "offline click" },
+  ])(
+    "keeps keyboard focus in chat after a cold history retry (empty: $empty, recovery: $recovery)",
+    ({ empty, recovery }) =>
       suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
         const recent = {
           role: "assistant",
@@ -156,27 +163,47 @@ suite.define(() => {
               __mockError: {
                 code: "GATEWAY_ERROR",
                 message: "Synthetic history read failed.",
-                retryable: false,
+                retryable: recovery === "automatic",
               },
             },
           },
         });
+        await page.clock.install();
         await page.goto(suite.server.baseUrl + "chat/main");
         const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
         const retry = pane.getByRole("button", { name: "Retry", exact: true });
         await retry.waitFor();
         const before = await gateway.getRequests("chat.startup");
         await gateway.deferNext("chat.startup");
-        await retry.press("Enter");
+        if (recovery === "automatic") {
+          await retry.focus();
+          await page.clock.runFor(10_000);
+        } else {
+          if (recovery === "offline click") {
+            await retry.focus();
+            await gateway.setOnline(false);
+          }
+          await retry.press("Enter");
+        }
+        const conversation = pane.getByRole("log");
+        if (recovery === "offline click") {
+          await retry.waitFor({ state: "detached" });
+          await expect
+            .poll(() => conversation.evaluate((element) => element === document.activeElement))
+            .toBe(true);
+          await gateway.setOnline(true);
+          await page.clock.runFor(10_000);
+        }
         const read = await gateway.waitForRequest("chat.startup", { after: before.length });
         expect(read.params).toEqual(before[0]?.params);
-        const interim = pane.locator(".chat-main__conversation-frame");
-        await expect
-          .poll(() => interim.evaluate((element) => element === document.activeElement))
-          .toBe(true);
+        if (recovery !== "offline click") {
+          const interim = pane.locator(".chat-main__conversation-frame");
+          await expect
+            .poll(() => interim.evaluate((element) => element === document.activeElement))
+            .toBe(true);
+        }
         await gateway.resolveDeferred("chat.startup", historyPage(empty ? [] : [recent], false));
         await pane.getByText(empty ? "No messages yet" : recent.content, { exact: true }).waitFor();
-        const conversation = pane.getByRole("log");
         await expect
           .poll(() => conversation.evaluate((element) => element === document.activeElement))
           .toBe(true);
@@ -190,59 +217,71 @@ suite.define(() => {
       }),
   );
 
-  it.each([false, true])("keeps the cached-history retry in chat (move to draft: %s)", (move) =>
-    suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
-      const message = {
-        role: "assistant",
-        content: "The retained observatory summary.",
-        __openclaw: { id: "recent", seq: 22 },
-      };
-      const gateway = await installMockGateway(page, {
-        subscriptionInitialHistory: false,
-        methodResponses: { "chat.startup": historyPage([message], false) },
-      });
-      await page.goto(suite.server.baseUrl + "chat/main");
-      const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
-      const retained = pane.getByText(message.content, { exact: true });
-      await retained.waitFor();
-      const before = await gateway.getRequests("chat.startup");
-      await gateway.deferNext("chat.startup");
-      await gateway.setOnline(false);
-      await gateway.setOnline(true);
-      await gateway.waitForRequest("chat.startup", { after: before.length });
-      await gateway.rejectDeferred("chat.startup", {
-        code: "GATEWAY_ERROR",
-        message: "Synthetic history refresh failed.",
-        retryable: false,
-      });
-      const retry = pane
-        .locator(".chat-history-error--inline")
-        .getByRole("button", { name: "Retry", exact: true });
-      const conversation = pane.getByRole("log");
-      const draft = pane.locator(".agent-chat__composer-combobox textarea");
-      await retry.waitFor();
-      await draft.fill("Keep this draft.");
-      await gateway.deferNext("chat.startup");
-      await retry.press("Enter");
-      await gateway.waitForRequest("chat.startup", { after: before.length + 1 });
-      const focused = (target: typeof retry) =>
-        target.evaluate((element) => element === document.activeElement);
-      await expect.poll(() => focused(conversation)).toBe(true);
-      if (move) {
-        await draft.click();
-      }
-      const refreshed = {
-        role: "user",
-        content: "The refreshed transcript is ready to read.",
-        __openclaw: { id: "refreshed", seq: 23 },
-      };
-      await gateway.resolveDeferred("chat.startup", historyPage([message, refreshed], false));
-      await pane.getByText(refreshed.content, { exact: true }).waitFor();
-      await retained.waitFor();
-      await twoFrames(page);
-      expect(await draft.inputValue()).toBe("Keep this draft.");
-      expect(await focused(move ? draft : conversation)).toBe(true);
-    }),
+  it.each([
+    { move: false, automatic: false },
+    { move: true, automatic: false },
+    { move: false, automatic: true },
+  ])(
+    "keeps the cached-history retry in chat (move to draft: $move, automatic: $automatic)",
+    ({ move, automatic }) =>
+      suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+        const message = {
+          role: "assistant",
+          content: "The retained observatory summary.",
+          __openclaw: { id: "recent", seq: 22 },
+        };
+        const gateway = await installMockGateway(page, {
+          subscriptionInitialHistory: false,
+          methodResponses: { "chat.startup": historyPage([message], false) },
+        });
+        await page.clock.install();
+        await page.goto(suite.server.baseUrl + "chat/main");
+        const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+        const retained = pane.getByText(message.content, { exact: true });
+        await retained.waitFor();
+        const before = await gateway.getRequests("chat.startup");
+        await gateway.deferNext("chat.startup");
+        await gateway.setOnline(false);
+        await gateway.setOnline(true);
+        await gateway.waitForRequest("chat.startup", { after: before.length });
+        await gateway.rejectDeferred("chat.startup", {
+          code: "GATEWAY_ERROR",
+          message: "Synthetic history refresh failed.",
+          retryable: automatic,
+        });
+        const retry = pane
+          .locator(".chat-history-error--inline")
+          .getByRole("button", { name: "Retry", exact: true });
+        const conversation = pane.getByRole("log");
+        const draft = pane.locator(".agent-chat__composer-combobox textarea");
+        await retry.waitFor();
+        await draft.fill("Keep this draft.");
+        await gateway.deferNext("chat.startup");
+        if (automatic) {
+          await retry.focus();
+          await page.clock.runFor(10_000);
+        } else {
+          await retry.press("Enter");
+        }
+        await gateway.waitForRequest("chat.startup", { after: before.length + 1 });
+        const focused = (target: typeof retry) =>
+          target.evaluate((element) => element === document.activeElement);
+        await expect.poll(() => focused(conversation)).toBe(true);
+        if (move) {
+          await draft.click();
+        }
+        const refreshed = {
+          role: "user",
+          content: "The refreshed transcript is ready to read.",
+          __openclaw: { id: "refreshed", seq: 23 },
+        };
+        await gateway.resolveDeferred("chat.startup", historyPage([message, refreshed], false));
+        await pane.getByText(refreshed.content, { exact: true }).waitFor();
+        await retained.waitFor();
+        await twoFrames(page);
+        expect(await draft.inputValue()).toBe("Keep this draft.");
+        expect(await focused(move ? draft : conversation)).toBe(true);
+      }),
   );
 
   it("shows an inline retry after earlier history fails on mobile and recovers in place", async () => {

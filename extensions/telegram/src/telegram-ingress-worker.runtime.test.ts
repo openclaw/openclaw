@@ -34,6 +34,7 @@ function createRuntime(
   const messages: TelegramIngressWorkerMessage[] = [];
   const listeners = new Set<(message: TelegramIngressWorkerCommand) => void>();
   let pollSuccesses = 0;
+  let rejected = false;
   const sendCommand = (message: TelegramIngressWorkerCommand) => {
     for (const listener of listeners) {
       listener(message);
@@ -49,7 +50,8 @@ function createRuntime(
             requestId: message.requestId,
             result: { ok: true, updateId },
           });
-        if (options.rejectAdmission) {
+        if (options.rejectAdmission && !rejected) {
+          rejected = true;
           sendCommand({
             type: "spool-ack",
             requestId: message.requestId,
@@ -226,20 +228,33 @@ it("advances getUpdates offset only after the whole response is acknowledged", a
   expect(pollBodies.map((body) => body.timeout)).toEqual([0, 1]);
 });
 
-it("does not advance the offset when a batch spool has an unknown outcome", async () => {
+it("fetches the same updates again when a batch spool has an unknown outcome", async () => {
   const error = "PostgreSQL connection lost outcome unknown";
   const runtime = createRuntime(
-    [jsonResponse(200, { ok: true, result: [{ update_id: 42 }, { update_id: 44 }] })],
-    { initialUpdateId: 40, rejectAdmission: error },
+    [
+      jsonResponse(200, { ok: true, result: [{ update_id: 42 }, { update_id: 44 }] }),
+      jsonResponse(200, { ok: true, result: [{ update_id: 42 }, { update_id: 44 }] }),
+      emptyPoll(),
+    ],
+    {
+      initialUpdateId: 40,
+      rejectAdmission: error,
+      stopAfterPollSuccesses: 2,
+      acknowledge: async () => 44,
+    },
   );
-  const workerExit = expect(runtime.done).rejects.toThrow(error);
 
-  await flushRuntime();
-  await workerExit;
+  await Promise.all([runtime.done, vi.advanceTimersByTimeAsync(1_000)]);
 
-  expect(runtime.pollBodies.map((body) => body.offset)).toEqual([41]);
-  expect(runtime.messages.some((message) => message.type === "spooled")).toBe(false);
-  expect(runtime.messages.some((message) => message.type === "poll-success")).toBe(false);
+  expect(runtime.elapsed()).toEqual([0, 1_000, 1_000]);
+  expect(runtime.pollBodies.map((body) => body.offset)).toEqual([41, 41, 45]);
+  expect(runtime.messages.filter((message) => message.type === "spooled")).toEqual([
+    expect.objectContaining({ updateId: 44 }),
+  ]);
+  expect(runtime.messages.filter((message) => message.type === "poll-success")).toEqual([
+    expect.objectContaining({ count: 2 }),
+    expect.objectContaining({ count: 0 }),
+  ]);
   expectMessage(runtime.messages, { type: "poll-error", message: error });
 });
 

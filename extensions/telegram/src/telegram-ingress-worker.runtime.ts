@@ -23,6 +23,8 @@ import type {
 import { TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER } from "./telegram-ingress-worker.protocol.js";
 
 const pollLimit = 100;
+
+class UpdatesNotSavedError extends Error {}
 const TELEGRAM_GET_UPDATES_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const TELEGRAM_EMPTY_POLL_BACKOFF_POLICY: BackoffPolicy = {
   initialMs: 50,
@@ -188,7 +190,7 @@ export async function runTelegramIngressWorkerRuntime(params: {
       pending.resolve(message.result.updateId);
       return;
     }
-    pending.reject(new Error(message.result.message));
+    pending.reject(new UpdatesNotSavedError(message.result.message));
   });
 
   const proxyFetch = options.proxy ? makeProxyFetch(options.proxy) : undefined;
@@ -263,7 +265,7 @@ export async function runTelegramIngressWorkerRuntime(params: {
         failures += 1;
         const retryAfterMs = readTelegramRetryAfterMs(err);
         postPollError(port, err, retryAfterMs);
-        if (!isRetryableTelegramPollingError(err)) {
+        if (!(err instanceof UpdatesNotSavedError) && !isRetryableTelegramPollingError(err)) {
           throw err;
         }
         try {

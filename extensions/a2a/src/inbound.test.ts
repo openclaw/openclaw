@@ -126,6 +126,53 @@ describe("A2A channel inbound dispatch", () => {
     });
   });
 
+  it.each(["callback", "result"])(
+    "fails the original task on explicit abort (%s)",
+    async (source) => {
+      fixture.dispatch.mockImplementation(async (turn) => {
+        const result = dispatched(turn);
+        if (source === "callback") {
+          turn.replyOptions?.onAgentRunTerminalOutcome?.("aborted");
+        } else {
+          Object.assign(result.dispatchResult, {
+            [Symbol.for("openclaw.agentRunTerminalOutcome")]: "aborted",
+          });
+        }
+        return result;
+      });
+
+      await fixture.run();
+      const [turn] = fixture.dispatch.mock.calls[0]!;
+      await turn.delivery.deliver({ text: "late answer" }, { kind: "final" });
+      expect(fixture.task.status).toMatchObject({
+        state: "TASK_STATE_FAILED",
+        message: { parts: [{ text: "Agent run aborted" }] },
+      });
+      expect(fixture.task.artifacts).toEqual([]);
+    },
+  );
+
+  it.each([
+    [undefined, undefined],
+    ["completed", undefined],
+    ["completed", ""],
+    ["completed", "  "],
+  ] as const)("preserves a silent dispatch with outcome %s and final %j", async (outcome, text) => {
+    fixture.dispatch.mockImplementation(async (turn) => {
+      if (outcome) {
+        turn.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
+      }
+      if (text !== undefined) {
+        await turn.delivery.deliver({ text }, { kind: "final" });
+      }
+      return dispatched(turn);
+    });
+
+    await fixture.run();
+    expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
+    expect(fixture.task.artifacts).toEqual([]);
+  });
+
   it.each([false, true])(
     "records a prompt-free task failure without sending an error message (queued: %s)",
     async (queued) => {
@@ -232,6 +279,7 @@ describe("A2A channel inbound dispatch", () => {
       "TASK_STATE_COMPLETED",
       "queued answer\n\nsecond paragraph",
     ],
+    ["discard", undefined, [], "TASK_STATE_FAILED", undefined],
     ["silence", { kind: "completed" as const }, [], "TASK_STATE_COMPLETED", undefined],
     [
       "failure",
@@ -245,7 +293,7 @@ describe("A2A channel inbound dispatch", () => {
     "settles a queued %s only on its task and never reopens it",
     async (_label, completion, payloads, state, text) => {
       fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
-      await fixture.run();
+      await fixture.run({ signal: new AbortController().signal });
       const other = fixture.store.create(fixture.task.contextId, "hermes", "next-task");
       fixture.store.start(other.id);
       const turn = fixture.dispatch.mock.calls[0]![0];
@@ -257,9 +305,15 @@ describe("A2A channel inbound dispatch", () => {
         originatingChannel: "a2a",
         payloads,
       };
-      await deliver?.({ ...batch, completion: { kind: "progress" } });
+      if (completion) {
+        await deliver?.({ ...batch, completion: { kind: "progress" } });
+      }
       expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
-      await deliver?.({ ...batch, completion });
+      if (completion) {
+        await deliver?.({ ...batch, completion });
+      } else {
+        await turn.replyOptions?.turnAdoptionLifecycle?.onAbandoned?.();
+      }
       expect(fixture.task.status.state).toBe(state);
       expect(fixture.task.artifacts).toEqual(
         text ? [{ artifactId: expect.any(String), parts: [{ text }] }] : [],
@@ -280,6 +334,7 @@ describe("A2A channel inbound dispatch", () => {
   it.each([
     ["completes", "completed", "TASK_STATE_COMPLETED", undefined],
     ["fails", "failed", "TASK_STATE_FAILED", "Agent run failed"],
+    ["is aborted", "aborted", "TASK_STATE_FAILED", "Agent run aborted"],
     ["is cancelled", undefined, "TASK_STATE_FAILED", "Agent run aborted"],
   ] as const)(
     "settles a message steered into the active run when that run %s",
@@ -305,6 +360,8 @@ describe("A2A channel inbound dispatch", () => {
       await hostTurn.delivery.deliver({ text: "TWO" }, { kind: "final" });
       run.resolve();
       await host;
+      expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
+      expect(fixture.task.artifacts[0]?.parts).toEqual([{ text: "ONE" }]);
       expect(steered.status.state).toBe(state);
       if (outcome === "completed") {
         expect(steered.artifacts).toEqual([

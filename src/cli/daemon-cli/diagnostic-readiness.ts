@@ -170,7 +170,13 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
                   ? { status: "unknown", missingUnit: true }
                   : readNativeRuntime();
               }
-              return readNativeRuntime();
+              const runtime = await readNativeRuntime();
+              return runtime.status === "running" &&
+                owner?.state === "live" &&
+                owner.supervisor?.kind === "systemd" &&
+                owner.supervisor.name === runtime.systemd?.unit
+                ? { ...runtime, pid: owner.pid }
+                : runtime;
             },
           },
         }),

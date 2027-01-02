@@ -387,6 +387,8 @@ export const sendHandlers: GatewayRequestHandlers = {
                   ...sourceReplyMirror,
                   deliveredPayload: payload,
                   ...(deliveredPayloads ? { deliveredPayloads } : {}),
+                  mediaAccess,
+                  abortSignal: signal,
                 },
               });
               return request.action === "download-file"

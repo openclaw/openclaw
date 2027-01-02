@@ -1,5 +1,6 @@
 import {
   createSessionProjection,
+  createSessionProjectionBatch,
   readSessionMessageIdentity,
   reduceSessionProjection,
   type SessionMessageIdentity,
@@ -23,6 +24,7 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { chatOutboxDeliveryKey, type ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import {
+  hasPrivateChatDisplay,
   removePrivateChatDisplay,
   retainPrivateChatEntries,
 } from "../../lib/chat/private-command-display.ts";
@@ -32,10 +34,14 @@ import {
   resolveStoredUiConversationIdentity,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
-import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
+import { readChatFailureEvidence, settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
-import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
+import {
+  reconcileChatReasoning,
+  reconcilePersistedReasoning,
+  type ChatReasoningHost,
+} from "./chat-reasoning.ts";
 import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import type {
@@ -736,6 +742,58 @@ export function admitChatSubmission(
   return owner.chatMessages !== previousMessages;
 }
 
+export type ChatHistoryDelta = {
+  scope: SessionProjectionScope;
+  apply: (message: unknown, envelope: SessionMessageEnvelope) => boolean;
+  finish: () => SessionProjectionState;
+};
+
+export function createChatHistoryDelta(
+  owner: ChatSessionProjectionOwner,
+  scope: SessionProjectionScope,
+): ChatHistoryDelta {
+  let current = getChatSessionProjection(owner, scope);
+  const submissions = readChatSubmissionBatch(owner, scope);
+  const failures = readChatFailureEvidence(
+    owner,
+    scope.sessionKey ?? owner.sessionKey,
+    scope.agentId,
+  );
+  let batch = createSessionProjectionBatch(current);
+  let privateDisplay = false;
+
+  function apply(message: unknown, envelope: SessionMessageEnvelope) {
+    privateDisplay ||= hasPrivateChatDisplay(message);
+    if (submissions?.initial?.pending || failures?.pending.length || privateDisplay) {
+      current = batch.finish();
+      const next = computeChatSessionProjection(
+        owner,
+        current,
+        { type: "messagePersisted", message, envelope },
+        scope,
+      );
+      const entries = retainPrivateChatEntries(current.entries, next.entries);
+      reconcileChatReasoning(owner, next, current.messages);
+      current =
+        entries === next.entries
+          ? next
+          : { ...next, entries, messages: entries.map((entry) => entry.message) };
+      batch = createSessionProjectionBatch(current);
+      return next.messages.includes(message);
+    }
+    const prepared = submissions
+      ? submissions.receive(message, readSessionMessageIdentity(message, envelope), true)
+      : message;
+    const accepted = batch.apply(prepared, envelope);
+    if (accepted && owner.chatReasoning) {
+      reconcilePersistedReasoning(owner, [prepared]);
+    }
+    return accepted && prepared === message;
+  }
+
+  return { scope, apply, finish: () => batch.finish() };
+}
+
 export function reduceChatSessionProjection(
   owner: ChatSessionProjectionOwner,
   event: SessionProjectionEvent,
@@ -746,6 +804,18 @@ export function reduceChatSessionProjection(
 ): SessionProjectionState {
   const scope = options.scope ?? readChatSessionProjectionScope(owner);
   const current = getChatSessionProjection(owner, scope);
+  const projection = computeChatSessionProjection(owner, current, event, scope, options.runActive);
+  publishChatSessionProjection(owner, projection);
+  return projection;
+}
+
+function computeChatSessionProjection(
+  owner: ChatSessionProjectionOwner,
+  current: SessionProjectionState,
+  event: SessionProjectionEvent,
+  scope: SessionProjectionScope,
+  runActive?: boolean,
+): SessionProjectionState {
   const submissions = readChatSubmissionBatch(owner, scope);
   const handoff = submissions?.initial;
   const initialRunId = handoff?.pending ? handoff.pendingRunId : undefined;
@@ -773,7 +843,7 @@ export function reduceChatSessionProjection(
     initialRunId && handoff && !handoff.pending
       ? retirePendingUserEntries(current, new Set([initialRunId]))
       : current;
-  if (event.type === "snapshotLoaded" && handoff?.pending && options.runActive !== false) {
+  if (event.type === "snapshotLoaded" && handoff?.pending && runActive !== false) {
     projection = reduceSessionProjection(projection, {
       type: "sendPending",
       runId: handoff.pendingRunId,
@@ -832,6 +902,5 @@ export function reduceChatSessionProjection(
       preparedEvent,
     );
   }
-  publishChatSessionProjection(owner, projection);
   return projection;
 }
