@@ -1253,6 +1253,9 @@ export function verifiedMaintainerWait(snapshot, now) {
   let renewed = reviewStart > authorAt ? reviewStart : handoff.since;
   if (!renewed && authorAt && handoff.released > Math.max(authorAt, ci.since)) {
     renewed = reviewAtApproval(snapshot, marker, handoff, handoff.released - 1);
+    if (!renewed) {
+      return { state: "unknown" };
+    }
   }
   if (snapshot.changeRequestedAt || (activeAuthor && !(authorAt && renewed > authorAt))) {
     return { state: "not-ready" };
