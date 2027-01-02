@@ -260,8 +260,8 @@ it("shows the image a chat started by another chat sends after its helper finish
     if (!tools.length) {
       return { text: "Chart" };
     }
-    if (modelInput.includes("Internal task completion event")) {
-      return { text: modelInput.includes("PAINTED") ? `MEDIA:${file}` : "Done" };
+    if (modelInput.includes("PAINTED")) {
+      return { text: `MEDIA:${file}` };
     }
     if (prompt.includes(`${marker}_PAINT`)) {
       return { text: "PAINTED" };
