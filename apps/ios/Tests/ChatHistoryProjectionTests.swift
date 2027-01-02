@@ -584,6 +584,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
             {"type":"toolCall","id":"wait","name":"exec","arguments":{"command":"sleep 1"}}]},
           {"role":"toolResult","toolCallId":"stop","toolName":"process","content":"Stopped","__openclaw":{"runId":"r"}},
           {"role":"toolResult","toolCallId":"wait","toolName":"exec","content":"Done","__openclaw":{"runId":"r"}},
+          {"role":"assistant","__openclaw":{"runId":"r"},"content":[{"type":"thinking","thinking":"Check the map."}]},
           {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
            "__openclaw":{"runId":"r"},"content":[
             {"type":"thinking","thinking":""},{"type":"text","text":"<think>List the sections.</think>"},
@@ -611,7 +612,11 @@ final class ChatHistoryProjectionTests: XCTestCase {
         """#.utf8))
         model.replaceMessages(history.flatMap(\.ingestedMessages))
 
-        let transcript = self.checked(self.inputs(model))
+        let shown = self.checked(self.inputs(model, options: .assistantTrace))
+        XCTAssertEqual(shown.rows.map { $0.workMessage?.content.first?.type ?? "activity" }, [
+            "text", "text", "activity", "thinking", "activity", "text",
+        ])
+        let transcript = self.checked(self.inputs(model, options: .toolActivity))
         XCTAssertEqual(transcript.rows.map { row in
             row.workMessage.map { ChatMessageVisibleText.visibleText(in: $0) } ?? "[activity]"
         }, ["Check the trail map.", "I’ll stop the watcher first.", "[activity]", "Is it ready?"])

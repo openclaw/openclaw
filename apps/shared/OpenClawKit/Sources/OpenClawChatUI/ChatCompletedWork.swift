@@ -27,26 +27,33 @@ extension ChatTranscriptRow {
         }
     }
 
-    #if os(iOS)
-    /// Removes progress updates before rows are grouped, so one never bounds or joins the work around it.
-    /// A row the reader still sees stays, and counts as work only while its reasoning is shown.
-    static func hidingProgressUpdates(
+    static func preparingWorkRows(
         in rows: [Self],
         options: OpenClawChatDisplayOptions,
         activeRunIDs: Set<String> = []) -> [Self]
     {
         rows.compactMap { row in
-            guard case var .message(message) = row, !row.startsTurn, message.recordsOnlyHiddenCalls
-            else { return row }
-            // A row that ended its run or resumed the turn still bounds the work on each side of it.
+            guard case let .message(message) = row, !row.startsTurn else { return row }
+            let reasoningOnly = message.role == "assistant" && !message.content.isEmpty &&
+                message.content.allSatisfy { $0.type?.lowercased() == "thinking" }
+            #if os(iOS)
+            guard reasoningOnly || message.recordsOnlyHiddenCalls else { return row }
+            #else
+            guard reasoningOnly else { return row }
+            #endif
             if !message.endsRunInFailure, !message.resumesProjectedTurn,
                !options.isMessageVisible(message, activeRunIDs: activeRunIDs) { return nil }
-            message.presentationHidesWork = !options.contains(.reasoning) ||
-                !ChatMessageVisibleText.hasReasoning(in: message)
-            return .message(message)
+            #if os(iOS)
+            if !reasoningOnly {
+                var projected = message
+                projected.presentationHidesWork = !options.contains(.reasoning) ||
+                    !ChatMessageVisibleText.hasReasoning(in: message)
+                return .message(projected)
+            }
+            #endif
+            return row
         }
     }
-    #endif
 
     private var startsWorkTurn: Bool {
         if case let .historyDivider(divider) = self, case .projectMove = divider.kind { return true }
@@ -242,15 +249,6 @@ extension ChatTranscriptRow {
                 }
             }
             if groupingLaunches { flush() }
-            // Some CLI histories retain a thinking signature without any reasoning to display.
-            // No visible reasoning separates the surrounding operations in a live run either.
-            if !row.startsTurn, case let .message(message) = row, message.role == "assistant",
-               finished || runID(message).map(liveToolRunIDs.contains) == true,
-               !message.endsRunInFailure, !message.content.isEmpty,
-               message.content.allSatisfy({ $0.type?.lowercased() == "thinking" && ($0.thinking ?? "").isEmpty })
-            {
-                continue
-            }
             #endif
             // A row that starts a turn keeps its own place so turn ownership stays visible; a
             // launch or a permission refusal stays its own row and bounds the logs around it, live or finished.

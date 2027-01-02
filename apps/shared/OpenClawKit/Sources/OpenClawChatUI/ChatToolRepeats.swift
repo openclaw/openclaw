@@ -553,9 +553,9 @@ extension ChatTranscriptPresentation.Inputs {
                 state.activeRunIDs.contains($0.runID) || state.streamingTextRunID == $0.runID
             } ?? false,
             isVisible: isMessageVisible)
-        rows = ChatTranscriptRow.hidingProgressUpdates(
-            in: rows, options: state.displayOptions, activeRunIDs: state.activeRunIDs)
         #endif
+        rows = ChatTranscriptRow.preparingWorkRows(
+            in: rows, options: state.displayOptions, activeRunIDs: state.activeRunIDs)
         var narratedStretch: (run: String, messages: Set<UUID>)?
         if state.collapsesWork {
             var liveToolRunIDs = state.activeRunIDs

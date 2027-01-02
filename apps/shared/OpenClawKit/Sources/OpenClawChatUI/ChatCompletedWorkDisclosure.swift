@@ -6,7 +6,7 @@ extension ChatTranscriptRow.CompletedWork {
     func disclosureRows(options: OpenClawChatDisplayOptions) -> [ChatTranscriptRow] {
         let parts = self.messages.flatMap(\.workPresentationParts).map(ChatTranscriptRow.message)
         return ChatTranscriptRow.coalescingActivityRuns(
-            ChatTranscriptRow.hidingProgressUpdates(in: parts, options: options))
+            ChatTranscriptRow.preparingWorkRows(in: parts, options: options))
     }
 }
 #endif
