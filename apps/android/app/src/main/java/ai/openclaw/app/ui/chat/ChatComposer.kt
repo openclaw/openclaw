@@ -503,7 +503,9 @@ internal fun addAnswer(
   question: String,
   answer: String,
 ): String {
-  val quote = "> ${question.replace(Regex("[\\r\\n]"), " ")}"
+  val title = question.replace(Regex("[\\r\\n]"), " ")
+  val label = if (title.length > 512) title.replaceRange(256, title.length - 255, "…") else title
+  val quote = "> $label"
   val isNamed = draft.lines().lastOrNull { it.startsWith("> ") } == quote
   return mergeSharedChatText(if (isNamed) answer else "$quote\n\n$answer", draft)
 }

@@ -723,10 +723,14 @@ class ChatComposerDraftTest {
 
   @Test
   fun tappedAnswersStayUnderTheirOwnQuestionWhenLongTitlesStartAlike() {
-    val staging = "Before the release. ".repeat(40) + "Deploy to staging?"
-    val production = "Before the release. ".repeat(40) + "Deploy to production?"
-    assertEquals("> $staging\n\nYes\n\n> $production\n\nNo", addAnswer(addAnswer("", staging, "Yes"), production, "No"))
-    assertEquals("> $production\n\nNo\n\n> $staging\n\nYes", addAnswer(addAnswer("", production, "No"), staging, "Yes"))
+    val draft = "d".repeat(18_000)
+    val shared = "Before the release. ".repeat(150)
+    val (staging, production) = listOf("Deploy to staging?", "Deploy to production?").map { shared + it }
+    val (stagingQuote, productionQuote) = listOf(staging, production).map { "> ${it.take(256)}…${it.takeLast(255)}" }
+    val stagingFirst = addAnswer(addAnswer(draft, staging, "Yes"), production, "No")
+    assertEquals("$draft\n\n$stagingQuote\n\nYes\n\n$productionQuote\n\nNo", stagingFirst)
+    assertTrue(stagingFirst.length <= CHAT_COMPOSER_MAX_SEND_CHARS)
+    assertEquals("$productionQuote\n\nNo\n\n$stagingQuote\n\nYes", addAnswer(addAnswer("", production, "No"), staging, "Yes"))
   }
 
   @Test
