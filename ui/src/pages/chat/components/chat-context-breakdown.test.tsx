@@ -62,7 +62,15 @@ function usageGateway(request: ReturnType<typeof createGatewayRequestMock>) {
 function mountPage(
   gateway: ContextGateway,
   key = "first",
-  options: { empty?: boolean; compact?: boolean; messages?: readonly unknown[] } = {},
+  options: {
+    empty?: boolean;
+    compact?: boolean;
+    messages?: readonly unknown[];
+    identity?: Pick<
+      GatewaySessionRow,
+      "model" | "modelProvider" | "activeModel" | "activeModelProvider"
+    >;
+  } = {},
 ) {
   return mountSolid(() => (
     <ChatContextPanel
@@ -77,6 +85,7 @@ function mountPage(
           key: `agent:main:${key}`,
           kind: "direct",
           sessionId: key,
+          ...options.identity,
           ...(options.empty
             ? {}
             : { totalTokens: 50000, totalTokensFresh: true, contextTokens: 100000 }),
@@ -181,6 +190,46 @@ it("shows context from the provider that answered after a model fallback", async
   await expect
     .poll(() => view.container.querySelectorAll("[data-context-category]").length)
     .toBeGreaterThan(0);
+});
+
+it.each([
+  {
+    model: "accounts/fireworks/routers/example-router",
+    modelProvider: "fireworks",
+    activeModel: "example-router",
+    activeModelProvider: "fireworks",
+  },
+  {
+    model: "example-model",
+    modelProvider: "anthropic",
+    activeModel: "example-model",
+    activeModelProvider: "claude-cli",
+  },
+  {
+    model: "configured-model",
+    modelProvider: "example-provider",
+    activeModel: "active-model",
+    reportModel: "active-model",
+  },
+])("loads a $modelProvider report while the run uses a runtime identity", async (fixture) => {
+  const { reportModel, ...identity } = fixture;
+  const request = createGatewayRequestMock().mockResolvedValue(
+    usage("first", "first", {
+      ...report,
+      provider: identity.modelProvider,
+      model: reportModel ?? identity.model,
+    }),
+  );
+  const { gateway } = usageGateway(request);
+  const view = mountPage(gateway, "first", { identity });
+  try {
+    await expect.poll(() => categoryButton(view.container, "files")?.disabled).toBe(false);
+    categoryButton(view.container, "files").click();
+    flush();
+    expect(view.container.textContent).toContain("AGENTS.md");
+  } finally {
+    view.unmount();
+  }
 });
 
 it("keeps one pending read while the token count moves and shows its breakdown", async () => {
