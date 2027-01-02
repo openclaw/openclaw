@@ -12,6 +12,7 @@ import { observePostgresReader } from "../database-engine/postgres-reader-status
 import {
   describeReplicaLag,
   hasAdmittedSource,
+  replayReceiptPending,
   postgresReaderBlocked,
   readerPlatformSql,
   ReaderAdmissionError,
@@ -147,7 +148,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         readerTimeoutMs: input.timeoutMs,
         reuse,
       });
-      if (!hasAdmittedSource()) {
+      if (!hasAdmittedSource() || replayReceiptPending()) {
         const primary = new PostgresSyncConnection(writerUrl, schema, anchor, storeId, {
           requireWritable: true,
           readerTimeoutMs: input.timeoutMs,
@@ -169,7 +170,13 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       const status =
         error instanceof ReaderAdmissionError
           ? error.status
-          : postgresReaderBlocked(reader?.isOpen ? "read-failed" : "unreachable");
+          : postgresReaderBlocked(
+              reader?.isOpen
+                ? replayReceiptPending()
+                  ? "replay-pending"
+                  : "read-failed"
+                : "unreachable",
+            );
       reader?.discardReader();
       observePostgresReader(status);
       throw new ReaderAdmissionError(status);
@@ -538,15 +545,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       if (this.reader && this.pendingWrite && result.command !== "ROLLBACK") {
         const target = this.reader;
         try {
-          recordReaderWrite(
-            target,
-            (statement) =>
-              this.request(
-                { operation: "query", schema: this.schema, sql: statement, parameters: [] },
-                false,
-              ).rows[0],
-          );
-          Atomics.store(target.position, 1, 0n);
+          this.refreshReceipt(target);
         } catch {
           Atomics.store(target.position, 1, 1n);
           observePostgresReader(postgresReaderBlocked("replay-pending"));
@@ -562,6 +561,15 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       rowCount: result.rowCount,
       columns: result.fields.map(({ name }) => ({ name })),
     };
+  }
+
+  private refreshReceipt(target: ReaderTarget) {
+    recordReaderWrite(
+      target,
+      (sql) =>
+        this.request({ operation: "query", schema: this.schema, sql, parameters: [] }, false)
+          .rows[0],
+    );
   }
 
   private executeOnReader(
@@ -591,6 +599,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
           },
         );
         active.traceStore = this.traceStore;
+        if (replayReceiptPending()) {
+          this.refreshReceipt(target);
+        }
         admitReaderSnapshot(target, this.schema, this.storeId, active, active.readerDeadline!);
       } catch (cause) {
         const status =

@@ -15,7 +15,13 @@ const usage =
   "Usage: node scripts/test-database-conformance.mjs --engine postgres [--connection <dsn> | --list] [--shard <index>/<count>] [-- <targets and test options>]\n       node scripts/test-database-conformance.mjs --engine postgres --streaming-split [--list]";
 const writerEnv = "OPENCLAW_TEST_POSTGRES_CONFORMANCE_CONNECTION_STRING";
 const readerEnv = "OPENCLAW_TEST_POSTGRES_CONFORMANCE_READ_CONNECTION_STRING";
-const splitTarget = "src/infra/database-engine/postgres-split.postgres.test.ts";
+const splitTargets = [
+  "src/infra/database-engine/postgres-split.postgres.test.ts",
+  "src/infra/database-engine/port-provider.postgres.test.ts",
+  "src/commands/doctor-database-diagnostics.postgres.test.ts",
+];
+const splitCases =
+  "physical streaming endpoint split|routes direct maintenance reads only|inspects all PostgreSQL stores through the configured reader only";
 
 function streamingEndpoint(key) {
   const value = process.env[key];
@@ -85,7 +91,7 @@ try {
 }
 
 let targets = reader
-  ? [splitTarget]
+  ? splitTargets
   : explicitTargets
     ? []
     : resolvePostgresConformanceTargets(
@@ -164,7 +170,7 @@ const child = spawn(
     fileURLToPath(new URL("./tsx.mjs", import.meta.url)),
     fileURLToPath(new URL("./test-projects.mts", import.meta.url)),
     ...targets,
-    ...forwarded,
+    ...(reader ? ["-t", splitCases, "--maxWorkers=1"] : forwarded),
   ],
   {
     cwd: fileURLToPath(new URL("..", import.meta.url)),

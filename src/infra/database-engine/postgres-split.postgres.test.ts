@@ -32,7 +32,7 @@ import {
   openPostgresEngineTestStore,
 } from "./engine-store.test-support.js";
 import { runOwnedReadSnapshotSync } from "./owned-read-snapshot.js";
-import { withPostgresReadConnection } from "./postgres-store-metadata.js";
+import { withPostgresConnection, withPostgresReadConnection } from "./postgres-store-metadata.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
 import { openEngineWorkerStore, runEngineStoreOperation } from "./worker-store.js";
 
@@ -184,7 +184,8 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         schemaPrefix: prefix,
         schema,
       });
-      const { anchor } = withEngineStoreAdmission(() => fixture.open());
+      const fixtureWriter = withEngineStoreAdmission(() => fixture.open());
+      const { anchor } = fixtureWriter;
       const fetch = (connection: string, readConnection: string) =>
         withEngineStoreAdmission(() => {
           const db = openPostgresEngineTestStore({
@@ -222,15 +223,26 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       const original = Atomics.xor(position, 2, 1n);
       try {
         expect(() => fetch(absent, pg.reader.connection)).toThrow(/wrong-store/);
+        await expect
+          .soft(withPostgresReadConnection(pg, async () => 1))
+          .rejects.toThrow(/wrong-store/);
       } finally {
         Atomics.store(position, 2, original);
       }
+      const receiptBefore = Atomics.load(position, 0);
+      await withPostgresConnection(pg, async (client) => {
+        await client.query(`INSERT INTO "${fixtureWriter.schema}".items VALUES (17)`);
+      });
+      expect.soft(Atomics.load(position, 0)).toBeGreaterThan(receiptBefore);
       const before = Atomics.exchange(position, 1, 1n);
       try {
         expect.soft(() => fetch(absent, pg.reader.connection)).toThrow(/replay-pending/);
-        await expect(
-          withPostgresReadConnection(pg, async (client) => client.query("SELECT 1")),
-        ).rejects.toThrow(/replay-pending/);
+        await expect(withPostgresReadConnection(pg, async () => 1)).resolves.toBe(1);
+        expect(Atomics.load(position, 1)).toBe(0n);
+        expect(fetch(absent, pg.reader.connection)).toEqual({ replica: 1 });
+        Atomics.store(position, 1, 1n);
+        expect(fetch(pg.connection, pg.reader.connection)).toEqual({ replica: 1 });
+        expect(Atomics.load(position, 1)).toBe(0n);
       } finally {
         Atomics.store(position, 1, before);
       }

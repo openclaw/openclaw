@@ -5,6 +5,7 @@ import {
   WITHDRAWN_STATE_SCHEMA_VERSION,
 } from "../../state/openclaw-schema-versions.js";
 import { racePromiseWithAbortSignal } from "../abort-signal.js";
+import { postgresPoolState } from "../postgres-sync/pool-state.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import {
@@ -17,6 +18,8 @@ import {
   ReaderAdmissionError,
   readerCaughtUp,
   requiredReplayPosition,
+  publishWriterReceipt,
+  hasAdmittedSource,
 } from "./postgres-reader.js";
 import { listDatabaseEngineStores } from "./registry.js";
 import { isValidSchemaMinReader } from "./schema-floor.js";
@@ -55,7 +58,34 @@ export function withPostgresConnection<T>(
   run: ConnectionTask<T>,
   options?: ConnectionOptions,
 ): Promise<T> {
-  return withConnection(input.connection, run, options);
+  if (!input.reader || !hasAdmittedSource()) {
+    return withConnection(input.connection, run, options);
+  }
+  return withConnection(
+    input.connection,
+    async (client, reserveControl) => {
+      const aurora =
+        (await client.query<{ aurora: number }>(readerPlatformSql)).rows[0]?.aurora === 1;
+      const capture = async () =>
+        publishWriterReceipt(
+          writerReceipt((await client.query(writerReceiptSql(aurora))).rows[0], aurora),
+        );
+      await capture();
+      try {
+        return await run(client, reserveControl);
+      } finally {
+        try {
+          await capture();
+        } catch {
+          const buffer = postgresPoolState.endpoints?.replayPosition;
+          if (buffer) {
+            Atomics.store(new BigUint64Array(buffer), 1, 1n);
+          }
+        }
+      }
+    },
+    options,
+  );
 }
 
 export async function withPostgresReadConnection<T>(
@@ -129,7 +159,7 @@ async function admitReadConnection(
     [`${timeout}ms`],
   );
   const platform = await client.query<{ aurora: number }>(readerPlatformSql);
-  let position = requiredReplayPosition();
+  let position = writer ? 0n : requiredReplayPosition();
   let source: WriterReceipt | undefined;
   const deadline = performance.now() + timeout;
   const sql = `SELECT current_setting('transaction_read_only') AS read_only, status.* FROM (${readerLagSql(platform.rows[0]?.aurora === 1)}) AS status`;
@@ -153,6 +183,8 @@ async function admitReadConnection(
         },
         { connectionTimeoutMillis: timeout, query_timeout: timeout, signal, deferControl: true },
       );
+      publishWriterReceipt(source);
+      position = requiredReplayPosition();
       const boundary = BigInt(source.position);
       if (position < boundary) {
         position = boundary;

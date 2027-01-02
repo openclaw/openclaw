@@ -44,6 +44,10 @@ export class ReaderAdmissionError extends Error {
   }
 }
 
+export function replayReceiptPending() {
+  const buffer = postgresPoolState.endpoints?.replayPosition;
+  return buffer !== undefined && Atomics.load(new BigUint64Array(buffer), 1) !== 0n;
+}
 export function requiredReplayPosition() {
   const buffer = postgresPoolState.endpoints?.replayPosition;
   if (!buffer) {
@@ -113,6 +117,31 @@ export function checkReplicationSource(row: Row, writer = false) {
   const observed = writer ? Atomics.compareExchange(shared, 2, 0n, key) : Atomics.load(shared, 2);
   if (observed !== key && (!writer || observed !== 0n)) {
     throw new ReaderAdmissionError(postgresReaderBlocked("wrong-store"));
+  }
+}
+
+function publishPosition(position: BigUint64Array, next: bigint) {
+  let previous = Atomics.load(position, 0);
+  while (previous < next) {
+    const current = Atomics.compareExchange(position, 0, previous, next);
+    if (current === previous) {
+      break;
+    }
+    previous = current;
+  }
+}
+
+export function publishWriterReceipt(receipt: WriterReceipt) {
+  const buffer = postgresPoolState.endpoints?.replayPosition;
+  if (!buffer) {
+    return;
+  }
+  checkReplicationSource(receipt, true);
+  const position = new BigUint64Array(buffer);
+  const next = BigInt(receipt.position);
+  publishPosition(position, next);
+  if (next >= Atomics.load(position, 0)) {
+    Atomics.store(position, 1, 0n);
   }
 }
 

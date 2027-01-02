@@ -8,6 +8,8 @@ import {
   writerReceipt,
   assertReaderSource,
   checkReplicationSource,
+  publishWriterReceipt,
+  replayReceiptPending,
   type WriterReceipt,
   readerCaughtUp,
   readerLagSql,
@@ -34,14 +36,16 @@ export type ReaderTarget = {
 
 export function admitWriterSource(writer: PostgresSqlConnection) {
   const aurora = writer.prepare(readerPlatformSql).get()?.aurora === 1;
-  const receipt = writerReceipt(writer.prepare(writerReceiptSql(aurora, true)).get(), aurora);
+  const receipt = writerReceipt(
+    writer.prepare(writerReceiptSql(aurora, !replayReceiptPending())).get(),
+    aurora,
+  );
   const buffer = getPostgresPool().replayPosition;
   if (!buffer) {
     throw new Error("PostgreSQL writer is missing its replay position");
   }
-  checkReplicationSource(receipt, true);
+  publishWriterReceipt(receipt);
   const position = new BigUint64Array(buffer);
-  publishPosition(position, BigInt(receipt.position));
   return {
     database: receipt.database,
     cluster: receipt.cluster,
@@ -60,28 +64,15 @@ export function captureReaderTarget(
   return { ...admitWriterSource(writer), input, store, version, writer };
 }
 
-function publishPosition(position: BigUint64Array, next: bigint) {
-  let previous = Atomics.load(position, 0);
-  while (previous < next) {
-    const current = Atomics.compareExchange(position, 0, previous, next);
-    if (current === previous) {
-      break;
-    }
-    previous = current;
-  }
-}
-
 export function acceptReplacementWriter(target: ReaderTarget, receipt: WriterReceipt) {
-  target.cluster = receipt.cluster;
-  target.timeline = receipt.timeline;
-  publishPosition(target.position, BigInt(receipt.position));
-  Atomics.store(target.position, 1, 0n);
+  assertReaderSource(receipt, target);
+  publishWriterReceipt(receipt);
 }
 
 export function recordReaderWrite(target: ReaderTarget, control: (sql: string) => Row | undefined) {
   const row = writerReceipt(control(writerReceiptSql(target.aurora)), target.aurora);
   assertReaderSource(row, target);
-  publishPosition(target.position, BigInt(row.position));
+  publishWriterReceipt(row);
 }
 
 export function waitForReader(
