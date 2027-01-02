@@ -54,6 +54,17 @@ struct TalkModeIncrementalSpeechBufferTests {
             ["The total is 15. It is paid."])
     }
 
+    @Test func `joined sentences are corrected together`() {
+        var buffer = IncrementalSpeechBuffer()
+
+        #expect(buffer.ingest(text: "One. ", isFinal: false) == ["One."])
+        #expect(buffer.ingest(text: "One. Two. Th", isFinal: false) == ["Two."])
+        #expect(buffer.ingest(text: "One. Two. Three. And", isFinal: false) == ["Three."])
+        buffer.joinSegments(from: buffer.segmentStarts[1])
+        #expect(buffer.ingest(text: "One. Two. Four.", isFinal: true) == ["Two. Four."])
+        #expect(buffer.correctedFrom == 4)
+    }
+
     @Test func `a dropped line break does not repeat the sentence`() {
         var buffer = IncrementalSpeechBuffer()
 

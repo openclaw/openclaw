@@ -475,6 +475,7 @@ final class TalkModeManager {
 
     private var incrementalSpeechQueue: [IncrementalSpeechBuffer.Segment] = []
     private var incrementalSpeechUpNext: IncrementalSpeechBuffer.Segment?
+    private var incrementalPlaybackWithdrawn = false
     private var incrementalSpeechTask: Task<Void, Never>?
     private var incrementalSpeechTasksByGeneration: [Int: Task<Void, Never>] = [:]
     private var incrementalSpeechActive = false
@@ -3817,6 +3818,11 @@ final class TalkModeManager {
         self.incrementalSpeechUpNext = nil
         self.incrementalSpeechPrefetch?.task.cancel()
         self.incrementalSpeechPrefetch = nil
+        guard self.isSpeaking, self.incrementalSpeechContext?.usesGatewaySpeech == true else { return }
+        self.incrementalPlaybackWithdrawn = true
+        _ = self.pcmPlayer?.stop()
+        _ = self.bufferedPlayer.stop()
+        TalkSystemSpeechSynthesizer.shared.stop()
     }
 
     private func startUpNextSegment(speechGeneration: Int) -> Bool {
@@ -3857,6 +3863,7 @@ final class TalkModeManager {
                 guard !self.incrementalSpeechQueue.isEmpty else { break }
                 let upNext = self.incrementalSpeechQueue.removeFirst()
                 self.incrementalSpeechUpNext = upNext
+                self.incrementalPlaybackWithdrawn = false
                 let segment = upNext.text
                 self.setStatus(String(localized: "Speaking…"), phase: .speaking)
                 self.isSpeaking = true
@@ -3880,7 +3887,7 @@ final class TalkModeManager {
                     prefetchedAudio: prefetchedAudio,
                     speechGeneration: speechGeneration)
                 guard self.isCurrentSpeechGeneration(speechGeneration) else { return }
-                if !played { self.incrementalSpeechIncomplete = true }
+                if !played, !self.incrementalPlaybackWithdrawn { self.incrementalSpeechIncomplete = true }
                 self.incrementalSpeechPrefetchContext = nil
             }
         }
@@ -3910,6 +3917,7 @@ final class TalkModeManager {
         if context.usesGatewaySpeech {
             nextSegment.text = self.incrementalSpeechQueue.map(\.text).joined(separator: " ")
             self.incrementalSpeechQueue = [nextSegment]
+            self.incrementalSpeechBuffer.joinSegments(from: nextSegment.start)
         }
         self.startIncrementalPrefetch(segment: nextSegment.text, context: context)
     }
@@ -4256,7 +4264,8 @@ final class TalkModeManager {
             } catch is CancellationError {
                 return false
             } catch {
-                guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
+                guard self.isCurrentSpeechGeneration(speechGeneration), !self.incrementalPlaybackWithdrawn
+                else { return false }
                 self.incrementalGatewaySpeechFailed = true
                 self.cancelIncrementalPrefetch()
                 let errorMessage = error.localizedDescription

@@ -37,12 +37,17 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         try await self.checkTranscriptCompletion(.withdrawn)
     }
 
+    func testAWithdrawnReplyStopsTheSentenceBeingSpoken() async throws {
+        try await self.checkTranscriptCompletion(.withdrawnWhileSpeaking)
+    }
+
     private enum Outcome: Sendable {
         case finalBeforeAcknowledgement
         case aborted
         case corrected
         case correctedWhileFetching
         case withdrawn
+        case withdrawnWhileSpeaking
         case streamed
         case stop
         case disconnect
@@ -155,6 +160,13 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 synthesizer.release()
                 try await Task.sleep(for: .milliseconds(100))
                 try await stream("", state: "aborted") { manager._test_finishingPushToTalkCaptureId() == nil }
+            case .withdrawnWhileSpeaking:
+                player.holdsPlayback = true
+                try await stream("Checking. Now") { player.isHeld }
+                try await stream("", replace: true) { !player.isHeld }
+                XCTAssertFalse(player.isHeld, "A withdrawn sentence must not be read to its end")
+                try await stream("All done.", state: "final") { player.payloads.count == 2 }
+                player.releasePlayback()
             case .correctedWhileFetching:
                 synthesizer.holdsNext = true
                 try await stream("The total is 12. It") { synthesizer.texts.count == 1 }
@@ -219,6 +231,8 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 XCTAssertEqual(player.spokenTexts, ["Here is the result.", "The total is 15. It is paid."])
             } else if outcome == .withdrawn {
                 XCTAssertEqual(player.spokenTexts, [])
+            } else if outcome == .withdrawnWhileSpeaking {
+                XCTAssertEqual(player.spokenTexts, ["Checking.", "All done."])
             } else if outcome == .correctedWhileFetching {
                 XCTAssertEqual(player.spokenTexts, ["The total is 15. It is paid."])
             } else if outcome == .streamed {

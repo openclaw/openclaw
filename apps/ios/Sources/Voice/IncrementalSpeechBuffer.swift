@@ -24,6 +24,10 @@ struct IncrementalSpeechBuffer {
         return self.extractSegments(isFinal: isFinal)
     }
 
+    mutating func joinSegments(from start: Int) {
+        self.segmentStarts.removeAll { $0 > start }
+    }
+
     mutating func flush() -> String? {
         guard !self.latestText.isEmpty else { return nil }
         let segments = self.extractSegments(isFinal: true)
