@@ -547,29 +547,52 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await refused;
     expect((await exact(target))?.label).toBeUndefined();
   });
-  it.each(["opaque", "cross-store"])("keeps %s entry predicates exclusive", async (kind) => {
-    const [a, b] = pair();
-    const c = chat(undefined, kind === "cross-store" ? "secondary" : "main");
-    const source = fixedEntrySources([c.scope], kind === "opaque");
-    const blocked = await hold();
-    await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
-    const patch = track(
-      applySessionEntryOperation(
-        b.scope,
-        { kind: "fields", patch: { label: "checked" } },
-        {
-          workerGuard: { source },
-          skipMaintenance: true,
-        },
-      ),
-    );
-    await poll(blocked).toBe(1);
-    const later = send(a, "later");
-    await poll(pending(a.scope.storePath)).toBe(1);
-    await gate!.query("ROLLBACK");
-    expect(await patch).toMatchObject({ label: "checked" });
-    await later;
-  });
+  it.each(["opaque", "cross-store", "lifecycle"])(
+    "keeps %s entry predicates exclusive",
+    async (kind) => {
+      const [a, b] = pair();
+      const c = chat(undefined, kind === "cross-store" ? "secondary" : "main");
+      const source = fixedEntrySources([c.scope], kind === "opaque");
+      const runId = randomUUID();
+      const ts = Date.now();
+      const blocked = await hold();
+      await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+      const patch = track(
+        applySessionEntryOperation(
+          b.scope,
+          kind === "lifecycle"
+            ? {
+                kind: "lifecycle",
+                lifecycle: {
+                  canonicalKey: b.scope.sessionKey,
+                  exactCronRun: false,
+                  currentLifecycleGeneration: "current",
+                  event: {
+                    runId,
+                    ts,
+                    sessionId: b.scope.sessionId,
+                    lifecycleGeneration: "current",
+                    data: { phase: "start", startedAt: ts },
+                  },
+                },
+              }
+            : { kind: "fields", patch: { label: "checked" } },
+          {
+            workerGuard: { source },
+            skipMaintenance: true,
+          },
+        ),
+      );
+      await poll(blocked).toBe(1);
+      const later = send(a, "later");
+      await poll(pending(a.scope.storePath)).toBe(1);
+      await gate!.query("ROLLBACK");
+      expect(await patch).toMatchObject(
+        kind === "lifecycle" ? { lifecycleRunId: runId } : { label: "checked" },
+      );
+      await later;
+    },
+  );
   it.each(["flush", "first seen"])(
     "commits tool usage (%s) while another chat is blocked",
     async (mode) => {

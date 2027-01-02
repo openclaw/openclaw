@@ -337,6 +337,7 @@ function patchSourceKeys(
   }
   if (
     typeof update === "function" ||
+    update.kind === "lifecycle" ||
     options.assertCommitAllowed ||
     options.shouldCommit ||
     guard?.assertCurrent ||
