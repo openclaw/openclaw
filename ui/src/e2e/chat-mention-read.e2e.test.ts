@@ -86,7 +86,6 @@ suite.define(() => {
           revision: 3,
           items: [],
         });
-        // Actual scrolling, rather than merely opening the session, sees the older message.
         const thread = page.locator(".chat-thread");
         await thread.focus();
         await page.keyboard.press("Control+Home");
@@ -124,7 +123,6 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           sessionKey: otherKey,
           sessions: rows,
-          // Same entry id in another session must not acknowledge the mention.
           historyMessages: [{ id: "same-id", role: "user", content: "@Bob please review this." }],
           presenceUsers: [
             { self: true, id: "bob", name: "Bob", identity: { type: "profile", id: "bob" } },
@@ -145,13 +143,11 @@ suite.define(() => {
         expect(await gateway.getRequests("mentions.dismiss")).toEqual([]);
         await page.keyboard.press("Escape");
         await page.keyboard.press("Escape");
-        // Both desktop split panes count as presented, even when only one has keyboard focus.
         await page.setViewportSize({ width: 1440, height: 900 });
         await expect
           .poll(async () => (await gateway.getRequests("mentions.dismiss")).map((r) => r.params))
           .toEqual([{ ids: [item.id] }]);
 
-        // Drive the platform visibility boundary while delivering a new Inbox snapshot.
         await page.evaluate(() => {
           Object.defineProperty(document, "visibilityState", {
             configurable: true,

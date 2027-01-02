@@ -40,7 +40,6 @@ export const projectMentions = createSharedOwnerProjection(
   (mentions: MentionsCapability) => mentions.snapshot,
 );
 
-/** Message visibility consumers share the Inbox owner without activating its presenter. */
 export const projectSidebarMentions = createSharedOwnerProjection(
   (attention: SidebarAttentionStore) => attention.mentions,
 );

@@ -8,7 +8,6 @@ import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import { TranscriptReadPresentation } from "./chat-transcript-read-presentation.ts";
 
-/** The mounted source bubble, not session activation or prewarming, acknowledges a mention. */
 export function createChatMentionReadRef(
   options: () => Pick<GroupedMessageOptions, "entryId" | "sessionKey" | "agentId">,
 ) {
@@ -44,7 +43,6 @@ export function createChatMentionReadRef(
       return target && presented() && documentVisible() && pending().length ? [target] : [];
     },
     (entries) => {
-      // Recheck live owners: an observer delivery can outlive navigation or a tab hiding.
       if (!presented() || document.visibilityState === "hidden") {
         return;
       }
