@@ -80,6 +80,7 @@ it.each([
   [["ui/src/unmapped-runtime.ts"], false, "owners", [smoke]],
   [[searchDestination], false, "owners", [paletteAvatars, smoke]],
   [["ui/src/pages/model-providers/view.tsx"], false, "owners", [smoke, settingsLoading]],
+  [["ui/src/pages/model-setup/wizard-runner.ts"], false, "owners", signInChecks],
   [["ui/src/pages/model-setup/wizard-view-solid.tsx"], false, "owners", signInChecks],
   [[pluginLogin], false, "owners", signInChecks],
   [[wizardState], false, "owners", signInChecks],

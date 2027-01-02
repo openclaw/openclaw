@@ -182,6 +182,7 @@ const sessionMenuOwnerRoots = [
 ] as const;
 
 const pluginSignInOwnerRoots = [
+  "ui/src/pages/model-setup/wizard-runner.ts",
   "ui/src/pages/model-setup/wizard-view-solid.tsx",
   "ui/src/pages/plugins/plugin-mcp-login.ts",
   "ui/src/pages/plugins/plugins-page-view.tsx",
