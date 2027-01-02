@@ -5,6 +5,7 @@ import { hasOperatorReadAccess, invitedSessionAccess } from "../../app/operator-
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
+import { isCapturedInterrupt } from "../../lib/chat/chat-queue-order.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
@@ -74,10 +75,12 @@ export function createChatPaneQueuedEditProps(
   state: ChatPageHost,
   queueEditBlocked: boolean,
   canEditFailed: boolean,
+  providerPaused: boolean,
 ): Pick<ChatProps, "queuedEdit" | "failedMessageEdit"> {
   const edit = activeQueuedMessageEdit(state);
   const blocked =
     queueEditBlocked ||
+    (providerPaused && edit !== null && !isCapturedInterrupt(edit.source)) ||
     (!canEditFailed &&
       edit?.source.sendState === "failed" &&
       shouldRenderQueuedSendInThread(edit.source));

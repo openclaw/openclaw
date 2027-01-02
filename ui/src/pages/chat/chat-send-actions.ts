@@ -9,6 +9,7 @@ import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-syst
 import {
   chatQueueMovableSegments,
   compareChatQueueOrder,
+  isCapturedInterrupt,
   isMovableChatQueueItem,
   reorderChatQueueItems,
 } from "../../lib/chat/chat-queue-order.ts";
@@ -27,6 +28,7 @@ import {
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
@@ -36,6 +38,7 @@ import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { locateVisibleQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { chatOfflineQueueStorageError, chatSendAdmissionHoldReason } from "./chat-send-support.ts";
 import {
@@ -137,6 +140,9 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
   }
   const source = locateVisibleQueuedMessage(host, id);
   if (!source || !hasValidQueuedRoutingSessionKey(source.item, source.scope)) {
+    return;
+  }
+  if (isCapturedInterrupt(source.item)) {
     return;
   }
   if (source.item.intent) {
@@ -393,6 +399,26 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
     item.sendState === "sending" ||
     item.sendState === "waiting-model"
   ) {
+    return;
+  }
+  if (isCapturedInterrupt(item)) {
+    const review = userInitiated && (item.sendState === "held" || item.sendState === "failed");
+    const branch = chatHistoryRequests(host).interruptRetries;
+    const retry = branch.get(id);
+    if (item.sendAttempts) {
+      await loadChatHistory(host, { snapshot: { receipt: item.sendRunId }, deferBranches: true });
+    } else if (review && retry && host.connected) {
+      const target = { interrupted: { ...retry, branch }, routingSessionKey: host.sessionKey };
+      try {
+        await deliverChatQueueItem(host, item, { ...target, userInitiated });
+      } finally {
+        if (branch.get(id) === null) {
+          branch.delete(id);
+        }
+      }
+    } else if (review && retry === undefined && beginQueuedMessageEdit(host, id) !== "started") {
+      setChatError(host, t("chat.sendErrors.activeLeafChanged"));
+    }
     return;
   }
   const connectionIsCurrent = captureChatConnectionOwner(host);

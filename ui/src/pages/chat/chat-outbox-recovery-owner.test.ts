@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
+import { loadDurableComposerStore } from "../../lib/chat/composer-draft-store.ts";
 import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
 import {
   notifyStoredChatOutboxChanges,
@@ -26,10 +27,11 @@ import {
   createComposerProps,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
-import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
+import { PaneOutboxRecovery } from "./chat-outbox-recovery-loader.tsx";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatComposerPersistenceState } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 
 type DraftStore = typeof import("../../lib/chat/composer-draft-store.runtime.ts");
 const recoveryIo = vi.hoisted(() => ({
@@ -66,6 +68,7 @@ async function mountRecovery(
   kind: "draft" | "queue" = "draft",
   sessionKey = "agent:main:main",
   recovery?: StoredComposerRecovery,
+  companion?: StoredComposerRecovery,
 ) {
   const request = vi.fn(async () => ({}));
   const host: Parameters<typeof PaneOutboxRecovery>[0]["state"] & ChatComposerPersistenceState = {
@@ -82,6 +85,7 @@ async function mountRecovery(
     chatMessages: [],
   };
   const preview =
+    recovery?.session.draft ??
     recovery?.session.queue?.[0]?.text ??
     (kind === "draft" ? "Saved input for explicit review" : "Saved queued input");
   const target = recovery
@@ -92,7 +96,7 @@ async function mountRecovery(
     JSON.stringify({
       version: 4,
       gatewayOwner: host.settings.gatewayUrl,
-      recovery: recovery ? { fixture: recovery } : {},
+      recovery: recovery ? { fixture: recovery, companion } : {},
       sessions: recovery
         ? {}
         : {
@@ -175,6 +179,237 @@ it("retires durable delivery receipts from the run owner without bridge prop ref
   await waitForSolid(() => expect(element.querySelector(".chat-outbox-recovery-row")).toBeNull());
   expect(readChatOutboxRecovery(host).entries).toEqual([]);
 });
+
+const archiveScenarios = [
+  "restore",
+  "receipt",
+  "changed version",
+  "attachment-only",
+  "late image",
+  "stale snapshot",
+  "opening drafts",
+] as const;
+
+it.each(archiveScenarios)(
+  "recovers a split v4 archive without duplicate sends (%s)",
+  async (operation) => {
+    const ordinary = {
+      id: "ordinary",
+      text: "Saved queued input",
+      createdAt: 1,
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      routingSessionKey: "agent:main:main",
+      storageScope: JSON.stringify(["ws://recovery-owner.test", "test-recovery-scope"]),
+      sendState: "failed" as const,
+      sendAttempts: 0,
+    };
+    const interrupt = {
+      ...ordinary,
+      id: "interrupt",
+      text: "Captured input",
+      createdAt: 2,
+      queueMode: "interrupt" as const,
+      offlineTarget: "captured" as const,
+      sendState: "held" as const,
+      sendAttempts: 2,
+      sendRunId: "captured-delivery",
+      sessionId: "current-session",
+      expectedLeafEntryId: "original-leaf",
+    };
+    const sourceScopeKey = "agent:main:main\u0000agent:main";
+    if (operation === "opening drafts") {
+      const opening = createDeferred<Awaited<ReturnType<typeof recoveryIo.prepare>>>();
+      recoveryIo.prepare.mockReturnValue(opening.promise);
+      const ready = { status: "ready" as const, entries: [] };
+      try {
+        const { element, request } = await mountRecovery(
+          "draft",
+          ordinary.sessionKey,
+          {
+            sourceVersion: 4,
+            sourceScopeKey,
+            session: { updatedAt: 4, draft: "Independent draft" },
+          },
+          {
+            sourceVersion: 4,
+            sourceScopeKey,
+            session: { updatedAt: 3, queue: [ordinary, interrupt] },
+          },
+        );
+        expect(element.querySelectorAll(".chat-outbox-recovery-row")).toHaveLength(1);
+        expect(element.textContent).not.toContain(ordinary.text);
+        opening.resolve(ready);
+        await waitForSolid(() => expect(element.textContent).toContain(ordinary.text));
+        expect(element.querySelectorAll(".chat-outbox-recovery-row")).toHaveLength(2);
+        expect(request).not.toHaveBeenCalled();
+      } finally {
+        opening.resolve(ready);
+      }
+      return;
+    }
+    if (
+      operation === "attachment-only" ||
+      operation === "late image" ||
+      operation === "stale snapshot"
+    ) {
+      installOutboxBrowserStorage();
+      const store = await vi.importActual<DraftStore>(
+        "../../lib/chat/composer-draft-store.runtime.ts",
+      );
+      recoveryIo.prepare.mockImplementation(store.prepareDurableComposerRecovery);
+      recoveryIo.readDraft.mockImplementation(store.readDurableComposerDraft);
+      const scope = {
+        gatewayOwner: "ws://recovery-owner.test",
+        recoveryScope: "test-recovery-scope",
+        scopeKey: `chat:v3:${sourceScopeKey}`,
+      };
+      const saveImage = async () => {
+        const attachments = [{ blob: new Blob(["image"]), mimeType: "image/png" }];
+        expect(
+          await store.writeDurableComposerDraft(
+            scope,
+            { revision: 1, text: "", attachments },
+            { expectedRevision: 0, writeId: "photo" },
+          ),
+        ).toMatchObject({ status: "persisted" });
+      };
+      const empty = "agent:main:empty";
+      const late = operation !== "attachment-only";
+      if (operation === "late image") {
+        await loadDurableComposerStore();
+      } else {
+        if (operation === "stale snapshot") {
+          recoveryIo.prepare.mockResolvedValueOnce(
+            await store.prepareDurableComposerRecovery(scope),
+          );
+        }
+        await saveImage();
+      }
+      const { host, button, element, restored, request } = await mountRecovery(
+        "draft",
+        late ? ordinary.sessionKey : empty,
+        {
+          sourceVersion: 4,
+          sourceScopeKey,
+          session: { updatedAt: 3, draft: "Saved draft", queue: [interrupt] },
+        },
+      );
+      if (late) {
+        expect(element.querySelectorAll(".chat-outbox-recovery-row")).toHaveLength(1);
+        if (operation === "late image") {
+          await saveImage();
+        } else {
+          button("restore").click();
+          await waitForSolid(() =>
+            expect(element.querySelector('[role="alert"]')?.textContent).toBe(
+              t("chat.outboxRecoveryConflict"),
+            ),
+          );
+        }
+        await waitForSolid(() => {
+          expect(element.querySelectorAll(".chat-outbox-recovery-row")).toHaveLength(2);
+          expect(button("restore").disabled).toBe(false);
+        });
+        expect(recoveryIo.confirm).not.toHaveBeenCalled();
+        expect(restored).not.toHaveBeenCalled();
+        host.sessionKey = empty;
+      }
+      recoveryIo.confirm.mockResolvedValue(true);
+      button("restore").click();
+      await waitForSolid(() => expect(recoveryIo.confirm).toHaveBeenCalledOnce());
+      expect(recoveryIo.confirm.mock.calls[0]?.[0].details).toBe("Saved draft");
+      await waitForSolid(() => expect(restored).toHaveBeenCalledOnce());
+      const saved = readStoredOutboxStore(sessionStorage, storageTargetForComposer(host));
+      expect(saved.sessions["agent:main:empty\u0000agent:main"]?.draft).toBe("Saved draft");
+      expect(readChatOutboxRecovery(host).entries).toMatchObject([
+        { session: { queue: [{ sendRunId: interrupt.sendRunId, sendState: "held" }] } },
+      ]);
+      expect(await store.readDurableComposerDraft(scope)).toMatchObject({
+        status: "found",
+        draft: { text: "", attachments: [{ mimeType: "image/png" }] },
+      });
+      expect(request).not.toHaveBeenCalled();
+      return;
+    }
+    const { host, element, button, restored, request } = await mountRecovery(
+      "queue",
+      "agent:main:main",
+      {
+        sourceVersion: 4,
+        sourceScopeKey,
+        session: { updatedAt: 3, queue: [ordinary, interrupt] },
+      },
+    );
+    const target = storageTargetForComposer(host);
+    expect(element.querySelectorAll(".chat-outbox-recovery-row")).toHaveLength(1);
+    expect(Object.values(readStoredOutboxStore(sessionStorage, target).recovery)).toHaveLength(2);
+    if (operation === "changed version") {
+      const confirmation = createDeferred<boolean>();
+      recoveryIo.confirm.mockReturnValue(confirmation.promise);
+      button("restore").click();
+      await waitForSolid(() => expect(recoveryIo.confirm).toHaveBeenCalledTimes(1));
+      const stored = readStoredOutboxStore(sessionStorage, target);
+      const part = Object.values(stored.recovery).find((entry) =>
+        entry.session.queue?.some((item) => item.id === "interrupt"),
+      )!;
+      part.sourceVersion = 3;
+      const changed = JSON.stringify(stored);
+      sessionStorage.setItem(target.key, changed);
+      confirmation.resolve(true);
+      await waitForSolid(() =>
+        expect(element.querySelector(".chat-outbox-recovery__error")?.textContent).toBe(
+          t("chat.outboxRecoveryConflict"),
+        ),
+      );
+      expect(sessionStorage.getItem(target.key)).toBe(changed);
+      expect(restored).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      return;
+    }
+    if (operation === "receipt") {
+      const owner = chatRunPresentation(host);
+      owner.publish();
+      const reads = recoveryIo.prepare.mock.calls.length;
+      host.chatMessages = [
+        { role: "user", __openclaw: { id: null, seq: null, idempotencyKey: "captured-delivery" } },
+      ];
+      owner.publish();
+      await waitForSolid(() => expect(recoveryIo.prepare).toHaveBeenCalledTimes(reads + 1));
+      expect(readChatOutboxRecovery(host).entries[0]?.session.queue).toHaveLength(2);
+      host.chatMessages = [
+        { role: "user", __openclaw: { id: "receipt", idempotencyKey: "captured-delivery" } },
+      ];
+      owner.publish();
+      await waitForSolid(() =>
+        expect(readChatOutboxRecovery(host).entries[0]?.session.queue).toEqual([ordinary]),
+      );
+      expect(Object.values(readStoredOutboxStore(sessionStorage, target).recovery)).toHaveLength(1);
+      expect(restored).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      return;
+    }
+    recoveryIo.confirm.mockResolvedValue(true);
+    button("restore").click();
+    await waitForSolid(() => expect(restored).toHaveBeenCalledTimes(1));
+    expect(recoveryIo.confirm).toHaveBeenCalledTimes(1);
+    expect(readChatOutboxRecovery(host).entries).toEqual([]);
+    expect(
+      readStoredOutboxStore(sessionStorage, target).sessions[sourceScopeKey]?.queue,
+    ).toMatchObject([
+      ordinary,
+      {
+        ...interrupt,
+        storageScope: JSON.stringify([
+          "ws://recovery-owner.test",
+          "test-recovery-scope",
+          "interrupt",
+        ]),
+      },
+    ]);
+    expect(request).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps a storage error visible until a background refresh succeeds", async () => {
   recoveryIo.prepare.mockResolvedValue({ status: "storage-failed" });

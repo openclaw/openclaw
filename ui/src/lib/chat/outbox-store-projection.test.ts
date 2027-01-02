@@ -11,12 +11,14 @@ import {
   requestResult,
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
+import { readChatOutboxRecovery } from "./outbox-recovery.ts";
 import type { StoredComposerSession } from "./outbox-store-codec.ts";
-import { createStoredChatOutboxReader } from "./outbox-store-projection.ts";
+import { createStoredChatOutboxReader, listStoredChatOutboxes } from "./outbox-store-projection.ts";
 import {
   readStoredOutboxStore,
   storedChatOutboxScopeKey,
   storageTargetForComposer,
+  storageTargetForGateway,
   subscribeStoredChatOutboxChanges,
   writeStoredOutboxStore,
 } from "./outbox-store.ts";
@@ -123,6 +125,339 @@ afterEach(async () => {
   await requestResult(indexedDB.deleteDatabase("openclaw-control-ui"));
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+const originalScope = (user: string) => JSON.stringify([gatewayUrl, user]);
+const interrupt = {
+  id: "first",
+  text: "Keep me",
+  createdAt: 1,
+  sessionId: "chat",
+  sendRunId: "sent",
+  offlineTarget: "captured",
+  queueMode: "interrupt",
+  sendState: "held",
+  sendAttempts: 1,
+  expectedLeafEntryId: "start",
+  storageScope: originalScope(owner.recoveryScope),
+} as const;
+
+const protectedInterrupt = {
+  ...interrupt,
+  storageScope: JSON.stringify([gatewayUrl, owner.recoveryScope, "interrupt"]),
+};
+
+const ordinary = {
+  id: "ordinary",
+  text: "Draft",
+  createdAt: 2,
+  storageScope: interrupt.storageScope,
+};
+const mixed = {
+  sourceScopeKey: storedKey("archive"),
+  sourceVersion: 4 as const,
+  session: { updatedAt: 1, draft: "Saved text", draftRevision: 7, queue: [interrupt, ordinary] },
+};
+const separate = { ...mixed, session: { updatedAt: 2, draft: "Unrelated" } };
+const transferId = "transfer:" + JSON.stringify([owner.recoveryScope, "legacy-recovery:archive"]);
+const base = { version: 4 as const, gatewayOwner: gatewayUrl, sessions: {}, recovery: {} };
+const accountStore = storageTargetForComposer(state());
+const sharedStore = storageTargetForGateway(gatewayUrl);
+
+function expectStableRecovery() {
+  const result = readChatOutboxRecovery(state());
+  const write = vi.spyOn(sessionStorage, "setItem");
+  expect(readChatOutboxRecovery(state())).toEqual(result);
+  expect(write).not.toHaveBeenCalled();
+  write.mockRestore();
+  return result;
+}
+
+it.each(["account", "legacy session", "legacy archive", "protected", "missing scope"])(
+  "keeps ordinary recovery separate from an Interrupt in a mixed archive: %s",
+  (source) => {
+    const rest = source === "legacy archive" ? [] : [ordinary];
+    const row = source === "protected" ? protectedInterrupt : interrupt;
+    const storageScope = source === "missing scope" ? undefined : row.storageScope;
+    const session = { ...mixed.session, queue: [{ ...row, storageScope }, ...rest] };
+    const entry = { ...mixed, session };
+    if (source === "legacy session") {
+      writeStoredOutboxStore(sessionStorage, sharedStore, {
+        ...base,
+        sessions: { [entry.sourceScopeKey]: entry.session },
+      });
+    } else {
+      const target = source === "legacy archive" ? sharedStore : accountStore;
+      writeStoredOutboxStore(sessionStorage, target, { ...base, recovery: { archive: entry } });
+    }
+    const { entries } = expectStableRecovery();
+    expect(entries.map((saved) => saved.session)).toEqual([
+      { ...mixed.session, queue: [protectedInterrupt, ...rest] },
+    ]);
+    const target = source.startsWith("legacy") ? sharedStore : accountStore;
+    expect(
+      Object.values(readStoredOutboxStore(sessionStorage, target).recovery).map(
+        (saved) => saved.session,
+      ),
+    ).toEqual([
+      { ...mixed.session, queue: rest },
+      { updatedAt: 1, queue: [protectedInterrupt] },
+    ]);
+    const other = { ...state(), client: { recoveryScope: "other", recoveryScopeReady: true } };
+    expect(readChatOutboxRecovery(other).entries).toEqual([]);
+  },
+);
+
+it.each([
+  ["queue first", 0, interrupt],
+  ["first write", 1, interrupt],
+  ["second write", 2, interrupt],
+  ["already protected", 2, protectedInterrupt],
+] as const)("preserves a staged mixed archive through %s", (_label, failAt, row) => {
+  const attachmentPayload = {
+    key: "saved-payload",
+    tabId: "test-tab",
+    recoveryScope: owner.recoveryScope,
+  };
+  const session = { ...mixed.session, queue: [{ ...row, attachmentPayload }, ordinary] };
+  const recovery = { [transferId]: { ...mixed, session } };
+  writeStoredOutboxStore(sessionStorage, accountStore, { ...base, recovery });
+  writeStoredOutboxStore(sessionStorage, sharedStore, {
+    ...base,
+    recovery: {
+      ...recovery,
+      ...(row === protectedInterrupt ? { archive: recovery[transferId]! } : {}),
+      separate,
+    },
+  });
+  const originalAccount = sessionStorage.getItem(accountStore.key);
+  const originalLegacy = sessionStorage.getItem(sharedStore.key);
+  if (failAt) {
+    const setItem = sessionStorage.setItem.bind(sessionStorage);
+    let attempts = 0;
+    const failing = vi.spyOn(sessionStorage, "setItem").mockImplementation((storageKey, value) => {
+      if (++attempts === failAt) {
+        throw new Error("Storage unavailable");
+      }
+      setItem(storageKey, value);
+    });
+    const { entries } = readChatOutboxRecovery(state());
+    expect(entries.map((entry) => entry.session)).toEqual([session, separate.session]);
+    expect(attempts).toBe(failAt);
+    failing.mockRestore();
+  } else {
+    expect(listStoredChatOutboxes(state())).toEqual([]);
+  }
+  expect(sessionStorage.getItem(accountStore.key)).toBe(originalAccount);
+  if (failAt === 2) {
+    expect(readStoredOutboxStore(sessionStorage, sharedStore).recovery).toEqual({ separate });
+  } else {
+    expect(sessionStorage.getItem(sharedStore.key)).toBe(originalLegacy);
+  }
+  const { entries } = expectStableRecovery();
+  expect(entries.map((item) => item.session)).toEqual([
+    { ...session, queue: [{ ...protectedInterrupt, attachmentPayload }, ordinary] },
+    separate.session,
+  ]);
+  expect(
+    Object.values(readStoredOutboxStore(sessionStorage, accountStore).recovery).map(
+      (item) => item.session,
+    ),
+  ).toEqual([
+    { ...session, queue: [ordinary] },
+    { updatedAt: 1, queue: [{ ...protectedInterrupt, attachmentPayload }] },
+  ]);
+  expect(entries[0]?.id).toBe(transferId);
+  expect(readStoredOutboxStore(sessionStorage, sharedStore).recovery).toEqual({ separate });
+});
+
+it("refuses conflicting transfer copies without rewriting either archive", () => {
+  const entries = [mixed, { ...mixed, session: { ...mixed.session, draft: "Different" } }];
+  const stores = [accountStore, sharedStore];
+  for (const [index, target] of stores.entries()) {
+    writeStoredOutboxStore(sessionStorage, target, {
+      ...base,
+      recovery: { [transferId]: entries[index]! },
+    });
+  }
+  const saved = () => stores.map((target) => sessionStorage.getItem(target.key));
+  const before = saved();
+  expect(() => readChatOutboxRecovery(state())).toThrow(/conflicting outbox recovery transfer/i);
+  expect(saved()).toEqual(before);
+});
+
+it("keeps collision-named archives when separating a captured Interrupt", () => {
+  const second = { ...separate, session: { updatedAt: 3, draft: "Second unrelated" } };
+  const retained = { "interrupt:archive": separate, "interrupt:interrupt:archive": second };
+  writeStoredOutboxStore(sessionStorage, accountStore, {
+    ...base,
+    recovery: { archive: mixed, ...retained },
+  });
+  const { entries } = expectStableRecovery();
+  expect(entries.map((item) => item.session)).toEqual([
+    { ...mixed.session, queue: [protectedInterrupt, ordinary] },
+    separate.session,
+    second.session,
+  ]);
+  expect(readStoredOutboxStore(sessionStorage, accountStore).recovery).toMatchObject(retained);
+});
+
+it("keeps foreign rows private without claiming shared Interrupts of unknown ownership", () => {
+  const foreign = { ...interrupt, id: "foreign", storageScope: originalScope("another-owner") };
+  const unknown = { ...interrupt, storageScope: undefined };
+  const payload = { key: "other", tabId: "tab", recoveryScope: "another-owner" };
+  const hidden = { ...mixed, session: { ...mixed.session, queue: [interrupt, foreign] } };
+  const shared = { ...mixed, session: { ...mixed.session, queue: [unknown] } };
+  const other = {
+    ...mixed,
+    session: { updatedAt: 2, queue: [{ ...unknown, attachmentPayload: payload }] },
+  };
+  writeStoredOutboxStore(sessionStorage, accountStore, {
+    ...base,
+    recovery: { hidden, separate, other },
+  });
+  writeStoredOutboxStore(sessionStorage, sharedStore, { ...base, recovery: { shared } });
+  const original = sessionStorage.getItem(sharedStore.key);
+  const { entries } = expectStableRecovery();
+  expect(entries.map((item) => item.session)).toEqual([separate.session, shared.session]);
+  expect(sessionStorage.getItem(sharedStore.key)).toBe(original);
+  const saved = readStoredOutboxStore(sessionStorage, accountStore).recovery;
+  expect(saved.hidden?.session).toEqual({
+    ...hidden.session,
+    queue: [protectedInterrupt, foreign],
+  });
+  expect(saved.other).toEqual(other);
+});
+
+it.each([
+  ["account", accountStore, interrupt],
+  ["already protected", accountStore, protectedInterrupt],
+  ["legacy archive", sharedStore, interrupt],
+] as const)("defers a mixed archive split at the 80-row limit: %s", (_label, target, row) => {
+  const archive = { ...mixed, session: { ...mixed.session, queue: [row, ordinary] } };
+  const others = Object.fromEntries(
+    Array.from({ length: 79 }, (_, i) => [
+      "other-" + i,
+      { ...mixed, session: { updatedAt: i, draft: "Unrelated " + i } },
+    ]),
+  );
+  writeStoredOutboxStore(sessionStorage, target, { ...base, recovery: { archive, ...others } });
+  const original = sessionStorage.getItem(target.key);
+  const result = expectStableRecovery();
+  expect(result.blocked).toBe(true);
+  expect(result.entries).toHaveLength(80);
+  expect(result.entries[0]?.session).toEqual(archive.session);
+  expect(sessionStorage.getItem(target.key)).toBe(original);
+  const store = readStoredOutboxStore(sessionStorage, target);
+  delete store.recovery["other-78"];
+  writeStoredOutboxStore(sessionStorage, target, store);
+  const resumed = expectStableRecovery();
+  expect(resumed.blocked).toBe(false);
+  expect(resumed.entries).toHaveLength(79);
+  expect(Object.keys(readStoredOutboxStore(sessionStorage, target).recovery)).toHaveLength(80);
+  expect(resumed.entries.flatMap((entry) => entry.session.queue ?? [])).toEqual([
+    protectedInterrupt,
+    ordinary,
+  ]);
+  expect(
+    resumed.entries.filter((entry) => entry.session.draft?.startsWith("Unrelated")),
+  ).toHaveLength(78);
+});
+
+function rejectGrowth(target: typeof accountStore) {
+  const write = sessionStorage.setItem.bind(sessionStorage);
+  return vi.spyOn(sessionStorage, "setItem").mockImplementation((storageKey, value) => {
+    const limit = sessionStorage.getItem(storageKey)?.length ?? 0;
+    if (storageKey === target.key && value.length > limit) {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    }
+    write(storageKey, value);
+  });
+}
+
+it("keeps the queue readable and holds an Interrupt until its v4 protection persists", () => {
+  const pending = { ...interrupt, sendState: "waiting-idle" as const, sendAttempts: 0 };
+  seedTab({ a: { queue: [pending, ordinary] }, b: { draft: "Other draft" } });
+  const original = sessionStorage.getItem(accountStore.key);
+  const blocked = rejectGrowth(accountStore);
+  expect(listStoredChatOutboxes(state())).toMatchObject([
+    { queue: [{ ...pending, sendState: "held" }, ordinary] },
+  ]);
+  expect(blocked).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem(accountStore.key)).toBe(original);
+  blocked.mockRestore();
+  const saved = { ...pending, storageScope: protectedInterrupt.storageScope };
+  expect(listStoredChatOutboxes(state())).toMatchObject([{ queue: [saved, ordinary] }]);
+  const store = readStoredOutboxStore(sessionStorage, accountStore);
+  expect(store.sessions[storedKey("a")]?.queue).toMatchObject([saved, ordinary]);
+  expect(store.sessions[storedKey("b")]?.draft).toBe("Other draft");
+});
+
+it.each([
+  ["account", accountStore, sharedStore],
+  ["shared", sharedStore, accountStore],
+] as const)("keeps both v4 archives readable when %s protection cannot fit", (_, target, peer) => {
+  writeStoredOutboxStore(sessionStorage, target, { ...base, recovery: { archive: mixed } });
+  writeStoredOutboxStore(sessionStorage, peer, { ...base, recovery: { separate } });
+  const bytes = () => [target, peer].map((store) => sessionStorage.getItem(store.key));
+  const original = bytes();
+  const blocked = rejectGrowth(target);
+  const { entries } = readChatOutboxRecovery(state());
+  expect(entries.map((entry) => entry.session)).toEqual(
+    target === accountStore ? [mixed.session, separate.session] : [separate.session, mixed.session],
+  );
+  expect(blocked).toHaveBeenCalledOnce();
+  expect(bytes()).toEqual(original);
+  blocked.mockRestore();
+  expect(expectStableRecovery().entries.flatMap((entry) => entry.session.queue ?? [])).toEqual([
+    protectedInterrupt,
+    ordinary,
+  ]);
+});
+
+it.each(["queue", "recovery"])("protects existing Interrupts on upgrade via %s", (first) => {
+  const row = interrupt;
+  const other = { ...row, id: "other", storageScope: originalScope("another-owner") };
+  const target = storageTargetForComposer(state());
+  const session = { updatedAt: 1, queue: [row, other] };
+  const entry = { sourceScopeKey: storedKey("b"), sourceVersion: 4, session } as const;
+  const transfer = "transfer:" + JSON.stringify([owner.recoveryScope, "legacy-recovery:claim"]);
+  const claim = { ...entry, session: { ...session, queue: [row] } };
+  const legacy = storageTargetForGateway(gatewayUrl);
+  const staged = {
+    version: 4 as const,
+    gatewayOwner: gatewayUrl,
+    sessions: {},
+    recovery: { [transfer]: claim },
+  };
+  writeStoredOutboxStore(sessionStorage, legacy, staged);
+  writeStoredOutboxStore(sessionStorage, target, {
+    version: 4,
+    gatewayOwner: gatewayUrl,
+    sessions: { [storedKey("a")]: session },
+    recovery: { b: entry, [transfer]: claim },
+  });
+  const write = vi.spyOn(sessionStorage, "setItem");
+  const saved = protectedInterrupt;
+  const recovered = () => readChatOutboxRecovery(state()).entries;
+  if (first === "recovery") {
+    expect(recovered()).toMatchObject([{ session: { queue: [saved] } }]);
+  }
+  expect(listStoredChatOutboxes(state())[0]?.queue).toMatchObject([saved]);
+  const read = () => readStoredOutboxStore(sessionStorage, storageTargetForComposer(state()));
+  expect(read().sessions[storedKey("a")]?.queue).toMatchObject([saved, other]);
+  expect(recovered()).toMatchObject([{ id: transfer, session: { queue: [saved] } }]);
+  expect(read().recovery.b?.session.queue).toMatchObject([saved, other]);
+  expect(read().recovery[transfer]).toEqual({
+    ...claim,
+    session: { ...claim.session, queue: [saved] },
+  });
+  expect(readStoredOutboxStore(sessionStorage, legacy).recovery[transfer]).toBeUndefined();
+  expect(write).toHaveBeenCalledTimes(2);
+  write.mockClear();
+  expect(listStoredChatOutboxes(state())[0]?.queue).toMatchObject([saved]);
+  expect(recovered()).toMatchObject([{ id: transfer, session: { queue: [saved] } }]);
+  expect(write).not.toHaveBeenCalled();
 });
 
 it("scrubs old private failure markers without removing submitted or ordinary recovery", () => {

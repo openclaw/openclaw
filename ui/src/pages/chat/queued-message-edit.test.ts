@@ -6,11 +6,14 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { AgentsListResult } from "../../api/types.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
   captureChatOutboxAdmission as captureAdmission,
   storageTargetForComposer,
 } from "../../lib/chat/outbox-store.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
@@ -24,7 +27,10 @@ import {
   renderComposerInto,
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
-import { reloadChatDocumentStorage } from "./chat-delivery-attachments.test-support.ts";
+import {
+  createStagedAttachment,
+  reloadChatDocumentStorage,
+} from "./chat-delivery-attachments.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
 import {
@@ -49,6 +55,7 @@ import {
 import { handleSendChat } from "./chat-send-submit.ts";
 import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
+import { prepareOutboxPayload } from "./outbox-payloads.ts";
 import {
   activeQueuedMessageEdit as activeEdit,
   beginQueuedMessageEdit as beginEdit,
@@ -445,6 +452,200 @@ it("keeps the screenshot and reply without restoring the deleted page descriptio
   expect(replacement?.replyToId).toBe("reply-source");
   expect(attachmentDataUrl(kept)).not.toBeNull();
 });
+
+it("preserves a paused Interrupt draft and its attachment after reload without sending", async () => {
+  const review = {
+    id: "provider-review",
+    runId: "active-run",
+    canContinue: true,
+    explanation: "Review the request.",
+  };
+  const row = {
+    key: SESSION_KEY,
+    kind: "direct" as const,
+    sessionId: "original-session",
+    updatedAt: 1,
+    providerReview: review,
+  };
+  const { host, sendRequest } = sendFixture([{ id: "before", text: "Before", createdAt: 1_000 }], {
+    currentSessionId: row.sessionId,
+    chatDisplayedLeafEntryId: "original-leaf",
+  });
+  host.sessionsResult = sessionsResult([row], 1);
+  const attachment = createStagedAttachment("saved-attachment");
+  const draft: ChatQueueItem = {
+    id: "paused-draft",
+    text: "Original draft",
+    createdAt: 2_000,
+    orderKey: 2_000,
+    sessionKey: SESSION_KEY,
+    routingSessionKey: SESSION_KEY,
+    agentId: "main",
+    sessionId: row.sessionId,
+    expectedLeafEntryId: "original-leaf",
+    replyToId: "original-reply",
+    sendRunId: "original-delivery",
+    sendAttempts: 0,
+    sendState: "held",
+    queueMode: "interrupt",
+    offlineTarget: "captured",
+    storageScope: outboxStorageScope(host, true),
+    attachments: [attachment],
+  };
+  const prepared = await prepareOutboxPayload(host, draft);
+  if (prepared.status !== "ready" || !prepared.update.attachmentPayload) {
+    throw new Error("Expected a durable attachment payload");
+  }
+  const reference = prepared.update.attachmentPayload;
+  expect(
+    admitForSession(host, captureAdmission(host, SESSION_KEY, "main"), {
+      ...draft,
+      ...prepared.update,
+    }),
+  ).toBe(true);
+  expect(
+    admitForSession(host, captureAdmission(host, SESSION_KEY, "main"), {
+      id: "after",
+      text: "After",
+      createdAt: 3_000,
+      sessionKey: SESSION_KEY,
+      sendState: "held",
+    }),
+  ).toBe(true);
+
+  startEdit(host, draft.id, "Edited during review");
+  expect(host.chatQueuedEdit?.id).toBe(draft.id);
+  await submitQueuedEdit(host);
+  expect(host).toMatchObject({ chatQueuedEdit: null, chatError: null });
+  const saved = listOutboxes(host)[0]?.queue;
+  expect(saved?.map((item) => item.id)).toEqual(["before", draft.id, "after"]);
+  expect(saved?.[1]).toMatchObject({
+    ...draft,
+    text: "Edited during review",
+    attachmentPayload: reference,
+    attachments: [{ id: attachment.id, fileName: "brief.pdf", mimeType: "application/pdf" }],
+  });
+  expect(sendRequest).not.toHaveBeenCalled();
+  expect(requestCalls(host.request, "chat.history")).toHaveLength(0);
+
+  reloadChatDocumentStorage([attachment]);
+  const { host: restored, sendRequest: restoredSend } = sendFixture([], {
+    currentSessionId: row.sessionId,
+    chatDisplayedLeafEntryId: "original-leaf",
+  });
+  restored.sessionsResult = sessionsResult([row], 1);
+  expect(listOutboxes(restored)[0]?.queue).toEqual(saved);
+  const payload = await payloadRead.readOutboxPayload(
+    {
+      tabId: reference.tabId,
+      gatewayOwner: storageTargetForComposer(restored).gatewayOwner,
+      recoveryScope: "test-recovery-scope",
+      queueId: draft.id,
+    },
+    reference,
+  );
+  if (payload.status !== "ready") {
+    throw new Error("Expected the saved attachment after reload");
+  }
+  expect(await payload.value[0]!.blob.text()).toBe("%PDF-1.4\n");
+  await resumeStoredChatOutboxes(restored);
+  await vi.waitFor(() => {
+    const restoredAttachment = restored.chatQueue.find((item) => item.id === draft.id)
+      ?.attachments?.[0];
+    expect(restoredAttachment && attachmentDataUrl(restoredAttachment)).toBe(
+      "data:application/pdf;base64,JVBERi0xLjQK",
+    );
+  });
+  expect(beginEdit(restored, draft.id)).toBe("started");
+  expect(restored.chatQueuedEdit?.draftText).toBe("Edited during review");
+  const release = createDeferred();
+  const pendingRead = vi
+    .spyOn(payloadRead, "readOutboxPayload")
+    .mockImplementationOnce(async () => {
+      await release.promise;
+      return { status: "failed", reason: "missing" };
+    });
+  try {
+    peerFor(restored);
+    await vi.waitFor(() => expect(pendingRead).toHaveBeenCalledOnce());
+    release.resolve();
+    await vi.waitFor(() =>
+      expect(listOutboxes(restored)[0]?.queue[1]?.attachmentStorageError).toBe("missing"),
+    );
+    updateEdit(restored, "A further correction");
+    await submitQueuedEdit(restored);
+    expect(restored.chatQueuedEdit?.draftText).toBe("A further correction");
+    expect(restored.chatError).toContain("The queued message changed.");
+    expect(listOutboxes(restored)[0]?.queue[1]).toMatchObject({
+      text: "Edited during review",
+      attachmentPayload: reference,
+      attachmentStorageError: "missing",
+    });
+    reloadChatDocumentStorage([]);
+    expect(listOutboxes(restored)[0]?.queue[1]?.attachmentStorageError).toBe("missing");
+  } finally {
+    release.resolve();
+  }
+  expect(restoredSend).not.toHaveBeenCalled();
+  expect(requestCalls(restored.request, "chat.history")).toHaveLength(0);
+});
+
+it.each(["attempt", "destination", "text"] as const)(
+  "keeps a paused Interrupt edit when a concurrent %s changes its source",
+  async (changed) => {
+    const { host, sendRequest } = sendFixture([
+      {
+        id: "captured",
+        text: "Original draft",
+        sessionKey: SESSION_KEY,
+        routingSessionKey: SESSION_KEY,
+        agentId: "main",
+        sessionId: "original-session",
+        expectedLeafEntryId: "original-leaf",
+        sendRunId: "original-delivery",
+        sendAttempts: 0,
+        sendState: "held",
+        queueMode: "interrupt",
+        offlineTarget: "captured",
+      },
+    ]);
+    host.sessionsResult = sessionsResult(
+      [
+        {
+          key: SESSION_KEY,
+          kind: "direct",
+          sessionId: "original-session",
+          updatedAt: 1,
+          providerReview: { id: "review", runId: "run", canContinue: true, explanation: "Paused" },
+        },
+      ],
+      1,
+    );
+    startEdit(host, "captured", "My unsaved correction");
+    const peer = peerFor(host);
+    const update =
+      changed === "attempt"
+        ? { sendAttempts: 1, sendRequestStartedAtMs: 42, sendState: "sending" as const }
+        : changed === "destination"
+          ? { expectedLeafEntryId: "other-leaf" }
+          : { text: "Newer saved text" };
+    expect(
+      updateQueuedMessage(peer, "captured", (item) => ({ ...item, ...update })),
+    ).not.toBeNull();
+    await submitQueuedEdit(host);
+    expect(host.chatQueuedEdit?.draftText).toBe("My unsaved correction");
+    expect(host.chatError).toContain("The queued message changed. Your edit is still here.");
+    const saved = listOutboxes(host)[0]?.queue[0];
+    expect(saved).toMatchObject({
+      id: "captured",
+      text: changed === "text" ? "Newer saved text" : "Original draft",
+      sendAttempts: changed === "attempt" ? 1 : 0,
+      expectedLeafEntryId: changed === "destination" ? "other-leaf" : "original-leaf",
+    });
+    expect(sendRequest).not.toHaveBeenCalled();
+    expect(requestCalls(host.request, "chat.history")).toHaveLength(0);
+  },
+);
 
 it("retains the source after a failed replacement write", async () => {
   const { host } = queueHost([{}, {}, {}]);

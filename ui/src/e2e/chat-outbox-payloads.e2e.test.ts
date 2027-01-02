@@ -531,6 +531,8 @@ suite.define(() => {
         "first send run id",
       );
       await gateway.resolveDeferred("chat.send");
+      const activeLeafEntryId = `mock-user:${firstRunId}`;
+      await gateway.setSessionRow({ ...(await gateway.getSessionRow("main")), activeLeafEntryId });
       await gateway.emitChatFinal({
         runId: firstRunId,
         text: "Mock Gateway: first message completed.",
@@ -539,6 +541,7 @@ suite.define(() => {
       const next = await gateway.waitForRequest("chat.send", { after: 1 });
       const nextParams = requireRecord(next.params);
       expect(nextParams.message).toBe("Mock Gateway: newer input must survive");
+      expect(nextParams.expectedLeafEntryId).toBe(activeLeafEntryId);
       expect(nextParams).not.toHaveProperty("attachments");
       expect(requireString(nextParams.idempotencyKey, "second send run id")).not.toBe(firstRunId);
     }));

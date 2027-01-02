@@ -3,12 +3,17 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
+import * as draftDatabase from "../../lib/chat/control-ui-database.runtime.ts";
 import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
-import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
+import {
+  notifyStoredChatOutboxChanges,
+  storageTargetForGateway,
+} from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { PaneOutboxRecovery as RecoveryLoader } from "./chat-outbox-recovery-loader.tsx";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 
@@ -244,4 +249,38 @@ it("keeps recovery discovery, errors and receipt retirement live while its rows 
   expect(current.request).not.toHaveBeenCalled();
   expect(retired.request).not.toHaveBeenCalled();
   expect(delivered.request).not.toHaveBeenCalled();
+});
+
+it("publishes new tab recovery while the empty pane waits for draft storage", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const { host, request } = createHost("recovery-opening");
+  const checking = createDeferred<boolean>();
+  const presence = vi
+    .spyOn(draftDatabase, "hasStoredComposerDrafts")
+    .mockReturnValueOnce(checking.promise);
+  const restored = vi.fn();
+  const view = mountSolid(RecoveryLoader, {
+    state: host,
+    identity: host.settings.gatewayUrl,
+    onRestored: restored,
+  });
+  document.body.append(view.container);
+  try {
+    await waitForSolid(() => expect(presence).toHaveBeenCalled());
+    expect(view.container.querySelector(".chat-outbox-recovery-row")).toBeNull();
+    seedRecovery(host, "Independent tab input");
+    notifyStoredChatOutboxChanges();
+    await waitForSolid(() => expect(view.container.textContent).toContain("Independent tab input"));
+    checking.resolve(false);
+    await checking.promise;
+    await vi.dynamicImportSettled();
+    expect(view.container.querySelectorAll(".chat-outbox-recovery-row")).toHaveLength(1);
+    expect(restored).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    checking.resolve(false);
+    view.dispose();
+    presence.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });

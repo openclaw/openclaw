@@ -401,7 +401,7 @@ export function applyChatPendingInputs(
       view.request = undefined;
     }
     if (view.before === undefined) {
-      if (view.request?.kind === "refresh") {
+      if (view.request?.kind === "refresh" && view.request.refreshAfterRequest !== "queue") {
         view.request = undefined;
       }
       view.page = displayPage;
@@ -435,29 +435,34 @@ export function publishPendingInputs(
 export async function requestPendingInputPage(
   state: ChatState,
   before: number | undefined,
-  kind: PendingInputRequest["kind"] | "after-steer",
+  kind: PendingInputRequest["kind"] | "after-steer" | "queue",
   history?: PendingInputHistory,
 ): Promise<void> {
   const view = getChatPendingInputs(state);
   const client = state.client;
-  if (!view || !client || !state.connected) {
+  if (!view || !client || !state.connected || (kind === "queue" && view.ownOnly)) {
     return;
   }
-  const active = view.request;
+  const active =
+    view.request && ownsPendingInputRequest(state, view, view.request) ? view.request : undefined;
   const replacesBackground = kind === "navigation" || kind === "after-steer";
-  if (
-    active &&
-    ownsPendingInputRequest(state, view, active) &&
-    (active.kind === "navigation" || !replacesBackground)
-  ) {
-    if (kind === "after-steer" || (kind === "refresh" && active.kind === "discovery")) {
-      active.refreshAfterRequest = true;
+  if (active && (active.kind === "navigation" || !replacesBackground)) {
+    if (kind === "queue" && (active.observeHistory || active.before !== undefined)) {
+      active.refreshAfterRequest = "queue";
+    } else if (kind === "after-steer" || (kind === "refresh" && active.kind === "discovery")) {
+      active.refreshAfterRequest ??= "refresh";
     }
     return;
   }
+  const pageKind = kind === "queue" ? (view.before === undefined ? "refresh" : "discovery") : kind;
   const request: PendingInputRequest = {
-    before,
-    kind: kind === "after-steer" ? "refresh" : kind,
+    before: kind === "queue" ? undefined : before,
+    kind: pageKind === "after-steer" ? "refresh" : pageKind,
+    queueRefresh: kind === "queue",
+    refreshAfterRequest:
+      before !== undefined && (active?.queueRefresh || active?.refreshAfterRequest === "queue")
+        ? "queue"
+        : undefined,
     client,
     connectionEpoch: state.connectionEpoch,
   };
@@ -477,10 +482,10 @@ export async function requestPendingInputPage(
     }
   } finally {
     if (view.request === request) {
-      const refresh = request.refreshAfterRequest && current();
+      const refresh = current() && request.refreshAfterRequest;
       view.request = undefined;
       if (refresh) {
-        void requestPendingInputPage(state, view.before, "refresh");
+        void requestPendingInputPage(state, view.before, refresh);
       }
       if (getChatPendingInputs(state) === view) {
         chatRunPresentation(state).publish();

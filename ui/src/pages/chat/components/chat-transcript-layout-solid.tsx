@@ -356,6 +356,9 @@ export class ChatTranscriptRenderer {
     }
     this.commit();
     next.scrollElementRef(this.element);
+    if (!this.element.isConnected) {
+      onSettled(() => next.scrollElementRef(this.element));
+    }
     return this.element;
   }
 

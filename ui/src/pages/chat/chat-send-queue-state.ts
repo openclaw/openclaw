@@ -1,5 +1,7 @@
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { t } from "../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
+import { isCapturedInterrupt } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
@@ -9,8 +11,10 @@ import {
 } from "../../lib/chat/outbox-store-codec.ts";
 import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import { isCompletedAssistantReply } from "./chat-assistant-reply.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
+  chatHistoryRequests,
   getAcceptedChatHistorySession,
   getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
@@ -136,6 +140,7 @@ export function waitForQueuedChatHistory(
   | Promise<
       | { item: ChatQueueItem; expectedLeafEntryId: string | null | undefined }
       | "storage-failed"
+      | false
       | null
     >
   | undefined {
@@ -151,7 +156,16 @@ export function waitForQueuedChatHistory(
     return undefined;
   }
   const history = getChatHistoryLoadState(host);
-  const branchChange = options?.refreshTarget && pendingChatBranchChange(host);
+  const interrupt = options?.interrupted;
+  if (interrupt?.branch.get(item.id)) {
+    interrupt.branch.set(item.id, null);
+  }
+  const subscription = interrupt && chatHistoryRequests(host).subscriptionReady;
+  const snapshot =
+    interrupt &&
+    loadChatHistory(host, { reconcileBeforeSend: true, snapshot: { busy: interrupt.busy } });
+  const verification = interrupt?.busy && getChatHistoryLoadState(host);
+  const branchChange = snapshot || (options?.refreshTarget && pendingChatBranchChange(host));
   const retryRead =
     item.retryLifecycleRevision !== undefined &&
     item.sendAttempts &&
@@ -189,9 +203,89 @@ export function waitForQueuedChatHistory(
       !ownsTarget() ||
       !current ||
       !sameQueuedDeliveryVersion(current, item) ||
-      isQueuedMessageBeingEdited(host, item.id)
+      isQueuedMessageBeingEdited(host, item.id) ||
+      (interrupt && !interrupt.branch.has(item.id))
     ) {
       return null;
+    }
+    if (interrupt && options) {
+      const { runId, branch, busy, replyId, revision } = interrupt;
+      const onBranch = () =>
+        chatHistoryRequests(host).interruptRetries === branch &&
+        branch.has(item.id) &&
+        !pendingChatBranchChange(host);
+      const { sessionInfo: info, messages } = typeof loaded === "object" ? loaded : {};
+      const { chatRunId: run, chatDisplayedLeafEntryId: leaf } = host;
+      const { sessionId, activeRunIds: ids, hasActiveRun, activeLeafEntryId: tip } = info ?? {};
+      const inSession = () =>
+        host.sessions === sessions &&
+        host.currentSessionId === sessionId &&
+        getAcceptedChatHistorySession(host)?.lifecycleRevision === revision;
+      const original =
+        sessionId &&
+        sessionId === item.sessionId &&
+        info?.lifecycleRevision === revision &&
+        inSession();
+      const idle = !run && hasActiveRun === false && !ids?.length;
+      const active = run === runId && ids?.length === 1 && ids[0] === run && hasActiveRun !== false;
+      let anchor: string | null | undefined;
+      for (let i = original && (idle || (!busy && active)) ? messages?.length : 0; i;) {
+        const message = messages?.[--i];
+        const id = readSessionMessageIdentity(message);
+        if (id?.runId !== runId || id.isImported) {
+          continue;
+        }
+        if (idle ? id.role !== "assistant" : id.id !== leaf || tip !== leaf) {
+          continue;
+        }
+        const done = info?.lastRunId === runId && info.status === "done";
+        if (
+          !idle ||
+          (info?.silentReplyRunId !== runId &&
+            (revision || tip === id.id) &&
+            (!replyId || replyId === id.id) &&
+            isCompletedAssistantReply(message, runId, done || Boolean(replyId)))
+        ) {
+          anchor = id.id;
+        }
+        break;
+      }
+      if (!anchor || !isCapturedInterrupt(current) || !onBranch()) {
+        const write = deliveryStateWriter(host, options.storageMode ?? "durable", item.id);
+        const retry = onBranch() && (!sessionId || (original && !idle && (busy || !ids?.length)));
+        if (retry) {
+          branch.set(item.id, { runId, busy, replyId, revision });
+          const read = getChatHistoryLoadState(host);
+          const transient = !loaded && read.phase === "failed" && read.retryable;
+          const superseded =
+            !loaded &&
+            verification?.phase === "in-flight" &&
+            verification.refresh &&
+            getAcceptedChatHistorySession(host)?.lifecycleRevision === revision;
+          const waiting =
+            original || ((transient || superseded) && host.currentSessionId === item.sessionId);
+          if (waiting && isCapturedInterrupt(current) && options.retryGuard) {
+            if (busy) {
+              options.retryGuard.awaitingIdle = true;
+              return null;
+            }
+            if (transient && interrupt.retryAfterMs !== undefined) {
+              options.retryGuard.interruptDelayMs = interrupt.retryAfterMs;
+              return null;
+            }
+          }
+        }
+        const error = t(retry ? "chat.sendErrors.unverified" : "chat.sendErrors.activeLeafChanged");
+        return write("held", error) ? (false as const) : ("storage-failed" as const);
+      }
+      if (idle) {
+        interrupt.replyId = anchor;
+      }
+      interrupt.subscription = subscription;
+      const atLeaf = () => host.chatRunId === run && host.chatDisplayedLeafEntryId === leaf;
+      options.canDispatch = () =>
+        connectionIsCurrent() && ownsTarget() && inSession() && onBranch() && atLeaf();
+      return { item: current, expectedLeafEntryId: anchor };
     }
     if (!loaded) {
       if (branchChange) {
@@ -208,6 +302,7 @@ export function waitForQueuedChatHistory(
     const ready =
       current.queueMode &&
       !current.replacesQueued &&
+      !isCapturedInterrupt(current) &&
       current.sendState !== "failed" &&
       !current.sendAttempts &&
       session?.hasActiveRun === false &&
@@ -244,11 +339,19 @@ export function deliveryStateWriter(
   host: ChatHost,
   storageMode: QueuedChatStorageMode,
   id: string,
+  beforeAttempt?: ChatQueueItem,
 ) {
   return (sendState: ChatQueueItem["sendState"], sendError?: string) =>
-    updateQueuedSendItem(host, storageMode, id, (item) =>
-      item.sendState === "held" ? item : { ...item, sendError, sendState },
-    );
+    updateQueuedSendItem(host, storageMode, id, (item) => {
+      if (item.sendState === "held" && !(isCapturedInterrupt(item) && sendState === "held")) {
+        return item;
+      }
+      if (sendState === "failed" && isCapturedInterrupt(item)) {
+        const { sendAttempts, sendRequestStartedAtMs } = beforeAttempt ?? item;
+        return { ...item, sendAttempts, sendRequestStartedAtMs, sendError, sendState: "held" };
+      }
+      return { ...item, sendError, sendState };
+    });
 }
 
 export function finishChatDeliveryAdmission(
@@ -295,11 +398,16 @@ export function finishChatDeliveryAdmission(
       routingSessionKey,
       options?.routingSessionKey,
     );
+  const interrupt = options?.interrupted && !hasAttemptedChatDelivery(current);
+  if (isCapturedInterrupt(current) && !(interrupt && options?.canDispatch?.())) {
+    const key = current.sendAttempts ? "chat.queue.checkReceipt" : "chat.queue.destinationMismatch";
+    return setState("held", t(key)) ? "pending" : storageFailed();
+  }
   if (!hasValidQueuedRoutingSessionKey(current, scope)) {
     return setState("held", t("chat.queue.destinationMismatch")) ? "pending" : storageFailed();
   }
   if (
-    current.sendState === "held" ||
+    (current.sendState === "held" && !(interrupt && sameQueuedDeliveryVersion(current, item))) ||
     isQueuedMessageBeingEdited(host, current.id) ||
     isChatQueueItemPaused(host, scope, current)
   ) {
@@ -402,6 +510,14 @@ export async function settleDeliverySettings(
   let barrierWriteFailed = false;
 
   while (pendingSettings && !consumed.has(pendingSettings)) {
+    if (options?.interrupted) {
+      if (!(await pendingSettings)) {
+        return "pending";
+      }
+      consumed.add(pendingSettings);
+      pendingSettings = getPendingChatPickerPatch(host, route, item.agentId);
+      continue;
+    }
     if (current?.sendState === "held") {
       return "pending";
     }

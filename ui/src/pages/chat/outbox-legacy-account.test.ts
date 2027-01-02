@@ -3,6 +3,7 @@ import { assert, beforeEach, expect, it, vi } from "vitest";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import * as durableStore from "../../lib/chat/composer-draft-store.runtime.ts";
+import * as database from "../../lib/chat/control-ui-database.runtime.ts";
 import {
   captureChatOutboxRecoveryDestination as destinationFor,
   restoreChatOutboxRecovery as restore,
@@ -36,6 +37,7 @@ import {
   admitStoredChatComposerQueueItemResult as admit,
   updateStoredChatComposerQueueItems,
 } from "./composer-queue-persistence.ts";
+import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
 useMockCleanup({ unstubGlobals: true });
@@ -299,6 +301,52 @@ it("never exposes or overwrites another account's text draft and queue", () => {
   expect(persist(bob)).toBe(true);
   expect(snapshot(alice)).toMatchObject({ draft: "private draft", queue: [{ id: "alice" }] });
 });
+
+it.each([false, true])(
+  "recovers the attachment or reports failure when the initial draft read fails (persistent: %s)",
+  async (persistent) => {
+    installOutboxBrowserStorage();
+    const { host } = fixture();
+    const persistence = new ChatComposerPersistence(() => host);
+    const scope = persistence.durableScope!;
+    const text = "Saved caption";
+    const mimeType = "text/plain";
+    const blob = new Blob(["hi"], { type: mimeType });
+    expect(
+      await durableStore.writeDurableComposerDraft(
+        scope,
+        { text, revision: 1, attachments: [{ blob, mimeType, fileName: "note.txt" }] },
+        { expectedRevision: 0, writeId: "saved" },
+      ),
+    ).toMatchObject({ status: "persisted" });
+    const initial = vi
+      .spyOn(database, "readStoredComposerRecord")
+      .mockRejectedValueOnce(new Error("Read failed"));
+    const fallback = vi.spyOn(durableStore, "prepareDurableComposerRecovery");
+    if (persistent) {
+      fallback.mockResolvedValueOnce({ status: "storage-failed" });
+    }
+    try {
+      persistence.start();
+      await persistence.restoring;
+      expect(initial).toHaveBeenCalledOnce();
+      expect(fallback).toHaveBeenCalledWith(scope);
+      if (persistent) {
+        expect(host.chatError).toContain("Couldn’t access your saved messages.");
+        expect(host.chatMessage).toBe("");
+        return;
+      }
+      expect(host.chatError).toBeFalsy();
+      expect(host).toMatchObject({
+        chatMessage: text,
+        chatAttachments: [{ fileName: "note.txt", dataUrl: "data:text/plain;base64,aGk=" }],
+      });
+      expect(host.request).not.toHaveBeenCalled();
+    } finally {
+      persistence.stop();
+    }
+  },
+);
 
 it("restores account text and attachment drafts before any connection", async () => {
   expect(persist(accountState())).toBe(true);

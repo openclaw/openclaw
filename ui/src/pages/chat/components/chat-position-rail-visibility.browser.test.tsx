@@ -4,6 +4,7 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
+import { renderReadyRows } from "../test-helpers/chat-transcript-native.tsx";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { ChatTranscriptHost } from "./chat-transcript-host.ts";
 
@@ -90,6 +91,7 @@ it("seeds the native observer's zero-area, edge-touching, and horizontal clippin
 
 it("reveals the transcript when its rail mounts during a pending session update", async () => {
   const session = new ChatTranscriptHost(() => {});
+  session.connect();
   const details = Promise.withResolvers<string>();
   const [messageId, setMessageId] = createSignal("first");
   const [revealed, setRevealed] = createSignal(false);
@@ -109,7 +111,9 @@ it("reveals the transcript when its rail mounts during a pending session update"
         <span>{title()}</span>
         {revealed() ? (
           <>
-            <p>Transcript message</p>
+            {renderReadyRows(session, [
+              { kind: "content", key: "message", content: <p>Transcript message</p> },
+            ])}
             <ChatPositionRail positions={positions()} transcript={session} />
           </>
         ) : (
@@ -127,11 +131,13 @@ it("reveals the transcript when its rail mounts during a pending session update"
   flush();
   setRevealed(true);
   flush();
+  await Promise.resolve();
   details.resolve("Second conversation");
 
   await waitForSolid(() => {
     expect(view.queryByText("Loading conversation")).toBeNull();
     expect(view.getByText("Transcript message")).toBeTruthy();
+    expect(getComputedStyle(view.getByText("Transcript message")).visibility).toBe("visible");
     expect(view.container.querySelector('[data-position-marker-id="second"]')).not.toBeNull();
   });
 });

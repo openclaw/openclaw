@@ -4,7 +4,9 @@ import {
   DEFAULT_MAIN_KEY,
   parseAgentSessionKey,
 } from "../sessions/session-key.ts";
+import { isCapturedInterrupt } from "./chat-queue-order.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
+import { recordingTarget } from "./recording-target.ts";
 
 export type ComposerStorageTarget = {
   key: string;
@@ -37,23 +39,33 @@ type RecoveryHost = {
   connected?: boolean;
   settings?: { gatewayUrl?: string | null };
 };
-export function outboxStorageScopeKey(host: RecoveryHost, owner: string): string {
-  return JSON.stringify([host.settings?.gatewayUrl?.trim() || "default", owner]);
+function scopeKey(host: RecoveryHost, owner: string, interrupt?: boolean): string {
+  const gateway = host.settings?.gatewayUrl?.trim() || "default";
+  return JSON.stringify(interrupt ? [gateway, owner, "interrupt"] : [gateway, owner]);
 }
 
-export function outboxStorageScope(host: RecoveryHost): string | undefined {
+export function outboxStorageScope(host: RecoveryHost, interrupt?: boolean): string | undefined {
   const owner = readOfflineStorageScope(host);
-  return owner ? outboxStorageScopeKey(host, owner) : undefined;
+  return owner ? scopeKey(host, owner, interrupt) : undefined;
 }
 
-export function outboxPayloadCanRecover(host: RecoveryHost, item: ChatQueueItem): boolean {
-  return (
-    (!item.storageScope || item.storageScope === outboxStorageScope(host)) &&
-    (!item.attachmentPayload ||
-      item.attachmentPayload.recoveryScope === readOfflineStorageScope(host))
+export function outboxPayloadMatchesOwner(
+  host: RecoveryHost,
+  item: ChatQueueItem,
+  mode?: "recovery" | { reconnecting: string },
+): boolean {
+  const owner = typeof mode === "object" ? mode.reconnecting : readOfflineStorageScope(host);
+  const { storageScope, attachmentPayload } = item;
+  if (attachmentPayload && attachmentPayload.recoveryScope !== owner) {
+    return false;
+  }
+  if (!storageScope) {
+    return mode === "recovery";
+  }
+  return Boolean(
+    owner &&
+    (storageScope === scopeKey(host, owner) ||
+      ((isCapturedInterrupt(item) || Boolean(recordingTarget(item.attachments))) &&
+        storageScope === scopeKey(host, owner, true))),
   );
-}
-
-export function outboxPayloadMatchesOwner(host: RecoveryHost, item: ChatQueueItem): boolean {
-  return Boolean(item.storageScope && outboxPayloadCanRecover(host, item));
 }

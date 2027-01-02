@@ -4279,9 +4279,11 @@ describe("handleSendChat", () => {
     { reset: true, replay: false },
     { reset: true, replay: true },
     { reset: false, replay: true, outage: true },
+    { reset: false, replay: true, advance: true, admission: true, held: false },
+    { reset: false, replay: true, advance: true, admission: true, held: true },
   ])(
     "rechecks the reviewed chat after a model setting is repaired %j",
-    async ({ reset, replay, advance, outage }) => {
+    async ({ reset, replay, advance, outage, admission, held }) => {
       let unavailable = outage;
       const opened = retryHistory("original", "Previous turn");
       const session = {
@@ -4297,10 +4299,25 @@ describe("handleSendChat", () => {
         sessionsResult: createSessionsResult([session]),
         currentSessionId: session.sessionId,
         chatQueue: [
+          ...(held
+            ? [
+                queuedMessage("held", "Keep this draft separate", {
+                  sessionKey: "agent:main",
+                  offlineTarget: "captured",
+                  queueMode: "interrupt",
+                  sendState: "held",
+                  sendAttempts: 0,
+                  sessionId: "same-id",
+                  sendRunId: "held-original",
+                  expectedLeafEntryId: "old-leaf",
+                }),
+              ]
+            : []),
           queuedMessage("retry", "Keep the target", {
             sessionKey: "agent:main",
             sendRunId: "original",
             sendState: replay ? "waiting-reconnect" : "failed",
+            ...(admission ? { admissionPending: true, expectedLeafEntryId: "old-leaf" } : {}),
             ...(replay
               ? { sessionId: "same-id", retryLifecycleRevision: "original", sendAttempts: 1 }
               : {}),
@@ -4325,6 +4342,9 @@ describe("handleSendChat", () => {
           "chat.send": (params: unknown) => sendAck(params, "model setting retry", "started"),
         },
       });
+      if (held) {
+        host.chatQueue[0]!.storageScope = outboxStorageScope(host, true);
+      }
       admitHostQueueItems(host);
       onTestFinished(chatOutboxOwner(host).subscribe(host));
       await loadChatHistory(host, startupOptions);
@@ -4338,6 +4358,9 @@ describe("handleSendChat", () => {
           cyberAccessProgramDefault: "daybreak_blue",
         },
       ];
+      if (held) {
+        expect(host.chatQueue[0]?.id).toBe("held");
+      }
       const retry = replay
         ? resumeStoredChatOutboxes(host)
         : retryQueuedChatMessage(host, "retry", { source: "user" });
@@ -4376,7 +4399,15 @@ describe("handleSendChat", () => {
       if (advance) {
         expect(
           findRequestPayload(host.request, "chat.send", "advanced retry").expectedLeafEntryId,
-        ).toBe("new-leaf");
+        ).toBe(admission ? "old-leaf" : "new-leaf");
+        if (admission) {
+          expect(
+            findRequestPayload(host.request, "chat.send", "same admission").idempotencyKey,
+          ).toBe("original");
+        }
+        if (held) {
+          expectItems(host.chatQueue, { id: "held", sendAttempts: 0, sendState: "held" });
+        }
       }
       if (reset) {
         expectItems(host.chatQueue, {

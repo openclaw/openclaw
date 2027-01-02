@@ -1,4 +1,6 @@
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
+import { t } from "../../i18n/index.ts";
+import { isCapturedInterrupt } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
@@ -16,6 +18,7 @@ import {
 import {
   addInlineOutboxFailureRuns,
   applyStoredChatOutboxScope,
+  hasStoredComposerDraftInput,
   notifyStoredChatOutboxChanges,
   readStoredOutboxStore as readStore,
   resolvePendingComposerSessions,
@@ -40,9 +43,7 @@ function writeStoredComposerSession(
   queue: ChatQueueItem[],
 ): void {
   if (
-    !session?.draft &&
-    !session?.goalMode &&
-    !session?.replyTarget &&
+    (!session || !hasStoredComposerDraftInput(session)) &&
     session?.draftRevision === undefined &&
     queue.length === 0
   ) {
@@ -61,35 +62,25 @@ export function serializeQueueItemForScope(
   item: ChatQueueItem,
   scope: StoredChatOutboxScope,
 ): ChatQueueItem | null {
-  if (
-    !item.id?.trim() ||
-    (!item.text?.trim() &&
-      !item.attachments?.length &&
-      !item.attachmentPayload &&
-      !item.attachmentStorageError) ||
-    item.pendingRunId ||
-    (item.sendState === "sending" && !item.sendRunId)
-  ) {
+  if (item.pendingRunId || (item.sendState === "sending" && !item.sendRunId)) {
     return null;
   }
-  const attachments = (item.attachments ?? []).map((attachment) => {
+  const attachments = [];
+  for (const attachment of item.attachments ?? []) {
     const { dataUrl: _dataUrl, previewUrl: _previewUrl, ...metadata } = attachment;
-    if (item.attachmentPayload) {
-      return metadata;
+    const dataUrl = item.attachmentPayload ? undefined : getChatAttachmentDataUrl(attachment);
+    if (!dataUrl && !item.attachmentPayload && !item.attachmentStorageError) {
+      return null;
     }
-    const dataUrl = getChatAttachmentDataUrl(attachment);
-    if (dataUrl) {
-      return Object.assign(metadata, { dataUrl });
-    }
-    return item.attachmentStorageError ? metadata : null;
-  });
-  if (item.attachments?.length && attachments.some((attachment) => attachment === null)) {
-    return null;
+    attachments.push(dataUrl ? { ...metadata, dataUrl } : metadata);
   }
+  const inFlight = item.sendState === "sending" || item.sendState === "waiting-reconnect";
+  const key = item.sendAttempts ? "chat.queue.checkReceipt" : "chat.sendErrors.reviewDraft";
   const serialized = normalizeStoredQueueItem({
     ...applyStoredChatOutboxScope(item, scope),
     attachments: attachments.length ? attachments : undefined,
     ...(item.sendState === "waiting-model" ? { sendError: INTERRUPTED_SETTINGS_WAIT_ERROR } : {}),
+    ...(inFlight && isCapturedInterrupt(item) ? { sendState: "held", sendError: t(key) } : {}),
   });
   return serialized;
 }
@@ -104,6 +95,12 @@ function queueItemVersionMatches(
   const canonicalExpected = removing
     ? normalizeStoredQueueItem(expected, scope)
     : serializeQueueItemForScope(expected, scope);
+  if (canonicalExpected && isCapturedInterrupt(expected)) {
+    canonicalExpected.sendState = expected.sendState === "sending" ? "held" : expected.sendState;
+    if (stored.attachmentStorageError !== canonicalExpected.attachmentStorageError) {
+      return false;
+    }
+  }
   return Boolean(canonicalExpected && sameQueuedDeliveryVersion(stored, canonicalExpected));
 }
 
@@ -133,11 +130,12 @@ export function admitStoredChatComposerQueueItemResult(
   onDurable?: () => void,
 ): ChatQueueAdmissionResult {
   const storage = getSafeSessionStorage();
+  const target = storageTargetForComposer(state);
   if (
     !storage ||
     !captured.scope.sessionKey.trim() ||
     captured.owner !== readOfflineStorageScope(state) ||
-    captured.gatewayOwner !== storageTargetForComposer(state).gatewayOwner
+    captured.gatewayOwner !== target.gatewayOwner
   ) {
     return "storage-failed";
   }
@@ -149,7 +147,6 @@ export function admitStoredChatComposerQueueItemResult(
     onDurable?.();
   };
   try {
-    const target = storageTargetForComposer(state);
     const store = readStore(storage, target);
     const scope = captured.scope;
     const owned = { ...item, storageScope: item.storageScope ?? outboxStorageScope(state) };

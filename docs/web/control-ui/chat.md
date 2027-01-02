@@ -29,10 +29,8 @@ that people already downloaded.
 
 ### Conversations stopped for review
 
-**Session paused as a precaution** means the model provider stopped the conversation.
-Select **Review findings** to see why. If you can continue, select **Acknowledge findings
-and continue**, then retry each held message. See
-[misalignment precautions](/concepts/model-failover#misalignment-precautions).
+[**Session paused as a precaution**](/concepts/model-failover#misalignment-precautions): choose **Review findings**, then **Acknowledge findings and continue** if offered.
+While paused, **Retry** opens unsent Interrupt drafts without sending.
 
 ## Composer
 
@@ -560,7 +558,8 @@ send** invitation, your messages always wait their turn.
 
 ## Delivery and Gateway API
 
-- Messages above the composer haven’t reached the agent. **Waiting for reconnect** means you’re [offline](/web/control-ui/offline-and-reconnect). **Failed** or **Not sent**: choose **Retry** or **Discard**. **Not sent** may offer **Edit**.
+- **Failed** or **Not sent**: choose **Retry** or **Discard**. **Not sent** may offer **Edit**. **Waiting for reconnect** means [offline](/web/control-ui/offline-and-reconnect).
+- [Interrupt recovery](/web/control-ui/offline-and-reconnect#chat-messages-while-offline): for **Delivery unconfirmed**, **Retry** checks the receipt without resending. After failed verification, **Retry** can send.
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.

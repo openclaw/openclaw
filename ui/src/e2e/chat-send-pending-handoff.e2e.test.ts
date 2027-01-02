@@ -2,8 +2,19 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
 import { installMockGateway, type MockGatewayControls } from "../test-helpers/control-ui-e2e.ts";
-import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import {
+  expectDefined,
+  expectRequestCountStable,
+  requireRecord,
+  requireString,
+  waitForChatScrollIdle,
+} from "./chat-flow.test-support.ts";
+import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -554,6 +565,162 @@ suite.define(() => {
     );
   });
 
+  it("reconciles an accepted Interrupt after a socket closes before ACK without resending", async ({
+    onTestFinished,
+  }) => {
+    const acknowledgment = Promise.withResolvers<unknown>();
+    onTestFinished(() => acknowledgment.resolve({ status: "started", runId: "cleanup" }));
+    await suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { height: 900, width: 1280 } },
+      async ({ page }) => {
+        const sessionKey = "agent:main:main";
+        const sessionId = "accepted-interrupt-session";
+        const info = {
+          key: sessionKey,
+          kind: "direct",
+          sessionId,
+          queueMode: "interrupt",
+          effectiveQueueMode: "interrupt",
+          hasActiveRun: false,
+          status: "done",
+          activeLeafEntryId: "start",
+          modelProvider: "openai",
+          model: "gpt-4.1",
+        };
+        const seed = historyMessage("assistant", "Ready.", { id: "start", seq: 1 });
+        const initial = { sessionInfo: info, sessionId, messages: [seed] };
+        const acceptedSends: Array<{
+          runId: string;
+          message: unknown;
+          receipt: { runId: string; state: "consumed"; consumedByEventId: string };
+        }> = [];
+        const gateway = await installMockGateway(
+          page,
+          {
+            sessionKey,
+            sessions: [info],
+            historyMessages: [seed],
+            methodResponses: { "chat.startup": initial, "chat.history": initial },
+          },
+          {
+            requestHandlers: {
+              "chat.send": (params) => {
+                const request = requireRecord(params);
+                const id = requireString(request.idempotencyKey, "Interrupt delivery");
+                acceptedSends.push({
+                  runId: id,
+                  message: request.message,
+                  receipt: { runId: id, state: "consumed", consumedByEventId: "accepted-input" },
+                });
+                return acknowledgment.promise;
+              },
+            },
+          },
+        );
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        const send = page.getByRole("button", { name: "Send message", exact: true });
+        const prompt = "Summarize the changes.";
+        const draft = "Include the published totals.";
+        const { runId } = await openChatAndSubmitProbe(page, gateway, {
+          deferSend: true,
+          probeText: prompt,
+        });
+        await stopFrameSampler(page);
+        const active = { ...info, activeRunIds: [runId], hasActiveRun: true, status: "running" };
+        await gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey,
+          sessionId,
+          hasActiveRun: true,
+          session: active,
+          reason: "send",
+        });
+        await gateway.resolveDeferred("chat.send", { runId, status: "started" });
+        await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+
+        const previousReads = (await gateway.getRequests("chat.history")).length;
+        await gateway.deferNext("chat.history");
+        await composer.fill(draft);
+        await send.click();
+        await gateway.waitForRequest("chat.history", { after: previousReads });
+        const original = expectDefined((await readOutboxQueue(page))[0], "captured Interrupt");
+        expect(original).toMatchObject({
+          text: draft,
+          sessionId,
+          queueMode: "interrupt",
+          offlineTarget: "captured",
+          sendState: "held",
+          sendAttempts: 0,
+        });
+        const user = historyMessage("user", prompt, {
+          id: "input",
+          idempotencyKey: `${runId}:user`,
+          seq: 2,
+        });
+        const progress = {
+          sessionId,
+          sessionInfo: { ...active, activeLeafEntryId: "input" },
+          messages: [seed, user],
+        };
+        await gateway.setMethodResponse("chat.startup", progress);
+        await gateway.setMethodResponse("chat.history", progress);
+        await gateway.setSessionsListResponse({ sessions: [active] });
+        await gateway.resolveDeferred("chat.history", progress);
+        const interrupt = await gateway.waitForRequest("chat.send", { after: 1 });
+        expect(interrupt.params).toMatchObject({
+          message: draft,
+          idempotencyKey: original.sendRunId,
+          queueMode: "interrupt",
+          expectedSessionId: sessionId,
+          expectedLeafEntryId: "input",
+        });
+        await expect.poll(() => acceptedSends.length).toBe(1);
+        const accepted = expectDefined(acceptedSends[0], "accepted Interrupt");
+        expect(accepted).toMatchObject({ runId: original.sendRunId, message: draft });
+        expect(await readOutboxQueue(page)).toMatchObject([{ ...original, sendAttempts: 1 }]);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        acknowledgment.resolve({ runId: accepted.runId, status: "started" });
+        await gateway.setOnline(true);
+        await waitForControlUiGatewayReady(page);
+        await expect
+          .poll(() => readOutboxQueue(page))
+          .toMatchObject([
+            { id: original.id, sendRunId: accepted.runId, sendState: "held", sendAttempts: 1 },
+          ]);
+        await expectRequestCountStable(gateway, "chat.send", 2);
+
+        const delivered = historyMessage("user", draft, {
+          id: "accepted-input",
+          idempotencyKey: `${accepted.runId}:user`,
+          seq: 3,
+        });
+        await gateway.setMethodResponse("chat.history", {
+          ...progress,
+          messages: [...progress.messages, delivered],
+          sessionInfo: {
+            ...active,
+            activeRunIds: [accepted.runId],
+            activeLeafEntryId: "accepted-input",
+          },
+          inputReceipts: [accepted.receipt],
+        });
+        const readsBeforeRetry = (await gateway.getRequests("chat.history")).length;
+        await page
+          .locator(".chat-send-status[data-send-state=held] .chat-send-status__retry")
+          .click();
+        const lookup = await gateway.waitForRequest("chat.history", { after: readsBeforeRetry });
+        expect(requireRecord(lookup.params).inputRunIds).toContain(accepted.runId);
+        await expect.poll(() => readOutboxQueue(page)).toEqual([]);
+        await expect
+          .poll(() => page.locator(".chat-bubble").getByText(draft, { exact: true }).count())
+          .toBe(1);
+        await expectRequestCountStable(gateway, "chat.send", 2);
+      },
+    );
+  });
+
   it("does not replay a retired user bubble after a later history page omits it", async () => {
     const proofDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim()
       ? suite.artifactDir
@@ -633,12 +800,8 @@ suite.define(() => {
           await emitSessionMessage(gateway, echo, echo["__openclaw"].id, 2, [runId], {
             clientRunId: runId,
           });
-          await expect
-            .poll(async () => (await gateway.getRequests("chat.history")).length, {
-              timeout: 10_000,
-            })
-            .toBeGreaterThan(historyCount);
-          await page.waitForTimeout(300);
+          await page.locator(`.chat-bubble[data-entry-id="${USER_ECHO_ENTRY_ID}"]`).waitFor();
+          expect(await gateway.getRequests("chat.history")).toHaveLength(historyCount);
         }
         await gateway.resolveDeferred("chat.send");
         if (image) {

@@ -78,7 +78,7 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
 
 export function isChatQueueItemPaused(
   host: Host,
-  scope: StoredChatOutboxScope,
+  scope: StoredChatOutboxScope | undefined,
   item: ChatQueueItem,
 ): boolean {
   return item.paused === true || parkedChatQueueRows(host, scope)?.has(item.id) === true;
@@ -93,22 +93,6 @@ export function parkedChatQueueRows(
 
 export function chatOutboxRequiresIdle(item: ChatQueueItem): boolean {
   return !item.sendAttempts && item.sendRequestStartedAtMs === undefined && !item.queueMode;
-}
-
-export function chatOutboxHead(
-  host: Host,
-  queue: readonly ChatQueueItem[],
-  eligible: (entry: ChatQueueItem) => boolean,
-  scope = paneScope(host),
-  fresh?: ReadonlySet<string>,
-) {
-  return queue.find(
-    (entry) =>
-      (fresh?.has(entry.id) ||
-        (!isChatQueueItemPaused(host, scope, entry) &&
-          (entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget))) &&
-      eligible(entry),
-  );
 }
 
 export function resumeParkedChatQueueItem(

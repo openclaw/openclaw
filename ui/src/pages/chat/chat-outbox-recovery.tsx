@@ -10,12 +10,13 @@ import {
 } from "solid-js";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
+import { isCapturedInterrupt } from "../../lib/chat/chat-queue-order.ts";
+import { subscribeDurableComposerDraftChanges } from "../../lib/chat/composer-draft-changes.ts";
 import type { DurableComposerRecoveryEntry } from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
   loadDurableComposerStore,
   loadExistingComposerStore,
 } from "../../lib/chat/composer-draft-store.ts";
-import "../../styles/chat/outbox-recovery.css";
 import {
   readChatOutboxRecovery,
   type ChatOutboxRecoveryEntry,
@@ -54,6 +55,8 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
   const rows = createMemo(() => [...entries(), ...drafts()]);
   let generation = 0;
   let refreshQueued = false;
+  let hasGroups = false;
+  let hasReceipts = false;
   let active = true;
   let changeInFlight = false;
   const isConnected = () => active && element().isConnected;
@@ -68,7 +71,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       : null;
   };
   onSettled(() => {
-    const unsubscribe = subscribeStoredChatOutboxChanges(() => {
+    const schedule = () => {
       if (refreshQueued) {
         return;
       }
@@ -79,7 +82,9 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
           void refresh();
         }
       });
-    });
+    };
+    const unsubscribe = subscribeStoredChatOutboxChanges(schedule);
+    const stopDrafts = subscribeDurableComposerDraftChanges(() => hasGroups && schedule());
     const host = props.host;
     let messages = host?.chatMessages;
     const stopReceipts =
@@ -89,7 +94,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
           return;
         }
         messages = host.chatMessages;
-        if (entries().some((entry) => entry.session.queue?.some((item) => item.sendRunId))) {
+        if (hasReceipts) {
           void refresh();
         }
       });
@@ -97,10 +102,11 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     return () => {
       active = false;
       unsubscribe();
+      stopDrafts();
       stopReceipts?.();
     };
   });
-  async function refresh() {
+  async function refresh(keepError = false) {
     if (!active) {
       return;
     }
@@ -130,20 +136,36 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     const settleSource = () => {
       pendingSources -= 1;
       // Keep an existing warning until every independent source has answered.
-      if (isCurrent() && (storageFailed || pendingSources === 0)) {
+      if (isCurrent() && (storageFailed || (!keepError && pendingSources === 0))) {
         setError(storageFailed ? t("chat.outboxRecoveryStorageFailed") : "");
       }
     };
     try {
       recovery = host ? readChatOutboxRecovery(host) : null;
-      setEntries(recovery?.entries ?? []);
+      const available = recovery?.entries ?? [];
+      hasReceipts = available.some((entry) => entry.session.queue?.some((item) => item.sendRunId));
+      const grouped = available.filter(
+        (entry) =>
+          entry.parts && !entry.remaining && entry.session.queue?.some(isCapturedInterrupt),
+      );
+      hasGroups = grouped.length > 0;
+      setEntries((current) =>
+        available.flatMap((entry) =>
+          grouped.includes(entry)
+            ? current.filter((row) => entry.parts?.some((part) => part.id === row.id))
+            : entry,
+        ),
+      );
     } catch {
       storageFailed = true;
     }
+    const occupied = hasGroups ? new Set<string>() : undefined;
     const preparingDrafts = (async () => {
       try {
         const store = await loadExistingComposerStore();
-        const result = await store?.prepareDurableComposerRecovery(owner);
+        const result = occupied
+          ? await store?.prepareDurableComposerRecovery(owner, occupied)
+          : await store?.prepareDurableComposerRecovery(owner);
         if (!isCurrent()) {
           return;
         }
@@ -159,10 +181,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       }
     })();
     try {
-      if (
-        host &&
-        recovery?.entries.some((entry) => entry.session.queue?.some((item) => item.sendRunId))
-      ) {
+      if (host && recovery && hasReceipts) {
         // Receipt retirement must not wait for the optional recovery view to load.
         const { retireDeliveredChatOutboxRecovery } =
           await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
@@ -174,6 +193,17 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
           recovery = readChatOutboxRecovery(host);
         }
         storageFailed ||= result === "storage-failed";
+      }
+      if (host && occupied) {
+        await preparingDrafts;
+        if (!isCurrent()) {
+          return;
+        }
+        if (occupied.size) {
+          recovery = readChatOutboxRecovery(host, occupied);
+        }
+      }
+      if (recovery) {
         setEntries(recovery.entries);
       }
     } catch {
@@ -245,13 +275,15 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     const identity = props.identity;
     try {
       const result = await commitRecovery(entry, operation, executeMutation);
-      if (!result || !isConnected() || props.host !== host || props.identity !== identity) {
+      if (!isConnected() || props.host !== host || props.identity !== identity) {
         return;
       }
       if (result === "restored") {
         props.onRestored?.();
       }
-      await refresh();
+      if (result || (operation === "restore" && "parts" in entry && failure())) {
+        await refresh(!result);
+      }
     } catch {
       if (isConnected() && props.host === host && props.identity === identity) {
         setError(t("chat.outboxRecoveryStorageFailed"));

@@ -78,6 +78,7 @@ export async function requestChatSend(
     useTalkSettings?: true;
     sessionId?: string;
     expectedSessionId?: string;
+    requireIdle?: true;
     retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
@@ -124,8 +125,9 @@ export async function requestChatSend(
     { sessionKey, agentId: selectedAgentId },
     params.runId,
   );
-  const head = canReuseCurrentSessionId && state.chatQueue[0];
-  let sent = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
+  let sent =
+    canReuseCurrentSessionId &&
+    state.chatQueue.find((item) => item.sendRunId === params.runId && item.sessionId === sessionId);
   const target = canReuseCurrentSessionId ? getAcceptedChatRetryTarget(state) : undefined;
   const revision =
     sessionId && target?.sessionId === sessionId ? target.retryLifecycleRevision : undefined;
@@ -206,6 +208,7 @@ export async function requestChatSend(
           ? { agentId: selectedAgentId }
           : {}),
         ...(sessionId ? { sessionId } : {}),
+        ...(params.requireIdle ? { requireIdle: true } : {}),
         ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,

@@ -13,7 +13,7 @@ import {
   ensureChatFailureEvidence,
   forgetEmptyChatFailureEvidence,
 } from "./chat-failure-evidence.ts";
-import { chatOutboxHead } from "./chat-queue-pause.ts";
+import { chatOutboxHead } from "./chat-outbox-drain.ts";
 import type { ChatQueueScopedSessionHost } from "./chat-queue.ts";
 import { readCapabilityDependentInlineTitle } from "./components/chat-failure-text.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";

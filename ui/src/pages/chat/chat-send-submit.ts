@@ -18,6 +18,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
+import { isCapturedInterrupt } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/commands.ts";
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
@@ -50,27 +51,33 @@ import {
   replaceExistingChatGoal,
 } from "./chat-goals.ts";
 import {
+  chatHistoryRequests,
+  getAcceptedChatHistorySession,
   getChatRefreshSendTarget,
   isChatSessionProvenAbsent,
   isInitialChatHistoryUnavailable,
+  localTurn,
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxItemWaits } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { enqueueChatMessage } from "./chat-queue.ts";
+import { anyChatOutboxPaneMatches, enqueueChatMessage } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
   cancelChatDelivery,
   chatSubmitKey,
   clearSubmittedComposerState,
-  type ChatComposerRetention,
   settleChatCommandComposer,
   snapshotChatAttachments,
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
-import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
+import type {
+  ChatComposerRetention,
+  ChatHost,
+  ChatSendSubmitOptions,
+} from "./chat-send-contract.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
@@ -103,6 +110,7 @@ import {
 } from "./chat-submit-guard.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
+import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
 import { activeChatInputRecall, recordNonTranscriptInputHistory } from "./input-history.ts";
 import {
   captureOutboxPayloadOwner,
@@ -113,6 +121,7 @@ import {
 import { foldPastedTextAttachments, isPastedTextAttachment } from "./pasted-text-card.ts";
 import {
   activeQueuedMessageEdit,
+  cancelQueuedMessageEdit,
   QUEUED_MESSAGE_EDIT_COMMAND_ERROR,
   retireEditedQueuedMessageSource,
 } from "./queued-message-edit.ts";
@@ -196,12 +205,17 @@ async function submitChat(
   const previousDraft = host.chatMessage;
   const rawMessage = messageOverride ?? previousDraft;
   const review = chatProviderReviewRow(host);
-  if (review?.providerReview && !isChatStopCommand(rawMessage)) {
+  let { intent } = opts;
+  const { resumeQueuedMessageEditId: requestedEditId, widgetPrompt, recoveryRunId } = opts;
+  const inlineEdit = requestedEditId ? activeQueuedMessageEdit(host) : null;
+  const inlineInterrupt =
+    inlineEdit && inlineEdit.id === requestedEditId && isCapturedInterrupt(inlineEdit.source)
+      ? inlineEdit
+      : null;
+  if (review?.providerReview && !inlineInterrupt && !isChatStopCommand(rawMessage)) {
     setChatError(host, t("chat.providerReview.pausedBody"));
     return undefined;
   }
-  let { intent } = opts;
-  const { resumeQueuedMessageEditId: requestedEditId, widgetPrompt, recoveryRunId } = opts;
   if (
     isInitialChatHistoryUnavailable(host) &&
     (intent || (!requestedEditId && !canSubmitBeforeChatHistory(rawMessage)))
@@ -210,6 +224,24 @@ async function submitChat(
   }
   if (intent && review?.sendDisabledReason) {
     return undefined;
+  }
+  if (inlineInterrupt) {
+    const { sessionKey, agentId, source: expected, draftText: text, mentions } = inlineInterrupt;
+    const sendError = t("chat.sendErrors.reviewDraft");
+    const next = { ...expected, text, mentions, sendError, sendState: "held" as const };
+    const patch = [{ expected, next }];
+    const result = updateStoredChatComposerQueueItems(host, sessionKey, patch, agentId);
+    if (result !== "committed") {
+      const reason = result === "stale" ? "source-changed" : "storage-failed";
+      setChatError(host, formatChatQueueAdmissionError(reason, true));
+      return false;
+    }
+    anyChatOutboxPaneMatches(host, (pane) => {
+      chatHistoryRequests(pane).interruptRetries.delete(expected.id);
+      return false;
+    });
+    setChatError(host, null);
+    return cancelQueuedMessageEdit(host);
   }
   const fromComposer = messageOverride == null;
   const previousMentions = host.chatMentions?.map((mention) => ({ ...mention }));
@@ -257,6 +289,8 @@ async function submitChat(
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
   const submittedLeaf = host.chatDisplayedLeafEntryId;
+  const branch = chatHistoryRequests(host).interruptRetries;
+  const revision = getAcceptedChatHistorySession(host)?.lifecycleRevision;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
   const supersededFailureRunId =
     recoveryRunId ?? chatFailureRunId(host.chatRunError, review, host.chatMessages);
@@ -312,7 +346,6 @@ async function submitChat(
       return undefined;
     }
   }
-  const inlineEdit = requestedEditId ? activeQueuedMessageEdit(host) : null;
   if (requestedEditId != null && inlineEdit?.id !== requestedEditId) {
     return undefined;
   }
@@ -800,6 +833,12 @@ async function submitChat(
       : allowFollowUpDuringRun && !keepsOfflineOrder
         ? followUpMode
         : undefined;
+    const turn = activeRunQueueMode === "interrupt" ? localTurn(host) : undefined;
+    const runId = !connectionBound && !recoveryRunId ? turn?.runId : undefined;
+    if (runId && (!submittedSessionId?.trim() || turn?.sessionId !== submittedSessionId)) {
+      setChatError(host, t("chat.queue.initialTurnPending"));
+      return false;
+    }
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;
@@ -820,7 +859,7 @@ async function submitChat(
           ? { sessionId: submittedSessionId, expectedLeafEntryId }
           : undefined;
     let queued: ChatQueueItem = {
-      storageScope: outboxStorageScope(host),
+      storageScope: outboxStorageScope(host, Boolean(runId)),
       id: generateUUID(),
       text: intent ? quotedMessage : queuedText.text,
       ...(queuedText.mentions ? { mentions: queuedText.mentions } : {}),
@@ -906,6 +945,10 @@ async function submitChat(
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     if (queued.savedRecording) {
       queued = saveRecording(queued, "local");
+    } else if (runId) {
+      const destination = { sessionId: submittedSessionId ?? undefined, expectedLeafEntryId };
+      queued = { ...queued, ...destination, offlineTarget: "captured", sendState: "held" };
+      delete queued.sendSubmittedAtMs;
     }
     const recovery = {
       ...clearComposer(
@@ -993,6 +1036,9 @@ async function submitChat(
         : undefined;
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
     let sendResult: Awaited<ReturnType<typeof withChatSubmitHandoff>>;
+    if (runId) {
+      branch.set(queued.id, null);
+    }
     try {
       sendResult = await withChatSubmitHandoff(
         host,
@@ -1011,6 +1057,7 @@ async function submitChat(
             ...recovery,
             userInitiated: true,
             refreshTarget,
+            interrupted: runId ? { runId, branch, revision } : undefined,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
             ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
             ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
@@ -1030,6 +1077,10 @@ async function submitChat(
         timing?.cancel();
       }
       throw err;
+    } finally {
+      if (runId && branch.get(queued.id) === null) {
+        branch.delete(queued.id);
+      }
     }
     if (sendResult === "failed" || sendResult === "storage-failed") {
       const timing = getControlUiSendTiming(sendRunId);

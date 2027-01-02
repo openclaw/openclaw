@@ -1,5 +1,6 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { isCapturedInterrupt } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
@@ -97,9 +98,9 @@ export function holdProviderReviewQueuedInputs(
         item.sendState !== "executing-command" &&
         !(
           item.sendState === "failed" &&
-          item.sendAttempts === 0 &&
-          item.sendSubmittedAtMs !== undefined &&
-          isQueuedMessageBeingEdited(host, item.id)
+          isQueuedMessageBeingEdited(host, item.id) &&
+          (isCapturedInterrupt(item) ||
+            (item.sendAttempts === 0 && item.sendSubmittedAtMs !== undefined))
         ) &&
         (item.routingSessionKey === undefined ||
           uiConversationMatches(host, sessionKey, item.routingSessionKey, item.agentId, agentId)),

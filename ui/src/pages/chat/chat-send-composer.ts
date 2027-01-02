@@ -1,6 +1,5 @@
 import type {
   ChatAttachment,
-  ChatGoalDraftMode,
   ChatQueueItem,
   ChatReplyTarget,
   HumanMention,
@@ -22,10 +21,14 @@ import {
 } from "./chat-composer-memory-fallback.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { excludeComposerAttachments } from "./chat-queue.ts";
-import type { ChatHost } from "./chat-send-contract.ts";
+import type {
+  ChatComposerRetention,
+  ChatHost,
+  PendingComposerSnapshot,
+} from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { chatAttachmentDraftSignature } from "./composer-draft.ts";
-import { type ChatInputRecall, clearSubmittedChatInput } from "./input-history.ts";
+import { clearSubmittedChatInput } from "./input-history.ts";
 import { isPastedTextAttachment } from "./pasted-text-card.ts";
 
 export function chatSubmitKey(
@@ -43,14 +46,6 @@ export function chatSubmitKey(
     replyToId,
   ]);
 }
-
-export type ChatComposerRetention =
-  | "none"
-  | "references"
-  | "annotations"
-  | "all"
-  | "draft"
-  | { pastedText: "keep"; otherAttachments: ChatComposerRetention };
 
 function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment): boolean {
   if (typeof retention === "object") {
@@ -308,17 +303,6 @@ export function settleChatCommandComposer(
     );
   }
 }
-
-export type PendingComposerSnapshot = {
-  retainedAttachments?: ChatComposerRetention;
-  previousRecall?: ChatInputRecall;
-  previousAttachments?: ChatAttachment[];
-  previousDraft?: string;
-  previousMentions?: readonly HumanMention[];
-  previousReplyTarget?: ChatReplyTarget | null;
-  restoredReplyTarget?: ChatReplyTarget | null;
-  previousGoalDraftMode?: ChatGoalDraftMode | null;
-};
 
 function canRestoreComposer(host: ChatHost, snapshot: PendingComposerSnapshot) {
   const restored = snapshot.previousRecall?.draft;

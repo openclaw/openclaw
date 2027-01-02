@@ -1,10 +1,13 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { ApplicationContext } from "../../app/context.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
+import { chatHistoryRequests, getChatHistoryLoadState, localTurn } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
+
+const STATUS_INTERVAL_MS = 30_000;
 
 export type QuietRunProbe = {
   observation?: {
@@ -26,10 +29,15 @@ export async function checkQuietRunHistory(
     return;
   }
   const load = getChatHistoryLoadState(state);
+  if (load.phase === "in-flight" && load.quietTurn && load.quietTurn === localTurn(state)) {
+    return;
+  }
   if (load.phase !== "committed" && !(load.phase === "failed" && load.retryable)) {
     probe.observation = undefined;
     return;
   }
+  const turn = localTurn(state);
+  const refresh = { deferBranches: true, snapshot: { quiet: true } };
   const { chatRunId: runId, chatRunStartup: startup } = state;
   const requests = chatHistoryRequests(state);
   const { historyVersion, delayedAck } = requests;
@@ -51,13 +59,27 @@ export async function checkQuietRunHistory(
   if (delayedAck && !early) {
     delete requests.delayedAck;
   }
+  if (turn && !turn.read && !early) {
+    if (!turn.acked || now - turn.activity.at < 90_000 || previous?.readAfter === Infinity) {
+      return;
+    }
+    turn.read = turn.activity;
+    void loadChatHistory(state, { ...refresh, reconcileBeforeSend: true });
+    previous = undefined;
+  }
+  if (turn?.read && previous?.runId === runId) {
+    previous.readAfter = Math.max(previous.readAfter, turn.activity.outputAt + STATUS_INTERVAL_MS);
+  }
   if (
     previous?.runId !== runId ||
     previous.historyVersion !== historyVersion ||
     previous.streamLength !== streamLength ||
     previous.startup !== startup
   ) {
-    previous = { runId, historyVersion, streamLength, startup, readAfter: now + 30_000 };
+    const readAfter =
+      turn && previous?.runId === runId ? previous.readAfter : now + STATUS_INTERVAL_MS;
+    const pending = readAfter === Infinity ? previous : undefined;
+    previous = pending ?? { runId, historyVersion, streamLength, startup, readAfter };
     probe.observation = previous;
   }
   const normalDeadline = previous.readAfter;
@@ -70,6 +92,7 @@ export async function checkQuietRunHistory(
   const { sessionKey, client, currentSessionId, chatDisplayedLeafEntryId } = state;
   const agentId = resolveChatAgentId(state);
   const ownsConnection = captureChatConnectionOwner(state);
+  const activity = turn?.activity;
   const timeoutMs = beforeDeadline ? normalDeadline - now : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
   previous.readAfter = Infinity;
   const result = await sessions
@@ -78,11 +101,20 @@ export async function checkQuietRunHistory(
   if (probe.observation !== previous) {
     return;
   }
-  previous.readAfter = beforeDeadline ? normalDeadline : performance.now() + 30_000;
+  previous.readAfter = beforeDeadline ? normalDeadline : performance.now() + STATUS_INTERVAL_MS;
+  const row = result?.session;
+  const same =
+    row && (currentSessionId ? row.sessionId === currentSessionId : row.sessionId?.trim());
+  const idle = same && row.hasActiveRun === false && !row.activeRunIds?.length;
+  const known =
+    turn?.sessionId && turn.read && !early ? row?.lastRunId?.trim() : row?.lastRunId === runId;
+  const done = ["done", "failed", "interrupted", "killed", "timeout"].includes(row?.status ?? "");
   if (
     result?.session?.activeRunIds?.includes(runId) ||
+    (turn && !(idle && known && done && areUiSessionKeysEquivalent(row.key, sessionKey))) ||
     !isCurrent() ||
     !ownsConnection() ||
+    localTurn(state)?.activity !== activity ||
     state.sessionKey !== sessionKey ||
     state.currentSessionId !== currentSessionId ||
     state.chatDisplayedLeafEntryId !== chatDisplayedLeafEntryId ||
@@ -93,6 +125,10 @@ export async function checkQuietRunHistory(
     getChatHistoryLoadState(state) !== load
   ) {
     return;
+  }
+  if (turn) {
+    turn.read = turn.activity;
+    return void loadChatHistory(state, refresh);
   }
   void loadChatHistory(state, { deferBranches: true });
 }

@@ -73,6 +73,7 @@ import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
+import { QUEUED_MESSAGE_EDIT_CONFLICT_ERROR } from "./queued-message-edit.ts";
 import {
   chatFailureRunId,
   hasAbortableSessionRun,
@@ -347,12 +348,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ? (selectedSession?.sendDisabledReason ??
         (sessionParticipationBlocked ? t("chat.sessionSharing.readOnlyNotice") : null))
       : null;
-    const available =
-      !selectedSession?.providerReview &&
+    const queueAvailable =
       sessionDisabledBanner?.kind !== "composer-replacement" &&
       (catalog
         ? catalogCanContinue
         : !disabledReason && !(selectedSessionArchived || placementComposer.blocksSend));
+    const available = queueAvailable && !providerPaused;
     const canWriteProgressCard = state.connected && !sessionParticipationBlocked && hasWriteScope;
     const typingEnabled =
       multiIdentity &&
@@ -425,6 +426,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       );
     state.chatFollowUpMode =
       state.connected && !pendingControls.canSteerNow && mode === "steer" ? "followup" : mode;
+    const queuedEdit = createChatPaneQueuedEditProps(
+      state,
+      sessionParticipationBlocked || !composerAccess || !queueAvailable,
+      nativeConversation && mutationAccess.composeScope.allowed && composerAvailability.canSend,
+      providerPaused,
+    );
     const props: ChatProps = {
       ...pendingControls,
       applicationContext: this.context,
@@ -607,7 +614,16 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : undefined,
       ...composerAvailability,
       disabledReasonAction: catalogReason?.action,
-      error: providerPaused ? state.pausedError : state.lastError,
+      error:
+        providerPaused &&
+        state.lastError !== QUEUED_MESSAGE_EDIT_CONFLICT_ERROR &&
+        !(
+          queuedEdit.queuedEdit?.editingId &&
+          (state.lastError === t("chat.queue.editStorageFailed") ||
+            state.lastError === t("chat.queue.editSourceChanged"))
+        )
+          ? state.pausedError
+          : state.lastError,
       errorDetail: state.lastErrorDetail,
       diskSpace: placementComposer.diskSpace,
       workerRuntimeInstall: placementComposer.workerRuntimeInstall,
@@ -728,17 +744,15 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
       pausedQueueIds: new Set(parkedChatQueueRows(state)),
       providerPaused,
-      onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
+      onQueueRetry: providerPaused
+        ? state.editQueuedChatMessage
+        : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
         !pendingControls.canSteerNow || !canSteerSessionTurn(state) || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,
-      ...createChatPaneQueuedEditProps(
-        state,
-        sessionParticipationBlocked || !composerAvailability.canCompose,
-        nativeConversation && mutationAccess.composeScope.allowed && composerAvailability.canSend,
-      ),
+      ...queuedEdit,
       goalPending: chatGoalPending(state),
       onGoalAction: bindChatGoalActions(state, selectedSession?.goal, isCurrentAgent),
       goalDraftMode: state.chatGoalDraftMode ?? null,

@@ -247,7 +247,8 @@ export class DurableChatComposerPersistence {
     };
     const restoring = (async () => {
       const saved = initial && (await initial);
-      const result = saved ?? (await recover());
+      const result =
+        !saved || saved.status === "storage-failed" ? ((await recover()) ?? saved) : saved;
       if (!result) {
         return;
       }
@@ -309,6 +310,8 @@ export class DurableChatComposerPersistence {
       });
     })();
     this.restoring = restoring;
-    this.initialRead = initial?.then((saved) => (saved ? restoring : undefined));
+    this.initialRead = initial?.then((saved) =>
+      saved && saved.status !== "storage-failed" ? restoring : undefined,
+    );
   }
 }

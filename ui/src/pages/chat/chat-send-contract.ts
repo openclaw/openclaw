@@ -7,18 +7,39 @@ import type {
   ChatAttachment,
   ChatGoalDraftMode,
   ChatQueueItem,
+  ChatReplyTarget,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
 import type { ControlUiFollowUpMode } from "../../lib/chat/follow-up-mode.ts";
 import type { SessionRefreshTarget } from "../../lib/sessions/index.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
 import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
+import type { ChatInputRecall } from "./input-history.ts";
 import type { QueuedMessageEdit } from "./queued-message-edit.ts";
 import type { ToolStreamHost } from "./tool-stream-contract.ts";
 
 export type ChatComposerRecoveryOwner = {
   resolveOwner: () => ChatHost | undefined;
   retainedAttachmentIds: (attachments: readonly ChatAttachment[]) => ReadonlySet<string>;
+};
+
+export type ChatComposerRetention =
+  | "none"
+  | "references"
+  | "annotations"
+  | "all"
+  | "draft"
+  | { pastedText: "keep"; otherAttachments: ChatComposerRetention };
+
+export type PendingComposerSnapshot = {
+  retainedAttachments?: ChatComposerRetention;
+  previousRecall?: ChatInputRecall;
+  previousAttachments?: ChatAttachment[];
+  previousDraft?: string;
+  previousMentions?: readonly HumanMention[];
+  previousReplyTarget?: ChatReplyTarget | null;
+  restoredReplyTarget?: ChatReplyTarget | null;
+  previousGoalDraftMode?: ChatGoalDraftMode | null;
 };
 
 export type ChatSendSubmitOptions = {

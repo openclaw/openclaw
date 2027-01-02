@@ -7,8 +7,9 @@ import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { isChatSessionProvenAbsent } from "./chat-history-state.ts";
+import { chatOutboxHead } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
-import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
+import { chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
 import { updateQueuedMessage, type ChatQueueScopedSessionHost } from "./chat-queue.ts";
 import {
   clearRetainedReconnectReply,

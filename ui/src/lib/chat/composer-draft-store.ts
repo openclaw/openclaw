@@ -4,11 +4,6 @@ import {
   isStaleChunkImportError,
 } from "../../app/stale-chunk-reload.ts";
 import {
-  DRAFT_EXPIRY_MS,
-  parseStoredDraft,
-  storedDraftResult,
-} from "./composer-draft-store-codec.ts";
-import {
   draftRecordKey,
   hasStoredComposerDrafts,
   readStoredComposerRecord,
@@ -71,7 +66,13 @@ export const listDurableChatDraftPresence: DraftStore["listDurableChatDraftPrese
 
 export async function readInitialChatDraft(key: string) {
   try {
-    const record = parseStoredDraft(await readStoredComposerRecord(key));
+    const value = await readStoredComposerRecord(key);
+    if (value === undefined) {
+      return undefined;
+    }
+    const { DRAFT_EXPIRY_MS, parseStoredDraft, storedDraftResult } =
+      await import("./composer-draft-store-codec.ts");
+    const record = parseStoredDraft(value);
     if (
       record &&
       draftRecordKey(record) === key &&
@@ -79,6 +80,9 @@ export async function readInitialChatDraft(key: string) {
     ) {
       return storedDraftResult(record);
     }
-  } catch {}
+  } catch (error) {
+    ignoreOptionalImportFailure(error);
+    return { status: "storage-failed" as const };
+  }
   return undefined;
 }

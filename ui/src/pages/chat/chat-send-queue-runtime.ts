@@ -76,7 +76,7 @@ export function settleQueuedChatSendFailure(
   const restoreComposer = () =>
     !prepared.replacesQueued && isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
-  const setState = deliveryStateWriter(host, storageMode, id);
+  const setState = deliveryStateWriter(host, storageMode, id, queued);
   const reason =
     err instanceof GatewayRequestError ? asOptionalRecord(err.details)?.reason : undefined;
   const refusedFirstMessage =
@@ -232,6 +232,25 @@ export function settleQueuedChatSendFailure(
         reportFailure(error);
       }
       return restore ? "failed" : "pending";
+    }
+    const awaitingIdle = reason === "chat-session-busy";
+    const guard = options?.retryGuard;
+    if (awaitingIdle && guard) {
+      guard.awaitingIdle = true;
+    } else if (
+      options?.interrupted &&
+      guard &&
+      retryDelayMs !== null &&
+      err instanceof GatewayRequestError &&
+      err.gatewayCode === "UNAVAILABLE" &&
+      asOptionalRecord(err.details)?.method === "chat.send"
+    ) {
+      guard.interruptDelayMs = retryDelayMs;
+    }
+    if (options?.interrupted && (awaitingIdle || guard?.interruptDelayMs !== undefined)) {
+      const { runId, replyId, branch, busy, revision } = options.interrupted;
+      branch.set(id, { runId, replyId, busy: awaitingIdle || busy, revision });
+      return setState("failed", error) ? "pending" : storageFailed();
     }
     const waiting = updateQueuedMessage(host, id, (item) => ({
       ...item,

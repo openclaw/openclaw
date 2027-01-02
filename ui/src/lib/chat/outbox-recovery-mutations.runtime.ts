@@ -2,11 +2,13 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import {
+  createUiConversationMatcher,
   resolveStoredUiConversationIdentity,
   resolveUiConversationIdentity,
   uiConversationMatches,
   hasUiSessionDefaults,
 } from "../sessions/session-key.ts";
+import { isCapturedInterrupt } from "./chat-queue-order.ts";
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
@@ -17,6 +19,9 @@ import type {
 import { findChatSubmissionMessage } from "./history-message-identity.ts";
 import {
   TRANSFER_PREFIX,
+  chatOutboxRecoveryParts,
+  legacySource,
+  removeLegacySource,
   readTransfer,
   sameRecovery,
   transferClaims,
@@ -24,7 +29,7 @@ import {
 } from "./outbox-recovery.ts";
 import { hasValidQueuedRoutingSessionKey } from "./outbox-store-codec.ts";
 import { nextDraftRevision, readDraftRevisionState } from "./outbox-store-draft-state.ts";
-import { outboxPayloadCanRecover } from "./outbox-store-scope.ts";
+import { outboxPayloadMatchesOwner, outboxStorageScope } from "./outbox-store-scope.ts";
 import type { ComposerStorageTarget, StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import {
   hasStoredComposerDraftInput,
@@ -60,23 +65,6 @@ type RecoveryHost = ChatComposerScope & {
   chatQueue?: readonly ChatQueueItem[];
   chatMessages?: readonly unknown[];
 };
-
-function legacySource(store: StoredComposerState, id: string): StoredComposerRecovery | undefined {
-  const key = id.slice(id.indexOf(":") + 1);
-  const session = store.sessions[key];
-  return id.startsWith("legacy-session:")
-    ? session && { sourceVersion: 4, sourceScopeKey: key, session }
-    : store.recovery[key];
-}
-
-function removeLegacySource(store: StoredComposerState, id: string): void {
-  const key = id.slice(id.indexOf(":") + 1);
-  if (id.startsWith("legacy-session:")) {
-    delete store.sessions[key];
-  } else {
-    delete store.recovery[key];
-  }
-}
 
 class RecoveryConflict extends Error {
   constructor(readonly outcome: "conflict" | RecoveryDestinationIssue = "conflict") {
@@ -161,6 +149,7 @@ export function retireDeliveredChatOutboxRecovery(
   }
   const messages = state.chatMessages;
   const sessionId = state.currentSessionId;
+  const matches = createUiConversationMatcher(state, state.sessionKey);
   const scopeKey = storedChatOutboxScopeKey(
     resolveStoredUiConversationIdentity(state, state.sessionKey),
   );
@@ -170,7 +159,7 @@ export function retireDeliveredChatOutboxRecovery(
     Boolean(state.sessionKey) &&
     storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey!)) ===
       scopeKey;
-  const delivered = (item: ChatQueueItem) => {
+  const hasReceipt = (item: ChatQueueItem) => {
     if (item.sessionId && item.sessionId !== sessionId) {
       return false;
     }
@@ -178,13 +167,17 @@ export function retireDeliveredChatOutboxRecovery(
     return Boolean(proof && (proof.id !== null || proof.sequence !== null));
   };
   let retired = false;
-  for (const entry of entries) {
+  for (const entry of new Set(entries.flatMap(chatOutboxRecoveryParts))) {
     const source = parseStoredChatOutboxScope(entry.sourceScopeKey);
-    if (
-      !source ||
-      storedChatOutboxScopeKey(source) !== scopeKey ||
-      !entry.session.queue?.some(delivered)
-    ) {
+    if (!source || !entry.session.queue?.length) {
+      continue;
+    }
+    const delivered = (item: ChatQueueItem) =>
+      hasReceipt(item) &&
+      (isCapturedInterrupt(item)
+        ? matches(item.routingSessionKey ?? source.sessionKey, item.agentId ?? source.agentId)
+        : storedChatOutboxScopeKey(source) === scopeKey);
+    if (!entry.session.queue.some(delivered)) {
       continue;
     }
     const unowned =
@@ -246,7 +239,9 @@ function consumeChatOutboxRecovery(
       storageTargetForComposer(state).key === target.key;
     if (
       !isCurrent() ||
-      !(entry.session.queue ?? []).every((item) => outboxPayloadCanRecover(state, item)) ||
+      !(entry.session.queue ?? []).every((item) =>
+        outboxPayloadMatchesOwner(state, item, "recovery"),
+      ) ||
       (destination &&
         JSON.stringify(captureChatOutboxRecoveryDestination(state, destination.scope)) !==
           JSON.stringify(destination))
@@ -257,9 +252,11 @@ function consumeChatOutboxRecovery(
       commitTarget: ComposerStorageTarget,
       next: StoredComposerState,
       requiredSessionKey?: string,
+      afterCommit?: () => void,
     ) =>
       writeStoredOutboxStore(storage, commitTarget, next, {
         requiredSessionKey,
+        afterCommit,
         beforeCommit: () => {
           if (!isCurrent()) {
             throw new RecoveryConflict();
@@ -285,78 +282,99 @@ function consumeChatOutboxRecovery(
         ? null
         : { scope, key };
     };
-    const store = readStoredOutboxStore(storage, target);
+    let store = readStoredOutboxStore(storage, target);
     if (destination && !resolveDestination(store)) {
       return "conflict";
     }
-    const { id, owner: _owner, ...expected } = entry;
-    const legacyTarget = storageTargetForGateway(state.settings?.gatewayUrl);
-    const transfer = readTransfer(id);
-    const account = transfer?.account;
-    const sourceId = transfer?.sourceId ?? id;
-    let recoveryId = id;
-    if (account || id.startsWith("legacy-")) {
-      if (account && account !== target.recoveryScope) {
-        return "conflict";
-      }
-      const legacy = readStoredOutboxStore(storage, legacyTarget);
-      recoveryId = account ? id : TRANSFER_PREFIX + JSON.stringify([target.recoveryScope, id]);
-      if (!account) {
-        const source = legacySource(legacy, id);
-        if (source) {
-          if (
-            !sameRecovery(source, expected) ||
-            transferClaims(storage, legacyTarget, legacy).some(
-              (claim) => claim.sourceId === id && sameRecovery(claim.entry, expected),
-            ) ||
-            legacy.recovery[recoveryId] ||
-            store.recovery[recoveryId] ||
-            !isCurrent()
-          ) {
-            return "conflict";
-          }
-          legacy.recovery[recoveryId] = expected;
-          removeLegacySource(legacy, id);
-          commit(legacyTarget, legacy);
-        }
-      }
-      let claimed = legacy.recovery[recoveryId];
-      const staged = store.recovery[recoveryId];
-      if (
-        (!claimed && !staged) ||
-        (claimed && !sameRecovery(claimed, expected)) ||
-        (staged && !sameRecovery(staged, expected)) ||
-        !isCurrent()
-      ) {
-        return "conflict";
-      }
-      if (account && sameRecovery(legacySource(legacy, sourceId), expected)) {
-        legacy.recovery[recoveryId] = expected;
-        removeLegacySource(legacy, sourceId);
-        commit(legacyTarget, legacy);
-        claimed = legacy.recovery[recoveryId];
-      }
-      if (claimed) {
-        if (!store.recovery[recoveryId]) {
-          if (!isCurrent()) {
-            return "conflict";
-          }
-          store.recovery[recoveryId] = expected;
-          commit(target, store);
-        }
-        delete legacy.recovery[recoveryId];
-        commit(legacyTarget, legacy);
-      }
+    const pendingDraft =
+      !entry.parts && entry.id.startsWith("pending:") && !store.recovery[entry.id];
+    if (pendingDraft) {
+      store = planPendingComposerSessions(store, state, [entry.id]) ?? store;
     }
-    if (destination) {
+    const parts = chatOutboxRecoveryParts(entry);
+    const legacyTarget = storageTargetForGateway(state.settings?.gatewayUrl);
+    const pendingClaims = new Map<string, StoredComposerRecovery>();
+    const recoveryIds: string[] = [];
+    for (const part of parts) {
+      const { id, owner: _owner, ...expected } = part;
+      const transfer = readTransfer(id);
+      const account = transfer?.account;
+      const sourceId = transfer?.sourceId ?? id;
+      let recoveryId = id;
+      if (account || id.startsWith("legacy-")) {
+        if (account && account !== target.recoveryScope) {
+          return "conflict";
+        }
+        const legacy = readStoredOutboxStore(storage, legacyTarget);
+        recoveryId = account ? id : TRANSFER_PREFIX + JSON.stringify([target.recoveryScope, id]);
+        if (!account) {
+          const source = legacySource(legacy, id);
+          if (source) {
+            if (
+              !sameRecovery(source, expected) ||
+              transferClaims(storage, legacyTarget, legacy).some(
+                (claim) => claim.sourceId === id && sameRecovery(claim.entry, expected),
+              ) ||
+              legacy.recovery[recoveryId] ||
+              store.recovery[recoveryId] ||
+              !isCurrent()
+            ) {
+              return "conflict";
+            }
+            legacy.recovery[recoveryId] = expected;
+            removeLegacySource(legacy, id);
+            commit(legacyTarget, legacy);
+          }
+        }
+        let claimed = legacy.recovery[recoveryId];
+        const staged = store.recovery[recoveryId];
+        if (
+          (!claimed && !staged) ||
+          (claimed && !sameRecovery(claimed, expected)) ||
+          (staged && !sameRecovery(staged, expected)) ||
+          !isCurrent()
+        ) {
+          return "conflict";
+        }
+        if (account && sameRecovery(legacySource(legacy, sourceId), expected)) {
+          legacy.recovery[recoveryId] = expected;
+          removeLegacySource(legacy, sourceId);
+          commit(legacyTarget, legacy);
+          claimed = legacy.recovery[recoveryId];
+        }
+        if (claimed) {
+          store.recovery[recoveryId] = expected;
+          if (recoveryIds.length) {
+            pendingClaims.set(recoveryId, expected);
+          } else {
+            if (!staged) {
+              commit(target, store);
+            }
+            delete legacy.recovery[recoveryId];
+            commit(legacyTarget, legacy);
+          }
+        }
+      }
+      if (!sameRecovery(store.recovery[recoveryId], expected) || !isCurrent()) {
+        return "conflict";
+      }
+      recoveryIds.push(recoveryId);
+    }
+    if (destination && !pendingDraft) {
       // Plan after legacy custody is established; the final write counts the consumed receipt.
-      const planned = planPendingComposerSessions(store, state);
+      const planned = planPendingComposerSessions(store, state, entry.remaining ? [] : recoveryIds);
       if (planned) {
         store.sessions = planned.sessions;
         store.recovery = planned.recovery;
       }
     }
-    if (!sameRecovery(store.recovery[recoveryId], expected) || !isCurrent()) {
+    if (
+      parts.some((part, index) => {
+        const { id: _id, owner: _owner, ...expected } = part;
+        return !sameRecovery(store.recovery[recoveryIds[index]!], expected);
+      }) ||
+      !isCurrent()
+    ) {
       return "conflict";
     }
     let key: string | undefined;
@@ -385,6 +403,7 @@ function consumeChatOutboxRecovery(
           // also change while sharing a bucket. Commands and active intents keep identity.
           const originalRoute = item.routingSessionKey ?? source?.sessionKey ?? item.sessionKey;
           const originalAgent = item.agentId ?? source?.agentId;
+          const interrupt = isCapturedInterrupt(item);
           const originScope = source ?? {
             sessionKey: item.sessionKey ?? item.routingSessionKey ?? "",
             agentId: item.agentId,
@@ -409,12 +428,13 @@ function consumeChatOutboxRecovery(
               )) &&
             !item.intent &&
             !item.localCommandName &&
+            !interrupt &&
             item.queueMode !== "steer";
           const restored = Object.assign({}, item, scope, {
             ...(!freshAdmission && item.routingSessionKey !== undefined && item.agentId
               ? { agentId: item.agentId }
               : {}),
-            storageScope: JSON.stringify([destination.gatewayOwner, destination.recoveryScope]),
+            storageScope: outboxStorageScope(state, interrupt),
             ...(freshAdmission
               ? {
                   routingSessionKey: destination.liveScope.sessionKey,
@@ -450,10 +470,12 @@ function consumeChatOutboxRecovery(
             if (
               !uiConversationMatches(
                 state,
-                restored.routingSessionKey ?? scope.sessionKey,
+                interrupt
+                  ? destination.liveScope.sessionKey
+                  : (restored.routingSessionKey ?? scope.sessionKey),
                 originalRoute,
                 originalAgent,
-                restored.agentId,
+                interrupt ? destination.liveScope.agentId : restored.agentId,
               )
             ) {
               throw new RecoveryConflict(
@@ -467,26 +489,51 @@ function consumeChatOutboxRecovery(
         }),
       };
     }
-    const current = store.recovery[recoveryId]!;
-    const remainingQueue = delivered
-      ? current.session.queue?.filter((item) => !delivered(item))
-      : [];
-    const retained =
-      delivered && (hasStoredComposerDraftInput(current.session) || remainingQueue?.length)
-        ? {
-            ...current,
-            session: { ...current.session, queue: remainingQueue },
-          }
-        : undefined;
-    if (retained) {
-      store.recovery[recoveryId] = retained;
-    } else {
-      delete store.recovery[recoveryId];
+    for (const recoveryId of recoveryIds) {
+      const current = store.recovery[recoveryId]!;
+      const remainingQueue = delivered
+        ? current.session.queue?.filter((item) => !delivered(item))
+        : [];
+      const retained =
+        delivered && (hasStoredComposerDraftInput(current.session) || remainingQueue?.length)
+          ? {
+              ...current,
+              session: { ...current.session, queue: remainingQueue },
+            }
+          : undefined;
+      if (entry.remaining) {
+        store.recovery[recoveryId] = { ...current, session: entry.remaining };
+      } else if (retained) {
+        store.recovery[recoveryId] = retained;
+      } else {
+        delete store.recovery[recoveryId];
+      }
     }
     if (!isCurrent()) {
       return "conflict";
     }
-    commit(target, store, key);
+    const stagedAccount = pendingClaims.size ? storage.getItem(target.key) : null;
+    if (pendingClaims.size && !stagedAccount) {
+      return "conflict";
+    }
+    commit(target, store, key, () => {
+      if (!stagedAccount) {
+        return;
+      }
+      try {
+        const legacy = readStoredOutboxStore(storage, legacyTarget);
+        for (const [id, expected] of pendingClaims) {
+          if (!sameRecovery(legacy.recovery[id], expected)) {
+            throw new RecoveryConflict();
+          }
+          delete legacy.recovery[id];
+        }
+        commit(legacyTarget, legacy);
+      } catch (error) {
+        storage.setItem(target.key, stagedAccount);
+        throw error;
+      }
+    });
     notifyStoredChatOutboxChanges();
     return "completed";
   } catch (error) {

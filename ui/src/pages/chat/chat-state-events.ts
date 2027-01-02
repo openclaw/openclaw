@@ -18,6 +18,7 @@ import {
   getAcceptedChatHistorySession,
   getChatHistoryLoadState,
   invalidateChatInputHistory,
+  localTurn,
 } from "./chat-history-state.ts";
 import { projectedPrompts, receivedTails, submittedChatLeaves } from "./chat-history-stream.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -26,7 +27,11 @@ import {
   isChatLiveEvent,
   retirePendingChatLiveEvents,
 } from "./chat-live-events.ts";
-import { getChatPendingInputs, readChatInputRunIds } from "./chat-pending-inputs.ts";
+import {
+  getChatPendingInputs,
+  readChatInputRunIds,
+  requestPendingInputPage,
+} from "./chat-pending-inputs.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
@@ -73,7 +78,11 @@ function refreshChatEventHistory(
   presented: boolean,
   supersedeInFlight?: true | "append",
   reconcileBeforeSend = true,
+  immediate?: "sharing" | "compact",
 ): void {
+  if (!immediate && localTurn(state, true)) {
+    return;
+  }
   void loadChatHistory(state, {
     deferBranches: !presented,
     supersedeInFlight,
@@ -127,6 +136,9 @@ function finishSessionMessageRunReconcile(
   }
   if (cleared) {
     clearPendingQueueItemsForRun(state, runId ?? undefined);
+  }
+  if (localTurn(state, true)) {
+    return true;
   }
   void loadChatHistory(state, {
     deferBranches: !presentation(),
@@ -360,7 +372,7 @@ function handleSessionsChangedEvent(
     (sharingRole === "member" || sharingRole === "viewer") &&
     (matchesChat || !source.sessionKey)
   ) {
-    refreshChatEventHistory(state, presented, true);
+    refreshChatEventHistory(state, presented, true, true, "sharing");
   }
   const resetsSession = source?.reason === "reset" || source?.phase === "reset";
   const resetsSelectedSession = matchesChat && resetsSession;
@@ -414,7 +426,7 @@ function handleSessionsChangedEvent(
     return true;
   }
   if (matchesChat && source?.reason === "compact") {
-    refreshChatEventHistory(state, presented);
+    refreshChatEventHistory(state, presented, undefined, true, "compact");
     return true;
   }
   if (
@@ -439,10 +451,34 @@ function handleSessionsChangedEvent(
     typeof source?.reason === "string" &&
     !(source.reason === "agent.input.settled" && settled) &&
     PENDING_INPUT_REASONS.has(source.reason) &&
-    !(source.reason === "abort" && runIdBeforeApply && !state.chatRunId) &&
-    !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event))
+    !(source.reason === "abort" && runIdBeforeApply && !state.chatRunId)
   ) {
-    refreshChatEventHistory(state, presented, true);
+    const turn = localTurn(state);
+    const started = source.reason === "agent.run.started";
+    if (turn && source.reason.startsWith("agent.input.")) {
+      if (!turn.sessionId) {
+        turn.queueChanged = true;
+      } else if (!event?.sessionId || event.sessionId === turn.sessionId) {
+        void requestPendingInputPage(state, undefined, "queue");
+      }
+    }
+    if (
+      turn &&
+      !turn.sessionId &&
+      (source.reason === "send" || started) &&
+      event?.sessionId &&
+      event.hasActiveRun !== false &&
+      (event.activeRunIds?.includes(turn.runId) ||
+        (event.clientRunId ?? event.runId) === turn.runId)
+    ) {
+      void loadChatHistory(state, {
+        deferBranches: !presented,
+        reconcileBeforeSend: true,
+        snapshot: { bindTurn: turn },
+      });
+    } else if (!started || !event || !reconcileProjectedInput(state, event)) {
+      refreshChatEventHistory(state, presented, true);
+    }
   }
   if (result.applied && event && runIdBeforeApply && matchesChat) {
     finishSessionMessageRunReconcile(

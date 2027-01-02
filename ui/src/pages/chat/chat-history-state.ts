@@ -14,7 +14,11 @@ import type {
   ChatHistoryResult,
   ObservedChatHistoryResult,
 } from "./chat-history-snapshot.ts";
-import { clearChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import {
+  clearChatPendingInputs,
+  getChatPendingInputs,
+  requestPendingInputPage,
+} from "./chat-pending-inputs.ts";
 import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
@@ -60,6 +64,8 @@ type ChatHistoryLoadState =
       key: string;
       sessions: ChatHistorySessions;
       idleAppendSequence?: number;
+      snapshot?: { receipt?: string };
+      quietTurn?: ReturnType<typeof startLocalTurn>;
       request: Promise<ObservedChatHistoryResult | undefined>;
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
@@ -97,7 +103,16 @@ export type ChatRefreshSendTarget = {
   refreshing: boolean;
 };
 
+export type ChatInterruptTarget = {
+  runId: string;
+  busy?: true;
+  replyId?: string;
+  revision?: string;
+};
+
 type ChatHistoryPaneRequests = {
+  localTurn?: ReturnType<typeof startLocalTurn> & { read?: { at: number } };
+  interruptRetries: Map<string, ChatInterruptTarget | null>;
   recallInvalidated?: true;
   delayedAck?: { runId: string; sessionId: string; connectionEpoch: number; readAfter: number };
   windowReset?: { isCurrent: () => boolean };
@@ -154,6 +169,7 @@ export function chatHistoryRequests(owner: object): ChatHistoryPaneRequests {
   let requests = chatHistoryPaneRequests.get(owner);
   if (!requests) {
     requests = {
+      interruptRetries: new Map(),
       historyVersion: 0,
       branchVersion: 0,
       branchQuery: undefined,
@@ -166,6 +182,37 @@ export function chatHistoryRequests(owner: object): ChatHistoryPaneRequests {
     chatHistoryPaneRequests.set(owner, requests);
   }
   return requests;
+}
+
+export function startLocalTurn(
+  state: ChatState,
+  runId: string,
+  at: number,
+  ownsPane: () => boolean,
+) {
+  const turn = {
+    runId,
+    sessionId: state.currentSessionId,
+    isCurrent: (): boolean =>
+      ownsPane() && (!turn.sessionId || state.currentSessionId === turn.sessionId),
+    activity: { at, outputAt: at },
+    acked: false,
+    deferred: false,
+    queueChanged: false,
+  };
+  return turn;
+}
+
+export function localTurn(state: ChatState, defer?: true) {
+  const requests = chatHistoryRequests(state);
+  const turn = requests.localTurn;
+  const id = state.chatRunId;
+  if (turn && (!turn.isCurrent() || ((turn.acked || id != null) && id !== turn.runId))) {
+    delete requests.localTurn;
+  } else if (turn && defer) {
+    turn.deferred = true;
+  }
+  return requests.localTurn;
 }
 
 export function shouldRequestCompactOpening(state: ChatState, hasCompactReceipt = false): boolean {
@@ -292,6 +339,16 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   } else if (load.phase === "committed") {
     delete requests.recallInvalidated;
     requests.acceptedHistory = load;
+    const turn = requests.localTurn;
+    if (turn && !turn.sessionId && turn.isCurrent()) {
+      const session = getAcceptedChatHistorySession(state);
+      if (session?.activeRunIds?.includes(turn.runId) && session.hasActiveRun !== false) {
+        turn.sessionId = state.currentSessionId;
+        if (turn.sessionId && turn.queueChanged) {
+          void requestPendingInputPage(state, undefined, "queue");
+        }
+      }
+    }
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
       requests.sendTarget = load;
@@ -363,6 +420,7 @@ export function ownsChatInputHistory(state: ChatState): boolean {
 
 export function invalidateChatInputHistory(state: ChatState, replaceTranscript = true) {
   chatHistoryRequests(state).recallInvalidated = true;
+  Object.assign(chatHistoryRequests(state), { localTurn: undefined, interruptRetries: new Map() });
   if (replaceTranscript) {
     delete state.chatLocalInputHistoryBySession?.[state.sessionKey];
   }

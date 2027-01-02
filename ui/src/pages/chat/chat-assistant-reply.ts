@@ -103,12 +103,16 @@ export function hasTerminalRunOutcome(message: unknown, runId: string): boolean 
   );
 }
 
-export function isCompletedAssistantReply(message: unknown, runId?: string): boolean {
+export function isCompletedAssistantReply(
+  message: unknown,
+  runId?: string,
+  confirmedBySession = false,
+): boolean {
   return (
     !isSessionProjectionToolContinuation(message) &&
     isVisibleChatHistoryMessage(message) &&
     assistantMessageCanOwnTurnActions(message, runId === undefined) &&
-    (runId === undefined || hasTerminalRunOutcome(message, runId))
+    (runId === undefined || confirmedBySession || hasTerminalRunOutcome(message, runId))
   );
 }
 

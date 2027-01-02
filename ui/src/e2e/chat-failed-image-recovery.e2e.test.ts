@@ -90,7 +90,7 @@ async function failFiveImages(page: Page) {
         })),
       ],
       timestamp: now,
-      __openclaw: { id: "persisted-failed-five-image-input", seq: 1, runId },
+      __openclaw: { id: `mock-user:${runId}`, seq: 1, runId },
     },
     {
       role: "custom",
@@ -154,7 +154,7 @@ suite.define(() => {
         const rewind = await gateway.waitForRequest("sessions.rewind");
         expect(rewind.params).toMatchObject({
           sessionKey,
-          entryId: "persisted-failed-five-image-input",
+          entryId: `mock-user:${runId}`,
         });
         await gateway.setHistoryMessages([]);
         const failedRow = await gateway.getSessionRow(sessionKey);

@@ -18,7 +18,8 @@ export type PendingInputHistory = {
 export type PendingInputRequest = {
   before?: number;
   kind: "navigation" | "refresh" | "discovery";
-  refreshAfterRequest?: boolean;
+  queueRefresh?: boolean;
+  refreshAfterRequest?: "refresh" | "queue";
   accepted?: Pick<ChatPendingInputView, "page" | "queuedInputs">;
   observeHistory?: (
     page: ChatPendingInputsPage,

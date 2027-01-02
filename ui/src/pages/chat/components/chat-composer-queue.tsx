@@ -9,6 +9,7 @@ import { registerChatQueueBlockedEnglish } from "../../../i18n/locales/en-chat-q
 import { keepMobileReturnNative } from "../../../lib/browser-platform.ts";
 import {
   chatQueueMovableSegments,
+  isCapturedInterrupt,
   isMovableChatQueueItem,
   isMovableGatewayQueueItem,
   isFollowUpQueueMode,
@@ -473,7 +474,9 @@ export function ComposerChatQueue(view: {
       connected={view.composer.connected}
       offline={view.composer.offline}
       canRemoveServerQueued={canAct()}
-      onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
+      onQueueRetry={
+        canAct() || view.composer.providerPaused ? view.composer.onQueueRetry : undefined
+      }
       onQueueSteer={view.composer.onQueueSteer}
       onSteerNow={view.composer.onSteerNow}
       availability={view.composer}
@@ -592,6 +595,7 @@ function ChatQueueItem(rowProps: {
     rowProps.controls.availability?.providerPaused ? undefined : rowProps.controls.disabledReasonId;
   const editReasonId = () =>
     editBlockedReason() ? (sharedReasonId() ?? `chat-queue-edit-reason-${menuId}`) : undefined;
+  const saveDraft = () => isCapturedInterrupt(item());
   const mentionText = () => edit()?.editingText ?? item().text;
   const mentions = () => edit()?.editingMentions;
   const steerOffered = () =>
@@ -616,7 +620,7 @@ function ChatQueueItem(rowProps: {
     Boolean(edit()?.onEdit) &&
     (isMovableGatewayQueueItem(item())
       ? item().editable === true
-      : isMovableChatQueueItem(item()) && !item().localCommandName);
+      : isMovableChatQueueItem(item(), "edit") && !item().localCommandName);
   const canEdit = () => editable() && !edit()?.editingId;
   const text = () =>
     item().text.trim() ||
@@ -883,7 +887,11 @@ function ChatQueueItem(rowProps: {
         {item().cancelled ? (
           <ChatQueueCopyAction onCopy={() => rowProps.controls.onQueueCopy?.(item().id)} />
         ) : null}
-        {(failed() || refused()) && !editing() && rowProps.controls.onQueueRetry
+        {(failed() || refused()) &&
+        !editing() &&
+        rowProps.controls.onQueueRetry &&
+        (!rowProps.controls.availability?.providerPaused ||
+          (isCapturedInterrupt(item()) && isMovableChatQueueItem(item(), "edit") && edit()?.onEdit))
           ? renderDeliveryAction("retry")
           : null}
         {showsSteer()
@@ -914,7 +922,7 @@ function ChatQueueItem(rowProps: {
             <button
               class="chat-queue__edit-submit"
               type="button"
-              aria-label={t("chat.runControls.sendMessage")}
+              aria-label={t(saveDraft() ? "chat.queue.saveDraft" : "chat.runControls.sendMessage")}
               disabled={!edit()?.onEditSubmit}
               aria-describedby={editReasonId()}
               title={editBlockedReason()}

@@ -296,6 +296,7 @@ export type DurableComposerRecoveryEntry = {
 
 export async function prepareDurableComposerRecovery(
   owner: Pick<DurableComposerDraftScope, "gatewayOwner" | "recoveryScope">,
+  occupied?: Set<string>,
 ): Promise<
   { status: "ready"; entries: DurableComposerRecoveryEntry[] } | { status: "storage-failed" }
 > {
@@ -312,6 +313,16 @@ export async function prepareDurableComposerRecovery(
           sources.push(record.key);
         } else if (isActiveDraft(record, "retention")) {
           activeCount++;
+          if (
+            occupied &&
+            record.scopeKey.startsWith(CHAT_SCOPE_PREFIX) &&
+            record.gatewayOwner === owner.gatewayOwner &&
+            record.recoveryScope === owner.recoveryScope &&
+            record.key === recordKey(record) &&
+            record.updatedAt > Date.now() - DRAFT_EXPIRY_MS
+          ) {
+            occupied.add(record.scopeKey.slice(CHAT_SCOPE_PREFIX.length));
+          }
         }
       },
     );
@@ -358,6 +369,7 @@ export async function prepareDurableComposerRecovery(
           updatedAt: Date.now(),
         });
         activeCount++;
+        occupied?.add(scope.scopeKey.slice(CHAT_SCOPE_PREFIX.length));
         store.put(tombstone(record, Date.now()));
         changed = true;
       } else {

@@ -14,25 +14,31 @@ import {
   resolveStoredUiConversationIdentity,
   resolveUiConversationIdentity,
 } from "../sessions/session-key.ts";
+import { isCapturedInterrupt } from "./chat-queue-order.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 import {
   hasValidQueuedRoutingSessionKey,
   MAX_STORED_SESSIONS,
   normalizeStoredSession,
   type StoredComposerSession,
-  type StoredComposerState,
+  type StoredComposerState as StoredComposerRecord,
   type StoredFailureRetirement,
 } from "./outbox-store-codec.ts";
 import { observeDraftRevision, rememberDraftRevision } from "./outbox-store-draft-state.ts";
 import { retireRemovedOutboxPayloads } from "./outbox-store-payload-retirement.ts";
 import {
+  outboxStorageScope,
   storedChatOutboxScopeKey,
   UNRESOLVED_GLOBAL_AGENT_SCOPE,
   type ComposerStorageTarget,
   type StoredChatOutboxScope,
 } from "./outbox-store-scope.ts";
 
-export type { StoredComposerRecovery, StoredComposerState } from "./outbox-store-codec.ts";
+export type { StoredComposerRecovery } from "./outbox-store-codec.ts";
+export type StoredComposerState = StoredComposerRecord & {
+  recoveryBlocked?: true;
+  protectionPending?: true;
+};
 export { storedChatOutboxScopeKey } from "./outbox-store-scope.ts";
 
 const STORAGE_KEY_PREFIX = "openclaw.control.chatComposer.v4:";
@@ -100,6 +106,27 @@ function stripPrivateQueueRetirement(queue: ChatQueueItem[] | undefined, private
   }
 }
 
+function protectSessionInterrupts(
+  session: StoredComposerSession,
+  state: ChatComposerScope,
+  upgrades?: ChatQueueItem[],
+) {
+  if (session.queue) {
+    session.queue = session.queue.map((item) => {
+      if (
+        isCapturedInterrupt(item) &&
+        item.storageScope &&
+        item.storageScope === outboxStorageScope(state)
+      ) {
+        const next = { ...item, storageScope: outboxStorageScope(state, true) };
+        upgrades?.push(next);
+        return next;
+      }
+      return item;
+    });
+  }
+}
+
 function retireStoredIncognitoDrafts(store: StoredComposerState): boolean {
   let changed = false;
   const rows = [
@@ -116,7 +143,7 @@ function retireStoredIncognitoDrafts(store: StoredComposerState): boolean {
   return changed;
 }
 
-const MAX_RECOVERY_ROWS = 80;
+export const MAX_RECOVERY_ROWS = 80;
 
 function retireEmptyComposerRecovery(store: StoredComposerState): void {
   for (const [key, { session }] of Object.entries(store.recovery)) {
@@ -205,12 +232,16 @@ export function resolvePendingComposerSessions(
   store: StoredComposerState,
   state: ChatComposerScope,
 ): boolean {
+  if (store.protectionPending) {
+    return false;
+  }
   const next = planPendingComposerSessions(store, state);
   if (!next) {
     return false;
   }
-  if (Object.keys(next.recovery).length > MAX_RECOVERY_ROWS) {
-    throw new Error("Chat outbox recovery limit reached; source retained");
+  store.recoveryBlocked = next.recoveryBlocked;
+  if (store.sessions === next.sessions) {
+    return false;
   }
   store.sessions = next.sessions;
   store.recovery = next.recovery;
@@ -220,6 +251,8 @@ export function resolvePendingComposerSessions(
 export function planPendingComposerSessions(
   store: StoredComposerState,
   state: ChatComposerScope,
+  consumedRecoveryIds: readonly string[] = [],
+  pendingDrafts?: StoredComposerState["recovery"],
 ): StoredComposerState | undefined {
   const pendingKeys = Object.keys(store.sessions).filter(
     (key) => store.sessions[key]?.awaitingDefaults,
@@ -227,13 +260,8 @@ export function planPendingComposerSessions(
   if (!pendingKeys.length || !hasUiSessionDefaults(state)) {
     return undefined;
   }
-  let migrated = false;
-  // Planning leaves the original maps intact until the caller validates and commits the result.
-  const next = { ...store, sessions: { ...store.sessions }, recovery: { ...store.recovery } };
-  const holdPending = (key: string, session: StoredComposerSession) => {
-    const receipt = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(session))));
-    holdComposerRecovery(next, `pending:${key}:${receipt}`, key, session);
-  };
+  const next = { ...store, recovery: { ...store.recovery } };
+  delete next.recoveryBlocked;
   for (const key of pendingKeys) {
     // A prior merge may have updated or resolved this destination already.
     const pending = next.sessions[key];
@@ -250,6 +278,7 @@ export function planPendingComposerSessions(
     const rejected: ChatQueueItem[] = [];
     const originalQueue: ChatQueueItem[] = [];
     const queue: ChatQueueItem[] = [];
+    protectSessionInterrupts(session, state);
     for (const item of session.queue ?? []) {
       // Check the old address and newly known agent before either can overwrite provenance.
       if (
@@ -285,36 +314,68 @@ export function planPendingComposerSessions(
         ),
       );
     }
+    const recovery: StoredComposerState["recovery"] = {};
+    const holdPending = (held: StoredComposerSession) => {
+      const receipt = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(held))));
+      const id = `pending:${key}:${receipt}`;
+      holdComposerRecovery({ recovery }, id, key, held);
+      return id + recoverySlotSuffix();
+    };
     const accepted = { ...session, ...(session.queue ? { queue: originalQueue } : {}) };
     const rebound = { ...session, ...(session.queue ? { queue } : {}) };
     if (rejected.length) {
       // Recovery retains the rejecting scope; moving these rows can make them appear valid.
-      holdPending(key, { updatedAt: session.updatedAt, queue: rejected });
+      holdPending({ updatedAt: session.updatedAt, queue: rejected });
     }
     const destination = next.sessions[nextKey];
+    let resolvedSession = rebound;
+    let draftId: string | undefined;
     if (nextKey !== key && destination) {
       const existingIds = new Set(destination.queue?.map((item) => item.id));
       const conflict = accepted.queue?.some((item) => existingIds.has(item.id));
       const sourceNewer = (accepted.draftRevision ?? 0) > (destination.draftRevision ?? 0);
       if (conflict || (hasStoredComposerDraftInput(accepted) && !sourceNewer)) {
-        holdPending(key, accepted);
+        draftId = holdPending(accepted);
+        resolvedSession = destination;
       } else {
         const draftOwner = sourceNewer ? rebound : destination;
-        next.sessions[nextKey] = {
+        resolvedSession = {
           ...draftOwner,
           queue: [...(destination.queue ?? []), ...(rebound.queue ?? [])],
           updatedAt: Math.max(accepted.updatedAt, destination.updatedAt),
         };
       }
-    } else {
-      next.sessions[nextKey] = rebound;
     }
+    const recoveryIds = new Set([...Object.keys(next.recovery), ...Object.keys(recovery)]);
+    for (const id of consumedRecoveryIds) {
+      recoveryIds.delete(id);
+    }
+    if (recoveryIds.size > MAX_RECOVERY_ROWS) {
+      next.recoveryBlocked = true;
+      const draft = draftId && recovery[draftId];
+      if (
+        pendingDrafts &&
+        recoveryIds.size === MAX_RECOVERY_ROWS + 1 &&
+        draftId &&
+        draft &&
+        !next.recovery[draftId] &&
+        hasStoredComposerDraftInput(draft.session) &&
+        accepted.queue?.some(isCapturedInterrupt)
+      ) {
+        pendingDrafts[draftId] = draft;
+      }
+      continue;
+    }
+    if (next.sessions === store.sessions) {
+      next.sessions = { ...store.sessions };
+    }
+    Object.assign(next.recovery, recovery);
+    next.sessions[nextKey] = resolvedSession;
     if (nextKey !== key) {
       delete next.sessions[key];
     }
-    migrated = true;
   }
-  return migrated ? next : undefined;
+  return next.sessions !== store.sessions || next.recoveryBlocked ? next : undefined;
 }
 
 export function captureChatOutboxAdmission(
@@ -346,29 +407,42 @@ export function chatOutboxDeliveryKey(
   );
 }
 
+export function recoverySlotSuffix(item?: ChatQueueItem) {
+  return ":" + JSON.stringify(item?.attachmentPayload?.recoveryScope ?? null);
+}
+
+export const recoveryRoute = (item: ChatQueueItem) =>
+  JSON.stringify([item.routingSessionKey ?? item.sessionKey, item.agentId]);
+
 function holdComposerRecovery(
-  store: StoredComposerState,
+  store: Pick<StoredComposerState, "recovery">,
   id: string,
   sourceScopeKey: string,
   session: StoredComposerSession,
 ): void {
   const { queue, ...draft } = session;
-  const groups = new Map<string | undefined, ChatQueueItem[]>();
+  const groups: Record<string, ChatQueueItem[]> = {};
+  const draftId = id + recoverySlotSuffix();
   if (hasStoredComposerDraftInput(draft)) {
-    groups.set(undefined, []);
+    groups[draftId] = [];
   }
   for (const item of queue ?? []) {
-    const owner = item.attachmentPayload?.recoveryScope;
-    const rows = groups.get(owner) ?? [];
-    rows.push(item);
-    groups.set(owner, rows);
+    const prefix = isCapturedInterrupt(item) ? "interrupt:" : "";
+    let key = prefix + id + recoverySlotSuffix(item);
+    for (let first = groups[key]?.[0]; first; first = groups[key]?.[0]) {
+      if (!prefix || recoveryRoute(first) === recoveryRoute(item)) {
+        break;
+      }
+      key = prefix + key;
+    }
+    (groups[key] ??= []).push(item);
   }
-  for (const [owner, rows] of groups) {
-    store.recovery[`${id}:${JSON.stringify(owner ?? null)}`] = {
+  for (const [key, rows] of Object.entries(groups)) {
+    store.recovery[key] = {
       sourceVersion: 4,
       sourceScopeKey,
       session: {
-        ...(owner === undefined
+        ...(key === draftId
           ? draft
           : { updatedAt: session.updatedAt, draftRevision: session.draftRevision }),
         ...(rows.length ? { queue: rows } : {}),
@@ -380,6 +454,8 @@ function holdComposerRecovery(
 export function readStoredOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,
+  admitted?: ChatComposerScope,
+  pendingDrafts?: StoredComposerState["recovery"],
 ): StoredComposerState {
   if (target.unavailable) {
     throw new Error("Offline account recovery is unavailable");
@@ -402,15 +478,17 @@ export function readStoredOutboxStore(
     ) {
       throw new Error("Chat outbox owner or version mismatch");
     }
+    const upgrades: ChatQueueItem[] = [];
     for (const [key, value] of Object.entries(store.sessions)) {
-      const session = normalizeStoredSession(value, parseStoredChatOutboxScope(key) ?? undefined);
+      const scope = parseStoredChatOutboxScope(key);
+      const session = normalizeStoredSession(value, scope ?? undefined);
       if (!session) {
         throw new Error("Invalid chat outbox record");
       }
-      stripPrivateQueueRetirement(
-        session.queue,
-        isIncognitoSessionKey(parseStoredChatOutboxScope(key)?.sessionKey),
-      );
+      stripPrivateQueueRetirement(session.queue, isIncognitoSessionKey(scope?.sessionKey));
+      if (admitted && !session.awaitingDefaults) {
+        protectSessionInterrupts(session, admitted, upgrades);
+      }
       store.sessions[key] = session;
       observeDraftRevision(session.draftRevision);
       rememberDraftRevision(storage, target.key, key, session.draftRevision);
@@ -420,8 +498,27 @@ export function readStoredOutboxStore(
     } else {
       delete store.retiredFailureRuns;
     }
+    if (admitted && upgrades.length) {
+      const scope = outboxStorageScope(admitted);
+      try {
+        writeStoredOutboxStore(storage, target, store);
+      } catch {
+        for (const item of upgrades) {
+          item.storageScope = scope;
+          item.sendState = "held";
+        }
+        store.protectionPending = true;
+        store.recoveryBlocked = true;
+        return store;
+      }
+    }
   }
-  if (!target.recoveryScope && retireStoredIncognitoDrafts(store)) {
+  if (target.recoveryScope) {
+    const pending = admitted && planPendingComposerSessions(store, admitted, [], pendingDrafts);
+    if (pending?.recoveryBlocked) {
+      store.recoveryBlocked = true;
+    }
+  } else if (retireStoredIncognitoDrafts(store)) {
     try {
       writeStoredOutboxStore(storage, target, store);
     } catch {}
@@ -432,16 +529,17 @@ export function readStoredOutboxStore(
 export function readProjectedOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,
+  admitted?: ChatComposerScope,
 ): StoredComposerState {
-  if (target.unavailable) {
-    throw new Error("Offline account recovery is unavailable");
-  }
   const byKey = projectedStoreByStorage.get(storage);
-  const cached = byKey?.get(target.key);
+  const cached = !target.unavailable && byKey?.get(target.key);
   if (cached) {
     return cached;
   }
-  const store = readStoredOutboxStore(storage, target);
+  const store = readStoredOutboxStore(storage, target, admitted);
+  if (store.protectionPending) {
+    return store;
+  }
   const nextByKey = byKey ?? new Map();
   nextByKey.set(target.key, store);
   projectedStoreByStorage.set(storage, nextByKey);
@@ -480,7 +578,7 @@ export function readRetiredOutboxFailureRuns(
   const storage = getSafeSessionStorage();
   if (storage) {
     try {
-      const store = readProjectedOutboxStore(storage, storageTargetForComposer(state));
+      const store = readProjectedOutboxStore(storage, storageTargetForComposer(state), state);
       return store.retiredFailureRuns?.[storedChatOutboxScopeKey(scope)] ?? [];
     } catch {
       return [];

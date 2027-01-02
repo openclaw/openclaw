@@ -1,6 +1,5 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { notifyListeners } from "../../../../src/shared/listeners.js";
-import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import { resolveStoredUiConversationIdentity } from "../sessions/session-key.ts";
 import { compareChatQueueOrder } from "./chat-queue-order.ts";
@@ -168,8 +167,7 @@ export function createStoredChatOutboxReader() {
     },
     read(state: StoredOutboxReaderScope) {
       lastState = state;
-      const gatewayOwner = storageTargetForComposer(state).gatewayOwner;
-      const recoveryScope = readOfflineStorageScope(state);
+      const { gatewayOwner, recoveryScope } = storageTargetForComposer(state);
       if (owner?.gatewayOwner !== gatewayOwner || owner?.recoveryScope !== recoveryScope) {
         owner = recoveryScope ? { gatewayOwner, recoveryScope } : undefined;
         presence = undefined;
@@ -208,10 +206,15 @@ function listStoredComposerRows(state: ChatComposerScope): {
   }
   try {
     const target = storageTargetForComposer(state);
-    const store = readProjectedOutboxStore(storage, target);
+    const committed = readProjectedOutboxStore(storage, target, state);
+    let store = { ...committed };
     if (resolvePendingComposerSessions(store, state)) {
       // A projected destination is usable only after its storage move commits.
-      writeStoredOutboxStore(storage, target, store);
+      try {
+        writeStoredOutboxStore(storage, target, store);
+      } catch {
+        store = { ...committed, recoveryBlocked: true };
+      }
     }
     const rows = Object.entries(store.sessions).flatMap(([key, session]) => {
       const scope = parseStoredChatOutboxScope(key);
@@ -221,7 +224,10 @@ function listStoredComposerRows(state: ChatComposerScope): {
               scope,
               session: {
                 ...session,
-                queue: session.queue?.filter((item) => outboxPayloadMatchesOwner(state, item)),
+                queue:
+                  session.awaitingDefaults && store.recoveryBlocked
+                    ? []
+                    : session.queue?.filter((item) => outboxPayloadMatchesOwner(state, item)),
               },
             },
           ]
@@ -293,57 +299,68 @@ function summarizeStoredChatOutboxes(
   state: ChatComposerScope,
   durablePresence?: ReadonlyMap<string, DurableChatDraftPresence>,
 ) {
-  const idsByScope = new Map<string, { all: Set<string>; attention: Set<string> }>();
-  const drafts = new Map<string, DurableChatDraftPresence>();
-  const scopes = new Map<string, StoredChatOutboxScope>();
-  const attentionOwner = chatOutboxAttentionOwners.get(outboxOwnerKey(state));
+  type Row = {
+    scope: StoredChatOutboxScope;
+    draft?: DurableChatDraftPresence;
+    all?: Set<string>;
+    attention?: Set<string>;
+  };
+  const rows = new Map<string, Row>();
+  const owner = chatOutboxAttentionOwners.get(outboxOwnerKey(state));
   for (const { scope, session } of listStoredComposerRows(state).rows) {
-    const scopeKey = storedChatOutboxScopeKey(scope);
-    scopes.set(scopeKey, scope);
+    const key = storedChatOutboxScopeKey(scope);
+    const row: Row = rows.get(key) ?? { scope };
+    rows.set(key, row);
     if (!isIncognitoSessionKey(scope.sessionKey)) {
-      drafts.set(scopeKey, {
+      row.draft = {
         revision: session.draftRevision ?? 0,
         active: hasStoredComposerDraftInput(session),
-      });
+      };
     }
-    const ids = idsByScope.get(scopeKey) ?? {
-      all: new Set<string>(),
-      attention: new Set<string>(),
-    };
     for (const item of session.queue ?? []) {
       if (!item.pendingRunId) {
-        ids.all.add(item.id);
-        if (
-          attentionOwner
-            ? attentionOwner.needsReview(scope, item)
-            : storedChatOutboxItemNeedsReview(item)
-        ) {
-          ids.attention.add(item.id);
+        (row.all ??= new Set()).add(item.id);
+        if (owner ? owner.needsReview(scope, item) : storedChatOutboxItemNeedsReview(item)) {
+          (row.attention ??= new Set()).add(item.id);
         }
       }
     }
-    if (ids.all.size) {
-      idsByScope.set(scopeKey, ids);
-    }
   }
-  for (const [scopeKey, durable] of durablePresence ?? []) {
-    const scope = parseStoredChatOutboxScope(scopeKey);
+  for (const [key, draft] of durablePresence ?? []) {
+    const scope = parseStoredChatOutboxScope(key);
+    const row = rows.get(key);
     if (
       scope &&
       !isIncognitoSessionKey(scope.sessionKey) &&
-      durable.revision >= (drafts.get(scopeKey)?.revision ?? 0)
+      draft.revision >= (row?.draft?.revision ?? 0)
     ) {
-      drafts.set(scopeKey, durable);
-      scopes.set(scopeKey, scope);
+      rows.set(key, { ...row, scope, draft });
     }
   }
-  const attentionCount = (scopeKey: string) => idsByScope.get(scopeKey)?.attention.size ?? 0;
-  const total = [...idsByScope.values()].reduce((count, ids) => count + ids.all.size, 0);
-  const markedSessionKeys = new Set(
-    [...scopes]
-      .filter(([scopeKey]) => drafts.get(scopeKey)?.active || attentionCount(scopeKey) > 0)
-      .map(([, scope]) => scope.sessionKey),
-  );
+  let total = 0;
+  const sessions: StoredSidebarSessionFacts[] = [];
+  const marked: [string, boolean, string[]][] = [];
+  let hasActiveDraft = false;
+  let hasAttention = false;
+  const markedSessionKeys = new Set<string>();
+  for (const [key, { scope, draft, all, attention }] of [...rows].toSorted(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    total += all?.size ?? 0;
+    if (!draft?.active && !attention?.size) {
+      continue;
+    }
+    const active = Boolean(draft?.active);
+    hasActiveDraft ||= active;
+    hasAttention ||= Boolean(attention?.size);
+    marked.push([key, active, attention ? [...attention].toSorted() : []]);
+    markedSessionKeys.add(scope.sessionKey);
+    sessions.push({
+      ...scope,
+      hasComposerDraft: active,
+      outboxAttentionCount: attention?.size ?? 0,
+    });
+  }
   // The sidebar asks once per row on every projection; resolve each key once per summary.
   // Lifetime: this summary's. It fills only past the no-draft/no-attention shortcuts below,
   // holds at most the session keys the sidebar asked about since the last outbox, draft or
@@ -361,32 +378,15 @@ function summarizeStoredChatOutboxes(
     }
     return scopeKey;
   };
-  const hasActiveDraft = [...drafts.values()].some((draft) => draft.active);
-  const hasAttention = [...idsByScope.values()].some((ids) => ids.attention.size > 0);
   return {
-    signature: JSON.stringify([
-      total,
-      [...drafts].flatMap(([scopeKey, draft]) => (draft.active ? [scopeKey] : [])).toSorted(),
-      [...idsByScope]
-        .filter(([, ids]) => ids.attention.size)
-        .toSorted(([left], [right]) => left.localeCompare(right))
-        .map(([scopeKey, ids]) => [scopeKey, [...ids.attention].toSorted()]),
-    ]),
+    signature: JSON.stringify([total, marked]),
     summary: {
       total,
-      sessions: [...scopes.entries()]
-        .filter(([key]) => drafts.get(key)?.active || attentionCount(key) > 0)
-        .toSorted(([left], [right]) => left.localeCompare(right))
-        .map(([key, scope]): StoredSidebarSessionFacts => ({
-          sessionKey: scope.sessionKey,
-          agentId: scope.agentId,
-          hasComposerDraft: Boolean(drafts.get(key)?.active),
-          outboxAttentionCount: attentionCount(key),
-        })),
+      sessions,
       attentionCountForSession: (sessionKey: string) =>
-        hasAttention ? attentionCount(sessionScopeKey(sessionKey)) : 0,
+        hasAttention ? (rows.get(sessionScopeKey(sessionKey))?.attention?.size ?? 0) : 0,
       hasSessionDraft: (sessionKey: string) =>
-        hasActiveDraft && Boolean(drafts.get(sessionScopeKey(sessionKey))?.active),
+        hasActiveDraft && Boolean(rows.get(sessionScopeKey(sessionKey))?.draft?.active),
       retainSessions: (sessionKeys: ReadonlySet<string>) => {
         for (const sessionKey of scopeKeys.keys()) {
           if (!sessionKeys.has(sessionKey)) {

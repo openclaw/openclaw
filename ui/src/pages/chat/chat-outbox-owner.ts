@@ -21,7 +21,6 @@ import {
 import {
   outboxPayloadMatchesOwner,
   outboxStorageScope,
-  outboxStorageScopeKey,
   type StoredChatOutboxScope as Scope,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
@@ -1102,8 +1101,8 @@ function retainsRecoveringQueue(host: Host & { hello?: Partial<GatewayHelloOk> |
     hasOperatorSelfReadAccess(auth) &&
     host.chatQueue.length
   ) {
-    const scope = outboxStorageScopeKey(host, auth.recoveryScope);
-    return host.chatQueue.every((item) => item.storageScope === scope);
+    const scope = { reconnecting: auth.recoveryScope };
+    return host.chatQueue.every((item) => outboxPayloadMatchesOwner(host, item, scope));
   }
   return false;
 }

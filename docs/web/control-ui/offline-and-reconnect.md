@@ -177,6 +177,8 @@ download the recording before leaving the tab.
 | **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
 | **Not sent**              | Choose **Retry**, **Discard**, or **Edit** when available                                  |
 
+- For Interrupts marked **Delivery unconfirmed**, **Retry** checks the receipt without resending. After failed verification, **Retry** rechecks the original destination and can send.
+- For draft review, including after a reload during a model change, **Retry** opens the editor. **Save draft** never sends.
 - **Retry** on a message with an unknown conversation sends it to the conversation
   you are viewing.
 - If the chat was reset, check the current chat before you choose **Retry**.

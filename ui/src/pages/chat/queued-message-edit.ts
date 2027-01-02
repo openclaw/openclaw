@@ -142,7 +142,7 @@ function isEditableQueuedItem(
         item.text.trim().length > 0 &&
         shouldRenderQueuedSendInThread(item) &&
         !chatOutboxOwner(host).hasVolatile(host, item.id))) &&
-    (typeof source === "object" || isMovableChatQueueItem(item)) &&
+    (typeof source === "object" || isMovableChatQueueItem(item, "edit")) &&
     !item.localCommandName &&
     !item.attachmentStorageError &&
     !item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))
