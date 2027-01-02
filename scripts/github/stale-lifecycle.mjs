@@ -1152,10 +1152,6 @@ function executedCiProof(snapshot, statusesOnly = false) {
 }
 
 export function verifiedReadyHandoff(snapshot, now = Date.now()) {
-  return readyHandoff(snapshot, now);
-}
-
-function readyHandoff(snapshot, now, observed) {
   const { pr } = snapshot;
   const labels = labelsOf(pr);
   if (pr.state !== "open" || pr.merged || pr.draft || !labels.includes(READY_FOR_MAINTAINER)) {
@@ -1176,7 +1172,7 @@ function readyHandoff(snapshot, now, observed) {
   ) {
     return { state: "not-ready" };
   }
-  const marker = observed ? observed.marker : reviewMarker(snapshot);
+  const marker = reviewMarker(snapshot);
   if (marker?.head === pr.head.sha && marker.state !== "ready") {
     return { state: "not-ready" };
   }
@@ -1196,13 +1192,11 @@ function readyHandoff(snapshot, now, observed) {
   ) {
     return { state: "unknown", reason: "current checks or author review are unresolved" };
   }
-  const handoff =
-    observed?.handoff ??
-    labelHandoff(
-      snapshot,
-      headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
-      marker,
-    );
+  const handoff = labelHandoff(
+    snapshot,
+    headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
+    marker,
+  );
   if (
     handoff.task !== "review" ||
     !handoff.since ||
@@ -1250,12 +1244,6 @@ export function verifiedMaintainerWait(snapshot, now) {
     return { state: handoff.protection ? "unknown" : "not-ready" };
   }
   const labels = labelsOf(pr);
-  if (!ci.task && labels.includes(READY_FOR_MAINTAINER)) {
-    const readiness = readyHandoff(snapshot, now, observed);
-    if (readiness.state !== "ready") {
-      return readiness;
-    }
-  }
   if (snapshot.changeRequestedAt || labels.some((label) => AUTHOR_STATUSES.includes(label))) {
     return { state: "not-ready" };
   }

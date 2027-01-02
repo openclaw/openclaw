@@ -169,7 +169,7 @@ function hasReviewHandoff(pr, timeline) {
   );
 }
 
-async function outstandingChangeRequests(io, pr, reviews, timeline) {
+export async function outstandingChangeRequests(io, pr, reviews, timeline) {
   const dismissals = new Map();
   for (const event of timeline) {
     const dismissed = event.dismissed_review;
@@ -443,7 +443,7 @@ export function reader(github, checksGithub, context, budget) {
   };
 }
 
-async function contentEdits(io, contents) {
+export async function contentEdits(io, contents) {
   const edits = [];
   const fields = `id ...on Comment{lastEditedAt userContentEdits(first:100,after:$after){totalCount nodes{id editedAt editor{__typename ...on User{id:databaseId} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}`;
   let protection = null;

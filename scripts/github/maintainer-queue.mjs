@@ -1,5 +1,8 @@
 import {
   PR_HANDOFFS,
+  contentEdits,
+  outstandingChangeRequests,
+  trustedClawSweeper,
   labelsOf,
   reader,
   repositoryPermission,
@@ -13,7 +16,7 @@ const openPulls = `query($owner:String!, $repo:String!, $after:String) {
   repository(owner:$owner, name:$repo) {
     pullRequests(states:OPEN, orderBy:{field:CREATED_AT,direction:ASC}, first:100, after:$after) {
       totalCount
-      nodes { number headRefOid isDraft updatedAt labels(first:50) { nodes { name } pageInfo { hasNextPage } } }
+      nodes { id number headRefOid isDraft updatedAt labels(first:50) { nodes { name } pageInfo { hasNextPage } } }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -74,26 +77,186 @@ async function deferralFor(io, snapshot, since, now, url) {
   return null;
 }
 
-async function inspect(io, item, repo, now) {
-  if (item.isDraft) {
-    return null;
-  }
-  if (
-    item.labels?.pageInfo?.hasNextPage === false &&
-    item.labels.nodes.every((label) => label?.name) &&
-    !labelsOf({ labels: item.labels.nodes }).some((name) => PR_HANDOFFS.includes(name))
-  ) {
+const queueDetails = `query($ids:[ID!]!) {
+  rateLimit { cost remaining resetAt }
+  nodes(ids:$ids) { ...on PullRequest {
+    id number state createdAt updatedAt headRefOid isDraft
+    assignees(first:50) { nodes { login } pageInfo { hasNextPage } }
+    reviewRequests(first:50) { nodes { requestedReviewer { ...on User { login } ...on Bot { login } ...on Team { slug } } } pageInfo { hasNextPage } }
+    reviews(first:100) { nodes { state submittedAt commit { oid } author { __typename ...on User { id:databaseId login } } } pageInfo { hasNextPage } }
+    timelineItems(first:100,itemTypes:[LABELED_EVENT,UNLABELED_EVENT,READY_FOR_REVIEW_EVENT,REOPENED_EVENT,HEAD_REF_FORCE_PUSHED_EVENT,REVIEW_DISMISSED_EVENT]) {
+      pageInfo { hasNextPage }
+      nodes {
+        __typename
+        ...on LabeledEvent { created_at:createdAt label { name } actor { ...identity } }
+        ...on UnlabeledEvent { created_at:createdAt label { name } actor { ...identity } }
+        ...on ReopenedEvent { created_at:createdAt }
+        ...on ReadyForReviewEvent { created_at:createdAt }
+        ...on HeadRefForcePushedEvent { created_at:createdAt afterCommit { oid } }
+      }
+    }
+  }}
+}
+fragment identity on Actor { type:__typename ...on User { id:databaseId } ...on Bot { id:databaseId } }`;
+
+async function pendingHeads(io) {
+  const heads = new Map();
+  let total;
+  for (let page = 1; page <= 10; page++) {
     const { data } = await io.call(io.github.rest.actions.listWorkflowRunsForRepo, {
-      head_sha: item.headRefOid,
       event: "pull_request",
       status: "action_required",
-      per_page: 1,
+      per_page: 100,
+      page,
     });
-    if (data.total_count === 0 && data.workflow_runs.length === 0) {
-      return null;
+    total ??= data.total_count;
+    if (total !== data.total_count || total > 1000) {
+      break;
+    }
+    for (const run of data.workflow_runs) {
+      if (
+        !Number.isSafeInteger(run.id) ||
+        !/^[a-f0-9]{40}$/.test(run.head_sha) ||
+        heads.has(run.id)
+      ) {
+        throw new Error("Invalid approval inventory");
+      }
+      heads.set(run.id, run.head_sha);
+    }
+    if (heads.size === data.total_count) {
+      return new Set(heads.values());
+    }
+    if (data.workflow_runs.length < 100) {
+      break;
     }
   }
-  const snapshot = await snapshotOf(io.github, io.github, io, item.number);
+  throw new Error("Incomplete approval inventory");
+}
+
+const events = new Map([
+  ["LabeledEvent", "labeled"],
+  ["UnlabeledEvent", "unlabeled"],
+  ["ReopenedEvent", "reopened"],
+  ["ReadyForReviewEvent", "ready_for_review"],
+  ["HeadRefForcePushedEvent", "head_ref_force_pushed"],
+]);
+
+async function reviewBatch(io, items, approvals) {
+  const batch = new Map();
+  const contents = [];
+  for (const item of items) {
+    if (
+      item?.isDraft ||
+      !item?.id ||
+      approvals.has(item.headRefOid) ||
+      item.labels?.pageInfo?.hasNextPage !== false
+    ) {
+      continue;
+    }
+    const labels = item.labels.nodes;
+    if (!labelsOf({ labels }).some((label) => PR_HANDOFFS.includes(label))) {
+      batch.set(item.id, null);
+      continue;
+    }
+    let comments;
+    try {
+      comments = await io.pages(io.github.rest.issues.listComments, { issue_number: item.number });
+    } catch (error) {
+      if (interrupted(error)) {
+        throw error;
+      }
+      batch.set(item.id, "read");
+      continue;
+    }
+    for (const comment of comments) {
+      if (
+        trustedClawSweeper(comment) ||
+        comment.body.trimStart().startsWith("Defer maintainer review of ")
+      ) {
+        contents.push({ nodeId: comment.node_id, commentId: comment.id });
+      }
+    }
+    batch.set(item.id, { comments });
+  }
+  const ids = [...batch.keys()].filter((id) => batch.get(id)?.comments);
+  if (!ids.length) {
+    return batch;
+  }
+  const history = await contentEdits(io, contents);
+  const { nodes } = await io.graphql(queueDetails, { ids });
+  for (const [index, id] of ids.entries()) {
+    const details = nodes[index];
+    if (details?.id !== id) {
+      batch.set(id, "read");
+      continue;
+    }
+    const { assignees, reviewRequests, reviews, timelineItems } = details;
+    if (
+      [assignees, reviewRequests, reviews, timelineItems].some(
+        (list) => list?.pageInfo?.hasNextPage !== false,
+      ) ||
+      timelineItems.nodes.some((event) => !events.has(event?.__typename)) ||
+      history.activityProtection
+    ) {
+      batch.delete(id);
+      continue;
+    }
+    batch.set(id, { ...batch.get(id), details, edits: history.edits });
+  }
+  return batch;
+}
+
+async function reviewSnapshot(io, item, { details, comments, edits }) {
+  const owners = details.reviewRequests.nodes.map((node) => node.requestedReviewer);
+  const pr = {
+    number: details.number,
+    head: { sha: details.headRefOid },
+    draft: details.isDraft,
+    state: details.state.toLowerCase(),
+    created_at: details.createdAt,
+    updated_at: details.updatedAt,
+    labels: item.labels.nodes,
+    assignees: details.assignees.nodes,
+    requested_reviewers: owners.filter((owner) => owner?.login),
+    requested_teams: owners.filter((owner) => owner?.slug),
+  };
+  const timeline = details.timelineItems.nodes.map((node) => ({
+    actor: node.actor,
+    label: node.label,
+    created_at: node.created_at,
+    commit_id: node.afterCommit?.oid,
+    event: events.get(node.__typename),
+  }));
+  const reviews = details.reviews.nodes.map((review) => ({
+    author: review.author,
+    state: review.state,
+    submittedAt: review.submittedAt,
+    commit_id: review.commit?.oid,
+  }));
+  const changeRequests = await outstandingChangeRequests(io, pr, reviews, timeline);
+  return {
+    pr,
+    comments,
+    edits,
+    reviews,
+    timeline,
+    changeRequests,
+    ci: {},
+    changeRequestedAt: Math.max(0, ...changeRequests.filter((r) => !r.until).map((r) => r.at)),
+  };
+}
+
+async function inspect(io, item, repo, now, batch) {
+  const projected = batch.get(item.id);
+  if (item.isDraft || projected === null) {
+    return null;
+  }
+  if (projected === "read") {
+    return "read";
+  }
+  const snapshot = projected
+    ? await reviewSnapshot(io, item, projected)
+    : await snapshotOf(io.github, io.github, io, item.number);
   const { pr } = snapshot;
   if (
     snapshot.unstable ||
@@ -145,6 +308,10 @@ async function inspect(io, item, repo, now) {
   };
 }
 
+function interrupted(error) {
+  return error.code === "STALE_PR_BUDGET" || error.status === 429 || error.status === 403;
+}
+
 export async function* maintainerQueuePages({
   github,
   context,
@@ -158,12 +325,13 @@ export async function* maintainerQueuePages({
   const repository = `https://github.com/${owner}/${repo}`;
   const seen = new Set();
   const cursors = new Set();
+  const io = reader(github, github, context, 4500);
+  let approvals;
   let totalOpen = null;
   let after = start;
   let partial = after !== null;
   do {
     const refreshedAt = now();
-    const io = reader(github, github, context, 4500);
     const rows = [];
     const gaps = [];
     let next = null;
@@ -185,6 +353,8 @@ export async function* maintainerQueuePages({
       if (totalCount !== totalOpen) {
         gaps.push({ reason: "inventory" });
       }
+      approvals ??= await pendingHeads(io);
+      const batch = await reviewBatch(io, nodes, approvals);
       for (const item of nodes) {
         if (
           !Number.isSafeInteger(item?.number) ||
@@ -199,7 +369,7 @@ export async function* maintainerQueuePages({
         }
         seen.add(item.number);
         try {
-          const result = await inspect(io, item, repository, refreshedAt);
+          const result = await inspect(io, item, repository, refreshedAt, batch);
           if (typeof result === "string") {
             gaps.push({ number: item.number, reason: result });
           } else if (result) {
@@ -210,7 +380,7 @@ export async function* maintainerQueuePages({
             rows.push(result);
           }
         } catch (error) {
-          if (error.code === "STALE_PR_BUDGET" || error.status === 429 || error.status === 403) {
+          if (interrupted(error)) {
             throw error;
           }
           gaps.push({ number: item.number, reason: "read" });

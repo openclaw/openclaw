@@ -213,7 +213,16 @@ function harness(count, ready = 0, candidate = count, action = "opened") {
         },
       },
       actions: {
-        listWorkflowRunsForRepo: async ({ head_sha }) => {
+        listWorkflowRunsForRepo: async ({ head_sha, status, page, per_page }) => {
+          if (status === "action_required") {
+            const runs = [...rows.values()]
+              .flatMap((row) => row.workflows)
+              .filter((run) => run.status === status || run.conclusion === status);
+            return data({
+              workflow_runs: runs.slice((page - 1) * per_page, page * per_page),
+              total_count: runs.length,
+            });
+          }
           const runs =
             [...rows.values()].find((row) => row.pr.head.sha === head_sha)?.workflows ?? [];
           return data({ workflow_runs: runs, total_count: runs.length });
@@ -241,6 +250,7 @@ function harness(count, ready = 0, candidate = count, action = "opened") {
           pullRequests: {
             totalCount: open.length + (h.incompleteInventory ? 1 : 0),
             nodes: open.slice(start, start + 100).map(({ pr }) => ({
+              id: pr.node_id,
               number: pr.number,
               headRefOid: pr.head.sha,
               isDraft: pr.draft,
@@ -253,6 +263,44 @@ function harness(count, ready = 0, candidate = count, action = "opened") {
           },
         },
       };
+    }
+    if (query.includes("timelineItems(")) {
+      const connection = (nodes) => ({ nodes, pageInfo: { hasNextPage: false } });
+      const nodes = variables.ids.map((id) => {
+        const row = rows.get(Number(id.slice(3)));
+        if (row.readError) {
+          return null;
+        }
+        const { pr } = row;
+        return {
+          id,
+          number: pr.number,
+          state: pr.state.toUpperCase(),
+          createdAt: pr.created_at,
+          updatedAt: pr.updated_at,
+          headRefOid: pr.head.sha,
+          isDraft: pr.draft,
+          assignees: connection(pr.assignees),
+          reviewRequests: connection([]),
+          reviews: connection(row.reviews),
+          timelineItems: connection(
+            row.timeline.map((event) => ({
+              actor: event.actor,
+              created_at: event.created_at,
+              label: event.label,
+              afterCommit: { oid: event.commit_id },
+              __typename: {
+                labeled: "LabeledEvent",
+                unlabeled: "UnlabeledEvent",
+                reopened: "ReopenedEvent",
+                ready_for_review: "ReadyForReviewEvent",
+                head_ref_force_pushed: "HeadRefForcePushedEvent",
+              }[event.event],
+            })),
+          ),
+        };
+      });
+      return { rateLimit, nodes };
     }
     if (variables.ids || variables.id) {
       const ids = variables.ids ?? [variables.id];
@@ -347,7 +395,7 @@ describe("read-only maintainer queue", () => {
 
   function blockCi(ci, createdAt) {
     ci.workflows.push({
-      id: 81,
+      id: 1000 + ci.pr.number,
       event: "pull_request",
       path: ".github/workflows/ci.yml",
       status: "completed",
@@ -359,6 +407,74 @@ describe("read-only maintainer queue", () => {
       pull_requests: [{ number: ci.pr.number }],
     });
   }
+
+  it("batches repository-sized discovery and keeps verified reviews during same-head CI reruns without freeing slots", async () => {
+    const h = harness(3158, 934);
+    h.rows.get(1).rollup = "PENDING";
+    for (const { pr, timeline } of h.rows.values()) {
+      if (timeline.length) {
+        timeline.unshift({
+          event: "head_ref_force_pushed",
+          actor: author,
+          commit_id: pr.head.sha,
+          created_at: "2026-12-09T00:00:00Z",
+        });
+      }
+    }
+    blockCi(h.rows.get(3158), now);
+    let rest = 0;
+    let graphql = 0;
+    for (const group of Object.values(h.github.rest)) {
+      for (const [name, method] of Object.entries(group)) {
+        group[name] = (params) => {
+          rest++;
+          return method(params);
+        };
+      }
+    }
+    const read = h.github.graphql;
+    h.github.graphql = (...args) => {
+      graphql++;
+      return read(...args);
+    };
+    const pages = await scan(h);
+    assert.partialDeepStrictEqual(pages.at(-1), { complete: true, scanned: 3158 });
+    assert.equal(pages.flatMap((page) => page.rows).length, 935);
+    assert.equal(pages.at(-1).rows[0].task, "authorize CI");
+    assert.equal(pages[0].rows[0].since, "2026-12-11T00:00:00.000Z");
+    assert.equal(rest, 944);
+    assert.ok(graphql < 100);
+    assert.deepEqual(h.writes, []);
+    const single = harness(1, 1);
+    single.rows.get(1).rollup = "PENDING";
+    assert.equal((await single.read()).protected, 0);
+  });
+
+  it("checks later approval pages and rejects changing counts before claiming coverage", async () => {
+    const h = harness(1);
+    blockCi(h.rows.get(1), now);
+    const actions = h.github.rest.actions;
+    const list = actions.listWorkflowRunsForRepo;
+    let total = 101;
+    actions.listWorkflowRunsForRepo = async (params) => {
+      if (params.head_sha) {
+        return list(params);
+      }
+      const runs =
+        params.page === 1
+          ? Array.from({ length: 100 }, (_, index) => ({ id: index + 1, head_sha: "f".repeat(40) }))
+          : h.rows.get(1).workflows;
+      return { data: { workflow_runs: runs, total_count: params.page === 1 ? 101 : total } };
+    };
+    const [page] = await scan(h);
+    assert.equal(page.complete, true);
+    assert.equal(page.rows[0].task, "authorize CI");
+    total = 102;
+    assert.partialDeepStrictEqual((await scan(h))[0], {
+      complete: false,
+      gaps: [{ reason: "interrupted" }],
+    });
+  });
 
   it("includes the eleventh ready PR and discovers unlabeled CI and proof work beyond the first page", async () => {
     const h = harness(102, 11);
@@ -420,7 +536,7 @@ describe("read-only maintainer queue", () => {
       days: 0,
       stage: "ready",
       nextAction: "Check whether to authorize CI.",
-      evidence: ["https://github.com/openclaw/openclaw/actions/runs/81"],
+      evidence: ["https://github.com/openclaw/openclaw/actions/runs/1101"],
     });
     assert.equal(
       last.rows[1].evidence[0],
@@ -437,7 +553,7 @@ describe("read-only maintainer queue", () => {
       task: "authorize CI",
       since: "2026-12-12T00:00:00.000Z",
       evidence: [
-        "https://github.com/openclaw/openclaw/actions/runs/81",
+        "https://github.com/openclaw/openclaw/actions/runs/1102",
         "https://github.com/openclaw/openclaw/pull/102#issuecomment-10200",
       ],
     };
@@ -655,11 +771,11 @@ describe("read-only maintainer queue", () => {
   it("keeps verified rows but never promotes incomplete evidence, a changed head or a resumed suffix to a full scan", async () => {
     const h = harness(101, 3);
     h.rows.get(1).readError = true;
-    const get = h.github.rest.pulls.get;
-    h.github.rest.pulls.get = async (params) => {
-      const response = await get(params);
-      if (params.pull_number === 2) {
-        response.data.head.sha = "f".repeat(40);
+    const get = h.github.graphql;
+    h.github.graphql = async (query, params) => {
+      const response = await get(query, params);
+      if (query.includes("timelineItems(")) {
+        response.nodes[1].headRefOid = "f".repeat(40);
       }
       return response;
     };
@@ -674,7 +790,7 @@ describe("read-only maintainer queue", () => {
     );
     assert.equal(last.complete, false);
     assert.equal((await scan(h, now, first.next))[0].complete, false);
-    h.github.rest.pulls.get = get;
+    h.github.graphql = get;
     h.rows.get(1).readError = false;
     h.incompleteInventory = true;
     assert.equal((await scan(h)).at(-1).complete, false);

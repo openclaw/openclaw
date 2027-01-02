@@ -1102,7 +1102,15 @@ results as partial, with the refresh time and coverage. An interrupted page
 can be retried from its `after` cursor; a suffix alone is not the backlog.
 Keep output within the reader's access scope and recheck GitHub before acting.
 
+The reader lists pending approvals once, then batches review history and
+timeline reads. It still reads PR comments through REST to check the publishing
+app. Long histories and matching approval runs need extra reads. If the API
+budget or GitHub's filtered run limit interrupts discovery, don't report an
+empty queue as a complete result.
+
 All verified waits appear from day zero, even beyond the ten protected slots.
+A same-head CI rerun keeps a verified review in the queue. Only the separate
+capacity check requires green current checks to protect a slot.
 At 7, 14, 21 and 30 days, flag the wait, surface it to the area, check for a
 blocker and follow up for a decision, respectively. An assignment doesn't
 resolve a wait. To own a deferral, a repository writer posts a standalone PR
