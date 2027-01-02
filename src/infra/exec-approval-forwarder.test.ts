@@ -3,6 +3,7 @@ import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { publishAppliedApprovalResolution } from "../gateway/server-methods/approval-publication.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
@@ -700,6 +701,55 @@ describe("exec approval forwarder", () => {
       ).resolves.toBe(!enabled);
       await flushPendingDelivery();
       expect(deliver).toHaveBeenCalledTimes(enabled ? 0 : 1);
+    },
+  );
+
+  it.each(["timer", "Gateway"] as const)(
+    "shows one expired notice when the %s reports an unanswered exec approval first",
+    async (first) => {
+      vi.useFakeTimers();
+      const texts: string[] = [];
+      const deliver = vi.fn(async (params: { payloads: Array<{ text?: string }> }) => {
+        texts.push(params.payloads[0]?.text ?? "");
+        return [];
+      });
+      const { forwarder } = createForwarder({ cfg: TARGETS_CFG, deliver });
+      await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
+      await flushPendingDelivery();
+      texts.length = 0;
+      type PublishParams = Parameters<typeof publishAppliedApprovalResolution>[0];
+      const publishExpiry = () =>
+        publishAppliedApprovalResolution({
+          record: {
+            id: baseRequest.id,
+            kind: "exec",
+            status: "expired",
+            terminalReason: "timeout",
+            decision: "deny",
+            resolvedAtMs: baseRequest.expiresAtMs,
+          } as unknown as PublishParams["record"],
+          liveRecord: {
+            request: baseRequest.request,
+            resolvedBy: null,
+          } as unknown as PublishParams["liveRecord"],
+          context: {
+            broadcast: vi.fn(),
+            broadcastToConnIds: vi.fn(),
+          } as unknown as PublishParams["context"],
+          forwarder,
+        });
+
+      if (first === "Gateway") {
+        await publishExpiry();
+      }
+      await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
+      await flushPendingDelivery();
+      if (first === "timer") {
+        await publishExpiry();
+      }
+      await flushPendingDelivery();
+
+      expect(texts).toEqual([`⏱️ Exec approval expired. ID: ${baseRequest.id}`]);
     },
   );
 
