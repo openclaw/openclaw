@@ -2,13 +2,17 @@ import type { JSX as SolidJSX } from "@solidjs/web";
 import "../lib/toast-host.tsx";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { registerModalSurface } from "../components/overlay-registry.ts";
-import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
+import {
+  LazySettingsFeedback,
+  LazySettingsSidebar,
+  SidebarStatusFallback,
+} from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
-import { GatewayStatus, gatewayStatusLabel } from "../components/solid/gateway-status.tsx";
+import { gatewayStatusLabel } from "../components/solid/gateway-status.tsx";
 import { Icon } from "../components/solid/icon.tsx";
 import { InlineAlert } from "../components/solid/inline-alert.tsx";
 import { ShortcutHint } from "../components/solid/kbd.tsx";
-import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
+import { ConnectingSplash, LoadingSidebar } from "../components/solid/loading-skeleton.tsx";
 import {
   ContextNewSessionAction,
   renderNewSessionLink as NewSessionLink,
@@ -196,20 +200,6 @@ export function ApplicationShell(props: {
       ? view().chromeGatewayStatus
       : null,
   );
-  function NavigationFallback() {
-    return (
-      <Show when={footerStatus()}>
-        <aside class="sidebar">
-          <div class="sidebar-shell">
-            <div class="sidebar-shell__content" />
-            <div class="sidebar-shell__footer">
-              <GatewayStatus {...footerStatus()!} row />
-            </div>
-          </div>
-        </aside>
-      </Show>
-    );
-  }
   const connectionAnnouncement = createMemo(() => {
     if (view().floatingUpdateCard.refreshRequired) {
       return "";
@@ -426,10 +416,14 @@ export function ApplicationShell(props: {
                 view().railAvailable || (view().workspaceChromeVisible && !view().settingsTakeover)
               }
             >
-              <Show when={(props.host.shellRevision(), !props.host.navigationSidebar.isConnected)}>
-                <NavigationFallback />
-              </Show>
-              <ShellComponentBoundary label={t("palette.categories.navigation")}>
+              <ShellComponentBoundary
+                label={t("palette.categories.navigation")}
+                loadingFallback={
+                  <Show when={footerStatus()} fallback={<LoadingSidebar />}>
+                    {(status) => <SidebarStatusFallback status={status()} />}
+                  </Show>
+                }
+              >
                 <NavigationSidebar host={props.host} />
               </ShellComponentBoundary>
             </Show>
