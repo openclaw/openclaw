@@ -1113,6 +1113,8 @@ it("requires independent caller allowlist support at the Mac handoff", async () 
     payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
   });
   const run = () => execute({ security: "allowlist" });
+  probe.mockImplementationOnce(async ({ onTimeout }) => onTimeout?.() ?? null);
+  await expect(run()).rejects.toThrow(/timed out.*retry/i);
   await expect(run()).rejects.toThrow("Update the macOS companion");
   expect(invokeCount).toBe(0);
   probe.mockResolvedValueOnce(companionFormats);
@@ -1130,35 +1132,40 @@ it("requires independent caller allowlist support at the Mac handoff", async () 
   expect(calledRpc("exec.approval.request")).toBe(false);
 });
 
-it.each([false, true])(
-  "checks reviewed directory support before Mac approval (supported=%s)",
-  async (supported) => {
+it.each(["timeout", "missing", "supported"])(
+  "checks reviewed directory support before Mac approval (%s)",
+  async (reply) => {
     nodeHost.app = true;
     onTestCleanup(() => {
       nodeHost.app = false;
     });
     await fs.writeFile(path.join(request.workdir, "note.txt"), "ONE");
     saveRules([]);
-    using probe = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockImplementation(
-      async ({ requestLine, accept }) =>
-        accept({
-          type: "exec-approval-format-res",
-          id: JSON.parse(requestLine).id,
-          ok: true,
-          ...(supported ? { reviewedFiles: true } : {}),
-        }) ?? null,
-    );
+    using probe = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockImplementation(async ({ requestLine, accept, onTimeout }) =>
+        reply === "timeout"
+          ? (onTimeout?.() ?? null)
+          : (accept({
+              type: "exec-approval-format-res",
+              id: JSON.parse(requestLine).id,
+              ok: true,
+              ...(reply === "supported" ? { reviewedFiles: true } : {}),
+            }) ?? null),
+      );
     using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
       ok: true,
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "ONE", stderr: "" },
     });
     resolveDecision({ decision: "allow-once" });
     const result = executeWithApproval({ command: "/bin/cat note.txt" });
-    if (supported) {
+    if (reply === "supported") {
       expect((await result).details.status).toBe("completed");
       expect(companion.mock.calls[0]?.[0].request.reviewedFiles).toBeDefined();
     } else {
-      await expect(result).rejects.toThrow("Update the macOS companion");
+      await expect(result).rejects.toThrow(
+        reply === "timeout" ? /timed out.*retry/i : "Update the macOS companion",
+      );
       expect(calledRpc("exec.approval.request")).toBe(false);
       expect(invokeCount).toBe(0);
       expect(companion).not.toHaveBeenCalled();
@@ -1169,6 +1176,7 @@ it.each([false, true])(
 
 it.each([
   { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "preparation timeout", prepareMs: 15_000, probeMs: 1_000 },
   { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
   { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
   { version: "updated once", prepareMs: 65_000, probeMs: 30_000 },
@@ -1198,6 +1206,9 @@ it.each([
     using capability = vi
       .spyOn(jsonlSocket, "requestJsonlSocket")
       .mockResolvedValue(version.startsWith("updated") ? companionFormats : null);
+    if (version === "preparation timeout") {
+      capability.mockImplementationOnce(async ({ onTimeout }) => onTimeout?.() ?? null);
+    }
     if (version === "changed after prepare") {
       capability.mockResolvedValueOnce(companionFormats);
     }
@@ -1218,7 +1229,8 @@ it.each([
       ok: true,
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
     });
-    const unavailable = version === "older app" || version === "older node";
+    const unavailable =
+      version === "older app" || version === "older node" || version === "preparation timeout";
     const once = unavailable || version === "updated once" || version === "updated full";
     const decision = once ? "allow-once" : "allow-always";
     resolveDecision({ decision });
@@ -1245,7 +1257,10 @@ it.each([
     if (unavailable) {
       expect(approval).toMatchObject({
         unavailableDecisions: ["allow-always"],
-        warningText: expect.stringContaining("macOS companion app"),
+        warningText:
+          version === "preparation timeout"
+            ? expect.stringMatching(/timed out.*retry/i)
+            : expect.stringContaining("macOS companion app"),
       });
     } else if (version === "updated full") {
       expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
@@ -2242,6 +2257,31 @@ it("preserves a target deny introduced while approval was pending", async () => 
       text: expect.not.stringMatching(/may have executed|request approval/),
     }),
   ]);
+});
+
+it("reviews and runs the selected skill's physical directory without a resolution receipt", async () => {
+  savePolicy({ security: "full", ask: "always" });
+  const dir = state.statePath("skills", "demo");
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "SKILL.md"), "# Demo");
+  const cwd = await fs.realpath(dir);
+  afterPrepare = async (payload) => {
+    delete payload.cwdResolution;
+  };
+  const command = "/bin/pwd -P";
+  const execution = execute({
+    requestedNode: "node-1",
+    workdir: "node://node-1/skills/demo",
+    command,
+  });
+  await waitForDecision(execution);
+  const argv = ["/bin/sh", "-c", command];
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval).toMatchObject({ nodeId: "node-1", cwd, systemRunPlan: { argv, cwd } });
+  resolveDecision({ decision: "allow-once" });
+  expect((await execution).details).toMatchObject({ status: "completed", aggregated: `${cwd}\n` });
+  const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+  expect(run?.[2]).toMatchObject({ nodeId: "node-1", params: { command: argv, cwd } });
 });
 
 it.each(["current", "legacy"])(

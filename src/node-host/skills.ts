@@ -8,6 +8,7 @@ import {
   NODE_SKILL_MAX_DESCRIPTION_LENGTH,
   NODE_SKILL_MAX_TOTAL_BYTES,
   NODE_SKILL_NAME_RE,
+  nodeSkillDirectoryName,
 } from "../shared/node-skill-constraints.js";
 import { loadSingleSkillDirectory } from "../skills/loading/local-loader.js";
 import { tryRealpath } from "../skills/loading/symlink-targets.js";
@@ -17,9 +18,8 @@ export function resolveNodeHostedSkillDirectory(locator: string, nodeId: string)
   if (!locator.startsWith("node://")) {
     return null;
   }
-  const prefix = `node://${encodeURIComponent(nodeId)}/skills/`;
-  const name = locator.startsWith(prefix) ? locator.slice(prefix.length) : "";
-  if (!NODE_SKILL_NAME_RE.test(name)) {
+  const name = nodeSkillDirectoryName(locator, nodeId);
+  if (!name) {
     throw new Error("INVALID_REQUEST: node skill cwd locator is invalid for this node");
   }
   try {

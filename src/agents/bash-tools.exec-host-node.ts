@@ -142,7 +142,7 @@ async function reviewNodeHostCommand(
   const upgradeHint = approvalAnalysis.unverifiedLauncherParent
     ? "The node could not verify the launcher path. Update the node or explicitly select an independently authorized equivalent path without '..'."
     : reasons.includes("companion-upgrade-required")
-      ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
+      ? `Use Allow once for this run. ${prepared.companionRetryHint ?? "Update the macOS companion app and node before saving a permanent approval, then review the command interactively."}`
       : reasons.includes("node-upgrade-required")
         ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
         : undefined;

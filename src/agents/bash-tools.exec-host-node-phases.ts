@@ -111,6 +111,7 @@ type PreparedNodeRun = {
   execHost?: "app";
   unverifiedCompanion?: boolean;
   appSupportsCallerAllowlist?: boolean;
+  companionRetryHint?: string;
   companionProbeMs?: number;
 };
 
@@ -499,7 +500,8 @@ export function buildNodeSystemRunInvoke(params: {
     const deniedReason = !params.target.supportsNodeAllowlist
       ? "Update the node and Gateway to enforce the caller's allowlist, then retry."
       : prepared.execHost === "app" && !prepared.appSupportsCallerAllowlist
-        ? "Update the macOS companion app to enforce the caller's allowlist, then prepare the command again."
+        ? (prepared.companionRetryHint ??
+          "Update the macOS companion app to enforce the caller's allowlist, then prepare the command again.")
         : undefined;
     if (deniedReason) {
       throw execDeniedError(`exec denied: ${deniedReason}`, { deniedReason });
@@ -674,6 +676,7 @@ export async function prepareNodeSystemRun(params: {
   );
   const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload, params.target.argv, {
     ...params.request,
+    nodeId: params.target.nodeId,
     windows: isWindowsNodePlatform(params.target.platform),
   });
   if (!prepared) {
@@ -685,6 +688,7 @@ export async function prepareNodeSystemRun(params: {
     execHost: prepared.execHost,
     unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
     appSupportsCallerAllowlist: prepared.appSupportsCallerAllowlist,
+    companionRetryHint: prepared.companionRetryHint,
     companionProbeMs: prepared.execHost === "app" ? prepareTimeoutMs : undefined,
     plan: prepared.plan,
     argv: prepared.plan.argv,

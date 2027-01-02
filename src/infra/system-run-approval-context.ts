@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { nodeSkillDirectoryName } from "../shared/node-skill-constraints.js";
 import type {
   AllowAlwaysPattern,
   ExecAsk,
@@ -14,6 +15,9 @@ import {
   normalizeStringArray,
   readNonBlankString,
 } from "./system-run-normalize.js";
+
+export const MAC_COMPANION_PROBE_TIMEOUT =
+  "The macOS companion app check timed out before launch. Check that the app is responding and retry.";
 
 export function isStaticMacShellPayload(payload: string): boolean {
   return /^(?:[^\\'"$`*?[\]<>|&;\n{}()#~!]|\\[^\n]|'[^']*'|"(?:[^"\\$`]|\\[$`"\\])*")*$/u.test(
@@ -71,6 +75,7 @@ type PreparedRunPayload = {
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
   appSupportsCallerAllowlist?: boolean;
+  companionRetryHint?: string;
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
 };
@@ -195,6 +200,7 @@ export function parsePreparedSystemRunPayload(
   raw: unknown,
   requestedArgv?: readonly string[],
   request?: {
+    nodeId: string;
     workdir?: string;
     security: ExecSecurity;
     ask: ExecAsk;
@@ -211,22 +217,35 @@ export function parsePreparedSystemRunPayload(
   if (!plan || allowAlwaysCoverage === null) {
     return null;
   }
-  if (request?.workdir && request.workdir !== plan.cwd) {
+  if (request?.workdir) {
+    const { workdir, windows } = request;
+    const skill = workdir.startsWith("node://");
+    if (
+      skill &&
+      (!nodeSkillDirectoryName(workdir, request.nodeId) ||
+        !plan.cwd ||
+        plan.cwd.includes("\0") ||
+        !matchesLegacyWorkdir(plan.cwd, plan.cwd, windows))
+    ) {
+      return null;
+    }
     const resolution = raw.cwdResolution;
     const canonical =
-      plan.cwd &&
-      (resolution === undefined
-        ? matchesLegacyWorkdir(request.workdir, plan.cwd, request.windows) ||
-          (request.security === "full" &&
-            request.ask === "off" &&
-            !request.strictInlineEval &&
-            execPolicy?.security === "full" &&
-            execPolicy.ask === "off" &&
-            !plan.mutableFileOperand &&
-            (path.posix.isAbsolute(plan.cwd) || path.win32.isAbsolute(plan.cwd)))
-        : isRecord(resolution) &&
-          resolution.requested === request.workdir &&
-          resolution.resolved === plan.cwd);
+      workdir === plan.cwd ||
+      (plan.cwd &&
+        (resolution === undefined
+          ? skill ||
+            matchesLegacyWorkdir(workdir, plan.cwd, windows) ||
+            (request.security === "full" &&
+              request.ask === "off" &&
+              !request.strictInlineEval &&
+              execPolicy?.security === "full" &&
+              execPolicy.ask === "off" &&
+              !plan.mutableFileOperand &&
+              (path.posix.isAbsolute(plan.cwd) || path.win32.isAbsolute(plan.cwd)))
+          : isRecord(resolution) &&
+            resolution.requested === workdir &&
+            resolution.resolved === plan.cwd));
     if (!canonical) {
       return null;
     }
@@ -244,8 +263,12 @@ export function parsePreparedSystemRunPayload(
     ...(raw.execHost === "app"
       ? {
           execHost: raw.execHost,
-          appSupportsCwdArgvV2: raw.appSupportsCwdArgvV2 === true,
-          appSupportsCallerAllowlist: raw.appSupportsCallerAllowlist === true,
+          ...(raw.appProbeTimedOut === true
+            ? { companionRetryHint: MAC_COMPANION_PROBE_TIMEOUT }
+            : {
+                appSupportsCwdArgvV2: raw.appSupportsCwdArgvV2 === true,
+                appSupportsCallerAllowlist: raw.appSupportsCallerAllowlist === true,
+              }),
         }
       : {}),
     ...(execPolicy ? { execPolicy } : {}),

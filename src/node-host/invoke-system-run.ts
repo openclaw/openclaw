@@ -76,6 +76,7 @@ import {
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
+import { MAC_COMPANION_PROBE_TIMEOUT } from "../infra/system-run-approval-context.js";
 import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand, resolveSystemRunCommandRequest } from "../infra/system-run-command.js";
 import {
@@ -1117,7 +1118,7 @@ async function executeSystemRunPhase(
           )
         : null;
     const probeTimeout = formats?.timedOut
-      ? "SYSTEM_RUN_DENIED: The macOS companion app check timed out before launch. Check that the app is responding and retry."
+      ? `SYSTEM_RUN_DENIED: ${MAC_COMPANION_PROBE_TIMEOUT}`
       : undefined;
     if (phase.requireNodeAllowlist && !formats?.callerAllowlist) {
       await phase.deny(

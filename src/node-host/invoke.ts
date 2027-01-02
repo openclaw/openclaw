@@ -58,6 +58,7 @@ import {
 } from "../infra/node-commands.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import {
+  MAC_COMPANION_PROBE_TIMEOUT,
   isReusableMacTarget,
   isStaticMacShellPayload,
 } from "../infra/system-run-approval-context.js";
@@ -744,7 +745,9 @@ export async function handleInvoke(
         if (preferMacAppExecHost && prepared.requiresReviewedFiles && !formats?.reviewedFiles) {
           await response.error(
             "UNAVAILABLE",
-            "The macOS companion could not confirm support for the reviewed files. Update the macOS companion and prepare the command again. For a relative input, you can also select an equivalent absolute path.",
+            formats?.timedOut
+              ? MAC_COMPANION_PROBE_TIMEOUT
+              : "The macOS companion could not confirm support for the reviewed files. Update the macOS companion and prepare the command again. For a relative input, you can also select an equivalent absolute path.",
           );
           return;
         }
@@ -756,8 +759,12 @@ export async function handleInvoke(
           ...(preferMacAppExecHost
             ? {
                 execHost: "app",
-                appSupportsCwdArgvV2: formats?.cwdArgvV2 === true,
-                appSupportsCallerAllowlist: formats?.callerAllowlist === true,
+                ...(formats?.timedOut
+                  ? { appProbeTimedOut: true }
+                  : {
+                      appSupportsCwdArgvV2: formats?.cwdArgvV2 === true,
+                      appSupportsCallerAllowlist: formats?.callerAllowlist === true,
+                    }),
               }
             : {}),
           execPolicy: {
