@@ -6,7 +6,7 @@ import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import * as claudeHistory from "../../gateway/cli-session-history.claude.js";
-import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
+import * as loopback from "../../gateway/mcp-http.loopback-runtime.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
@@ -205,24 +205,24 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  const record = (uuid: string, block: object, id = "response") => ({
+  const native = (uuid: string, block: object, id = "response") => ({
     type: "assistant",
     session_id: "session",
     uuid,
     message: { id, role: "assistant", stop_reason: null, content: [block] },
   });
-  const note = record("note", { type: "text", text: "Checking" });
+  const note = native("note", { type: "text", text: "Checking" });
   const finalResult = { type: "result", subtype: "success", result: "Done." };
   const interim = { type: "result", result: "First.", openclaw_interim_result: true };
   const fence = "```xml\n<invoke>\n```";
-  const tool = record("read", { type: "tool_use", id: "call", name: "Read", input: {} });
-  const pause = record("pause", {
+  const readTool = native("read", { type: "tool_use", id: "call", name: "Read", input: {} });
+  const pause = native("pause", {
     type: "tool_use",
     id: "pause",
     name: "mcp__openclaw__sessions_yield",
     input: {},
   });
-  const send = record("send", {
+  const send = native("send", {
     type: "tool_use",
     id: "send",
     name: "mcp__openclaw__message",
@@ -257,7 +257,8 @@ describe("CLI execution cancellation", () => {
         saved.resolve();
       }
     });
-    const boundary = frames.includes(tool) && (frames.includes(note) || frames.includes(opening));
+    const boundary =
+      frames.includes(readTool) && (frames.includes(note) || frames.includes(opening));
     const awaitBoundary = async () => {
       if (boundary) {
         await saved.promise;
@@ -279,22 +280,22 @@ describe("CLI execution cancellation", () => {
       const execute: PluginTarget["execute"] = async function* (request) {
         for (const frame of frames) {
           yield frame;
-          if ((frame === tool && boundary) || frame === extension) {
+          if ((frame === readTool && boundary) || frame === extension) {
             await saved.promise;
           }
           if (frame === pause) {
             await saved.promise;
             request.registerTurnInterrupt?.({ interrupt: vi.fn() });
             const key = request.env.OPENCLAW_MCP_CLI_CAPTURE_KEY;
-            const handle = mcp.markMcpLoopbackRequestStarted(key);
+            const handle = loopback.markMcpLoopbackRequestStarted(key);
             try {
-              const yieldContext = mcp.resolveMcpLoopbackYieldContext(handle);
+              const yieldContext = loopback.resolveMcpLoopbackYieldContext(handle);
               if (!yieldContext) {
                 throw new Error("Missing yield capture");
               }
               await yieldContext.onYield("pause");
             } finally {
-              mcp.markMcpLoopbackRequestFinished(handle);
+              loopback.markMcpLoopbackRequestFinished(handle);
             }
           }
           if (frame === send) {
@@ -312,10 +313,10 @@ describe("CLI execution cancellation", () => {
               toolName: "message",
               args: { action: "send", message: "Progress.", final: false },
             };
-            const handle = mcp.markMcpLoopbackRequestStarted(
+            const handle = loopback.markMcpLoopbackRequestStarted(
               request.env.OPENCLAW_MCP_CLI_CAPTURE_KEY,
             );
-            const call = mcp.markMcpLoopbackToolCallStarted({
+            const call = loopback.markMcpLoopbackToolCallStarted({
               requestCaptureHandle: handle,
               ...messageCall,
             });
@@ -336,14 +337,14 @@ describe("CLI execution cancellation", () => {
                 },
               },
             };
-            mcp.recordMcpLoopbackToolCallResult({
+            loopback.recordMcpLoopbackToolCallResult({
               captureHandle: call,
               ...messageCall,
               result: sent,
               outcome: "completed",
             });
-            mcp.markMcpLoopbackToolCallFinished(call);
-            mcp.markMcpLoopbackRequestFinished(handle);
+            loopback.markMcpLoopbackToolCallFinished(call);
+            loopback.markMcpLoopbackRequestFinished(handle);
             const result = { type: "tool_result", tool_use_id: "send", content: sent.content };
             yield { type: "user", message: { role: "user", content: [result] } };
           }
@@ -375,21 +376,21 @@ describe("CLI execution cancellation", () => {
     return (await readRows()).map(({ message }) => message);
   }
   const secondFrame = claudeMessageStart("second");
-  const opening = record("opening", { type: "text", text: fence.split("\n")[0] });
+  const opening = native("opening", { type: "text", text: fence.split("\n")[0] });
   const extension = { ...interim, result: "Checking the file." };
   const short = delta("Checking the file.");
   const raw = delta("Looking.\n<invoke>");
-  const progress = record("progress", { type: "text", text: "Progress." });
+  const progress = native("progress", { type: "text", text: "Progress." });
   const tail = [secondFrame, delta("Working.")];
-  const answer = record("answer", { type: "text", text: "Done." }, "second");
-  const hidden = record("hidden", { type: "text", text: "Draft: discard" });
-  const ne = record("ne", { type: "text", text: "Ne" }, "second");
+  const answer = native("answer", { type: "text", text: "Done." }, "second");
+  const hidden = native("hidden", { type: "text", text: "Draft: discard" });
+  const ne = native("ne", { type: "text", text: "Ne" }, "second");
   const directStop = createAgentRunDirectAbortError("user-stop");
   const timeout = new DOMException("deadline", "TimeoutError");
   it.each(["plugin", "process", "node"])(
     "saves only the unrecorded restart tail through %s",
     async (via) => {
-      const rows = await interrupt([note, tool, ...tail], via);
+      const rows = await interrupt([note, readTool, ...tail], via);
       expect(rows).toMatchObject([
         { content: [{ text: "Checking" }], stopReason: "stop", __openclaw: { externalId: "note" } },
         { content: [{ text: "Working." }], stopReason: "aborted" },
@@ -403,7 +404,7 @@ describe("CLI execution cancellation", () => {
       context.params.emitCommentaryText = true;
       const rows = await interrupt([
         note,
-        boundary === "tool" ? tool : extension,
+        boundary === "tool" ? readTool : extension,
         claudeMessageStart("narration"),
         delta("Looking."),
         claudeBlockStart({ type: "tool_use", id: "second-read", name: "Read", input: {} }, 1),
@@ -431,7 +432,7 @@ describe("CLI execution cancellation", () => {
     context.params.emitCommentaryText = true;
     const rows = await interrupt([
       note,
-      tool,
+      readTool,
       claudeMessageStart("earlier"),
       delta("Earlier. "),
       claudeMessageStop(),
@@ -449,7 +450,7 @@ describe("CLI execution cancellation", () => {
     context.params.emitCommentaryText = true;
     const rows = await interrupt([
       note,
-      tool,
+      readTool,
       claudeMessageStart("earlier"),
       delta("Earlier. "),
       claudeMessageStop(),
@@ -466,7 +467,14 @@ describe("CLI execution cancellation", () => {
   it("keeps only the unrecorded suffix of a native answer with commentary enabled", async () => {
     context.params.emitCommentaryText = true;
     const suffix = " More.";
-    const rows = await interrupt([note, tool, secondFrame, delta("Done."), answer, delta(suffix)]);
+    const rows = await interrupt([
+      note,
+      readTool,
+      secondFrame,
+      delta("Done."),
+      answer,
+      delta(suffix),
+    ]);
     expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done.", suffix]);
   });
   it.each(["process", "node", "plugin"])(
@@ -489,7 +497,7 @@ describe("CLI execution cancellation", () => {
     "keeps the unfinished tail when %s precedes restart",
     async (terminal_reason) => {
       const stopped = { ...finalResult, result: "", terminal_reason, stop_reason: "tool_use" };
-      const rows = await interrupt([note, tool, ...tail, stopped], "process");
+      const rows = await interrupt([note, readTool, ...tail, stopped], "process");
       expect(rows).toMatchObject([
         { content: [{ text: "Checking" }], stopReason: "stop" },
         { content: [{ text: "Working." }], stopReason: "aborted" },
@@ -507,7 +515,7 @@ describe("CLI execution cancellation", () => {
     "keeps a %s reply interrupted when the transport exits before restart",
     async (terminal_reason) => {
       const stopped = { ...finalResult, result: "", terminal_reason, stop_reason: "tool_use" };
-      const rows = await interrupt([note, tool, ...tail, stopped], "settled");
+      const rows = await interrupt([note, readTool, ...tail, stopped], "settled");
       expect(rows).toMatchObject([
         { content: [{ text: "Checking" }], stopReason: "stop" },
         { content: [{ text: "Working." }], stopReason: "aborted" },
@@ -518,7 +526,7 @@ describe("CLI execution cancellation", () => {
   it("applies the unfinished text checks to a stopped reply after a clean exit", async () => {
     const stopped = { ...finalResult, result: "", terminal_reason: "hook_stopped" };
     const rows = await interrupt(
-      [note, tool, secondFrame, delta("Working.\n<invoke>"), stopped],
+      [note, readTool, secondFrame, delta("Working.\n<invoke>"), stopped],
       "settled",
     );
     expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking"]);
@@ -526,7 +534,7 @@ describe("CLI execution cancellation", () => {
   it.each(["settled", "process"])(
     "writes a result that echoes a saved note once on restart: %s",
     async (via) => {
-      const rows = await interrupt([note, tool, { ...finalResult, result: "Checking" }], via);
+      const rows = await interrupt([note, readTool, { ...finalResult, result: "Checking" }], via);
       expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking"]);
       expect(rows[0]).toMatchObject({ __openclaw: { externalId: "note" } });
     },
@@ -538,9 +546,9 @@ describe("CLI execution cancellation", () => {
       const rows = await interrupt(
         [
           delta("Ticket: "),
-          record("label", { type: "text", text: "Ticket: " }),
+          native("label", { type: "text", text: "Ticket: " }),
           delta("42"),
-          record("value", { type: "text", text: "42" }),
+          native("value", { type: "text", text: "42" }),
           { ...finalResult, result: "Ticket: 42" },
         ],
         via,
@@ -552,7 +560,7 @@ describe("CLI execution cancellation", () => {
     const stopped = { ...finalResult, result: "", terminal_reason: "hook_stopped" };
     const rows = await interrupt([
       note,
-      tool,
+      readTool,
       ...tail,
       stopped,
       claudeMessageStart("third"),
@@ -601,12 +609,12 @@ describe("CLI execution cancellation", () => {
     ["recorded opening", [delta(fence), opening], ["```xml"]],
     [
       "rejected markup then native answer",
-      [raw, tool, secondFrame, delta("Done."), answer],
+      [raw, readTool, secondFrame, delta("Done."), answer],
       ["Done."],
     ],
     ["later native prefix", [note, extension, secondFrame, delta("Next"), ne], ["Checking", "Ne"]],
-    ["rejected markup without a native answer", [raw, tool, secondFrame, delta("Done.")], []],
-    ["read after opening", [delta(fence), opening, tool], ["```xml"]],
+    ["rejected markup without a native answer", [raw, readTool, secondFrame, delta("Done.")], []],
+    ["read after opening", [delta(fence), opening, readTool], ["```xml"]],
   ] as const)("matches ordinary interrupted history: %s", async (_, frames, texts) => {
     expect((await interrupt(frames)).map(extractAssistantTranscriptSourceText)).toEqual(texts);
   });
