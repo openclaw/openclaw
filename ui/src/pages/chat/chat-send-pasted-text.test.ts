@@ -215,9 +215,11 @@ it.each(["/clear", "/reset"])(
 
 it("sends a pasted-text card as the /reset soft message", async () => {
   const pasted = "Carry this note.\n".repeat(80);
+  const confirmConversationReset = vi.fn(async () => false);
   const host = makeChatHost({
     chatMessage: "/reset soft",
     chatAttachments: [registeredPasteCard(pasted)],
+    confirmConversationReset,
     requestHandlers: { "chat.send": { status: "started" } },
   });
 
@@ -226,6 +228,7 @@ it("sends a pasted-text card as the /reset soft message", async () => {
   await vi.waitFor(() =>
     expect(findChatSendPayload(host).message).toBe(`/reset soft\n\n${pasted.trimEnd()}`),
   );
+  expect(confirmConversationReset).not.toHaveBeenCalled();
   expect(host.chatAttachments).toEqual([]);
 });
 
