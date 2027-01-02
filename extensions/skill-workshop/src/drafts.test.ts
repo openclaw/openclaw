@@ -334,4 +334,5 @@ it("consumes a draft without a write when another editor already made that chang
   await writeWorkshopSkillFile(ctx, { name: "deploy", filePath: "SKILL.md", content });
   expect(await applyWorkshopDraft(ctx, id)).toEqual([]);
   expect(await listWorkshopDrafts({}, "main")).toEqual([]);
-  expect(await listWorkshopChanges("main", {})).toHaveLength(2);});
+  expect(await listWorkshopChanges("main", {})).toHaveLength(2);
+});

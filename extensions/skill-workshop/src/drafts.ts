@@ -115,7 +115,6 @@ export function draftRevision(bytes: string | Buffer | undefined) {
     : createHash("sha256").update(bytes).digest("hex").slice(0, 24);
 }
 
-
 const SKILL_FILE_READ_LIMIT = 1024 * 1024;
 
 async function readSkillLintBaseline(
