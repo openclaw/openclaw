@@ -1,5 +1,6 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it, vi } from "vitest";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronJob } from "../types.js";
 import { makeCronRecoveryState } from "./run-recovery.test-support.js";
@@ -125,6 +126,42 @@ it("buffers quiet-trigger repair notifications until the recovery commit", () =>
   expect(job.state.autoDisabled?.reason).toBe("schedule-errors");
   expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
   expect(deferredNotifications).toHaveLength(1);
+});
+
+it.each([
+  ["every", "error"],
+  ["at", "error"],
+  ["every", "skipped"],
+  ["every", "ok"],
+] as const)("replays a saved %s condition check with status %s", (kind, status) => {
+  const refusal = operatorRefusalText("role-denies", "run this automation");
+  const nextRunAtMs = runningAtMs + 60_000;
+  const { job, deferredNotifications, restore } = repairFixture({
+    ...(kind === "at" ? { schedule: { kind, at: runAt } } : {}),
+    sessionTarget: "isolated",
+    payload: { kind: "agentTurn", message: "Collect the report" },
+    delivery: { mode: "none" },
+    trigger: { script: "return { fire: false }" },
+    state: {
+      nextRunAtMs: runningAtMs,
+      runningAtMs,
+      lastError: refusal,
+      lastRunStatus: "error",
+      lastStatus: "error",
+    },
+  });
+  restore(
+    { status, nextRunAtMs, ...(status === "error" ? { error: refusal } : {}) },
+    { triggerEval: { fired: false, stateChanged: false } },
+  );
+
+  const kept = status === "error";
+  expect(job.state.lastError).toBe(kept ? refusal : undefined);
+  expect(job.state.lastRunStatus).toBe(kept ? "error" : undefined);
+  expect(job.state.lastStatus).toBe(kept ? "error" : undefined);
+  expect(job.enabled).toBe(true);
+  expect(job.state.nextRunAtMs).toBe(nextRunAtMs);
+  expect(deferredNotifications).toEqual([]);
 });
 
 it("ignores finalized startup history with an invalid timestamp", () => {
