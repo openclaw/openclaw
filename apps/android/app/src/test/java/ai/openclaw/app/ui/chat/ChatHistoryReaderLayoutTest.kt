@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.chatControllerTestSetup
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
@@ -49,10 +50,15 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipeWithVelocity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -92,7 +98,7 @@ class ChatHistoryReaderLayoutTest {
   fun connectedChatSwitchKeepsPhotoLoadingUntilHealthReady() {
     var healthOk by mutableStateOf(false)
     var gatewayOffline by mutableStateOf(false)
-    var historyLoading by mutableStateOf(true)
+    var healthPending by mutableStateOf(true)
     var fetches = 0
     val out = ByteArrayOutputStream()
     val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
@@ -116,7 +122,7 @@ class ChatHistoryReaderLayoutTest {
             onToggleListen = { _, _ -> },
             inlineMediaPlaybackBlocked = false,
             inlineWidgetResolverReady = healthOk,
-            photoWaitingForHealth = !healthOk && !gatewayOffline && historyLoading,
+            photoWaitingForHealth = !healthOk && !gatewayOffline && healthPending,
             resolveInlineWidgetResource = { _, _ -> null },
             loadImageArtifact = {
               fetches += 1
@@ -130,21 +136,38 @@ class ChatHistoryReaderLayoutTest {
     composeRule.onNodeWithContentDescription("Loading image…").assertExists()
     composeRule.onNodeWithText("Image unavailable · Tap to retry").assertDoesNotExist()
     assertEquals(0, fetches)
-    composeRule.runOnIdle { historyLoading = false }
+    composeRule.runOnIdle { gatewayOffline = true }
     composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
-    composeRule.runOnIdle {
-      historyLoading = true
-      gatewayOffline = true
-    }
+    composeRule.runOnIdle { gatewayOffline = false }
+    composeRule.onNodeWithContentDescription("Loading image…").assertExists()
+    composeRule.runOnIdle { healthPending = false }
     composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
-    composeRule.runOnIdle {
-      gatewayOffline = false
-      historyLoading = false
-      healthOk = true
-    }
+    composeRule.runOnIdle { healthOk = true }
     composeRule.onNodeWithContentDescription("Switched photo").assertExists()
     assertEquals(1, fetches)
   }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun healthPendingStaysTrueAcrossHistoryPublicationAndClearsWhenHealthFails() =
+    runTest {
+      val health = CompletableDeferred<String>()
+      val gateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("chat.history", """{"sessionId":"s1","messages":[{"role":"user","content":"hi","__openclaw":{"id":"m1"}}]}""")
+          respond("health") { health.await() }
+        }
+      val (controller) = gateway
+      controller.load("agent:main:alpha")
+      runCurrent()
+      assertFalse(controller.historyLoading.value)
+      assertFalse(controller.healthOk.value)
+      assertTrue(controller.healthPending.value)
+      health.completeExceptionally(IllegalStateException("health failed"))
+      runCurrent()
+      assertFalse(controller.healthOk.value)
+      assertFalse(controller.healthPending.value)
+    }
 
   @Test
   fun coldHistoryOpensAtLatestMessageOnFirstLayout() {

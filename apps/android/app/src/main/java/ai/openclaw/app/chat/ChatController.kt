@@ -1190,7 +1190,18 @@ class ChatController internal constructor(
     var claimed = false
   }
 
+  private val _healthPending = MutableStateFlow(false)
+  val healthPending: StateFlow<Boolean> = _healthPending.asStateFlow()
   private var pendingHealthRefresh: HealthRefresh? = null
+    set(value) {
+      field = value
+      publishHealthPending()
+    }
+
+  private fun publishHealthPending() {
+    val refresh = pendingHealthRefresh
+    _healthPending.value = refresh != null && (refresh.claimed || refresh.historyOwners > 0)
+  }
 
   private fun updateErrorText(
     message: String?,
@@ -5561,6 +5572,7 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       if (refresh == null || pendingHealthRefresh !== refresh || refresh.historyGeneration != generation) return
       refresh.historyOwners -= 1
+      publishHealthPending()
     }
   }
 
@@ -5600,6 +5612,7 @@ class ChatController internal constructor(
               it.historyOwners = 0
             }
             it.historyOwners += 1
+            publishHealthPending()
           }
         }
       while (true) {
@@ -6910,7 +6923,10 @@ class ChatController internal constructor(
           if (healthy == true) refreshChatMetadata(ChatMetadataRefreshReason.Health)?.join()
           if (refresh.refreshSessions && lease.isCurrent() && synchronized(gatewayScopeApplyLock) { ownsSelection() }) fetchSessionsForCurrentWindow()
         } finally {
-          synchronized(gatewayScopeApplyLock) { refresh.claimed = false }
+          synchronized(gatewayScopeApplyLock) {
+            refresh.claimed = false
+            publishHealthPending()
+          }
         }
       }.await()
   }
