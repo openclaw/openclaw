@@ -197,14 +197,19 @@ internal fun parseQuestionOutcome(content: JsonElement?): ChatQuestionOutcome? {
   }
 }
 
-internal fun parseAsyncQuestions(delivery: JsonObject?): List<ChatAsyncQuestion> =
-  (delivery?.get("questions") as? JsonArray).orEmpty().mapNotNull { element ->
-    val question = element as? JsonObject ?: return@mapNotNull null
-    ChatAsyncQuestion(
-      title = question.text("title") ?: return@mapNotNull null,
-      options = (question["options"] as? JsonArray).orEmpty().mapNotNull { JsonObject(mapOf("label" to it)).text("label") },
-    )
+internal fun parseAsyncQuestions(delivery: JsonObject?): List<ChatAsyncQuestion> {
+  val questions =
+    (delivery?.get("questions") as? JsonArray).orEmpty().mapNotNull { element ->
+      val question = element as? JsonObject ?: return@mapNotNull null
+      ChatAsyncQuestion(
+        title = question.text("title") ?: return@mapNotNull null,
+        options = (question["options"] as? JsonArray).orEmpty().mapNotNull { JsonObject(mapOf("label" to it)).text("label") },
+      )
+    }
+  return questions.mapIndexed { index, question ->
+    if (questions.count { it.title == question.title } > 1) question.copy(title = "${index + 1}. ${question.title}") else question
   }
+}
 
 internal fun questionsForSession(
   prompts: List<ChatQuestionPrompt>,

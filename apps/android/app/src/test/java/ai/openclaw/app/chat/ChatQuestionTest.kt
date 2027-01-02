@@ -53,6 +53,13 @@ class ChatQuestionTest {
     )
 
   @Test
+  fun asyncQuestionsWithTheSameTitleAreNumbered() {
+    val delivery = """{"questions":[{"title":"Where?","options":["Staging"]},{"title":"When?"},{"title":"Where?","options":["Production"]}]}"""
+    val questions = parseAsyncQuestions(json.parseToJsonElement(delivery).jsonObject)
+    assertEquals(listOf("1. Where?", "When?", "3. Where?"), questions.map { it.title })
+  }
+
+  @Test
   fun multiSelectAnswersFollowDeclaredOrderAndIncludeOther() {
     val draft =
       ChatQuestionDraft()

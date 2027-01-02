@@ -1137,8 +1137,11 @@ internal fun ChatScreen(
       ) {
         { target, answer ->
           val answered = addAnswer(inputDrafts[composerOwner], target.text, answer)
-          sendMessageTooLong = answered == null
-          if (answered != null && viewModel.setChatReply(target, composerOwner)) inputDrafts[composerOwner] = answered
+          if (answered == null) {
+            Toast.makeText(context, nativeString("This answer doesn’t fit. Shorten your message and tap it again."), Toast.LENGTH_LONG).show()
+          } else if (viewModel.setChatReply(target, composerOwner)) {
+            inputDrafts[composerOwner] = answered
+          }
         }
       } else {
         null
