@@ -40,10 +40,28 @@ const bounded = {
   messageId: undefined,
 };
 const answerReference = { __openclaw: { id: "row-1", reason: "oversized", truncated: true } };
-const restartMirror = { provider: "openclaw", model: "delivery-mirror" };
+const deliveryMirror = { provider: "openclaw", model: "delivery-mirror" };
 const idempotencyKey = "restart-sentinel-notice:example:1";
 const automationResult = { provider: "openclaw", model: "automation-result" };
 const failureKey = "cron-failure-alert:example:1";
+const completionKey = "cron-current-completion:example:1";
+const missedRun = (reason: string) =>
+  `Automation "Report" did not start: ${reason} Check automation history, resolve the cause, then run it again.`;
+const skipped = missedRun("The run was skipped.");
+const failed = missedRun("Model unavailable.".padEnd(8192, "x"));
+const renewal = [
+  'Automation "Report" did not start.',
+  "OpenClaw doesn't know which chat channel this automation belongs to.",
+  "In the chat where you created it, ask the agent to save this automation's tools again.",
+].join("\n");
+const refused =
+  'Automation "Report" did not start: The owner no longer has access. Restore their access, or have an administrator take it over on the Automations page.';
+const missedAutomation = {
+  ...automationResult,
+  idempotencyKey: completionKey,
+  openclawAutomation: { kind: "cron", jobId: "example", runId: "cron:example:1" },
+};
+const publication = { provider: "openclaw", responseId: "github-publication:example" };
 const openingPrompt = { role: "user", content: "p".repeat(4096), __openclaw: entry(2) };
 
 it.each([
@@ -54,17 +72,60 @@ it.each([
   ["recorded abort", 9216],
   ["error", 32],
   ["error", 9216],
-  ["restart notice", 32, { ...restartMirror, idempotencyKey }],
+  ["restart notice", 32, { ...deliveryMirror, idempotencyKey }],
   [
     "projected restart notice",
     9216,
-    { ...restartMirror, __openclaw: { ...entry(3), idempotencyKey } },
+    { ...deliveryMirror, __openclaw: { ...entry(3), idempotencyKey } },
   ],
   ["automation failure alert", 32, { ...automationResult, idempotencyKey: failureKey }],
   [
     "projected automation failure alert",
     9216,
     { ...automationResult, __openclaw: { ...entry(3), idempotencyKey: failureKey } },
+  ],
+  [
+    "mirrored automation failure",
+    32,
+    {
+      ...deliveryMirror,
+      openclawDeliveryMirror: {
+        kind: "plugin-notice",
+        pluginId: "cron",
+        type: "system-notice",
+        data: {},
+      },
+    },
+  ],
+  [
+    "skipped automation",
+    skipped.length,
+    { ...automationResult, idempotencyKey: completionKey, content: skipped },
+  ],
+  [
+    "failed automation start",
+    failed.length,
+    {
+      ...automationResult,
+      __openclaw: { ...entry(3), idempotencyKey: completionKey },
+      content: [{ type: "text", text: failed }],
+    },
+  ],
+  [
+    "channel renewal",
+    renewal.length,
+    { ...missedAutomation, excludeFromContext: true, content: renewal },
+  ],
+  ["refused automation", refused.length, { ...missedAutomation, content: refused }],
+  [
+    "published status",
+    32,
+    { ...publication, model: "gateway-publication", openclawGitHubPublicationStatus: "published" },
+  ],
+  [
+    "failed publication during a run",
+    9216,
+    { ...publication, model: "automation-result", openclawGitHubPublicationStatus: "failed" },
   ],
 ] as const)("keeps the completed answer before %s (%i bytes)", (kind, size, fields?) => {
   const trailing = {
@@ -91,12 +152,21 @@ it.each([
   ]);
 });
 
-it("retains an ordinary automation result as the completed answer", () => {
+it.each([
+  ["ordinary output", answer.content, undefined],
+  [
+    "a completed turn quoting a missed run",
+    missedRun("x".repeat(6144)),
+    { startedAtMs: 1, endedAtMs: 2 },
+  ],
+] as const)("retains %s as the automation answer", (_label, content, turn) => {
   const result = {
     ...answer,
     ...automationResult,
     stopReason: "stop",
-    idempotencyKey: "cron-current-completion:example:1",
+    idempotencyKey: completionKey,
+    content,
+    ...(turn && { openclawAutomation: { ...missedAutomation.openclawAutomation, turn } }),
   };
   const page = prepareChatHistoryResponsePage({ messages: [result, openingPrompt] }, bounded);
   expect(page.messages).toMatchObject([answerReference, openingPrompt]);

@@ -1,19 +1,10 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import {
-  isSavedAutomationFailureAlert,
-  isSavedGatewayRestartNotice,
-} from "../../../../src/shared/chat-message-content.js";
-import {
-  readPluginNoticeData,
-  readPluginNoticeView,
-} from "../../../../src/shared/plugin-notice.js";
+import { resolveSavedAssistantNotice } from "../../../../src/shared/chat-message-content.js";
+import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
-import {
-  isOpenClawAutomationResultMessage,
-  isOpenClawDeliveryMirrorAssistantMessage,
-} from "../../../../src/shared/transcript-only-openclaw-assistant.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
@@ -126,13 +117,9 @@ export function projectChatSystemNotice(
     timestamp: readMessage()?.timestamp ?? 0,
     ...fields,
   });
-  if (
-    raw?.role === "assistant" &&
-    raw.provider === "openclaw" &&
-    typeof raw.responseId === "string" &&
-    raw.responseId.startsWith("github-publication:")
-  ) {
-    const status = raw.openclawGitHubPublicationStatus;
+  const savedNotice = resolveSavedAssistantNotice(raw);
+  if (savedNotice === "publication") {
+    const status = raw?.openclawGitHubPublicationStatus;
     const text = extractTextCached(item.message)?.trim() ?? "";
     if (
       !text ||
@@ -217,31 +204,22 @@ export function projectChatSystemNotice(
   if (runError) {
     return notice({ text: runError.summary, runError });
   }
-  if (isSavedGatewayRestartNotice(item.message)) {
+  if (savedNotice === "restart") {
     const outcome = readNoticeContent().restartNotice(extractTextCached(item.message) ?? "");
     return outcome ? notice(outcome) : [];
   }
-  const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
-  const mirror = isOpenClawDeliveryMirrorAssistantMessage(item.message);
-  const automationKey =
-    typeof noticeKey === "string" && isOpenClawAutomationResultMessage(item.message)
-      ? noticeKey
-      : undefined;
-  if (automationKey || (mirror && readPluginNoticeData(item.message, "cron", "system-notice"))) {
-    const text = extractTextCached(item.message) ?? "";
-    const missedRun =
-      automationKey?.startsWith("cron-current-completion:") &&
-      /^Automation ".+" did not start: /u.test(text) &&
-      text.endsWith("Check automation history, resolve the cause, then run it again.");
-    if (mirror || missedRun || isSavedAutomationFailureAlert(item.message)) {
-      return notice({
-        ...readNoticeContent().automationAlert(text, asRecord(raw?.openclawAutomation)?.jobId),
-        startsTurn: true,
-      });
-    }
+  if (savedNotice === "automation") {
+    return notice({
+      ...readNoticeContent().automationAlert(
+        extractTextCached(item.message) ?? "",
+        asRecord(raw?.openclawAutomation)?.jobId,
+      ),
+      startsTurn: true,
+    });
   }
+  const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
   const legacySkillNotice =
-    mirror &&
+    isOpenClawDeliveryMirrorAssistantMessage(item.message) &&
     typeof noticeKey === "string" &&
     noticeKey.startsWith("skill-workshop-notice:") &&
     noticeKey.length > "skill-workshop-notice:".length;

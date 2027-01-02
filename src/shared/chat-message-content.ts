@@ -9,9 +9,11 @@ import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
 import { projectAssistantDisplayContent } from "./assistant-display-content.js";
+import { readPluginNoticeData } from "./plugin-notice.js";
 import {
-  isOpenClawAutomationResultMessage,
-  isOpenClawDeliveryMirrorAssistantMessage,
+  AUTOMATION_RESULT_MODEL,
+  OPENCLAW_DELIVERY_MIRROR_MODEL,
+  OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
   isStoppedPartialMessage,
 } from "./transcript-only-openclaw-assistant.js";
 
@@ -128,24 +130,42 @@ export function isProviderVoiceTranscript(message: unknown): boolean {
   );
 }
 
-function hasSavedNoticeKeyPrefix(message: unknown, prefix: string): boolean {
+export function resolveSavedAssistantNotice(message: unknown) {
   const row = asOptionalRecord(message);
-  const key = row?.idempotencyKey ?? asOptionalRecord(row?.["__openclaw"])?.idempotencyKey;
-  return typeof key === "string" && key.startsWith(prefix);
-}
-
-export function isSavedGatewayRestartNotice(message: unknown): boolean {
-  return (
-    isOpenClawDeliveryMirrorAssistantMessage(message) &&
-    hasSavedNoticeKeyPrefix(message, "restart-sentinel-notice:")
+  if (row?.role !== "assistant" || row.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER) {
+    return undefined;
+  }
+  if (readStringValue(row.responseId)?.startsWith("github-publication:")) {
+    return "publication";
+  }
+  const key = readStringValue(
+    row.idempotencyKey ?? asOptionalRecord(row["__openclaw"])?.idempotencyKey,
   );
-}
-
-export function isSavedAutomationFailureAlert(message: unknown): boolean {
-  return (
-    isOpenClawAutomationResultMessage(message) &&
-    hasSavedNoticeKeyPrefix(message, "cron-failure-alert:")
-  );
+  if (row.model === OPENCLAW_DELIVERY_MIRROR_MODEL) {
+    if (key?.startsWith("restart-sentinel-notice:")) {
+      return "restart";
+    }
+    return readPluginNoticeData(row, "cron", "system-notice") ? "automation" : undefined;
+  }
+  if (row.model !== AUTOMATION_RESULT_MODEL || !key) {
+    return undefined;
+  }
+  if (key.startsWith("cron-failure-alert:")) {
+    return "automation";
+  }
+  if (key.startsWith("cron-current-completion:")) {
+    const automation = asOptionalRecord(row.openclawAutomation);
+    const text = extractAssistantPhaseText(row) ?? "";
+    if (!automation?.turn && /^Automation ".+" did not start(?:: |\.\n)/u.test(text)) {
+      if (text.endsWith("Check automation history, resolve the cause, then run it again.")) {
+        return "automation";
+      }
+      if (automation?.kind === "cron") {
+        return "guidance";
+      }
+    }
+  }
+  return undefined;
 }
 
 export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | undefined {
@@ -154,8 +174,7 @@ export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | u
     row?.stopReason === "error" ||
     row?.stopReason === "toolUse" ||
     isProviderVoiceTranscript(row) ||
-    isSavedGatewayRestartNotice(row) ||
-    isSavedAutomationFailureAlert(row) ||
+    resolveSavedAssistantNotice(row) ||
     isInterruptedAssistantReply(row) ||
     (Array.isArray(row?.content) &&
       !row.content.some((value) => {
