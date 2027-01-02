@@ -11,6 +11,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
+  offlineQueueMode,
   hasValidQueuedRoutingSessionKey,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
@@ -540,6 +541,9 @@ export async function reconcileStoredChatOutboxHead(
         ...(captures
           ? {
               offlineTarget: "captured" as const,
+              queueMode: entry.intent
+                ? undefined
+                : (entry.queueMode ?? offlineQueueMode(entry.text)),
               expectedLeafEntryId:
                 entry.expectedLeafEntryId === undefined
                   ? (row.activeLeafEntryId ?? null)

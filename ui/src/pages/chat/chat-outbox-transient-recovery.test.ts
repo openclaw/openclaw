@@ -289,6 +289,46 @@ describe("transient outbox delivery recovery", () => {
     expect(send.mock.calls[0]?.[0]).toMatchObject({ sessionId, expectedLeafEntryId: "original" });
   });
 
+  it("sends the next message waiting in another chat after the first is refused", async () => {
+    const sessionKey = "agent:main:background";
+    const history = idleChatHistory(sessionKey);
+    const send = vi.fn((params: unknown) => {
+      if (requireRecord(params, "send payload").message === "first") {
+        throw gatewayRequestError("INVALID_REQUEST", "Refused");
+      }
+      return { runId: started(params).runId, status: "ok" };
+    });
+    const host = makeChatHost({
+      currentSessionId: "unrelated-visible-session",
+      chatQueue: ["first", "second"].map((text, createdAt) => ({
+        id: text,
+        text,
+        createdAt,
+        sessionKey,
+      })),
+      requestHandlers: {
+        "chat.history": {
+          ...history,
+          sessionInfo: {
+            ...history.sessionInfo,
+            sessionId: "background-session",
+            activeLeafEntryId: "leaf",
+          },
+        },
+        "chat.send": send,
+      },
+    });
+    admitHostQueueItems(host);
+    await resumeStoredChatOutboxes(host);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).toMatchObject({ message: "second" });
+    const [refused, ...rest] = listStoredChatOutboxes(host)[0]?.queue ?? [];
+    expect(rest).toEqual([]);
+    expect(refused).toMatchObject({ text: "first", sendState: "failed" });
+    expect(refused).not.toHaveProperty("offlineTarget");
+    expect(refused).not.toHaveProperty("queueMode");
+  });
+
   const cases = ["timeout", "admission", "reset", "replacement", "bound"];
   it.each(cases)("pins background replay after %s", async (cause) => {
     const sessionKey = "agent:main:background";
