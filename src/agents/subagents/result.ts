@@ -42,7 +42,7 @@ import {
 import {
   isSubagentDeliveryClosed,
   resultsBeingRead,
-  resultsReadSilently,
+  resultTurnEnds,
 } from "./registry/subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./registry/subagent-lifecycle-events.js";
 import { describeReadyEndedSubagentCommands } from "./registry/subagent-registry-execution-cleanup.js";
@@ -323,12 +323,16 @@ export function wakeForSubagentResult(
       },
       onCompleted: (turn) => {
         if (staysPrivate(subagent) && resultsBeingRead.has(subagent.runId) && sentNothing(turn)) {
-          resultsReadSilently.add(subagent.runId);
+          resultTurnEnds.set(subagent.runId, "silent");
         }
       },
     },
-    onStartFailed: () => {
-      resultsBeingRead.delete(subagent.runId);
+    onUnread: (stopped) => {
+      if (stopped) {
+        resultTurnEnds.set(subagent.runId, "stopped");
+      } else {
+        resultsBeingRead.delete(subagent.runId);
+      }
     },
     revise: (saved) =>
       subagent.private && !staysPrivate(subagent)

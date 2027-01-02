@@ -94,7 +94,7 @@ export type OwedWake = {
     | "turnTainted"
     | "unansweredText"
   >;
-  onStartFailed?: () => void;
+  onUnread?: (stopped: boolean) => void;
   /** The saved result as it should read now that its turn is about to start. */
   revise?: (saved: Owed) => Owed;
   /** The session the result came from; Stop looks for it there. */
@@ -112,7 +112,7 @@ type OwedWakeReceipt = {
 type Part = {
   withdrawn: boolean;
   settled: Deferred<boolean>;
-  onStartFailed?: () => void;
+  onUnread?: (stopped: boolean) => void;
 };
 class TurnDeferredError extends Error {}
 type Waiting = Omit<OwedWake, "admit"> & {
@@ -167,7 +167,7 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   const part: Part = {
     withdrawn: false,
     settled: createDeferredCore(),
-    onStartFailed: wake.onStartFailed,
+    onUnread: wake.onUnread,
   };
   const gateway = getGatewayRestartDrainSignal();
   const loops = loopsByGateway.get(gateway) ?? new Map<string, Waiting[]>();
@@ -246,7 +246,7 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
       for (const item of waiting) {
         item.taken = false;
         if (!(error instanceof TurnDeferredError)) {
-          item.parts.forEach((part) => part.onStartFailed?.());
+          item.parts.forEach((part) => part.onUnread?.(false));
         }
       }
       // Once the wait stops growing, the reason has been logged often enough.
@@ -637,6 +637,7 @@ async function end(
     await withhold(item.owed, cause, disposition);
   }
   if (cause === "user-stop") {
+    item.parts.forEach((part) => part.onUnread?.(true));
     log.info(`result ${item.owed.id} was withheld (${cause})`);
   } else {
     log.warn(

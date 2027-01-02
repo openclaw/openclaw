@@ -315,7 +315,7 @@ export function isSubagentResultSettled(
 }
 
 export const resultsBeingRead = new Set<string>();
-export const resultsReadSilently = new Set<string>();
+export const resultTurnEnds = new Map<string, "silent" | "stopped">();
 
 export function hasQueuedSubagentCompletion(entry: SubagentRunRecord): boolean {
   return !resultsBeingRead.has(entry.runId) && entry.delivery?.status === "pending";

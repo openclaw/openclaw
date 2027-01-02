@@ -3,7 +3,7 @@ import {
   matchesSubagentChildSessionOwner,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
-import { resultsBeingRead, resultsReadSilently } from "./subagent-delivery-state.js";
+import { resultsBeingRead, resultTurnEnds } from "./subagent-delivery-state.js";
 import {
   retireSupersededCleanupIfNeeded,
   beginSubagentCleanup,
@@ -17,6 +17,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
 } from "./subagent-registry-persistence.js";
+import { retireSubagentObligationsInContext } from "./subagent-registry-retire-obligations.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { requesterTurnEnd } from "./subagent-requester-turn-liveness.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
@@ -163,14 +164,22 @@ export const startSubagentAnnounceCleanupFlow = (
     if (!(await isStillCurrent())) {
       return;
     }
+    const turnEnd = resultTurnEnds.get(entry.runId);
+    if (owesResult() && turnEnd === "stopped") {
+      await retireSubagentObligationsInContext(context, entry, assertCurrent, {
+        dropResult: true,
+        keepUndeliveredResult: true,
+      });
+      assertCurrent();
+    }
+    resultTurnEnds.delete(entry.runId);
     resultsBeingRead.delete(entry.runId);
-    const consumedPrivately = resultsReadSilently.delete(entry.runId);
     if (owesResult()) {
       await commit((draft) => {
         draft.delivery = {
           status: "delivered",
           deliveredAt: Date.now(),
-          ...(consumedPrivately && { consumedPrivately }),
+          ...(turnEnd === "silent" && { consumedPrivately: true }),
         };
       });
     }

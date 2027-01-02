@@ -771,7 +771,7 @@ async function notifyOnExit(
                   return { target: renewSessionEventTargetForHost(target, first.target) };
                 },
             options: eventOptions,
-            onStartFailed: () => releaseExitWait(session),
+            onUnread: () => releaseExitWait(session),
           };
           const release = holdRequester(authority);
           session.exitNoticeStored = stored;
