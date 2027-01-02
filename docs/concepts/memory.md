@@ -77,6 +77,25 @@ To search by keyword only, without `vector`, set `memory.search.provider: "none"
 
 `openclaw memory reset` clears the index and keeps your memory files and sessions. Run `openclaw memory index` to rebuild it. For setup, permissions, and storage checks, see [Search on PostgreSQL](/gateway/postgresql#search-on-postgresql).
 
+### Rebuild older session indexes before porting
+
+Session-derived search text replaces NUL characters with spaces before computing
+chunk hashes and embeddings. Canonical session transcripts are not changed.
+Older SQLite indexes can still contain NUL-bearing chunks that PostgreSQL cannot
+represent. With the updated version, rebuild each affected agent's index while
+its database is still SQLite, then retry the database port:
+
+```sh
+openclaw memory index --force --agent main
+```
+
+Use the affected agent ID instead of `main`, and keep session indexing enabled
+with the original sessions available. Wait for indexing to succeed before
+retrying the port. Rebuilding uses the configured embedding provider and may
+incur its normal costs. This is an explicit rebuild of derived session memory,
+not automatic migration or repair of arbitrary database text; port validation
+continues to reject unrepresentable values rather than silently changing them.
+
 ## Memory tools
 
 | Tool            | What it does                                                                                                                                  |
