@@ -13,6 +13,7 @@ import { runAgentLoop } from "./agent-loop.js";
 import { TranscriptNotContinuableError } from "./errors.js";
 import {
   attachInternalSyncSteeringGetter,
+  getInternalBackgroundResults,
   getInternalBeforeRequest,
   getInternalBeforeNextModel,
   getInternalToolRepeatPolicy,
@@ -455,6 +456,7 @@ export class Agent {
           ...this.steeringQueue.drainContext(),
           ...this.followUpQueue.drainContext(),
         ],
+        drainLate: () => this.steeringQueue.drainLate(),
         reserve: (messages, claimed) => this.steeringQueue.reserve(messages, claimed),
         set onChange(callback: (() => void) | undefined) {
           steeringQueue.onChange = callback;
@@ -485,6 +487,7 @@ export class Agent {
         : undefined,
       onToolRepeat: repeatPolicy?.onVerdict,
       completesToolTurn: getInternalToolTurnCompletion(this),
+      backgroundResults: getInternalBackgroundResults(this),
       toolRepeatState: this.toolRepeatState,
       resolveDeferredTool: this.resolveDeferredTool,
       afterToolCall: this.afterToolCall,

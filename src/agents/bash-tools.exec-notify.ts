@@ -96,6 +96,7 @@ import {
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
+import { startingRun } from "./exec-result-offers.js";
 import { captureOperatorModelPolicySnapshot } from "./operator-model-policy.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -763,6 +764,12 @@ async function notifyOnExit(
                 },
             options: eventOptions,
             onStartFailed: () => releaseExitWait(session),
+            startedBy:
+              session.resumesYieldedRun ||
+              session.mcpTask ||
+              execDelivery?.reportRoute !== undefined
+                ? undefined
+                : startingRun(owed.to, session),
           };
           const release = holdRequester(authority);
           session.exitNoticeStored = stored;

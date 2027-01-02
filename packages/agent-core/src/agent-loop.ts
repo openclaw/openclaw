@@ -1,4 +1,5 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
+import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
 import {
@@ -102,8 +103,16 @@ export async function runAgentLoop(
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
   await emit({ type: "agent_start" });
   await emit({ type: "turn_start" });
-  await commitInputMessages(inputPrompts, state.context, config, emit, newMessages, signal, () =>
-    resetToolRepeatState(repeatState),
+  const steeringLookup = { spentMs: 0 };
+  await commitInputMessages(
+    inputPrompts,
+    state.context,
+    config,
+    emit,
+    newMessages,
+    signal,
+    () => resetToolRepeatState(repeatState),
+    steeringLookup,
   );
   if (inputPrompts.length > 0 && newMessages.length === 0) {
     await emit({ type: "agent_end", messages: [] });
@@ -116,6 +125,7 @@ export async function runAgentLoop(
     state,
     newMessages,
     { ...config, toolRepeatState: repeatState },
+    steeringLookup,
     signal,
     emit,
     streamFn,
@@ -148,6 +158,7 @@ async function runLoop(
   state: { context: AgentContext },
   newMessages: AgentMessage[],
   initialConfig: AgentLoopConfig,
+  steeringLookup: { spentMs: number },
   signal: AbortSignal | undefined,
   emit: AgentEventSink,
   streamFn?: StreamFn,
@@ -208,6 +219,7 @@ async function runLoop(
         turnTaint.reset();
         resetToolRepeatState(toolRepeatState);
       },
+      steeringLookup,
     );
   };
   let hasMoreToolCalls = true;
@@ -261,6 +273,14 @@ async function runLoop(
         }
       }
 
+      pendingMessages = config.backgroundResults?.take(config.model) ?? [];
+      if (pendingMessages.length > 0) {
+        await commitPendingMessages();
+        if (await stopIfAborted()) {
+          return newMessages;
+        }
+      }
+
       if (!injectedMessage) {
         const steering = getSteeringAtCheckpoint(config);
         pendingMessages = Array.isArray(steering) ? steering : await steering;
@@ -270,11 +290,18 @@ async function runLoop(
         }
       }
 
-      const queuedContext =
-        getInternalSteeringQueueObserver(config.getSteeringMessages)?.drainContext?.() ?? [];
+      const queue = getInternalSteeringQueueObserver(config.getSteeringMessages);
+      const queuedContext = queue?.drainContext?.() ?? [];
       if (promptContext.length > 0 || queuedContext.length > 0) {
         pendingMessages = [...promptContext, ...queuedContext];
         promptContext = [];
+        await commitPendingMessages();
+        if (await stopIfAborted()) {
+          return newMessages;
+        }
+      }
+
+      while ((pendingMessages = queue?.drainLate?.() ?? []).length > 0) {
         await commitPendingMessages();
         if (await stopIfAborted()) {
           return newMessages;
@@ -307,6 +334,7 @@ async function runLoop(
         streamFn,
         runtime,
       );
+      steeringLookup.spentMs = 0;
       const { message } = streamed;
 
       const providerFailed = message.stopReason === "error" || message.stopReason === "aborted";
@@ -360,6 +388,9 @@ async function runLoop(
       turnOpen = false;
       if (executedToolBatch?.fatal) {
         throw executedToolBatch.fatal.error;
+      }
+      if (acceptedTurn(message, executedToolBatch, signal)) {
+        await config.backgroundResults?.onTurnAccepted();
       }
       if (message.stopReason === "aborted" && (!executedToolBatch?.repeatStop || signal?.aborted)) {
         if (signal?.aborted && runtime?.isLocalError?.(signal.reason)) {
@@ -465,6 +496,24 @@ async function runLoop(
 
   await emit({ type: "agent_end", messages: newMessages });
   return newMessages;
+}
+
+function acceptedTurn(
+  message: AssistantMessage,
+  batch: ExecutedToolCallBatch | undefined,
+  signal: AbortSignal | undefined,
+): boolean {
+  if (
+    (signal?.aborted && !isTurnHandoffAbort(signal)) ||
+    (message.stopReason !== "stop" && message.stopReason !== "toolUse") ||
+    isProviderRefusalAssistantError(message)
+  ) {
+    return false;
+  }
+  return batch
+    ? !batch.repeatStop
+    : message.stopReason === "stop" &&
+        message.content.some((block) => block.type === "text" && block.text.trim() !== "");
 }
 
 async function executeToolCalls(

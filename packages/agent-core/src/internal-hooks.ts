@@ -69,6 +69,21 @@ export function getInternalToolRepeatPolicy(agent: object): InternalToolRepeatPo
   return toolRepeatPolicyByAgent.get(agent);
 }
 
+export type InternalBackgroundResults = {
+  take: (model: AgentLoopConfig["model"]) => AgentMessage[];
+  onTurnAccepted: () => Promise<void> | undefined;
+};
+
+const backgroundResultsByAgent = new WeakMap<object, InternalBackgroundResults>();
+
+export function setInternalBackgroundResults(agent: object, results: InternalBackgroundResults) {
+  backgroundResultsByAgent.set(agent, results);
+}
+
+export function getInternalBackgroundResults(agent: object): InternalBackgroundResults | undefined {
+  return backgroundResultsByAgent.get(agent);
+}
+
 export type InternalBeforeRequestHook = (
   signal?: AbortSignal,
 ) => Promise<AgentMessage[] | undefined>;
@@ -156,6 +171,7 @@ export type InternalSteeringQueueObserver = {
   hasPendingInput?: () => boolean;
   interruptsStep?: () => boolean;
   drainContext?: () => AgentMessage[];
+  drainLate?: () => AgentMessage[];
   reserve: (messages: readonly AgentMessage[], claimed?: boolean) => () => void;
   onChange?: () => void;
   subscribe?: (listener: () => void) => () => void;

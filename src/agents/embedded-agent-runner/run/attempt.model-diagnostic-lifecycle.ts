@@ -423,7 +423,9 @@ export function createModelLifecycle(params: {
     observer.request.observeOutputTiming = observeOutputTiming;
     providerRequestObservation.attach(requestOptions, observer.request);
   }
-  modelRequestBodyState(requestOptions).onBytes = (bytes) => {
+  const requestBody = modelRequestBodyState(requestOptions);
+  transportContext.onInputDropped = () => requestBody.onDispatch?.(() => []);
+  requestBody.onBytes = (bytes) => {
     observer.state.requestPayloadBytes = bytes;
     emitDiagnosticsTimelineEvent(
       {
@@ -606,6 +608,7 @@ export function createModelLifecycle(params: {
       finishedNotified = true;
       transportContext.onRateLimitWait = undefined;
       transportContext.onEndpoint = undefined;
+      transportContext.onInputDropped = undefined;
       transportContext.onBufferedResponse = undefined;
       observer.request.onEndpoint = undefined;
       observer.request.onDispatch = undefined;

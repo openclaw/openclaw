@@ -24,7 +24,11 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
-import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
+import {
+  modelRequestBodyState,
+  prepareModelRequestBody,
+  reportModelInput,
+} from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
@@ -165,7 +169,8 @@ function createResponsesTransportExecutor(config: {
         );
         // Preparing an encoder defers final policy to HTTP. A socket needs it
         // at payload time, so only bind its HTTP encoder if recovery uses it.
-        const prepareHttpBody = () => prepareModelRequestBody(options, undefined, "service_tier");
+        const prepareHttpBody = () =>
+          prepareModelRequestBody(options, undefined, "service_tier", "input");
         const encodeBody = websocketMode ? undefined : prepareHttpBody();
         const turnState = resolveProviderTransportTurnState(model, {
           sessionId: options?.sessionId,
@@ -439,6 +444,7 @@ function createResponsesTransportExecutor(config: {
                   options,
                   preserveCompactedTransition(request, "wire"),
                   "service_tier",
+                  "input",
                 )
               : undefined;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
@@ -524,6 +530,7 @@ function createResponsesTransportExecutor(config: {
               restoreRequest: (request) =>
                 restoreResponsesReasoningState(context, model, responsesOptions, request),
               mode: websocketMode,
+              onDispatch: (frame) => reportModelInput(options, "input", frame),
               providerState: responsesOptions?.[PROVIDER_STATE_SCOPE],
               headers: websocketHeaders,
               signal: websocketSignal,
