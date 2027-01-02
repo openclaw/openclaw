@@ -532,6 +532,7 @@ export function emitSessionsChanged(
     preparedPublication?: boolean;
     sessionRows?: SessionRowReadView;
     catalogOnly?: boolean;
+    turnStorePath?: string;
   } = {},
 ): void {
   const catalogOnly = options.catalogOnly && payload.reason === "groups" && !payload.sessionKey;
@@ -601,7 +602,9 @@ export function emitSessionsChanged(
     }
     const row =
       payload.reason === "agent.input.settled" && query && !incognito
-        ? getSessionRowProjection(context)?.capture(query)
+        ? getSessionRowProjection(context)?.capture(
+            options.turnStorePath ? { ...query, storePath: options.turnStorePath } : query,
+          )
         : undefined;
     pending.latest = {
       payload: latestPayload,

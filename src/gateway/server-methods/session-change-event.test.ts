@@ -118,9 +118,11 @@ function createContext(
     withPreparedExactRows: async (_queries: unknown, consume: (read: unknown) => unknown) =>
       consume(projection),
     describe: describeRow,
-    capture: (query: { key: string; agentId: string }) => {
+    capture: (query: { key: string; agentId: string; storePath?: string }) => {
       const row = describeRow(query);
-      return { ...row, generation: generation(rowId(row)) };
+      return query.storePath && query.storePath !== row.storeTarget.storePath
+        ? undefined
+        : { ...row, generation: generation(rowId(row)) };
     },
     isCurrent: (row: {
       key: string;
@@ -981,6 +983,44 @@ describe("sessions.changed settlement notices", () => {
       .map(([, payload]) => payload as { reason?: string; label?: string });
     expect(published.map(({ reason }) => reason)).toEqual(["send", "patch"]);
     expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("drops a settlement whose turn finished after the session store selected another row", async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {} } } };
+    const context = createContext(new Set(["conn-1"]), config);
+    const target = { sessionKey, agentId: "main" };
+    const turnStorePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    config.session = { store: "/stores/replacement.sqlite" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" }, { turnStorePath });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; label?: string });
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "patch"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("keeps a settlement whose turn finished in the store that still selects its row", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    const turnStorePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" }, { turnStorePath });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "agent.input.settled", "patch"]);
   });
 
   it("keeps a waiting settlement when another store commits a reset for the same key", async () => {

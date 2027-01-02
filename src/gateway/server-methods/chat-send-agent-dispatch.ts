@@ -982,7 +982,7 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
       emitSessionsChanged(
         context,
         { sessionKey, agentId, reason: "agent.input.settled" },
-        { accessChanged: false, rowScope: "runtime" },
+        { accessChanged: false, rowScope: "runtime", turnStorePath: storePath },
       );
       if (userTurnRecorder.isBlocked() && attachments.offloadedRefs.length > 0) {
         void discardPreparedInboundMedia(attachments.offloadedRefs);
