@@ -10,6 +10,7 @@ import {
   readCronRunHistoryCandidates,
   readCronRunHistoryRecords,
 } from "../../cron/store/read-only.js";
+import type { CronRunHistoryPageQuery } from "../../cron/store/read-only.types.js";
 import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import {
   type CronCallerScope,
@@ -139,12 +140,73 @@ export async function cronRunsHandler(
     if (!initialOptions) {
       return;
     }
-    const candidates = await readCronRunHistoryCandidates(
+    const pageQuery: CronRunHistoryPageQuery | undefined = initialOptions.entryFilter
+      ? undefined
+      : {
+          view: p.view === "summary" ? "summary" : "full",
+          limit: initialOptions.limit,
+          offset: initialOptions.offset,
+          agentId: initialOptions.agentId,
+          runId: initialOptions.runId,
+          status: initialOptions.status,
+          statuses: initialOptions.statuses,
+          deliveryStatus: initialOptions.deliveryStatus,
+          deliveryStatuses: initialOptions.deliveryStatuses,
+          sortDir: initialOptions.sortDir,
+        };
+    let candidates = await readCronRunHistoryCandidates(
       storeKey,
       scope === "all" ? undefined : jobId,
       p.query,
-      p.query ? initialOptions.jobNameById : undefined,
+      p.query || pageQuery ? initialOptions.jobNameById : undefined,
+      pageQuery,
     );
+    if (candidates.hydratedPage) {
+      const hydrated = candidates.hydratedPage;
+      if (scope !== "all" && !context.cron.getJob(jobId!) && !hydrated.hasAnyJobRow) {
+        assertCurrent(storeKey);
+        respondCronJobNotFound(respond, jobId!);
+        return;
+      }
+      assertCurrent(storeKey);
+      const pageOptions = resolvePageOptions();
+      if (!pageOptions) {
+        return;
+      }
+      if (!pageOptions.entryFilter) {
+        const entries = hydrated.entries;
+        for (const entry of entries) {
+          const jobName =
+            pageOptions.jobNameById && Object.hasOwn(pageOptions.jobNameById, entry.jobId)
+              ? pageOptions.jobNameById[entry.jobId]
+              : undefined;
+          if (jobName) {
+            entry.jobName = jobName;
+          } else {
+            delete entry.jobName;
+          }
+        }
+        respond(
+          true,
+          {
+            entries,
+            total: hydrated.total,
+            offset: hydrated.offset,
+            limit: hydrated.limit,
+            hasMore: hydrated.hasMore,
+            nextOffset: hydrated.nextOffset,
+          },
+          undefined,
+        );
+        return;
+      }
+      candidates = await readCronRunHistoryCandidates(
+        storeKey,
+        scope === "all" ? undefined : jobId,
+        p.query,
+        p.query ? pageOptions.jobNameById : undefined,
+      );
+    }
     const { records } = candidates;
     if (
       scope !== "all" &&

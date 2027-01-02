@@ -19,7 +19,9 @@ import { findCronRunRecoveryInDatabase } from "./service/run-history-recovery.js
 import { cronStoreKey } from "./store/key.js";
 import { readCronRunHistoryCandidates, readCronRunHistoryRecords } from "./store/read-only.js";
 import {
+  readCronRunHistoryBindingInDatabase,
   readCronRunHistoryCandidatesInDatabase,
+  readCronRunHistoryPageInDatabase,
   readCronRunHistoryRecordsInDatabase,
 } from "./store/run-history-read.worker.js";
 import { recordCronRun, maintainCronRunHistory } from "./store/run-history.js";
@@ -348,6 +350,27 @@ it("includes legacy delivery confirmations before paging cron history", () =>
     expect(unknown.entries[0]?.deliveryStatus).toBe("unknown");
     const local = projectCronRunHistoryPage(records, { storeKey, deliveryStatus: "not-requested" });
     expect(runIds(local.entries)).toEqual(["local"]);
+    for (const query of [
+      { deliveryStatus: "delivered" as const, limit: 1, offset: 1 },
+      { deliveryStatus: "unknown" as const },
+      { deliveryStatus: "not-requested" as const, sortDir: "asc" as const },
+      { offset: 99, limit: 2 },
+      { runId: "legacy" },
+    ]) {
+      const direct = readCronRunHistoryPageInDatabase(
+        db,
+        storeKey,
+        "job",
+        undefined,
+        undefined,
+        query,
+      );
+      const expected = projectCronRunHistoryPage(records, { storeKey, jobId: "job", ...query });
+      expect({ ...direct, hasAnyJobRow: undefined }).toEqual({
+        ...expected,
+        hasAnyJobRow: undefined,
+      });
+    }
   }));
 
 it("pages large history without reading off-page payloads or changing completion order", () =>
@@ -457,6 +480,41 @@ it("pages large history without reading off-page payloads or changing completion
         });
         expect(matching.page.total).toBe(1);
         expect(matching.page.entries).toMatchObject([{ runId: "public-007" }]);
+        const beforeDirectRows = reads.rowCounts.history;
+        const directPage = readCronRunHistoryPageInDatabase(
+          db,
+          storeKey,
+          "job",
+          undefined,
+          undefined,
+          {
+            limit: 2,
+            offset: 1,
+            view: "summary",
+          },
+        );
+        expect(reads.rowCounts.history - beforeDirectRows).toBeLessThanOrEqual(6);
+        expect(runIds(directPage.entries)).toEqual(["public-519", "public-518"]);
+        expect(directPage).toMatchObject({ total: 520, offset: 1, hasMore: true, nextOffset: 3 });
+        const directUnicode = readCronRunHistoryPageInDatabase(
+          db,
+          storeKey,
+          "job",
+          query,
+          undefined,
+          {
+            limit: 5,
+            view: "summary",
+          },
+        );
+        expect(directUnicode.total).toBe(1);
+        expect(directUnicode.entries).toMatchObject([{ runId: "public-007" }]);
+        const beforeBindingRows = reads.rowCounts.history;
+        const bindingRows = readCronRunHistoryBindingInDatabase(db, storeKey, "job", {
+          runId: "public-007",
+        });
+        expect(reads.rowCounts.history - beforeBindingRows).toBe(1);
+        expect(bindingRows).toHaveLength(1);
       } finally {
         reads.restore();
       }

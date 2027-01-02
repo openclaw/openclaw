@@ -37,6 +37,7 @@ import type {
   CronReadOnlyResult,
   CronRunHistoryCandidates,
   CronRunHistoryBinding,
+  CronRunHistoryPageQuery,
   CronRunHistorySelector,
 } from "./read-only.types.js";
 import type { CronRunRecord } from "./run-history.types.js";
@@ -239,6 +240,7 @@ async function readCronState({
             (history?.taskIds?.reduce((bytes, id) => bytes + Buffer.byteLength(id), 0) ?? 0) +
             Buffer.byteLength(history?.transcript?.runId ?? "") +
             (history?.transcript?.runAtMs === undefined ? 0 : 8) +
+            (history?.page ? Buffer.byteLength(JSON.stringify(history.page)) : 0) +
             Buffer.byteLength(stagingRoot ?? "") +
             Buffer.byteLength(inspect ?? ""),
         },
@@ -270,13 +272,14 @@ export async function readCronRunHistoryCandidates(
   jobId?: string,
   query?: string,
   jobNameById?: Record<string, string>,
+  page?: CronRunHistoryPageQuery,
 ): Promise<CronRunHistoryCandidates> {
   return (
     (
       await readCronState({
         storeKey,
         env: process.env,
-        history: { jobId, query, jobNameById },
+        history: { jobId, query, jobNameById, page },
       })
     ).candidates ?? { records: [] }
   );

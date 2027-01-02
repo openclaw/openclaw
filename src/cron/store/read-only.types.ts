@@ -5,12 +5,39 @@ import type { SqliteWorkerReply } from "../../infra/sqlite-worker-contract.js";
 import type { PluginDoctorCronJob } from "../../plugins/doctor-contract-module.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { getInvalidPersistedCronJobReason } from "../persisted-shape.js";
+import type { CronRunLogEntry } from "../run-log-types.js";
+import type { CronDeliveryStatus, CronRunStatus } from "../types.js";
 import type { CronRunRecord } from "./run-history.types.js";
 import { getCronStoreKysely } from "./schema.js";
 import type { LoadedCronStore } from "./types.js";
 
 export type CronRunHistorySelector = { runId?: string; runAtMs?: number };
-export type CronRunHistoryCandidates = { records: CronRunRecord[]; queryMatches?: string[] };
+export type CronRunHistoryPageQuery = {
+  view?: "full" | "summary";
+  limit?: number;
+  offset?: number;
+  agentId?: string;
+  runId?: string;
+  status?: "all" | CronRunStatus;
+  statuses?: CronRunStatus[];
+  deliveryStatus?: CronDeliveryStatus;
+  deliveryStatuses?: CronDeliveryStatus[];
+  sortDir?: "asc" | "desc";
+};
+export type CronRunHistoryHydratedPage = {
+  entries: CronRunLogEntry[];
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  nextOffset: number | null;
+  hasAnyJobRow: boolean;
+};
+export type CronRunHistoryCandidates = {
+  records: CronRunRecord[];
+  queryMatches?: string[];
+  hydratedPage?: CronRunHistoryHydratedPage;
+};
 export type CronRunHistoryBinding = {
   binding: string;
   sessionKey: string;
@@ -27,6 +54,7 @@ export type CronReadOnlyRequest = {
     taskIds?: string[];
     view?: "full" | "summary";
     transcript?: CronRunHistorySelector;
+    page?: CronRunHistoryPageQuery;
   };
   storeKey?: string;
   stagingRoot?: string;

@@ -1,16 +1,59 @@
-import { sql } from "kysely";
-import { jsonPickObject, jsonValid } from "../../infra/database-engine/json-values.js";
+import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
+import { uniqueValues } from "@openclaw/normalization-core/string-normalization";
+import {
+  expressionBuilder,
+  sql,
+  type Expression,
+  type RawBuilder,
+  type SelectQueryBuilder,
+} from "kysely";
+import {
+  jsonExtractText,
+  jsonNativeFieldsValid,
+  jsonPathValue,
+  jsonPickObject,
+  jsonType,
+  jsonValid,
+} from "../../infra/database-engine/json-values.js";
 import { beginOwnedReadSnapshot } from "../../infra/database-engine/owned-read-snapshot.js";
 import {
+  engineGreatest,
+  engineLeast,
+  engineStringPosition,
+} from "../../infra/database-engine/scalar.js";
+import {
   executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
+import { foldSearchCase } from "../../shared/search-case.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
-import { cronRunRecordStoreKey, cronRunRecordToRunLogEntry } from "../run-history-detail.js";
-import { cronRunHistoryMatchesQuery } from "../run-history.js";
-import type { CronRunHistoryCandidates } from "./read-only.types.js";
+import {
+  compareCronRunRecordsNewestFirst,
+  cronRunRecordStoreKey,
+  cronRunRecordToRunLogEntry,
+  isCronDeliveryStatus,
+  isCronRunStatus,
+} from "../run-history-detail.js";
+import {
+  cronRunHistoryMatchesQuery,
+  normalizeCronRunJobId,
+  selectCronRunHistoryPage,
+} from "../run-history.js";
+import type { CronRunLogEntry } from "../run-log-types.js";
+import type {
+  CronRunHistoryCandidates,
+  CronRunHistoryHydratedPage,
+  CronRunHistoryPageQuery,
+  CronRunHistorySelector,
+} from "./read-only.types.js";
 import { decodeCronRunHistoryRow } from "./run-history.kernel.js";
 import type { CronRunRecord } from "./run-history.types.js";
 
@@ -43,6 +86,13 @@ const RESPONSE_KEYS = [
 ];
 const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery"];
 const CANDIDATE_BATCH_SIZE = 512;
+const CRON_EXECUTION_ID_RE = /^cron:(.+):(\d+)$/u;
+const ASCII_QUERY_TOKEN_RE = /^[\x21-\x7e]+$/u;
+type SqlIntValue = number | string | bigint;
+
+function toSqlInt(value: SqlIntValue | null | undefined): number {
+  return Number(value ?? 0);
+}
 
 function historyQuery(db: EngineConnection, keys: string[], search: boolean) {
   const query = getNodeSqliteKysely<Pick<DB, "task_runs">>(db);
@@ -68,6 +118,269 @@ function historyQuery(db: EngineConnection, keys: string[], search: boolean) {
 }
 
 type HistoryRow = Awaited<ReturnType<ReturnType<typeof historyQuery>["execute"]>>[number];
+
+function jsonTextType(db: EngineConnection): string {
+  return isPostgresSqlConnection(db) ? "string" : "text";
+}
+
+const taskRunsEb = expressionBuilder<Pick<DB, "task_runs">, "task_runs">();
+
+function normalizedCreatedAtExpr(db: EngineConnection): RawBuilder<number> {
+  const c = taskRunsEb.ref("created_at");
+  const s = taskRunsEb.fn.coalesce("started_at", "created_at");
+  const l = taskRunsEb.fn.coalesce("last_event_at", "created_at");
+  const e = taskRunsEb.fn.coalesce("ended_at", "created_at");
+  return /* kysely-allow-raw: Portable timestamp floor matching normalizeCronRunTimestamps. */ sql<number>`${engineLeast(db, [c, s, l, e])}`;
+}
+
+function normalizedTimestampExpr(
+  db: EngineConnection,
+  normC: RawBuilder<number>,
+): RawBuilder<number> {
+  const rawE = /* kysely-allow-raw: Portable terminal fallback matching normalizeCronRunTimestamps. */ sql<number>`CASE WHEN status NOT IN ('queued', 'running') THEN coalesce(ended_at, last_event_at, created_at) ELSE ended_at END`;
+  const floorRef = /* kysely-allow-raw: Portable timestamp floor for ended/last-event clamping. */ sql<number>`coalesce(started_at, ${normC})`;
+  return /* kysely-allow-raw: Portable resolved run timestamp matching resolveCronRunRecordTimestamp. */ sql<number>`CASE
+    WHEN (${rawE}) IS NOT NULL THEN ${engineGreatest(db, [rawE, floorRef])}
+    WHEN last_event_at IS NOT NULL THEN ${engineGreatest(db, [taskRunsEb.fn.coalesce("last_event_at", "created_at"), floorRef])}
+    ELSE ${normC}
+  END`;
+}
+
+function nonBlankSourceIdPredicate(db: EngineConnection): RawBuilder<number> {
+  return isPostgresSqlConnection(db)
+    ? /* kysely-allow-raw: Portable non-blank jobId check matching readNonBlankString. */ sql<number>`CASE WHEN source_id IS NOT NULL AND btrim(source_id, E' \t\n\r') != '' THEN 1 ELSE 0 END`
+    : /* kysely-allow-raw: Portable non-blank jobId check matching readNonBlankString. */ sql<number>`CASE WHEN source_id IS NOT NULL AND trim(source_id, ' ' || char(9) || char(10) || char(13)) != '' THEN 1 ELSE 0 END`;
+}
+
+function trimWhitespaceExpr(db: EngineConnection, expr: Expression<string>): RawBuilder<string> {
+  return isPostgresSqlConnection(db)
+    ? /* kysely-allow-raw: Portable whitespace trim matching String.prototype.trim on ASCII whitespace. */ sql<string>`btrim(${expr}, E' \t\n\r')`
+    : /* kysely-allow-raw: Portable whitespace trim matching String.prototype.trim on ASCII whitespace. */ sql<string>`trim(${expr}, ' ' || char(9) || char(10) || char(13))`;
+}
+
+function hasNonAsciiExpr(db: EngineConnection, expr: Expression<string>): RawBuilder<boolean> {
+  return isPostgresSqlConnection(db)
+    ? /* kysely-allow-raw: Portable non-ASCII detection preserves Unicode case/NFC matching. */ sql<boolean>`octet_length(${expr}) != char_length(${expr})`
+    : /* kysely-allow-raw: Portable non-ASCII detection preserves Unicode case/NFC matching. */ sql<boolean>`length(CAST(${expr} AS BLOB)) != length(${expr})`;
+}
+
+function validCronRunDetailPredicate(
+  db: EngineConnection,
+  detail: Expression<string | null>,
+  storeKey: string,
+): RawBuilder<number> {
+  const textType = jsonTextType(db);
+  return /* kysely-allow-raw: Guarded JSON1/JSONB predicate avoids json_each on non-matching rows. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
+    CASE WHEN ${jsonType(db, detail)} = 'object'
+      AND ${jsonType(db, detail, ["kind"])} = ${sql.val(textType)}
+      AND ${jsonExtractText(db, detail, "kind")} = 'cron-run'
+      AND ${jsonType(db, detail, ["storeKey"])} = ${sql.val(textType)}
+      AND ${jsonExtractText(db, detail, "storeKey")} = ${sql.val(storeKey)}
+    THEN 1 ELSE 0 END
+  ELSE 0 END`;
+}
+
+function exactRunIdPredicate(
+  db: EngineConnection,
+  detail: Expression<string | null>,
+  runId: string,
+): RawBuilder<number> {
+  const textType = jsonTextType(db);
+  const detailRunId = taskRunsEb.fn.coalesce(
+    jsonExtractText(db, detail, "runId"),
+    taskRunsEb.val(""),
+  );
+  const fallbackRunId = taskRunsEb.fn.coalesce("run_id", taskRunsEb.val(""));
+  const detailRunIdType = jsonType(db, detail, ["runId"]);
+  return /* kysely-allow-raw: Guarded JSON runId fallback matches cronRunRecordToRunLogEntry. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
+    CASE WHEN (
+      (${detailRunIdType} = ${sql.val(textType)} AND ${trimWhitespaceExpr(db, detailRunId)} = ${sql.val(runId)})
+      OR (coalesce(${detailRunIdType}, '') != ${sql.val(textType)} AND ${trimWhitespaceExpr(db, fallbackRunId)} = ${sql.val(runId)})
+    ) THEN 1 ELSE 0 END
+  ELSE 0 END`;
+}
+
+function aliasRunIdPredicate(
+  db: EngineConnection,
+  detail: Expression<string | null>,
+  runId: string,
+): RawBuilder<number> {
+  const textType = jsonTextType(db);
+  const detailSessionId = taskRunsEb.fn.coalesce(
+    jsonExtractText(db, detail, "sessionId"),
+    taskRunsEb.val(""),
+  );
+  const detailSessionIdType = jsonType(db, detail, ["sessionId"]);
+  const sessionClause = sql`(${detailSessionIdType} = ${sql.val(textType)} AND ${trimWhitespaceExpr(db, detailSessionId)} = ${sql.val(runId)})`;
+  const linkMatch = CRON_EXECUTION_ID_RE.exec(runId);
+  if (!linkMatch) {
+    return /* kysely-allow-raw: Guarded sessionId alias check matches cronRunEntryMatchesLink. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN CASE WHEN ${sessionClause} THEN 1 ELSE 0 END ELSE 0 END`;
+  }
+  const linkedJobId = linkMatch[1]!;
+  const linkedRunAtMs = Number(linkMatch[2]!);
+  if (
+    !Number.isSafeInteger(linkedRunAtMs) ||
+    linkedRunAtMs < 0 ||
+    linkedRunAtMs > MAX_DATE_TIMESTAMP_MS
+  ) {
+    return /* kysely-allow-raw: Guarded sessionId alias check matches cronRunEntryMatchesLink. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN CASE WHEN ${sessionClause} THEN 1 ELSE 0 END ELSE 0 END`;
+  }
+  const runAtType = jsonType(db, detail, ["runAtMs"]);
+  const runAtNum = jsonPathValue<number | null>(db, detail, sql.val("$.runAtMs"), "number");
+  const runAtTypeClause = isPostgresSqlConnection(db)
+    ? sql`${runAtType} = 'number'`
+    : sql`${runAtType} IN ('integer', 'real')`;
+  return /* kysely-allow-raw: Guarded alias check matches cronRunEntryMatchesLink. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
+    CASE WHEN ${sessionClause} OR (source_id = ${sql.val(linkedJobId)} AND ${runAtTypeClause} AND ${runAtNum} = ${sql.val(linkedRunAtMs)})
+    THEN 1 ELSE 0 END
+  ELSE 0 END`;
+}
+
+function statusesPredicate(
+  db: EngineConnection,
+  detail: Expression<string | null>,
+  statuses: readonly string[],
+): RawBuilder<number> {
+  const textType = jsonTextType(db);
+  return /* kysely-allow-raw: Guarded status predicate matches selectCronRunHistoryPage. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
+    CASE WHEN ${jsonType(db, detail, ["status"])} = ${sql.val(textType)}
+      AND ${jsonExtractText(db, detail, "status")} IN (${sql.join(statuses.map((value) => sql.val(value)))})
+    THEN 1 ELSE 0 END
+  ELSE 0 END`;
+}
+
+function deliveryStatusesPredicate(
+  db: EngineConnection,
+  detail: Expression<string | null>,
+  deliveryStatuses: readonly string[],
+): RawBuilder<number> {
+  const textType = jsonTextType(db);
+  const deliveryStatusText = jsonExtractText(db, detail, "deliveryStatus");
+  const deliveredTrue = isPostgresSqlConnection(db)
+    ? sql`(${jsonType(db, detail, ["delivered"])} = 'boolean' AND ${jsonExtractText(db, detail, "delivered")} = 'true')`
+    : sql`${jsonType(db, detail, ["delivered"])} = 'true'`;
+  return /* kysely-allow-raw: Guarded effective deliveryStatus matches legacy delivered fallback. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
+    CASE WHEN (
+      CASE
+        WHEN ${jsonType(db, detail, ["deliveryStatus"])} = ${sql.val(textType)}
+          AND ${deliveryStatusText} IN ('delivered', 'not-delivered', 'unknown', 'not-requested')
+          THEN ${deliveryStatusText}
+        WHEN ${deliveredTrue} THEN 'delivered'
+        ELSE 'not-requested'
+      END
+    ) IN (${sql.join(deliveryStatuses.map((value) => sql.val(value)))})
+    THEN 1 ELSE 0 END
+  ELSE 0 END`;
+}
+
+function normalizeStatusFilter<T>(
+  values: T[] | undefined,
+  fallback: unknown,
+  predicate: (value: unknown) => value is T,
+): T[] | null {
+  if (values?.length) {
+    const validValues = values.filter(predicate);
+    if (validValues.length > 0) {
+      return uniqueValues(validValues);
+    }
+  }
+  return predicate(fallback) ? [fallback] : null;
+}
+
+function attachJobNames(entries: CronRunLogEntry[], jobNameById?: Record<string, string>): void {
+  if (!jobNameById) {
+    return;
+  }
+  for (const entry of entries) {
+    const jobName = Object.hasOwn(jobNameById, entry.jobId) ? jobNameById[entry.jobId] : undefined;
+    if (jobName) {
+      entry.jobName = jobName;
+    }
+  }
+}
+
+function finalizeHydratedEntries(
+  records: CronRunRecord[],
+  options: {
+    sortDir?: "asc" | "desc";
+    view?: "full" | "summary";
+    jobNameById?: Record<string, string>;
+  },
+): CronRunLogEntry[] {
+  const sortMultiplier = options.sortDir === "asc" ? -1 : 1;
+  const sorted = records.toSorted(
+    (left, right) => sortMultiplier * compareCronRunRecordsNewestFirst(left, right),
+  );
+  const entries: CronRunLogEntry[] = [];
+  for (const record of sorted) {
+    const entry = cronRunRecordToRunLogEntry(record);
+    if (!entry) {
+      continue;
+    }
+    if (entry.delivered === true && entry.deliveryStatus === undefined) {
+      entry.deliveryStatus = "delivered";
+    }
+    if (options.view === "summary") {
+      delete entry.diagnostics;
+      delete entry.delivery;
+      delete entry.failureNotificationDelivery;
+    }
+    entries.push(entry);
+  }
+  attachJobNames(entries, options.jobNameById);
+  return entries;
+}
+
+function asciiQueryPrefilterPredicates(
+  db: EngineConnection,
+  normalizedQuery: string,
+  jobNameById?: Record<string, string>,
+): RawBuilder<number>[] {
+  const tokens = uniqueValues(
+    normalizedQuery
+      .split(/\s+/u)
+      .filter(
+        (token) =>
+          ASCII_QUERY_TOKEN_RE.test(token) && !token.includes('"') && !token.includes("\\"),
+      ),
+  );
+  if (tokens.length === 0) {
+    return [];
+  }
+  const predicates: RawBuilder<number>[] = [];
+  const detailText = taskRunsEb.fn.coalesce("detail_json", taskRunsEb.val(""));
+  const errorText = taskRunsEb.fn.coalesce("error", taskRunsEb.val(""));
+  const summaryText = taskRunsEb.fn.coalesce("terminal_summary", taskRunsEb.val(""));
+  const sourceText = taskRunsEb.fn.coalesce("source_id", taskRunsEb.val(""));
+  for (const token of tokens) {
+    const matchingJobIds: string[] = [];
+    if (jobNameById) {
+      for (const [id, name] of Object.entries(jobNameById)) {
+        if (
+          foldSearchCase(normalizeLowercaseStringOrEmpty(name)).normalize("NFC").includes(token)
+        ) {
+          matchingJobIds.push(id);
+        }
+      }
+    }
+    const jobClause =
+      matchingJobIds.length > 0
+        ? sql`source_id IN (${sql.join(matchingJobIds.map((id) => sql.val(id)))}) OR `
+        : sql``;
+    predicates.push(/* kysely-allow-raw: Sound ASCII pre-filter preserves Unicode, NFC, escape, and jobName matches. */ sql<number>`CASE WHEN (
+        ${jobClause}${engineStringPosition(db, sql`lower(${detailText})`, sql.val(token))} > 0
+        OR ${engineStringPosition(db, sql`lower(${errorText})`, sql.val(token))} > 0
+        OR ${engineStringPosition(db, sql`lower(${summaryText})`, sql.val(token))} > 0
+        OR ${engineStringPosition(db, sql`lower(${sourceText})`, sql.val(token))} > 0
+        OR ${engineStringPosition(db, detailText, sql.val("\\u"))} > 0
+        OR ${hasNonAsciiExpr(db, detailText)}
+        OR ${hasNonAsciiExpr(db, errorText)}
+        OR ${hasNonAsciiExpr(db, summaryText)}
+        OR ${hasNonAsciiExpr(db, sourceText)}
+      ) THEN 1 ELSE 0 END`);
+  }
+  return predicates;
+}
 
 function* readHistoryCandidateRows(
   db: EngineConnection,
@@ -159,4 +472,415 @@ export function readCronRunHistoryRecordsInDatabase(
   )
     .rows.map(decodeCronRunHistoryRow)
     .filter((row) => cronRunRecordStoreKey(row) === storeKey);
+}
+
+function hasAnyValidCronRunForJob(db: EngineConnection, storeKey: string, jobId: string): boolean {
+  const normC = normalizedCreatedAtExpr(db);
+  const normTs = normalizedTimestampExpr(db, normC);
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    getNodeSqliteKysely<Pick<DB, "task_runs">>(db)
+      .selectFrom("task_runs")
+      .select("task_id")
+      .where("runtime", "=", "cron")
+      .where("source_id", "=", jobId)
+      .where((eb) => eb(nonBlankSourceIdPredicate(db), "=", 1))
+      .where((eb) => eb(validCronRunDetailPredicate(db, eb.ref("detail_json"), storeKey), "=", 1))
+      .where((eb) => eb(normTs, ">=", 0))
+      .where((eb) => eb(normTs, "<=", MAX_DATE_TIMESTAMP_MS))
+      .limit(1),
+  );
+  return row !== undefined;
+}
+
+export function readCronRunHistoryBindingInDatabase(
+  db: EngineConnection,
+  storeKey: string,
+  jobId: string | undefined,
+  selector: CronRunHistorySelector,
+): CronRunRecord[] {
+  if (selector.runId !== undefined && selector.runId !== selector.runId.trim()) {
+    return [];
+  }
+  if (
+    selector.runAtMs !== undefined &&
+    (!Number.isSafeInteger(selector.runAtMs) ||
+      selector.runAtMs < 0 ||
+      selector.runAtMs > MAX_DATE_TIMESTAMP_MS)
+  ) {
+    return [];
+  }
+  const normC = normalizedCreatedAtExpr(db);
+  const normTs = normalizedTimestampExpr(db, normC);
+  let select = historyQuery(db, SELECTION_KEYS, false)
+    .where((eb) => eb(nonBlankSourceIdPredicate(db), "=", 1))
+    .where((eb) => eb(validCronRunDetailPredicate(db, eb.ref("detail_json"), storeKey), "=", 1))
+    .where((eb) => eb(normTs, ">=", 0))
+    .where((eb) => eb(normTs, "<=", MAX_DATE_TIMESTAMP_MS));
+  if (jobId !== undefined) {
+    select = select.where("source_id", "=", jobId);
+  }
+  if (selector.runId) {
+    select = select.where((eb) =>
+      eb(exactRunIdPredicate(db, eb.ref("detail_json"), selector.runId!), "=", 1),
+    );
+  }
+  if (selector.runAtMs !== undefined) {
+    const runAtMs = selector.runAtMs;
+    select = select.where((eb) => {
+      const detail = eb.ref("detail_json");
+      const runAtType = jsonType(db, detail, ["runAtMs"]);
+      const runAtNum = jsonPathValue<number | null>(db, detail, sql.val("$.runAtMs"), "number");
+      const runAtTypeClause = isPostgresSqlConnection(db)
+        ? sql`${runAtType} = 'number'`
+        : sql`${runAtType} IN ('integer', 'real')`;
+      return eb(
+        /* kysely-allow-raw: Guarded runAtMs equality matches selectTranscriptBinding. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN CASE WHEN ${runAtTypeClause} AND ${runAtNum} = ${sql.val(runAtMs)} THEN 1 ELSE 0 END ELSE 0 END`,
+        "=",
+        1,
+      );
+    });
+  }
+  return executeSqliteQuerySync(db, select.limit(2))
+    .rows.map(decodeCronRunHistoryRow)
+    .filter((row) => cronRunRecordStoreKey(row) === storeKey);
+}
+
+export function readCronRunHistoryPageInDatabase(
+  db: EngineConnection,
+  storeKey: string,
+  jobId: string | undefined,
+  search: string | undefined,
+  jobNameById: Record<string, string> | undefined,
+  page: CronRunHistoryPageQuery,
+): CronRunHistoryHydratedPage {
+  const normalizedJobId = jobId ? normalizeCronRunJobId(jobId) : undefined;
+  const limit = Math.max(1, Math.min(200, Math.floor(page.limit ?? 50)));
+  const offset = Math.max(0, Math.floor(page.offset ?? 0));
+  const statuses = normalizeStatusFilter(page.statuses, page.status, isCronRunStatus);
+  const deliveryStatuses = normalizeStatusFilter(
+    page.deliveryStatuses,
+    page.deliveryStatus,
+    isCronDeliveryStatus,
+  );
+  const runId = normalizeOptionalString(page.runId);
+  const agentId = page.agentId ? normalizeAgentId(page.agentId) : undefined;
+  const normalizedQuery = normalizeLowercaseStringOrEmpty(search);
+  const sortDir: "asc" | "desc" = page.sortDir === "asc" ? "asc" : "desc";
+  const view: "full" | "summary" = page.view === "summary" ? "summary" : "full";
+  const hasNarrowingFilter = Boolean(
+    agentId || statuses || deliveryStatuses || runId || normalizedQuery,
+  );
+
+  const normC = normalizedCreatedAtExpr(db);
+  const normTs = normalizedTimestampExpr(db, normC);
+
+  const applyBaseScope = <O>(
+    query: SelectQueryBuilder<Pick<DB, "task_runs">, "task_runs", O>,
+  ): SelectQueryBuilder<Pick<DB, "task_runs">, "task_runs", O> => {
+    let next = query
+      .where("runtime", "=", "cron")
+      .where((eb) => eb(nonBlankSourceIdPredicate(db), "=", 1))
+      .where((eb) => eb(validCronRunDetailPredicate(db, eb.ref("detail_json"), storeKey), "=", 1))
+      .where((eb) => eb(normTs, ">=", 0))
+      .where((eb) => eb(normTs, "<=", MAX_DATE_TIMESTAMP_MS));
+    if (normalizedJobId !== undefined) {
+      next = next.where("source_id", "=", normalizedJobId);
+    }
+    if (agentId !== undefined) {
+      next = next.where("agent_id", "=", agentId);
+    }
+    return next;
+  };
+
+  const applyStatusFilters = <O>(
+    query: SelectQueryBuilder<Pick<DB, "task_runs">, "task_runs", O>,
+  ): SelectQueryBuilder<Pick<DB, "task_runs">, "task_runs", O> => {
+    let next = query;
+    if (statuses) {
+      next = next.where((eb) => eb(statusesPredicate(db, eb.ref("detail_json"), statuses), "=", 1));
+    }
+    if (deliveryStatuses) {
+      next = next.where((eb) =>
+        eb(deliveryStatusesPredicate(db, eb.ref("detail_json"), deliveryStatuses), "=", 1),
+      );
+    }
+    return next;
+  };
+
+  const emptyPage = (total = 0): CronRunHistoryHydratedPage => {
+    const boundedOffset = Math.min(total, offset);
+    return {
+      entries: [],
+      total,
+      offset: boundedOffset,
+      limit,
+      hasMore: false,
+      nextOffset: null,
+      hasAnyJobRow:
+        total > 0 ||
+        (normalizedJobId !== undefined &&
+          hasNarrowingFilter &&
+          hasAnyValidCronRunForJob(db, storeKey, normalizedJobId)),
+    };
+  };
+
+  if (runId) {
+    const keys = normalizedQuery ? [...SELECTION_KEYS, ...SEARCH_KEYS] : SELECTION_KEYS;
+    const exactRows = executeSqliteQuerySync(
+      db,
+      applyBaseScope(historyQuery(db, keys, Boolean(normalizedQuery))).where((eb) =>
+        eb(exactRunIdPredicate(db, eb.ref("detail_json"), runId), "=", 1),
+      ),
+    ).rows.map(decodeCronRunHistoryRow);
+
+    let candidateRecords: CronRunRecord[];
+    if (exactRows.length > 0) {
+      candidateRecords = exactRows;
+    } else {
+      const aliasRows = executeSqliteQuerySync(
+        db,
+        applyBaseScope(historyQuery(db, keys, Boolean(normalizedQuery)))
+          .where((eb) => eb(aliasRunIdPredicate(db, eb.ref("detail_json"), runId), "=", 1))
+          .limit(2),
+      ).rows.map(decodeCronRunHistoryRow);
+      candidateRecords = aliasRows.length === 1 ? aliasRows : [];
+    }
+    if (candidateRecords.length === 0) {
+      return emptyPage(0);
+    }
+    const selected = selectCronRunHistoryPage(candidateRecords, {
+      storeKey,
+      jobId: normalizedJobId,
+      agentId,
+      runId,
+      statuses: statuses ?? undefined,
+      deliveryStatuses: deliveryStatuses ?? undefined,
+      query: normalizedQuery || undefined,
+      sortDir,
+      limit,
+      offset,
+      view,
+      jobNameById,
+    });
+    const hydrated = readCronRunHistoryRecordsInDatabase(
+      db,
+      storeKey,
+      selected.records.map((record) => record.id),
+      view,
+    );
+    const entries = finalizeHydratedEntries(hydrated, { sortDir, view, jobNameById });
+    return {
+      ...selected.page,
+      entries,
+      hasAnyJobRow:
+        selected.page.total > 0 ||
+        (normalizedJobId !== undefined && hasAnyValidCronRunForJob(db, storeKey, normalizedJobId)),
+    };
+  }
+
+  if (normalizedQuery) {
+    let select = applyStatusFilters(
+      applyBaseScope(historyQuery(db, [...SELECTION_KEYS, ...SEARCH_KEYS], true)),
+    )
+      .orderBy("created_at", "asc")
+      .orderBy("task_id", "asc");
+    for (const predicate of asciiQueryPrefilterPredicates(db, normalizedQuery, jobNameById)) {
+      select = select.where((eb) => eb(predicate, "=", 1));
+    }
+    const matched: CronRunRecord[] = [];
+    for (const row of readHistoryCandidateRows(db, select)) {
+      const record = decodeCronRunHistoryRow(row);
+      const entry = cronRunRecordToRunLogEntry(record);
+      if (entry && cronRunHistoryMatchesQuery(entry, search!, jobNameById)) {
+        matched.push(record);
+      }
+    }
+    const total = matched.length;
+    if (total === 0) {
+      return emptyPage(0);
+    }
+    const sortMultiplier = sortDir === "asc" ? -1 : 1;
+    matched.sort((left, right) => sortMultiplier * compareCronRunRecordsNewestFirst(left, right));
+    const boundedOffset = Math.min(total, offset);
+    const pageRecords = matched.slice(boundedOffset, boundedOffset + limit);
+    const hydrated = readCronRunHistoryRecordsInDatabase(
+      db,
+      storeKey,
+      pageRecords.map((record) => record.id),
+      view,
+    );
+    const entries = finalizeHydratedEntries(hydrated, { sortDir, view, jobNameById });
+    const nextOffset = boundedOffset + entries.length;
+    return {
+      entries,
+      total,
+      offset: boundedOffset,
+      limit,
+      hasMore: nextOffset < total,
+      nextOffset: nextOffset < total ? nextOffset : null,
+      hasAnyJobRow: true,
+    };
+  }
+
+  const baseSelect = applyStatusFilters(
+    applyBaseScope(
+      getNodeSqliteKysely<Pick<DB, "task_runs">>(db)
+        .selectFrom("task_runs")
+        .select([
+          "task_id",
+          /* kysely-allow-raw: Alias normalized timestamp for tie-boundary inspection. */ sql<SqlIntValue>`${normTs}`.as(
+            "norm_ts",
+          ),
+          /* kysely-allow-raw: Alias normalized created_at for tie-boundary inspection. */ sql<SqlIntValue>`${normC}`.as(
+            "norm_c",
+          ),
+          /* kysely-allow-raw: Window count avoids a second full scan on normal pages. */ sql<SqlIntValue>`COUNT(*) OVER()`.as(
+            "total_count",
+          ),
+        ]),
+    ),
+  );
+
+  const windowOffset = offset > 0 ? offset - 1 : 0;
+  const windowLimit = offset > 0 ? limit + 2 : limit + 1;
+  const orderedRows = executeSqliteQuerySync(
+    db,
+    baseSelect
+      .orderBy(normTs, sortDir)
+      .orderBy(normC, sortDir)
+      .orderBy("task_id", sortDir)
+      .limit(windowLimit)
+      .offset(windowOffset),
+  ).rows;
+
+  if (orderedRows.length === 0) {
+    if (offset === 0) {
+      return emptyPage(0);
+    }
+    const countRow = executeSqliteQueryTakeFirstSync(
+      db,
+      applyStatusFilters(
+        applyBaseScope(
+          getNodeSqliteKysely<Pick<DB, "task_runs">>(db)
+            .selectFrom("task_runs")
+            .select(
+              /* kysely-allow-raw: Count matches filtered rows when offset exceeds total. */ sql<SqlIntValue>`COUNT(*)`.as(
+                "total",
+              ),
+            ),
+        ),
+      ),
+    );
+    return emptyPage(toSqlInt(countRow?.total));
+  }
+
+  const total = toSqlInt(orderedRows[0]!.total_count);
+  const boundedOffset = Math.min(total, offset);
+  const beforeRow = offset > 0 ? orderedRows[0] : undefined;
+  const pageStartIdx = offset > 0 ? 1 : 0;
+  const pageRows = orderedRows.slice(pageStartIdx, pageStartIdx + limit);
+  const afterRow = orderedRows[pageStartIdx + limit];
+  const samePair = (
+    a: { norm_ts: SqlIntValue; norm_c: SqlIntValue } | undefined,
+    b: { norm_ts: SqlIntValue; norm_c: SqlIntValue } | undefined,
+  ) =>
+    a !== undefined &&
+    b !== undefined &&
+    toSqlInt(a.norm_ts) === toSqlInt(b.norm_ts) &&
+    toSqlInt(a.norm_c) === toSqlInt(b.norm_c);
+
+  let selectedIds: string[];
+  if (
+    pageRows.length > 0 &&
+    (samePair(beforeRow, pageRows[0]) || samePair(pageRows[pageRows.length - 1], afterRow))
+  ) {
+    const tieGroups = new Map<string, { ts: number; c: number }>();
+    if (samePair(beforeRow, pageRows[0])) {
+      const ts = toSqlInt(pageRows[0]!.norm_ts);
+      const c = toSqlInt(pageRows[0]!.norm_c);
+      tieGroups.set(`${ts}:${c}`, { ts, c });
+    }
+    const lastPageRow = pageRows[pageRows.length - 1]!;
+    if (samePair(lastPageRow, afterRow)) {
+      const ts = toSqlInt(lastPageRow.norm_ts);
+      const c = toSqlInt(lastPageRow.norm_c);
+      tieGroups.set(`${ts}:${c}`, { ts, c });
+    }
+    const resolvedByKey = new Map<string, { startOffset: number; ids: string[] }>();
+    const sortMultiplier = sortDir === "asc" ? -1 : 1;
+    for (const [key, group] of tieGroups) {
+      const beforeCountRow = executeSqliteQueryTakeFirstSync(
+        db,
+        applyStatusFilters(
+          applyBaseScope(
+            getNodeSqliteKysely<Pick<DB, "task_runs">>(db)
+              .selectFrom("task_runs")
+              .select(
+                /* kysely-allow-raw: Count rows strictly preceding a timestamp tie group. */ sql<SqlIntValue>`COUNT(*)`.as(
+                  "cnt",
+                ),
+              )
+              .where((eb) =>
+                sortDir === "desc"
+                  ? eb.or([
+                      eb(normTs, ">", group.ts),
+                      eb.and([eb(normTs, "=", group.ts), eb(normC, ">", group.c)]),
+                    ])
+                  : eb.or([
+                      eb(normTs, "<", group.ts),
+                      eb.and([eb(normTs, "=", group.ts), eb(normC, "<", group.c)]),
+                    ]),
+              ),
+          ),
+        ),
+      );
+      const groupRows = executeSqliteQuerySync(
+        db,
+        applyStatusFilters(
+          applyBaseScope(
+            getNodeSqliteKysely<Pick<DB, "task_runs">>(db)
+              .selectFrom("task_runs")
+              .select("task_id")
+              .where((eb) => eb(normTs, "=", group.ts))
+              .where((eb) => eb(normC, "=", group.c)),
+          ),
+        ),
+      ).rows;
+      const sortedGroupIds = groupRows
+        .map((row) => row.task_id)
+        .toSorted((left, right) => sortMultiplier * right.localeCompare(left));
+      resolvedByKey.set(key, {
+        startOffset: toSqlInt(beforeCountRow?.cnt),
+        ids: sortedGroupIds,
+      });
+    }
+    selectedIds = [];
+    for (let idx = 0; idx < pageRows.length; idx += 1) {
+      const row = pageRows[idx]!;
+      const key = `${toSqlInt(row.norm_ts)}:${toSqlInt(row.norm_c)}`;
+      const resolved = resolvedByKey.get(key);
+      if (resolved) {
+        const globalPos = boundedOffset + idx;
+        selectedIds.push(resolved.ids[globalPos - resolved.startOffset]!);
+      } else {
+        selectedIds.push(row.task_id);
+      }
+    }
+  } else {
+    selectedIds = pageRows.map((row) => row.task_id);
+  }
+
+  const hydrated = readCronRunHistoryRecordsInDatabase(db, storeKey, selectedIds, view);
+  const entries = finalizeHydratedEntries(hydrated, { sortDir, view, jobNameById });
+  const nextOffset = boundedOffset + entries.length;
+  return {
+    entries,
+    total,
+    offset: boundedOffset,
+    limit,
+    hasMore: nextOffset < total,
+    nextOffset: nextOffset < total ? nextOffset : null,
+    hasAnyJobRow: true,
+  };
 }

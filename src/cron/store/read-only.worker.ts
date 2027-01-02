@@ -19,7 +19,9 @@ import {
   type CronRunHistorySelector,
 } from "./read-only.types.js";
 import {
+  readCronRunHistoryBindingInDatabase,
   readCronRunHistoryCandidatesInDatabase,
+  readCronRunHistoryPageInDatabase,
   readCronRunHistoryRecordsInDatabase,
 } from "./run-history-read.worker.js";
 import type { CronRunRecord } from "./run-history.types.js";
@@ -136,6 +138,38 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
                   ),
                 } satisfies CronReadOnlyResult;
               }
+              if (input.history.transcript) {
+                const bindingRecords = readCronRunHistoryBindingInDatabase(
+                  db,
+                  storeKey,
+                  input.history.jobId,
+                  input.history.transcript,
+                );
+                return {
+                  ok: true,
+                  binding: selectTranscriptBinding(
+                    bindingRecords,
+                    storeKey,
+                    input.history.transcript,
+                  ),
+                } satisfies CronReadOnlyResult;
+              }
+              if (input.history.page) {
+                return {
+                  ok: true,
+                  candidates: {
+                    records: [],
+                    hydratedPage: readCronRunHistoryPageInDatabase(
+                      db,
+                      storeKey,
+                      input.history.jobId,
+                      input.history.query,
+                      jobNameById,
+                      input.history.page,
+                    ),
+                  },
+                } satisfies CronReadOnlyResult;
+              }
               const candidates = readCronRunHistoryCandidatesInDatabase(
                 db,
                 storeKey,
@@ -143,16 +177,6 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
                 input.history.query,
                 jobNameById,
               );
-              if (input.history.transcript) {
-                return {
-                  ok: true,
-                  binding: selectTranscriptBinding(
-                    candidates.records,
-                    storeKey,
-                    input.history.transcript,
-                  ),
-                } satisfies CronReadOnlyResult;
-              }
               return {
                 ok: true,
                 candidates,
