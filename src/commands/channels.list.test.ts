@@ -146,6 +146,14 @@ describe("channels list", () => {
     mocks.resolvePluginMetadataSnapshot.mockReturnValue(mocks.metadataSnapshot);
   });
 
+  it("leaves an inherited profile implicit in the empty channel hint", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+
+    await channelsListCommand({}, runtime);
+
+    expect(loggedText(runtime)).toContain("`openclaw channels list --all`");
+  });
+
   it("keeps shared inventory when an explicit multi-agent roster has no system owner", async () => {
     const config = {
       agents: {

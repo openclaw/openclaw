@@ -1123,9 +1123,6 @@ export async function handleFeishuMessage(params: {
             historyBody: threadContext.threadHistoryBody,
             label: threadContext.threadLabel,
           },
-          groupSystemPrompt: isGroup
-            ? normalizeOptionalString(groupConfig?.systemPrompt)
-            : undefined,
         },
         media: inboundMedia,
         messageId: ctx.messageId,

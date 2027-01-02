@@ -1,4 +1,8 @@
 export const closeMessage: string;
+export function verifiedReadyHandoff(
+  snapshot: Record<string, unknown>,
+  now?: number,
+): { state: "ready" | "not-ready" | "unknown"; since?: number; reason?: string };
 export interface StaleDecision {
   number: number;
   head: string | null;

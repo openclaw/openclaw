@@ -400,10 +400,17 @@ describe("registered migration routes", () => {
   });
 
   it("rejects a parent dry-run before apply can mutate", async () => {
+    const cliProfile = await import("../profile.js");
+    using _ = vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue("work");
     await runMigrate("--dry-run apply hermes --yes");
     expect(commands.migrateApplyCommand).not.toHaveBeenCalled();
     expect(runtime.error).toHaveBeenCalledWith(
       expect.stringContaining("--dry-run is not supported for `openclaw migrate apply`"),
+    );
+    expect(runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "`openclaw --profile work migrate plan hermes` or `openclaw --profile work migrate hermes --dry-run`",
+      ),
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });

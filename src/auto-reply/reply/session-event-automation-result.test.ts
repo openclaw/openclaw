@@ -125,11 +125,13 @@ function runScheduledEvent(
   job: CronStoredJob,
   text: string,
   occurrence = TEST_SCHEDULED_TURN.occurrence,
+  onLaneWait?: Parameters<typeof runGatewayCronSessionEvent>[0]["onLaneWait"],
 ) {
   return runGatewayCronSessionEvent(
     {
       ...TEST_SCHEDULED_TURN,
       occurrence,
+      onLaneWait,
       job,
       text,
       deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
@@ -1149,8 +1151,11 @@ it.for<{
   own?: boolean;
   rejected?: Error;
   noId?: boolean;
-  report?: "confirmed" | "rejected" | "both rejected" | "withheld" | "reasoning";
+  report?: "confirmed" | "unconfirmed" | "rejected" | "both rejected" | "withheld" | "reasoning";
   thinking?: boolean;
+  joinedThinking?: boolean;
+  waits?: boolean;
+  alone?: boolean;
   meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
   sent: string[];
 }>([
@@ -1226,6 +1231,42 @@ it.for<{
   {
     text: "Joined answer",
     meta: { durationMs: 1 },
+    label: "sends the job's reasoning but not the reasoning of a joined answer",
+    thinking: true,
+    joinedThinking: true,
+    report: "confirmed",
+    sent: ["Checking the numbers", "Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "keeps a joined answer free of reasoning when the job waited for its turn",
+    thinking: true,
+    joinedThinking: true,
+    waits: true,
+    report: "confirmed",
+    sent: ["Checking the numbers", "Daily report", "Joined answer"],
+  },
+  {
+    text: "Daily report",
+    meta: { durationMs: 1 },
+    label:
+      "records a rejected report as not delivered when its reasoning arrived and nobody joined",
+    thinking: true,
+    alone: true,
+    report: "both rejected",
+    sent: ["Checking the numbers", "Daily report"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "keeps the joined answer's failure out of an unconfirmed report's record",
+    report: "unconfirmed",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
     label: "records a confirmed answer as delivered when only the job's reasoning was rejected",
     report: "reasoning",
     sent: ["Daily report", "Joined answer"],
@@ -1245,7 +1286,22 @@ it.for<{
 ])(
   "$label",
   (
-    { text, quiet, reported, late, own, rejected, noId, report, thinking, meta, sent },
+    {
+      text,
+      quiet,
+      reported,
+      late,
+      own,
+      rejected,
+      noId,
+      report,
+      thinking,
+      joinedThinking,
+      waits,
+      alone,
+      meta,
+      sent,
+    },
     { signal },
   ) =>
     withOpenClawTestState(
@@ -1265,25 +1321,29 @@ it.for<{
               return { channel: "telegram", messageId: "thinking-1" };
             }
             const isReport = line.includes("Daily report");
-            if ((isReport && report !== "confirmed") || report === "both rejected") {
+            const accepted = report === "confirmed" || report === "unconfirmed";
+            if (isReport ? !accepted : report === "both rejected" || report === "unconfirmed") {
               throw new PlatformMessageNotDispatchedError(
                 isReport ? "report rejected" : "answer rejected",
                 { cause: undefined },
               );
             }
-            const confirmed = isReport || report === "rejected" || report === "reasoning";
+            const confirmed = isReport
+              ? report === "confirmed"
+              : report === "rejected" || report === "reasoning";
             const messageId = confirmed ? "sent-1" : "";
             return { channel: "telegram", messageId };
           });
         }
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
+          expect(params.reasoningLevel).toBe(thinking || report === "reasoning" ? "on" : "off");
           const route = { provider: "telegram", to: "-100001", accountId: "default" };
           const operation = expectDefined(params.replyOperation, "job operation");
           if (reported) {
             noteReplyOperationSourceReply(operation);
           }
-          if (quiet || report) {
+          if (quiet || (report && !alone)) {
             noteReplyOperationJoinedChannelInput(operation);
           }
           if (quiet) {
@@ -1315,11 +1375,11 @@ it.for<{
                 ? [
                     setReplyPayloadMetadata(
                       { text: "Checking the numbers", isReasoning: true },
-                      { precedingInputAnswer: true, beforeFirstInput: true },
+                      alone ? {} : { precedingInputAnswer: true, beforeFirstInput: true },
                     ),
                   ]
                 : []),
-              ...(report
+              ...(report && !alone
                 ? [
                     setReplyPayloadMetadata(
                       { text: "Daily report", isReasoning: report === "reasoning" },
@@ -1327,6 +1387,7 @@ it.for<{
                     ),
                   ]
                 : []),
+              ...(joinedThinking ? [{ text: "Thinking it over", isReasoning: true }] : []),
               { text: text ?? "Workspace conflict" },
             ],
             meta,
@@ -1351,7 +1412,34 @@ it.for<{
           }),
         });
         try {
-          const outcome = await runScheduledEvent(state, signal, job, request);
+          const active = waits
+            ? await admitReplyTurn({
+                ...scope,
+                sessionId,
+                storePath: expectDefined(
+                  (await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey))
+                    .storePath,
+                  "session store",
+                ),
+                kind: "visible",
+                resetTriggered: false,
+              })
+            : undefined;
+          const queued = createTestCheckpoint();
+          const running = runScheduledEvent(state, signal, job, request, undefined, (info) => {
+            if (info?.waiting) {
+              queued.resolve();
+            }
+          });
+          if (active) {
+            if (active.status !== "owned") {
+              throw new Error("Foreground turn was not admitted");
+            }
+            await queued.waitBefore(running, "job never waited", signal);
+            expect(model).not.toHaveBeenCalled();
+            active.operation.complete();
+          }
+          const outcome = await running;
           expect(outcome, outcome.error).toMatchObject({
             status: "ok",
             ...(quiet ? { nextCheck: { delayMs: 300_000 } } : {}),
@@ -1368,6 +1456,9 @@ it.for<{
               deliveryError: expect.stringContaining("started 240m late"),
             });
           }
+          if (thinking) {
+            expect(outcome.summary).toContain("Daily report");
+          }
           if (rejected || noId || report) {
             const delivery =
               outcome.deliveryState ??
@@ -1378,6 +1469,11 @@ it.for<{
                 error: outcome.deliveryError,
                 deliverySuppressionReason: outcome.deliverySuppressionReason,
               });
+            if (report === "unconfirmed") {
+              expect(delivery.status).toBe("unknown");
+              expect(outcome.deliveryError ?? "").not.toContain("answer rejected");
+              return;
+            }
             if (report) {
               const delivered = report === "confirmed" || report === "reasoning";
               expect(delivery.status).toBe(delivered ? "delivered" : "not-delivered");

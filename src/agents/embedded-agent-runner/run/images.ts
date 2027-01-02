@@ -27,6 +27,10 @@ import {
   type MediaFact,
 } from "../../../media/media-facts.js";
 import { resolveMediaReferenceLocalPath } from "../../../media/media-reference.js";
+import {
+  type MediaImageLayout,
+  readPersistedMediaImageLayout,
+} from "../../../media/prompt-image-input.js";
 import type { PromptImageOrderEntry } from "../../../media/prompt-image-order.js";
 import { finalizeRuntimePromptImages } from "../../../media/runtime-prompt-image-provenance.js";
 import {
@@ -67,9 +71,7 @@ import {
 import { resolvePromptImageDecisions } from "./prompt-image-decisions.js";
 import {
   type ImageFactIndex,
-  type MediaImageLayout,
   readPersistedImageBlockFactIndexes,
-  readPersistedMediaImageLayout,
 } from "./prompt-image-metadata.js";
 
 export { hasHydratableMediaImages } from "./images.media-refs.js";

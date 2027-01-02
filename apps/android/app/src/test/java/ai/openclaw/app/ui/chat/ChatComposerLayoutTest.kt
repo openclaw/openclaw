@@ -2569,6 +2569,7 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  @Config(shadows = [HiddenMagnifier::class])
   fun acceptedSendHidesKeyboardWhileRejectedSendKeepsItForEditing() {
     prefs.gatewayRegistry.upsert(
       GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),

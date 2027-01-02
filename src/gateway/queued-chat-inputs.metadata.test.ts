@@ -849,23 +849,35 @@ it.each([
 );
 
 it.each([
-  { sender: "unchanged", endCause: undefined },
-  { sender: "without access", endCause: "revoked" },
-  { sender: "deleted", endCause: "restart-unrecoverable" },
-  { sender: "reset", endCause: "restart-unrecoverable" },
+  { sender: "unchanged", endCause: undefined, to: "another chat" },
+  { sender: "unchanged", endCause: undefined, to: "its own child" },
+  { sender: "without access", endCause: "revoked", to: "another chat" },
+  { sender: "without access", endCause: "revoked", to: "its own child" },
+  { sender: "deleted", endCause: "restart-unrecoverable", to: "another chat" },
+  { sender: "reset", endCause: "restart-unrecoverable", to: "another chat" },
 ])(
-  "runs a queued message from another session after the restart only when its sender is unchanged: $sender",
-  async ({ sender, endCause }) => {
-    const created = await createFixture();
+  "runs a queued message from another session after the restart only when its sender is unchanged: $sender, to $to",
+  async ({ sender, endCause, to }) => {
+    const ownChild = to === "its own child";
+    const created = await createFixture(ownChild ? "agent:main:dashboard:child" : undefined);
     await using fixture = created.fixture;
+    const sending = ownChild
+      ? { ...fixture.scope, sessionKey: "agent:main:main", sessionId: "sender-session" }
+      : fixture.scope;
     expectStarted(await fixture.send());
+    if (ownChild) {
+      await replaceSessionEntry(sending, { sessionId: sending.sessionId, updatedAt: 1 });
+      await patchSessionEntryCore(fixture.scope, () => ({
+        createdVia: "spawn",
+        spawnedBy: sending.sessionKey,
+      }));
+    }
     const retained = await retireOriginalInputs(fixture);
     const inputId = retained.queuedInputIds[0]!;
     const provenance = {
       kind: "inter_session",
       sourceTool: "sessions_send",
-      sourceSessionKey:
-        sender === "deleted" ? "agent:main:deleted-sender" : fixture.scope.sessionKey,
+      sourceSessionKey: sender === "deleted" ? "agent:main:deleted-sender" : sending.sessionKey,
     };
     openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
       .db.prepare(
@@ -874,7 +886,7 @@ it.each([
       .run(
         JSON.stringify(provenance),
         JSON.stringify({
-          sessionKey: fixture.scope.sessionKey,
+          sessionKey: sending.sessionKey,
           messageProvider: "webchat",
           senderId: "visitor-7",
         }),
@@ -914,7 +926,7 @@ it.each([
     expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
       { id: inputId, state: "cancelled", endCause },
     ]);
-    const events = await loadSessionTranscriptEvents(retained.target);
+    const events = await loadSessionTranscriptEvents(ownChild ? sending : retained.target);
     expect(
       events.filter((event) => JSON.stringify(event).includes('"restart-undelivered-send"')),
     ).toHaveLength(sender === "without access" ? 1 : 0);

@@ -211,7 +211,7 @@ function reviewAssignment(line, version, state, decision) {
   if (verdict.kind === "pass" || verdict.kind === "needs-changes") {
     const expected = state === "ready" ? "pass" : "needs-changes";
     return state !== "blocked" && verdict.kind === expected && !verdict.incoming && !verdict.hold
-      ? { handback, prior, ...transition }
+      ? { verdict: verdict.kind, handback, prior, ...transition }
       : null;
   }
   if (
@@ -1126,8 +1126,88 @@ function activityAt(snapshot, witnesses, released, ignoredComment) {
   return latest;
 }
 
+function executedCiProof(snapshot, statusesOnly = false) {
+  const latestStatuses = new Map();
+  for (const status of snapshot.statuses ?? []) {
+    if (!latestStatuses.has(status.context)) {
+      latestStatuses.set(status.context, status);
+    }
+  }
+  return (
+    [...latestStatuses.values()].some(
+      (status) => CI_GATES.has(status.context) && status.state === "success",
+    ) ||
+    (!statusesOnly &&
+      (snapshot.runs ?? []).some(
+        (run) =>
+          run.head_sha === (snapshot.pr.head?.sha ?? null) &&
+          run.status === "completed" &&
+          run.conclusion === "success" &&
+          (CI_GATES.has(run.name) ||
+            (snapshot.checkRollup === "SUCCESS" && PRODUCT_CHECKS.has(run.name))),
+      ))
+  );
+}
+
+export function verifiedReadyHandoff(snapshot, now = Date.now()) {
+  const { pr } = snapshot;
+  const labels = labelsOf(pr);
+  if (pr.state !== "open" || pr.merged || pr.draft || !labels.includes(READY_FOR_MAINTAINER)) {
+    return { state: "not-ready" };
+  }
+  if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {
+    return { state: "unknown", reason: "incomplete handoff evidence" };
+  }
+  if (
+    labels.some(
+      (label) =>
+        AUTHOR_STATUSES.includes(label) ||
+        ["security-review-required", "clawsweeper:needs-security-review"].includes(label),
+    ) ||
+    snapshot.changeRequestedAt ||
+    snapshot.reviewDecision === "CHANGES_REQUESTED" ||
+    securityProtection(snapshot.comments, pr)
+  ) {
+    return { state: "not-ready" };
+  }
+  const marker = reviewMarker(snapshot);
+  if (marker?.head === pr.head.sha && marker.state !== "ready") {
+    return { state: "not-ready" };
+  }
+  if (!marker || marker.head !== pr.head.sha || marker.verdict !== "pass") {
+    return { state: "unknown", reason: "no authenticated current-head pass" };
+  }
+  const ci = snapshot.ci ?? ciHandoff(snapshot);
+  if (ci.task) {
+    return { state: "not-ready" };
+  }
+  if (
+    ci.protection ||
+    (ci.forkRun && ci.forkRun.status !== "completed") ||
+    snapshot.checkRollup !== "SUCCESS" ||
+    !executedCiProof(snapshot, true) ||
+    ![null, "APPROVED", "REVIEW_REQUIRED"].includes(snapshot.reviewDecision)
+  ) {
+    return { state: "unknown", reason: "current checks or author review are unresolved" };
+  }
+  const handoff = labelHandoff(
+    snapshot,
+    headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
+  );
+  if (
+    handoff.task !== "review" ||
+    !handoff.since ||
+    handoff.since < time(pr.created_at) ||
+    handoff.since > now ||
+    marker.at > now
+  ) {
+    return { state: "unknown", reason: "no verified ready handoff" };
+  }
+  return { state: "ready", since: handoff.since };
+}
+
 export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) {
-  const { pr, comments, runs } = snapshot;
+  const { pr, comments } = snapshot;
   const head = pr.head?.sha ?? null;
   const kind = head ? "pull-request" : "issue";
   const policy = policyFor(pr, snapshot.ownershipProtection);
@@ -1163,29 +1243,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   if (ci.protection || handoff.protection) {
     return result("preserve", ci.protection || handoff.protection);
   }
-  const latestStatuses = new Map();
-  for (const status of snapshot.statuses ?? []) {
-    if (!latestStatuses.has(status.context)) {
-      latestStatuses.set(status.context, status);
-    }
-  }
-  if (
-    [...latestStatuses.values()].some(
-      (status) => CI_GATES.has(status.context) && status.state === "success",
-    )
-  ) {
-    return result("preserve", "executed-ci-proof");
-  }
-  if (
-    (runs ?? []).some(
-      (run) =>
-        run.head_sha === head &&
-        run.status === "completed" &&
-        run.conclusion === "success" &&
-        (CI_GATES.has(run.name) ||
-          (snapshot.checkRollup === "SUCCESS" && PRODUCT_CHECKS.has(run.name))),
-    )
-  ) {
+  if (executedCiProof(snapshot)) {
     return result("preserve", "executed-ci-proof");
   }
   const warning = latestWarning(snapshot);

@@ -81,17 +81,18 @@ function storedCatalog(bundle: Record<string, unknown>) {
   };
 }
 type CatalogSources = NonNullable<Parameters<typeof setRemoteModelCatalogOverlaySourcesForTest>[0]>;
-function useCatalog(readStoredCatalog: CatalogSources["readStoredCatalog"]) {
+function prepareCatalog(readStoredCatalog: CatalogSources["readStoredCatalog"]) {
   setRemoteModelCatalogOverlaySourcesForTest({ bundledGeneratedAt: () => 100, readStoredCatalog });
+  return prepareRemoteModelCatalogStartupSnapshot();
 }
-function resetPricing() {
+afterEach(() => {
   clearRuntimeConfigSnapshot();
   MODELS_JSON_STATE.costCache.clear();
   setRemoteModelCatalogOverlaySourcesForTest();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-}
+});
 const known = { status: "known", currency: "USD", unit: "million_tokens" } as const;
 type PricingModel = Pick<ModelDefinitionConfig, "id" | "name"> &
   Omit<Partial<ModelDefinitionConfig>, "cost"> & { cost?: Partial<ModelDefinitionConfig["cost"]> };
@@ -108,18 +109,8 @@ function costFor(config: OpenClawConfig, model: string, agentDir?: string, provi
   return resolveModelCostConfig({ config, model, agentDir, provider });
 }
 describe("hosted model pricing", () => {
-  const readStoredCatalog = vi.fn();
-  async function prepareCatalog(bundle: Record<string, unknown>) {
-    readStoredCatalog.mockReturnValue(storedCatalog(bundle));
-    useCatalog(readStoredCatalog);
-    await prepareRemoteModelCatalogStartupSnapshot();
-  }
-
-  beforeEach(async () => {
-    clearRuntimeConfigSnapshot();
-    MODELS_JSON_STATE.costCache.clear();
-    readStoredCatalog.mockReset();
-    await prepareCatalog({
+  const hostedCatalog = Object.freeze(
+    storedCatalog({
       minVersion: "2026.7.0",
       providers: {
         openai: {
@@ -146,12 +137,21 @@ describe("hosted model pricing", () => {
           tieredPricing: [{ ...tokenRates(0, 0), range: [0] }],
         },
       },
-    });
+    }),
+  );
+
+  function prepareHosted(bundle?: Record<string, unknown>) {
+    const record = bundle ? storedCatalog(bundle) : { ...hostedCatalog };
+    return prepareCatalog(() => record);
+  }
+
+  beforeEach(() => {
+    clearRuntimeConfigSnapshot();
+    MODELS_JSON_STATE.costCache.clear();
   });
 
-  afterEach(resetPricing);
-
   it("prepares pricing policy once and honors config changes over retained inventory", async () => {
+    await prepareHosted();
     await using cache = createPluginCache();
     await withPluginCache(cache, async () => {
       const prepare = (enabled: boolean) => {
@@ -201,6 +201,7 @@ describe("hosted model pricing", () => {
   });
 
   it("keeps normalized indexes scoped to their policy and observes model-file prices", async () => {
+    await prepareHosted();
     vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-prepared-pricing-"));
     const model = {
       id: "alias",
@@ -241,15 +242,7 @@ describe("hosted model pricing", () => {
       Promise.all(
         [firstConfig, secondConfig].flatMap((config) =>
           ["first", "second"].map(
-            async (modelId) =>
-              (
-                await resolveModelCostConfig({
-                  config,
-                  agentDir,
-                  provider: "fixture",
-                  model: modelId,
-                })
-              )?.input,
+            async (modelId) => (await costFor(config, modelId, agentDir, "fixture"))?.input,
           ),
         ),
       );
@@ -271,6 +264,8 @@ describe("hosted model pricing", () => {
   });
 
   it("keeps optional metadata read failures nonfatal", async () => {
+    const readStoredCatalog = vi.fn().mockReturnValue({ ...hostedCatalog });
+    await prepareCatalog(readStoredCatalog);
     readStoredCatalog.mockClear();
     vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-prepared-pricing-"));
     const config = configFor(hostedUrl);
@@ -297,6 +292,8 @@ describe("hosted model pricing", () => {
   });
 
   it("rejects native metadata admission refusal without caching fallback absence", async () => {
+    const readStoredCatalog = vi.fn().mockReturnValue({ ...hostedCatalog });
+    await prepareCatalog(readStoredCatalog);
     readStoredCatalog.mockClear();
     vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-refused-pricing-"));
     const config = configFor(hostedUrl);
@@ -332,7 +329,7 @@ describe("hosted model pricing", () => {
       ...snapshot,
       manifestRegistry: { ...snapshot.manifestRegistry, plugins },
     });
-    await prepareCatalog({
+    await prepareHosted({
       providers: { venice: { models: [{ id: "zero-fixture", cost: { input: 0, output: 0 } }] } },
       pricing: {
         "venice/zero-fixture": { input: 0, output: 0 },
@@ -345,7 +342,7 @@ describe("hosted model pricing", () => {
     const agentDir = tempDirs.make("openclaw-price-as-");
     vi.stubEnv("OPENCLAW_STATE_DIR", agentDir);
     const config: OpenClawConfig = {};
-    await prepareCatalog({ pricing });
+    await prepareHosted({ pricing });
     await prepareModelPricingContext(config);
     const resolve = (provider: string) => costFor(config, "claude-opus-5-5", agentDir, provider);
     return { cli: await resolve("claude-cli"), anthropic: await resolve("anthropic") };
@@ -400,7 +397,7 @@ describe("hosted model pricing", () => {
       configFor(hostedUrl, ids, "proxy"),
       configFor(privateUrl, ids, "proxy"),
     ];
-    await prepareCatalog({});
+    await prepareHosted({});
     await Promise.all([prepareModelPricingContext(config), prepareModelPricingContext(local)]);
     const anthropic = await costFor(config, "claude-opus-5-5", agentDir, "anthropic");
     expect(anthropic).toMatchObject({ input: 4, output: 20 });
@@ -447,6 +444,7 @@ describe("hosted model pricing", () => {
   ])(
     "resolves $name from authored pricing (display=$display)",
     async ({ cost, expected, display }) => {
+      await prepareHosted();
       const allowPluginNormalization = !display;
       const [total, price] = display ?? [];
       const source: OpenClawConfig = {
@@ -550,6 +548,7 @@ describe("hosted model pricing", () => {
   );
 
   it("preserves independent configured pricing with an incompatible runtime snapshot", async () => {
+    await prepareHosted();
     const runtime = { agents: { defaults: {} } } satisfies OpenClawConfig;
     setRuntimeConfigSnapshot(runtime, {});
     const config = configFor(hostedUrl, [
@@ -570,6 +569,7 @@ describe("hosted model pricing", () => {
   });
 
   it("invalidates pricing fingerprints when authored empty tiers replace inherited tiers", async () => {
+    await prepareHosted();
     const cost = {} as ModelDefinitionConfig["cost"];
     const config = configFor(hostedUrl, [{ id: "gpt-authored", name: "Authored GPT", cost }]);
     const agentDir = tempDirs.make("openclaw-empty-tier-pricing-");
@@ -584,6 +584,7 @@ describe("hosted model pricing", () => {
   });
 
   it("does not apply hosted pricing to private endpoints or unknown models", async () => {
+    await prepareHosted();
     const agentDir = tempDirs.make("openclaw-private-pricing-");
     expect(await costFor(configFor(privateUrl), "gpt-external", agentDir)).toBeUndefined();
     expect(await resolveModelCostConfigFingerprint(configFor(hostedUrl))).not.toBe(
@@ -606,6 +607,7 @@ describe("hosted model pricing", () => {
   it.each(["openai", "OpenAI", "OPENAI", " openai "])(
     "keeps private endpoint prices unavailable for provider spelling %j",
     async (provider) => {
+      await prepareHosted();
       const agentDir = tempDirs.make("openclaw-provider-spelling-pricing-");
       expect(
         await costFor(configFor(privateUrl, undefined, provider), "gpt-external", agentDir),
@@ -616,6 +618,7 @@ describe("hosted model pricing", () => {
   it.each([false, true])(
     "keeps the exact provider endpoint ahead of an alias (alias first=%s)",
     async (aliasFirst) => {
+      await prepareHosted();
       const hosted = expectDefined(
         configFor(hostedUrl).models?.providers?.openai,
         "hosted provider",
@@ -636,6 +639,7 @@ describe("hosted model pricing", () => {
   );
 
   it("prices the provider that lists the requested model, skipping a local alias", async () => {
+    await prepareHosted();
     const config = {
       models: {
         providers: {
@@ -648,6 +652,7 @@ describe("hosted model pricing", () => {
   });
 
   it("invalidates pricing when normalized provider priority changes the endpoint", async () => {
+    await prepareHosted();
     const hosted = expectDefined(
       configFor("https://proxy.example.com/v1").models?.providers?.openai,
       "hosted provider",
@@ -672,6 +677,7 @@ describe("hosted model pricing", () => {
   });
 
   it("invalidates stored estimates from the previous pricing rule", async () => {
+    await prepareHosted();
     const context = await prepareModelPricingContext(configFor(privateUrl, undefined, "OpenAI"));
     const fingerprint = modelCatalogPricingFingerprint(context);
     const previousPolicy = JSON.stringify({ ...JSON.parse(fingerprint), policyVersion: 3 });
@@ -690,7 +696,7 @@ describe("hosted model pricing", () => {
   it("fingerprints vendor ownership of unpriced rows", async () => {
     const proxy = configFor(hostedUrl, [{ id: "vendor-owned", name: "Vendor owned" }], "proxy");
     const withVendorRow = async (models: unknown[]) => {
-      await prepareCatalog({ minVersion: "2026.7.0", providers: { anthropic: { models } } });
+      await prepareHosted({ minVersion: "2026.7.0", providers: { anthropic: { models } } });
       return (await prepareModelPricingContext(proxy)).fingerprint;
     };
     expect(await withVendorRow([{ id: "vendor-owned", pricing: { status: "unknown" } }])).not.toBe(
@@ -699,6 +705,7 @@ describe("hosted model pricing", () => {
   });
 
   it("fingerprints provider overlays without explicit model rows", async () => {
+    await prepareHosted();
     const config = {
       models: { providers: { openai: { baseUrl: "https://api.openai.com/v1" } } },
     } as unknown as OpenClawConfig;
@@ -706,6 +713,7 @@ describe("hosted model pricing", () => {
   });
 
   it("keeps optional pricing non-throwing without an ambient agent owner", async () => {
+    await prepareHosted();
     const config: OpenClawConfig = {
       ...configFor(
         "https://fixture.invalid",
@@ -735,9 +743,7 @@ describe("hosted model pricing", () => {
       pricing,
     });
     expect(Buffer.byteLength(record.bundle_json)).toBeGreaterThan(2 * 1024 * 1024);
-    readStoredCatalog.mockReturnValue(record);
-    useCatalog(readStoredCatalog);
-    await prepareRemoteModelCatalogStartupSnapshot();
+    await prepareCatalog(() => record);
     const config = configFor(hostedUrl);
     const fingerprint = await resolveModelCostConfigFingerprint(config);
     const contextFingerprint = (await prepareModelPricingContext(config)).fingerprint;
@@ -758,26 +764,21 @@ describe("hosted model pricing", () => {
 
 describe("OpenRouter routing shortcut estimates", () => {
   const routerUrl = "https://openrouter.ai/api/v1";
-  let hostedPricing: Record<string, RemoteModelCatalogPricing>;
-
-  beforeEach(() => {
+  function prepareRouter(pricing: Record<string, RemoteModelCatalogPricing> = {}) {
     MODELS_JSON_STATE.costCache.clear();
-    hostedPricing = {
-      "openrouter/openai/gpt-catalog": { input: 1, output: 2 },
-      "openai/gpt-catalog": { input: 4, output: 5 },
-    };
-    useCatalog(() =>
+    return prepareCatalog(() =>
       storedCatalog({
-        providers: {},
-        pricing: hostedPricing,
+        pricing: {
+          "openrouter/openai/gpt-catalog": { input: 1, output: 2 },
+          "openai/gpt-catalog": { input: 4, output: 5 },
+          ...pricing,
+        },
       }),
     );
-  });
-
-  afterEach(resetPricing);
+  }
 
   it("prices the OpenRouter :nitro shortcut after endpoint checks", async () => {
-    await prepareRemoteModelCatalogStartupSnapshot();
+    await prepareRouter();
     const agentDir = tempDirs.make("openclaw-routing-pricing-");
     const model = "openai/gpt-catalog:nitro";
     const rates = { input: 1, output: 2 };
@@ -789,52 +790,38 @@ describe("OpenRouter routing shortcut estimates", () => {
       cost: tokenRates(0, 0),
       maxTokens: 8192,
     };
-    const configWith = (baseUrl: string, modelEntry = entry) =>
-      configFor(baseUrl, [modelEntry], "openrouter");
+    const configWith = (baseUrl: string, ...models: ModelDefinitionConfig[]) =>
+      configFor(baseUrl, models, "openrouter");
     const resolve = async (config: OpenClawConfig) => {
       const context = await prepareModelPricingContext(config);
       return resolveModelPricing(context, context.normalizeKey("openrouter", model));
     };
-    expect(await resolve(configWith(routerUrl))).toEqual(rates);
+    expect(await resolve(configWith(routerUrl, entry))).toEqual(rates);
     expect(
       await resolve(
-        configFor(
-          routerUrl,
-          [entry, { ...entry, id: "openai/gpt-catalog", baseUrl: privateUrl }],
-          "openrouter",
-        ),
+        configWith(routerUrl, entry, { ...entry, id: "openai/gpt-catalog", baseUrl: privateUrl }),
       ),
     ).toEqual(rates);
-    expect(await resolve(configWith(privateUrl))).toBeUndefined();
-    expect(
-      await resolve(
-        configWith(routerUrl, {
-          ...entry,
-          baseUrl: privateUrl,
-        }),
-      ),
-    ).toBeUndefined();
+    expect(await resolve(configWith(privateUrl, entry))).toBeUndefined();
+    const local = { ...entry, baseUrl: privateUrl };
+    expect(await resolve(configWith(routerUrl, local))).toBeUndefined();
     for (const input of [0, 9]) {
       const cost = tokenRates(input, input);
       expect(
-        await resolveModelCostConfig({
-          config: configWith(routerUrl, { ...entry, cost }),
-          agentDir,
-          provider: "openrouter",
-          model,
-        }),
+        await costFor(configWith(routerUrl, { ...entry, cost }), model, agentDir, "openrouter"),
       ).toEqual(cost);
     }
   });
 
   it("retains exact shortcut prices and does not strip distinct or nested variants", async () => {
     const agentDir = tempDirs.make("openclaw-routing-variants-");
-    hostedPricing["openrouter/openai/gpt-catalog:nitro"] = { input: 7, output: 8 };
-    hostedPricing["openrouter/openai/gpt-catalog:free"] = { input: 3, output: 4 };
-    await prepareRemoteModelCatalogStartupSnapshot();
+    await prepareRouter({
+      "openrouter/openai/gpt-catalog:nitro": { input: 7, output: 8 },
+      "openrouter/openai/gpt-catalog:free": { input: 3, output: 4 },
+    });
     const config = configFor(routerUrl, [], "openrouter");
     const resolve = (model: string, provider = "openrouter") =>
-      resolveModelCostConfig({ config, agentDir, provider, model });
+      costFor(config, model, agentDir, provider);
     expect(await resolve("openai/gpt-catalog:nitro")).toEqual(tokenRates(7, 8));
     expect(await resolve("openai/gpt-catalog:free")).toEqual(tokenRates(3, 4));
     for (const suffix of [
@@ -887,7 +874,7 @@ describe("standalone v2 pricing", () => {
         ],
       }),
     );
-    useCatalog(() =>
+    await prepareCatalog(() =>
       storedCatalog({
         schemaVersion: 2,
         providers: { vendor: {} },
@@ -920,10 +907,7 @@ describe("standalone v2 pricing", () => {
         },
       }),
     );
-    await prepareRemoteModelCatalogStartupSnapshot();
   });
-
-  afterEach(resetPricing);
 
   it.each([
     ["vendor/catalogued", undefined],
@@ -936,12 +920,9 @@ describe("standalone v2 pricing", () => {
 });
 
 describe("inline v2 pricing", () => {
-  let pricing: RemoteModelCatalogPricingV2;
-
-  beforeEach(() => {
+  function prepareInline(pricing: RemoteModelCatalogPricingV2) {
     vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-v2-pricing-"));
     MODELS_JSON_STATE.costCache.clear();
-    pricing = { ...known, input: 0, output: 0, source: "models.dev" };
     const metadata = createPluginMetadataSnapshotFixture({
       plugins: ["fixture", "other"].map((provider) => ({
         id: provider,
@@ -956,7 +937,7 @@ describe("inline v2 pricing", () => {
     });
     vi.spyOn(pluginMetadata, "resolvePluginMetadataSnapshot").mockReturnValue(metadata);
     vi.spyOn(pluginMetadata, "resolvePluginMetadataSnapshotAsync").mockResolvedValue(metadata);
-    useCatalog(() =>
+    return prepareCatalog(() =>
       storedCatalog({
         schemaVersion: 2,
         providers: { fixture: { defaultModel: "native/model" }, other: {} },
@@ -966,9 +947,7 @@ describe("inline v2 pricing", () => {
         ],
       }),
     );
-  });
-
-  afterEach(resetPricing);
+  }
 
   it.each([
     {
@@ -984,8 +963,7 @@ describe("inline v2 pricing", () => {
     price: RemoteModelCatalogPricingV2;
     expected: { input: number; output?: number } | undefined;
   }>)("uses $name pricing without reviving the bundled price", async ({ price, expected }) => {
-    pricing = price;
-    await prepareRemoteModelCatalogStartupSnapshot();
+    await prepareInline(price);
     const config = {};
     const context = await prepareModelPricingContext(config);
     expect(resolveModelPricing(context, "fixture/native/model")).toEqual(expected);
@@ -1004,7 +982,7 @@ describe("inline v2 pricing", () => {
   });
 
   it("does not let known zero bypass disabled external pricing", async () => {
-    await prepareRemoteModelCatalogStartupSnapshot();
+    await prepareInline({ ...known, input: 0, output: 0, source: "models.dev" });
     const config: OpenClawConfig = {};
     const snapshot = await pluginMetadata.resolvePluginMetadataSnapshotAsync({
       config,

@@ -374,6 +374,7 @@ it.each([
   ["earlier", "independent"],
   ["interrupted", "handed-over"],
   ["interrupted", "taken-back"],
+  ["interrupted", "own-child"],
 ] as const)(
   "resumes a crashed session beside the registry row of its %s run (%s)",
   (rowRun, kind) =>
@@ -400,7 +401,9 @@ it.each([
                 $sidebarParentKey: "agent:main:dashboard:creator",
                 $reportsToParent: "agent:main:dashboard:creator",
               }
-            : {}),
+            : kind === "own-child"
+              ? { createdVia: "spawn" as const, spawnedBy: "agent:main:dashboard:creator" }
+              : {}),
       });
       if (rowRun === "earlier") {
         replaceSessionEntrySync(worker, {
@@ -416,7 +419,9 @@ it.each([
           childAgentId: "main",
           childSessionIdentity: { sessionId: "independent" },
           requesterSessionKey: "agent:main:dashboard:creator",
-          ...(kind === "independent" ? {} : { controllerSessionKey: worker.sessionKey }),
+          ...(kind === "independent" || kind === "own-child"
+            ? {}
+            : { controllerSessionKey: worker.sessionKey }),
           requesterAgentId: "main",
           requesterOperatorSource: recordedRestartSource,
         }),
@@ -780,7 +785,7 @@ it("recovers an interrupted run after one transient discovery worker exit", () =
     });
     const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
     expect(report.ok && report.value?.content).toContain(
-      "The original requester's sign-in was not saved",
+      "the permissions it ran with were not saved",
     );
     expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
   }));
@@ -849,7 +854,7 @@ it("processes saved restart markers after the full inventory read queue drains",
       await withinTest(recovery, test.signal);
       const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
       expect(report.ok && report.value?.content).toContain(
-        "The original requester's sign-in was not saved",
+        "the permissions it ran with were not saved",
       );
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
       await holders;
@@ -906,7 +911,7 @@ it.for(["current-writer", undefined] as const)(
         value: {
           content:
             "Before retrying, check whether earlier actions took effect or any workers are still running. " +
-            "OpenClaw did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+            "OpenClaw did not resume this run after the Gateway restarted, because the permissions it ran with were not saved. Send your message again to run it with your current permissions.",
           details: { error: refusal },
         },
       });
@@ -1047,7 +1052,7 @@ it("records one refusal and ends a yielded run whose requester was not saved", (
       const transcript = await loadSessionTranscriptEvents(target);
       const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
       expect(report.ok && report.value?.content).toContain(
-        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+        "the permissions it ran with were not saved",
       );
       await boot();
       expect(await loadSessionTranscriptEvents(target)).toEqual(transcript);
@@ -1184,7 +1189,7 @@ it.for([true, false])(
       expect(await readNotice()).toMatchObject({
         ok: true,
         value: {
-          content: expect.stringContaining("The original requester's sign-in was not saved"),
+          content: expect.stringContaining("the permissions it ran with were not saved"),
           details: { runId: "restart-resume:interrupted" },
         },
       });
@@ -1321,7 +1326,7 @@ it("records the missing-requester refusal after deferred crash recovery becomes 
         ["run-failed-before-reply"],
       );
       expect(report.ok && report.value?.content).toContain(
-        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+        "the permissions it ran with were not saved",
       );
       expect(loadExactSessionEntry(target("predecessor"))?.entry.lifecycleRunId).toBeUndefined();
       for (const name of ["older", "intermediate"]) {

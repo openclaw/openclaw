@@ -201,6 +201,9 @@ function noticeChange(item: ChatNoticeProps["item"], catalog?: ModelCatalogEntry
     from.name = handoffProvider(from.provider);
     to.name = handoffProvider(to.provider);
     label = t("chat.systemNotice.contextHandoff", { from: from.name, to: to.name });
+  } else if (!handoff && from.name === to.name) {
+    from.name = from.value;
+    to.name = to.value;
   }
   return { from, to, label, handoff };
 }

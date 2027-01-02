@@ -374,9 +374,10 @@ it.each([
 });
 
 it.each([
-  ["keeps", "sessions_send", false],
-  ["does not keep", "message with run: true", true],
-])("%s the sender's access with input from %s", async (_outcome, _tool, deliver) => {
+  ["keeps", "sessions_send", false, "agent:main:person"],
+  ["keeps", "sessions_send to an own child", false, "agent:main:subagent:child"],
+  ["does not keep", "message with run: true", true, "agent:main:person"],
+])("%s the sender's access with input from %s", async (_outcome, _tool, deliver, target) => {
   const source = {
     kind: "channel-owner",
     sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
@@ -385,7 +386,7 @@ it.each([
     .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
     .mockReturnValue(source);
   await prepareTurn(sessionEntry, {
-    resolvedSessionKey: "agent:main:person",
+    resolvedSessionKey: target,
     request: { message: "user input", idempotencyKey: "admitted-session-run", deliver },
     inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
   });

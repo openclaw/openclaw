@@ -6,6 +6,8 @@ import { agentCommand } from "../agents/agent-command.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import * as memoryFlushSession from "../auto-reply/reply/memory-flush-session.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
@@ -487,6 +489,7 @@ describe("shared memory gateway", () => {
       await start("memory");
       const key = `agent:main:long-turn-facts-${compacted}-${expires}`;
       fx.summaries = "write";
+      const openHistory = vi.spyOn(memoryFlushSession, "openSummarizedHistory");
       const question = "Plan a dinner, stated-fact-peanuts";
       await send(key, question, 1_000);
       await runLongTurn(key, [
@@ -504,6 +507,8 @@ describe("shared memory gateway", () => {
       expect(count("summary")).toBe(compacted);
       expect(summaryBodies[0]).toContain(question);
       expect(notesBodies[0]).toContain("\\n- stated-fact-peanuts");
+      expect(openHistory).toHaveBeenCalledTimes(expires ? 0 : 1);
+      openHistory.mockRestore();
       expect(stored(key)?.idleSummary).toBeUndefined();
     },
     180_000,
@@ -563,8 +568,12 @@ describe("shared memory gateway", () => {
         expect(removed).toBe(1);
       }
       fx.notes = "write";
+      const failed = notesBodies.length;
       await send(key, "Next question", 5_000);
       await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+      await maintenanceSettled(key);
+      expect(notesBodies).toHaveLength(failed + 1);
+      expect(stored(key)?.memoryFlush).toBeUndefined();
       expect(notesBodies.at(-1)).not.toContain("carried-by-checkpoint");
       expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
     },
@@ -666,6 +675,39 @@ describe("shared memory gateway", () => {
     },
     180_000,
   );
+
+  it("asks for no notes when they are turned off while the turn runs", async () => {
+    await start("memory");
+    const key = "agent:main:long-turn-notes-turned-off";
+    fx.summaries = "write";
+    const config = getRuntimeConfig();
+    const turnOff = async () => {
+      const { defaults } = config.agents!;
+      setRuntimeConfigSnapshot({
+        ...config,
+        agents: {
+          ...config.agents,
+          defaults: {
+            ...defaults,
+            compaction: { ...defaults?.compaction, memoryFlush: { enabled: false } },
+          },
+        },
+      });
+    };
+    try {
+      await runLongTurn(key, [
+        { size: ABOVE_TRIGGER },
+        { size: ABOVE_TRIGGER + 1_000 },
+        { size: 5_000, before: turnOff },
+      ]);
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+      await maintenanceSettled(key);
+      expect(compactions(key)).toBe(1);
+      expect(count("notes")).toBe(0);
+    } finally {
+      setRuntimeConfigSnapshot(config);
+    }
+  }, 180_000);
 
   it("saves the notes before a one-off command answers, because nothing runs after it", async () => {
     await start("memory");
@@ -789,5 +831,26 @@ describe("shared memory gateway", () => {
     await reachTrigger(key, "Asked before the trigger");
     expect(count("summary")).toBe(1);
     expect(count("notes")).toBe(1);
+  }, 180_000);
+
+  it("saves owed notes with the model that answered after a fallback", async () => {
+    fx.usesFallback = true;
+    await start("memory");
+    const key = "agent:main:long-turn-notes-fallback";
+    fx.notes = "fail";
+    fx.summaries = "write";
+    await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+    await maintenanceSettled(key);
+    fx.notes = "write";
+    fx.primaryDown = true;
+    requests.length = 0;
+    notesBodies.length = 0;
+    await send(key, "Next question", 5_000);
+    await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    await maintenanceSettled(key);
+    expect(notesBodies.map((body) => JSON.parse(body).model)).toEqual([OTHER_MODEL]);
+    expect(requests.slice(requests.indexOf("answer"))).toEqual(["answer", "refused", "notes"]);
+    expect(stored(key)?.memoryFlush).toBeUndefined();
   }, 180_000);
 });

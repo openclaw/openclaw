@@ -44,6 +44,7 @@ import type { CliSessionBinding } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ToolResultMessage } from "../../llm/types.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
+import { readPersistedMediaImageLayout } from "../../media/prompt-image-input.js";
 import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
@@ -70,7 +71,6 @@ import type { LiveCliForkRequester } from "../cli-fork-requester.js";
 import { visitClaudeCliForkMessages } from "../command/attempt-execution.helpers.js";
 import { projectPersistedSenderContext } from "../embedded-agent-runner/run/attempt-history.js";
 import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
-import { readPersistedMediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import { estimateToolResultTextChars } from "../embedded-agent-runner/tool-result-text-budget.js";
 import { selectNativeSwitchHistory } from "../harness/context-handoff.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";

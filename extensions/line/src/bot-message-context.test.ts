@@ -317,34 +317,39 @@ describe("buildLineMessageContext", () => {
   it.each([
     ["group", ["triage"]],
     ["room", []],
-  ] as const)(
-    "resolves prefixed-only %s config through the inbound context",
-    async (kind, skills) => {
-      const id = `${kind}-1`;
-      const agentId = `line-${kind}-agent`;
-      const systemPrompt = `Use the prefixed ${kind} config`;
-      const source: MessageEvent["source"] =
-        kind === "group"
-          ? { type: kind, groupId: id, userId: "user-1" }
-          : { type: kind, roomId: id, userId: "user-1" };
-      const context = await buildMessageContext(createMessageEvent(source), {
-        cfg: {
-          ...cfg,
-          agents: { entries: { main: {}, [agentId]: {} } },
-          bindings: [{ agentId, match: { channel: "line", peer: { kind: "group", id } } }],
-        },
-        account: {
-          ...account,
-          config: { groups: { [`${kind}:${id}`]: { systemPrompt, skills: [...skills] } } },
-        },
-      });
-      expect(context).toMatchObject({
-        ctxPayload: { GroupSystemPrompt: systemPrompt },
-        skillFilter: skills,
-        route: { agentId, matchedBy: "binding.peer" },
-      });
-    },
-  );
+  ] as const)("resolves prefixed-only %s config", async (kind, skills) => {
+    const id = `${kind}-1`;
+    const agentId = `line-${kind}-agent`;
+    const systemPrompt = `Use the prefixed ${kind} config`;
+    const groups = { [`${kind}:${id}`]: { systemPrompt, skills: [...skills] } };
+    const source: MessageEvent["source"] =
+      kind === "group"
+        ? { type: kind, groupId: id, userId: "user-1" }
+        : { type: kind, roomId: id, userId: "user-1" };
+    const context = await buildMessageContext(createMessageEvent(source), {
+      cfg: {
+        ...cfg,
+        agents: { entries: { main: {}, [agentId]: {} } },
+        bindings: [{ agentId, match: { channel: "line", peer: { kind: "group", id } } }],
+      },
+      account: {
+        ...account,
+        config: { groups },
+      },
+    });
+    expect(context).toMatchObject({
+      skillFilter: skills,
+      route: { agentId, matchedBy: "binding.peer" },
+    });
+    expect(
+      linePlugin.groups?.resolveSystemPrompt?.({
+        cfg: { channels: { line: { groups } } },
+        chatType: "group",
+        recorded: false,
+        groupId: id,
+      }),
+    ).toBe(systemPrompt);
+  });
 
   const postbackSelectionCases: {
     name: string;

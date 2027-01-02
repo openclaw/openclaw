@@ -3,6 +3,7 @@ import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { runWithQueuedMessageTrace } from "../../infra/diagnostic-events.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
+import { resolveInboundMediaTitleObserver } from "../inbound-media-title.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import { isDispatchReplyOperationAbortedError } from "./dispatch-from-config.abort.js";
 import { createInboundMessageAuditTerminal } from "./dispatch-from-config.audit.js";
@@ -66,10 +67,14 @@ async function dispatchWithSessionRefresh(
   inputParams: DispatchFromConfigParams,
   allowActiveQueueResolution: boolean,
 ): Promise<DispatchFromConfigResult> {
+  const options = prepareInternalGetReplyOptions(inputParams.replyOptions, inputParams.ctx);
+  const onMediaTitleSource = inputParams.replyResolver
+    ? undefined
+    : resolveInboundMediaTitleObserver(inputParams.ctx);
   const source = await prepareReplySourceInput(
     inputParams.ctx,
     inputParams.cfg,
-    prepareInternalGetReplyOptions(inputParams.replyOptions, inputParams.ctx),
+    onMediaTitleSource ? { ...options, onMediaTitleSource } : options,
   );
   const params = { ...inputParams, replyOptions: source.options };
   const messageAuditTerminal = createInboundMessageAuditTerminal(params);

@@ -541,7 +541,10 @@ export async function prepareAgentRunUserTurn(params: {
         params.resolvedSessionKey &&
         !restartResumeSkipReason(params.resolvedSessionKey, params.sessionEntry)
           ? captureOwnerAgentSource(params, caller)
-          : recoveryEntry && !restartResumeSkipReason(params.resolvedSessionKey, recoveryEntry)
+          : recoveryEntry &&
+              [undefined, "subagent"].includes(
+                restartResumeSkipReason(params.resolvedSessionKey, recoveryEntry),
+              )
             ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
             : captureQueuedAgentSource(params);
       if (

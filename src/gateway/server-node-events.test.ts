@@ -810,11 +810,60 @@ describe("notifications changed events", () => {
 });
 
 describe("agent request events", () => {
+  it("starts one turn when a node repeats a request it got no answer for", async () => {
+    const { ctx, request } = nodeFixture("node-repeat");
+    const turn = createDeferred();
+    dispatch.mockImplementationOnce(() => turn.promise);
+    const remembered = () => ctx.dedupe.get("node-agent:node-repeat:share-1");
+    const accepted = { ok: true, event: "agent.request", handled: true, reason: "accepted" };
+    const route = buildSessionLookup("agent:main:main", { lastChannel: "telegram", lastTo: "123" });
+    lookupSession.mockReturnValueOnce(route).mockReturnValueOnce(route);
+    const share = {
+      idempotencyKey: "share-1",
+      deliver: true,
+      receipt: true,
+      attachments: [{ mimeType: "application/pdf", fileName: "a.pdf", content: "JVBERi0=" }],
+    };
+
+    expect(await Promise.all([request(share), request(share)])).toEqual([accepted, accepted]);
+    parseAttachments.mockRejectedValueOnce(new Error("disk full"));
+    expect(await request(share)).toEqual(accepted);
+    expect(parseAttachments).toHaveBeenCalledTimes(2);
+    expect(remembered()?.retainUntilSettled).toBe(true);
+    turn.resolve();
+    await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    expect(remembered()).toMatchObject({ ok: true });
+    expect(remembered()?.retainUntilSettled).toBeUndefined();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(sendBatch).toHaveBeenCalledTimes(1);
+
+    await request({ idempotencyKey: "share-2" });
+    await request({ key: "link-access" });
+    await request({ key: "link-access" });
+    expect(dispatch).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps a request available for a retry when its connection was replaced", async () => {
+    const { request } = nodeFixture("node-replaced");
+    let checks = 0;
+    const replaced = { isConnectionCurrent: () => ++checks < 6 };
+
+    expect(await request({ idempotencyKey: "share-1" }, replaced)).toMatchObject({
+      handled: false,
+      reason: "pairing_changed",
+    });
+    expect(checks).toBe(6);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await request({ idempotencyKey: "share-1" })).toMatchObject({ handled: true });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   beforeEach(() => {
     parseAttachments.mockReset();
     persistImages.mockReset();
     persistImages.mockResolvedValue({ entries: [], omission: "none" });
     runtimeMocks.deleteMediaBuffer.mockClear();
+    runtimeMocks.resolveGatewayModelSupportsImages.mockClear();
     normalizeChannel.mockClear();
     normalizeChannel.mockImplementation((channel?: string | null) => channel ?? null);
     sendBatch.mockReset();

@@ -79,7 +79,7 @@ export function createSessionEventReplyDelivery(params: {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
-  let reportReady = false;
+  let report: "alone" | "joined" | undefined;
   const conversation = () => {
     const target = params.target();
     if (
@@ -117,7 +117,12 @@ export function createSessionEventReplyDelivery(params: {
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
-      if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
+      if (
+        kind === "final" &&
+        payload.text &&
+        !payload.isReasoning &&
+        (!payload.isStatusNotice || payload.isError)
+      ) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       let route: DeliveryContext | undefined;
@@ -195,9 +200,12 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
-      const afterReport = reportReady && !metadata?.beforeFirstInput;
-      if (!reportReady && job && answer && metadata?.beforeFirstInput) {
-        reportReady = true;
+      const afterReport = report === "joined" && !metadata?.beforeFirstInput;
+      const firstReport = metadata?.beforeFirstInput
+        ? report !== "joined"
+        : !report && !params.joinedReplyOwed?.();
+      if (job && answer && firstReport) {
+        report = metadata?.beforeFirstInput ? "joined" : "alone";
         state.delivered = state.deliveryAmbiguous = false;
         state.deliveryError = undefined;
       }
@@ -267,9 +275,13 @@ export function createSessionEventReplyDelivery(params: {
       }
       if (!result.ok) {
         const error = result.error ?? "Session event delivery failed";
-        state.deliveryError = afterReport ? (state.deliveryError ?? error) : error;
+        if (!afterReport) {
+          state.deliveryError = error;
+        } else if (!state.deliveryAmbiguous) {
+          state.deliveryError ??= error;
+        }
         if (!params.options.scheduledAutomation) {
-          throw new Error(state.deliveryError);
+          throw new Error(error);
         }
       }
     },

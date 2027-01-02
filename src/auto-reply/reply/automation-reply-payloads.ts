@@ -9,7 +9,11 @@ import {
 } from "../../agents/reply-completion.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { owesJoinedChannelReply } from "../../sessions/reply-operation-steered-input.js";
-import { isHostNoticePayload, isReplyPayloadTerminalContent } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+} from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { SettledAgentTurn } from "./agent-runner-execution.types.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -78,16 +82,25 @@ export function resolveAutomationReplyState(
   };
 }
 
-export function retainAutomationReasoningWithFinal(payloads: ReplyPayload[]): ReplyPayload[] {
-  return !payloads.some((payload) => payload.isError) &&
+export function retainAutomationReasoningWithFinal(
+  payloads: ReplyPayload[],
+  reasoningForJobOnly: boolean | undefined,
+  replyOperation: object | undefined,
+): ReplyPayload[] {
+  const hasFinal =
+    !payloads.some((payload) => payload.isError) &&
     payloads.some(
       (payload) =>
         isReplyPayloadTerminalContent(payload) &&
         !isHostNoticePayload(payload) &&
         hasOutboundReplyContent(payload),
-    )
-    ? payloads
-    : payloads.filter((payload) => payload.isReasoning !== true);
+    );
+  const beforeJoinOnly = reasoningForJobOnly && owesJoinedChannelReply(replyOperation);
+  return payloads.filter(
+    (payload) =>
+      payload.isReasoning !== true ||
+      (hasFinal && (!beforeJoinOnly || getReplyPayloadMetadata(payload)?.beforeFirstInput)),
+  );
 }
 
 /** Call only after route and content dedupe confirms an already delivered final. */

@@ -6,8 +6,8 @@ import {
   readPersistedMediaFacts,
   readRuntimePromptMediaFacts,
 } from "../../../media/media-facts.js";
+import { readPersistedMediaImageLayout } from "../../../media/prompt-image-input.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
-import { readPersistedMediaImageLayout } from "./prompt-image-metadata.js";
 
 type ImageResolution = {
   images: ImageContent[];
